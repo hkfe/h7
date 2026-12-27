@@ -13,8 +13,9 @@ import { OpenError } from "../src/connection/client"
 import type { Native } from "../src/connection/native"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
 import type { ApproveScope, Attachment, BackendTag, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp, ViewSurface } from "../src/protocol"
-import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused, trustPick } from "./mock_gate"
+import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, pluginDialog, type Refused, trustPick } from "./mock_gate"
 import { type Mount, PluginViews, type Tree, TREES, wtRule } from "./mock_views"
+import { ownOf, ownView } from "../src/state/plugins"
 import { withView } from "./tool_view"
 
 /** What the page asks of the system, answered as by a user who picks no folder. */
@@ -43,13 +44,16 @@ const FORWARDED = new Set<string>([
   "command.run",
   "session.approve",
   "session.answer",
+  "session.seen",
   "session.set_mode",
+  "ui.load",
   "ui.reply",
   "view.event",
+  "window.state",
 ])
 
 /** Those that are about a thread this connection opened, and nothing else. */
-const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt", "session.approve", "session.answer", "session.set_mode"])
+const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt", "session.approve", "session.answer", "session.seen", "session.set_mode"])
 
 /** The core's longest `session.send` or `session.queue`, and its longest other line, in bytes. */
 const MAX_SEND = 12 * 1024 * 1024 + 64 * 1024
@@ -157,7 +161,7 @@ interface Waiting {
 type Decoration = Extract<ViewSurface, { kind: "decoration" }>
 
 /** What the server grants to a client that asks. */
-const CAPS = ["images", "errors.v2", "lanes", "output.delta", "commands.claude", "view", "chips", "approvals.seen"]
+const CAPS = ["images", "errors.v2", "lanes", "output.delta", "commands.claude", "view", "chips", "approvals.seen", "window.state"]
 
 interface Thread {
   info: SessionInfo
@@ -198,7 +202,7 @@ interface Connection {
   views: Map<string, Mount>
   /** What it may answer. */
   asks: AskGate
-  /** The folder of the last thread it opened: the server asks about trust only on the way to another. */
+  /** The folder it loaded, or of the last thread it opened: by itself the server asks about trust only on the way to another. */
   folder?: string
   /** The surfaces the page says it draws: a plugin opens no other. */
   surfaces: readonly string[]
@@ -260,6 +264,8 @@ export class MockServer {
   cutSends = 0
   /** The mode new threads start in, as `permission_mode` in config.toml. */
   newMode = "default"
+  /** Claude's own settings start new threads in bypass mode. */
+  newMayBypass = false
   /** The reply to a message comes after its turn's first events, as it may from the server. */
   replyLast = false
   private readonly pickedFolders = new Set<string>()
@@ -279,6 +285,10 @@ export class MockServer {
   private readonly dialogs: Dialogs
   /** The threads in bypass mode that the user said may be written to. */
   private readonly bypass = new Set<string>()
+  /** The plugins of the user's own that they said yes to. */
+  private readonly used = new Set<string>()
+  /** What a command of the user's own plugin does, once the core let it through; false for what H7's of that name does. */
+  onOwn: (plugin: string, name: string, args: string) => boolean = () => false
   /** The open questions whether to trust a folder, by their id. */
   private readonly picks = new Map<string, string>()
   private readonly threads = new Map<string, Thread>()
@@ -534,6 +544,16 @@ export class MockServer {
   /** A plugin opens a view in the windows on `id`: one this window may not know. */
   openView(id: string, name: string, surface: ViewSurface, tree: ViewNode) {
     for (const c of this.on(id)) this.mountView(c, `${name}#w${c.id}#float`, surface, tree)
+  }
+
+  /** The plugin of a view `openView` opened draws it anew. */
+  drawView(id: string, name: string, tree: ViewNode) {
+    for (const c of this.on(id)) this.redraw(c, `${name}#w${c.id}#float`, tree)
+  }
+
+  /** A plugin puts `text` in the box of the windows on `id` (`Window:Compose`). */
+  compose(id: string, text: string) {
+    for (const c of this.on(id)) this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, session_id: id, piece: { kind: "action", name: "compose", arg: text } })
   }
 
   /** The views of plugins a window has open, by id up to `#w`: floats, splits and screens. */
@@ -868,14 +888,20 @@ export class MockServer {
   }
 
   /** Takes a message: a turn starts, or while one runs it waits, ahead of those that wait for a "send now". */
-  private deliver(thread: Thread, text: string, attachments: Attachment[], send_id?: string) {
+  private deliver(thread: Thread, text: string, attachments: Attachment[], send_id?: string, steer = false) {
     if (!thread.info.busy) return this.startTurn(thread, text, send_id)
     const waiting = thread.queue.findIndex((q) => q.waits)
     const item: Waiting = { id: `q${thread.nextQueued++}`, rev: 1, text, attachments, waits: false, ...(send_id !== undefined ? { send_id } : {}) }
-    thread.queue.splice(waiting < 0 ? thread.queue.length : waiting, 0, item)
+    thread.queue.splice(steer ? 0 : waiting < 0 ? thread.queue.length : waiting, 0, item)
     this.queueChanged(thread)
+    if (steer) return void this.notes(thread, `Queued first: ${this.notInto(text)}, so it is sent when this turn ends.`)
     this.notes(thread, waiting < 0 ? "Queued: this message is sent when the current turn ends." : "Queued, ahead of the messages that wait: it is sent when the current turn ends.")
   }
+
+  /** Whether the turn that runs takes `text` now; and why not. */
+  private intoTurn = (thread: Thread, text: string) => this.steers && thread.info.waiting === true && !text.startsWith("/")
+  private notInto = (text: string) =>
+    text.startsWith("/") ? "a command never goes into a running turn" : this.steers ? "a message goes into a turn only while it waits on an approval" : "this CLI cannot take a message in the middle of a turn"
 
   private startTurn(thread: Thread, text: string, send_id?: string) {
     const { session_id } = thread.info
@@ -962,12 +988,11 @@ export class MockServer {
         queue.splice(at, 1)
         for (const q of queue) q.waits = false
         item.waits = false
-        const command = item.text.startsWith("/")
         if (!thread.info.busy) {
           this.queueChanged(thread)
           return void this.startTurn(thread, item.text, item.send_id)
         }
-        if (this.steers && thread.info.waiting && !command) {
+        if (this.intoTurn(thread, item.text)) {
           // Into the turn that runs, which stays the one it is.
           this.queueChanged(thread)
           if (item.send_id !== undefined) thread.sends.set(item.send_id, "accepted")
@@ -976,8 +1001,7 @@ export class MockServer {
         queue.unshift(item)
         thread.nextNow = item.id
         this.queueChanged(thread)
-        const why = command ? "a command never goes into a running turn" : this.steers ? "a message goes into a turn only while it waits on an approval" : "this CLI cannot take a message in the middle of a turn"
-        return void this.notes(thread, `It goes next: ${why}, so it is sent when this turn ends.`)
+        return void this.notes(thread, `It goes next: ${this.notInto(item.text)}, so it is sent when this turn ends.`)
       }
     }
   }
@@ -993,6 +1017,13 @@ export class MockServer {
     const say = (state: SendState, duplicate = false) => this.write(c, { type: "ok", id: m.id, result: send_id === undefined ? {} : { send_id, state, ...(duplicate ? { duplicate } : {}) } })
     const had = send_id === undefined ? undefined : thread.sends.get(send_id)
     if (had !== undefined) return say(had, true)
+    if (m.steer && thread.info.busy && this.intoTurn(thread, text)) {
+      if (send_id !== undefined) thread.sends.set(send_id, "accepted")
+      if (!this.replyLast) say("accepted")
+      this.play(m.session_id, { kind: "user", text, ...(send_id !== undefined ? { send_id } : {}) })
+      if (this.replyLast) say("accepted")
+      return
+    }
     if (thread.info.busy && thread.queue.length >= MAX_QUEUED) return error("busy", `${MAX_QUEUED} messages wait already: send or withdraw one first`)
     if (send_id !== undefined && this.holdSends > 0) {
       this.holdSends--
@@ -1013,10 +1044,10 @@ export class MockServer {
       setTimeout(() => {
         if (!c.deaf) c.handlers.closed()
       })
-      return this.deliver(thread, text, attachments, send_id)
+      return this.deliver(thread, text, attachments, send_id, m.steer)
     }
     if (!this.replyLast) say(state)
-    this.deliver(thread, text, attachments, send_id)
+    this.deliver(thread, text, attachments, send_id, m.steer)
     if (this.replyLast) say(state)
   }
 
@@ -1035,6 +1066,8 @@ export class MockServer {
     if (!this.commands.some((one) => one.name === m.name && (one.source === "h7" || one.source === "script"))) return false
     const thread = m.session_id === undefined ? undefined : this.threads.get(m.session_id)
     const args = m.args.trim()
+    const own = this.ownCommand(m.name)
+    if (own !== undefined && this.onOwn(own, m.name, args)) return true
     if (c.plugins.command(m.name, args, thread?.info)) return true
     const act = (name: "toast" | "open_session" | "resume", arg?: string) =>
       this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, ...(thread ? { session_id: thread.info.session_id } : {}), piece: { kind: "action", name, ...(arg !== undefined ? { arg } : {}) } })
@@ -1055,6 +1088,7 @@ export class MockServer {
       } else this.play(thread.info.session_id, { kind: "status", model: args.split(" ")[0], mode: thread.info.mode, busy: thread.info.busy })
     } else if (m.name === "tag") act("toast", args === "" ? "no tags" : args.startsWith("-") ? `untagged ${args.slice(1)}` : `tagged ${args}`)
     else if (m.name === "group") act("toast", args === "" ? "grouped by default" : `grouped ${args}`)
+    else if (m.name === "plugin" || m.name === "plugins" || m.name === "dispatch") act("toast", `the mock server has no /${m.name}`)
     else if (!thread.info.chat_id) act("toast", "send a message first: the chat has no id yet")
     else if (m.name === "fork") {
       const { cwd, model, title } = thread.info
@@ -1106,22 +1140,56 @@ export class MockServer {
   private rule(c: Connection, m: Asked, line: string, agreed?: string): Refused | Dialog | undefined {
     const no = this.forbidden(c, m, line)
     if (no) return no
-    if (m.type === "session.approve") return c.asks.approve(m)
-    if (m.type === "session.answer") return c.asks.answer(m)
-    if (m.type === "ui.reply") return c.asks.pick(m)
-    if (m.type === "session.send" || (m.type === "session.queue" && (m.op.kind === "edit" || m.op.kind === "send_now"))) {
-      const id = m.session_id
-      const info = this.threads.get(id)?.info
-      if (info?.mode !== "bypassPermissions") return void this.bypass.delete(id)
-      const dialog = bypassDialog(id, info.title || "a thread without a title", c.sessions.get(id) ?? "")
-      if (agreed === dialog.about) this.bypass.add(id)
-      return this.bypass.has(id) ? undefined : dialog
+    if (m.type === "session.approve") return c.asks.approve(m) ?? (m.reason?.trim() ? this.unasked(c, m.session_id, agreed) : undefined)
+    if (m.type === "session.answer") {
+      const own = c.asks.answer(m)
+      return own === true ? this.unasked(c, m.session_id, agreed) : own || undefined
     }
+    if (m.type === "ui.reply") return c.asks.pick(m)
+    if (m.type === "session.seen") return c.asks.seen(m)
+    if (m.type === "window.state" && m.window !== c.id) return { code: "forbidden", message: "that is not this window" }
+    if (m.type === "session.send" || (m.type === "session.queue" && (m.op.kind === "edit" || m.op.kind === "send_now"))) return this.unasked(c, m.session_id, agreed)
     const titled = (id: string) => ({ id, title: this.threads.get(id)?.info.title || "a thread without a title", folder: c.sessions.get(id) ?? "" })
     if (m.type === "command.run" && m.name === "wt") return wtRule(m.args.trim(), m.session_id === undefined ? undefined : titled(m.session_id))
-    if (m.type === "view.event") return this.viewRule(c, m)
+    if (m.type === "command.run") {
+      const own = this.ownCommand(m.name)
+      if (own !== undefined) return this.uses(own, `It is to run its command /${m.name}.`, agreed)
+      if (m.name === "dispatch" && !["", "status", "clean"].includes(m.args.trim())) {
+        const { title, folder } = titled(m.session_id!)
+        return { title: "Report a problem with H7?", text: `In the thread\n│ ${title}\nin the folder\n│ ${folder}\n\nYour report:\n│ ${m.args.trim()}`, yes: "Go on", about: `dispatch ${m.session_id} ${m.args.trim()}` }
+      }
+    }
+    if (m.type === "view.event") {
+      const own = ownView(m.view)
+      const no = this.viewRule(c, m)
+      const closes = m.event === "key" && m.node.length === 0 && m.value === "esc"
+      return no ?? (own !== undefined && !closes && c.views.get(m.view)?.surface.kind !== "decoration" ? this.uses(own, "It is to get what is typed and pressed in what it shows.", agreed) : undefined)
+    }
     if (m.type === "session.set_mode") return modeRule(m.mode, this.threads.get(m.session_id)?.info.title || "a thread without a title", c.sessions.get(m.session_id) ?? "")
     return undefined
+  }
+
+  /** Asked before the page's words go to thread `id` while it is, or may be, in bypass mode (`Threads::unasked`; the mock is never a server too old to tell). */
+  private unasked(c: Connection, id: string, agreed?: string): Dialog | undefined {
+    const info = this.threads.get(id)?.info
+    const sure = info?.mode === "bypassPermissions"
+    if (!info || !(sure || info.may_bypass)) return void this.bypass.delete(id)
+    const dialog = bypassDialog(id, info.title || "a thread without a title", c.sessions.get(id) ?? "", sure)
+    if (agreed === dialog.about) this.bypass.add(id)
+    return this.bypass.has(id) ? undefined : dialog
+  }
+
+  /** The user's own plugin that has `/name`, by the list of commands. */
+  private ownCommand(name: string): string | undefined {
+    const command = this.commands.find((one) => one.runs && one.source === "script" && one.name === name)
+    return command && ownOf(command)
+  }
+
+  /** Asks once for each plugin of the user's own. */
+  private uses(plugin: string, wants: string, agreed: string | undefined): Dialog | undefined {
+    const dialog = pluginDialog(plugin, wants)
+    if (agreed === dialog.about) this.used.add(plugin)
+    return this.used.has(plugin) ? undefined : dialog
   }
 
   /** What the page was told of: why `m` does not pass, if it does not. */
@@ -1146,12 +1214,12 @@ export class MockServer {
       if (m.session_id !== undefined && !c.opened.has(m.session_id)) return no("this window has not opened that thread")
       if (!(m.session_id !== undefined && c.sessions.get(m.session_id) === m.cwd) && !knows(m.cwd)) return no("not a folder you picked, or one of a known thread or chat")
     }
+    if (m.type === "ui.load" && !knows(m.cwd)) return no("not a folder you picked, or one of a known thread or chat")
     if (m.type === "command.run") {
-      const why = notRun(m.name, m.args) ?? (m.name === "backend" && m.session_id === undefined ? "/backend needs a thread" : undefined)
+      const why = this.ownCommand(m.name) !== undefined ? undefined : (notRun(m.name, m.args) ?? (m.name === "backend" && m.session_id === undefined ? "/backend needs a thread" : undefined))
       if (why !== undefined) return no(why)
     }
     if (m.type === "session.send") {
-      if (m.steer) return no("the app does not steer a turn yet")
       if (m.send_id !== undefined) {
         const bytes = new TextEncoder().encode(m.send_id).length
         if (bytes === 0 || bytes > 128) return bad("a send_id is 1 to 128 bytes")
@@ -1178,6 +1246,7 @@ export class MockServer {
     }
     if (m.event === "key" && m.node.length === 0 && m.value === "esc") return undefined
     if (m.view === pickView(c)) return choosesModel(c, m) ? undefined : no("only Esc, or a choice in the list of models")
+    if (ownView(m.view) !== undefined && (shown.surface.kind === "float" || shown.surface.kind === "screen")) return m.event !== "key" || m.node.length > 0 || shown.surface.keys?.includes(String(m.value)) ? undefined : no("the plugin does not take this key")
     const { title = "", cwd = "" } = c.on === undefined ? {} : (this.threads.get(c.on)?.info ?? {})
     return c.plugins.rule(shown, m, { title, folder: cwd })
   }
@@ -1221,6 +1290,9 @@ export class MockServer {
         if (!thread) return error("not_found", `no chat ${m.chat_id}`)
         return this.attach(c, m.id, thread, m.full ?? false)
       }
+      case "session.seen":
+      case "window.state":
+        return ok()
       case "session.detach":
         if (!this.threads.has(m.session_id)) return error("not_found", `no session ${m.session_id}`)
         // Another thread opened in its place leaves the list open, for the thread it was asked in.
@@ -1264,6 +1336,9 @@ export class MockServer {
         setTimeout(() => this.threads.has(session_id) && this.update(session_id, { mode }))
         return
       }
+      case "ui.load":
+        c.folder = m.cwd
+        return ok({ pieces: this.untrusted.has(m.cwd) ? [{ ui_id: this.trusting(m.cwd), piece: trustPick(m.cwd) }] : [] })
       case "ui.reply": {
         const folder = this.picks.get(m.ui_id)
         if (folder === undefined) return error("not_found", `no pick-list ${m.ui_id}`)
@@ -1291,7 +1366,7 @@ export class MockServer {
   private resolve(m: Extract<Asked, { type: "session.open" }>): Thread | undefined {
     const held = m.session_id === undefined ? undefined : this.threads.get(m.session_id)
     if (held) return held
-    if (m.chat_id === undefined) return this.held(this.thread({ cwd: m.cwd, mode: this.newMode }))
+    if (m.chat_id === undefined) return this.held(this.thread({ cwd: m.cwd, mode: this.newMode, may_bypass: this.newMayBypass }))
     const id = m.chat_id
     const holds = [...this.threads.values()].find((t) => t.info.chat_id === id || t.info.aliases?.includes(id))
     if (holds) return holds
@@ -1412,6 +1487,12 @@ function notRun(name: string, given: string): string | undefined {
     // It has a rule of its own (`wtRule`): some of it is asked first.
     case "wt":
       return undefined
+    // So has this one.
+    case "dispatch":
+    case "plugins":
+      return undefined
+    case "plugin":
+      return /^(|help|list|info \w[\w.-]*|search( \w[\w.-]*)*)$/.test(args) ? undefined : "plugins are installed, changed and set up in the terminal window only"
     case "backend":
       return args === "" ? undefined : "/backend takes nothing after it here: choose in its list"
     case "usage":

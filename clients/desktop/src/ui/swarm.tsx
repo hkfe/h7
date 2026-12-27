@@ -59,24 +59,37 @@ export function SwarmPanel(props: {
   close: () => void
 }) {
   const { session } = props.app
-  let list!: HTMLUListElement
+  let list: HTMLUListElement | undefined
   const agents = read(session.watch, () => session.agents)
   const viewing = read(session.watch, () => session.viewing)
   const busy = read(session.watch, () => session.info?.busy === true)
   const asks = read(session.watch, () => session.cards.some((card) => card.agentId === undefined))
-  const swarm = createMemo(() => swarmOf(agents(), props.chosen, viewing()))
+  const inList = () => list?.contains(document.activeElement) ?? false
+  let wasInList = false
+  const swarm = createMemo(() => {
+    // Before the rows move: one that moves or goes loses the focus.
+    wasInList = inList()
+    return swarmOf(agents(), props.chosen, viewing())
+  })
   const byKey = createMemo(() => new Map(swarm().rows.map((row) => [row.key, row])))
   const now = nowEvery()
   /** The row Tab goes to; the arrows go on from it. */
   const [cursor, setCursor] = createSignal<string>()
   const stop = createMemo(() => (byKey().has(cursor() ?? "") ? cursor() : cursor() === "main" ? "main" : viewing() ?? "main"))
 
+  // Nothing with the keys, the next Esc would stop the turn.
+  createEffect(
+    on(swarm, () => {
+      if (wasInList && !inList()) list?.querySelector<HTMLElement>('[data-row][tabindex="0"]')?.focus()
+    }),
+  )
+
   const view = (id: string | undefined) => {
     session.view(id)
     props.opened()
   }
-  onMount(() => props.asked && list.querySelector<HTMLElement>('[aria-current="true"]')?.focus())
-  createEffect(on(viewing, () => list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" })))
+  onMount(() => props.asked && list?.querySelector<HTMLElement>('[aria-current="true"]')?.focus())
+  createEffect(on(viewing, () => list?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" })))
 
   const counts = () => {
     const { working, waiting, failed, done } = swarm()
@@ -91,7 +104,7 @@ export function SwarmPanel(props: {
       event.preventDefault()
       return props.choose(row.key, open)
     }
-    const rows = [...list.querySelectorAll<HTMLElement>("[data-row]")]
+    const rows = [...list!.querySelectorAll<HTMLElement>("[data-row]")]
     const to = stepped(event.key, rows.indexOf(document.activeElement as HTMLElement), rows.length)
     if (to === undefined) return
     event.preventDefault()

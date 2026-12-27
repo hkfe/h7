@@ -36,6 +36,7 @@ export function ModeButton(props: { app: App; mode: string }) {
           items={items()}
           off={status() !== "connected" || change().stage !== "open"}
           opened={() => asks.dismissMode()}
+          asked={app.modeAsked}
           choose={(id) => asks.setMode(id as Mode)}
         >
           {modeName(props.mode)}

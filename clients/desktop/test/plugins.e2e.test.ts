@@ -5,7 +5,7 @@
 // fake-claude must sit next to it.
 
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -38,12 +38,13 @@ afterEach(async () => {
 })
 
 /** A window on a new thread, on a server of its own in a temporary home. */
-async function world(): Promise<App> {
+async function world(own?: string): Promise<App> {
   const temp = mkdtempSync(join(tmpdir(), "h7-desktop-views-"))
   const at = (name: string) => join(temp, name)
   const fake = join(dirname(SERVER!), `fake-claude${exe}`)
   expect(existsSync(fake)).toBe(true)
   for (const dir of ["h7", "chat", "claude", "codex"]) mkdirSync(at(dir))
+  if (own) cpSync(join(import.meta.dir, "plugin", own), at(`h7/scripts/${own}`), { recursive: true })
   writeFileSync(at("h7/config.toml"), `claude = ${JSON.stringify(fake)}\n`)
   const env = { ...process.env, H7_HOME: at("h7"), H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: at("claude"), CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal" }
   const server = Bun.spawn([SERVER!], { env, stdio: ["ignore", "ignore", "ignore"], windowsHide: true })
@@ -133,3 +134,40 @@ test.skipIf(!SERVER)("the usage screen, the name of a chat and the agents, as th
   expect(app.tells.now?.text).toBe("This thread is on Claude Code already")
   expect(top(app)).toBe("backend/pick")
 }, 60_000)
+
+test.skipIf(!SERVER)("a plugin of the user's own: its commands open its float and its screen, which take what is done in them", async () => {
+  const app = await world("notes")
+  const shows = (words: string) => () => JSON.stringify(app.surfaces.top?.tree ?? "").includes(words)
+  const enter = async (text: string) => {
+    app.composer.put({ text, chips: [] })
+    await app.composer.enter()
+  }
+  await enter("/notes")
+  await until(() => top(app) === "notes/list", "the float")
+  const float = app.surfaces.top!
+  expect(float.surface.kind).toBe("float")
+  app.surfaces.act(float.view, { path: [], event: { event: "activate", value: "two" } })
+  await until(shows("opened two"), "the screen")
+  const page = app.surfaces.top!
+  expect([nameOf(page.view), page.surface.kind]).toEqual(["notes/page", "screen"])
+  app.surfaces.act(page.view, edited([1, 0], fieldOf("TextField", nodeAt(page.tree, [1, 0])!.p)!, "milk"))
+  app.surfaces.act(page.view, { path: [1], event: { event: "submit" } })
+  await until(shows("saved milk"), "the note")
+  app.surfaces.press(page.view, "r")
+  await until(shows("pressed r"), "the key")
+  app.surfaces.closeAll()
+  await enter("/note by hand")
+  await until(shows("asked by hand"), "the screen again")
+  expect(app.composer.draft.text).toBe("")
+})
+
+test.skipIf(!SERVER)("/plugins lists them, tab by tab, and closes", async () => {
+  const app = await world()
+  app.composer.put({ text: "/plugins", chips: [] })
+  await app.composer.enter()
+  await until(() => top(app) === "manager/plugins" && JSON.stringify(app.surfaces.top!.tree).includes("worktrees"), "the list")
+  app.surfaces.press(app.surfaces.top!.view, "2")
+  await until(() => nodeAt(app.surfaces.top!.tree, [0])!.p.selected === "browse", "the next tab")
+  app.surfaces.closeAll()
+  expect(top(app)).toBeUndefined()
+})

@@ -72,6 +72,14 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub mode: String,
+    /// Protocol 8: whether the thread may run without approvals though
+    /// `mode` does not say so. True while no mode was chosen for it and
+    /// Claude has not said which it is in (`mode` is `default` until then),
+    /// if Claude's own settings start it in `bypassPermissions`, or are not
+    /// read yet: they are by the time `session.open` answers. A server that
+    /// knows the field always sends it; an older one cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_bypass: Option<bool>,
     /// How hard Claude thinks (`--effort`), if H7 set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,

@@ -41,6 +41,14 @@ test("one that is done with all its own is closed; with one of them at work it i
   expect(lines(swarmOf([...many, agent("q", undefined, "done"), agent("w", "q")]))).toEqual(["q", "  w", "+6 done"])
 })
 
+test("one that is done but has a failed one under it, however deep, never folds away", () => {
+  const many = Array.from({ length: 6 }, (_, i) => agent(`d${i}`, undefined, "done"))
+  const swarm = [agent("q", undefined, "done"), agent("r", "q", "done"), agent("bad", "r", "failed")]
+  const { rows } = swarmOf([...many, ...swarm])
+  expect(lines({ ...swarmOf([]), rows })).toEqual(["+q", "+6 done"])
+  expect(rows[0]).toMatchObject({ under: { all: 2, failed: 1 } })
+})
+
 test("the one whose page shows is never hidden", () => {
   const agents = [...Array.from({ length: 6 }, (_, i) => agent(`d${i}`, undefined, "done")), agent("c", "d2", "done")]
   const shut = new Map([["done:", false], ["d2", false]])

@@ -158,13 +158,13 @@ export function menuKey(e: Pressed, count: number): "up" | "down" | "close" | "c
   }
 }
 
-/** What a key does in the text box; none: what it does in any. */
-export function boxKey(e: Pressed): "send" | "line" | "leave" | "up" | "down" | undefined {
+/** What a key does in the text box; none: what it does in any. ctrl+Enter and cmd+Enter both steer: a Mac may keep ctrl+Enter for its own menu. */
+export function boxKey(e: Pressed): "send" | "steer" | "line" | "leave" | "up" | "down" | undefined {
   const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
   switch (e.key) {
     case "Enter":
       // With shift the box makes the line itself.
-      return e.shiftKey ? undefined : e.altKey ? "line" : "send"
+      return e.shiftKey ? undefined : e.altKey ? "line" : e.ctrlKey || e.metaKey ? "steer" : "send"
     case "j":
       return e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? "line" : undefined
     case "Escape":
@@ -259,6 +259,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["[", "]"], what: "in a subagent: the one before, the one after" },
   { keys: ["esc"], what: "close; stop the turn; in a subagent: back" },
   { keys: ["enter"], what: "in the text box: send", by: "composer.tsx" },
+  { keys: ["ctrl+enter"], what: "in the text box: send to the front of the queue; into the running turn once an agent can take it (never answers a card)", cmd: true, by: "composer.tsx" },
   { keys: ["shift+enter", "ctrl+j"], what: "in the text box: a new line", by: "composer.tsx" },
   { keys: ["up", "down"], what: "in the empty text box: the queue, then what was sent before", by: "composer.tsx" },
   { keys: ["ctrl+a"], what: "select the code or output you are in; again: the whole chat", cmd: true, by: "context.tsx" },
