@@ -139,6 +139,14 @@ export class SdkServer implements LinkedServer {
     return this.ports.set(id, value)
   }
 
+  /** Resolves once the threads' tree has its first copy (or its subscription failed). */
+  ready(): Promise<void> {
+    return this.threadTree.ready.then(
+      () => {},
+      () => {},
+    )
+  }
+
   get up(): boolean {
     return this.status === "up"
   }
