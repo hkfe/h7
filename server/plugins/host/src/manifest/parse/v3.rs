@@ -379,6 +379,7 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
 // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
     if !v.is_table() {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(
             "input is the tool's JSON Schema, an inline table: input = { type = \"object\", properties = { ... } }"
                 .into(),
@@ -394,6 +395,7 @@ fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
         ));
     }
     if input.get("type").and_then(serde_json::Value::as_str) != Some("object") {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(
             "input needs type = \"object\": the agent passes a tool's arguments as one object"
                 .into(),

@@ -42,7 +42,7 @@ h7-test-support = { workspace = true, features = ["proptest"] }
 h7-wire = { path = "../wire", features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["process", "test-util"] }
 
 [lints]
 workspace = true
