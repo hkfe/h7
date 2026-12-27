@@ -37,18 +37,21 @@ fn read_tar(tar: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut total = 0u64;
     let mut at = 0;
     loop {
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
         let header = (tar.get(at..at + BLOCK)).ok_or("the build archive ends early")?;
         if header.iter().all(|b| *b == 0) {
             return Ok(files);
         }
         check_sum(header)?;
         let path = path_of(header)?;
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
         let size = octal(&header[124..136]).ok_or("a size in the build archive is malformed")?;
         let kind = header[156];
         at += BLOCK;
         let padded = size.div_ceil(BLOCK as u64) * BLOCK as u64;
         let end = (at as u64)
             .checked_add(padded)
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             .ok_or("the build archive is malformed")?;
         if end > tar.len() as u64 {
             // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
@@ -93,6 +96,7 @@ fn read_tar(tar: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 /// as spaces.
 // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
 fn check_sum(header: &[u8]) -> Result<(), String> {
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     let want = octal(&header[148..156]).ok_or("a checksum in the build archive is malformed")?;
     let sum: u64 = (header.iter().enumerate())
         .map(|(i, b)| {
