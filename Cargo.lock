@@ -2071,6 +2071,7 @@ dependencies = [
  "h7-store",
  "h7-svc-config",
  "h7-svc-exec",
+ "h7-svc-git",
  "h7-svc-history",
  "h7-svc-net",
  "h7-svc-notices",
@@ -2293,6 +2294,18 @@ dependencies = [
  "h7-services-api",
  "h7-services-host",
  "h7-store",
+ "h7-warden",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-git"
+version = "0.5.0"
+dependencies = [
+ "futures-util",
+ "h7-services-api",
+ "h7-services-host",
  "h7-warden",
  "prost",
  "tokio",
