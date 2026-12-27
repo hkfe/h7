@@ -35,6 +35,7 @@ members = [
     "server/services/impl/files",
     "server/services/impl/history",
     "server/services/impl/notices",
+    "server/services/impl/usage",
     "server/services/impl/search",
     "server/services/impl/workspace",
     "server/server-06",
