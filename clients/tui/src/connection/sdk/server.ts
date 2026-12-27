@@ -4,10 +4,10 @@
 import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
-import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
+import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord, viewMount } from "./model"
+import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
 import type { Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -23,8 +23,8 @@ const TYPING_MS = 2_000
 
 /**
  * Requests that only inform the server: nothing in 0.6.0 needs them yet.
- * `view.resync` sends no mounts again (a known gap): 0.6.0 views are
- * replica nodes, mounted as they change.
+ * 0.6.0 has no plugin views (the parity design draws the catalog
+ * instead), so `view.size` and `view.resync` have nothing to change.
  */
 const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
 
@@ -63,7 +63,6 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
-  private readonly viewFns = new Set<(m: ViewMessage) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
@@ -83,7 +82,6 @@ export class SdkServer implements LinkedServer {
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
-  private readonly views = new Map<string, number>()
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
   private status: LinkStatus = "up"
@@ -158,10 +156,6 @@ export class SdkServer implements LinkedServer {
 
   onSessions(handler: (message: SessionsChangedMessage) => void): void {
     this.sessionsFns.add(handler)
-  }
-
-  onView(handler: (message: ViewMessage) => void): void {
-    this.viewFns.add(handler)
   }
 
   onLost(handler: (stopped: boolean) => void): void {
@@ -500,13 +494,11 @@ export class SdkServer implements LinkedServer {
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address)))
       } else if (node.type === "Prompt") this.promptChanged(node)
       else if (node.type === "Notice") this.noticeChanged(node)
-      else if (node.type === "View") this.viewChanged(node)
     }
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
       this.notices.delete(address)
-      if (this.views.delete(address)) for (const fn of this.viewFns) fn({ type: "view.unmount", view: address })
     }
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
@@ -542,14 +534,6 @@ export class SdkServer implements LinkedServer {
     this.notices.add(node.address)
     const thread = threadOf(node.address)
     this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node), ...(thread ? { session_id: thread } : {}) })
-  }
-
-  private viewChanged(node: ReplicaNode): void {
-    const rev = (this.views.get(node.address) ?? 0) + 1
-    const mount = viewMount(node, rev)
-    if (!mount) return
-    this.views.set(node.address, rev)
-    for (const fn of this.viewFns) fn(mount)
   }
 
   /**

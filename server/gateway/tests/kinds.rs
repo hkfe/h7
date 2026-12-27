@@ -47,7 +47,7 @@ fn the_schema_node_types_are_generated() {
         ValueKind::List
     );
     assert_eq!(
-        t.for_kind("view").unwrap().prop("body").unwrap().kind,
+        t.for_kind("limits").unwrap().prop("rate").unwrap().kind,
         ValueKind::Any
     );
     assert_eq!(t.for_kind("agent").unwrap().lifetime, Lifetime::Derived);
@@ -60,12 +60,6 @@ fn the_schema_node_types_are_generated() {
             .name,
         "Agent",
         "a path is an address suffix"
-    );
-    assert_eq!(
-        t.for_addr(&a("h7://you/laptop/plugin/board/view/main"))
-            .unwrap()
-            .name,
-        "View"
     );
 }
 
@@ -203,7 +197,7 @@ async fn a_prompt_timeout_sets_the_deadline() {
 }
 
 #[tokio::test]
-async fn notices_and_views_come_and_go() {
+async fn notices_come_and_go() {
     let notice = pb::tree::NoticeEvent {
         id: "n1".into(),
         level: "warn".into(),
@@ -212,40 +206,18 @@ async fn notices_and_views_come_and_go() {
         next: "do".into(),
     };
     let cleared = pb::tree::NoticeClearedEvent { id: "n1".into() };
-    let view = pb::tree::ViewSetEvent {
-        surface: "main".into(),
-        title: "Board".into(),
-        body: Some(value_to_pb(&Value::U64(4))),
-    };
-    let rep = derived(&[
-        ("tree.notice", notice.encode_to_vec(), 5),
-        ("tree.view_set", view.encode_to_vec(), 6),
-    ])
-    .await;
-    {
-        let tree = rep.read();
-        assert_eq!(
-            tree.get(&a("h7://you/laptop/thread/1/notice/n1"), "at_ms"),
-            Some(&Value::Time(5))
-        );
-        assert_eq!(
-            tree.get(&a("h7://you/laptop/thread/1/view/main"), "body"),
-            Some(&Value::U64(4))
-        );
-    }
-    let gone = pb::tree::ViewRemovedEvent {
-        surface: "main".into(),
-    };
+    let rep = derived(&[("tree.notice", notice.encode_to_vec(), 5)]).await;
+    assert_eq!(
+        rep.read()
+            .get(&a("h7://you/laptop/thread/1/notice/n1"), "at_ms"),
+        Some(&Value::Time(5))
+    );
     let rep = derived(&[
         ("tree.notice", notice.encode_to_vec(), 5),
         ("tree.notice_cleared", cleared.encode_to_vec(), 6),
-        ("tree.view_set", view.encode_to_vec(), 7),
-        ("tree.view_removed", gone.encode_to_vec(), 8),
     ])
     .await;
-    let tree = rep.read();
-    assert!(!tree.exists(&a("h7://you/laptop/thread/1/notice/n1")));
-    assert!(!tree.exists(&a("h7://you/laptop/thread/1/view/main")));
+    assert!(!rep.read().exists(&a("h7://you/laptop/thread/1/notice/n1")));
 }
 
 #[tokio::test]

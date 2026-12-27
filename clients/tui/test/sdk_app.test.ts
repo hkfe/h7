@@ -253,15 +253,6 @@ test("prompt: enter inside the guard does not answer", async () => {
   expect(w.gw.answers).toMatchObject([{ prompt: p, answer: "yes" }])
 })
 
-test("view: a plugin's View node mounts in the window and unmounts when it goes", async () => {
-  w = await sdkWorld()
-  const v = "h7://you/laptop/plugin/todo/view/side"
-  w.gw.set(v, "View", "body", { surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "todo" } } })
-  await waitFor(() => w!.app.views.get(v) !== undefined, "the mount")
-  w.gw.remove(v, "View")
-  await waitFor(() => w!.app.views.get(v) === undefined, "the unmount")
-})
-
 test("reconnect: a drop keeps the transcript and live entries resume", async () => {
   w = await sdkWorld()
   say(w.gw, { kind: "text", text: "before the drop" })
