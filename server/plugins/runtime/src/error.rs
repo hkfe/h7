@@ -31,6 +31,10 @@ pub const SERVICE_UNDECLARED: Code = Code::new("h7/service_undeclared");
 /// A plugin did not read a stream fast enough; the stream is closed. Not
 /// `h7/busy`, which means "wait and retry" elsewhere.
 pub const STREAM_OVERRUN: Code = Code::new("h7/stream_overrun");
+/// A spawned task raised an error without a code.
+pub const TASK_FAILED: Code = Code::new("h7/task_failed");
+/// The plugin holds as many timers, sleeps or spawned tasks as it may.
+pub const TOO_MANY: Code = Code::new("h7/too_many");
 /// The service exists but this build has no host for it.
 pub const UNAVAILABLE: Code = Code::new("h7/unavailable");
 
