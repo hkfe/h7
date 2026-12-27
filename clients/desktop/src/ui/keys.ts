@@ -244,7 +244,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+r"], what: "open a chat", cmd: true },
   { keys: ["ctrl+shift+n"], what: "a new thread", mac: ["cmd+n"] },
   { keys: ["ctrl+n"], what: "the next thread that waits for you" },
-  { keys: ["ctrl+b"], what: "to the threads and back", cmd: true },
+  { keys: ["ctrl+b"], what: "to the threads and back; shows a hidden sidebar", cmd: true },
   { keys: ["up", "down", "enter"], what: "in the threads: move, open", by: "sidebar.tsx" },
   { keys: ["left", "right"], what: "in the agents: close, open a swarm", by: "swarm.tsx" },
   { keys: ["ctrl+1-9"], what: "a thread by its place in the sidebar", cmd: true },

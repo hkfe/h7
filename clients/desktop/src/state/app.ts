@@ -19,6 +19,7 @@ import { Presence } from "./presence"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
 import { Surfaces } from "./surfaces"
+import { Swarms } from "./swarms"
 import { Tells } from "./tells"
 import { folderOf, Threads } from "./threads"
 import { Watch } from "./watch"
@@ -40,12 +41,17 @@ const SMOKE_FOLDER = "/"
 /** The model the smoke run gives its thread; it is never asked anything. */
 const SMOKE_MODEL = "opus"
 
+/** What the first message of a new swarm starts with. */
+const SWARM_START = "Use a swarm of agents to "
+
 export class App {
   /** The link's status, reason, server version or protocol changed. */
   readonly watch = new Watch()
   /** A plugin view came, changed or went. Views change often, so apart from `watch`. */
   readonly viewsWatch = new Watch()
   readonly threads: Threads
+  /** Which threads and chats are swarms. */
+  readonly swarms = new Swarms()
   readonly session: Session
   /** What the user answers: approvals, questions, folder trust, and the mode. */
   readonly asks: Asks
@@ -60,6 +66,9 @@ export class App {
   pickChat: (() => void) | undefined
   /** A thread a plugin asked to show before the server listed it (`/fork`). */
   private wanted: string | undefined
+  /** What an earlier window left unsent was read from disk; before it, `newSwarm` waits: its words would take the place of a draft there. */
+  private draftsRead = false
+  private swarmWaits = false
   /** `/mode` alone: the list of modes at the foot opens. */
   readonly modeAsked = new Watch()
   /** What the window says for a moment. */
@@ -93,8 +102,15 @@ export class App {
     readonly native: Native = tauriNative,
     now: () => number = Date.now,
   ) {
-    this.threads = new Threads(link)
+    this.threads = new Threads(link, this.swarms)
     this.session = new Session(link, this.threads, now)
+    this.session.watch.on(() => {
+      const { info, agents } = this.session
+      if (info && agents.length > 0) this.swarms.saw(info)
+    })
+    this.threads.watch.on(() => this.swarms.follow(this.threads.sessions))
+    // It moves to another section.
+    this.swarms.watch.on(() => this.threads.watch.changed())
     this.asks = new Asks(link, this.session, now)
     this.folders = new Folders(this.threads, native)
     this.commands = new Commands(link)
@@ -224,8 +240,25 @@ export class App {
     this.composer.focus()
   }
 
+  /** A new thread with the first words for a swarm in its box, for the user to go on; what is written there already stays. */
+  newSwarm() {
+    this.newThread()
+    this.swarmWaits = !this.draftsRead
+    if (this.draftsRead) this.startSwarm()
+  }
+
+  private startSwarm() {
+    this.swarmWaits = false
+    const { draft } = this.composer
+    if (isEmpty(draft)) this.composer.put({ text: SWARM_START, chips: [] })
+    else if (!draft.text.startsWith(SWARM_START)) this.tells.tell("Your unsent message is still in the box")
+  }
+
   /** Takes the place of `old`, whose connection is gone for good: its thread shows again after `enter`, and nothing written is lost. */
   takeOver(old: App) {
+    this.swarms.takeOver(old.swarms)
+    this.draftsRead = old.draftsRead
+    this.swarmWaits = old.swarmWaits
     this.session.takeOver(old.session)
     this.asks.takeOver(old.asks)
     this.folders.takeOver(old.folders)
@@ -238,6 +271,7 @@ export class App {
   private shows(session: SessionInfo | undefined, before?: SessionInfo) {
     // The user went elsewhere: one listed only now does not take the window there.
     this.wanted = undefined
+    this.swarmWaits = false
     this.commands.clear()
     this.complete.close()
     this.composer.shows(session, before)
@@ -333,6 +367,8 @@ export class App {
     // right after hello too, and the window must not wait for ever.
     await this.list().catch(() => {})
     await this.composer.restore()
+    this.draftsRead = true
+    if (this.swarmWaits) this.startSwarm()
     // Dropped again meanwhile: the next connection does it.
     if (drop !== this.drops) return
     await this.session.rejoin()

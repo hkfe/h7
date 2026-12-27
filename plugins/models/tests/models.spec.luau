@@ -40,7 +40,7 @@ describe("a thread that changes its agent while a list is open", function()
 		expect(win.Toasts):toEqual({ meanwhile });
 		(s :: any).Backend = "claude"
 		win:Command("/model")
-		win:Press("2")
+		win:Press("1")
 		expect(s.Model:Get()):toBe("opus");
 		(s :: any).Backend = "codex"
 		win:Press("2")
@@ -67,11 +67,12 @@ describe("/model", function()
 		win:Command("/model")
 		local list = win:Front()
 		expect(list):toMatch("model")
-		expect(list):toMatch("› 3%. sonnet Fast and capable, for everyday tasks %(current%)")
-		expect(list):toMatch("  2%. opus The most capable")
+		expect(list):toMatch("› 2%. sonnet Fast and capable, for everyday tasks %(current%)")
+		expect(list):toMatch("  1%. opus The most capable")
+		expect(list).never:toMatch("default")
 
-		-- 2 picks opus; the effort list follows, on high.
-		win:Press("2")
+		-- 1 picks opus; the effort list follows, on high.
+		win:Press("1")
 		expect(s.Model:Get()):toBe("opus")
 		local efforts = win:Front()
 		expect(efforts):toMatch("effort")
@@ -92,9 +93,7 @@ describe("/model", function()
 		h:Start()
 
 		win:Command("/model")
-		expect(win:Front()):toMatch("› 1%. default The agent's own default %(current%)")
 		win:Press("enter")
-		expect(s.Model:Get()):toBeNil()
 		expect(win:Front()):toMatch("› 1%. default What the CLI picks for the model %(current%)")
 		win:Press("2")
 		expect(s.Effort:Get()):toBe("low")
@@ -135,12 +134,11 @@ describe("/model", function()
 
 		win:Command("/model")
 		local list = win:Front()
-		expect(list):toMatch("  1%. default The agent's own default")
-		expect(list):toMatch("› 2%. gpt%-6%.3 The default %(current%)")
-		expect(list):toMatch("  3%. gpt%-6%.3%-mini Faster")
+		expect(list):toMatch("› 1%. gpt%-6%.3 The default %(current%)")
+		expect(list):toMatch("  2%. gpt%-6%.3%-mini Faster")
 		expect(list).never:toMatch("opus")
 
-		win:Press("3")
+		win:Press("2")
 		expect(s.Model:Get()):toBe("gpt-6.3-mini")
 		expect(win:Front()):toMatch("  3%. high Thinks it through")
 	end)
@@ -176,9 +174,112 @@ describe("/model", function()
 		h:Start()
 
 		win:Command("/model")
-		win:Press("2")
+		win:Press("1")
 		expect(s.Model:Get()):toBe("gpt-6.3")
 		expect(win:Front()):toBe("")
+	end)
+
+	it("opens on the model in use, whatever its id is, and sets nothing when that is chosen", function()
+		local h = H7Test.new()
+		local many = table.clone(CODEX)
+		many.Id = "claude"
+		many.Models = {
+			choice("default", "The recommended model"),
+			choice("claude-opus-5-5", "Opus 5.5, for complex work"),
+			choice("opus", "Opus 5.6 with 1M context"),
+			choice("sonnet[1m]", "For long sessions"),
+			choice("sonnet", "For everyday tasks"),
+			choice("claude-haiku-4-5", "For quick answers"),
+		}
+		h.Backends:Set(many)
+		local s = h:Session({ Cwd = "/work" })
+		local win = h:Window({ Session = s })
+		h:Start()
+
+		-- `sets`: the alias in the list says no version, so enter sets it.
+		local function marks(model: string, row: string?, sets: string?)
+			s:Set("Model", model)
+			win:Command("/model")
+			local list = win:Front()
+			local _, marked = string.gsub(list, "%(current%)", "")
+			expect(marked):toBe(if row then 1 else 0)
+			if row then
+				expect(list):toMatch("› %d%. " .. row .. " [^\n]*%(current%)")
+			else
+				expect(list):toMatch("› 1%. opus")
+			end
+			win:Press("enter")
+			if row then
+				expect(s.Model:Get()):toBe(sets or model)
+			end
+			win:Press("esc")
+		end
+		marks("claude-opus-5-6", "opus")
+		marks("claude-opus-5-6[1m]", "opus")
+		marks("claude-opus-5-6-20260201", "opus")
+		marks("us.anthropic.claude-opus-5-6-20260201-v1:0", "opus")
+		marks("claude-opus-5-5[1m]", "claude%-opus%-5%-5")
+		marks("claude-sonnet-5", "sonnet", "sonnet")
+		marks("claude-sonnet-5[1m]", "sonnet%[1m%]", "sonnet[1m]")
+		marks("haiku", "claude%-haiku%-4%-5", "claude-haiku-4-5")
+		-- Another version than the list has, and none of its families.
+		marks("claude-opus-4-1", nil)
+		marks("claude-haiku-3-5", nil)
+		marks("claude-fable-5", nil)
+		marks("default", nil)
+	end)
+
+	it("moves an old model to the family's alias when the list says no version", function()
+		-- H7's own list, until a `claude` has run.
+		local h = H7Test.new()
+		local s = h:Session({ Cwd = "/work", Model = "claude-opus-4-1" })
+		local win = h:Window({ Session = s })
+		h:Start()
+		win:Command("/model")
+		expect(win:Front()):toMatch("› 1%. opus")
+		win:Press("enter")
+		expect(s.Model:Get()):toBe("opus")
+	end)
+
+	it("sets the first model for a thread that has none yet", function()
+		local h = H7Test.new()
+		local s = h:Session({ Cwd = "/work" })
+		local win = h:Window({ Session = s })
+		h:Start()
+		win:Command("/model")
+		expect(win:Front()):toMatch("› 1%. opus")
+		expect(win:Front()).never:toMatch("current")
+		win:Press("enter")
+		expect(s.Model:Get()):toBe("opus")
+		win:Press("esc")
+		-- Typed, it still goes back to the agent's own.
+		win:Command("/model default")
+		expect(s.Model:Get()):toBe("default")
+	end)
+
+	it("lists the older models under a head of their own, which has no number", function()
+		local h = H7Test.new()
+		local many = table.clone(CODEX)
+		many.Models = {
+			choice("gpt-5.4", "Older"),
+			choice("gpt-6.3", "For hard work"),
+			choice("gpt-5.4-mini", "Older and faster"),
+			choice("gpt-6.3-mini", "Faster"),
+			choice("gpt-5.3-codex", "The last of its kind"),
+		}
+		h.Backends:Set(many)
+		local s = h:Session({ Cwd = "/work", Backend = "codex", Model = "gpt-6.3" })
+		local win = h:Window({ Session = s })
+		h:Start()
+
+		win:Command("/model")
+		expect(win:Front()):toMatch(
+			"1%. gpt%-6%.3 .*2%. gpt%-6%.3%-mini .*3%. gpt%-5%.3%-codex .*   Older   .*4%. gpt%-5%.4 .*5%. gpt%-5%.4%-mini "
+		)
+		win:Press("4")
+		expect(s.Model:Get()):toBe("gpt-5.4")
+		-- No effort is older than another.
+		expect(win:Front()).never:toMatch("Older")
 	end)
 
 	it("asks for a chat first", function()

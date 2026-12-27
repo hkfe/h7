@@ -51,9 +51,7 @@ export function View(props: {
   view: PluginView
   /** What a List is called, for a screen reader. */
   label?: string
-  /** A click on row `id` of the List at `path`; it takes the place of `act`. */
-  choose?: (path: number[], id: string, event: MouseEvent) => void
-  /** What a press or an edit did. Without it, and without `choose`, the view only shows. */
+  /** What a press or an edit did. Without it the view only shows. */
   act?: (did: KeyResult) => void
   /** The longest text a field takes, in UTF-16 units. */
   most?: number
@@ -79,7 +77,6 @@ export function View(props: {
   })
   const hears: Hears = {
     press(path, id, event, twist) {
-      if (props.choose) return props.choose(path, id, event)
       if (!props.act) return
       // Not for a List this one is in as well.
       event.stopPropagation()

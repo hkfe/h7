@@ -9,17 +9,9 @@ import type { App } from "../state/app"
 import { oneLine } from "../view/unseen"
 import { base } from "../view/words"
 import { stepped } from "./keys"
+import { Icon } from "./marks"
 import { shortPath } from "./says"
 import { read } from "./watch"
-
-/** Drawn before the folder's name. */
-function FolderMark() {
-  return (
-    <svg class="folder-mark" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true">
-      <path d="M1.5 11.5v-9h4l1.3 1.7h5.7v7.3z" />
-    </svg>
-  )
-}
 
 /** The folder of the thread shown, or of the next one. */
 export function Folder(props: { app: App }) {
@@ -29,7 +21,7 @@ export function Folder(props: { app: App }) {
     <Show when={cwd()} fallback={<FolderChoice app={props.app} />}>
       {(at) => (
         <span class="folder folder-is" title={oneLine(at())}>
-          <FolderMark />
+          <Icon name="folder" />
           <span class="folder-says">{shortPath(at())}</span>
         </span>
       )}
@@ -141,11 +133,9 @@ function FolderChoice(props: { app: App }) {
             disabled={picking() || busy()}
             onClick={toggle}
           >
-            <FolderMark />
+            <Icon name="folder" />
             <span class="folder-says">{folder() === undefined ? "Choose a folder" : shortPath(folder()!)}</span>
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-              <path d="M2 3.5 5 6.5l3-3" />
-            </svg>
+            <Icon name="fold" small />
           </button>
           <Show when={rows()}>
             {(known) => (

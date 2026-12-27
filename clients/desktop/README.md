@@ -47,13 +47,15 @@ message waits in the box for another Enter, and it says so.
 
 Started without a terminal (Finder, the start menu, a launcher), the app
 knows little of the user's PATH, and nothing of what a shell sets. When it
-then has to start the server, it asks the login shell, for 3 seconds at most,
+then has to start the server, it asks the login shell, for 10 seconds at most,
 and gives the server its PATH and its other variables, as a terminal would:
 `ANTHROPIC_API_KEY`, a proxy, `CLAUDE_CONFIG_DIR`
 (`src-tauri/src/search_path.rs`). They go to that server only, never to the
 page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
 from the system's settings, and the app has the variables set there already;
-those of a PowerShell profile are not read. From a terminal the app keeps what
+those of a PowerShell profile are not read. A shell that does not answer in
+time is said in a line over the thread, with how to try again: the server has
+none of its variables then. From a terminal the app keeps what
 it has. Either way the folders where `claude` is usually found come last.
 The usual folders are there even before anything is installed in them.
 If `claude` is still not found, and `config.toml` names none, a line over the
@@ -69,24 +71,50 @@ a click opens the app, on the thread it was on. From a server that the TUI or a
 build outside an app started they are Terminal's, and a click opens that. On
 Windows and Linux a click does nothing.
 
-The sidebar lists the threads the server holds, as the TUI does, and under
-them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
+The sidebar has the threads the server holds, each in one place: a thread or
+chat in which this app has seen subagents is under "Swarms", the others are
+under "Threads", what waits for you first. The filter there shows all of
+them, those that need you, or this folder's. The row of the open thread says
+how many of its agents are at work (`6 agents`); they are listed on the
+right. The plus beside "Swarms", on a new machine "Start a swarm", opens a
+new thread with the first words of its message in the box, and sends
+nothing. At the bottom, "In progress" lists the threads at work and
+"Archived" the latest 50 stored chats that are not open in H7; both open in
+the place of the threads, and `esc` or their head goes back. H7 has no
+archive of its own: no chat is moved. Your name at the bottom is this
+computer's account's and stays in the window; it opens a menu with the
+server's version, the state of the connection and the keys. The button at
+the top right hides the sidebar, also for the next start; the button in the
+top bar or `ctrl+b` brings it back.
+
+A press on the thread's title in the top bar, or Enter on it, makes it a field:
+Enter or leaving it renames the chat, `esc` does not (`src/state/rename.ts`). It
+is `/rename` of the chats plugin; a name that was not kept is told, and the
+words are back in the field.
+
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title there. An open thread's agent stands under the message
 box, Claude Code too.
 
-While a thread's subagents work, a sidebar on the right lists them, each under
-the one that started it, with what it does and how it went; the agents of a
-workflow are there too. A press shows one's page in the chat's place, and
-"Main agent" is the way back. Many finished ones fold into one line. In a
-window narrower than 1,100 pixels it opens over the chat, with the button
-"Agents" in the top bar, which also brings it back once it was closed.
+While a thread's subagents work, a sidebar on the right lists them, the agents
+of a workflow too: those that need you, that work, that failed since your last
+message and that are finished, each with its tokens and its time. One that
+works is under the one that started it, whose row counts them all (`4 of 9`);
+with more than eight at work the swarms are closed and each has one line. The
+numbers at the top are those of the sections under them. A
+press shows one's page in the chat's place, and "Main agent" is the way back.
+The button with two corners shows all of them as a table in the chat's place, to
+filter and to sort by a column; `esc` or its close button goes back, and from
+an agent opened there `esc` goes back to the table, as it was left. In a
+window narrower than 1,100 pixels (830 while the left sidebar is hidden) it
+opens over the chat, with the button "Agents" in the top bar, which also
+brings it back once it was closed.
 
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
 | `ctrl+n` | the next thread that waits for you |
-| `ctrl+b` | to the list of threads and back; then the arrows and Enter |
+| `ctrl+b` | to the list of threads and back, also when the sidebar is hidden; then the arrows and Enter |
 | `ctrl+1` to `ctrl+9` | a thread by its place in the sidebar |
 | `ctrl+tab`, `ctrl+shift+tab` or `ctrl+pgdn`, `ctrl+pgup` | the next thread, the previous one |
 | `ctrl+t` | the thread's tasks, with the subagents that do them |
@@ -94,7 +122,8 @@ window narrower than 1,100 pixels it opens over the chat, with the button
 | `home`, `end`; `ctrl+home`, `ctrl+end` | the start and the end of the chat |
 | `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
 | `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
-| `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| `esc` | in "In progress" and "Archived": back to the threads |
+| `esc`, `[`, `]` | in a subagent: back (to the tasks or the table of all agents, if it was opened there), the one before, the one after |
 | arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
 | `ctrl+c` | copy what is selected |
@@ -209,8 +238,11 @@ are in no box, the 20 newest stay. An edit of a queued message is not kept.
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
 
 The model's button in the box opens the models plugin's own list, first the
-models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). Only a
-thread has models to list, so on the home screen it starts the thread first. The
+models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It opens
+on the one the thread runs on, which has a tick. Only a
+thread has models to list, so on the home screen it starts the thread first; until
+then it says the model the last new thread got without a choice
+(`src/state/new_model.ts`), as the server knows it only once the agent runs. The
 button runs `/model`, and so does `/model` alone in the text box. The other
 views of H7's own plugins that show here are in `src/state/surfaces.ts`, and
 floats and screens of the user's own plugins all do. Any other float or screen,
@@ -306,11 +338,13 @@ server): a link or script that would take it to another address does nothing,
 and no new window opens (`src-tauri/src/app.rs`, `onNewWindow` in
 `src-tauri/tauri.conf.json`).
 
-The page's other ways out are six commands:
+The page's other ways out are seven commands:
 
 - `pick_folder`: the system's folder picker.
 - `open_link`: opens only http, https and mailto addresses.
 - `zoom`: sizes the window's contents, from 80 to 200 percent.
+- `account_name`: the first name of the account on this computer, for the
+  sidebar; it is sent to no server and not logged.
 - `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
   name each: at most 200, 64 MiB in all, and no other file. Those of windows
   that are gone are taken over up to that; the rest wait for a later window.

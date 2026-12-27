@@ -57,7 +57,7 @@ export function Home(props: { app: App; pickChat: () => void }) {
 
   return (
     <section class="home">
-      <Logo width={208} />
+      <Logo width={91} />
       <Show when={problem()}>
         {(why) => (
           <p class="problem" role="alert">
@@ -95,7 +95,6 @@ export function Home(props: { app: App; pickChat: () => void }) {
                 <Show when={!recent().inFolder && chat.cwd}>
                   <span class="recent-folder">{base(chat.cwd)}</span>
                 </Show>
-                <span class="leader" />
                 <span class="recent-time">{ago(chat.updated_at, now())}</span>
               </button>
             )}

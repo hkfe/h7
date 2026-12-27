@@ -18,12 +18,21 @@ export interface TaskList {
 }
 
 const STATUSES = new Set(["completed", "in_progress"])
-export const MARKS: Record<Agent["state"], Mark> = { running: "working", waiting: "needs", done: "done", failed: "failed" }
+const MARKS: Record<Agent["state"], Mark> = { running: "working", waiting: "needs", done: "done", failed: "failed" }
+
+/** One that was stopped, with its thread or the agent over it, did not go wrong: the server says `failed` of it too. */
+export function wasStopped(agent: Agent): boolean {
+  return agent.state === "failed" && agent.result === "stopped"
+}
+
+export function agentMark(agent: Agent): Mark {
+  return wasStopped(agent) ? "stopped" : MARKS[agent.state]
+}
 
 export function taskList(todos: readonly Todo[], agents: readonly Agent[]): TaskList {
   const rows: TaskRow[] = []
   const placed = new Set<string>()
-  const agentRow = (agent: Agent): TaskRow => ({ kind: "agent", key: `a:${agent.id}`, agent, mark: MARKS[agent.state] })
+  const agentRow = (agent: Agent): TaskRow => ({ kind: "agent", key: `a:${agent.id}`, agent, mark: agentMark(agent) })
   todos.forEach((todo, i) => {
     const status = STATUSES.has(todo.status) ? (todo.status as "completed" | "in_progress") : "pending"
     rows.push({ kind: "todo", key: `todo:${i + 1}`, status, text: (status === "in_progress" && todo.active_form) || todo.content })
