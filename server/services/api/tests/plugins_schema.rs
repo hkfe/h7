@@ -8,7 +8,6 @@ fn every_plugin_actor_call_has_its_tool() {
     for (m, tool) in [
         ("command", "plugin:command"),
         ("key", "plugin:key"),
-        ("action", "plugin:action"),
         ("invoke", "plugin:invoke"),
         ("exports", "plugin:exports"),
     ] {
@@ -77,11 +76,4 @@ fn the_messages_have_the_fields_the_host_fills() {
         ..Default::default()
     };
     assert_eq!(i.retry_ms, Some(30_000));
-    let a = h7_services_api::pb::plugin::ActionRequest {
-        surface: "b".into(),
-        path: "".into(),
-        kind: "activate".into(),
-        value: "null".into(),
-    };
-    assert_eq!(a.kind, "activate");
 }

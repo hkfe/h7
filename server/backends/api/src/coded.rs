@@ -1,12 +1,10 @@
 //! `h7_errors::Coded` for the API backend's errors.
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, INTERNAL};
 
 use crate::engine::ApiError;
 use crate::stream::StreamError;
 use crate::transport::HttpError;
-
-const INTERNAL: Code = Code::new("h7/internal");
 
 fn typed(text: &'static str) -> Code {
     Code::parse(text).unwrap_or(INTERNAL)
