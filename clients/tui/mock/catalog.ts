@@ -7,7 +7,7 @@
 // the server answers them: by writing the tree. Never shipped.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
-import { Address, type Prop } from "@h7/client"
+import { Address, modelSegment, type Prop } from "@h7/client"
 import { type Command, CommandSchema, OptionKind, OptionSchema, SelectReplySchema, SelectRequestSchema, SetReplySchema, SetRequestSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { FakeGateway } from "@h7/client/testing"
 
@@ -106,7 +106,9 @@ export class MockCatalog {
     const providers = [...new Set(models.map((m) => m.provider))]
     providers.forEach((p, order) => c.write(`${CATALOG}/provider/${p}`, "Provider", { label: p, enabled: true, order }))
     models.forEach((m, order) =>
-      c.write(`${CATALOG}/provider/${m.provider}/model/${m.id}`, "Model", {
+      // As the server writes it: the address ends in the id encoded, the id prop holds it as is.
+      c.write(`${CATALOG}/provider/${m.provider}/model/${modelSegment(m.id)}`, "Model", {
+        id: m.id,
         label: m.label,
         help: m.help ?? "",
         default: order === 0,

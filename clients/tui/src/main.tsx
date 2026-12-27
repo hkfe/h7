@@ -1,4 +1,4 @@
-// `h7`: the terminal UI. It attaches to h7-server, starting it if needed.
+// `h7`: the terminal UI. It links to the home's H7 0.6 server over the SDK, starting it if needed.
 // On H7 0.6.0 the window is a paired client of the node, over the SDK.
 
 import { H7Error } from "@h7/client"
@@ -10,14 +10,14 @@ import { dirname, join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { runBug, runServer } from "./bug"
-import { h7Home, serverAddress } from "./connection/address"
-import { CLIENT_VERSION } from "./connection/client"
+import { h7Home } from "./connection/address"
+import { CLIENT_VERSION } from "./version"
 import { shellEnv } from "./connection/env"
 import type { Server } from "./connection/port"
 import { refusalText } from "./connection/refused"
 import { endpointFor, endpointListens, openSdk } from "./connection/sdk/identity"
 import { type Started, startDetached } from "./connection/start"
-import { stopAny } from "./connection/stop"
+import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
@@ -159,7 +159,6 @@ async function play(argv: string[]) {
   if (typeof ground === "number") return process.exit(ground)
   const crashHome = enterPlayground(ground)
   process.chdir(ground.folder)
-  const address = serverAddress(ground.home)
   // enterPlayground set H7_HOME: the endpoint is the playground's own.
   const endpoint = endpointFor(ground.home)
   let started: Started | undefined
@@ -167,7 +166,7 @@ async function play(argv: string[]) {
   // start (`main`) and a signal all end the playground, once.
   const end = once(() =>
     endPlayground(ground, {
-      stop: () => stopAny(ground.home, address),
+      stop: () => stopServer(ground.home),
       listening: () => endpointListens(endpoint),
       kill: () => killStarted(started, (ms) => Bun.sleep(ms)),
       remove: () => {
@@ -187,9 +186,8 @@ async function play(argv: string[]) {
 }
 
 async function stop(args: Extract<Args, { kind: "stop" }>) {
-  const address = serverAddress(h7Home())
-  // A 0.6 server on this home first, then a 0.5 one; --when-idle stays 0.5's (Plan 12 Decision 10).
-  const { code, text } = args.whenIdle ? await stopWhenIdle(address, args.update) : await stopAny(h7Home(), address)
+  // The home's 0.6 server; --when-idle waits until no thread runs a turn or waits for an answer.
+  const { code, text } = args.whenIdle ? await stopWhenIdle(h7Home(), args.update) : await stopServer(h7Home())
   if (code === 0) {
     if (text) console.log(text)
     return

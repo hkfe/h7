@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use h7_kernel::{Address, MsgId};
 use h7_services_api::catalog::{self, CatalogService};
-use h7_services_api::catalog_rules::{OptionFault, Place, partition_options, resolve_selection};
+use h7_services_api::catalog_rules::{
+    OptionFault, Place, model_segment, partition_options, resolve_selection,
+};
 use h7_services_api::errors::CatalogError;
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
@@ -244,7 +246,9 @@ impl Catalog {
     }
 
     /// A backend's whole report for one provider: its state, models and
-    /// commands. Models whose id cannot end an address, repeated models and
+    /// commands. A model's node ends in its id encoded by
+    /// `catalog_rules::model_segment` (so `opus[1m]` is kept). Models with
+    /// an empty id, an id too long once encoded, repeated models and
     /// malformed options are left out with a warning; commands get the
     /// source `skill:<id>`, options `provider:<id>`.
     pub async fn offer_provider(&self, mut p: c::ProviderSetEvent) -> Result<(), ServiceError> {
@@ -266,11 +270,12 @@ impl Catalog {
         let mut has_default = false;
         let mut models = Vec::with_capacity(p.models.len());
         for mut m in std::mem::take(&mut p.models) {
-            if self.log.child("model", &m.id).is_err() || !ids.insert(m.id.clone()) {
+            let fits = !m.id.is_empty() && self.log.child("model", &model_segment(&m.id)).is_ok();
+            if !fits || !ids.insert(m.id.clone()) {
                 tracing::warn!(
                     code = "h7/catalog_bad_value",
                     provider = %p.id,
-                    "model {:?} is left out: its id is repeated or cannot end an address",
+                    "model {:?} is left out: its id is empty, repeated or too long for an address",
                     m.id
                 );
                 continue;

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use h7_kernel::{Address, LogEntry};
+use h7_services_api::catalog_rules::model_segment;
 use h7_services_api::pb::catalog as c;
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
@@ -20,11 +21,12 @@ pub const KINDS: [&str; 5] = [
     "catalog.selected",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 1;
+pub const RULES: u32 = 2;
 
 /// Writes `catalog/main` (its `commands` and `settings` lists), the
 /// `provider/<id>` and `model/<m>` nodes under it, and each thread's
-/// `selection/current`.
+/// `selection/current`. `<m>` is the model id encoded by
+/// `catalog_rules::model_segment`; the real id is the Model's `id` prop.
 pub struct CatalogDeriver;
 
 fn decode<M: Message + Default>(e: &LogEntry) -> Result<M, DeriveError> {
@@ -56,7 +58,8 @@ fn provider(tx: &mut Tx<'_>, owner: &Address, p: &c::ProviderSetEvent) -> Result
     }
     tx.set(&node, "order", u64::from(p.order));
     for (order, m) in (0u64..).zip(&p.models) {
-        let model = child(&node, "model", &m.id)?;
+        let model = child(&node, "model", &model_segment(&m.id))?;
+        tx.set(&model, "id", m.id.clone());
         tx.set(&model, "label", m.label.clone());
         tx.set(&model, "help", m.help.clone());
         tx.set(&model, "options", list(&m.options));

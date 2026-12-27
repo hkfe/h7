@@ -23,7 +23,8 @@
 //! image holds all of P (I1), verify, not count as a bad log, and recover
 //! the same head without its `.idx`. The next write must leave exactly the
 //! recovered prefix plus the new frame, keep the cut bytes in a new
-//! `.torn-<off>[-n]` file and never touch an older one.
+//! `.torn-<off>[-n]` file (unless they are the start of that same write,
+//! which then holds them) and never touch an older one.
 //!
 //! A clean image (P intact, then a prefix of F's bytes, then zeros or
 //! nothing: what an in-order writeback can leave) must always recover. An
@@ -435,14 +436,22 @@ fn check(r: &Reference, img: &Image, x: Expect, every: u64, ctx: &str) -> Option
             assert_eq!(after.get(name), Some(bytes), "{ctx}: {name} changed");
         }
         let added: Vec<_> = after.keys().filter(|k| !before.contains_key(*k)).collect();
-        if torn {
+        // Cut bytes that are the start of what the write puts at `cut_at`
+        // (an earlier try of the same frames: a repeated crash, or a torn
+        // header of this thread) are written over in place and lose
+        // nothing, so they get no copy (`frame::write_frames`).
+        let cut = img
+            .log
+            .as_deref()
+            .map_or(&[][..], |l| &l[cut_at.min(l.len())..]);
+        let rewritten = log[cut_at..].starts_with(cut);
+        if torn && !rewritten {
             let mut n = 0;
             while before.contains_key(&torn_name(cut_at as u64, n)) {
                 n += 1;
             }
             let want = torn_name(cut_at as u64, n);
             assert_eq!(added, [&want], "{ctx}: torn copy name");
-            let cut = &img.log.as_ref().unwrap()[cut_at..];
             assert_eq!(after[&want], cut, "{ctx}: torn copy bytes");
         } else {
             assert!(added.is_empty(), "{ctx}: {added:?}");
@@ -488,9 +497,13 @@ fn check_repeat(next: &Next, cut: usize, zero: bool, every: u64, ctx: &str) {
         every,
         &format!("{ctx} / repeat k={k} zero={zero}"),
     ) {
-        // And once more, at the same offset: a third copy name.
+        // And once more, at the same offset: a third copy name. The torn
+        // byte differs from the frame's first byte, so it is not an earlier
+        // try of the same write and must be kept.
+        let mut log = n2.reference.log[..n2.p_len + 1].to_vec();
+        log[n2.p_len] ^= 0xff;
         let img = Image {
-            log: Some(n2.reference.log[..n2.p_len + 1].to_vec()),
+            log: Some(log),
             idx: n2.idx.clone(),
             torn: n2.torn.clone().into_iter().collect(),
         };

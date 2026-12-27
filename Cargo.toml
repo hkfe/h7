@@ -24,6 +24,7 @@ members = [
     "server/services/api",
     "server/services/e2e",
     "server/services/host",
+    "server/services/impl/secrets",
     "server/services/impl/catalog",
     "server/services/impl/net",
     "server/services/impl/threads",

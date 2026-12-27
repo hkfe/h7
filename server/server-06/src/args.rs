@@ -29,6 +29,11 @@ pub enum Command {
         home: Option<PathBuf>,
         name: String,
     },
+    /// `--self-test <dir>`: serves `<dir>/home` on a pipe of its own, dials
+    /// it, stops (the updater's check of a new build).
+    SelfTest {
+        dir: PathBuf,
+    },
     /// `wire dump`: frames from a capture file or stdin to JSON lines.
     WireDump {
         opts: crate::wiredump::DumpOptions,
@@ -47,7 +52,8 @@ usage:
   h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
   h7-server wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
-                                         ProtoWire frames (file or stdin) as JSON lines";
+                                         ProtoWire frames (file or stdin) as JSON lines
+  h7-server --self-test <dir>            serve <dir>/home on a pipe of its own, dial it, stop";
 
 fn usage(why: impl Into<String>) -> ServerError {
     ServerError::Usage(why.into())
@@ -72,6 +78,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
     match first.as_str() {
         "--help" | "-h" | "help" => Ok(Command::Help),
         "--version" | "-V" => Ok(Command::Version),
+        "--self-test" => match rest {
+            [dir] => Ok(Command::SelfTest {
+                dir: PathBuf::from(dir),
+            }),
+            _ => Err(usage("--self-test takes one folder")),
+        },
         "serve" => serve_args(rest),
         flag if flag.starts_with("--") => serve_args(&args),
         "check" => Ok(Command::Check {

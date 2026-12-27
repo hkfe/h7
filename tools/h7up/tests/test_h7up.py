@@ -318,7 +318,7 @@ class Case(unittest.TestCase):
 
 
 class InstallTest(Case):
-    def test_install_builds_links_records_and_seeds(self):
+    def test_install_builds_links_and_records(self):
         w = self.w
         self.assertEqual(w.install("--yes"), 0, w.text())
         name = f"0.2.0-{w.head()[:7]}"
@@ -331,8 +331,6 @@ class InstallTest(Case):
         self.assertEqual(Path(state["clone"]), w.clone.resolve())
         self.assertEqual((state["branch"], state["commit"], state["version"]), ("main", w.head(), "0.2.0"))
         self.assertEqual((state["current"], state["previous"]), (name, []))
-        self.assertIn(f"h7-server seed {name}", w.log_lines())
-        self.assertIn("default plugins: installed motion", w.out)
         # The home is not ~/.h7: the launchers carry it.
         if WINDOWS:
             shim = (w.home / "bin" / "h7.cmd").read_text()
@@ -534,7 +532,7 @@ class UpdateTest(Case):
         self.assertEqual(w.versions(), sorted([self.first, name]))
         # The new h7 stops the server once every thread is idle.
         self.assertEqual(
-            w.log_lines(), ["build two", f"h7 stop --when-idle --update {name} {name}", f"h7-server seed {name}"]
+            w.log_lines(), ["build two", f"h7 stop --when-idle --update {name} {name}"]
         )
         self.assertEqual(w.server.read_text(), "gone")
         state = w.state()
@@ -1951,8 +1949,7 @@ class PiecesTest(unittest.TestCase):
 
 class InstallScriptTest(unittest.TestCase):
     """``python install.py`` as the user runs it, with the real System and
-    a stub build; the placeholder h7-server cannot run, so seeding only
-    warns."""
+    a stub build."""
 
     def test_install_py(self):
         with tempfile.TemporaryDirectory() as tmp:
