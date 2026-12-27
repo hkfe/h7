@@ -68,7 +68,7 @@ pub struct Options {
 }
 
 /// The capabilities the TUI declares (`CAPS` in
-/// `clients/tui/src/connection/declare.ts`): no request lanes.
+/// `clients/tui/snap/v05/declare.ts`): no request lanes.
 pub const TUI_CAPS: &[&str] = &[
     "ui.screen",
     "ui.keys",
@@ -1207,7 +1207,7 @@ mod tests {
         }
         // The same list as the TUI's `CAPS`.
         let declare = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../clients/tui/src/connection/declare.ts");
+            .join("../../clients/tui/snap/v05/declare.ts");
         let text = fs::read_to_string(declare).unwrap();
         let line = (text.lines())
             .find_map(|l| l.strip_prefix("export const CAPS = "))

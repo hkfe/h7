@@ -155,7 +155,7 @@ GROUPS = {
         ".gitattributes",
         "clients/tui/src/protocol.ts",
         "clients/desktop/src/protocol.ts",
-        "clients/tui/src/connection/declare.ts",
+        "clients/tui/snap/v05/declare.ts",
         "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
         "apis/*",
@@ -438,7 +438,7 @@ NO_JOB = [
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the
 # default plugins, listed in plugins/registry.toml. e2e drives their commands
-# and keys (clients/tui/test/server.e2e.test.ts), and the desktop's tests and
+# and keys (clients/tui/test/snap.e2e.test.ts), and the desktop's tests and
 # smoke run wait for the status plugin's segment.
 SEEDED_KEYS = ("luau", "snap", "qa", "e2e", "desktop")
 

@@ -10,7 +10,6 @@ import { join } from "node:path"
 import { H7Error } from "@h7/client"
 
 import { MockServer } from "../mock/server"
-import { Client } from "../src/connection/client"
 import { type Request, ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
 import { nodeFile, prepareClient } from "../src/connection/sdk/identity"
@@ -20,7 +19,7 @@ import { App } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { busyLines, type IdleServer, stopWhenIdle, waitIdleAndStop } from "../src/update"
 import { plain } from "../src/view/text"
-import { demo, freshAddress, waitFor } from "./helpers"
+import { demo, waitFor } from "./helpers"
 
 const thread = (over: Partial<SessionInfo>): SessionInfo => ({
   session_id: "s1",
@@ -90,20 +89,19 @@ test("an idle server stops at once, and an older one that does not know update_r
 })
 
 test("a window says an update is ready while h7 update waits, and stops saying it when the updater goes", async () => {
-  const address = freshAddress()
   const server = new MockServer(demo)
-  await server.listen(address)
-  const window = await Client.connect(address)
+  await server.listen()
+  const window = await server.connect()
   const app = new App(window, { cwd: "/work/demo", version: "0.1.0", clipboard: async () => undefined })
   try {
     await app.open()
     expect(plain(statusLine(app, 100))).not.toContain("ready")
-    const updater = await Client.connectAny(address)
+    const updater = await server.connect()
     await updater.request({ type: "server.update_ready", version: "0.5.1" })
     await waitFor(() => app.updateReady === "0.5.1", "update_ready")
     expect(plain(statusLine(app, 100))).toContain("update 0.5.1 ready, switches when idle")
     // A window that comes while it waits hears it too.
-    const late = await Client.connect(address)
+    const late = await server.connect()
     const heard: (string | undefined)[] = []
     await waitFor(() => late.updateReady === "0.5.1", "update_ready after hello")
     late.onUpdate((version) => heard.push(version))

@@ -89,7 +89,7 @@ EXTRA = {
     "protocol/conformance/*": ["h7-qa"],
     # h7-qa's golden clients declare the TUI's capabilities (a test
     # checks the list against it).
-    "clients/tui/src/connection/declare.ts": ["h7-qa"],
+    "clients/tui/snap/v05/declare.ts": ["h7-qa"],
     # h7-backend-claude's scenarios test checks backend.toml's
     # checked_version against this README's "Last drift check" line.
     "server/h7-claude/tests/fixtures/README.md": ["h7-backend-claude"],

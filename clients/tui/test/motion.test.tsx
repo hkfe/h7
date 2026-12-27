@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "bun:test"
 import { ManualClock } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 
-import type { EventMessage, UiMessage } from "../src/connection/client"
+import type { EventMessage, UiMessage } from "../src/connection/port"
 import type { Anim, Transition, UiPiece } from "../src/protocol"
 import { App, type Server } from "../src/state/app"
 import { Blends, cellsOf } from "../src/view/blend"
