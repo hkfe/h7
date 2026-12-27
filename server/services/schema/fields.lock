@@ -2127,12 +2127,12 @@ urgency = "string?"
 [messages."h7.svc.plugin.ActionReply".retired]
 
 [messages."h7.svc.plugin.ActionRequest".live]
+
+[messages."h7.svc.plugin.ActionRequest".retired]
 kind = 3
 path = 2
 surface = 1
 value = 4
-
-[messages."h7.svc.plugin.ActionRequest".retired]
 
 [messages."h7.svc.plugin.ActionRequest".types]
 kind = "string"
@@ -4165,29 +4165,29 @@ entries = 1
 entries = "map<string, Value>"
 
 [messages."h7.svc.tree.ViewNode".live]
-body = 2
-title = 1
 
 [messages."h7.svc.tree.ViewNode".retired]
+body = 2
+title = 1
 
 [messages."h7.svc.tree.ViewNode".types]
 body = "Value"
 title = "string"
 
 [messages."h7.svc.tree.ViewRemovedEvent".live]
-surface = 1
 
 [messages."h7.svc.tree.ViewRemovedEvent".retired]
+surface = 1
 
 [messages."h7.svc.tree.ViewRemovedEvent".types]
 surface = "string"
 
 [messages."h7.svc.tree.ViewSetEvent".live]
+
+[messages."h7.svc.tree.ViewSetEvent".retired]
 body = 3
 surface = 1
 title = 2
-
-[messages."h7.svc.tree.ViewSetEvent".retired]
 
 [messages."h7.svc.tree.ViewSetEvent".types]
 body = "Value?"
@@ -4195,10 +4195,10 @@ surface = "string"
 title = "string"
 
 [messages."h7.svc.tree.ViewView".live]
-body = 2
-title = 1
 
 [messages."h7.svc.tree.ViewView".retired]
+body = 2
+title = 1
 
 [messages."h7.svc.tree.ViewView".types]
 body = "Value"

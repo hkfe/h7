@@ -21,6 +21,13 @@ use crate::{Conn, Transport, WireConfig, WireError};
 /// Decides which peers may link (Plan 4's keyring plugs in here).
 pub type AdmitFn = Arc<dyn Fn(&Peer) -> bool + Send + Sync>;
 
+/// Told when a peer's connection ends: closed by the peer, failed,
+/// severed, or replaced by a newer connection. The peer may link again,
+/// and its delivery state is kept. It runs on the peer's task before the
+/// next connection delivers anything, so keep it short. The server ends a
+/// client's gateway session here (`Gateway::client_gone`).
+pub type LinkDownFn = Arc<dyn Fn(&Peer) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct NodeConfig {
     /// This node's address, `h7://owner/node`.
@@ -32,6 +39,8 @@ pub struct NodeConfig {
     /// Decides which peers may link, for example
     /// `move |p| keyring.admits(&p.key, p.kind)`.
     pub admit: AdmitFn,
+    /// See [`LinkDownFn`]. `None`: nobody is told.
+    pub on_link_down: Option<LinkDownFn>,
 }
 
 impl NodeConfig {
@@ -45,6 +54,7 @@ impl NodeConfig {
             features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
             required: Vec::new(),
             admit,
+            on_link_down: None,
         }
     }
 }
@@ -416,6 +426,7 @@ impl WireNode {
                 }
                 Switch::To(newer) => {
                     self.close_later(conn);
+                    self.link_down(&peer);
                     next = Some(newer);
                     continue;
                 }
@@ -425,6 +436,13 @@ impl WireNode {
                 }
             }
             *lock(&live) = None;
+            self.link_down(&peer);
+        }
+    }
+
+    fn link_down(&self, peer: &Peer) {
+        if let Some(f) = &self.0.cfg.on_link_down {
+            f(peer);
         }
     }
 
