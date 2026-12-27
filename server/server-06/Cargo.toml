@@ -29,6 +29,8 @@ h7-gateway = { path = "../gateway" }
 h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 h7-placement = { path = "../placement" }
+h7-plugins-host = { path = "../plugins/host" }
+h7-plugins-runtime = { path = "../plugins/runtime" }
 h7-services-api = { path = "../services/api" }
 h7-services-host = { path = "../services/host" }
 h7-statetree = { path = "../statetree" }
@@ -46,6 +48,7 @@ h7-warden = { path = "../warden" }
 h7-wire = { path = "../wire" }
 hex.workspace = true
 prost.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

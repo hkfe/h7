@@ -23,6 +23,7 @@ members = [
     "server/plugins/runtime",
     "server/plugins/host",
     "server/services/api",
+    "server/services/e2e",
     "server/services/host",
     "server/services/impl/catalog",
     "server/services/impl/net",
