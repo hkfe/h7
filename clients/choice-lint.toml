@@ -8,10 +8,10 @@
 # matches anything prints a warning: delete it then.
 
 [[allow]]
-file = "clients/tui/src/protocol.ts"
+file = "clients/tui/src/model.ts"
 category = "command"
 values = ["resume", "help", "quit"]
-reason = "0.5 TUI script action names (the Action union), not commands; the tui track replaces this file"
+reason = "TUI model: 0.5 script action names (the Action union), not commands"
 
 [[allow]]
 file = "clients/tui/src/state/app.ts"

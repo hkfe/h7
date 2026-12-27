@@ -12,7 +12,7 @@ import { type Command, CommandSchema, OptionKind, OptionSchema, SelectReplySchem
 import { FakeGateway } from "@h7/client/testing"
 
 import type { CatalogPick } from "../src/connection/port"
-import type { Command as ScriptCommand } from "../src/protocol"
+import type { Command as ScriptCommand } from "../src/model"
 
 /** The machine the mock's threads and catalog live on. */
 export const MOCK_NODE = "h7://you/mock"

@@ -3,7 +3,7 @@
 
 import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
 
-import type { Event, SessionInfo, SessionResult } from "../../protocol"
+import type { Event, SessionInfo, SessionResult } from "../../model"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"

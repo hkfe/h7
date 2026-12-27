@@ -1,7 +1,7 @@
 // Styled text as the TUI draws it: lines of spans, measured in terminal
 // columns, wrapped to a width. Nothing here knows about OpenTUI.
 
-import type { Anim } from "../protocol"
+import type { Anim } from "../model"
 
 /**
  * A colour: a palette name (`accent`, `t3`, `user_bg`, ...), a `#rrggbb`,

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { withView } from "../mock/view"
-import type { Event, ToolKind } from "../src/protocol"
+import type { Event, ToolKind } from "../src/model"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
 import { cellsOf } from "../src/view/blend"

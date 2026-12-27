@@ -6,7 +6,7 @@
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Event } from "../../protocol"
+import type { Event } from "../../model"
 import type { Decoders, LogRecord } from "./types"
 
 type Model = Record<string, unknown>

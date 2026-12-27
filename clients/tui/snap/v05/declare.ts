@@ -4,7 +4,7 @@
 
 import { randomBytes } from "node:crypto"
 
-import type { ClientDeclaration, ClientKind, Platform, ViewCaps } from "../../src/protocol"
+import type { ClientDeclaration, ClientKind, Platform, ViewCaps } from "./wire"
 import { COMPONENT_NAMES } from "../../src/view/components"
 
 /** What this client understands. Not lanes yet: the app relies on its requests running in the order it sent them (a mode change before a send). */

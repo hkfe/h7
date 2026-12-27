@@ -54,7 +54,7 @@ PATHS = [
     # Read by Rust tests from the TUI's folder.
     ("clients/tui/snap/v05/declare.ts", {"tui", "e2e", "snap", "rust"}),
     ("clients/tui/src/connection/env.ts", {"tui", "e2e", "snap", "rust"}),
-    ("clients/tui/src/protocol.ts", {"tui", "e2e", "snap", "rust"}),
+    ("clients/tui/src/model.ts", {"tui", "e2e", "snap"}),
     ("clients/tui/src/view/app.tsx", {"tui", "e2e", "snap"}),
     ("clients/tui/snap/golden/chats/fork.scene.ts", {"tui", "e2e", "snap"}),
     ("clients/tui/src/view/palette.ts", {"tui", "e2e", "snap", "python"}),

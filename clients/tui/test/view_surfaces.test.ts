@@ -8,7 +8,7 @@ import { expect, test } from "bun:test"
 
 import { WINDOW_MS } from "../src/input/burst"
 import { char } from "../src/input/key"
-import type { UiPiece, ViewNode, ViewSurface } from "../src/protocol"
+import type { UiPiece, ViewNode, ViewSurface } from "../src/model"
 import { CHORD_MS, GUARD_MS, keyReserved } from "../src/state/app"
 import { Questions } from "../src/state/questions"
 import { frameText, screen } from "../src/ui/screen"

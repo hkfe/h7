@@ -54,8 +54,8 @@ under server/ names (`plugins/<name>`) also runs `rust`.
 
 The desktop app (clients/desktop/) is a Cargo workspace of its own with a
 job of its own: a change to it alone runs `desktop`, not the Rust, TUI and
-e2e jobs. The two files generated into it are checked where the TUI's are
-(protocol.ts from `rust`, components.ts from `python` and `apis`).
+e2e jobs. The two files generated into it are checked by `rust`
+(protocol.ts) and by `python` and `apis` (components.ts).
 
 Zones. The 0.5 app jobs (e2e, qa, snap, luau) build and drive h7-server,
 fake-claude, h7-qa and h7-snap. On a pull request a file under a
@@ -141,8 +141,8 @@ RUST_INPUTS = [
 GROUPS = {
     # The server reads tools/h7pkg (pkg.rs) and embeds
     # tools/plugin-toolchain* (toolchain.rs) and its tests read
-    # .gitattributes, and h7-protocol checks the TUI's and the desktop's
-    # generated protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
+    # .gitattributes, and h7-protocol checks the desktop's generated
+    # protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
     # Plugins are not here: their gates are `plugins`, and
     # plan() adds the ones the server embeds or its tests read.
     # h7-qa checks its golden clients declare the TUI's capabilities.
@@ -153,7 +153,6 @@ GROUPS = {
         "tools/h7pkg/*",
         "tools/plugin-toolchain*",
         ".gitattributes",
-        "clients/tui/src/protocol.ts",
         "clients/desktop/src/protocol.ts",
         "clients/tui/snap/v05/declare.ts",
         "clients/tui/src/connection/env.ts",

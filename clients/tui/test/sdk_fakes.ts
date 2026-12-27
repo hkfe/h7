@@ -8,7 +8,7 @@ import { FakeGateway } from "@h7/client/testing"
 
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 
 export const NODE = Address.parse("h7://you/laptop")

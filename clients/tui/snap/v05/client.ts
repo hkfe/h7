@@ -8,15 +8,8 @@
 import { randomBytes } from "node:crypto"
 import { connect, type Socket } from "node:net"
 
-import {
-  type ClientKind,
-  type ClientMessage,
-  type Event,
-  MIN_PROTOCOL,
-  PROTOCOL,
-  type ServerMessage,
-  type SessionResult,
-} from "../../src/protocol"
+import type { Event, SessionResult } from "../../src/model"
+import { type ClientKind, MIN_PROTOCOL, PROTOCOL, type WireClientMessage as ClientMessage, type WireServerMessage as ServerMessage } from "./wire"
 import {
   type Attached,
   type ChatsChangedMessage,

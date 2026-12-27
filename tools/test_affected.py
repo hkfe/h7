@@ -226,7 +226,6 @@ class ExtraTest(unittest.TestCase):
                     "h7-server",
                 ],
             ),
-            ("clients/tui/src/protocol.ts", ["h7-protocol"]),
             ("clients/desktop/src/protocol.ts", ["h7-protocol"]),
             ("plugins/motion/init.luau", ["h7-lua", "h7-manifest", "h7-server"]),
             ("tools/h7pkg/core.py", ["h7-manifest", "h7-server"]),
