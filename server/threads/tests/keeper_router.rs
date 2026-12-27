@@ -125,7 +125,12 @@ async fn a_busy_advert_is_dropped_and_a_busy_cool_is_sent_again() {
         threads,
     );
 
-    let actions = KernelActions::new(kernel.clone(), Arc::new(NullStore), home(), Grant::None);
+    let actions = KernelActions::new(
+        kernel.clone(),
+        Arc::new(NullStore),
+        home(),
+        Arc::new(Grant::None),
+    );
     let thread: Address = "h7://you/laptop/thread/t1".parse().unwrap();
     // The first of each is held in its actor; the rest find a full mailbox.
     for at in 0..5 {

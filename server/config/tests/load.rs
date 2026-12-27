@@ -215,11 +215,27 @@ fn a_config_path_that_cannot_be_read_is_an_error_naming_it() {
     assert!(Config::load_with(home.path(), vars(&[]), HOST).is_err());
 }
 
+/// A bad value, an empty one (not unset) and one that tries to set a
+/// second key all name the variable.
 #[test]
-fn an_empty_value_is_a_bad_value_not_unset() {
+fn a_bad_variable_value_names_the_variable() {
     let home = tempfile::tempdir().unwrap();
-    let e = Config::load_with(home.path(), vars(&[("H7_LIMITS_MAILBOX", "")]), HOST).unwrap_err();
-    assert!(e.to_string().contains("H7_LIMITS_MAILBOX"), "{e}");
+    for (name, value) in [
+        ("H7_LIMITS_MAILBOX", ""),
+        ("H7_LIMITS_MAILBOX", "0"),
+        ("H7_LIMITS_MAILBOX", "lots"),
+        ("H7_LIMITS_MAILBOX", "1\nlog_files = 2"),
+        ("H7_LIMITS_", "1"),
+        ("H7_ISOLATION_DEFAULT", "I4"),
+        ("H7_ISOLATION_MAX", "strict"),
+    ] {
+        let e = Config::load_with(home.path(), vars(&[(name, value)]), HOST).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with(&format!("environment variable {name}")),
+            "{name}={value:?}: {e}"
+        );
+    }
 }
 
 // Windows variable names are case-insensitive, and `vars_os` keeps the
@@ -244,4 +260,44 @@ fn the_real_environment_and_ram_size_load() {
         .filter(|(k, _)| !k.to_string_lossy().to_ascii_uppercase().starts_with("H7_"));
     let config = Config::load_with(home.path(), others, Host::detect()).unwrap();
     assert!(config.limits().hot_memory_mb >= 256);
+}
+
+/// The error and every source under it, as text.
+fn chain(e: &ConfigError) -> String {
+    let mut out = e.to_string();
+    let mut next = std::error::Error::source(e);
+    while let Some(s) = next {
+        out.push_str("\n<- ");
+        out.push_str(&s.to_string());
+        next = s.source();
+    }
+    out
+}
+
+fn mentions_line(text: &str, n: usize) -> bool {
+    text.contains(&format!("line {n},")) || text.contains(&format!("line {n}\n"))
+}
+
+/// A bad key or type in `[limits]` or `[isolation]` names the line it is
+/// on, in an inline layer and in a file.
+#[test]
+fn a_shape_error_names_its_line() {
+    for (text, line) in [
+        ("[limits]\nmailbox = 3\nmailboxes = 3\n", 3),
+        ("# c\n[isolation]\n\ndefault = \"I9\"", 4),
+        ("[ui]\nx = 1\n[limits]\nhot_memory_mb = \"lots\"", 4),
+        ("[limits]\nrate = 5\n[isolation]\nmax = \"I1\"", 2),
+    ] {
+        let e = Layer::inline("t", text).unwrap_err();
+        assert!(matches!(e, ConfigError::Shape { .. }), "{e:?}");
+        assert!(mentions_line(&chain(&e), line), "{text:?}: {}", chain(&e));
+    }
+    let home = home_with("[limits]\n\n  warm_threads = -1\n");
+    let path = config_path(home.path());
+    let e = Layer::file(&path).unwrap_err();
+    assert!(
+        matches!(&e, ConfigError::Shape { at: Source::File(p), section: "limits", .. } if *p == path),
+        "{e:?}"
+    );
+    assert!(mentions_line(&chain(&e), 3), "{}", chain(&e));
 }

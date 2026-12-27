@@ -11,18 +11,11 @@
 
 mod props;
 
+use h7_test_support::cases;
 use proptest::prelude::*;
 use proptest::test_runner::Config;
 
 use props::{LogOp, SpanOp};
-
-/// The case count: `PROPTEST_CASES` when it is set, else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
 
 fn address() -> impl Strategy<Value = String> {
     prop_oneof![

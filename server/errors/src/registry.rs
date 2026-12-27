@@ -65,7 +65,7 @@ impl ErrorSpec {
 pub const REGISTRY_INVALID: Code = Code::new("h7/registry_invalid");
 
 /// `h7/internal`: a state H7 should never reach.
-const INTERNAL: Code = Code::new("h7/internal");
+pub const INTERNAL: Code = Code::new("h7/internal");
 
 /// H7's own base errors, until the generator emits the schema's list.
 ///
@@ -1151,6 +1151,18 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A plugin used a service it did not declare",
         next: "add it under [services] in plugin.toml",
         doc: "h7:GetService names a service the plugin's manifest does not list.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/service_unknown"),
+        title: "A plugin declares a service this H7 does not have",
+        next: "remove it from [services] in plugin.toml, or update H7",
+        doc: "A key under [services] in plugin.toml names no service in this H7's schema.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/service_version"),
+        title: "A plugin asks for a service version this H7 does not have",
+        next: "change the range in plugin.toml, or update H7",
+        doc: "The version range under [services] does not match the version of that service this H7 serves.",
     },
     ErrorSpec {
         code: Code::new("h7/stream_overrun"),
