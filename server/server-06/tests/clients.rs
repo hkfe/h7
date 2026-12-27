@@ -104,6 +104,7 @@ fn bodies_encode_wire_and_framing_values_only() {
     );
     let r = Reply {
         result: Some(ReplyResult::Ok(vec![1, 2])),
+        ..Default::default()
     };
     assert_eq!(
         encode_body(&Body::local(r.clone())).unwrap(),
@@ -164,7 +165,7 @@ impl Behaviour for Probe {
 #[tokio::test]
 async fn the_server_link_is_the_router() {
     let home = tempfile::tempdir().unwrap();
-    let store = h7_store::Store::open(h7_store::StoreConfig::new(home.path())).unwrap();
+    let store = h7_store::store::Store::open(h7_store::StoreConfig::new(home.path())).unwrap();
     let kernel = Kernel::start(KernelConfig::new(
         Arc::new(store.logs().clone()),
         Arc::new(AllowAll),
