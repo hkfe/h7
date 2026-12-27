@@ -368,7 +368,14 @@ impl Mirror {
         }
     }
 
-    /// Ends every open child with the parent's turn.
+    /// Ends every child still open, as the engine that ran them is gone.
+    pub fn end_all(&mut self, status: SubagentStatus) -> Vec<Routed> {
+        let mut out = Vec::new();
+        self.end_open(status, &mut out);
+        out
+    }
+
+    /// Ends every open child, each with no result of its own.
     fn end_open(&mut self, status: SubagentStatus, out: &mut Vec<Routed>) {
         let open: Vec<AgentId> = self
             .agents
