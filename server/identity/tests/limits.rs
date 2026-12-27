@@ -304,6 +304,24 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out debug:tap",
+            Tools::All,
+            "debug:tap",
+            false,
+        ),
+        (
+            "every tool and logs:read still leaves out debug:tap",
+            Tools::from_list(["*", "logs:read"]),
+            "debug:tap",
+            false,
+        ),
+        (
+            "a list that names debug:tap allows it",
+            Tools::only(["gateway:attach", "debug:tap"]),
+            "debug:tap",
+            true,
+        ),
+        (
             "every tool and logs:read allows it",
             Tools::from_list(["*", "logs:read"]),
             "logs:read",

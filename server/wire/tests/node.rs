@@ -425,3 +425,55 @@ async fn a_severed_link_tells_the_owner() {
     na.shutdown().await;
     nb.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_link_coming_up_tells_the_owner_and_is_listed_as_linked() {
+    let mem = Arc::new(MemTransport::new(64));
+    let (tx, mut up) = mpsc::unbounded_channel();
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let nb = node("b", &mem, Collect::new(), |c| {
+        c.on_link_up = Some(Arc::new(move |p: &Peer| {
+            let _ = tx.send(p.addr.clone());
+        }))
+    });
+    let ep = nb.listen("mem:b").await.unwrap();
+    na.connect(&ep).await.unwrap();
+    assert_eq!(up.recv().await, Some(a("h7://o/a")));
+    let linked: Vec<Address> = nb.linked().into_iter().map(|p| p.addr).collect();
+    assert_eq!(linked, [a("h7://o/a")]);
+    na.shutdown().await;
+    nb.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_node_tap_names_the_peer_of_each_envelope_both_ways() {
+    use h7_kernel::Kind;
+    use h7_wire::link::TapDir;
+    let mem = Arc::new(MemTransport::new(64));
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    let got_b = Collect::new();
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let nb = node("b", &mem, got_b.clone(), |c| {
+        c.tap = Some(Arc::new(move |p: &Peer, dir: TapDir, env: &Envelope| {
+            let _ = tx.send((p.addr.clone(), dir, env.kind));
+        }))
+    });
+    let ep = nb.listen("mem:b").await.unwrap();
+    na.connect(&ep).await.unwrap();
+    na.send(numbered(
+        &a("h7://o/a/thread/1"),
+        &a("h7://o/b/thread/2"),
+        0,
+    ))
+    .unwrap();
+    got_b.wait_for(1, Duration::from_secs(10)).await.unwrap();
+    let (mut data_in, mut ack_out) = (false, false);
+    while !(data_in && ack_out) {
+        let (peer, dir, kind) = seen.recv().await.unwrap();
+        assert_eq!(peer, a("h7://o/a"));
+        data_in |= dir == TapDir::In && kind != Kind::Ack;
+        ack_out |= dir == TapDir::Out && kind == Kind::Ack;
+    }
+    na.shutdown().await;
+    nb.shutdown().await;
+}

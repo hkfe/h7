@@ -15,7 +15,9 @@ pub const ALL_TOOLS: &str = "*";
 /// Tools that `*` does not cover: a grant has one only when it names it.
 /// `logs:read` reads all of `server.log` (`/log`), so the local owner's
 /// window names it and a paired device does not get it by default.
-pub const NAMED_ONLY_TOOLS: &[&str] = &["logs:read"];
+/// `debug:tap` sees every envelope of every client link (`h7 debug`): only
+/// the owner's own debug client is paired with it.
+pub const NAMED_ONLY_TOOLS: &[&str] = &["logs:read", "debug:tap"];
 
 /// Whether `*` leaves `name` out (see [`NAMED_ONLY_TOOLS`]).
 pub fn is_named_only(name: &str) -> bool {

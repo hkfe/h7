@@ -33,6 +33,7 @@ use crate::boot::{Booted, boot, resolve_home};
 use crate::clients::{ClientForward, RouterLink, ToClients, ToGateway, system_clock};
 use crate::error::ServerError;
 use crate::node::Core;
+use crate::systems::debug::DebugHub;
 use crate::systems::{self, ChainClassify, System, SystemCtx};
 
 pub mod ws;
@@ -151,13 +152,15 @@ pub struct Server {
     home: PathBuf,
     /// The provider probes still running; aborted by `stop`.
     probes: Vec<JoinHandle<()>>,
+    /// `h7 debug`'s tap: the wire tells it what each client link does.
+    debug: Arc<DebugHub>,
 }
 
 impl Server {
     /// Starts everything in order. On a failure it stops what it started
     /// before it returns the error, so the home's lock is free again.
     pub async fn start(booted: Booted, listen: Vec<String>) -> Result<Server, ServerError> {
-        let (systems, services) = systems::with_services(&booted);
+        let (systems, services, debug) = systems::with_services(&booted);
         // The store and its lock first; systems' parts see the open store (decision 8).
         let core = Core::open(&booted, |at, parts| {
             systems.iter().try_for_each(|s| s.parts(at, parts))
@@ -189,6 +192,7 @@ impl Server {
             catalog: services.catalog(),
             home: core.home.clone(),
             probes: Vec::new(),
+            debug,
         };
         drop(services);
         let ctx = SystemCtx {
@@ -297,16 +301,24 @@ impl Server {
         // A client's link went down: end its gateway session, so its next
         // attach (on a new connection) starts a fresh one.
         let gone = gateway.clone();
+        let hub = Arc::downgrade(&self.debug);
         node_cfg.on_link_down = Some(Arc::new(move |p: &Peer| {
             if p.kind == PeerKind::Client {
                 gone.client_gone(&p.addr);
             }
+            if let Some(hub) = hub.upgrade() {
+                hub.link_down(p);
+            }
         }));
+        // `h7 debug`: what each link does, built only while a tap reads.
+        node_cfg.on_link_up = Some(self.debug.link_up());
+        node_cfg.tap = Some(self.debug.peer_tap());
         let max = node_cfg.wire.max_frame;
         let wire = WireNode::new(node_cfg, to_gateway);
         wire.add_transport(Arc::new(PipeTransport::new(max)));
         wire.add_transport(Arc::new(ws::OriginWs::new(admission, max)));
         clients.set_node(wire.clone());
+        self.debug.set_wire(Some(wire.clone()));
         self.wire = Some(wire.clone());
         let listen = if listen.is_empty() {
             default_endpoints(&core.home)

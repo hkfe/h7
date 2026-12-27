@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 blake3.workspace = true
 bytes.workspace = true
+futures-util.workspace = true
 h7-backend-acp = { path = "../backends/acp" }
 h7-backend-claude = { path = "../backends/claude" }
 h7-backend-codex = { path = "../backends/codex" }

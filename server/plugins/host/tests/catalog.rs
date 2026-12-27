@@ -63,6 +63,13 @@ fn tools_for_never_grants_logs_read() {
 }
 
 #[test]
+fn tools_for_never_grants_debug_tap() {
+    // `debug` sees every client link's envelopes: no plugin gets it.
+    let got = catalog::tools_for("debug", &declared(&[]), &[], ["debug:tap"]);
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
     let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();
