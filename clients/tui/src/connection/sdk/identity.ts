@@ -128,11 +128,12 @@ export interface PairOptions {
 }
 
 /**
- * The local owner's window gets every tool and `logs:read` (`/log`), which
- * `*` alone leaves out: a device paired by hand with the default `*` cannot
- * read the whole server.log.
+ * The local owner's window gets every tool, `logs:read` (`/log`) and
+ * `server:stop` (`h7 stop`), which `*` alone leaves out: a device paired by
+ * hand with the default `*` cannot read the whole server.log or stop the
+ * server.
  */
-export const LOCAL_TOOLS = "*,logs:read"
+export const LOCAL_TOOLS = "*,logs:read,server:stop"
 
 /**
  * `h7-server-06 pair <name> <key hex> --tools *,logs:read` on this home,

@@ -171,6 +171,27 @@ export class SdkServer implements LinkedServer {
     this.sessionsFns.add(handler)
   }
 
+  /**
+   * Asks the server to stop (`h7 stop`); with `ifIdle` only when no thread
+   * runs a turn or waits for an answer (`h7 stop --when-idle`), else it
+   * fails h7/command_threads_busy and the server keeps running.
+   */
+  async stopServer(ifIdle: boolean): Promise<void> {
+    this.stopping = true
+    try {
+      await this.ports.stop(ifIdle)
+    } catch (e) {
+      // Not stopped: the next loss is not one this window asked for.
+      this.stopping = false
+      throw e
+    }
+  }
+
+  /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
+  stopIfIdle(): Promise<void> {
+    return this.stopServer(true)
+  }
+
   onLost(handler: (stopped: boolean) => void): void {
     this.lostFns.add(handler)
   }
@@ -258,14 +279,7 @@ export class SdkServer implements LinkedServer {
         return this.replyPrompt(r.ui_id, r.value)
       }
       case "server.stop":
-        this.stopping = true
-        try {
-          await p.stop()
-        } catch (e) {
-          // Not stopped: the next loss is not one this window asked for.
-          this.stopping = false
-          throw e
-        }
+        await this.stopServer(false)
         return {}
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })

@@ -46,7 +46,7 @@
 "call:commands.list" = "no: the / menu reads the catalog's commands list (design section 2)"
 "call:commands.log" = "no: /log runs through commands.run, which calls commands.log with the window's grant"
 "call:commands.run" = "supported"
-"call:commands.stop" = "gap: h7 stop binds it in the next PR"
+"call:commands.stop" = "supported"
 "call:config.get" = "no: settings come from catalog/settings as Options (design section 2)"
 "call:config.plugin_settings" = "no: plugin settings reach clients as catalog/settings Options"
 "call:config.save_plugin_settings" = "no: a plugin setting is saved with catalog.set"
