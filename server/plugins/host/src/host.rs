@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, INTERNAL};
 use h7_identity::Keypair;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::{Notice, NoticeSink};
@@ -56,7 +56,6 @@ use crate::packages::{Source, lockfile};
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
 pub const MANIFEST_INVALID: Code = Code::new("h7/manifest_invalid");
 const BUSY: Code = Code::new("h7/busy");
-const INTERNAL: Code = Code::new("h7/internal");
 
 /// The plugin API this host runs (`check_set`'s `api`): schema 3 is `^2`.
 pub const PLUGIN_API: Version = Version::new(2, 0, 0);
@@ -985,6 +984,7 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Box<Broken>> {
 fn load_of(spec: &PluginSpec) -> Result<Load, String> {
     let m = &spec.manifest;
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
+    // h7-lint: allow(plain-error) the same message, shown in plugins.list
     plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string())
 }
 
