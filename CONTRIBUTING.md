@@ -297,8 +297,9 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 
 `.github/workflows/ci.yml` runs on every pull request, in the merge
 queue, and on pushes to `staging`, `master` and `v2`. Its first job,
-`changes`, reads the pull request's changed paths
-(`.github/scripts/changes.py`) and the other jobs run only when the
+`changes`, reads the pull request's changed paths, or for a push to
+`staging` or `v2` the paths changed since the branch's last green CI run
+(`.github/scripts/changes.py`), and the other jobs run only when the
 change needs them. Its last job, **`ci`**, is one of the two required
 checks (the other is `parity`, below): it passes when every job that had
 to run passed. A job skipped as irrelevant counts as passed; a failed or
@@ -384,15 +385,23 @@ or the `ci:full` or `ci:macos` label. The manifests, `Cargo.lock`,
 and the `changes` job's log says why. The `python` job runs on Windows
 only when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
 `tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
-tests read changes. Pushes run every system, so staging still checks
-macOS and Windows after every merge. `core-0.6` has no push run: there a
-macOS-only break that these rules miss (an edit deep inside a `cfg`
-block, a lock bump) shows first on a release pull request, where macOS
-runs (the release layer).
+tests read changes. A push runs every system for the jobs it runs, so
+staging still checks macOS and Windows for what each merge changed.
+`core-0.6` has no push run: there a macOS-only break that these rules
+miss (an edit deep inside a `cfg` block, a lock bump) shows first on a
+release pull request, where macOS runs (the release layer).
 
-Pushes to `staging` and `master`, the merge queue, a manual run
-(*Run workflow*) and the `ci:full` label run everything, the build too;
-the build also runs nightly. Labels are read when the run starts: after
+A push to `staging` or `v2` runs the jobs its paths need, as a pull
+request does (the publish gates, `plugins`, run on pull requests only;
+the build only for a build input, since the nightly builds anyway). Its
+paths are those changed since the branch's last green CI run, usually
+just the merge, so the changes of a run that was replaced by a newer push
+or went red are checked again. It runs everything when that cannot be
+worked out: a new branch, a force push, no green run, a compare that fails
+or lists 300 files or more. Pushes to `master`, the merge queue, a manual
+run (*Run workflow*, which is how the release workflows start CI on
+`release/` and `back-merge/` branches) and the `ci:full` label run
+everything, the build too; the build also runs nightly. Labels are read when the run starts: after
 adding one, push or use *Re-run all jobs*.
 
 *Upgrade smoke* (`.github/workflows/upgrade.yml`) installs the last
@@ -420,9 +429,9 @@ new CI run. `qa/parity/README.md` has the details.
 Reports:
 
 - Each test job's summary lists its tests' time and the slowest ones.
-- Pushes to `staging` also run `coverage` (cargo-llvm-cov over every Rust
-  test): a summary, and the artifact `coverage` (`lcov.info`, the HTML
-  report).
+- Pushes to `staging` that run `rust` also run `coverage` (cargo-llvm-cov
+  over every Rust test): a summary, and the artifact `coverage`
+  (`lcov.info`, the HTML report).
 - Every Monday, *CI stats* (`.github/workflows/ci-stats.yml`) adds a
   comment to the issue labelled `ci-stats`: the week's job minutes per
   runner OS and per workflow, and the flaky tests.

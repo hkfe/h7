@@ -17,16 +17,22 @@ changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(changes)
 
 
-def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), legacy=True):
-    result = changes.plan(event, files, labels, ref, defaults, read_by_rust, legacy=legacy)
+def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), legacy=True, diffed=False):
+    result = changes.plan(event, files, labels, ref, defaults, read_by_rust, legacy=legacy, diffed=diffed)
     return {key for key in changes.KEYS if key not in changes.LEGS and result[key]}
 
 
-def legs(files, event="pull_request", labels=(), base="", head="", patch="", unpatched=(), root=None):
+def pushed(files, ref="refs/heads/staging"):
+    """What a push that ci.yml could diff runs."""
+    return runs(files, event="push", ref=ref, diffed=True)
+
+
+def legs(files, event="pull_request", labels=(), base="", head="", patch="", unpatched=(), root=None, ref="",
+         diffed=False):
     """The legs the plan runs (macos, python_windows), with the platform
     reasons worked out as the `plan` command does."""
     platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
-    result = changes.plan(event, files, labels, "", (), (), base, head, platform)
+    result = changes.plan(event, files, labels, ref, (), (), base, head, platform, diffed=diffed)
     return {key for key in changes.LEGS if result[key]}
 
 
@@ -420,6 +426,79 @@ class RepoLintTest(unittest.TestCase):
             self.assertIn("python", runs([path]), path)
 
 
+class PushTest(unittest.TestCase):
+    """A push to staging or v2 that ci.yml could diff (from staging)."""
+
+    def test_coverage_follows_rust_on_a_diffed_staging_push(self):
+        self.assertIn("coverage", pushed(["server/h7-core/src/lib.rs"]))
+        self.assertIn("coverage", pushed(["qa/scenarios/a.toml"]))
+        self.assertNotIn("coverage", pushed(["clients/tui/src/main.tsx"]))
+        self.assertNotIn("coverage", pushed(["docs/a.md"]))
+        self.assertNotIn("coverage", pushed(["server/h7-core/src/lib.rs"], ref="refs/heads/v2"))
+
+    def test_a_diffed_staging_or_v2_push_runs_only_what_it_changed(self):
+        for ref in ["refs/heads/staging", "refs/heads/v2"]:
+            self.assertEqual(pushed(["docs/a.md"], ref=ref), set(), ref)
+            self.assertEqual(pushed(["clients/tui/src/main.tsx"], ref=ref), {"tui", "e2e", "snap"}, ref)
+            self.assertEqual(pushed(["tools/h7up/cli.py"], ref=ref), {"python"}, ref)
+            self.assertFalse(changes.plan("push", ["docs/a.md"], [], ref, diffed=True)["full"], ref)
+        # The pull request's own rules: CI itself runs every test job.
+        self.assertIn("rust", pushed([".github/workflows/ci.yml"]))
+
+    def test_a_push_that_was_not_diffed_runs_everything(self):
+        # A new branch, a force push, no green run, a failed compare.
+        for ref in ["refs/heads/staging", "refs/heads/v2"]:
+            self.assertTrue(changes.plan("push", [], [], ref)["full"], ref)
+            self.assertTrue(changes.plan("push", ["docs/a.md"], [], ref)["full"], ref)
+
+    def test_master_and_other_pushes_run_everything_even_with_a_diff(self):
+        for ref in ["refs/heads/master", "refs/heads/release/v1.0.0", ""]:
+            self.assertTrue(changes.plan("push", ["docs/a.md"], [], ref, diffed=True)["full"], ref)
+        self.assertIn("build", pushed(["docs/a.md"], ref="refs/heads/master"))
+
+    def test_a_push_at_the_compare_limit_runs_everything(self):
+        files = [f"docs/{i}.md" for i in range(changes.MAX_COMPARE_FILES)]
+        self.assertTrue(changes.plan("push", files, [], "refs/heads/staging", diffed=True)["full"])
+        self.assertFalse(changes.plan("push", files[:-1], [], "refs/heads/staging", diffed=True)["full"])
+
+    def test_a_full_staging_push_still_builds_only_for_build_inputs(self):
+        self.assertNotIn("build", runs(["docs/a.md"], event="push", ref="refs/heads/staging"))
+        files = [f"docs/{i}.md" for i in range(changes.MAX_COMPARE_FILES)]
+        self.assertNotIn("build", pushed(files))
+        self.assertIn("build", pushed(["Cargo.lock"]))
+
+    def test_the_publish_gates_run_on_pull_requests_only(self):
+        # plugins.yml reads the pull request (its files, base and review).
+        self.assertIn("plugins", runs(["plugins/demo/plugin.toml"]))
+        self.assertNotIn("plugins", pushed(["plugins/demo/plugin.toml"]))
+        self.assertIn("index", pushed(["plugins/demo/plugin.toml"]))
+
+    def test_plan_reads_diffed(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+
+        def plan(*extra):
+            with tempfile.TemporaryDirectory() as d:
+                files = Path(d) / "files"
+                files.write_text("docs/a.md\n", encoding="utf-8")
+                out = io.StringIO()
+                old = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+                try:
+                    with contextlib.redirect_stdout(out):
+                        changes.main(["plan", "--event", "push", "--ref", "refs/heads/staging",
+                                      "--files", str(files), *extra])
+                finally:
+                    if old is not None:
+                        os.environ["GITHUB_STEP_SUMMARY"] = old
+            return dict(line.split("=") for line in out.getvalue().split())
+
+        self.assertEqual(plan()["full"], "true")
+        self.assertEqual(plan("--diffed")["full"], "false")
+        self.assertEqual(plan("--diffed")["rust"], "false")
+
+
 class LegsTest(unittest.TestCase):
     def test_server_code_without_platform_code_skips_macos(self):
         self.assertEqual(legs(["server/h7-core/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), set())
@@ -499,6 +578,13 @@ class LegsTest(unittest.TestCase):
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
             self.assertEqual(legs([], event=event), {"macos", "python_windows"}, event)
 
+    def test_a_diffed_push_runs_every_leg_of_the_jobs_it_runs(self):
+        staging = {"event": "push", "ref": "refs/heads/staging", "diffed": True}
+        self.assertEqual(legs(["server/h7-core/src/rules.rs"], **staging), {"macos"})
+        self.assertEqual(legs(["apis/ui/UI.d.luau"], **staging), {"macos", "python_windows"})
+        self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **staging), {"macos"})
+        self.assertEqual(legs(["docs/a.md"], **staging), set())
+
     def test_python_windows_runs_for_python_code_only(self):
         self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
         self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
@@ -530,8 +616,29 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(changes.gate(needs({"desktop": "true"}, desktop="skipped"))), 1)
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         for key in changes.JOB_KEYS.values():
-            if key != "coverage":  # it reads the event itself
-                self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
+            self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
+
+    def test_coverage_is_gated(self):
+        self.assertEqual(len(changes.gate(needs({"coverage": "true"}, coverage="skipped"))), 1)
+        self.assertEqual(changes.gate(needs({"coverage": "false"}, coverage="skipped")), [])
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("\n  coverage:\n")
+        job = ci[start:ci.index("\n    steps:", start)]
+        self.assertIn("if: needs.changes.outputs.coverage == 'true'", job)
+
+    def test_a_staging_or_v2_push_is_diffed(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("      - name: Changed files (push)\n")
+        step = ci[start:ci.index("\n      - name:", start + 1)]
+        self.assertIn("github.event_name == 'push'", step)
+        self.assertIn("refs/heads/staging", step)
+        self.assertIn("refs/heads/v2", step)
+        self.assertIn("/compare/", step)
+        self.assertIn("previous_filename", step)
+        self.assertIn("diffed=true", step)
+        self.assertIn("DIFFED: ${{ steps.push.outputs.diffed }}", ci)
+        self.assertIn("(--diffed)", ci)
+        self.assertEqual(changes.DIFF_REFS, ("refs/heads/staging", "refs/heads/v2"))
 
     def test_every_gated_job_skipped_against_its_plan_fails(self):
         for job, key in changes.JOB_KEYS.items():

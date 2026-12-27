@@ -437,6 +437,7 @@ INSTALLERS_WHY = "the box's glibc is newer than the users', and its programs nam
 SKIPPED = {
     "changes": [
         ("set -euo pipefail\n# A rename counts for both paths.", "devbox ci lists the changed files with git"),
+        ("set -euo pipefail\n: > \"$RUNNER_TEMP/labels\"", "a push's files from GitHub; devbox ci lists them with git"),
         ("set -euo pipefail\ntouch \"$RUNNER_TEMP/files\" \"$RUNNER_TEMP/labels\"", "devbox ci plans with changes.py itself"),
     ],
     "rust": [
