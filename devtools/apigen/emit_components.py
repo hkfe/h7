@@ -1,9 +1,10 @@
 """Writes the UI component schema: protocol/rust/src/view/components.json and
-its TypeScript mirror clients/tui/src/view/components.ts (design spec 6.2,
-12.2, 12.3 #1). The wire stays one generic Node; this data says which
+its TypeScript mirror (design spec 6.2, 12.2, 12.3 #1), the same text in
+clients/tui/src/view/components.ts and clients/desktop/src/view/components.ts.
+The wire stays one generic Node; this data says which
 components there are and what props each takes on the wire. The server
 checks a plugin's tree against it (protocol/rust/src/view/components.rs)
-and the TUI's renderer draws from it (clients/tui/src/view/).
+and each client's renderer draws from it (its src/view/).
 
 A component is a field of `declare extern type UI` typed
 `(props: <Props>) -> Node` (or `<Props>?`). Its props are the fields of
@@ -45,7 +46,8 @@ from gen import Api, ApiError
 from luau_subset import STRING, Field, TypeDecl, parse
 
 JSON_PATH = "protocol/rust/src/view/components.json"
-TS_PATH = "clients/tui/src/view/components.ts"
+# One mirror for each client: clients import only protocol/, not each other.
+TS_PATHS = ("clients/tui/src/view/components.ts", "clients/desktop/src/view/components.ts")
 COMPONENT = re.compile(r"^\(props: (\w+)\??\) -> Node$")
 NAME = re.compile(r"^[A-Za-z_]\w*$")
 ORIGIN = "devtools/apigen from apis/ui/"
@@ -330,7 +332,8 @@ def emit(api: Api) -> dict[str, str]:
     data = schema(api)
     if data is None:
         return {}
+    ts = typescript(data)
     return {
         JSON_PATH: json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-        TS_PATH: typescript(data),
+        **{path: ts for path in TS_PATHS},
     }

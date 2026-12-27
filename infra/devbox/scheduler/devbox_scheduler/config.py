@@ -112,6 +112,12 @@ class Paths:
         return self.slots / str(n) / "target"
 
     @property
+    def trash(self):
+        """Where a slot's target dir is renamed to before it is deleted in
+        the background. Same disk as the slots, so the rename is instant."""
+        return self.root / "trash"
+
+    @property
     def sccache(self):
         return self.root / "sccache"
 

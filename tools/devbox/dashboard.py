@@ -554,11 +554,41 @@ def _quantile(values, q):
     return s[lo] + (s[hi] - s[lo]) * (i - lo)
 
 
-def job_analytics(jobs, t0, t1, slots=8):
+def cleaning_items(cleanings, t0, t1):
+    """Slot cleanings ({slot, start, end, reason, bytes, freed_bytes}; end
+    None while one runs) as slot timeline items in [t0, t1]."""
+    items = []
+    for c in cleanings or ():
+        if not isinstance(c, dict) or c.get("slot") is None or c.get("start") is None:
+            continue
+        end = c.get("end")
+        if (end if end is not None else t1) < t0 or c["start"] > t1:
+            continue
+        size = c.get("freed_bytes") if c.get("freed_bytes") is not None else c.get("bytes")
+        what = "clean target (%s" % (c.get("reason") or "?")
+        what += ", %.1f GB)" % (size / 2.0 ** 30) if isinstance(size, (int, float)) else ")"
+        items.append({"id": "clean-%s-%s" % (c["slot"], c["start"]), "slot": c["slot"], "start": c["start"],
+                      "end": end, "outcome": "cleaning", "command": what, "estimated": False,
+                      "kind": "cleaning"})
+    return items
+
+
+def box_cleanings(box):
+    """Cleanings from one `devbox-job status --json`: the finished ones it
+    lists and an open item for each slot cleaning now."""
+    out = [c for c in (box.get("cleanings") or []) if isinstance(c, dict)]
+    for s in box.get("slots") or []:
+        if isinstance(s, dict) and s.get("state") == "cleaning" and s.get("cleaning_since") is not None:
+            out.append({"slot": s.get("slot"), "start": s["cleaning_since"], "end": None,
+                        "reason": s.get("clean_reason"), "bytes": s.get("freeing_bytes")})
+    return out
+
+
+def job_analytics(jobs, t0, t1, slots=8, cleanings=()):
     """Numbers for the selected range [t0, t1]: outcome counts of jobs that
     ended in it and the success rate, queue waits and durations (median and
-    p95), a duration histogram, completions per bin, the slot timeline and
-    the slowest jobs."""
+    p95), a duration histogram, completions per bin, the slot timeline
+    (jobs and slot cleanings) and the slowest jobs."""
     ended = [j for j in jobs if j.get("ended") is not None and t0 <= j["ended"] <= t1]
     counts = collections.Counter(j["outcome"] for j in ended)
     finished = sum(counts[k] for k in ("passed", "failed", "timeout", "error"))
@@ -588,6 +618,7 @@ def job_analytics(jobs, t0, t1, slots=8):
             continue
         timeline.append({"id": j["id"], "slot": j["slot"], "start": j["started"], "end": j.get("ended"),
                          "outcome": j["outcome"], "command": j["command"], "estimated": j["estimated"]})
+    timeline += cleaning_items(cleanings, t0, t1)
     done = [j for j in jobs if j.get("ended") is not None and j.get("duration") is not None]
     slowest = sorted(done, key=lambda j: -j["duration"])[:8]
     return {
@@ -605,6 +636,7 @@ def job_analytics(jobs, t0, t1, slots=8):
 
 
 MAX_KEYS = ("queue", "busy_slots")
+CLEANINGS_KEPT = 500  # slot cleanings the dashboard remembers
 
 
 def downsample(points, max_points):
@@ -674,7 +706,7 @@ def alerts(state, history, now):
     if isinstance(disk, (int, float)):
         if disk < disk_floor:
             out.append(("critical", "disk", "Free disk %.1f GB is under the %d GB floor: the scheduler "
-                        "is deleting idle slot target dirs" % (disk, disk_floor)))
+                        "cleans slot target dirs as slots free up" % (disk, disk_floor)))
         elif disk < disk_floor + DISK_WARN_MARGIN_GB:
             out.append(("warning", "disk", "Free disk %.1f GB: cleanup of slot target dirs starts at "
                         "%d GB" % (disk, disk_floor)))
@@ -899,7 +931,7 @@ class Collector:
             "jobs": [], "jobs_error": None,
             "runs": [], "runs_error": None,
             "cpu": None, "mem": None, "disk": None, "net": None, "sccache": None,
-            "sizes": None, "procs": None, "uptime": None, "uptime_at": None,
+            "sizes": None, "procs": None, "uptime": None, "uptime_at": None, "cleanings": [],
             "idle_stop_seconds": IDLE_STOP_SECONDS, "max_uptime_seconds": MAX_UPTIME_SECONDS,
             "eur_per_hour": EUR_PER_HOUR, "disk_floor_gb": DISK_FLOOR_GB,
             "sample_every": STREAM_EVERY, "updated": None,
@@ -935,7 +967,7 @@ class Collector:
         state.update(
             range=span, now=int(now), step=step, stream=stream,
             history=mark_gaps(downsample(window, points), step),
-            analytics=job_analytics(state["jobs"], t0, now, slots),
+            analytics=job_analytics(state["jobs"], t0, now, slots, state.get("cleanings")),
             history_points=len(history),
         )
         state["alerts"] = alerts(state, history, now)
@@ -945,6 +977,19 @@ class Collector:
         with self.lock:
             self.state.update(values)
             self.state["updated"] = int(self.wall())
+
+    def _merge_cleanings(self, latest):
+        """Keeps slot cleanings across samples (the box lists only its last
+        few): one per (slot, start), the newest copy winning, oldest first."""
+        with self.lock:
+            known = {(c["slot"], c["start"]): c for c in self.state.get("cleanings") or []}
+        # A cleaning that was open in an older sample and is gone now ended.
+        for key, c in list(known.items()):
+            if c.get("end") is None and key not in {(x["slot"], x["start"]) for x in latest}:
+                known[key] = dict(c, end=c["start"])
+        for c in latest:
+            known[(c["slot"], c["start"])] = c
+        return sorted(known.values(), key=lambda c: c["start"])[-CLEANINGS_KEPT:]
 
     def _ssh_text(self, remote_argv):
         capture = Capture()
@@ -1008,6 +1053,7 @@ class Collector:
             if isinstance(box.get("free_disk_gb"), (int, float)):
                 point["disk_free"] = box["free_disk_gb"]
             extra = {"disk_floor_gb": box["disk_floor_gb"]} if isinstance(box.get("disk_floor_gb"), (int, float)) else {}
+            extra["cleanings"] = self._merge_cleanings(box_cleanings(box))
             self._set(box=box, box_error=None, **extra)
         except (DevboxError, ValueError) as error:
             self._set(box=None, box_error=str(error))

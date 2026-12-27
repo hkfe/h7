@@ -6,8 +6,8 @@
 //! (`diff_05/normalize.rs`); every difference the plan intends is an entry
 //! of `normalize::KNOWN_DIVERGENCES`, anything else fails.
 //!
-//! Not covered: Codex collaboration subagents (Plan 6A Task 11, not on
-//! `core-0.6` yet). Every test here is heavy and runs nightly only
+//! Codex collaboration subagents (Plan 6A Task 11) have no 0.5 oracle:
+//! `tests/collab.rs` covers them. Every test here is heavy and runs nightly only
 //! (`#[ignore = "nightly"]`); the proptest cases follow `PROPTEST_CASES`
 //! (default 32, nightly 20000).
 
@@ -234,7 +234,9 @@ fn frame_05(bytes: &[u8]) -> Vec<Incoming> {
     messages
 }
 
-/// 0.5: the reader, then `CodexDriver::incoming` with its thread known.
+/// 0.5: the reader, then `CodexDriver::incoming` with its thread known,
+/// except that a `serverRequest/resolved` of another thread goes through
+/// (entry `resolved-request-of-another-thread`).
 struct Old05 {
     mapper: h7_codex::Mapper,
 }
@@ -249,7 +251,10 @@ impl Old05 {
                     if let Some(thread) = params["threadId"].as_str()
                         && thread != THREAD
                     {
-                        continue;
+                        if method != "serverRequest/resolved" {
+                            continue;
+                        }
+                        normalize::allow("resolved-request-of-another-thread");
                     }
                     events.extend(self.mapper.notification(&method, &params));
                 }
@@ -649,16 +654,8 @@ fn a_declined_request_gets_the_05_reply() {
 
 // ---- generated codex-shaped lines ----
 
-/// Layer-1 proptest case count: `PROPTEST_CASES` when set, else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
-
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+    #![proptest_config(h7_test_support::prop::config(32))]
     #[test]
     #[ignore = "nightly"]
     fn generated_codex_lines_match_05(

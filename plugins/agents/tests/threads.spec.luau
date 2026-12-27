@@ -85,6 +85,53 @@ describe("the threads list", function()
 		expect(selected(list)):toContain("release notes")
 	end)
 
+	it("says which agent a thread runs on, and nothing for Claude Code", function()
+		local function agent(id: string, name: string)
+			h.Backends:Set({
+				Id = id,
+				Name = name,
+				Enabled = true,
+				Experimental = false,
+				Caps = {
+					Steer = false,
+					Fork = false,
+					Resume = true,
+					Effort = false,
+					Plan = false,
+					Mcp = false,
+					Subagents = false,
+					UsageLimits = false,
+				},
+				Modes = {},
+				Models = {},
+				Efforts = {},
+			})
+		end
+		agent("codex", "Codex")
+		agent("mine", "My very own coding agent")
+		h:Session({ Cwd = "/w/h7", Title = "on claude", SinceMs = 5 })
+		h:Session({ Cwd = "/w/h7", Title = "on codex", Backend = "codex", SinceMs = 4 })
+		h:Session({
+			Cwd = "/w/h7",
+			Title = "asking",
+			Backend = "codex",
+			State = "waiting",
+			Asks = "Bash ls",
+			SinceMs = 3,
+		})
+		h:Session({ Cwd = "/w/h7", Title = "on mine", Backend = "mine", SinceMs = 2 })
+		h:Session({ Cwd = "/w/h7", Title = "asleep", Backend = "codex", State = "dormant", SinceMs = 1 })
+		local win = h:Window({ Columns = 120 })
+		h:Start()
+		win:Press("ctrl+b")
+		local list = lines(win:Front())
+		expect(find(list, "on claude")):toContain("on claude  h7  idle")
+		expect(find(list, "on codex")):toContain("on codex  h7  Codex · idle")
+		expect(find(list, "asking")):toContain("asking  h7  Codex · asks: Bash ls")
+		expect(find(list, "on mine")):toContain("on mine  h7  My very own cod… · idle")
+		expect(find(list, "asleep")):toContain("asleep  h7  Codex")
+	end)
+
 	it("opens on the thread after this one when nobody needs you", function()
 		local here = h:Session({ Cwd = "/w/h7", Title = "here", SinceMs = 1, Windows = 1 })
 		h:Session({ Cwd = "/w/a", Title = "older", SinceMs = 2 })

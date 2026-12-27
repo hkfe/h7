@@ -39,7 +39,26 @@ async fn model_list(client: &mut Client, window: u64, id: &Value, dir: &Path) ->
 
 #[tokio::test]
 async fn model_lists_what_claude_offers_in_this_chat_and_the_next() {
-    let server = Server::start();
+    lists_what_claude_offers(Server::start()).await;
+}
+
+/// As most have it: config.toml names no `claude`, so each launch finds it on
+/// the PATH and runs it by its full path.
+#[tokio::test]
+async fn a_claude_found_on_the_path_lists_its_models_too() {
+    let temp = tempfile::tempdir().unwrap();
+    let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    fs::copy(support::fake_claude(), temp.path().join(name)).unwrap();
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = [temp.path().to_path_buf()];
+    let path = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&old))).unwrap();
+    let server = Server::start_prepared(&[("PATH", path.to_str().unwrap())], |home| {
+        fs::write(home.join("config.toml"), "").unwrap();
+    });
+    lists_what_claude_offers(server).await;
+}
+
+async fn lists_what_claude_offers(server: Server) {
     let first = server.folder("first", "text.jsonl");
     let second = server.folder("second", "text.jsonl");
     let control = json!({"initialize": {
@@ -58,7 +77,7 @@ async fn model_lists_what_claude_offers_in_this_chat_and_the_next() {
     // No `claude` has run yet: H7's own list.
     let id = open(&mut client, &first).await;
     let list = model_list(&mut client, window, &id, &first).await;
-    assert_eq!(list.ids(), ["default", "opus", "sonnet", "haiku"]);
+    assert_eq!(list.ids(), ["default", "opus", "sonnet", "haiku", "fable"]);
     list.press(&mut client, "esc").await;
 
     client
