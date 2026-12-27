@@ -94,6 +94,7 @@ fn long_end(src: &str, i: usize, level: usize) -> Result<usize, String> {
     src[body..]
         .find(&close)
         .map(|at| body + at + close.len())
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         .ok_or_else(|| "a long comment or string is not closed".into())
 }
 

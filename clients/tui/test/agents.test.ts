@@ -937,7 +937,7 @@ test("a chat list asked for before the latest does not replace or reopen the pic
   type(w.app, "fix")
   late.shift()!()
   await Bun.sleep(30)
-  expect(w.app.picker?.picker.filter).toBe("fix")
+  expect(w.app.picker?.kind === "chats" && w.app.picker.picker.filter).toBe("fix")
   // A script's resume while it is open, then Esc.
   void w.app.openChatPicker()
   await waitFor(() => late.length === 1, "the third ask")
@@ -979,7 +979,7 @@ test("a chat list asked for before switching away and back does not replace the 
     release()
     await first
     expect(w.app.picker).toBe(picker)
-    expect(w.app.picker?.picker.filter).toBe("q")
+    expect(w.app.picker?.kind === "chats" && w.app.picker.picker.filter).toBe("q")
   } finally {
     b.close()
     c.close()
@@ -1096,8 +1096,8 @@ test("a paste does not change a pick back from behind the chat picker while the 
   const picker = w.app.picker
   expect(picker?.kind).toBe("pick")
   if (picker?.kind !== "pick") return
-  expect(picker.picker.filter).toBe("")
-  expect(picker.picker.selected).toBe(0)
+  expect(picker.list.filter).toBe("")
+  expect(picker.list.selected).toBe(0)
   give(true)
   await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
 })

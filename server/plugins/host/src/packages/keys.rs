@@ -84,6 +84,7 @@ impl Keys {
         let mut keys = Vec::new();
         for raw in file.key {
             let bytes = from_hex(&raw.public)
+                // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
                 .ok_or_else(|| format!("keys.toml: key {} is not hex", raw.id))?;
             let public: [u8; 32] = (bytes.try_into())
                 // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it

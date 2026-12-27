@@ -185,7 +185,7 @@ help = "Add it under [commands.<name>], [keys.<action>] or [tools.<name>]."
 [key_reserved]
 level = "warn"
 message = "A [keys.<action>] default key is one H7 keeps for itself in that mode, so no plugin gets it."
-help = "Pick another key. H7 keeps ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v, ctrl+w and ctrl+up/down/home/end in every mode, and enter, esc, tab, the arrows, home, end, pageup, pagedown, backspace, delete and plain characters outside the plugin's own surface."
+help = "Pick another key. H7 keeps ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v, alt+m, alt+e, alt+p, alt+s, ctrl+w and ctrl+up/down/home/end in every mode, and enter, esc, tab, the arrows, home, end, pageup, pagedown, backspace, delete and plain characters outside the plugin's own surface."
 
 [mode_reserved]
 level = "warn"

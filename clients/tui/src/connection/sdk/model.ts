@@ -4,8 +4,7 @@
 
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
 
-import type { Agent, AgentState, Level, SessionInfo, UiPiece, ViewNode, ViewSurface } from "../../protocol"
-import type { ViewMessage } from "../port"
+import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../protocol"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
@@ -86,15 +85,6 @@ export function noticePiece(node: ReplicaNode): Extract<UiPiece, { kind: "notice
   const code = text(p.get("code"))
   const head = code ? `${text(p.get("message"))} [${code}]` : text(p.get("message"))
   return { kind: "notice", text: next ? `${head}\n${next}` : head, level: level(text(p.get("level"))) }
-}
-
-/** A View node's body (`{ surface, tree }`) as a mount; none for a body without both. */
-export function viewMount(node: ReplicaNode, rev: number): Extract<ViewMessage, { type: "view.mount" }> | undefined {
-  const body = node.props.get("body")
-  if (!body || typeof body !== "object" || Array.isArray(body) || body instanceof Uint8Array) return undefined
-  const b = body as { readonly [key: string]: Prop }
-  if (!b.surface || !b.tree) return undefined
-  return { type: "view.mount", view: node.address, window: 0, surface: b.surface as unknown as ViewSurface, rev, tree: b.tree as unknown as ViewNode }
 }
 
 export function toRecord(thread: string, e: LogEntry): LogRecord {

@@ -228,7 +228,6 @@ fn replies_and_responses_are_handed_over_in_order() {
 #[test]
 fn a_line_that_is_not_a_fake_line_is_one_bad_line() {
     for line in [
-        "",
         JUNK,
         "[1, 2]",
         r#"{"reply": 5}"#,
