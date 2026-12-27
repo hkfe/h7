@@ -202,5 +202,5 @@
 "option-kind:number" = "supported"
 "option-kind:text" = "supported"
 "option-kind:toggle" = "supported"
-"remote:gateway.answer_prompt" = "gap: free-text prompts are not shown"
+"remote:gateway.answer_prompt" = "supported"
 "remote:gateway.presence" = "supported"

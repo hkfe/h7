@@ -82,6 +82,8 @@ export class SdkServer implements LinkedServer {
   private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
+  /** Free-text prompts shown as a question card, by address (each is its own request id). */
+  private readonly textPrompts = new Set<string>()
   private readonly notices = new Set<string>()
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
   private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
@@ -221,6 +223,8 @@ export class SdkServer implements LinkedServer {
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
+        // A free-text prompt's card dismissed: it stays open for the other windows until it times out.
+        if (this.textPrompts.has(r.request_id)) return {}
         return p
           .approve({
             thread: r.session_id,
@@ -234,6 +238,7 @@ export class SdkServer implements LinkedServer {
       case "session.seen":
         return p.seen(r.session_id, r.request_id).then(() => ({}))
       case "session.answer":
+        if (this.textPrompts.has(r.request_id)) return this.answerText(r.request_id, Object.values(r.answers)[0] ?? "")
         return p.answer(r.session_id, r.request_id, r.answers).then(() => ({}))
       case "session.interrupt":
         return p.interrupt(r.session_id).then(() => ({}))
@@ -514,6 +519,7 @@ export class SdkServer implements LinkedServer {
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
+      if (this.textPrompts.delete(address)) this.textPromptClosed(address)
       // A notice the server removed (cleared, or its cause gone) shows as resolved.
       if (this.notices.delete(address)) {
         const thread = threadOf(address)
@@ -569,6 +575,16 @@ export class SdkServer implements LinkedServer {
   private promptChanged(node: ReplicaNode): void {
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
+    // Open, and the server wrote no choices (an empty list, not one still to come): the prompt takes free text.
+    const choices = node.props.get("choices")
+    if (piece && thread && node.props.get("status") === "open" && Array.isArray(choices) && choices.length === 0) {
+      if (this.textPrompts.has(node.address)) return
+      this.textPrompts.add(node.address)
+      const question = { question: piece.title, header: "", multi_select: false, options: [] }
+      this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "question", request_id: node.address, questions: [question] } })
+      return
+    }
+    if (!piece && this.textPrompts.delete(node.address)) return this.textPromptClosed(node.address)
     if (piece) {
       if (this.prompts.has(node.address) || piece.options.length === 0) return
       this.prompts.add(node.address)
@@ -576,6 +592,36 @@ export class SdkServer implements LinkedServer {
     } else if (this.prompts.delete(node.address)) {
       this.ui({ type: "ui", ui_id: node.address, piece: { kind: "answered", ui_id: node.address }, ...(thread ? { session_id: thread } : {}) })
     }
+  }
+
+  /** A free-text prompt closed (answered anywhere, timed out, removed): its card goes. */
+  private textPromptClosed(address: string): void {
+    const thread = threadOf(address)
+    if (!thread) return
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "approval_resolved", request_id: address } })
+  }
+
+  /**
+   * Answers a free-text prompt with the text typed into its card; the
+   * server decides, as for a pick (replyPrompt). A lost answer or an error
+   * shows the server's words once; the card goes either way.
+   */
+  private async answerText(address: string, text: string): Promise<object> {
+    const replica = this.trees.find((t) => t.replica.node(address))?.replica
+    let out: AnswerResult = { kind: "not_open", status: "" }
+    if (replica) {
+      try {
+        out = await answerPrompt(this.client, replica, address, text)
+      } catch (e) {
+        if (!(e instanceof H7Error)) throw e
+        this.say(address, serverText(e), "error")
+        return {}
+      }
+    }
+    if (out.kind === "answered") return {}
+    if (out.kind === "lost") this.say(address, serverText(out), "warn")
+    if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+    return {}
   }
 
   /** A notice shows once, on the first change that has its message: the App keeps notices in the transcript. */
