@@ -2,15 +2,18 @@
 
 //! Client admission (Plan 8 Task 19, review C5): which keys may link,
 //! under which address, and which browser origins may open the
-//! WebSocket bridge. The per-client grant templates (`install_templates`)
-//! land with Task 12's `ClientGrants`.
+//! WebSocket bridge, and the per-client grant templates that
+//! `install_templates` puts on Task 12's `ClientGrants`.
+
+mod warden_support;
 
 use std::path::{Path, PathBuf};
 
 use h7_gateway::GatewayError;
 use h7_gateway::admit::{ClientAdmission, Paired};
-use h7_identity::{KeyKind, Keypair, Level, Tools};
+use h7_identity::{KeyKind, Keypair, Level, Tools, verify};
 use h7_kernel::Address;
+use warden_support::{NOW_MS, OWNER, grants, issuers, warden};
 
 const CLIENT: &str = "h7://you/laptop/client/tui-1";
 const BAD_REQUEST: &str = "h7/gateway_bad_request";
@@ -305,4 +308,101 @@ fn the_same_key_paired_once_links_only_under_that_name() {
         !adm.admit(&a("h7://you/laptop/client/desk-1"), &k.public()),
         "a key cannot borrow another row's name and template"
     );
+}
+
+#[test]
+fn each_paired_client_gets_its_own_grant() {
+    let w = warden();
+    let k = key();
+    let adm = ClientAdmission::new(
+        vec![Paired {
+            name: "tui-1".into(),
+            key: k.public(),
+            tools: Tools::only(["gateway:attach"]),
+            isolation: Level::I2,
+        }],
+        vec![],
+    );
+    let grants = grants(&w, Tools::All);
+    adm.install_templates(&grants, OWNER, &a("h7://you/laptop"));
+    let tok = grants.token(&a(CLIENT), NOW_MS).unwrap();
+    let v = verify(&tok, &issuers(&w.node_key), NOW_MS / 1000).unwrap();
+    assert!(v.effective.tools.allows("gateway:attach"));
+    assert!(!v.effective.tools.allows("prompt:answer"));
+    assert_eq!(v.effective.isolation, Level::I2);
+    assert_eq!(v.effective.owner, OWNER);
+}
+
+/// Each client gets its own row's limits, an unpaired client keeps the
+/// default template, and a cached token from before pairing is dropped.
+#[test]
+fn templates_are_per_client_and_replace_a_cached_token() {
+    let w = warden();
+    let issuers = issuers(&w.node_key);
+    let now_s = NOW_MS / 1000;
+    let g = grants(&w, Tools::All);
+    let me = a(CLIENT);
+    let desk = a("h7://you/laptop/client/desk-1");
+    let stranger = a("h7://you/laptop/client/other");
+    let before = g.token(&me, NOW_MS).unwrap();
+    let adm = ClientAdmission::new(
+        vec![
+            Paired {
+                name: "tui-1".into(),
+                key: key().public(),
+                tools: Tools::only(["gateway:read"]),
+                isolation: Level::I0,
+            },
+            Paired {
+                name: "desk-1".into(),
+                key: key().public(),
+                tools: Tools::All,
+                isolation: Level::I1,
+            },
+        ],
+        vec![],
+    );
+    // Any address on the node works: only its owner and node are used.
+    adm.install_templates(&g, OWNER, &a("h7://you/laptop/gateway/main"));
+
+    let mine = g.token(&me, NOW_MS).unwrap();
+    assert_ne!(mine, before, "the pre-pairing token is not reused");
+    let v = verify(&mine, &issuers, now_s).unwrap();
+    assert_eq!(v.effective.tools, Tools::only(["gateway:read"]));
+    assert_eq!(v.effective.isolation, Level::I0);
+
+    let v = verify(&g.token(&desk, NOW_MS).unwrap(), &issuers, now_s).unwrap();
+    assert_eq!(v.effective.tools, Tools::All);
+    assert_eq!(v.effective.isolation, Level::I1);
+
+    let v = verify(&g.token(&stranger, NOW_MS).unwrap(), &issuers, now_s).unwrap();
+    assert_eq!(
+        v.effective.tools,
+        Tools::All,
+        "unpaired: the default template"
+    );
+    assert_eq!(v.effective.isolation, Level::I1);
+}
+
+/// The path from `clients.toml` to a grant: a row without `isolation`
+/// gets I1, and its tool list is what the token allows.
+#[test]
+fn a_loaded_row_becomes_its_clients_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = key();
+    let text = row(
+        "tui-1",
+        &k.public().to_hex(),
+        "tools = [\"gateway:attach\", \"prompt:answer\"]",
+    );
+    let adm = ClientAdmission::load(&write(dir.path(), &text)).unwrap();
+    let w = warden();
+    let g = grants(&w, Tools::All);
+    adm.install_templates(&g, OWNER, &a("h7://you/laptop"));
+    let tok = g.token(&a(CLIENT), NOW_MS).unwrap();
+    let v = verify(&tok, &issuers(&w.node_key), NOW_MS / 1000).unwrap();
+    assert!(v.effective.tools.allows("gateway:attach"));
+    assert!(v.effective.tools.allows("prompt:answer"));
+    assert!(!v.effective.tools.allows("gateway:read"));
+    assert_eq!(v.effective.isolation, Level::I1);
 }
