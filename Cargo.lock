@@ -1543,6 +1543,7 @@ dependencies = [
  "h7-acp",
  "h7-backend",
  "h7-backend-contract",
+ "h7-test-support",
  "proptest",
  "serde_json",
 ]
@@ -1569,8 +1570,11 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
+ "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
+ "h7-claude",
+ "h7-test-support",
  "h7-warden",
  "loom",
  "proptest",
@@ -1677,6 +1681,8 @@ name = "h7-config"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-test-support",
+ "proptest",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1780,8 +1786,10 @@ dependencies = [
  "h7-services-api",
  "h7-services-gen",
  "h7-statetree",
+ "h7-store",
  "h7-test-support",
  "h7-warden",
+ "h7-wire",
  "proptest",
  "prost",
  "serde",
@@ -1915,11 +1923,14 @@ dependencies = [
  "bytes",
  "flate2",
  "h7-errors",
+ "h7-identity",
  "h7-kernel",
  "h7-plugins-runtime",
  "h7-services-api",
+ "h7-services-gen",
  "h7-statetree",
  "h7-store",
+ "mlua",
  "prost",
  "regex-lite",
  "ring",
@@ -2164,6 +2175,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-exec"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-warden",
+ "prost",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-svc-notices"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "h7-svc-workspace"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "h7-test-support"
 version = "0.5.0"
 dependencies = [
@@ -2184,6 +2242,7 @@ dependencies = [
  "h7-errors",
  "h7-identity",
  "h7-kernel",
+ "h7-placement",
  "h7-services-api",
  "h7-statetree",
  "h7-store",
@@ -2208,6 +2267,7 @@ dependencies = [
  "file-rotate",
  "h7-config",
  "h7-errors",
+ "h7-test-support",
  "libc",
  "opentelemetry",
  "opentelemetry-otlp",
@@ -2216,7 +2276,6 @@ dependencies = [
  "quick_cache",
  "tempfile",
  "thiserror",
- "toml",
  "tracing",
  "tracing-appender",
  "tracing-chrome",
