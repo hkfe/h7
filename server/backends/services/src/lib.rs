@@ -5,6 +5,7 @@
 mod catalog;
 mod codec;
 mod history;
+pub mod offers;
 
 pub use catalog::{ManifestCatalog, backend_info, catalog, claude_model_label};
 pub use codec::SchemaCodec;

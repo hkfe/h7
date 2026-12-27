@@ -23,7 +23,7 @@ A home other than ``~/.h7`` is written into the launchers as ``H7_HOME``
 use it; outside Windows ``h7`` and ``h7-server`` are then sh launchers
 instead of symlinks.
 
-Every outside program (git, the build, ``h7 stop``, ``h7-server seed``)
+Every outside program (git, the build, ``h7 stop``)
 and every look at the server goes through ``System``, which the tests
 replace. On Windows nothing is started with a console window of its own.
 """
@@ -1053,21 +1053,6 @@ def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: li
         raise Failure(f"waiting for every thread to be idle failed: {why}. Nothing was switched.")
     say("this h7 cannot wait for idle threads: the server stops now")
     return False
-
-
-def seed(home: Home, name: str, system: System, say: Say) -> None:
-    """Installs or refreshes the default plugins with the new version's
-    ``h7-server seed``, as every server start does."""
-    try:
-        done = system.run(system.tool(home.folder(name), "h7-server") + ["seed"])
-    except OSError as e:
-        say(f"warning: cannot run h7-server seed ({e}); the server seeds when it starts")
-        return
-    for line in (done.stdout or "").splitlines():
-        if line.strip():
-            say(f"default plugins: {line.strip()}")
-    if done.returncode != 0:
-        say(f"warning: `h7-server seed` failed ({(done.stderr or '').strip()}); the server seeds when it starts")
 
 
 def self_test(

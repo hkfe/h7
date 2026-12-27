@@ -263,7 +263,17 @@ impl Ref05 {
         match message {
             Msg::Notification { method, params } => {
                 if method == "session/update" && !self.foreign(&params) {
-                    let events = self.mapper.update(&params["update"]);
+                    let update = &params["update"];
+                    // 0.5 dropped every `config_option_update`; 0.6
+                    // reads it (`catalog.rs::options_changed`) and warns
+                    // when it has no option list.
+                    if update["sessionUpdate"] == "config_option_update"
+                        && !update["configOptions"].is_array()
+                    {
+                        self.allow("CATALOG");
+                        self.out.push(Out::BadLine);
+                    }
+                    let events = self.mapper.update(update);
                     self.emit(events);
                 }
             }

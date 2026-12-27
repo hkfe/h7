@@ -751,7 +751,7 @@ Nothing was installed. Try again later; if it happens again, report it at https:
     if grep -q 'installed already' "$tmp/h7up.log"; then what="$version was installed already"; else what="installed h7 $version"; fi
     [ "${plugins:-0}" = 0 ] || what="$what, $plugins default plugins"
     done_step ok "$what"
-    grep '^warning:' "$tmp/h7up.log" | grep -v 'h7-server seed' | while IFS= read -r l; do note "$l" "$c_warn"; done
+    grep '^warning:' "$tmp/h7up.log" | while IFS= read -r l; do note "$l" "$c_warn"; done
 }
 
 if [ "$from_source" = 1 ]; then

@@ -2070,6 +2070,8 @@ dependencies = [
  "h7-backend-acp",
  "h7-backend-claude",
  "h7-backend-codex",
+ "h7-backend-contract",
+ "h7-backend-runtime",
  "h7-backend-services",
  "h7-commands",
  "h7-config",
@@ -2084,6 +2086,7 @@ dependencies = [
  "h7-services-host",
  "h7-statetree",
  "h7-store",
+ "h7-svc-catalog",
  "h7-svc-config",
  "h7-svc-exec",
  "h7-svc-git",
@@ -2421,6 +2424,19 @@ dependencies = [
  "prost",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "h7-svc-secrets"
+version = "0.5.0"
+dependencies = [
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
