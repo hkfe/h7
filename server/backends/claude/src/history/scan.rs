@@ -860,7 +860,7 @@ mod tests {
 #[cfg(test)]
 mod props {
     use super::*;
-    use crate::history::fuzz::{cases, line, text};
+    use crate::history::fuzz::{line, text};
     use proptest::prelude::*;
     use std::collections::BTreeMap;
     use std::io::Write;
@@ -932,7 +932,7 @@ mod props {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         #[ignore = "nightly"]

@@ -35,8 +35,39 @@ fn bad_arguments_are_coded_with_the_usage() {
 fn short_aliases_and_extra_arguments() {
     assert_eq!(p(&["-h"]), Ok(Command::Help));
     assert_eq!(p(&["-V"]), Ok(Command::Version));
-    assert!(p(&[]).is_err());
+    // No command serves with the defaults.
+    assert_eq!(
+        p(&[]),
+        Ok(Command::Serve {
+            home: None,
+            listen: Vec::new()
+        })
+    );
     let err = parse(["check", "--home", "d", "extra"].map(String::from)).unwrap_err();
     assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
     assert!(err.to_string().contains("extra"));
+}
+
+#[test]
+fn serve_takes_a_home_and_any_number_of_endpoints() {
+    let want = Command::Serve {
+        home: Some(PathBuf::from("/h")),
+        listen: vec!["pipe:/h/s.sock".into(), "ws:127.0.0.1:0".into()],
+    };
+    let words = [
+        "--home",
+        "/h",
+        "--listen",
+        "pipe:/h/s.sock",
+        "--listen",
+        "ws:127.0.0.1:0",
+    ];
+    assert_eq!(p(&words), Ok(want.clone()));
+    let mut with_command = vec!["serve"];
+    with_command.extend(words);
+    assert_eq!(p(&with_command), Ok(want));
+    let err = parse(["serve", "--listen"].map(String::from)).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
+    assert!(p(&["serve", "--port", "1"]).is_err());
+    assert!(USAGE.contains("--listen"));
 }
