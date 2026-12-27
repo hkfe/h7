@@ -43,10 +43,9 @@ Everything in it is fast and deterministic.
   exports `connContract(name, makePair)`: envelopes arrive in order both
   ways, `recv` is undefined once the peer closed, `send` rejects after
   close. `memPair`, the SDK's fake transport, runs it in
-  `test/conn.test.ts`; every real transport calls it the same way. ws and
-  pipe may use loopback, and only they, because the transport is the
-  contract. Open item: no real transport is on core-0.6 yet, so the suite
-  runs only against `memPair`; the ws and pipe PRs must call it.
+  `test/conn.test.ts`, and the WebSocket bridge and local pipe transports
+  run it in `test/transports.test.ts`. ws and pipe may use loopback, and
+  only they, because the transport is the contract.
 - **Fake names.** New fakes are named `fake<Thing>()` (`fakeClock`). Two
   older ones are not yet: `memPair` and `TestPeer` (`src/testing/peer.ts`),
   and `TestPeer` has no contract suite shared with the real node. Open

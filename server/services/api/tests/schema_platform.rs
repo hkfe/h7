@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_services_api::{pb, registry, rt};
+use h7_services_api::registry;
+use h7_services_api::rt::{self, Isolation, Visibility};
 
 fn method(key: &str, name: &str) -> &'static rt::MethodInfo {
     registry::method(key, name).unwrap_or_else(|| panic!("{key}.{name} missing"))
@@ -15,16 +16,27 @@ fn trusted_only_calls() {
         ("secrets", "names_in"),
         ("secrets", "redact"),
     ] {
-        assert!(
-            matches!(method(key, call).requires.isolation, rt::Isolation::I0),
+        assert_eq!(
+            method(key, call).requires.isolation,
+            Isolation::I0,
             "{key}.{call}"
         );
     }
-    assert_eq!(method("secrets", "redact").requires.tool, "secrets:redact");
-    assert_eq!(
-        method("secrets", "names_in").requires.tool,
-        "secrets:redact"
-    );
+}
+
+#[test]
+fn platform_calls_need_their_tool_grant() {
+    for (key, call, tool) in [
+        ("secrets", "redact", "secrets:redact"),
+        ("secrets", "names_in", "secrets:redact"),
+        ("tools", "invoke", "tools:invoke"),
+        ("storage", "set", "storage:write"),
+        ("storage", "get", "storage:read"),
+        ("notify", "send", "notify:send"),
+        ("activity", "set", "activity:set"),
+    ] {
+        assert_eq!(method(key, call).requires.tool, tool, "{key}.{call}");
+    }
 }
 
 #[test]
@@ -62,35 +74,24 @@ fn logged_events_of_platform_services() {
     ] {
         assert!(registry::event_by_log_kind(kind).is_some(), "{kind}");
     }
-    for name in ["stored", "removed"] {
-        assert!(
-            matches!(
-                registry::event("storage", name).unwrap().visibility,
-                rt::Visibility::ServerOnly
-            ),
-            "storage.{name}"
+}
+
+#[test]
+fn storage_events_stay_on_the_server() {
+    for (event, visibility) in [
+        ("stored", Visibility::ServerOnly),
+        ("removed", Visibility::ServerOnly),
+    ] {
+        assert_eq!(
+            registry::event("storage", event).unwrap().visibility,
+            visibility,
+            "storage.{event}"
         );
     }
 }
 
 #[test]
-fn tools_and_storage_and_os_services() {
-    assert_eq!(method("tools", "invoke").requires.tool, "tools:invoke");
-    assert_eq!(method("storage", "set").requires.tool, "storage:write");
-    assert_eq!(method("storage", "get").requires.tool, "storage:read");
-    assert_eq!(method("notify", "send").requires.tool, "notify:send");
-    assert_eq!(method("activity", "set").requires.tool, "activity:set");
-    let a = pb::activity::ActivityInfo {
-        details: Some("d".into()),
-        state: None,
-        start: None,
-        large_image: None,
-        large_text: None,
-        small_image: None,
-        small_text: None,
-        buttons: vec![],
-    };
-    assert!(a.buttons.is_empty());
+fn declared_errors_are_registered() {
     for code in [
         "h7/config_stale",
         "h7/tools_unknown",
