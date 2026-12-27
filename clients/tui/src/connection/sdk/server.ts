@@ -11,7 +11,8 @@ import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } 
 import type { Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**"]
+/** `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words. */
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**"]
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
@@ -505,7 +506,11 @@ export class SdkServer implements LinkedServer {
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
-      this.notices.delete(address)
+      // A notice the server removed (cleared, or its cause gone) shows as resolved.
+      if (this.notices.delete(address)) {
+        const thread = threadOf(address)
+        this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
+      }
     }
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {

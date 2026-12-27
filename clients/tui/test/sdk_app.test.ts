@@ -269,6 +269,19 @@ test("reconnect: a drop keeps the transcript and live entries resume", async () 
   expect(hasText(w.app, "before the drop")).toBe(true)
 })
 
+test("notice: a Notice node the server removes stays in the transcript, marked resolved", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/notice/n1`
+  w.gw.set(at, "Notice", "level", "warn", T1)
+  w.gw.set(at, "Notice", "message", "disk almost full", T1)
+  const item = () => w!.app.transcript.items.find((i): i is Extract<typeof i, { kind: "notice" }> => i.kind === "notice" && i.id === at)
+  await changedUntil(w.app, () => item() !== undefined)
+  expect(item()).toMatchObject({ text: "disk almost full", level: "warn" })
+  w.gw.remove(at, "Notice", T1)
+  await changedUntil(w.app, () => item()?.resolved === true)
+  expect(w.app.transcript.items.filter((i) => i.kind === "notice" && i.id === at)).toHaveLength(1)
+})
+
 test("agents: an Agent node under the shown thread is drawn live, numbered, and ends when the node says so", async () => {
   w = await sdkWorld()
   const at = `${T1}/agent/a7`

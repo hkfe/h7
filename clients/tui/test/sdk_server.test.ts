@@ -36,7 +36,7 @@ async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Po
 }
 
 test("the window subscribes where its nodes live", () => {
-  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**"])
+  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**"])
 })
 
 test("threadOf finds the thread an address is under", () => {
@@ -124,6 +124,30 @@ test("nodes outside thread/** reach the window: other clients and node notices",
   // desk-2's Presence (client/desk-2) counts; this window has not opened T1.
   const all = await server.request({ type: "sessions.list" })
   expect(all.sessions[0]!.attached_clients).toBe(1)
+})
+
+test("a limits keeper's notice reaches the window in the server's words, with no thread", async () => {
+  const { gw, ui } = await setup()
+  const at = "h7://you/laptop/limits/main/notice/r1"
+  gw.set(at, "Notice", "code", "h7/rule_invalid")
+  gw.set(at, "Notice", "message", "an approval rule does not parse")
+  await waitFor(() => ui.some((m) => m.ui_id === at), "the limits notice")
+  const told = ui.find((m) => m.ui_id === at)!
+  expect(told.session_id).toBeUndefined()
+  expect(told.piece).toMatchObject({ kind: "notice", text: "an approval rule does not parse [h7/rule_invalid]" })
+})
+
+test("a Notice node the server removes is answered, under its thread", async () => {
+  const { gw, ui } = await setup()
+  const at = `${T1}/notice/n1`
+  gw.set(at, "Notice", "message", "disk almost full", T1)
+  await waitFor(() => ui.some((m) => m.ui_id === at), "the notice")
+  gw.remove(at, "Notice", T1)
+  await waitFor(() => ui.some((m) => m.ui_id === at && m.piece.kind === "answered"), "the notice resolved")
+  expect(ui.filter((m) => m.ui_id === at).map((m) => [m.piece.kind, m.session_id])).toEqual([
+    ["notice", T1],
+    ["answered", T1],
+  ])
 })
 
 test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed at 0", async () => {
