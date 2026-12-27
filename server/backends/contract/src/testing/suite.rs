@@ -159,6 +159,15 @@ impl Suite {
         }
     }
 
+    /// Blank and whitespace-only lines are skipped: a fixture with them
+    /// before, between and after its lines gives what the fixture gives.
+    pub fn blank_lines_are_skipped(&self) {
+        for (name, bytes) in &self.fixtures {
+            let got = self.whole(&with_blank_lines(bytes));
+            assert_eq!(got, self.whole(bytes), "{name}: with blank lines");
+        }
+    }
+
     /// A line over the limit is exactly one `BAD_LINE` warning, and the
     /// stream goes on as if it was not there.
     pub fn an_oversized_line_is_one_bad_line_and_the_stream_recovers(&self) {
@@ -337,6 +346,19 @@ fn line(text: &[u8]) -> Vec<u8> {
     let mut bytes = text.to_vec();
     bytes.push(b'\n');
     bytes
+}
+
+/// `bytes` with a blank line first and a whitespace-only line after each
+/// of its lines.
+fn with_blank_lines(bytes: &[u8]) -> Vec<u8> {
+    let mut out = b"\n".to_vec();
+    for piece in bytes.split_inclusive(|b| *b == b'\n') {
+        out.extend_from_slice(piece);
+        if piece.ends_with(b"\n") {
+            out.extend_from_slice(b" \t \r\n");
+        }
+    }
+    out
 }
 
 /// `bytes` with `\n` endings made `\r\n` (those that are not already).
@@ -605,6 +627,11 @@ macro_rules! backend_contract_suite {
             #[test]
             fn a_junk_line_is_one_bad_line_and_the_next_line_still_parses() {
                 suite().a_junk_line_is_one_bad_line_and_the_next_line_still_parses();
+            }
+
+            #[test]
+            fn blank_lines_are_skipped() {
+                suite().blank_lines_are_skipped();
             }
 
             #[test]
