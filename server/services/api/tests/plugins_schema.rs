@@ -36,6 +36,14 @@ fn the_plugins_service_reads_and_manages() {
 }
 
 #[test]
+fn the_prompt_desk_answers_install_prompts_with_its_own_tool() {
+    // The desk's grant holds only prompt:reply (Plan 8), at I0.
+    let info = registry::method("plugins", "reply").unwrap();
+    assert_eq!(info.requires.tool, "prompt:reply");
+    assert_eq!(info.requires.isolation, Isolation::I0);
+}
+
+#[test]
 fn started_and_stopped_are_logged_and_the_plugin_node_exists() {
     assert_eq!(
         registry::event("plugins", "started").unwrap().log_kind,

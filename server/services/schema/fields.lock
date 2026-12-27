@@ -2396,6 +2396,24 @@ name = 1
 [messages."h7.svc.plugins.RemoveRequest".types]
 name = "string"
 
+[messages."h7.svc.plugins.ReplyReply".live]
+
+[messages."h7.svc.plugins.ReplyReply".retired]
+
+[messages."h7.svc.plugins.ReplyRequest".live]
+answer = 2
+by = 3
+prompt = 1
+timed_out = 4
+
+[messages."h7.svc.plugins.ReplyRequest".retired]
+
+[messages."h7.svc.plugins.ReplyRequest".types]
+answer = "string?"
+by = "address?"
+prompt = "address"
+timed_out = "bool"
+
 [messages."h7.svc.plugins.StartedEvent".live]
 name = 1
 runs = 3
