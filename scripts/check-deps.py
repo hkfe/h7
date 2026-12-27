@@ -51,6 +51,16 @@ true` (through the root [workspace.dependencies]).
         neutral trait (PresenceProvider), and in 0.6.0 the activity service
         wires it behind ActivitySink (spec 15: re-pointed at the services),
         so h7-lua and core never name a provider
+    R12 an L0 crate of the 0.6 core (L0, matched by package name wherever
+        it lives) depends on no internal crate but its allowed list: h7-errors
+        on none, h7-config on h7-errors, h7-trace on h7-errors and
+        h7-config, h7-kernel on none. Every table counts, dev and build
+        dependencies included, and so does a path dependency outside the
+        workspace members: everything else in 0.6 builds on these crates.
+        Two edges are not refused: a crate's dependency on itself (the
+        `path = "."` dev-dependency that turns on its own `testing`
+        feature) and a dev-dependency on h7-test-support (the shared
+        test helpers, such as the proptest case count)
 
 TypeScript rule.
 
@@ -124,6 +134,18 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
         "a presence provider: h7-server wires it behind PresenceProvider, the activity service behind ActivitySink",
     ),
 }
+#: R12: the 0.6 L0 crates by package name -> (the internal crates each may
+#: depend on, why). Any other internal or path dependency is refused.
+L0: dict[str, tuple[tuple[str, ...], str]] = {
+    "h7-errors": ((), "coded errors: every 0.6 crate uses them"),
+    "h7-config": (("h7-errors",), "settings: every 0.6 crate reads them"),
+    "h7-trace": (("h7-errors", "h7-config"), "tracing: every 0.6 crate logs through it"),
+    "h7-kernel": ((), "the kernel types: every 0.6 crate builds on them"),
+    "h7-test-support": ((), "dev-only test helpers: every L0 crate's tests may use them"),
+}
+#: R12: what any L0 crate may also use in [dev-dependencies]: test helpers
+#: that hold no product code.
+L0_DEV: tuple[str, ...] = ("h7-test-support",)
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
 
@@ -290,6 +312,20 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                     "path dependency into a workspace member. Point it at the member's folder with `path = ...`."
                 )
                 continue
+            if crate.name in L0 and dep.path is not None:
+                allowed, why = L0[crate.name]
+                to = target.name if target is not None else dep.path
+                to_dir = target.dir if target is not None else dep.path
+                own = to_dir == crate.dir
+                helper = dep.kind == "dev-dependencies" and to in L0_DEV
+                if not own and not helper and to not in allowed and (crate.dir, to_dir) not in ALLOW:
+                    may = ", ".join(allowed) if allowed else "no internal crate"
+                    problems.append(
+                        f"check-deps: {crate.dir} -> {to_dir} ({dep.kind}): R12: {crate.name} is an L0 crate "
+                        f"({why}) and may depend on {may}. Move what it needs into it, "
+                        "or add an ALLOW entry with a reason."
+                    )
+                    continue
             if target is None:
                 continue
             if (crate.dir, target.dir) in ALLOW:
