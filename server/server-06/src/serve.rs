@@ -1,1 +1,423 @@
-//! `h7-server-06 serve`. Plan 11b Task 12 fills this module.
+//! `h7-server-06 serve`: wires every part in order and serves until Ctrl-C.
+//!
+//! Start order (decision 8): node core (store and lock first), state tree,
+//! classifier chain and wrappers, one kernel, gateway, the `client/**` route,
+//! systems, and the wire listeners last. Stop runs in reverse, and a failed
+//! start runs the same stop, so it leaves no task, listener or lock behind.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use h7_gateway::GatewayConfig;
+use h7_gateway::admit::ClientAdmission;
+use h7_gateway::gateway::{Gateway, GatewayDeps};
+use h7_gateway::grants::{ClientGrants, client_limits, gateway_limits};
+use h7_gateway::kinds::{TreeKinds, node_types};
+use h7_gateway::remotes::RemoteServices;
+use h7_identity::Tools;
+use h7_kernel::notice::{NoticeSink, TracingNotices};
+use h7_kernel::store::ActorStore;
+use h7_kernel::{AddrPattern, Address, Kernel};
+use h7_statetree::checkpoint::{Checkpointer, open, spawn_checkpointer};
+use h7_statetree::derive::Derivers;
+use h7_statetree::replicator::{Replicator, ReplicatorConfig};
+use h7_store::store::Store;
+use h7_wire::transport::pipe::PipeTransport;
+use h7_wire::{AdmitFn, NodeConfig, Peer, PeerKind, WireNode};
+use tokio::task::JoinHandle;
+
+use crate::boot::{Booted, boot, resolve_home};
+use crate::clients::{ClientForward, RouterLink, ToClients, ToGateway, system_clock};
+use crate::error::ServerError;
+use crate::node::Core;
+use crate::systems::{self, ChainClassify, System, SystemCtx};
+
+pub mod ws;
+
+/// The loopback WebSocket port a default `serve` listens on.
+pub const WS_PORT: u16 = 7457;
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
+
+/// The pipe endpoint (named so it never meets a 0.5 server's) and loopback WebSocket.
+///
+/// On Windows the pipe name is `h7-06-` plus 12 hex of blake3 of the
+/// lowercased home path, so clients must compute it from the same home
+/// path the server was given (`--home` or `H7_HOME`, as written).
+pub fn default_endpoints(home: &Path) -> Vec<String> {
+    let pipe = if cfg!(windows) {
+        let hash = blake3::hash(home.to_string_lossy().to_lowercase().as_bytes());
+        format!("pipe:h7-06-{}", &hash.to_hex()[..12])
+    } else {
+        format!("pipe:{}", home.join("run").join("h7.sock").display())
+    };
+    vec![pipe, format!("ws:127.0.0.1:{WS_PORT}")]
+}
+
+/// What the kernel is built from and hands the systems.
+struct Spine {
+    kernel: Arc<Kernel>,
+    replicator: Replicator,
+    replicator_task: JoinHandle<()>,
+    checkpointer: Checkpointer,
+    notices: Arc<dyn NoticeSink>,
+    store: Arc<dyn ActorStore>,
+}
+
+/// The state tree, the classifier chain, the wrappers and the one kernel.
+async fn spine(
+    core: &Core,
+    systems: &[Arc<dyn System>],
+    mailbox: usize,
+) -> Result<Spine, ServerError> {
+    // The state tree first: a system's store wrapper feeds it from every append.
+    let mut derivers = Derivers::new();
+    derivers.add(Arc::new(TreeKinds));
+    for s in systems {
+        s.derivers(&mut derivers);
+    }
+    let types = node_types().map_err(|e| ServerError::start("the state tree", e))?;
+    let (replicator, restored) = open(
+        &*core.store,
+        types,
+        derivers,
+        Arc::new(core.store.logs().clone()),
+        ReplicatorConfig::default(),
+    )
+    .map_err(|e| ServerError::start("the state tree", e))?;
+    if let Some(why) = &restored.started_empty {
+        tracing::info!(why = %why, "the state tree starts empty and catches up from the logs");
+    }
+    let replicator_task = replicator.spawn();
+    let checkpointer = spawn_checkpointer(core.store.clone(), replicator.clone(), CHECKPOINT_EVERY);
+
+    // The kernel: the Warden as its gate, the systems' classifiers (asked
+    // once the core is open), then the notice and store wrappers.
+    let classify = ChainClassify::new(systems.iter().filter_map(|s| s.classify(core)).collect());
+    let mut notices: Arc<dyn NoticeSink> = Arc::new(TracingNotices);
+    for s in systems {
+        notices = s.wrap_notices(core, notices);
+    }
+    let mut cfg = core.kernel_config(Arc::new(classify), notices.clone(), mailbox);
+    for s in systems {
+        cfg.store = s.wrap_store(core, cfg.store, &replicator);
+    }
+    let store = cfg.store.clone();
+    let kernel = match Kernel::start(cfg) {
+        Ok(k) => Arc::new(k),
+        Err(e) => {
+            // The pump and the checkpointer hold the logs: end both, so the
+            // store can close and its lock is freed.
+            if let Err(c) = checkpointer.shutdown().await {
+                tracing::warn!("the last checkpoint failed: {c}");
+            }
+            replicator_task.abort();
+            let _ = replicator_task.await;
+            return Err(ServerError::start("the kernel", e));
+        }
+    };
+    Ok(Spine {
+        kernel,
+        replicator,
+        replicator_task,
+        checkpointer,
+        notices,
+        store,
+    })
+}
+
+/// A running server. [`Server::stop`] ends it and frees the home.
+pub struct Server {
+    pub node: Address,
+    /// The endpoints it listens on, as bound (the real port for port 0).
+    pub endpoints: Vec<String>,
+    kernel: Arc<Kernel>,
+    wire: Option<WireNode>,
+    gateway: Option<Gateway>,
+    clients: Option<(Arc<ToClients>, Arc<ToGateway>)>,
+    clients_pattern: Option<AddrPattern>,
+    systems: Vec<Arc<dyn System>>,
+    /// How many systems' `start` returned Ok (only those are stopped).
+    started: usize,
+    checkpointer: Checkpointer,
+    replicator_task: JoinHandle<()>,
+    desk_task: Option<JoinHandle<()>>,
+    store: Arc<Store>,
+}
+
+impl Server {
+    /// Starts everything in order. On a failure it stops what it started
+    /// before it returns the error, so the home's lock is free again.
+    pub async fn start(booted: Booted, listen: Vec<String>) -> Result<Server, ServerError> {
+        let systems = systems::all(&booted);
+        // The store and its lock first; systems' parts see the open store (decision 8).
+        let core = Core::open(&booted, |at, parts| {
+            systems.iter().try_for_each(|s| s.parts(at, parts))
+        })?;
+        let mailbox = usize::try_from(booted.config.limits().mailbox).unwrap_or(usize::MAX);
+        let spine = match spine(&core, &systems, mailbox).await {
+            Ok(s) => s,
+            Err(e) => {
+                if let Err(c) = core.store.close().await {
+                    tracing::warn!(code = c.code(), "the store did not close cleanly: {c}");
+                }
+                return Err(e);
+            }
+        };
+        let mut server = Server {
+            node: core.node.clone(),
+            endpoints: Vec::new(),
+            kernel: spine.kernel.clone(),
+            wire: None,
+            gateway: None,
+            clients: None,
+            clients_pattern: None,
+            systems,
+            started: 0,
+            checkpointer: spine.checkpointer,
+            replicator_task: spine.replicator_task,
+            desk_task: None,
+            store: core.store.clone(),
+        };
+        let ctx = SystemCtx {
+            core: &core,
+            kernel: &spine.kernel,
+            replicator: &spine.replicator,
+            config: &booted.config,
+            notices: spine.notices.clone(),
+            store: spine.store.clone(),
+        };
+        let linked = server.link(&ctx, listen).await;
+        drop(ctx);
+        drop(spine.kernel);
+        drop(spine.replicator);
+        drop(core);
+        match linked {
+            Ok(()) => {
+                tracing::info!(
+                    node = %server.node,
+                    version = env!("CARGO_PKG_VERSION"),
+                    "h7-server-06 serving"
+                );
+                Ok(server)
+            }
+            Err(e) => {
+                tracing::error!(
+                    code = %h7_errors::Coded::code(&e),
+                    "start failed; stopping what started: {e}"
+                );
+                server.stop().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// The gateway, the client route, the systems, then the listeners.
+    async fn link(&mut self, ctx: &SystemCtx<'_>, listen: Vec<String>) -> Result<(), ServerError> {
+        let core = ctx.core;
+        let owner = core.name.owner.clone();
+        let admission = Arc::new(
+            ClientAdmission::load(&core.home.join(crate::pair::FILE))
+                .map_err(|e| ServerError::start("clients.toml", e))?,
+        );
+        let config =
+            GatewayConfig::new(&core.node).map_err(|e| ServerError::start("the gateway", e))?;
+        let (gw_address, ttl) = (config.address.clone(), config.client_grant_ttl);
+        // A client with no template of its own may only attach.
+        let fallback = Tools::only(["gateway:attach"]);
+        let grants = Arc::new(ClientGrants::new(
+            core.key.clone(),
+            client_limits(&owner, fallback),
+            ttl,
+        ));
+        admission.install_templates(&grants, &owner, &core.node);
+        let clients = Arc::new(ToClients::new());
+        let gateway = Gateway::new(GatewayDeps {
+            config,
+            replicator: ctx.replicator.clone(),
+            source: Arc::new(core.store.logs().clone()),
+            warden: core.warden.clone(),
+            clients: clients.clone(),
+            server: Arc::new(RouterLink::new(ctx.kernel.router())),
+            grants: grants.clone(),
+            own_grant: Arc::new(ClientGrants::new(
+                core.key.clone(),
+                gateway_limits(&owner),
+                ttl,
+            )),
+            services: RemoteServices::new(),
+            notices: ctx.replicator.notices(),
+            clock: system_clock(),
+        })
+        .map_err(|e| ServerError::start("the gateway", e))?;
+        self.desk_task = Some(gateway.spawn());
+        self.gateway = Some(gateway.clone());
+        let to_gateway = Arc::new(ToGateway::new(
+            core.warden.clone(),
+            grants,
+            ctx.kernel.router(),
+            clients.clone(),
+            system_clock(),
+        ));
+        to_gateway.set_gateway(gateway.clone(), gw_address);
+        // Set before anything can fail, so `stop` always breaks the link cycles.
+        self.clients = Some((clients.clone(), to_gateway.clone()));
+        let cell = Arc::new(OnceLock::new());
+        let _ = cell.set(gateway.clone());
+        let clients_pattern = AddrPattern::parse("client/**", &core.node)
+            .map_err(|e| ServerError::start("the client route", e))?;
+        ctx.kernel
+            .register(clients_pattern.clone(), Arc::new(ClientForward::new(cell)));
+        self.clients_pattern = Some(clients_pattern);
+
+        // The systems, in order: a client links only once everything answers.
+        for s in &self.systems {
+            s.start(ctx).await?;
+            self.started += 1;
+            tracing::info!(system = s.name(), "started");
+        }
+
+        // Only paired clients link; node and agent peers are refused in 0.6.0 (decision 6).
+        let adm = admission.clone();
+        let admit: AdmitFn =
+            Arc::new(move |p: &Peer| p.kind == PeerKind::Client && adm.admit(&p.addr, &p.key));
+        let mut node_cfg = NodeConfig::new(core.node.clone(), core.key.clone(), admit);
+        // A client's link went down: end its gateway session, so its next
+        // attach (on a new connection) starts a fresh one.
+        let gone = gateway.clone();
+        node_cfg.on_link_down = Some(Arc::new(move |p: &Peer| {
+            if p.kind == PeerKind::Client {
+                gone.client_gone(&p.addr);
+            }
+        }));
+        let max = node_cfg.wire.max_frame;
+        let wire = WireNode::new(node_cfg, to_gateway);
+        wire.add_transport(Arc::new(PipeTransport::new(max)));
+        wire.add_transport(Arc::new(ws::OriginWs::new(admission, max)));
+        clients.set_node(wire.clone());
+        self.wire = Some(wire.clone());
+        let listen = if listen.is_empty() {
+            default_endpoints(&core.home)
+        } else {
+            listen
+        };
+        for ep in &listen {
+            let bound = wire
+                .listen(ep)
+                .await
+                .map_err(|e| ServerError::start("a wire listener", e))?;
+            tracing::info!(endpoint = %bound, "listening");
+            self.endpoints.push(bound);
+        }
+        Ok(())
+    }
+
+    /// Stops in reverse order and drops every handle on the store, so the
+    /// home's lock is free when this returns: the clients' sessions and the
+    /// links (no client reaches a stopping system), the systems that
+    /// started, the client route, the checkpoint (saved once more), the
+    /// gateway and replicator tasks, the client link cycles, the kernel
+    /// handle, the store.
+    pub async fn stop(self) {
+        let Server {
+            kernel,
+            wire,
+            gateway,
+            clients,
+            clients_pattern,
+            systems,
+            started,
+            checkpointer,
+            replicator_task,
+            desk_task,
+            store,
+            ..
+        } = self;
+        if let Some(wire) = wire {
+            if let Some(gw) = &gateway {
+                for peer in wire.peers() {
+                    gw.client_gone(&peer.addr);
+                }
+            }
+            wire.shutdown().await;
+        }
+        for s in systems[..started].iter().rev() {
+            s.stop().await;
+        }
+        drop(systems);
+        if let Some(pattern) = clients_pattern {
+            kernel.unregister(&pattern);
+        }
+        if let Err(e) = checkpointer.shutdown().await {
+            tracing::warn!("the last checkpoint failed: {e}");
+        }
+        if let Some(desk) = desk_task {
+            desk.abort();
+            let _ = desk.await;
+        }
+        replicator_task.abort();
+        let _ = replicator_task.await;
+        drop(gateway);
+        // Break the link cycles: wire node -> ToGateway -> ToClients -> wire
+        // node, and the same through the gateway.
+        if let Some((to_clients, to_gateway)) = clients {
+            to_clients.detach();
+            to_gateway.detach();
+        }
+        // Dropping the last handle stops the kernel's supervisor and its children.
+        drop(kernel);
+        if let Err(e) = store.close().await {
+            tracing::warn!(code = e.code(), "the store did not close cleanly: {e}");
+        }
+    }
+}
+
+/// Waits for Ctrl-C, or on Unix also SIGTERM (`systemctl stop`, `timeout`).
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    r = tokio::signal::ctrl_c() => {
+                        if let Err(e) = r {
+                            tracing::warn!("cannot wait for Ctrl-C: {e}");
+                        }
+                    }
+                    _ = term.recv() => {}
+                }
+                return;
+            }
+            Err(e) => tracing::warn!("cannot wait for SIGTERM: {e}"),
+        }
+    }
+    if let Err(e) = tokio::signal::ctrl_c().await {
+        tracing::warn!("cannot wait for Ctrl-C: {e}");
+    }
+}
+
+/// Boots with tracing (before the runtime, Plan 11a), serves until Ctrl-C,
+/// stops, and drops the trace guard only after the runtime is gone (its
+/// blocking OTLP client must not be dropped on a runtime worker).
+pub fn serve(home: Option<PathBuf>, listen: Vec<String>) -> Result<(), ServerError> {
+    let home = resolve_home(home.as_deref());
+    let mut booted = boot(&home, true)?;
+    let guard = booted.guard.take();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| ServerError::start("the runtime", e))?;
+    let served = runtime.block_on(async move {
+        let server = Server::start(booted, listen).await?;
+        for ep in &server.endpoints {
+            println!("listening on {ep}");
+        }
+        stop_signal().await;
+        server.stop().await;
+        Ok(())
+    });
+    drop(runtime);
+    drop(guard);
+    served
+}

@@ -251,6 +251,10 @@ jobs:
       # app (`legacy`) need neither.
       - if: env.PACKAGES != 'all' && env.LEGACY == 'true'
         run: cargo build --locked -p fake-claude -p h7-server
+      # h7-backend-claude's session test (tests/session.rs) starts fake-claude
+      # too, also when the change does not reach the 0.5 app.
+      - if: env.PACKAGES != 'all' && env.LEGACY != 'true' && contains(format(' {0} ', env.PACKAGES), ' h7-backend-claude ')
+        run: cargo build --locked -p fake-claude
       # The tiers (.config/nextest.toml): unit = tests in src/, integration =
       # each crate's tests/. A failing test is retried once; a pass on retry
       # is reported as flaky (the report job). The integration tests run two

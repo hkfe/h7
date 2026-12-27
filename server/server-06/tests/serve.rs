@@ -1,0 +1,109 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::sync::Arc;
+
+use h7_identity::{KeyKind, Keypair};
+use h7_server_06::boot::boot;
+use h7_server_06::serve::Server;
+use h7_services_api::pb::commands::{RunReply, RunRequest};
+use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
+use h7_wire::{Transport, WireConfig};
+use prost::Message;
+use support::{Client, endpoint, paired_server};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_client_runs_a_command_over_the_pipe() {
+    let (_home, server, client) = paired_server(7).await;
+    let commands = server.node.child("svc", "commands").unwrap();
+    let req = RunRequest {
+        line: "/version".into(),
+        thread: None,
+        client: None,
+    }
+    .encode_to_vec();
+    let answer = client.call(&commands, "run", req).await;
+    let Some(ReplyResult::Ok(bytes)) = Reply::decode(answer.payload.clone()).unwrap().result else {
+        panic!("not ok: {answer:?}")
+    };
+    assert!(
+        RunReply::decode(bytes.as_slice())
+            .unwrap()
+            .text
+            .starts_with("H7 ")
+    );
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpaired_key_cannot_link_and_a_second_server_cannot_start() {
+    let home = tempfile::tempdir().unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let server = Server::start(booted, vec![endpoint(home.path())])
+        .await
+        .unwrap();
+    let stranger = Keypair::from_seed(KeyKind::Client, &[9; 32]);
+    let me = server.node.child("client", "tui-1").unwrap();
+    assert!(
+        Client::connect(&server.endpoints[0], me, stranger)
+            .await
+            .is_err()
+    );
+    let again = Server::start(
+        boot(home.path(), false).unwrap(),
+        vec![endpoint(home.path())],
+    )
+    .await;
+    let err = again.err().expect("one server per home");
+    assert!(
+        h7_errors::Coded::code(&err)
+            .as_str()
+            .starts_with("h7/store"),
+        "{err}"
+    );
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_releases_the_home() {
+    let home = tempfile::tempdir().unwrap();
+    // A public WebSocket address is refused after the core opened: start must undo everything.
+    let bad = Server::start(
+        boot(home.path(), false).unwrap(),
+        vec!["ws:0.0.0.0:0".into()],
+    )
+    .await;
+    assert!(bad.is_err());
+    let server = Server::start(
+        boot(home.path(), false).unwrap(),
+        vec![endpoint(home.path())],
+    )
+    .await
+    .unwrap();
+    server.stop().await;
+}
+
+#[test]
+fn default_endpoints_are_local_only() {
+    let eps = h7_server_06::serve::default_endpoints(std::path::Path::new("/h"));
+    assert_eq!(eps.len(), 2);
+    assert!(eps[0].starts_with("pipe:"));
+    assert_eq!(eps[1], "ws:127.0.0.1:7457");
+}
+
+#[tokio::test]
+async fn the_websocket_listener_refuses_a_public_address() {
+    use h7_server_06::serve::ws::OriginWs;
+    let adm = Arc::new(h7_gateway::admit::ClientAdmission::new(
+        Vec::new(),
+        Vec::new(),
+    ));
+    let t = OriginWs::new(adm, WireConfig::default().max_frame);
+    let err = t
+        .listen("0.0.0.0:0")
+        .await
+        .err()
+        .expect("public listen refused");
+    assert_eq!(err.code(), "h7/wire_public_listen");
+}

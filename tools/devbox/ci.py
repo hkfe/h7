@@ -313,6 +313,9 @@ JOBS = [
         Step("Packages", PACKAGES),
         Step("build", "cargo build --locked -p fake-claude -p h7-server",
              when='[ "$PACKAGES" != all ] && [ "$LEGACY" = true ]'),
+        # h7-backend-claude's tests/session.rs starts fake-claude.
+        Step("build fake-claude", "cargo build --locked -p fake-claude",
+             when='[ "$PACKAGES" != all ] && [ "$LEGACY" != true ] && [[ " $PACKAGES " == *" h7-backend-claude "* ]]'),
         Step("Unit tests", UNIT),
         Step("Integration tests", INTEGRATION, run=INTEGRATION_BOX, why=INTEGRATION_WHY, always=True),
     ], setup=NEXTEST_SETUP, env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
