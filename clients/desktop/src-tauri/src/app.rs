@@ -14,6 +14,7 @@ use crate::bridge::Links;
 use crate::commands;
 use crate::dialogs::{Dialogs, Nobody, System};
 use crate::drafts::Drafts;
+use crate::wire::relay::Relay;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -99,6 +100,10 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::link_send,
             commands::link_close,
             commands::link_caught_up,
+            commands::wire_open,
+            commands::wire_send,
+            commands::wire_sign,
+            commands::wire_close,
             commands::pick_folder,
             commands::list_files,
             commands::drafts_load,
@@ -112,12 +117,14 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         .on_page_load(|webview, load| {
             if load.event() == PageLoadEvent::Started {
                 webview.state::<Arc<Links>>().close_all();
+                webview.state::<Arc<Relay>>().close_all();
             }
         })
         // Only the connections end: the server and its threads go on.
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
                 window.state::<Arc<Links>>().close_all();
+                window.state::<Arc<Relay>>().close_all();
             }
         })
         .build(context)?;
@@ -133,6 +140,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         links.picked().add(SMOKE_FOLDER.into());
     }
     app.manage(Arc::new(links));
+    app.manage(Arc::new(Relay::default()));
     app.manage(Arc::new(match smoke {
         true => Drafts::default(),
         false => Drafts::new(transport::resolve_home()),
