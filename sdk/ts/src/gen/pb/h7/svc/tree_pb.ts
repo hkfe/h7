@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/tree.proto.
  */
 export const file_h7_svc_tree: GenFile = /*@__PURE__*/
-  fileDesc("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");
+  fileDesc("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");
 
 /**
  * A dynamic property value. All fields empty means null; otherwise exactly one is set.
@@ -244,54 +244,6 @@ export const PromptOpenEventSchema: GenMessage<PromptOpenEvent> = /*@__PURE__*/
   messageDesc(file_h7_svc_tree, 6);
 
 /**
- * A plugin removes a view.
- *
- * @generated from message h7.svc.tree.ViewRemovedEvent
- */
-export type ViewRemovedEvent = Message<"h7.svc.tree.ViewRemovedEvent"> & {
-  /**
-   * @generated from field: string surface = 1;
-   */
-  surface: string;
-};
-
-/**
- * Describes the message h7.svc.tree.ViewRemovedEvent.
- * Use `create(ViewRemovedEventSchema)` to create a new message.
- */
-export const ViewRemovedEventSchema: GenMessage<ViewRemovedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 7);
-
-/**
- * A plugin sets one of its replicated views (spec 9.3).
- *
- * @generated from message h7.svc.tree.ViewSetEvent
- */
-export type ViewSetEvent = Message<"h7.svc.tree.ViewSetEvent"> & {
-  /**
-   * @generated from field: string surface = 1;
-   */
-  surface: string;
-
-  /**
-   * @generated from field: string title = 2;
-   */
-  title: string;
-
-  /**
-   * @generated from field: h7.svc.tree.Value body = 3;
-   */
-  body?: Value | undefined;
-};
-
-/**
- * Describes the message h7.svc.tree.ViewSetEvent.
- * Use `create(ViewSetEventSchema)` to create a new message.
- */
-export const ViewSetEventSchema: GenMessage<ViewSetEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 8);
-
-/**
  * An agent under a thread or another agent.
  *
  * @generated from message h7.svc.tree.AgentNode
@@ -338,7 +290,7 @@ export type AgentNode = Message<"h7.svc.tree.AgentNode"> & {
  * Use `create(AgentNodeSchema)` to create a new message.
  */
 export const AgentNodeSchema: GenMessage<AgentNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 9);
+  messageDesc(file_h7_svc_tree, 7);
 
 /**
  * What clients see of `Agent`: its replicated properties.
@@ -387,7 +339,7 @@ export type AgentView = Message<"h7.svc.tree.AgentView"> & {
  * Use `create(AgentViewSchema)` to create a new message.
  */
 export const AgentViewSchema: GenMessage<AgentView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 10);
+  messageDesc(file_h7_svc_tree, 8);
 
 /**
  * The node's limits and waits (spec 10.1), set by Plan 9's deriver from limits.changed; notices of the limits keeper sit under it. Declared here, not in limits.toml, because children must be nodes of the same service.
@@ -451,7 +403,7 @@ export type LimitsNode = Message<"h7.svc.tree.LimitsNode"> & {
  * Use `create(LimitsNodeSchema)` to create a new message.
  */
 export const LimitsNodeSchema: GenMessage<LimitsNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 11);
+  messageDesc(file_h7_svc_tree, 9);
 
 /**
  * What clients see of `Limits`: its replicated properties.
@@ -515,7 +467,7 @@ export type LimitsView = Message<"h7.svc.tree.LimitsView"> & {
  * Use `create(LimitsViewSchema)` to create a new message.
  */
 export const LimitsViewSchema: GenMessage<LimitsView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 12);
+  messageDesc(file_h7_svc_tree, 10);
 
 /**
  * A coded notice.
@@ -554,7 +506,7 @@ export type NoticeNode = Message<"h7.svc.tree.NoticeNode"> & {
  * Use `create(NoticeNodeSchema)` to create a new message.
  */
 export const NoticeNodeSchema: GenMessage<NoticeNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 13);
+  messageDesc(file_h7_svc_tree, 11);
 
 /**
  * What clients see of `Notice`: its replicated properties.
@@ -593,7 +545,7 @@ export type NoticeView = Message<"h7.svc.tree.NoticeView"> & {
  * Use `create(NoticeViewSchema)` to create a new message.
  */
 export const NoticeViewSchema: GenMessage<NoticeView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 14);
+  messageDesc(file_h7_svc_tree, 12);
 
 /**
  * A connected client: live session state, never logged.
@@ -627,7 +579,7 @@ export type PresenceNode = Message<"h7.svc.tree.PresenceNode"> & {
  * Use `create(PresenceNodeSchema)` to create a new message.
  */
 export const PresenceNodeSchema: GenMessage<PresenceNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 15);
+  messageDesc(file_h7_svc_tree, 13);
 
 /**
  * What clients see of `Presence`: its replicated properties.
@@ -661,7 +613,7 @@ export type PresenceView = Message<"h7.svc.tree.PresenceView"> & {
  * Use `create(PresenceViewSchema)` to create a new message.
  */
 export const PresenceViewSchema: GenMessage<PresenceView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 16);
+  messageDesc(file_h7_svc_tree, 14);
 
 /**
  * A question for a person: first answer wins, with a timeout.
@@ -705,7 +657,7 @@ export type PromptNode = Message<"h7.svc.tree.PromptNode"> & {
  * Use `create(PromptNodeSchema)` to create a new message.
  */
 export const PromptNodeSchema: GenMessage<PromptNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 17);
+  messageDesc(file_h7_svc_tree, 15);
 
 /**
  * What clients see of `Prompt`: its replicated properties.
@@ -749,7 +701,7 @@ export type PromptView = Message<"h7.svc.tree.PromptView"> & {
  * Use `create(PromptViewSchema)` to create a new message.
  */
 export const PromptViewSchema: GenMessage<PromptView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 18);
+  messageDesc(file_h7_svc_tree, 16);
 
 /**
  * A thread.
@@ -813,7 +765,7 @@ export type ThreadNode = Message<"h7.svc.tree.ThreadNode"> & {
  * Use `create(ThreadNodeSchema)` to create a new message.
  */
 export const ThreadNodeSchema: GenMessage<ThreadNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 19);
+  messageDesc(file_h7_svc_tree, 17);
 
 /**
  * What clients see of `Thread`: its replicated properties.
@@ -872,55 +824,7 @@ export type ThreadView = Message<"h7.svc.tree.ThreadView"> & {
  * Use `create(ThreadViewSchema)` to create a new message.
  */
 export const ThreadViewSchema: GenMessage<ThreadView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 20);
-
-/**
- * A plugin's replicated UI surface; every client draws it.
- *
- * @generated from message h7.svc.tree.ViewNode
- */
-export type ViewNode = Message<"h7.svc.tree.ViewNode"> & {
-  /**
-   * @generated from field: string title = 1;
-   */
-  title: string;
-
-  /**
-   * @generated from field: h7.svc.tree.Value body = 2;
-   */
-  body?: Value | undefined;
-};
-
-/**
- * Describes the message h7.svc.tree.ViewNode.
- * Use `create(ViewNodeSchema)` to create a new message.
- */
-export const ViewNodeSchema: GenMessage<ViewNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 21);
-
-/**
- * What clients see of `View`: its replicated properties.
- *
- * @generated from message h7.svc.tree.ViewView
- */
-export type ViewView = Message<"h7.svc.tree.ViewView"> & {
-  /**
-   * @generated from field: string title = 1;
-   */
-  title: string;
-
-  /**
-   * @generated from field: h7.svc.tree.Value body = 2;
-   */
-  body?: Value | undefined;
-};
-
-/**
- * Describes the message h7.svc.tree.ViewView.
- * Use `create(ViewViewSchema)` to create a new message.
- */
-export const ViewViewSchema: GenMessage<ViewView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 22);
+  messageDesc(file_h7_svc_tree, 18);
 
 /**
  * A workflow run.
@@ -969,7 +873,7 @@ export type WorkflowNode = Message<"h7.svc.tree.WorkflowNode"> & {
  * Use `create(WorkflowNodeSchema)` to create a new message.
  */
 export const WorkflowNodeSchema: GenMessage<WorkflowNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 23);
+  messageDesc(file_h7_svc_tree, 19);
 
 /**
  * What clients see of `Workflow`: its replicated properties.
@@ -1018,5 +922,5 @@ export type WorkflowView = Message<"h7.svc.tree.WorkflowView"> & {
  * Use `create(WorkflowViewSchema)` to create a new message.
  */
 export const WorkflowViewSchema: GenMessage<WorkflowView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_tree, 24);
+  messageDesc(file_h7_svc_tree, 20);
 

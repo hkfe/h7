@@ -20,6 +20,16 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../protocol"
+import type { Catalog, Command as CatalogCommand } from "@h7/client"
+
+export type { CatalogCommand }
+
+/** What a pick changes for a thread (`catalog.select`): omitted parts keep their value; "" clears an option. */
+export interface CatalogPick {
+  provider?: string
+  model?: string
+  options: Record<string, string>
+}
 
 /** The server asks this window to copy or read its clipboard (capability `clipboard`). */
 export type ClipboardRequest = Extract<ServerMessage, { type: "clipboard.copy" | "clipboard.read" }>
@@ -150,6 +160,12 @@ export interface Server {
   onClipboard?(handler: ClipboardHandler): void
   /** Plugin views (protocol 8); older or fake servers send none. */
   onView?(handler: (message: ViewMessage) => void): void
+  /** The SDK catalog, as the server writes it: models and their options, commands, settings, each thread's selection. */
+  readonly catalog?: Catalog
+  /** A thread's provider, model or model options picked (`catalog.select`). */
+  select?(thread: string, pick: CatalogPick): Promise<void>
+  /** A setting from the catalog's settings list changed (`catalog.set`). */
+  set?(id: string, value: string): Promise<void>
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

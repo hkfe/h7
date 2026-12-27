@@ -1,5 +1,5 @@
 //! Node types for every schema service (generated statics) and the
-//! deriver for the log kinds the tree owns: prompts, notices, plugin views.
+//! deriver for the log kinds the tree owns: prompts and notices.
 
 use std::collections::BTreeMap;
 
@@ -31,13 +31,11 @@ pub const RULES: u32 = 1;
 /// A prompt with no `timeout_ms` closes this long after it opened.
 pub const DEFAULT_PROMPT_TIMEOUT_MS: u64 = 600_000;
 /// The log kinds `TreeKinds` derives (`"<key>.<event>"`, Plan 5).
-pub const KINDS: [&str; 6] = [
+pub const KINDS: [&str; 4] = [
     "tree.prompt_open",
     "tree.prompt_closed",
     "tree.notice",
     "tree.notice_cleared",
-    "tree.view_set",
-    "tree.view_removed",
 ];
 
 /// A tree value in the client protocol's `tree.Value`.
@@ -108,7 +106,7 @@ fn decode<M: Message + Default>(e: &LogEntry) -> Result<M, DeriveError> {
     })
 }
 
-/// Derives prompt, notice and view nodes under the log's own address from
+/// Derives prompt and notice nodes under the log's own address from
 /// the `tree.*` log kinds. Thread, agent and workflow properties come from
 /// Plan 9's derivers.
 pub struct TreeKinds;
@@ -169,20 +167,6 @@ impl Deriver for TreeKinds {
             "tree.notice_cleared" => {
                 let n: pb::tree::NoticeClearedEvent = decode(e)?;
                 tx.remove(&child(owner, "notice", &n.id)?);
-            }
-            "tree.view_set" => {
-                let v: pb::tree::ViewSetEvent = decode(e)?;
-                let node = child(owner, "view", &v.surface)?;
-                tx.set(&node, "title", v.title);
-                tx.set(
-                    &node,
-                    "body",
-                    v.body.as_ref().map_or(Value::Null, value_from_pb),
-                );
-            }
-            "tree.view_removed" => {
-                let v: pb::tree::ViewRemovedEvent = decode(e)?;
-                tx.remove(&child(owner, "view", &v.surface)?);
             }
             other => {
                 return Err(DeriveError::Payload {

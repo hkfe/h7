@@ -17,12 +17,14 @@ path = "src/main.rs"
 
 [dependencies]
 bytes.workspace = true
+h7-commands = { path = "../commands" }
 h7-config = { path = "../config" }
 h7-errors = { path = "../errors" }
 h7-gateway = { path = "../gateway" }
 h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
+h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
 h7-trace = { path = "../trace" }
 h7-warden = { path = "../warden" }

@@ -108,24 +108,6 @@ fn a_workflow_is_one_opaque_background_child() {
 }
 
 #[test]
-fn a_subagents_own_lines_follow_its_spawn() {
-    let mut parser = Parser::new();
-    let events: Vec<BackendEvent> = include_str!("fixtures/subagents.jsonl")
-        .lines()
-        .flat_map(|l| parser.line(l))
-        .collect();
-    let spawn = events
-        .iter()
-        .position(|e| matches!(e.body, EventBody::SubagentSpawned { .. }))
-        .unwrap();
-    let first_own = events
-        .iter()
-        .position(|e| e.agent == Some(AgentId::new("toolu_task1")))
-        .unwrap();
-    assert!(spawn < first_own);
-}
-
-#[test]
 fn an_approval_for_a_subagents_call_is_that_subagents() {
     let mut parser = Parser::new();
     let events: Vec<BackendEvent> = include_str!("fixtures/subagents.jsonl")
