@@ -22,12 +22,14 @@ fn the_manifest_loads_and_checks_the_cli_version() {
     ));
 }
 
-/// The four devtools/fake-claude scenarios are there, and the subagents
-/// one gives agent-scoped events (backend.toml says subagents are
-/// mirrored). Chunking, bad lines and turn brackets of every scenario are
-/// the contract suite's (tests/contract.rs).
+/// The four devtools/fake-claude scenarios are there, and each one, read
+/// whole by the backend's parser, is clean: the main stream starts with
+/// `Started`, has one turn start and one turn end, and no line is a bad
+/// line. The subagents scenario gives agent-scoped events (backend.toml
+/// says subagents are mirrored). Chunking is the contract suite's
+/// (tests/contract.rs).
 #[test]
-fn the_fake_claude_scenarios_are_there_and_subagents_are_mirrored() {
+fn every_fake_claude_scenario_parses_cleanly() {
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../devtools/fake-claude/scenarios");
     let mut names: Vec<String> = std::fs::read_dir(&root)
@@ -44,14 +46,49 @@ fn the_fake_claude_scenarios_are_there_and_subagents_are_mirrored() {
         backend.manifest().capabilities.subagents,
         SubagentSupport::Mirrored
     );
-    let bytes = std::fs::read(root.join("subagents/fake-claude.jsonl")).unwrap();
-    let mut parser = backend.parser(&ParserOptions::default()).unwrap();
-    let mut events = parser.feed(&bytes);
-    events.extend(parser.finish());
-    assert!(
-        events.iter().any(|e| e.agent.is_some()),
-        "the subagents scenario gives no agent-scoped event"
-    );
+    for name in &names {
+        let bytes = std::fs::read(root.join(name).join("fake-claude.jsonl")).unwrap();
+        let mut parser = backend
+            .parser(&ParserOptions {
+                now_ms: Some(1_700_000_000_000),
+                ..ParserOptions::default()
+            })
+            .unwrap();
+        let mut events = parser.feed(&bytes);
+        events.extend(parser.finish());
+        assert!(
+            !events.iter().any(
+                |e| matches!(&e.body, EventBody::Notice { code: Some(c), .. } if c == codes::BAD_LINE)
+            ),
+            "{name}: a bad line"
+        );
+        let main: Vec<&EventBody> = events
+            .iter()
+            .filter(|e| e.agent.is_none())
+            .map(|e| &e.body)
+            .collect();
+        assert!(
+            matches!(main.first(), Some(EventBody::Started { .. })),
+            "{name}: the main stream does not start with Started"
+        );
+        let count = |f: fn(&EventBody) -> bool| main.iter().filter(|b| f(b)).count();
+        assert_eq!(
+            count(|b| matches!(b, EventBody::TurnStarted)),
+            1,
+            "{name}: main turn starts"
+        );
+        assert_eq!(
+            count(|b| matches!(b, EventBody::TurnEnded { .. })),
+            1,
+            "{name}: main turn ends"
+        );
+        if name == "subagents" {
+            assert!(
+                events.iter().any(|e| e.agent.is_some()),
+                "{name}: no agent-scoped event"
+            );
+        }
+    }
 }
 
 /// The drift watch reads only h7-claude's fixtures README; the manifest's
