@@ -61,6 +61,7 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-services-host = { path = "../services/host", features = ["testing"] }
 h7-wire = { path = "../wire", features = ["testing"] }
 tempfile.workspace = true

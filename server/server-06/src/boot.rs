@@ -21,6 +21,8 @@ pub struct Booted {
     pub log_dir: PathBuf,
     /// Keeps the log writer alive; `None` when tracing was not asked for.
     pub guard: Option<TraceGuard>,
+    /// Flipped by the commands service's `stop` call (`h7 stop`).
+    pub stop: crate::stop::StopSwitch,
 }
 
 impl std::fmt::Debug for Booted {
@@ -162,5 +164,6 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
         config,
         log_dir,
         guard,
+        stop: crate::stop::StopSwitch::new(),
     })
 }
