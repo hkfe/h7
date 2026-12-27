@@ -1543,6 +1543,7 @@ dependencies = [
  "h7-acp",
  "h7-backend",
  "h7-backend-contract",
+ "h7-backend-runtime",
  "h7-test-support",
  "proptest",
  "serde_json",
@@ -2030,12 +2031,14 @@ name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
  "bytes",
+ "h7-commands",
  "h7-config",
  "h7-errors",
  "h7-gateway",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
+ "h7-statetree",
  "h7-store",
  "h7-trace",
  "h7-warden",
@@ -2227,6 +2230,20 @@ dependencies = [
  "prost",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "h7-svc-tools"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
