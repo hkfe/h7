@@ -345,3 +345,13 @@ test("a server.stop that fails leaves the next loss one this window did not ask 
   await waitFor(() => seen.length > 0, "the loss")
   expect(seen[0]).toBe("lost false")
 })
+
+test("a thread opened after its agents ran gets them in its transcript", async () => {
+  const { gw, server } = await setup()
+  gw.set(`${T1}/agent/a1`, "Agent", "name", "explore", T1)
+  gw.set(`${T1}/agent/a1`, "Agent", "status", "running", T1)
+  const opened = await server.request({ type: "session.open", cwd: "/work", session_id: T1 })
+  const agents = opened.transcript.filter((e) => e.kind === "agent")
+  expect(agents).toHaveLength(1)
+  expect(agents[0]).toMatchObject({ kind: "agent", agent: { id: "a1", n: 1, name: "explore", state: "running" } })
+})
