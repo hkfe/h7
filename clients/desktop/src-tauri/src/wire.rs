@@ -45,15 +45,35 @@ fn on_disk<T>(done: Result<std::io::Result<T>, tauri::Error>, what: &str) -> Res
 
 /// Connects to the home's 0.6 server; with `start`, starts it when none
 /// listens. The client key is made and paired first, when it has to be.
+///
+/// Until the cutover, with no 0.6 server running and none to start this
+/// fails as [`Kind::NothingListens`]: the page then takes the 0.5 link.
 pub async fn open(relay: &Arc<Relay>, start: bool, page: impl Page) -> Result<Opened, OpenError> {
     let home = Home::find();
+    let server = launch::server_path(&home.path);
+    let running = launch::connect(&home).await;
+    let (pipe, server) = match (running, server) {
+        (Ok(pipe), server) => (Some(pipe), server),
+        (Err(e), Ok(server)) if e.kind == Kind::NothingListens && start => (None, Ok(server)),
+        (Err(e), Ok(_)) => return Err(e),
+        (Err(e), Err(missing)) if e.kind == Kind::NothingListens => {
+            return Err(OpenError::new(
+                Kind::NothingListens,
+                format!(
+                    "no H7 0.6 server runs, and none is installed: {}",
+                    missing.message
+                ),
+            ));
+        }
+        (Err(e), Err(_)) => return Err(e),
+    };
     let path = home.path.clone();
     let key = tauri::async_runtime::spawn_blocking(move || identity::ensure_key(&path)).await;
     let key = Arc::new(on_disk(key, "cannot use this app's key")?);
     let public = key.public_hex();
     let mut paired = false;
     if !identity::is_paired(&home.path, &public) {
-        let server = launch::server_path(&home.path)?;
+        let server = server.clone()?;
         let (path, hex) = (home.path.clone(), public.clone());
         let done =
             tauri::async_runtime::spawn_blocking(move || identity::pair(&server, &path, &hex))
@@ -61,17 +81,9 @@ pub async fn open(relay: &Arc<Relay>, start: bool, page: impl Page) -> Result<Op
         done.map_err(|e| OpenError::failed(format!("cannot pair this app: {e}")))??;
         paired = true;
     }
-    let (pipe, lacks) = if start {
-        let server = launch::server_path(&home.path);
-        match launch::connect(&home).await {
-            Ok(pipe) => (pipe, None),
-            Err(e) if e.kind == Kind::NothingListens => {
-                launch::connect_or_launch(&home, &server?).await?
-            }
-            Err(e) => return Err(e),
-        }
-    } else {
-        (launch::connect(&home).await?, None)
+    let (pipe, lacks) = match pipe {
+        Some(pipe) => (pipe, None),
+        None => launch::connect_or_launch(&home, &server?).await?,
     };
     // Written by the server at its first start, so read once one listens.
     let node = home

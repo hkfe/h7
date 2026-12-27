@@ -20,15 +20,19 @@ pub type Pipe = tokio::net::windows::named_pipe::NamedPipeClient;
 
 const RETRY: Duration = Duration::from_millis(100);
 
-/// The 0.6 server's names, newest first: the cutover renames
-/// `h7-server-06` to `h7-server`.
-pub const SERVER_NAMES: [&str; 2] = ["h7-server-06", "h7-server"];
+/// The 0.6 server's name while `h7-server` is the 0.5 one. The cutover
+/// renames it to `h7-server`; this app then finds 0.6 by that name (and by
+/// `H7_SERVER`), and no longer falls back to the 0.5 link.
+pub const SERVER_NAMES: [&str; 1] = ["h7-server-06"];
 
-/// The server to start: `H7_SERVER`, else the installed H7's, else one
+/// Names the 0.6 server while `H7_SERVER` names the 0.5 one.
+pub const SERVER_VAR: &str = "H7_SERVER_06";
+
+/// The server to start: [`SERVER_VAR`], else the installed H7's, else one
 /// beside this executable (`start::server_path`'s order), by
 /// [`SERVER_NAMES`].
 pub fn server_path(home: &Path) -> Result<PathBuf, OpenError> {
-    let set = std::env::var_os("H7_SERVER").filter(|v| !v.is_empty());
+    let set = std::env::var_os(SERVER_VAR).filter(|v| !v.is_empty());
     let exe = std::env::current_exe().ok();
     start::find_server_named(
         set.map(PathBuf::from),
@@ -144,14 +148,15 @@ mod tests {
     }
 
     #[test]
-    fn the_newer_server_name_is_found_first() {
+    fn only_the_0_6_server_is_found() {
         let temp = tempfile::tempdir().unwrap();
         let beside = temp.path().join("app");
         std::fs::create_dir_all(&beside).unwrap();
         let exe = |name: &str| beside.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        // The 0.5 server, which the 0.5 link starts.
         std::fs::write(exe("h7-server"), "").unwrap();
         let found = start::find_server_named(None, temp.path(), Some(&beside), &SERVER_NAMES);
-        assert_eq!(found.unwrap(), exe("h7-server"));
+        assert!(found.is_err());
         std::fs::write(exe("h7-server-06"), "").unwrap();
         let found = start::find_server_named(None, temp.path(), Some(&beside), &SERVER_NAMES);
         assert_eq!(found.unwrap(), exe("h7-server-06"));
