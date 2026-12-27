@@ -135,7 +135,7 @@ PATHS = [
     ("tests/support/src/lib.rs", APP),
     # The workspace manifest and lock (a change that reaches the 0.5 app).
     ("Cargo.toml", APP | {"luau", "desktop"}),
-    ("Cargo.lock", APP | {"luau", "build"}),
+    ("Cargo.lock", APP | {"luau", "build", "desktop"}),
     # Nightly bench baselines, and the criterion benches (a standalone
     # workspace the nightly job runs).
     ("bench/baselines/h7-warden.json", set()),
@@ -160,7 +160,10 @@ class PlanTest(unittest.TestCase):
     def test_a_06_crate_plans_rust_only(self):
         # Its manifest too: the crate's folder is the zone.
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml"]
-        self.assertEqual(runs(files, legacy=False), {"rust"})
+        # The manifest also runs desktop: its installers name the licence
+        # of every server crate.
+        self.assertEqual(runs(files[:1], legacy=False), {"rust"})
+        self.assertEqual(runs(files, legacy=False), {"rust", "desktop"})
         self.assertEqual(legs(files), set())
 
     def test_a_05_crate_plans_rust_e2e_qa_snap_and_luau(self):
