@@ -11,33 +11,7 @@ use h7_backend_contract::rpc::{self, RpcError, RpcId, RpcMessage};
 use h7_backend_contract::*;
 use proptest::prelude::*;
 use proptest::sample::select;
-use proptest::test_runner::RngSeed;
 use serde_json::{Value, json};
-
-/// `PROPTEST_CASES` when set (the nightly job sets 20000), else `n`.
-/// Inlined until the shared test-support helper lands.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|cases| cases.parse().ok())
-        .unwrap_or(n)
-}
-
-/// A few cases with a fixed seed in the PR gate. A long run (`PROPTEST_CASES`
-/// set) keeps a random seed so each night explores new cases, unless
-/// `PROPTEST_RNG_SEED` pins one.
-fn config() -> ProptestConfig {
-    let long_run = std::env::var_os("PROPTEST_CASES").is_some();
-    let rng_seed = match ProptestConfig::default().rng_seed {
-        RngSeed::Random if !long_run => RngSeed::Fixed(7),
-        seed => seed,
-    };
-    ProptestConfig {
-        rng_seed,
-        failure_persistence: None,
-        ..ProptestConfig::with_cases(cases(32))
-    }
-}
 
 /// The lines of `data` as the contract defines them (see `LineBuffer`).
 fn model_lines(data: &[u8], max: usize) -> Vec<Line> {
@@ -412,7 +386,7 @@ fn toy_stream() -> impl Strategy<Value = Vec<u8>> {
 }
 
 proptest! {
-    #![proptest_config(config())]
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     fn lines_match_the_model_whatever_the_chunks(

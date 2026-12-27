@@ -338,11 +338,11 @@ mod tests {
 #[cfg(test)]
 mod props {
     use super::*;
-    use crate::history::fuzz::{cases, line, value};
+    use crate::history::fuzz::{line, value};
     use proptest::prelude::*;
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         fn any_time_has_a_day(ms in any::<u64>()) {

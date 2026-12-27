@@ -199,11 +199,10 @@ mod tests {
 #[cfg(test)]
 mod props {
     use super::*;
-    use crate::history::fuzz::cases;
     use proptest::prelude::*;
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         fn a_project_key_is_one_ascii_character_per_utf16_unit(path in any::<String>()) {

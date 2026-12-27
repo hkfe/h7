@@ -1591,6 +1591,7 @@ dependencies = [
  "h7-backend",
  "h7-backend-contract",
  "h7-codex",
+ "h7-test-support",
  "proptest",
  "serde",
  "serde_json",
@@ -1602,6 +1603,7 @@ version = "0.5.0"
 dependencies = [
  "h7-backend-contract",
  "h7-errors",
+ "h7-test-support",
  "proptest",
  "serde",
  "serde_json",
@@ -1771,6 +1773,7 @@ dependencies = [
  "arbitrary",
  "bytes",
  "h7-backend-acp",
+ "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
  "h7-claude",

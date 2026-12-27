@@ -1,4 +1,5 @@
-//! Targets for the 0.6 backend line parsers: every stream goes through
+//! Targets for the 0.6 backend line parsers (Codex, ACP and Claude Code's
+//! stream-json): every stream goes through
 //! the parser's [`StreamParser`] whole and split another way, and the
 //! events must not depend on the split and must keep the contract's
 //! promises (turns, subagents, coded notices, one warning per bad line).
@@ -12,11 +13,15 @@
 use std::collections::HashSet;
 
 use h7_backend_acp::AcpParser;
+use h7_backend_claude::wire::HookEvent;
 use h7_backend_codex::CodexParser;
+use h7_backend_contract::lenient::lenient;
 use h7_backend_contract::rpc::{self, RpcId, RpcMessage, RpcResponse};
 use h7_backend_contract::{
     BackendEvent, EventBody, Level, Line, LineBuffer, LineHandler, Lines, StreamParser, codes,
 };
+
+use serde_json::Value;
 
 use crate::contract::{check_turns, model_lines};
 
@@ -266,13 +271,87 @@ pub fn check_replies(replies: &[String]) {
     }
 }
 
+/// Claude Code's parser answers every control request of the CLI at
+/// once, but `can_use_tool` (H7 answers those later), and writes nothing
+/// else: one `control_response` per request, in the order asked, naming
+/// the request with the id the CLI wrote (the CLI waits for an answer to
+/// that id). A hook callback gets a success or an error, any other
+/// request an error.
+pub fn check_control_replies(lines: &[Line], replies: &[String]) {
+    let asked: Vec<(Value, bool)> = lines
+        .iter()
+        .filter_map(|line| {
+            let Line::Text(text) = line else {
+                return None;
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let value: Value = serde_json::from_str(&lenient(text)).ok()?;
+            if value["type"] != "control_request" {
+                return None;
+            }
+            let subtype = value["request"]["subtype"].as_str().unwrap_or_default();
+            (subtype != "can_use_tool")
+                .then(|| (value["request_id"].clone(), subtype == "hook_callback"))
+        })
+        .collect();
+    assert_eq!(
+        replies.len(),
+        asked.len(),
+        "one answer per control request: asked {asked:?}, answered {replies:?}"
+    );
+    for (reply, (id, hook)) in replies.iter().zip(&asked) {
+        let value: Value = match serde_json::from_str(reply) {
+            Ok(value) => value,
+            Err(e) => panic!("not JSON ({e}): {reply}"),
+        };
+        assert_eq!(value["type"], "control_response", "not a reply: {reply}");
+        assert_eq!(
+            &value["response"]["request_id"], id,
+            "the answer names another request: {reply}"
+        );
+        let subtype = value["response"]["subtype"].as_str();
+        if *hook {
+            assert!(
+                matches!(subtype, Some("success" | "error")),
+                "no subtype: {reply}"
+            );
+        } else {
+            assert_eq!(subtype, Some("error"), "not an error answer: {reply}");
+        }
+    }
+}
+
+/// Claude Code's parser's verdict on a line: blank lines are skipped,
+/// anything else must be JSON once the surrogate repair has run.
+pub fn not_json(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && serde_json::from_str::<Value>(&lenient(line)).is_err()
+}
+
 /// Runs `stream` whole and split, with fresh parsers from `make`, and
-/// checks both runs.
+/// checks both runs; the lines the parser writes are JSON-RPC.
 pub fn check_stream<H: LineHandler>(
     input: &Input<'_>,
     make: impl Fn() -> H,
     mirrors_agents: bool,
     rejects: impl Fn(&str) -> bool,
+) -> Run {
+    check_stream_with(input, make, mirrors_agents, rejects, |_, replies| {
+        check_replies(replies)
+    })
+}
+
+/// [`check_stream`] with the check of the lines the parser writes, given
+/// the stream's lines and those written.
+pub fn check_stream_with<H: LineHandler>(
+    input: &Input<'_>,
+    make: impl Fn() -> H,
+    mirrors_agents: bool,
+    rejects: impl Fn(&str) -> bool,
+    check_written: fn(&[Line], &[String]),
 ) -> Run {
     let bytes = input.bytes();
     let max = input.max_line();
@@ -285,7 +364,7 @@ pub fn check_stream<H: LineHandler>(
         input.split, input.seed
     );
     check_events(&whole.events, mirrors_agents);
-    check_replies(&whole.replies);
+    check_written(&model_lines(&bytes, max), &whole.replies);
     let warned = whole
         .events
         .iter()
@@ -330,4 +409,28 @@ pub fn acp_lines(data: &[u8]) {
         parser
     };
     check_stream(&input, make, true, not_json_rpc);
+}
+
+/// Claude Code 0.6 (`h7_backend_claude::Parser`): a fresh session or one
+/// resumed with a context, and with or without the control protocol
+/// started (`initialize` sent, every hook registered). The clock is
+/// fixed, so the usage limit events do not depend on when a run happens.
+pub fn claude06_lines(data: &[u8]) {
+    let Some(input) = Input::read(data) else {
+        return;
+    };
+    let options = input.options();
+    let make = || {
+        let mut parser = if options & 1 == 1 {
+            h7_backend_claude::Parser::with_context(1000)
+        } else {
+            h7_backend_claude::Parser::new()
+        };
+        parser.set_clock(1_767_225_600_000);
+        if options & 2 == 2 {
+            let _ = parser.initialize(HookEvent::ALL);
+        }
+        parser
+    };
+    check_stream_with(&input, make, true, not_json, check_control_replies);
 }

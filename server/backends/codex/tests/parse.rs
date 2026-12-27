@@ -224,3 +224,31 @@ fn requests_are_not_thread_filtered() {
         "{events:?}"
     );
 }
+
+/// Request ids are unique per connection, so a resolution cancels the
+/// pending request whatever thread it names: this thread, a thread the
+/// parser never saw, or none. A stale approval prompt would stay open.
+#[test]
+fn a_request_is_cancelled_when_its_resolution_names_any_thread() {
+    let request = br#"{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"c7","command":"ls"}}
+"#;
+    for params in [
+        json!({"requestId": 7, "threadId": "t"}),
+        json!({"requestId": 7, "threadId": "other"}),
+        json!({"requestId": 7}),
+    ] {
+        let mut parser = stream(Some("t"));
+        parser.feed(request);
+        let resolved = format!(
+            "{}\n",
+            json!({"method": "serverRequest/resolved", "params": params})
+        );
+        assert_eq!(
+            bodies(parser.feed(resolved.as_bytes())),
+            [EventBody::ApprovalCancelled {
+                request_id: "codex-n7".into()
+            }],
+            "{params}"
+        );
+    }
+}
