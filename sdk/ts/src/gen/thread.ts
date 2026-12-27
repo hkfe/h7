@@ -38,7 +38,7 @@ export class ThreadClient {
     return fromBinary(pb.CloseReplySchema, reply);
   }
 
-  /** Starts a new thread from this one, up to an entry. Needs `thread:fork`. */
+  /** Starts a new thread that continues this one's conversation, up to an entry (unset: all of it). The new thread forks the backend's session on its first message; a backend that cannot fork, a thread with no session yet, or an entry before the newest is refused with h7/thread_cannot_fork. Needs `thread:fork`. Errors: h7/thread_cannot_fork. */
   async fork(request: MessageInitShape<typeof pb.ForkRequestSchema>): Promise<pb.ForkReply> {
     const reply = await this.transport.call(SERVICE, "fork", toBinary(pb.ForkRequestSchema, create(pb.ForkRequestSchema, request)));
     return fromBinary(pb.ForkReplySchema, reply);
@@ -68,7 +68,7 @@ export class ThreadClient {
     return fromBinary(pb.RemoveContextReplySchema, reply);
   }
 
-  /** Renames the thread. Needs `thread:edit`. */
+  /** Renames the thread. The title is one line; an empty one is h7/bad_argument. Needs `thread:edit`. */
   async rename(request: MessageInitShape<typeof pb.RenameRequestSchema>): Promise<pb.RenameReply> {
     const reply = await this.transport.call(SERVICE, "rename", toBinary(pb.RenameRequestSchema, create(pb.RenameRequestSchema, request)));
     return fromBinary(pb.RenameReplySchema, reply);
@@ -191,7 +191,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "context_removed", (payload) => fn(fromBinary(pb.ContextRemovedEventSchema, payload)));
   }
 
-  /** The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. */
+  /** The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session). */
   onCreated(fn: (event: pb.CreatedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "created", (payload) => fn(fromBinary(pb.CreatedEventSchema, payload)));
   }
