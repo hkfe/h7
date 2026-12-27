@@ -253,7 +253,8 @@ async fn long_descriptions_are_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_spellings_of_one_schema_are_one_tool() {
     let env = TestEnv::new();
-    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let store = env.store();
+    let svc = Tools::new(store.clone(), Arc::new(Echo));
     let notes = plugin(&env, "notes");
     let spaced = "{ \"type\": \"object\",\n  \"properties\": { \"q\": { \"type\": \"string\" } } }";
     let reordered = r#"{"properties":{"q":{"type":"string"}},"type":"object"}"#;
@@ -283,7 +284,7 @@ async fn two_spellings_of_one_schema_are_one_tool() {
         stored.input_schema_json,
         r#"{"properties":{},"type":"object"}"#
     );
-    let entries = read_all(&env.store(), notes.service(), 1000).await.unwrap();
+    let entries = read_all(&store, notes.service(), 1000).await.unwrap();
     assert_eq!(entries.len(), 2, "one event per tool");
 }
 

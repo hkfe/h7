@@ -2157,6 +2157,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-tools"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "h7-test-support"
 version = "0.5.0"
 dependencies = [

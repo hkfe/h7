@@ -28,8 +28,8 @@ use h7_services_api::rt;
 use h7_services_api::tools::{self, ToolsService};
 use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted, bad_argument};
-use h7_store::Store;
 use h7_store::frame::StoredEntry;
+use h7_store::store::Store;
 use prost::Message;
 
 mod schema;
