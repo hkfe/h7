@@ -1963,6 +1963,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "tracing",
  "ureq",
 ]
 
@@ -2059,8 +2060,15 @@ dependencies = [
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
+ "h7-services-host",
  "h7-statetree",
  "h7-store",
+ "h7-svc-config",
+ "h7-svc-exec",
+ "h7-svc-history",
+ "h7-svc-net",
+ "h7-svc-notices",
+ "h7-svc-workspace",
  "h7-trace",
  "h7-warden",
  "h7-wire",
@@ -2247,6 +2255,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-files"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-svc-history"
 version = "0.5.0"
 dependencies = [
@@ -2302,6 +2323,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-storage"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-svc-tools"
 version = "0.5.0"
 dependencies = [
@@ -2312,6 +2346,19 @@ dependencies = [
  "h7-store",
  "prost",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-usage"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
  "tokio",
 ]
 

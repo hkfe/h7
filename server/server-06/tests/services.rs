@@ -1,0 +1,158 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use bytes::Bytes;
+use h7_errors::Coded;
+use h7_kernel::{Address, Body, Envelope, Kind, Letter};
+use h7_server_06::boot::boot;
+use h7_server_06::error::codes;
+use h7_server_06::node::Core;
+use h7_server_06::systems::commands::COMMANDS_CLASSIFY;
+use h7_server_06::systems::services::{ServicesSystem, service_grant};
+use h7_server_06::systems::{ChainClassify, System, all, is_unknown};
+use h7_services_api::pb::common::{Call, Reply, call::Target, reply::Result as ReplyResult};
+use h7_warden::{Action, Classify, Origin, Paths};
+use prost::Message;
+use support::paired_server;
+
+/// The Plan 7 services merged on core-0.6. Still to come (each adds its key
+/// here when it lands): files, git, search, threads, approvals, secrets,
+/// notify, activity, storage, usage, backends.
+const HOSTED: &[&str] = &["workspace", "exec", "net", "notices", "config", "history"];
+
+#[tokio::test]
+async fn every_merged_plan_7_service_but_plugins_and_tools_is_built_once_from_the_open_store() {
+    let home = tempfile::tempdir().unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let sys = ServicesSystem::new();
+    assert!(
+        sys.keys().is_empty(),
+        "nothing is built before the store is open"
+    );
+    assert!(!home.path().join("workspaces.toml").exists());
+    let core = Core::open(&booted, |at, parts| sys.parts(at, parts)).unwrap();
+    let keys = sys.keys();
+    for key in HOSTED {
+        assert!(keys.contains(key), "{key} not wired: {keys:?}");
+    }
+    assert!(
+        !keys.contains(&"plugins") && !keys.contains(&"tools"),
+        "{keys:?}"
+    );
+    let mut sorted = keys.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), keys.len(), "a service is wired twice");
+    assert!(
+        sys.followers().is_empty(),
+        "search and usage are not merged yet"
+    );
+    assert!(sys.classify(&core).is_some());
+    assert!(all(&booted).iter().any(|s| s.name() == "services"));
+}
+
+#[tokio::test]
+async fn parts_twice_is_a_coded_start_error() {
+    let home = tempfile::tempdir().unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let sys = ServicesSystem::new();
+    let _core = Core::open(&booted, |at, parts| sys.parts(at, parts)).unwrap();
+    let again = tempfile::tempdir().unwrap();
+    let booted2 = boot(again.path(), false).unwrap();
+    let err = Core::open(&booted2, |at, parts| sys.parts(at, parts))
+        .err()
+        .expect("a second parts must fail");
+    assert_eq!(err.code(), codes::SERVER_START, "{err}");
+}
+
+#[tokio::test]
+async fn a_service_grant_verifies_and_is_i0_with_only_the_tools_named() {
+    let home = tempfile::tempdir().unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let core = Core::open(&booted, |_, _| Ok(())).unwrap();
+    let grant = service_grant(&core, &["thread:init"]).unwrap();
+    let from = core.node.child("svc", "threads").unwrap();
+    let to = core.node.child("thread", "t1").unwrap();
+    // The node key is a trusted issuer, so the Warden accepts the grant.
+    let caller = core
+        .warden
+        .caller(
+            Origin::Local,
+            &from,
+            &to,
+            &grant,
+            h7_services_host::now_ms(),
+        )
+        .expect("a service grant verifies");
+    assert!(caller.effective.tools.allows("thread:init"));
+    assert!(!caller.effective.tools.allows("files:write"));
+    assert_eq!(caller.effective.isolation, h7_identity::Level::I0);
+    assert!(caller.effective.workspace.is_none());
+}
+
+fn call(to: &Address, method: &str) -> Letter {
+    let body = Call {
+        target: Some(Target::Method(method.into())),
+        args: Vec::new(),
+    };
+    Envelope::new(
+        Kind::Call,
+        "h7://o/n/client/t".parse().unwrap(),
+        to.clone(),
+        Body::wire(Bytes::from(body.encode_to_vec())),
+    )
+}
+
+#[tokio::test]
+async fn the_services_classifier_judges_only_hosted_services() {
+    let home = tempfile::tempdir().unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let sys = ServicesSystem::new();
+    let core = Core::open(&booted, |at, parts| sys.parts(at, parts)).unwrap();
+    let c = sys.classify(&core).unwrap();
+    let at = |key: &str| core.node.child("svc", key).unwrap();
+
+    let Action::Tool { name, paths, .. } = c.action(&call(&at("notices"), "list")) else {
+        panic!("not a tool")
+    };
+    assert_eq!(name, "notices:read");
+    assert!(matches!(paths, Paths::None));
+
+    // Addresses other systems own are passed on, not judged here.
+    for key in ["commands", "plugins", "tools", "threads"] {
+        assert!(is_unknown(&c.action(&call(&at(key), "list"))), "{key}");
+    }
+    let thread = core.node.child("thread", "t1").unwrap();
+    assert!(is_unknown(&c.action(&call(&thread, "send"))));
+
+    // In the node's order, commands still decides its own calls.
+    let chain = ChainClassify::new(vec![
+        std::sync::Arc::new(COMMANDS_CLASSIFY) as std::sync::Arc<dyn Classify<Body>>,
+        c,
+    ]);
+    let Action::Tool { name, .. } = chain.action(&call(&at("commands"), "run")) else {
+        panic!("not a tool")
+    };
+    assert_eq!(name, "commands:run");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_client_reaches_a_hosted_service_through_the_warden() {
+    let (_home, server, client) = paired_server(11).await;
+    // threads (Plan 7 Task 14) is not merged yet: svc/notices `list` instead.
+    let notices = server.node.child("svc", "notices").unwrap();
+    let answer = client
+        .call(
+            &notices,
+            "list",
+            h7_services_api::pb::notices::ListRequest::default().encode_to_vec(),
+        )
+        .await;
+    let reply = Reply::decode(answer.payload.as_ref()).unwrap();
+    assert!(
+        matches!(reply.result, Some(ReplyResult::Ok(_))),
+        "{reply:?}"
+    );
+    server.stop().await;
+}
