@@ -329,9 +329,11 @@ impl CliBackend for DriverlessCli {
 }
 
 /// Not a real test: the "CLI" the detect tests run. This test binary,
-/// started with `HELPER_ARGS`, prints a version like a CLI does.
+/// started with `HELPER_ARGS`, prints a version like a CLI does. It stays
+/// out of the pull request gate as every ignored test does; the nightly
+/// runs it too, and it passes there.
 #[test]
-#[ignore = "run by the detect tests as a fake CLI"]
+#[ignore = "nightly"]
 fn helper_prints_version() {
     println!("fake 9.9.9");
 }
