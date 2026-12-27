@@ -20,6 +20,7 @@ use crate::node::{Core, Parts, PartsCtx};
 
 pub mod commands;
 pub mod services;
+pub mod threads;
 
 /// What a system sees when it starts. Everything in it is `Sync`, so `start` futures are `Send`.
 pub struct SystemCtx<'a> {
@@ -256,10 +257,11 @@ impl NoticeSink for Tee {
 /// replaces its own placeholder line and nothing else.
 /// No system writes into the home here: that waits for `parts`, after the store lock.
 pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
+    let services = Arc::new(services::ServicesSystem::new());
     vec![
         Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
-        Arc::new(services::ServicesSystem::new()),
-        // threads: Task 14 replaces this line.
+        services.clone(),
+        Arc::new(threads::ThreadsSystem::new(booted, Some(services))),
         // plugins: Task 15 replaces this line.
     ]
 }

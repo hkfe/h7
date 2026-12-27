@@ -226,3 +226,21 @@ fn late_faults_after_a_stop_are_logged_and_totalled_but_never_stop_it_again() {
     book.started();
     assert_eq!(book.record(&slow, t), Verdict::Logged);
 }
+
+#[test]
+fn last_stop_survives_take_unnoticed_and_revive_clears_it() {
+    let mut book = FaultBook::new("crash");
+    assert!(book.last_stop().is_none());
+    assert!(!book.halted());
+    let s = book.load_failed("src/init.luau:4: attempt to index nil", Instant::now());
+    assert!(book.halted());
+    assert_eq!(book.take_unnoticed(), Some(s.clone()));
+    // The notice took it; plugins.list still shows it.
+    assert_eq!(book.last_stop(), Some(s));
+    book.revived();
+    assert!(book.last_stop().is_none());
+    // Revived is not started: it stays halted until the next load.
+    assert!(book.halted());
+    book.started();
+    assert!(!book.halted());
+}
