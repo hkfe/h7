@@ -280,7 +280,7 @@ impl Limits {
         match &self.tools {
             Tools::All => {}
             Tools::Only(names) => {
-                if let Some(bad) = names.iter().find(|n| bad_name(*n)) {
+                if let Some(bad) = names.iter().find(|n| bad_name(n)) {
                     return Err(LimitsError::BadTool(bad.clone()));
                 }
             }
@@ -288,7 +288,7 @@ impl Limits {
                 if extra.is_empty() {
                     return Err(LimitsError::BadTool(ALL_TOOLS.to_string()));
                 }
-                if let Some(bad) = extra.iter().find(|n| bad_name(*n) || !is_named_only(n)) {
+                if let Some(bad) = extra.iter().find(|n| bad_name(n) || !is_named_only(n)) {
                     return Err(LimitsError::BadTool(bad.clone()));
                 }
             }
