@@ -13,62 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/plugin.proto.
  */
 export const file_h7_svc_plugin: GenFile = /*@__PURE__*/
-  fileDesc("ChNoNy9zdmMvcGx1Z2luLnByb3RvEg1oNy5zdmMucGx1Z2luIksKDUFjdGlvblJlcXVlc3QSDwoHc3VyZmFjZRgBIAEoCRIMCgRwYXRoGAIgASgJEgwKBGtpbmQYAyABKAkSDQoFdmFsdWUYBCABKAkiDQoLQWN0aW9uUmVwbHkiTAoOQ29tbWFuZFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIMCgRhcmdzGAIgASgJEhMKBnRocmVhZBgDIAEoCUgAiAEBQgkKB190aHJlYWQiGwoMQ29tbWFuZFJlcGx5EgsKA3JhbhgBIAEoCCIQCg5FeHBvcnRzUmVxdWVzdCJACgxFeHBvcnRzUmVwbHkSDwoHdmVyc2lvbhgBIAEoCRIRCglmdW5jdGlvbnMYAiADKAkSDAoEZGF0YRgDIAEoCSI+Cg1JbnZva2VSZXF1ZXN0EhAKCGZ1bmN0aW9uGAEgASgJEgwKBGFyZ3MYAiABKAkSDQoFZGVwdGgYAyABKA0iHQoLSW52b2tlUmVwbHkSDgoGcmVzdWx0GAEgASgJIjwKCktleVJlcXVlc3QSDgoGYWN0aW9uGAEgASgJEhMKBnRocmVhZBgCIAEoCUgAiAEBQgkKB190aHJlYWQiFwoIS2V5UmVwbHkSCwoDcmFuGAEgASgIIiQKFFBsdWdpblN0b3BwZWREZXRhaWxzEgwKBG5hbWUYASABKAky2QIKBlBsdWdpbhJCCgZBY3Rpb24SHC5oNy5zdmMucGx1Z2luLkFjdGlvblJlcXVlc3QaGi5oNy5zdmMucGx1Z2luLkFjdGlvblJlcGx5EkUKB0NvbW1hbmQSHS5oNy5zdmMucGx1Z2luLkNvbW1hbmRSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbi5Db21tYW5kUmVwbHkSRQoHRXhwb3J0cxIdLmg3LnN2Yy5wbHVnaW4uRXhwb3J0c1JlcXVlc3QaGy5oNy5zdmMucGx1Z2luLkV4cG9ydHNSZXBseRJCCgZJbnZva2USHC5oNy5zdmMucGx1Z2luLkludm9rZVJlcXVlc3QaGi5oNy5zdmMucGx1Z2luLkludm9rZVJlcGx5EjkKA0tleRIZLmg3LnN2Yy5wbHVnaW4uS2V5UmVxdWVzdBoXLmg3LnN2Yy5wbHVnaW4uS2V5UmVwbHliBnByb3RvMw");
-
-/**
- * Arguments of `action`.
- *
- * @generated from message h7.svc.plugin.ActionRequest
- */
-export type ActionRequest = Message<"h7.svc.plugin.ActionRequest"> & {
-  /**
-   * @generated from field: string surface = 1;
-   */
-  surface: string;
-
-  /**
-   * Dotted child indices; empty for the root.
-   *
-   * @generated from field: string path = 2;
-   */
-  path: string;
-
-  /**
-   * activate, submit, change or set.
-   *
-   * @generated from field: string kind = 3;
-   */
-  kind: string;
-
-  /**
-   * JSON text.
-   *
-   * @generated from field: string value = 4;
-   */
-  value: string;
-};
-
-/**
- * Describes the message h7.svc.plugin.ActionRequest.
- * Use `create(ActionRequestSchema)` to create a new message.
- */
-export const ActionRequestSchema: GenMessage<ActionRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 0);
-
-/**
- * Reply of `action`.
- *
- * @generated from message h7.svc.plugin.ActionReply
- */
-export type ActionReply = Message<"h7.svc.plugin.ActionReply"> & {
-};
-
-/**
- * Describes the message h7.svc.plugin.ActionReply.
- * Use `create(ActionReplySchema)` to create a new message.
- */
-export const ActionReplySchema: GenMessage<ActionReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 1);
+  fileDesc("ChNoNy9zdmMvcGx1Z2luLnByb3RvEg1oNy5zdmMucGx1Z2luIkwKDkNvbW1hbmRSZXF1ZXN0EgwKBG5hbWUYASABKAkSDAoEYXJncxgCIAEoCRITCgZ0aHJlYWQYAyABKAlIAIgBAUIJCgdfdGhyZWFkIhsKDENvbW1hbmRSZXBseRILCgNyYW4YASABKAgiEAoORXhwb3J0c1JlcXVlc3QiQAoMRXhwb3J0c1JlcGx5Eg8KB3ZlcnNpb24YASABKAkSEQoJZnVuY3Rpb25zGAIgAygJEgwKBGRhdGEYAyABKAkiPgoNSW52b2tlUmVxdWVzdBIQCghmdW5jdGlvbhgBIAEoCRIMCgRhcmdzGAIgASgJEg0KBWRlcHRoGAMgASgNIh0KC0ludm9rZVJlcGx5Eg4KBnJlc3VsdBgBIAEoCSI8CgpLZXlSZXF1ZXN0Eg4KBmFjdGlvbhgBIAEoCRITCgZ0aHJlYWQYAiABKAlIAIgBAUIJCgdfdGhyZWFkIhcKCEtleVJlcGx5EgsKA3JhbhgBIAEoCCIkChRQbHVnaW5TdG9wcGVkRGV0YWlscxIMCgRuYW1lGAEgASgJMpUCCgZQbHVnaW4SRQoHQ29tbWFuZBIdLmg3LnN2Yy5wbHVnaW4uQ29tbWFuZFJlcXVlc3QaGy5oNy5zdmMucGx1Z2luLkNvbW1hbmRSZXBseRJFCgdFeHBvcnRzEh0uaDcuc3ZjLnBsdWdpbi5FeHBvcnRzUmVxdWVzdBobLmg3LnN2Yy5wbHVnaW4uRXhwb3J0c1JlcGx5EkIKBkludm9rZRIcLmg3LnN2Yy5wbHVnaW4uSW52b2tlUmVxdWVzdBoaLmg3LnN2Yy5wbHVnaW4uSW52b2tlUmVwbHkSOQoDS2V5EhkuaDcuc3ZjLnBsdWdpbi5LZXlSZXF1ZXN0GhcuaDcuc3ZjLnBsdWdpbi5LZXlSZXBseWIGcHJvdG8z");
 
 /**
  * Arguments of `command`.
@@ -97,7 +42,7 @@ export type CommandRequest = Message<"h7.svc.plugin.CommandRequest"> & {
  * Use `create(CommandRequestSchema)` to create a new message.
  */
 export const CommandRequestSchema: GenMessage<CommandRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 2);
+  messageDesc(file_h7_svc_plugin, 0);
 
 /**
  * Reply of `command`.
@@ -116,7 +61,7 @@ export type CommandReply = Message<"h7.svc.plugin.CommandReply"> & {
  * Use `create(CommandReplySchema)` to create a new message.
  */
 export const CommandReplySchema: GenMessage<CommandReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 3);
+  messageDesc(file_h7_svc_plugin, 1);
 
 /**
  * Arguments of `exports`.
@@ -131,7 +76,7 @@ export type ExportsRequest = Message<"h7.svc.plugin.ExportsRequest"> & {
  * Use `create(ExportsRequestSchema)` to create a new message.
  */
 export const ExportsRequestSchema: GenMessage<ExportsRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 4);
+  messageDesc(file_h7_svc_plugin, 2);
 
 /**
  * Reply of `exports`.
@@ -162,7 +107,7 @@ export type ExportsReply = Message<"h7.svc.plugin.ExportsReply"> & {
  * Use `create(ExportsReplySchema)` to create a new message.
  */
 export const ExportsReplySchema: GenMessage<ExportsReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 5);
+  messageDesc(file_h7_svc_plugin, 3);
 
 /**
  * Arguments of `invoke`.
@@ -193,7 +138,7 @@ export type InvokeRequest = Message<"h7.svc.plugin.InvokeRequest"> & {
  * Use `create(InvokeRequestSchema)` to create a new message.
  */
 export const InvokeRequestSchema: GenMessage<InvokeRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 6);
+  messageDesc(file_h7_svc_plugin, 4);
 
 /**
  * Reply of `invoke`.
@@ -214,7 +159,7 @@ export type InvokeReply = Message<"h7.svc.plugin.InvokeReply"> & {
  * Use `create(InvokeReplySchema)` to create a new message.
  */
 export const InvokeReplySchema: GenMessage<InvokeReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 7);
+  messageDesc(file_h7_svc_plugin, 5);
 
 /**
  * Arguments of `key`.
@@ -238,7 +183,7 @@ export type KeyRequest = Message<"h7.svc.plugin.KeyRequest"> & {
  * Use `create(KeyRequestSchema)` to create a new message.
  */
 export const KeyRequestSchema: GenMessage<KeyRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 8);
+  messageDesc(file_h7_svc_plugin, 6);
 
 /**
  * Reply of `key`.
@@ -257,7 +202,7 @@ export type KeyReply = Message<"h7.svc.plugin.KeyReply"> & {
  * Use `create(KeyReplySchema)` to create a new message.
  */
 export const KeyReplySchema: GenMessage<KeyReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 9);
+  messageDesc(file_h7_svc_plugin, 7);
 
 /**
  * Details of `h7/plugin_stopped`.
@@ -276,26 +221,16 @@ export type PluginStoppedDetails = Message<"h7.svc.plugin.PluginStoppedDetails">
  * Use `create(PluginStoppedDetailsSchema)` to create a new message.
  */
 export const PluginStoppedDetailsSchema: GenMessage<PluginStoppedDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugin, 10);
+  messageDesc(file_h7_svc_plugin, 8);
 
 /**
  * What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>.
- * Clients run commands, keys and view actions through it; plugins call each other's exports through it.
+ * Clients run commands and keys through it; plugins call each other's exports through it.
  * Plugins never get this service from h7:GetService.
  *
  * @generated from service h7.svc.plugin.Plugin
  */
 export const Plugin: GenService<{
-  /**
-   * A person used a node of one of the plugin's views: runs its handler.
-   *
-   * @generated from rpc h7.svc.plugin.Plugin.Action
-   */
-  action: {
-    methodKind: "unary";
-    input: typeof ActionRequestSchema;
-    output: typeof ActionReplySchema;
-  },
   /**
    * Runs one of the plugin's commands.
    *

@@ -4,8 +4,8 @@
 //! see it before they publish.
 
 /// Keys H7 uses in every mode: quit, copy, chats, the thread that needs
-/// you, new line, the pager, unfolding tools, pasting images, splits and
-/// scrolling. No plugin takes one.
+/// you, new line, the pager, unfolding tools, pasting images, the model,
+/// effort and mode pickers, the settings, splits and scrolling. No plugin takes one.
 pub const CORE_KEYS: &[&str] = &[
     "ctrl+c",
     "ctrl+d",
@@ -16,6 +16,10 @@ pub const CORE_KEYS: &[&str] = &[
     "alt+o",
     "ctrl+v",
     "alt+v",
+    "alt+m",
+    "alt+e",
+    "alt+p",
+    "alt+s",
     "ctrl+w",
     "ctrl+up",
     "ctrl+down",
