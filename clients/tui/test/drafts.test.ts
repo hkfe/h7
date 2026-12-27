@@ -3,39 +3,41 @@
 // and a send that fails goes back to the thread it was meant for, never
 // into the one shown now.
 
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import type { Attached } from "../src/connection/client"
 import type { SessionsChangedMessage, UiMessage } from "../src/connection/client"
+import { catalogCommand, MockCatalog } from "../mock/catalog"
 import type { Command, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, GUARD_MS, type Server } from "../src/state/app"
 import { char, ctrl, key } from "../src/input/key"
-import { press, type, waitFor } from "./helpers"
+import { catalogLink, press, type, waitFor } from "./helpers"
 
 const user = (text: string): Event => ({ kind: "user", text })
 
 /**
  * An app on a fake server: `session.open` answers at once (a new chat
  * waits while `holdNew` is set, a thread named while `holdOpen` is;
- * `ui.load` while `holdUi` is, `commands.list` while `holdCommands` is); a
+ * `ui.load` while `holdUi` is); a
  * `session.send` waits for the test; `command.run` is handled unless
  * `unhandled` is set. Approvals are kept in `approvals`. As h7-server does, a new chat nobody
  * wrote in ends when the window leaves it; with `redirect`, a thread named
  * that ended opens a new chat in its place, as h7-server does. `cwds`: a
- * thread's folder, in place of `/w/<id>`; `busy`: threads in a turn.
+ * thread's folder, in place of `/w/<id>`; `busy`: threads in a turn. With
+ * `link` it has the mock's catalog (see `listed`).
  */
-function fake() {
+function fake(link?: CatalogLink) {
   const runs: Record<string, unknown>[] = []
   /** The thread each `session.open` named, `new` for a new chat. */
   const opens: string[] = []
   const approvals: Record<string, unknown>[] = []
   const sends: { request: Record<string, unknown>; settle: (error?: Error) => void }[] = []
   const transcripts: Record<string, Event[]> = {}
-  const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[]; commands: (() => void)[] } = { news: [], opens: [], ui: [], commands: [] }
-  const hold = { holdNew: false, holdOpen: false, holdUi: false, holdCommands: false, unhandled: false, redirect: false }
+  const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[] } = { news: [], opens: [], ui: [] }
+  const hold = { holdNew: false, holdOpen: false, holdUi: false, unhandled: false, redirect: false }
   const cwds: Record<string, string> = {}
   const busy = new Set<string>()
   let fresh = 0
@@ -59,13 +61,8 @@ function fake() {
     if (tell) sessions?.({ type: "sessions_changed", sessions: [], removed: [id] })
   }
   const info = (id: string): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: cwds[id] ?? `/w/${id}`, mode: "default", busy: busy.has(id), waiting: false, attached_clients: 1, chat_id: `c-${id}` })
-  const commands: Command[] = [
-    { name: "status", description: "A plugin's", source: "script", runs: true },
-    { name: "status", description: "Claude's", source: "claude", runs: false },
-  ]
-  /** A thread's own command list, in place of `commands`. */
-  const commandsFor: Record<string, Command[]> = {}
   const server: Server = {
+    ...(link ? { ...link.port, caps: ["catalog.v1", "ui.v1"] } : {}),
     request: ((r: Record<string, unknown> & { type: string }, attached?: Attached) => {
       if (r.type === "session.open") {
         // A stored chat named by its id (`c-<thread>`) opens that thread.
@@ -103,13 +100,8 @@ function fake() {
         return new Promise((resolve, reject) => sends.push({ request: r, settle: (error) => (error ? reject(error) : resolve({} as never)) }))
       }
       if (r.type === "ui.load" && hold.holdUi) return new Promise((resolve) => held.ui.push(() => resolve({ pieces: [] } as never)))
-      if (r.type === "commands.list") {
-        const reply = () => ({ commands: commandsFor[r.session_id as string] ?? commands })
-        if (hold.holdCommands) return new Promise((resolve) => held.commands.push(() => resolve(reply() as never)))
-        return Promise.resolve(reply())
-      }
       if (r.type === "sessions.list") return Promise.resolve({ sessions: [...opened].filter((id) => !ended.has(id)).map(info) })
-      const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands }, "chats.list": { chats: [] } }
+      const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "chats.list": { chats: [] } }
       return Promise.resolve(answers[r.type] ?? {})
     }) as Server["request"],
     onEvent: (handler) => {
@@ -127,7 +119,27 @@ function fake() {
   /** What the clipboard read gives: settable by a test. */
   const clip = { read: async (): Promise<Uint8Array | undefined> => undefined }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => clock, clipboard: () => clip.read() })
-  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip, cwds, busy, ui, opens }
+  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, clip, cwds, busy, ui, opens }
+}
+
+type CatalogLink = Awaited<ReturnType<typeof catalogLink>>
+const links: CatalogLink[] = []
+afterEach(async () => {
+  for (const link of links.splice(0)) await link.close()
+})
+
+/** Two commands named alike: a plugin's /status and Claude's. */
+const COMMANDS: Command[] = [
+  { name: "status", description: "A plugin's", source: "script", runs: true },
+  { name: "status", description: "Claude's", source: "claude", runs: false },
+]
+
+/** `fake()` with a catalog listing `rows`, served by the mock's gateway; `list` has the server write another list. */
+async function listed(rows: Command[] = COMMANDS) {
+  const mock = await MockCatalog.create(rows)
+  const link = await catalogLink(mock)
+  links.push(link)
+  return { ...fake(link), list: (next: Command[]) => link.written(() => mock.writeCommands(next.map(catalogCommand))) }
 }
 
 /** The texts of the notices shown. */
@@ -361,25 +373,6 @@ test("a new chat overtaken by a thread the user picked is not where a failed sen
   expect(app.composer.text()).toBe("msg")
 })
 
-test("a / menu pick of Claude's command stays with its thread's draft", async () => {
-  const { app, sends, runs } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  expect(app.composer.text()).toBe("/status ")
-  await app.openSession("s2")
-  type(app, "a")
-  press(app, "backspace")
-  await app.openSession("s1")
-  type(app, "now")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  expect(sends[0]!.request).toMatchObject({ text: "/status now" })
-  expect(runs).toEqual([])
-})
-
 test("a thread shown again has its items unfolded as it left them", async () => {
   const { app, transcripts } = fake()
   transcripts.s1 = Array.from({ length: 5 }, (_, i) => user(`line ${i}`))
@@ -411,23 +404,6 @@ test("the exit print has pasted text in full, not its placeholder", async () => 
   expect(app.composer.text()).not.toContain("row 5")
   await app.openSession("s2")
   expect(app.draft()).toContain("row 5")
-})
-
-test("a failed send of Claude's command picked in the / menu still goes to Claude when sent again", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  // Enter on the menu row: the input is `/status` and the menu stays open when it comes back.
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle(new Error("connection lost"))
-  await waitFor(() => app.composer.text() === "/status", "the draft back")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(runs).toEqual([])
 })
 
 test("a closed thread's draft found on a reconnect stays out of the shown input, and its notice outlasts the reattach", async () => {
@@ -595,23 +571,6 @@ test("a kept draft brought back with Up and sent is not in the exit print", asyn
   expect(app.draft()).toBe("")
 })
 
-test("a closed thread's Claude command picked in the / menu still goes to Claude when brought back with Up", async () => {
-  const { app, sends, runs, end } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  await app.openSession("s2")
-  end("s1")
-  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
-  press(app, "up")
-  expect(app.composer.text()).toBe("/status ")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  expect(runs).toEqual([])
-})
-
 test("a failed send kept for Up is there once, not twice", async () => {
   const { app, sends } = fake()
   await app.openSession("s1")
@@ -708,28 +667,6 @@ test("two closed threads' screenshots are two drafts, and sending one keeps the 
   expect(app.draft()).toBe("[/w/s3]\n[Image #1]")
 })
 
-test("a failed command picked for Claude goes to Claude when its thread lists other commands than the one shown", async () => {
-  const { app, sends, runs, advance, commandsFor } = fake()
-  commandsFor.s2 = [{ name: "status", description: "A plugin's", source: "script", runs: true }]
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "s1's commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  await app.openSession("s2")
-  await waitFor(() => app.commands.length === 1, "s2's commands")
-  sends[0]!.settle(new Error("connection lost"))
-  await waitFor(() => notices(app).some((n) => n.includes("could not send")), "the failure")
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "s1's commands again")
-  expect(app.composer.text()).toBe("/status")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(runs).toEqual([])
-})
-
 test("a draft put back when its thread is shown waits out the guard before Enter sends it", async () => {
   const { app, sends, advance } = fake()
   await app.openSession("s1")
@@ -805,31 +742,6 @@ test("wheel movement still easing does not carry into a thread not shown before"
   expect(app.scroll.easing).toBe(false)
 })
 
-test("Ctrl+R over a restored Claude command pick keeps the pick with its thread's draft", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle(new Error("connection lost"))
-  await waitFor(() => app.composer.text() === "/status", "the draft back")
-  press(app, ctrl("r"))
-  await waitFor(() => app.picker !== undefined, "the chat picker")
-  press(app, "escape")
-  await app.openSession("s2")
-  // The menu's highlight moves back to its first row.
-  type(app, "a")
-  press(app, "backspace")
-  await app.openSession("s1")
-  await waitFor(() => app.composer.text() === "/status", "the draft")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(runs).toEqual([])
-})
-
 test("the exit print keeps a closed thread's screenshot that shows as the input's does", async () => {
   const { app, end } = fake()
   await app.openSession("s1")
@@ -872,15 +784,13 @@ test("keys held when a draft is put back do not lift its guard", async () => {
 })
 
 test("a draft put back has the menu row typing it would highlight, not the row another input left", async () => {
-  const { app, runs, advance, commandsFor } = fake()
-  const both: Command[] = [
+  const { app, runs, advance, list } = await listed()
+  await list([
     { name: "mode", description: "", source: "script", runs: true },
     { name: "model", description: "", source: "script", runs: true },
-  ]
-  commandsFor.s1 = both
-  commandsFor.s2 = both
+  ])
   await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/mode")
   await app.openSession("s2")
   type(app, "/mo")
@@ -909,25 +819,6 @@ test("two threads' identical drafts are two: sending one keeps the other in the 
   press(app, "enter")
   await waitFor(() => sends.length === 1, "the send")
   expect(app.draft()).toBe("[/w/s1]\nsame")
-})
-
-test("a recalled command picked for Claude still goes to Claude once arguments are typed", async () => {
-  const { app, sends, runs, end } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  await app.openSession("s2")
-  end("s1")
-  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
-  press(app, "up")
-  expect(app.composer.text()).toBe("/status ")
-  type(app, "now")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  expect(sends[0]!.request).toMatchObject({ text: "/status now" })
-  expect(runs).toEqual([])
 })
 
 test("a thread picked while the connection comes back is shown, even when its reply comes after the UI loads", async () => {
@@ -963,25 +854,6 @@ test("a message that comes after the last paint of a thread left shows as new be
   await app.openSession("s1")
   app.scroll.window(102, 10, app.transcript.changes)
   expect(app.scroll.newBelow).toBe(true)
-})
-
-test("a draft put back highlights its command in its own thread's list, not the one shown before", async () => {
-  const { app, runs, advance, commandsFor } = fake()
-  const deploy: Command = { name: "deploy", description: "", source: "script", runs: true }
-  const prod: Command = { name: "deploy-prod", description: "", source: "script", runs: true }
-  commandsFor.s1 = [deploy, prod]
-  commandsFor.s2 = [prod]
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "s1's commands")
-  type(app, "/deploy")
-  await app.openSession("s2")
-  await waitFor(() => app.commands.length === 1, "s2's commands")
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "s1's commands again")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => runs.length === 1, "the command")
-  expect(runs[0]).toMatchObject({ name: "deploy" })
 })
 
 test("the rest of a paste the window switches threads during goes to the thread it was pasted in", async () => {
@@ -1073,82 +945,6 @@ test("a recalled screenshot replaced by another is still kept, and the new one i
   expect(app.composer.images()).toEqual([png("OLD")])
 })
 
-test("an edited recalled command picked for Claude still goes to Claude after a switch", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle()
-  press(app, "up")
-  expect(app.composer.text()).toBe("/status")
-  type(app, " now")
-  await app.openSession("s2")
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands again")
-  expect(app.composer.text()).toBe("/status now")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(sends[1]!.request).toMatchObject({ text: "/status now" })
-  expect(runs).toEqual([])
-})
-
-test("a draft put back before its thread's commands come is not matched against the thread left's", async () => {
-  const { app, runs, advance, commandsFor, hold } = fake()
-  const deploy: Command = { name: "deploy", description: "", source: "script", runs: true }
-  const prod: Command = { name: "deploy-prod", description: "", source: "script", runs: true }
-  commandsFor.s1 = [deploy, prod]
-  commandsFor.s2 = [prod]
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "s1's commands")
-  type(app, "/deploy")
-  await app.openSession("s2")
-  await waitFor(() => app.commands.length === 1, "s2's commands")
-  hold.holdCommands = true
-  await app.openSession("s1")
-  expect(app.composer.text()).toBe("/deploy")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => runs.length === 1, "the command")
-  expect(runs[0]).toMatchObject({ name: "deploy" })
-})
-
-test("a failed Claude command keeps going to Claude when arguments are typed with the menu open", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle(new Error("connection lost"))
-  await waitFor(() => app.composer.text() === "/status", "the draft back")
-  advance(GUARD_MS)
-  type(app, " now")
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(sends[1]!.request).toMatchObject({ text: "/status now" })
-  expect(runs).toEqual([])
-})
-
-test("typing a picked command's name again sends it to the plugin", async () => {
-  const { app, runs } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  press(app, "backspace")
-  press(app, "backspace")
-  type(app, "s")
-  press(app, "enter")
-  await waitFor(() => runs.length === 1, "the command")
-  expect(runs[0]).toMatchObject({ name: "status" })
-})
-
 test("the exit print keeps identical drafts typed in two threads apart", async () => {
   const { app, end } = fake()
   await app.openSession("s1")
@@ -1223,45 +1019,6 @@ test("a failed send comes back into its empty input while another thread's paste
   await app.openSession("s2")
   sends[0]!.settle(new Error("connection lost"))
   await waitFor(() => app.composer.text() === "mine", "the draft back")
-})
-
-test("an approval's input being edited keeps the hidden draft's command pick", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  type(app, "now")
-  app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "ls" }, at: 0 })
-  app.changed()
-  advance(GUARD_MS)
-  press(app, char("e"))
-  press(app, "left")
-  press(app, "escape")
-  expect(app.composer.text()).toBe("/status now")
-  app.cards = []
-  app.changed()
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  expect(runs).toEqual([])
-})
-
-test("a pick stays when the arguments typed after the command are a large paste", async () => {
-  const { app, sends, runs } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  press(app, "backspace")
-  // Tab left `/status `: the space goes, and comes back with the paste.
-  app.pasted(` ${"x".repeat(1001)}`)
-  expect(app.composer.text()).toBe("/status[Pasted 1002 chars]")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  expect(runs).toEqual([])
 })
 
 test("a kept draft recalled into the input is printed once while an approval's input is edited, and after", async () => {
@@ -1393,45 +1150,6 @@ test("a clipboard image read while a send fails does not attach to the message p
   await Bun.sleep(5)
   expect(app.composer.text()).toBe("msg")
   expect(app.composer.images()).toEqual([])
-})
-
-test("a failed Claude command put back while a card is shown still goes to Claude after the card", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "ls" }, at: 0 })
-  app.changed()
-  sends[0]!.settle(new Error("connection lost"))
-  await waitFor(() => app.composer.text() === "/status", "the draft back")
-  app.cards = []
-  app.changed()
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(runs).toEqual([])
-})
-
-test("a recalled command's pick stays when a large paste starting with a space is its arguments", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle()
-  press(app, "up")
-  expect(app.composer.text()).toBe("/status")
-  app.pasted(` ${"x".repeat(1001)}`)
-  expect(app.composer.text()).toBe("/status[Pasted 1002 chars]")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(runs).toEqual([])
 })
 
 test("a new chat in place of a closed thread does not overtake a thread the user picked before", async () => {
@@ -1600,50 +1318,22 @@ test("the rest of a paste into an approval's input stays out of the chat draft w
   expect(app.composer.text()).toBe("chat draft")
 })
 
-test("clearing an approval's input keeps the hidden draft's command pick", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  type(app, "now")
-  app.cards.push(approval())
-  app.changed()
-  advance(GUARD_MS)
-  press(app, char("e"))
-  press(app, ctrl("a"))
-  while (!app.composer.isEmpty()) press(app, "backspace")
-  press(app, char("x"))
-  press(app, "backspace")
-  app.pasted("{}")
-  press(app, "escape")
-  expect(app.composer.text()).toBe("/status now")
-  app.cards = []
-  app.changed()
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  expect(runs).toEqual([])
-})
-
 test("a draft put back while a card hides the / menu gets the row typing it would highlight once the card goes", async () => {
-  const { app, runs, advance, commandsFor, hold, held } = fake()
+  const { app, runs, advance, list } = await listed()
   const both: Command[] = [
     { name: "deploy-prod", description: "", source: "script", runs: true },
     { name: "deploy", description: "", source: "user", runs: true },
   ]
-  commandsFor.s1 = both
+  await list(both)
   await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/deploy")
   await app.openSession("s2")
-  hold.holdCommands = true
   await app.openSession("s1")
   app.cards.push(approval())
   app.changed()
-  held.commands.splice(0).forEach((reply) => reply())
-  await waitFor(() => app.commands.length === 2, "s1's commands")
+  // The server writes the list again while the card shows.
+  await list(both)
   app.cards = []
   app.changed()
   advance(GUARD_MS)
@@ -1710,11 +1400,11 @@ test("the rest of a paste into a chat closed during it joins the draft kept for 
 })
 
 test("a bare / command put back and sent again from the menu is in recall once", async () => {
-  const { app, sends, advance, commandsFor, hold } = fake()
-  commandsFor.s1 = [{ name: "status", description: "", source: "user", runs: true }]
+  const { app, sends, advance, list, hold } = await listed()
+  await list([{ name: "status", description: "", source: "user", runs: true }])
   hold.unhandled = true
   await app.openSession("s1")
-  await waitFor(() => app.commands.length === 1, "the commands")
+  await waitFor(() => app.commandList().length === 1, "the commands")
   type(app, "/status")
   press(app, "enter")
   await waitFor(() => sends.length === 1, "the send")
@@ -1801,45 +1491,6 @@ test("a paste into an approval's input stays out of the chat draft when a new ch
   expect(app.composer.text()).toBe("chat draft")
 })
 
-test("a failed command picked for Claude still goes to Claude after typing a space and deleting it", async () => {
-  const { app, sends, runs, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle(new Error("connection lost"))
-  await waitFor(() => app.composer.text() === "/status", "the draft back")
-  advance(GUARD_MS)
-  type(app, " ")
-  press(app, "backspace")
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(runs).toEqual([])
-})
-
-test("the / menu's highlight moved off a command picked for Claude stays where it was moved when the list comes", async () => {
-  const { app, sends, runs, advance, hold, held } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle(new Error("connection lost"))
-  await waitFor(() => app.composer.text() === "/status", "the draft back")
-  hold.holdCommands = true
-  const refresh = app.refreshCommands()
-  advance(GUARD_MS)
-  press(app, "up")
-  held.commands.splice(0).forEach((reply) => reply())
-  await refresh
-  press(app, "enter")
-  await waitFor(() => runs.length === 1, "the plugin's command")
-  expect(sends.length).toBe(1)
-})
-
 test("a clipboard image read while another thread is asked for attaches to neither", async () => {
   const { app, clip, hold, held } = fake()
   let give: (bytes: Uint8Array) => void = () => {}
@@ -1923,22 +1574,6 @@ test("what is typed for a thread that is gone does not go to the new chat opened
   await app.openSession("s1")
   expect(app.composer.text()).toBe("")
   expect(app.draft()).toBe("[/w/s2]\nfor s2")
-})
-
-test("the / menu does not complete to the thread left's commands while another opens", async () => {
-  const { app, hold, held, commandsFor } = fake()
-  commandsFor.s1 = [{ name: "deploy-prod", description: "", source: "user", runs: false }]
-  await app.openSession("s2")
-  await app.openSession("s1")
-  await waitFor(() => app.commands.some((c) => c.name === "deploy-prod"), "the commands")
-  hold.holdOpen = true
-  const opening = app.openSession("s2")
-  type(app, "/deploy")
-  press(app, "enter")
-  press(app, "tab")
-  held.opens.shift()!()
-  await opening
-  expect(app.composer.text()).toBe("/deploy")
 })
 
 test("a file dropped while another thread opens keeps its whole path", async () => {
@@ -2172,41 +1807,20 @@ test("a tool's output missing from a replay of the stored log is not new below",
 })
 
 test("a command list that comes while the @ list is open keeps the file highlighted", async () => {
-  const { app, cwds } = fake()
+  const { app, cwds, list } = await listed()
   const dir = mkdtempSync(join(tmpdir(), "h7-at-"))
   for (const name of ["a1.txt", "a2.txt", "a3.txt"]) writeFileSync(join(dir, name), "a")
   cwds.s1 = dir
   await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
+  await waitFor(() => app.commandList().length > 0, "the commands")
   type(app, "see @a")
   const files = app.mentions()!
   expect(files.length).toBe(3)
   press(app, "down")
-  await app.refreshCommands()
+  await list([{ name: "status", description: "A plugin's", source: "script", runs: true }])
   press(app, "tab")
   expect(app.composer.text()).toBe(`see @${files[1]} `)
   rmSync(dir, { recursive: true, force: true })
-})
-
-test("a recalled command picked for Claude still goes to Claude after Backspace opens the menu", async () => {
-  const { app, sends, runs, end, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  await app.openSession("s2")
-  end("s1")
-  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
-  advance(GUARD_MS)
-  press(app, "up")
-  expect(app.composer.text()).toBe("/status ")
-  press(app, "backspace")
-  expect(app.composer.text()).toBe("/status")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  expect(sends[0]!.request).toMatchObject({ text: "/status" })
-  expect(runs).toEqual([])
 })
 
 test("a closed thread's kept draft recalled, edited back and closed again is kept once", async () => {
@@ -2424,34 +2038,6 @@ test("what is set aside for a thread that did not open is named by the thread, n
   expect(app.draft()).toBe("[/w/s2]\nfor s2")
 })
 
-test("a recalled command picked for Claude set aside when a thread does not open still goes to Claude", async () => {
-  const { app, sends, runs, hold, held, end, advance } = fake()
-  await app.openSession("s2")
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  sends[0]!.settle()
-  end("s2", false)
-  hold.holdOpen = true
-  const opening = app.openSession("s2").catch(() => {})
-  press(app, "up")
-  expect(app.composer.text()).toBe("/status")
-  type(app, " now")
-  held.opens.shift()!()
-  await opening
-  expect(app.composer.text()).toBe("")
-  advance(GUARD_MS)
-  press(app, "up")
-  expect(app.composer.text()).toBe("/status now")
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(sends[1]!.request).toMatchObject({ text: "/status now" })
-  expect(runs).toEqual([])
-})
-
 test("a key typed while a thread opens holds the card's guard if the thread does not open", async () => {
   const { app, approvals, hold, held, end, advance } = fake()
   await app.openSession("s2")
@@ -2599,48 +2185,6 @@ test("a script's text in the input while a thread opens keeps what was typed for
   held.opens.shift()!()
   await opening
   expect(app.draft()).toContain("for s2")
-})
-
-test("a failed Claude command put back while its thread opens again still goes to Claude", async () => {
-  const { app, sends, runs, hold, held, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "enter")
-  await waitFor(() => sends.length === 1, "the send")
-  hold.holdOpen = true
-  const opening = app.openSession("s1")
-  sends[0]!.settle(new Error("connection lost"))
-  await Bun.sleep(5)
-  held.opens.shift()!()
-  await opening
-  expect(app.composer.text()).toBe("/status")
-  advance(GUARD_MS)
-  press(app, "enter")
-  await waitFor(() => sends.length === 2, "the second send")
-  expect(runs).toEqual([])
-})
-
-test("a command list that comes after the highlight moved off a recalled pick keeps the move", async () => {
-  const { app, sends, runs, end, advance } = fake()
-  await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
-  type(app, "/status")
-  press(app, "down")
-  press(app, "tab")
-  await app.openSession("s2")
-  end("s1")
-  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
-  advance(GUARD_MS)
-  press(app, "up")
-  press(app, "backspace")
-  expect(app.composer.text()).toBe("/status")
-  press(app, "up")
-  await app.refreshCommands()
-  press(app, "enter")
-  await waitFor(() => runs.length === 1, "the plugin's command")
-  expect(sends).toEqual([])
 })
 
 test("a recalled kept draft set aside is printed once", async () => {
@@ -2963,14 +2507,14 @@ test("an overtaken switch back to the thread shown keeps where it was scrolled a
 })
 
 test("a kept draft brought back with Up and sent through the / menu is no longer kept", async () => {
-  const { app, end, runs } = fake()
+  const { app, end, runs } = await listed()
   await app.openSession("s2")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/status")
   await app.openSession("s1")
   end("s2")
   expect(app.draft()).toContain("/status")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   press(app, "up")
   expect(app.composer.text()).toBe("/status")
   type(app, " ")

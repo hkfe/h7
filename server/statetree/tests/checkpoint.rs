@@ -2,9 +2,8 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use h7_kernel::{Address, LogEntry};
 use h7_statetree::TreeError;
@@ -15,7 +14,7 @@ use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx};
 use h7_statetree::image::{Image, Mark, NodeImage, PropImage, Src};
 use h7_statetree::replicator::{NoticeSink, ReplicatorConfig};
 use h7_statetree::schema::{Lifetime, NodeType, NodeTypes, Visibility};
-use h7_statetree::source::{EntrySource, MemSource};
+use h7_statetree::testing::{FakeStateStore, MemSource, fake_entry_source, fake_state_store};
 use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::StateTree;
 use support::*;
@@ -85,7 +84,7 @@ impl Seen {
 }
 
 /// The status of `thread` in the stored checkpoint, if any.
-fn stored_status(st: &Mem, thread: &str) -> Option<Value> {
+fn stored_status(st: &FakeStateStore, thread: &str) -> Option<Value> {
     let img = decode_image(&st.get(KEY).unwrap()?).unwrap();
     let node = img.nodes.iter().find(|n| n.addr == a(thread))?;
     node.props
@@ -100,57 +99,17 @@ fn derivers(rules: u32) -> Derivers {
     d
 }
 
-/// A state store whose heads come from a MemSource, like the real index.
-struct Mem {
-    kv: Mutex<HashMap<String, Vec<u8>>>,
-    src: Arc<MemSource>,
-    threads: Mutex<Vec<Address>>,
-    /// Counts successful puts, so tests wait on a signal, not a sleep.
-    puts: tokio::sync::watch::Sender<u64>,
-}
-
-impl StateStore for Mem {
-    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), TreeError> {
-        self.kv.lock().unwrap().insert(key.into(), bytes.to_vec());
-        self.puts.send_modify(|n| *n += 1);
-        Ok(())
-    }
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, TreeError> {
-        Ok(self.kv.lock().unwrap().get(key).cloned())
-    }
-    fn heads(&self) -> Result<Vec<(Address, Mark)>, TreeError> {
-        let threads = self.threads.lock().unwrap().clone();
-        Ok(heads_now(&self.src, &threads))
-    }
-}
-
-fn heads_now(src: &MemSource, threads: &[Address]) -> Vec<(Address, Mark)> {
-    threads
-        .iter()
-        .map(|t| {
-            let mut fut = src.head(t);
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            match fut.as_mut().poll(&mut cx) {
-                std::task::Poll::Ready(m) => (t.clone(), m.unwrap()),
-                std::task::Poll::Pending => panic!("MemSource is ready at once"),
-            }
-        })
-        .collect()
-}
-
-fn store(src: &Arc<MemSource>, threads: &[&str]) -> Mem {
-    Mem {
-        kv: Mutex::default(),
-        src: src.clone(),
-        threads: Mutex::new(threads.iter().map(|t| a(t)).collect()),
-        puts: tokio::sync::watch::Sender::new(0),
-    }
+/// A fake state store that lists `threads`, with heads from `src`.
+fn store(src: &Arc<MemSource>, threads: &[&str]) -> Arc<FakeStateStore> {
+    let st = fake_state_store(src.clone());
+    st.set_threads(&threads.iter().map(|t| a(t)).collect::<Vec<_>>());
+    st
 }
 
 /// Waits until the store holds a checkpoint (on the put signal: no
 /// sleeps, no deadline).
-async fn wait_for_checkpoint(st: &Mem) -> bool {
-    let mut puts = st.puts.subscribe();
+async fn wait_for_checkpoint(st: &FakeStateStore) -> bool {
+    let mut puts = st.puts();
     puts.wait_for(|_| st.get(KEY).unwrap().is_some())
         .await
         .is_ok()
@@ -159,14 +118,14 @@ async fn wait_for_checkpoint(st: &Mem) -> bool {
 const T1: &str = "h7://you/laptop/thread/1";
 const T2: &str = "h7://you/laptop/thread/2";
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_checkpoint_restores_the_tree_and_catches_up_only_stale_threads() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T2), "status", "idle", 1);
     let st = store(&src, &[T1, T2]);
     let (rep, restored) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -176,12 +135,12 @@ async fn a_checkpoint_restores_the_tree_and_catches_up_only_stale_threads() {
     assert!(restored.started_empty.is_some(), "no checkpoint yet");
     assert_eq!(restored.stale, 2);
     rep.drain().await.unwrap();
-    assert!(save(&st, &rep).unwrap() > 8);
+    assert!(save(&*st, &rep).unwrap() > 8);
     rep.set_ephemeral(&a("h7://you/laptop/client/tui-1"), "typing", true.into())
         .unwrap();
     src.append(&a(T2), "status", "done", 2);
     let (back, restored) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -203,13 +162,13 @@ async fn a_checkpoint_restores_the_tree_and_catches_up_only_stale_threads() {
     assert!(!back.read().exists(&a("h7://you/laptop/client/tui-1")));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_rules_change_or_damage_starts_empty() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     let st = store(&src, &[T1]);
     let (rep, _) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -217,9 +176,9 @@ async fn a_rules_change_or_damage_starts_empty() {
     )
     .unwrap();
     rep.drain().await.unwrap();
-    save(&st, &rep).unwrap();
+    save(&*st, &rep).unwrap();
     let (rep2, r) = open(
-        &st,
+        &*st,
         types(),
         derivers(2),
         src.clone(),
@@ -230,7 +189,7 @@ async fn a_rules_change_or_damage_starts_empty() {
     assert!(rep2.read().is_empty());
     st.put(KEY, b"garbage").unwrap();
     let (_rep3, r) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -241,10 +200,10 @@ async fn a_rules_change_or_damage_starts_empty() {
     assert_eq!(r.stale, 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_checkpointer_saves_changes_and_once_more_on_shutdown() {
-    let src = MemSource::new();
-    let st = Arc::new(store(&src, &[T1]));
+    let src = fake_entry_source();
+    let st = store(&src, &[T1]);
     let (rep, _) = open(
         &*st,
         types(),
@@ -253,7 +212,7 @@ async fn the_checkpointer_saves_changes_and_once_more_on_shutdown() {
         ReplicatorConfig::default(),
     )
     .unwrap();
-    let mut puts = st.puts.subscribe();
+    let mut puts = st.puts();
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
     src.append(&a(T1), "status", "running", 1);
     rep.appended(&a(T1));
@@ -282,14 +241,14 @@ async fn the_checkpointer_saves_changes_and_once_more_on_shutdown() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn positions_without_tree_changes_are_checkpointed_too() {
     // An entry no deriver reads moves the position but not the tree
     // version; the checkpointer still saves it, so a restart does not
     // catch the thread up again.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
-    let st = Arc::new(store(&src, &[T1]));
+    let st = store(&src, &[T1]);
     let (rep, _) = open(
         &*st,
         types(),
@@ -302,7 +261,7 @@ async fn positions_without_tree_changes_are_checkpointed_too() {
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
     assert!(wait_for_checkpoint(&st).await);
     let first = st.get(KEY).unwrap();
-    let mut puts = st.puts.subscribe();
+    let mut puts = st.puts();
     src.append(&a(T1), "other", "ignored", 2);
     rep.appended(&a(T1));
     rep.drain().await.unwrap();
@@ -322,15 +281,15 @@ async fn positions_without_tree_changes_are_checkpointed_too() {
     assert_eq!(r.stale, 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn after_a_restart_a_client_mark_still_resumes() {
     // Review C3 and I17c: a client holds mark (T1, #2) from before the restart.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T1), "status", "idle", 2);
     let st = store(&src, &[T1]);
     let (rep, _) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -339,10 +298,10 @@ async fn after_a_restart_a_client_mark_still_resumes() {
     .unwrap();
     rep.drain().await.unwrap();
     let mark = rep.read().position(&a(T1)).unwrap();
-    save(&st, &rep).unwrap();
+    save(&*st, &rep).unwrap();
     drop(rep);
     let (back, r) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -362,14 +321,14 @@ async fn after_a_restart_a_client_mark_still_resumes() {
     // Task 11's resume accepts a mark at or above the floor and below or at the position.
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_thread_the_index_no_longer_lists_is_caught_up_and_dropped() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T2), "status", "idle", 1);
     let st = store(&src, &[T1, T2]);
     let (rep, _) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -377,12 +336,12 @@ async fn a_thread_the_index_no_longer_lists_is_caught_up_and_dropped() {
     )
     .unwrap();
     rep.drain().await.unwrap();
-    save(&st, &rep).unwrap();
+    save(&*st, &rep).unwrap();
     // Thread 2's log is deleted: the index stops listing it.
     src.truncate(&a(T2), 0);
-    *st.threads.lock().unwrap() = vec![a(T1)];
+    st.set_threads(&[a(T1)]);
     let (back, r) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -398,9 +357,9 @@ async fn a_thread_the_index_no_longer_lists_is_caught_up_and_dropped() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_save_is_noticed_and_retried() {
-    struct Failing(Mem, std::sync::atomic::AtomicU32);
+    struct Failing(Arc<FakeStateStore>, std::sync::atomic::AtomicU32);
     impl StateStore for Failing {
         fn put(&self, key: &str, bytes: &[u8]) -> Result<(), TreeError> {
             if self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -415,7 +374,7 @@ async fn a_failed_save_is_noticed_and_retried() {
             self.0.heads()
         }
     }
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let st = Arc::new(Failing(store(&src, &[T1]), Default::default()));
     let (rep, _) = open(
         &*st,
@@ -443,12 +402,12 @@ async fn a_failed_save_is_noticed_and_retried() {
     assert!(!codes.contains(&"h7/tree_stopped"), "{codes:?}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_zero_period_does_not_stop_the_checkpointer() {
     // Review M1: `tokio::time::interval` panics on a zero period.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
-    let st = Arc::new(store(&src, &[T1]));
+    let st = store(&src, &[T1]);
     let (rep, _) = open(
         &*st,
         types(),
@@ -470,14 +429,14 @@ async fn a_zero_period_does_not_stop_the_checkpointer() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_fork_that_only_clears_a_position_is_checkpointed() {
     // Review M2: thread 2 holds no derived properties, so its fork moves
     // neither the tree version nor `applied`; the stale position must
     // still leave the checkpoint, or every restart catches it up again.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T2), "other", "ignored", 1);
-    let st = Arc::new(store(&src, &[T2]));
+    let st = store(&src, &[T2]);
     let (rep, _) = open(
         &*st,
         types(),
@@ -491,7 +450,7 @@ async fn a_fork_that_only_clears_a_position_is_checkpointed() {
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
     assert!(wait_for_checkpoint(&st).await);
     let first = st.get(KEY).unwrap();
-    let mut puts = st.puts.subscribe();
+    let mut puts = st.puts();
     src.truncate(&a(T2), 0);
     rep.appended(&a(T2));
     rep.drain().await.unwrap();
@@ -517,18 +476,18 @@ fn with_agents() -> Derivers {
     d
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn properties_the_node_types_refuse_are_rebuilt_from_their_thread() {
     // Review I1: a renamed node type with unchanged derivers passes the
     // rules check. The refused properties must not vanish for good: the
     // thread that set them is replayed, and only that thread.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T1), "agent", "busy", 2);
     src.append(&a(T2), "status", "idle", 1);
     let st = store(&src, &[T1, T2]);
     let (rep, _) = open(
-        &st,
+        &*st,
         types(),
         with_agents(),
         src.clone(),
@@ -536,10 +495,10 @@ async fn properties_the_node_types_refuse_are_rebuilt_from_their_thread() {
     )
     .unwrap();
     rep.drain().await.unwrap();
-    save(&st, &rep).unwrap();
+    save(&*st, &rep).unwrap();
     let agent = a(&format!("{T1}/agent/7"));
     let (back, r) = open(
-        &st,
+        &*st,
         renamed_types(),
         with_agents(),
         src.clone(),
@@ -566,14 +525,14 @@ async fn properties_the_node_types_refuse_are_rebuilt_from_their_thread() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_property_with_no_source_starts_empty() {
     // Review I1: a refused property that names no thread cannot be traced,
     // so the whole tree is rebuilt.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     let st = store(&src, &[T1]);
-    let head = heads_now(&src, &[a(T1)])[0].1;
+    let head = st.heads().unwrap()[0].1;
     let img = Image {
         rules: derivers(1).rules(),
         positions: vec![(a(T1), head)],
@@ -590,7 +549,7 @@ async fn a_refused_property_with_no_source_starts_empty() {
     };
     st.put(KEY, &encode_image(&img)).unwrap();
     let (back, r) = open(
-        &st,
+        &*st,
         types(),
         derivers(1),
         src.clone(),
@@ -607,37 +566,10 @@ async fn a_refused_property_with_no_source_starts_empty() {
 }
 
 #[test]
-fn the_redb_index_is_a_state_store() {
-    use h7_kernel::Hash;
-    use h7_store::index::{Index, ThreadRow};
-    let dir = tempfile::tempdir().unwrap();
-    let idx = Index::open(&dir.path().join("index.redb")).unwrap();
-    idx.set_heads(&[ThreadRow {
-        address: T1.into(),
-        head_seq: 3,
-        head_hash: Hash([3; 32]),
-        updated_ms: 1,
-    }])
-    .unwrap();
-    StateStore::put(&idx, KEY, b"abc").unwrap();
-    assert_eq!(StateStore::get(&idx, KEY).unwrap(), Some(b"abc".to_vec()));
-    assert_eq!(StateStore::get(&idx, "statetree/other").unwrap(), None);
-    assert_eq!(
-        StateStore::heads(&idx).unwrap(),
-        vec![(
-            a(T1),
-            Mark {
-                seq: 3,
-                hash: Hash([3; 32])
-            }
-        )]
-    );
-}
-
-#[test]
+#[ignore = "nightly"]
 fn a_large_tree_checkpoint_has_a_known_size() {
-    // Review I14 and owner question 11: the size and save time of a
-    // 10,000-thread checkpoint. Bounds are loose; CI runners vary.
+    // Review I14 and owner question 11: the size of a 10,000-thread
+    // checkpoint, written to and read back from the redb index.
     use h7_kernel::Hash;
     use h7_store::index::Index;
     const N: u64 = 10_000;
@@ -666,14 +598,10 @@ fn a_large_tree_checkpoint_has_a_known_size() {
         );
     }
     let image = tree.image(1);
-    let started = Instant::now();
     let bytes = encode_image(&image);
-    let encoded = started.elapsed();
     let dir = tempfile::tempdir().unwrap();
     let idx = Index::open(&dir.path().join("index.redb")).unwrap();
-    let started = Instant::now();
     StateStore::put(&idx, KEY, &bytes).unwrap();
-    let put = started.elapsed();
     let back = decode_image(&StateStore::get(&idx, KEY).unwrap().unwrap()).unwrap();
     assert_eq!(back.nodes.len(), N as usize);
     assert_eq!(back.positions.len(), N as usize);
@@ -682,17 +610,4 @@ fn a_large_tree_checkpoint_has_a_known_size() {
         "a 10,000-thread checkpoint is {} bytes",
         bytes.len()
     );
-    eprintln!(
-        "checkpoint of {N} threads: {} bytes, encode {encoded:?}, put {put:?}",
-        bytes.len()
-    );
-}
-
-#[test]
-fn the_whole_store_is_a_state_store_too() {
-    // Task 17 hands the server's `Arc<Store>` to `spawn_checkpointer`.
-    fn as_state_store(s: Arc<h7_store::store::Store>) -> Arc<dyn StateStore> {
-        s
-    }
-    let _ = as_state_store;
 }

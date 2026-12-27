@@ -8,7 +8,8 @@ From the repo root, replace `<target>` in both places with `claude_lines`,
 `lenient_json`, `rules`, `scrub` or one of the h7-backend-contract
 targets: `contract_lines`, `contract_lenient`, `contract_rpc`,
 `contract_event_json`, `contract_agents` and `contract_parser`; or a
-0.6 backend line parser: `codex_lines` and `acp_lines`. The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
+0.6 backend line parser: `codex_lines`, `acp_lines` and `claude06_lines`
+(Claude Code's stream-json; `claude_lines` is the 0.5 parser). The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
 points at the separate workspace under `devtools/`.
 
 ```
@@ -102,3 +103,45 @@ cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-d
 
 A kernel crash reproducer goes in `regressions/kernel_<name>/`, which
 the fuzz job replays; the fix gets a test only for the rule it broke.
+
+## Wire targets
+
+The `wire_*` targets fuzz what h7-wire adds on top of the kernel's
+decoders: `wire_frame_codec` and `wire_frame_read` (framing against a
+prost reference), `wire_codec` and `wire_codec_struct` (the codec's error
+mapping, frame limits and control envelopes), and `wire_dump` and
+`wire_undump` (the `h7 wire dump` streams). Their checks live in
+[server/wire/fuzz/](../../server/wire/fuzz/). h7-wire's
+`tests/fuzz_frame_props.rs` and `tests/fuzz_codec_props.rs` run the same
+checks under proptest: a few cases in the PR gate, many in the nightly.
+The ignored tests in
+[h7-fuzz-targets/tests/seeds_wire.rs](../h7-fuzz-targets/tests/seeds_wire.rs)
+write a seed corpus for each target to `seeds/wire_<name>/`:
+
+```
+cargo test -p h7-fuzz-targets --test seeds_wire -- --ignored
+cargo +nightly fuzz run wire_<name> devtools/fuzz/seeds/wire_<name> --fuzz-dir devtools/fuzz
+```
+
+## h7-services-gen
+
+`services_gen_grammar` (field types, rates, error-message placeholders),
+`services_gen_schema` (one schema file as TOML through lower, validate,
+lock and every emitter: a schema that validates must generate) and
+`services_gen_lock` (`fields.lock` text) include
+`server/services/gen/fuzz/checks.rs`. h7-services-gen's
+`tests/gen_props.rs` includes the same file and runs every check at a
+low case count on each PR (the whole-pipeline properties on generated
+schemas run only at night). `tests/seeds_services_gen.rs` writes the
+seeds from the sample schema, its `fields.lock` and a few grammar
+strings:
+
+```
+cargo test -p h7-fuzz-targets --test seeds_services_gen -- --ignored
+cargo +nightly fuzz run services_gen_schema devtools/fuzz/seeds/services_gen_schema --fuzz-dir devtools/fuzz
+```
+
+The nightly fuzz rotation picks the three targets up from the `[[bin]]`
+list like any other. For a crash, fix the bug and add a test for the
+rule it broke (a row in `tests/validate.rs`, `tests/ir.rs` or
+`tests/lock.rs`), not a replay of the crashing input.

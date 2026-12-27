@@ -60,8 +60,9 @@ pub fn initialize(hooks: &[HookEvent]) -> String {
     )
 }
 
-/// The answer to a `hook_callback`: success, with no change.
-pub fn hook_answer(request_id: &str) -> String {
+/// The answer to a `hook_callback`: success, with no change. The
+/// request id is echoed as the CLI wrote it.
+pub fn hook_answer(request_id: impl Serialize) -> String {
     json!({
         "type": "control_response",
         "response": {"subtype": "success", "request_id": request_id, "response": {}}
@@ -138,8 +139,9 @@ pub fn control_request(request_id: &str, request: Value) -> String {
 }
 
 /// An error answer to control request `request_id` of the CLI: the CLI
-/// fails what it asked for and goes on.
-pub fn control_error(request_id: &str, error: &str) -> String {
+/// fails what it asked for and goes on. The request id is echoed as the
+/// CLI wrote it.
+pub fn control_error(request_id: impl Serialize, error: &str) -> String {
     json!({
         "type": "control_response",
         "response": {"subtype": "error", "request_id": request_id, "error": error}
@@ -332,7 +334,7 @@ mod props {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::history::fuzz::{cases, value};
+    use crate::history::fuzz::value;
     use proptest::prelude::*;
 
     /// One JSON object on one line: the CLI reads stdin a line at a time.
@@ -352,7 +354,7 @@ mod props {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         fn any_hook_name_reads(name in prop_oneof![

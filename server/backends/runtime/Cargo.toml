@@ -7,7 +7,10 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+blake3.workspace = true
+bytes.workspace = true
 h7-backend-contract = { path = "../contract" }
+h7-errors = { path = "../../errors" }
 h7-kernel = { path = "../../kernel" }
 governor.workspace = true
 h7-warden = { path = "../../warden", features = ["tokio"] }
@@ -27,7 +30,9 @@ windows-sys.workspace = true
 test-util = []
 
 [dev-dependencies]
-h7-errors = { path = "../../errors" }
+h7-backend-runtime = { path = ".", features = ["test-util"] }
+# The real store behind the kernel seam (tests/real_store.rs); never a normal dependency.
+h7-store = { path = "../../store" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "sync", "time", "rt-multi-thread", "macros", "test-util"] }
 

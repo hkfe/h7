@@ -22,6 +22,11 @@ fn every_builtin_spec_is_complete() {
         assert!(!spec.title.is_empty(), "{}", spec.code);
         assert!(!spec.next.is_empty(), "{}", spec.code);
         assert!(!spec.doc.is_empty(), "{}", spec.code);
+        // Every code is a valid code and renders in the one form.
+        assert!(Code::parse(spec.code.as_str()).is_ok(), "{}", spec.code);
+        let shown = spec.error("it failed", &[]).render();
+        let head = format!("it failed: {}\n  next:   ", spec.code);
+        assert!(shown.starts_with(&head), "{shown}");
     }
 }
 
@@ -54,6 +59,20 @@ fn the_service_runtime_codes_are_builtin() {
         "h7/denied",
         "h7/internal",
         "h7/unknown_method",
+    ] {
+        assert!(reg.by_text(code).is_some(), "{code}");
+    }
+}
+
+#[test]
+fn the_service_host_codes_are_builtin() {
+    let reg = Registry::builtin();
+    for code in [
+        "h7/svc_call_failed",
+        "h7/svc_call_timeout",
+        "h7/svc_log_too_long",
+        "h7/svc_no_outbound",
+        "h7/svc_busy",
     ] {
         assert!(reg.by_text(code).is_some(), "{code}");
     }

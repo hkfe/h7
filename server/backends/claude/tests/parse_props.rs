@@ -10,7 +10,6 @@ use h7_backend_contract::lenient::lenient;
 use h7_backend_contract::{BackendEvent, EventBody as Event, bodies};
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use proptest::test_runner::RngSeed;
 use serde_json::{Value, json};
 
 const TEXT: &str = include_str!("fixtures/text.jsonl");
@@ -161,11 +160,9 @@ fn usage(event: &BackendEvent) -> Option<u64> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig {
-        rng_seed: RngSeed::Fixed(7),
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
+    // Layer 1: 32 cases on the fixed seed 7 (`prop::DEFAULT_SEED`); the
+    // nightly raises the count and the seed goes random.
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     fn mutated_sequences_never_panic_or_exceed_output_limits(lines in sequences()) {

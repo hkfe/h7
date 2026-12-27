@@ -460,13 +460,9 @@ fn an_expanded_slash_command_replies_like_any_turn() {
     assert_eq!(Parser::new().bodies(synthetic), []);
 }
 
-#[test]
-fn a_line_that_is_not_json_is_a_notice() {
-    let mut parser = Parser::new();
-    assert!(matches!(&parser.bodies("oops")[..], [Event::Notice { .. }]));
-    assert!(parser.bodies("").is_empty());
-}
-
+// A line that is not JSON and a blank line: the contract suite's
+// `a_junk_line_is_one_bad_line_and_the_next_line_still_parses` and
+// `blank_lines_are_skipped` (tests/contract.rs).
 #[test]
 fn a_lone_surrogate_escape_does_not_drop_the_line() {
     let mut parser = Parser::new();
@@ -698,6 +694,20 @@ fn a_control_request_h7_does_not_handle_gets_an_error_answer() {
         r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}"#,
     );
     assert!(parser.take_replies().is_empty());
+}
+
+#[test]
+fn an_answer_names_the_request_with_the_id_the_cli_sent() {
+    for id in [json!("req-9"), json!(5), json!("")] {
+        let mut parser = Parser::new();
+        let line = json!({"type": "control_request", "request_id": id,
+                          "request": {"subtype": "elicitation"}});
+        parser.bodies(&line.to_string());
+        let replies = parser.take_replies();
+        assert_eq!(replies.len(), 1, "{id}");
+        let reply: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(reply["response"]["request_id"], id);
+    }
 }
 
 #[test]

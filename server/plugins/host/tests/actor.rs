@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use h7_kernel::notice::Notice;
 use h7_kernel::{Body, Envelope, Kind, Letter, Presence};
-use h7_services_api::pb::common::{Call, call::Target};
-use h7_services_api::pb::plugin::{ActionRequest, CommandRequest};
+use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
+use h7_services_api::pb::plugin::{CommandRequest, InvokeReply, InvokeRequest};
 use h7_services_api::pb::plugins::{ListReply, StartedEvent, StoppedEvent};
 use prost::Message;
 use support::{Check, addr, start, start_with, until};
@@ -35,14 +35,65 @@ fn command(to: &str, name: &str, args: &str) -> Letter {
     client_call(to, "command", req.encode_to_vec())
 }
 
-/// The text of the newest view of `plugin`: its root node's `text` prop.
-fn view_text(fx: &support::Fx, plugin: &str) -> Option<String> {
-    let v = fx.store.last(&addr(plugin), "tree.view_set")?;
-    let v = h7_services_api::pb::tree::ViewSetEvent::decode(v.as_slice()).ok()?;
-    let body = v.body?.dict?.entries;
-    let tree = body.get("tree")?.dict.clone()?.entries;
-    let props = tree.get("p")?.dict.clone()?.entries;
-    props.get("text")?.text.clone()
+/// What `plugin`'s `State()` export returns, read through `plugin.invoke`
+/// from a client. Views have no node since the parity design, so the
+/// fixtures export their state instead.
+async fn state(fx: &support::Fx, plugin: &str) -> Option<String> {
+    let req = InvokeRequest {
+        function: "State".into(),
+        args: "[]".into(),
+        depth: 0,
+    };
+    let call = Call {
+        target: Some(Target::Method("invoke".into())),
+        args: req.encode_to_vec(),
+    };
+    let letter = Envelope::new(
+        Kind::Call,
+        support::PROBE.parse().unwrap(),
+        addr(plugin),
+        Body::wire(call.encode_to_vec()),
+    );
+    let id = letter.id;
+    fx.kernel.router().send(letter).ok()?;
+    for _ in 0..100 {
+        let got = fx
+            .replies
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(c, _)| *c == Some(id))
+            .map(|(_, b)| b.clone());
+        if let Some(b) = got {
+            let Some(reply::Result::Ok(ok)) = Reply::decode(b.as_slice()).ok()?.result else {
+                return None;
+            };
+            let json = InvokeReply::decode(ok.as_slice()).ok()?.result;
+            return serde_json::from_str::<String>(&json).ok();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    None
+}
+
+/// Polls `plugin`'s state until `want` holds, for up to 10 s.
+async fn state_is(
+    fx: &support::Fx,
+    plugin: &str,
+    what: &str,
+    want: impl Fn(&str) -> bool,
+) -> String {
+    let mut last = None;
+    for _ in 0..100 {
+        last = state(fx, plugin).await;
+        if let Some(s) = &last
+            && want(s)
+        {
+            return s.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for {what}; the last state was {last:?}");
 }
 
 fn plugin_notices(fx: &support::Fx, name: &str) -> Vec<Notice> {
@@ -57,7 +108,7 @@ fn plugin_notices(fx: &support::Fx, name: &str) -> Vec<Notice> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_eager_plugin_starts_logs_started_and_its_view_with_the_plugin_taint() {
+async fn an_eager_plugin_starts_and_logs_started_with_the_plugin_taint() {
     let fx = start(&["hello"]);
     fx.kernel.ensure(&addr("hello")).await.unwrap();
     let s = until("plugins.started", || {
@@ -69,12 +120,11 @@ async fn an_eager_plugin_starts_logs_started_and_its_view_with_the_plugin_taint(
         (s.name.as_str(), s.version.as_str(), s.runs.as_str()),
         ("hello", "1.0.0", "home")
     );
-    let v = until("tree.view_set", || {
-        fx.store.last(&addr("hello"), "tree.view_set")
-    })
-    .await;
-    let v = h7_services_api::pb::tree::ViewSetEvent::decode(v.as_slice()).unwrap();
-    assert_eq!((v.surface.as_str(), v.title.as_str()), ("hi", "Hi"));
+    // hello draws a surface; the host drops views (no View node).
+    state_is(&fx, "hello", "hello's state", |t| t == "hello").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let kinds = fx.store.kinds(&addr("hello"));
+    assert!(kinds.iter().all(|k| !k.starts_with("tree.")), "{kinds:?}");
     assert!(
         fx.store
             .taints(&addr("hello"))
@@ -85,21 +135,15 @@ async fn an_eager_plugin_starts_logs_started_and_its_view_with_the_plugin_taint(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_command_call_runs_the_handler_and_the_view_follows() {
+async fn a_command_call_runs_the_handler() {
     let fx = start(&["hello"]);
     fx.kernel.ensure(&addr("hello")).await.unwrap();
-    until("the first view", || {
-        view_text(&fx, "hello").filter(|t| t == "hello")
-    })
-    .await;
+    state_is(&fx, "hello", "the first state", |t| t == "hello").await;
     fx.kernel
         .router()
         .send(command("hello", "greet", "bob"))
         .unwrap();
-    until("the redrawn view", || {
-        view_text(&fx, "hello").filter(|t| t == "bob")
-    })
-    .await;
+    state_is(&fx, "hello", "the new state", |t| t == "bob").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -168,15 +212,16 @@ async fn three_overruns_stop_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn no_view_entry_lands_after_plugins_stopped() {
-    // flicker redraws on a timer; the pump hands views to the actor, which
-    // stops appending when it stops (review I2).
+async fn no_entry_lands_after_plugins_stopped() {
+    // flicker redraws on a timer; the actor appends nothing after it
+    // stops (review I2).
     let fx = start(&["flicker"]);
     fx.kernel.ensure(&addr("flicker")).await.unwrap();
-    until("a view", || {
-        fx.store.last(&addr("flicker"), "tree.view_set")
+    until("plugins.started", || {
+        fx.store.last(&addr("flicker"), "plugins.started")
     })
     .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     for _ in 0..3 {
         fx.kernel
             .router()
@@ -190,12 +235,7 @@ async fn no_view_entry_lands_after_plugins_stopped() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let kinds = fx.store.kinds(&addr("flicker"));
     let stopped = kinds.iter().rposition(|k| k == "plugins.stopped").unwrap();
-    assert!(
-        kinds[stopped + 1..]
-            .iter()
-            .all(|k| !k.starts_with("tree.view")),
-        "{kinds:?}"
-    );
+    assert!(kinds[stopped + 1..].is_empty(), "{kinds:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -232,10 +272,10 @@ async fn exports_between_plugins_pass_a_real_tool_check_and_wake_a_lazy_library(
         h7_plugins_host::grant::GRANT_LIFETIME,
     );
     fx.kernel.ensure(&addr("user")).await.unwrap();
-    until("user's view", || view_text(&fx, "user")).await;
+    state_is(&fx, "user", "user's state", |_| true).await;
     fx.kernel.router().send(command("user", "ask", "")).unwrap();
-    until("the export's answer in user's view", || {
-        view_text(&fx, "user").filter(|t| t == "hi bob")
+    state_is(&fx, "user", "the export's answer in user's state", |t| {
+        t == "hi bob"
     })
     .await;
 }
@@ -278,10 +318,7 @@ async fn a_subscribed_event_arrives_as_an_envelope_and_fires_the_signal() {
         started,
     );
     fx.kernel.ensure(&addr("listen")).await.unwrap();
-    until("the event in the view", || {
-        view_text(&fx, "listen").filter(|t| t == "git")
-    })
-    .await;
+    state_is(&fx, "listen", "the event in listen's state", |t| t == "git").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -316,40 +353,6 @@ async fn an_unknown_service_stops_with_its_own_code() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_clients_bad_action_is_refused_and_never_stops_the_plugin() {
-    // Design D7: an unknown surface is the client's mistake. Six of them
-    // (past the 5 errors in 60 s that stop a plugin) leave it running.
-    let fx = start(&["hello"]);
-    fx.kernel.ensure(&addr("hello")).await.unwrap();
-    until("the first view", || view_text(&fx, "hello")).await;
-    for _ in 0..6 {
-        let req = ActionRequest {
-            surface: "nope".into(),
-            path: String::new(),
-            kind: "activate".into(),
-            value: "null".into(),
-        };
-        fx.kernel
-            .router()
-            .send(client_call("hello", "action", req.encode_to_vec()))
-            .unwrap();
-    }
-    fx.kernel
-        .router()
-        .send(command("hello", "greet", "still here"))
-        .unwrap();
-    until("the redrawn view", || {
-        view_text(&fx, "hello").filter(|t| t == "still here")
-    })
-    .await;
-    assert!(
-        fx.store.last(&addr("hello"), "plugins.stopped").is_none(),
-        "{:?}",
-        fx.store.kinds(&addr("hello"))
-    );
-}
-
 fn poke(to: &str) -> Letter {
     Envelope::new(
         Kind::Event,
@@ -365,7 +368,7 @@ async fn a_parked_plugin_frees_its_vm() {
     // leave the pool all the same.
     let fx = start(&["hello"]);
     fx.kernel.ensure(&addr("hello")).await.unwrap();
-    until("the first view", || view_text(&fx, "hello")).await;
+    state_is(&fx, "hello", "hello's state", |_| true).await;
     assert!(
         !support::vm_freed(&fx.shared.pool).await,
         "hello's VM is on the pool while it runs"
@@ -386,21 +389,15 @@ async fn a_parked_library_answers_the_invoke_it_was_serving() {
     // call; waiter's Future fails with h7/plugin_error instead of hanging.
     let fx = start(&["hang", "waiter"]);
     fx.kernel.ensure(&addr("waiter")).await.unwrap();
-    until("waiter's view", || {
-        view_text(&fx, "waiter").filter(|t| t == "waiting")
-    })
-    .await;
+    state_is(&fx, "waiter", "waiter's state", |t| t == "waiting").await;
     fx.kernel
         .router()
         .send(command("waiter", "hold", ""))
         .unwrap();
-    until("hang serving the call", || {
-        view_text(&fx, "hang").filter(|t| t == "serving")
-    })
-    .await;
+    state_is(&fx, "hang", "hang serving the call", |t| t == "serving").await;
     fx.kernel.park(&addr("hang")).await.unwrap();
-    until("the error in waiter's view", || {
-        view_text(&fx, "waiter").filter(|t| t.contains("h7/plugin_error"))
+    state_is(&fx, "waiter", "the error in waiter's state", |t| {
+        t.contains("h7/plugin_error")
     })
     .await;
 }
@@ -439,10 +436,7 @@ async fn a_reply_from_another_address_settles_nothing() {
     );
     support::hold_calls(&fx.kernel, "h7://you/laptop/svc/impostor", held.clone(), ok);
     fx.kernel.ensure(&addr("ask")).await.unwrap();
-    until("ask's view", || {
-        view_text(&fx, "ask").filter(|t| t == "waiting")
-    })
-    .await;
+    state_is(&fx, "ask", "ask's state", |t| t == "waiting").await;
     fx.kernel.router().send(command("ask", "list", "")).unwrap();
     until("the held call", || held.lock().unwrap().first().cloned()).await;
     fx.kernel
@@ -450,15 +444,12 @@ async fn a_reply_from_another_address_settles_nothing() {
         .send(poke("h7://you/laptop/svc/impostor"))
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(view_text(&fx, "ask").as_deref(), Some("waiting"));
+    assert_eq!(state(&fx, "ask").await.as_deref(), Some("waiting"));
     fx.kernel
         .router()
         .send(poke("h7://you/laptop/svc/plugins"))
         .unwrap();
-    until("the real answer", || {
-        view_text(&fx, "ask").filter(|t| t == "answered")
-    })
-    .await;
+    state_is(&fx, "ask", "the real answer", |t| t == "answered").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

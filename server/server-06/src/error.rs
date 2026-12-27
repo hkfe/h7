@@ -29,6 +29,8 @@ pub enum ServerError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+    #[error("an actor sent a client a value the server cannot encode")]
+    Unencodable,
     #[error(transparent)]
     Coded(#[from] H7Error),
 }
@@ -52,6 +54,7 @@ impl Coded for ServerError {
             ServerError::OldHome { .. } => codes::SERVER_OLD_HOME,
             ServerError::Pair(_) => codes::PAIR_INVALID,
             ServerError::Start { .. } => codes::SERVER_START,
+            ServerError::Unencodable => codes::SERVER_UNENCODABLE,
             ServerError::Coded(e) => e.code(),
         }
     }
@@ -68,6 +71,10 @@ impl Coded for ServerError {
             ),
             ServerError::Start { .. } => Some(
                 "read the cause; server.log in the home's logs folder has the details".into(),
+            ),
+            ServerError::Unencodable => Some(
+                "it was logged in server.log; /log h7/server_unencodable shows it, attach those lines to a bug report"
+                    .into(),
             ),
             ServerError::Coded(e) => e.next_step().map(str::to_string),
         }

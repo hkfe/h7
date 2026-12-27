@@ -12,8 +12,10 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+h7-backend-contract = { path = "../contract", features = ["testing"] }
 h7-codex = { path = "../../h7-codex" }
 h7-backend = { path = "../../h7-backend" }
+h7-test-support = { workspace = true, features = ["proptest"] }
 proptest.workspace = true
 
 [lints]
