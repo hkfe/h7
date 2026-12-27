@@ -287,6 +287,18 @@ impl Core {
         Some(named(chat, &home::load_extras(&self.h7_home)))
     }
 
+    /// Chat `id`'s folder, when its file last changed, and H7's extras, in
+    /// any folder: [`Core::chat`] without the title, for which a long
+    /// chat's whole file is read.
+    pub fn chat_place(
+        &self,
+        id: &str,
+    ) -> Option<(Option<PathBuf>, std::time::SystemTime, ChatExtras)> {
+        let (cwd, modified) = h7_history::chat_place(&self.claude_dir, id)?;
+        let extra = home::load_extras(&self.h7_home).remove(id);
+        Some((cwd, modified, extra.unwrap_or_default()))
+    }
+
     /// Claude's own title for a chat (its `/rename`, its generated title,
     /// a summary, else its first message), if its file exists.
     pub fn claude_title(&self, id: &str) -> Option<String> {

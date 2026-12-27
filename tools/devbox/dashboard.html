@@ -242,6 +242,9 @@
   .slotc .sh { display: flex; align-items: center; gap: 6px; font: 600 12px/16px var(--sans); color: var(--text); white-space: nowrap; }
   .slotc .sh .stt { font: 400 11px/16px var(--mono); color: var(--text-3); display: inline-flex; align-items: center; gap: 5px; }
   .slotc.busy .sh .stt { color: var(--s3); }
+  .slotc.cleaning { box-shadow: inset 3px 0 0 var(--s4); }
+  .slotc.cleaning .sh .stt, .slotc.pending .sh .stt { color: var(--s4); }
+  .dot.clean { background: var(--s4); }
   .slotc .sh b { font: 500 12px/16px var(--mono); margin-left: auto; color: var(--text); font-variant-numeric: tabular-nums; }
   .slotc .sid { font: 11px/16px var(--mono); color: var(--text-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .slotc .sc { font: 12px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); min-width: 0; }
@@ -730,7 +733,7 @@ class Timeline {
   constructor(parent) {
     const p = panel(parent, "Slot timeline", { cls: "spanall" });
     this.root = p.root; this.subEl = p.sub;
-    this.root.append(el('<div class="legend">' + [["running", C.s1], ["passed", C.good], ["failed", C.critical], ["timed out", C.serious], ["devbox error", C.warning]]
+    this.root.append(el('<div class="legend">' + [["running", C.s1], ["passed", C.good], ["failed", C.critical], ["timed out", C.serious], ["devbox error", C.warning], ["cleaning", C.s4]]
       .map(([l, c]) => '<span class="li"><span class="sw" style="background:' + c + '"></span>' + l + "</span>").join("") +
       '<span class="li faint">faded: start not observed, bounded by the slot\'s previous job or the submit time</span></div>'));
     this.plot = el('<div class="plot"></div>'); this.root.append(this.plot);
@@ -742,14 +745,14 @@ class Timeline {
       const t = this.t0 + (mx - PAD.l) / (this.W - PAD.l - PAD.r) * (this.t1 - this.t0);
       const slot = Math.floor((my - PAD.t) / this.lane);
       this.hit = (this.items || []).find((j) => j.slot === slot && j.start <= t && (j.end == null ? this.t1 : j.end) >= t) || null;
-      this.plot.style.cursor = this.hit ? "pointer" : "";
+      this.plot.style.cursor = this.hit && this.hit.kind !== "cleaning" ? "pointer" : "";
       setHover(t, this);
     });
     this.plot.addEventListener("mouseleave", () => { this.hit = null; setHover(null, null); });
-    this.plot.addEventListener("click", () => { if (this.hit) { selectJob(this.hit.id, true); openLog(this.hit.id); } });
+    this.plot.addEventListener("click", () => { if (this.hit && this.hit.kind !== "cleaning") { selectJob(this.hit.id, true); openLog(this.hit.id); } });
     charts.push(this);
   }
-  color(o) { return { running: C.s1, passed: C.good, failed: C.critical, timeout: C.serious, error: C.warning }[o] || C.text3; }
+  color(o) { return { running: C.s1, passed: C.good, failed: C.critical, timeout: C.serious, error: C.warning, cleaning: C.s4 }[o] || C.text3; }
   render() {
     const a = state && state.analytics, slots = (a && a.slots) || 8, lane = this.lane = 18;
     const H = this.H = PAD.t + slots * lane + PAD.b, W = this.W = Math.max(240, this.plot.clientWidth);
@@ -777,8 +780,9 @@ class Timeline {
     this.svg.innerHTML = g + d + '<g class="hover"></g>';
     this.hoverG = this.svg.lastChild;
     setMsg(this.plot, !state ? "Loading" : this.items.length ? null : (state.vm.power === "running" ? "No jobs ran in this range" : emptyReason(false)));
-    const running = this.items.filter((j) => j.end == null).length;
-    this.subEl.textContent = this.items.length + " jobs in range · " + running + " running";
+    const jobs = this.items.filter((j) => j.kind !== "cleaning"), cleans = this.items.length - jobs.length;
+    const running = jobs.filter((j) => j.end == null).length;
+    this.subEl.textContent = jobs.length + " jobs in range · " + running + " running" + (cleans ? " · " + cleans + " slot cleanings" : "");
     this.drawHover();
   }
   drawHover() {
@@ -787,7 +791,11 @@ class Timeline {
     const xx = PAD.l + (hoverT - this.t0) / (this.t1 - this.t0) * (this.W - PAD.l - PAD.r);
     this.hoverG.innerHTML = '<line x1="' + xx + '" x2="' + xx + '" y1="' + PAD.t + '" y2="' + (this.H - PAD.b) + '" stroke="#5b626c"/>';
     const j = hoverSrc === this ? this.hit : null;
-    if (j) {
+    if (j && j.kind === "cleaning") {
+      this.tip.innerHTML = tipHtml("slot " + j.slot + " cleaning", [{ label: "what", value: j.command, color: this.color(j.outcome) },
+        { label: "started", value: clock(j.start, true) }, { label: "took", value: j.end == null ? "running" : dur(j.end - j.start) }]);
+      this.tip.hidden = false; placeTip(this.tip, this.plot, xx, PAD.t + j.slot * this.lane + 18);
+    } else if (j) {
       const end = j.end == null ? nowS() : j.end;
       this.tip.innerHTML = tipHtml(j.id, [{ label: "command", value: j.command.length > 48 ? j.command.slice(0, 47) + "..." : j.command },
         { label: "state", value: outcomeLabel(j.outcome), color: this.color(j.outcome) }, { label: "slot", value: String(j.slot) },
@@ -1214,14 +1222,22 @@ function renderSlots() {
   const box = state && state.box, strip = $("slotstrip");
   const byId = Object.fromEntries(((state && state.jobs) || []).map((j) => [j.id, j]));
   const slots = box ? box.slots : Array.from({ length: 8 }, (_, n) => ({ slot: n, job: null }));
-  $("slots-meta").textContent = box ? slots.filter((x) => x.job).length + " of " + slots.length + " busy · " + box.queue.length + " queued · 6 cargo jobs each" : "";
+  const cleaningN = slots.filter((x) => x.state === "cleaning").length;
+  $("slots-meta").textContent = box ? slots.filter((x) => x.job).length + " of " + slots.length + " busy · " + (cleaningN ? cleaningN + " cleaning · " : "") + box.queue.length + " queued · 6 cargo jobs each" : "";
   strip.innerHTML = slots.map((sl) => {
+    if (sl.state === "cleaning") {
+      const size = sl.freeing_bytes == null ? "" : " · " + bytes(sl.freeing_bytes);
+      return '<div class="slotc cleaning" title="The target dir is being moved aside; no new job starts here until it is done">' +
+        '<div class="sh">Slot ' + sl.slot + '<span class="stt"><span class="dot clean"></span>cleaning</span><b>' + esc(sl.cleaning_since ? dur(nowS() - sl.cleaning_since) : "") +
+        '</b></div><div class="sid">' + esc((sl.clean_reason || "cleaning") + size) + '</div><div class="sc idle">no new jobs</div></div>';
+    }
+    const pending = sl.state === "clean-pending";
     const j = sl.job && byId[sl.job];
     const took = j && j.started ? dur(nowS() - j.started) : "";
     const cmd = j ? j.command.replace(/^bash -c /, "") : sl.job ? sl.job.slice(-8) : (box ? "idle" : "-");
-    return '<div class="slotc' + (sl.job ? " busy" : "") + (sl.job && sl.job === logId ? " sel" : "") + '"' + (sl.job ? ' data-id="' + esc(sl.job) + '"' : "") +
-      ' title="' + esc(j ? j.id + "\n" + j.command : "") + '"><div class="sh">Slot ' + sl.slot + '<span class="stt"><span class="dot ' + (sl.job ? "good" : "idle") + '"></span>' +
-      (sl.job ? "busy" : "idle") + "</span><b>" + esc(took) + '</b></div><div class="sid">' + esc(sl.job ? sl.job.slice(0, 15).replace("-", " ") + " · " + sl.job.slice(-8) : "no job") + '</div><div class="sc' + (sl.job ? "" : " idle") + '">' +
+    return '<div class="slotc' + (sl.job ? " busy" : "") + (pending ? " pending" : "") + (sl.job && sl.job === logId ? " sel" : "") + '"' + (sl.job ? ' data-id="' + esc(sl.job) + '"' : "") +
+      ' title="' + esc((j ? j.id + "\n" + j.command : "") + (pending ? "\nclean pending (" + (sl.clean_reason || "?") + "): the target dir goes when this job ends" : "")) + '"><div class="sh">Slot ' + sl.slot + '<span class="stt"><span class="dot ' + (pending ? "clean" : sl.job ? "good" : "idle") + '"></span>' +
+      (pending ? "clean pending" : sl.job ? "busy" : "idle") + "</span><b>" + esc(took) + '</b></div><div class="sid">' + esc(sl.job ? sl.job.slice(0, 15).replace("-", " ") + " · " + sl.job.slice(-8) : "no job") + '</div><div class="sc' + (sl.job ? "" : " idle") + '">' +
       esc(sl.job ? cmd : (box ? "waiting for work" : "-")) + "</div></div>";
   }).join("");
 }

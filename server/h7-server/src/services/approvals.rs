@@ -15,7 +15,7 @@
 //!   when a window shows its card on screen (`Seen`), and how it ended.
 //!   Approval cards stay core's: nothing here draws or changes one (9.5).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -118,9 +118,11 @@ pub fn subjects(name: &str, input: &Value) -> Vec<String> {
                 return Vec::new();
             };
             let mut out = vec![command.clone()];
+            // A script may have thousands of lines.
+            let mut seen = HashSet::from([command.as_str()]);
             for part in command.split([';', '&', '|', '\n', '\r']) {
                 let part = part.trim();
-                if !part.is_empty() && !out.iter().any(|s| s == part) {
+                if !part.is_empty() && seen.insert(part) {
                     out.push(part.to_string());
                 }
             }
