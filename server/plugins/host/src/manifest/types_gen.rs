@@ -92,6 +92,7 @@ impl TypesInput {
         let name = t
             .get("name")
             .and_then(Value::as_str)
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             .ok_or("the manifest has no name")?
             .to_string();
         if !valid_name(&name) {
@@ -103,6 +104,7 @@ impl TypesInput {
             let mut keys: Vec<&String> = declared.keys().collect();
             keys.sort_by_key(|k| doc.offset(&["settings".to_string(), (*k).clone()]));
             for key in keys {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 let s = declared[key].as_table().ok_or("a setting is a table")?;
                 settings.push(setting(key, s)?);
             }
@@ -127,7 +129,9 @@ impl TypesInput {
                     ident(key)
                 ));
             }
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             let s = s.as_table().ok_or("a store is a table")?;
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             let schema = store_type(s.get("schema").ok_or("a store needs a schema")?)?;
             let flag = |k: &str| s.get(k).and_then(Value::as_bool).unwrap_or(false);
             let store = StoreDecl {
@@ -196,6 +200,7 @@ fn kind(s: &Table) -> Result<Kind, String> {
     let ty = s
         .get("type")
         .and_then(Value::as_str)
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         .ok_or("a setting needs a type")?;
     Ok(match ty {
         "bool" => Kind::Bool,
@@ -425,6 +430,7 @@ pub fn generate_dir(
 /// Refuses a `plugin` that is not a plugin name (`../x` is a path).
 pub fn write(home: &Path, plugin: &str, files: &[TypeFile]) -> io::Result<PathBuf> {
     if !valid_name(plugin) {
+        // h7-lint: allow(plain-error) ported 0.5 writer: io::Result API, InvalidInput names the bad plugin
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{plugin:?} is not a plugin name"),

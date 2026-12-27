@@ -19,10 +19,6 @@ use std::time::{Duration, Instant};
 
 use governor::{DefaultDirectRateLimiter, Quota, RateLimiter};
 
-/// Plan 11a's code for a config value H7 cannot use (a malformed
-/// `[limits.rate]` entry among them).
-const CONFIG_INVALID: &str = "h7/config_invalid";
-
 /// One bucket's key: an account and a model on it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RateKey {
@@ -76,9 +72,11 @@ pub enum RateError {
 }
 
 impl RateError {
-    /// The error's code (`h7/config_invalid`).
+    /// The error's code: Plan 11a's code for a config value H7 cannot use
+    /// (a malformed `[limits.rate]` entry among them). h7-config defines
+    /// it; this crate uses its text.
     pub fn code(&self) -> &'static str {
-        CONFIG_INVALID
+        "h7/config_invalid"
     }
 }
 
