@@ -253,3 +253,59 @@ fn is_decimal(s: &str) -> bool {
     let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
     digits(int) && frac.is_none_or(digits)
 }
+
+/// The bytes a model id keeps as they are in its Model node's address segment.
+fn plain(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+}
+
+/// The address segment of a model's Model node (`model/<segment>`), from
+/// the provider's model id. Provider ids such as Claude's `opus[1m]` hold
+/// bytes an address segment does not take, so the segment is the id
+/// encoded, reversibly (the rule is in the schema's `nodes.Model` doc):
+/// each UTF-8 byte other than `A-Z a-z 0-9 - _ .` becomes `~` and two
+/// uppercase hex digits (`~` itself is `~7E`), and an id that is all dots
+/// (`.`, `..`) has every dot written `~2E`. `opus[1m]` is `opus~5B1m~5D`;
+/// an id made only of kept bytes is its own segment. The real id is the
+/// Model node's `id` prop: clients read that, never the segment.
+pub fn model_segment(id: &str) -> String {
+    let all_dots = !id.is_empty() && id.bytes().all(|b| b == b'.');
+    let mut out = String::with_capacity(id.len());
+    for b in id.bytes() {
+        if plain(b) && !(all_dots && b == b'.') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("~{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The model id a segment made by [`model_segment`] stands for; `None` for
+/// a segment it cannot have made (a bad or lowercase escape, an escaped
+/// byte that needs none, or bytes that are not UTF-8).
+pub fn model_id(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'~' {
+            let hex = segment.get(i + 1..i + 3)?;
+            if !hex
+                .bytes()
+                .all(|h| h.is_ascii_digit() || (b'A'..=b'F').contains(&h))
+            {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else if plain(b) {
+            out.push(b);
+            i += 1;
+        } else {
+            return None;
+        }
+    }
+    let id = String::from_utf8(out).ok()?;
+    (model_segment(&id) == segment).then_some(id)
+}

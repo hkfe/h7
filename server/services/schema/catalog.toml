@@ -57,7 +57,7 @@ One model in a provider_set event: the Model node's properties and the id
 its address ends with. The catalog service fills order from the list order."""
 
 [types.ModelEntry.fields]
-id = { n = 1, type = "string", doc = "The provider's id of the model; the last segment of its Model node." }
+id = { n = 1, type = "string", doc = "The provider's id of the model: its Model node's id prop. The node's last address segment is this id encoded (see nodes.Model)." }
 label = { n = 2, type = "string", doc = "What the person sees." }
 help = { n = 3, type = "string", doc = "One line on the model; may be empty." }
 options = { n = 4, type = "list<Option>", doc = "Its options, with no value." }
@@ -217,7 +217,15 @@ doc = """
 One model of a provider, at h7://<owner>/<node>/catalog/main/provider/<id>/model/<m>,
 filled from the real provider. The server always writes a whole list (no
 partial merges). A model the provider hides is still written, with hidden set:
-clients leave it out of pickers but still show it when a thread has it."""
+clients leave it out of pickers but still show it when a thread has it.
+
+<m> is the model's id encoded, because a provider id may hold bytes an address
+segment does not take (Claude's opus[1m]). Each UTF-8 byte other than A-Z a-z
+0-9 - _ . is written as ~ and two uppercase hex digits (~ itself is ~7E), and
+an id made only of dots has every dot written ~2E: opus[1m] is opus~5B1m~5D,
+and an id of only kept bytes is its own segment. Decoding turns each ~XX back
+into its byte. Clients read the real id from the id prop, never from the
+address; a model whose encoded id is longer than 128 bytes is left out."""
 path = "model/{id}"
 visibility = "replicated"
 
@@ -230,6 +238,7 @@ order = { n = 5, type = "u32", visibility = "replicated", doc = "Display positio
 hidden = { n = 6, type = "bool?", visibility = "replicated", doc = "Set to true when the provider hides it from pickers; unset means shown." }
 images = { n = 7, type = "bool?", visibility = "replicated", doc = "Whether it accepts images, when the provider says." }
 context_window = { n = 8, type = "u32?", visibility = "replicated", doc = "Its context window in tokens, when the provider says." }
+id = { n = 9, type = "string", visibility = "replicated", doc = "The provider's id of the model, as select and Selection.model take it; the node's address ends in it encoded." }
 
 [nodes.Selection]
 doc = """
@@ -242,5 +251,5 @@ visibility = "replicated"
 
 [nodes.Selection.props]
 provider = { n = 1, type = "string", visibility = "replicated", doc = "The provider id." }
-model = { n = 2, type = "string", visibility = "replicated", doc = "The model id." }
+model = { n = 2, type = "string", visibility = "replicated", doc = "The model id: the Model node's id prop, not its address segment." }
 options = { n = 3, type = "map<string, string>", visibility = "replicated", doc = "Option id to value, such as effort and mode." }

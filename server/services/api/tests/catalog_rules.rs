@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use h7_services_api::catalog_rules::{
-    OptionFault, Place, check_option, partition_options, resolve_selection,
+    OptionFault, Place, check_option, model_id, model_segment, partition_options, resolve_selection,
 };
 use h7_services_api::errors::CatalogError;
 use h7_services_api::pb::catalog::{Choice, Option as CatalogOption, OptionKind};
@@ -392,5 +392,31 @@ fn a_selection_refuses_a_disabled_option_with_its_reason() {
                 reason: "this model has no effort levels".into(),
             }
         );
+    }
+}
+
+#[test]
+fn a_model_id_encodes_to_an_address_segment_and_back() {
+    for (id, segment) in [
+        ("opus", "opus"),
+        ("gpt-5.1-codex_max", "gpt-5.1-codex_max"),
+        ("opus[1m]", "opus~5B1m~5D"),
+        ("claude-opus-5-5[1m]", "claude-opus-5-5~5B1m~5D"),
+        ("a~b", "a~7Eb"),
+        ("org/model:v2", "org~2Fmodel~3Av2"),
+        ("é", "~C3~A9"),
+        (".", "~2E"),
+        ("..", "~2E~2E"),
+        ("v1.", "v1."),
+    ] {
+        assert_eq!(model_segment(id), segment, "{id}");
+        assert_eq!(model_id(segment).as_deref(), Some(id), "{segment}");
+    }
+}
+
+#[test]
+fn a_segment_the_encoding_cannot_make_has_no_model_id() {
+    for segment in ["a~5b", "a~5", "a~ZZ", "a~61", "~FF", "a[b", "."] {
+        assert_eq!(model_id(segment), None, "{segment}");
     }
 }

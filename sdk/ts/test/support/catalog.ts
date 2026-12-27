@@ -4,6 +4,7 @@
 
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 
+import { modelSegment } from "../../src/client/catalog"
 import { CommandSchema, OptionKind, OptionSchema } from "../../src/gen/pb/h7/svc/catalog_pb"
 import { TreeBatchSchema } from "../../src/gen/pb/h7/svc/gateway_pb"
 import { Replica } from "../../src/replica/replica"
@@ -17,7 +18,8 @@ export const SELECTION = `${THREAD}/selection/current`
 /** The catalog of another machine, for tests that hold more than one. */
 export const catalogOf = (node: string) => `${node}/catalog/main`
 export const providerAt = (p: string, at = CATALOG) => `${at}/provider/${p}`
-export const modelAt = (p: string, m: string, at = CATALOG) => `${providerAt(p, at)}/model/${m}`
+/** A Model node's address: its last segment is the model id encoded, as the server writes it. */
+export const modelAt = (p: string, m: string, at = CATALOG) => `${providerAt(p, at)}/model/${modelSegment(m)}`
 
 const types = generatedNodeTypes()
 
@@ -67,7 +69,7 @@ export function provider(id: string, props: Record<string, Prop> = {}, at = CATA
 }
 
 export function model(p: string, id: string, props: Record<string, Prop> = {}, at = CATALOG): Delta[] {
-  return node(modelAt(p, id, at), "Model", { label: id, help: "", options: [], default: false, order: 0, ...props })
+  return node(modelAt(p, id, at), "Model", { id, label: id, help: "", options: [], default: false, order: 0, ...props })
 }
 
 export function selection(provider: string, model: string, options: Record<string, string> = {}, thread = THREAD): Delta[] {
