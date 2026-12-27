@@ -9,9 +9,12 @@ publish = false
 [dependencies]
 blake3.workspace = true
 file-rotate.workspace = true
-opentelemetry.workspace = true
-opentelemetry_sdk.workspace = true
-opentelemetry-otlp.workspace = true
+h7-errors.workspace = true
+# internal-logs: the SDK's export errors and dropped-span warnings reach
+# server.log through `tracing`; without it they compile to nothing.
+opentelemetry = { workspace = true, features = ["internal-logs"] }
+opentelemetry_sdk = { workspace = true, features = ["internal-logs"] }
+opentelemetry-otlp = { workspace = true, features = ["internal-logs"] }
 quick_cache.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -21,7 +24,11 @@ tracing-log.workspace = true
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
+h7-config.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
