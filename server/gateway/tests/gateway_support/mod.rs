@@ -155,7 +155,7 @@ pub struct ToClients {
 impl ClientLink for ToClients {
     fn send(&self, env: Envelope) -> Result<(), LinkError> {
         let n = self.sends.fetch_add(1, Ordering::Relaxed);
-        if self.flaky > 0 && n % self.flaky == 0 {
+        if self.flaky > 0 && n.is_multiple_of(self.flaky) {
             return Err(LinkError::Busy(Duration::from_millis(2)));
         }
         let Some(node) = self.node.get() else {
