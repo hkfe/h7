@@ -560,6 +560,7 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
     let text = (files.iter())
         .find(|(f, _)| f == "plugin.toml")
         .and_then(|(_, b)| String::from_utf8(b.clone()).ok())
+        // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
         .ok_or_else(|| format!("{what}: the build has no plugin.toml"))?;
     let m = crate::manifest::parse(&text, "plugin.toml").map_err(|problems| {
         let first = problems
