@@ -4,7 +4,7 @@
 // it says so and is never sent to Claude as words. The files are matched as
 // in the TUI (clients/tui/src/input/attach.ts); the core lists them.
 
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { Native } from "../connection/native"
 import type { Command } from "../protocol"
 import { MODES } from "./asks"

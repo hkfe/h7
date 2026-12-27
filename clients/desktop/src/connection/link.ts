@@ -3,6 +3,8 @@
 // letting a window go that stopped reading). The app's handlers stay on
 // the link, so they hear every connection.
 
+import type { Catalog } from "@h7/client"
+
 import {
   type Attached,
   type ChatsChangedMessage,
@@ -15,6 +17,7 @@ import {
   type UiMessage,
   type ViewMessage,
 } from "./client"
+import type { CatalogPick } from "./sdk/types"
 
 /** How long the link tries to get a connection back before it gives up. */
 export const RECONNECT_MS = 10_000
@@ -42,10 +45,43 @@ export interface LinkOptions {
   now?: () => number
 }
 
+/**
+ * What the app needs of its link to the server: the 0.5 `Link` below (the
+ * mock and the tests), or the H7 0.6 one (`./sdk/server.ts`), which serves
+ * the same requests and messages.
+ */
+export interface ServerLink {
+  /** True while a connection is up. */
+  readonly up: boolean
+  readonly serverVersion: string
+  /** Each new server (0.5), or each new connection (0.6), has a higher one; 0 while down. */
+  readonly epoch: number
+  /** The protocol the connection speaks; 0 while down. */
+  readonly protocol: number
+  /** The capabilities the server granted. */
+  readonly caps: string[]
+  /** This window's id (the 0.5 `conn` of its `hello_ok`); none while down. */
+  readonly conn: number | undefined
+  request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]>
+  onEvent(handler: (message: EventMessage) => void): void
+  onUi(handler: (message: UiMessage) => void): void
+  onChats(handler: (message: ChatsChangedMessage) => void): void
+  onSessions(handler: (message: SessionsChangedMessage) => void): void
+  onView(handler: (message: ViewMessage) => void): void
+  onLost(handler: (stopped: boolean) => void): void
+  onBack(handler: () => void): void
+  onGone(handler: (error: Error) => void): void
+  close(): void
+  /** H7 0.6: the server's lists (models and their options, commands, settings) and each thread's selection. */
+  readonly catalog?: Catalog
+  /** H7 0.6: a thread's provider, model or model options picked (`catalog.select`). */
+  select?(thread: string, pick: CatalogPick): Promise<void>
+}
+
 /** An error no retry fixes: another version of the server answers. */
 const hopeless = (error: Error) => error instanceof OpenError && error.kind === "protocol_mismatch"
 
-export class Link {
+export class Link implements ServerLink {
   private client: Client | undefined
   private eventHandlers: ((message: EventMessage) => void)[] = []
   private uiHandlers: ((message: UiMessage) => void)[] = []

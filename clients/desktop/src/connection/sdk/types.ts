@@ -1,0 +1,68 @@
+// What SdkServer needs of H7 0.6.0's services beyond the gateway: the
+// requests of the page's model as service calls (Ports), and log entries
+// as the page's events (Decoders). ports.ts and decode.ts (Plan 12 Task 12)
+// are the only files that name the thread, commands, node and plugin
+// services; tests give fakes.
+
+import type {
+  ApproveScope,
+  Attachment,
+  Chat,
+  CommandRunResult,
+  Decision,
+  Event,
+  QueueGetResult,
+  QueueOp,
+  Scope,
+  SendResult,
+  ViewEventKind,
+  ViewEventResult,
+} from "../../protocol"
+
+/** What a pick changes for a thread (`catalog.select`): omitted parts keep their value; "" clears an option. */
+export interface CatalogPick {
+  provider?: string
+  model?: string
+  options: Record<string, string>
+}
+
+/** Live output that is not logged (the thread service's unreliable `delta` remote). */
+export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }
+
+/** One log entry, decoded from its envelope bytes by the SDK. */
+export interface LogRecord {
+  thread: string
+  seq: bigint
+  kind: string
+  actor: string
+  timeMs: bigint
+  payload: Uint8Array
+}
+
+export interface Ports {
+  listChats(cwd: string, scope: Scope): Promise<Chat[]>
+  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  detach(thread: string): Promise<void>
+  close(thread: string): Promise<void>
+  send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<SendResult | Record<string, never>>
+  chipRemove(thread: string, chip: number): Promise<void>
+  approve(req: { thread: string; requestId: string; decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }): Promise<void>
+  seen(thread: string, requestId: string): Promise<void>
+  answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
+  interrupt(thread: string): Promise<void>
+  queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
+  /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
+  select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
+  /** catalog.set: one setting's value. */
+  set(id: string, value: string): Promise<void>
+  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
+  stop(): Promise<void>
+  viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
+  /** Live deltas for every thread; returns the stop function. */
+  onDelta(fn: (delta: Delta) => void): () => void
+}
+
+export interface Decoders {
+  /** The page's events one log entry stands for; none for kinds the page does not show. */
+  decode(entry: LogRecord): Event[]
+}

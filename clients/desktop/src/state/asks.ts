@@ -8,7 +8,7 @@
 // answered, and a refusal is said on it, with what was written kept.
 
 import { ServerError, type UiMessage } from "../connection/client"
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { ApproveScope, Decision } from "../protocol"
 import { inexact } from "../view/unseen"
 import type { Approval, Asking, Card, Option } from "./cards"

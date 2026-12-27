@@ -9,7 +9,7 @@
 // right after.
 
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/client"
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
