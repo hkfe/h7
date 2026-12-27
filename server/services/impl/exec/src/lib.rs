@@ -15,7 +15,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-pub mod spawn;
+mod service;
+mod spawn;
+
+pub use service::Exec;
 
 /// The most of stdout and of stderr kept; the rest is read and dropped.
 pub const MAX_OUTPUT: usize = 4 * 1024 * 1024;
@@ -115,7 +118,7 @@ fn executable(path: &Path) -> bool {
 }
 
 /// Whether the caller may not set variable `name` (any case).
-pub fn refused_env(name: &str) -> bool {
+pub(crate) fn refused_env(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     REFUSED_ENV.contains(&upper.as_str()) || REFUSED_PREFIXES.iter().any(|p| upper.starts_with(p))
 }
@@ -123,7 +126,7 @@ pub fn refused_env(name: &str) -> bool {
 /// Why a caller's variable cannot be given to a program. The text is the
 /// `h7/bad_argument` message; it names the variable, never its value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EnvError {
+pub(crate) enum EnvError {
     /// The name is empty or holds `=` or NUL, or the value holds NUL.
     #[error("Env {name:?} is not a variable")]
     Malformed { name: String },
@@ -139,7 +142,7 @@ pub enum EnvError {
 /// Why the caller's variables cannot be given to a program, if they
 /// cannot: a name that is empty or holds `=` or NUL, a value with NUL, or
 /// a [`refused_env`] name.
-pub fn check_env<'a, I>(env: I) -> Result<(), EnvError>
+pub(crate) fn check_env<'a, I>(env: I) -> Result<(), EnvError>
 where
     I: IntoIterator<Item = (&'a String, &'a String)>,
 {
@@ -157,7 +160,7 @@ where
 /// The time limit a run asks for, in milliseconds: none is
 /// [`DEFAULT_TIMEOUT_MS`], more than [`MAX_TIMEOUT_MS`] is cut to it, and
 /// zero is no limit a run can have (`None`, an `h7/bad_argument`).
-pub fn time_limit(ms: Option<u32>) -> Option<u32> {
+pub(crate) fn time_limit(ms: Option<u32>) -> Option<u32> {
     match ms {
         None => Some(DEFAULT_TIMEOUT_MS),
         Some(0) => None,

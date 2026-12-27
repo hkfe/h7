@@ -2160,6 +2160,11 @@ dependencies = [
 name = "h7-svc-exec"
 version = "0.5.0"
 dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-warden",
+ "prost",
  "tempfile",
  "thiserror",
  "tokio",
