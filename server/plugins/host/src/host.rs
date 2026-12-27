@@ -306,7 +306,7 @@ impl HostState {
     }
 
     /// Puts a freshly read plugin in place: a spec, or a broken entry.
-    fn place(&self, name: &str, fresh: Result<PluginSpec, Broken>) {
+    fn place(&self, name: &str, fresh: Result<PluginSpec, Box<Broken>>) {
         match fresh {
             Ok(spec) => {
                 write(&self.broken).remove(name);
@@ -315,7 +315,7 @@ impl HostState {
             Err(b) => {
                 write(&self.shared.specs).remove(name);
                 self.notice_broken(&b);
-                write(&self.broken).insert(name.to_string(), b);
+                write(&self.broken).insert(name.to_string(), *b);
             }
         }
     }
@@ -826,14 +826,14 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     let tiers = tiers_of(home);
     let mut specs: BTreeMap<String, PluginSpec> = BTreeMap::new();
     let mut broken: BTreeMap<String, Broken> = BTreeMap::new();
-    let mut put = |fresh: Result<PluginSpec, Broken>| match fresh {
+    let mut put = |fresh: Result<PluginSpec, Box<Broken>>| match fresh {
         Ok(spec) => {
             broken.remove(&spec.name);
             specs.insert(spec.name.clone(), spec);
         }
         Err(b) => {
             specs.remove(&b.name);
-            broken.insert(b.name.clone(), b);
+            broken.insert(b.name.clone(), *b);
         }
     };
     for dir in installed_dirs(home)? {
@@ -898,16 +898,19 @@ fn folder_name(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// One plugin folder: its spec, or why it is broken.
-fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec, Broken> {
-    let broken = |name: String, version: String, code: Code, message: String| Broken {
-        name,
-        version,
-        code,
-        message,
-        dir: dir.to_path_buf(),
-        origin,
-        tier,
+/// One plugin folder: its spec, or why it is broken (boxed: a `Broken`
+/// is far larger than the usual error).
+fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec, Box<Broken>> {
+    let broken = |name: String, version: String, code: Code, message: String| {
+        Box::new(Broken {
+            name,
+            version,
+            code,
+            message,
+            dir: dir.to_path_buf(),
+            origin,
+            tier,
+        })
     };
     let m = match manifest::parse_dir(dir) {
         Ok(m) => m,
@@ -958,11 +961,11 @@ fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec
 
 /// A reload or install that found another name in `plugin.toml`: broken
 /// until the host starts again (the old name's address is the one in use).
-fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Broken> {
+fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Box<Broken>> {
     if spec.name == name {
         return Ok(spec);
     }
-    Err(Broken {
+    Err(Box::new(Broken {
         name: name.to_string(),
         version: spec.manifest.version.to_string(),
         code: MANIFEST_INVALID,
@@ -973,7 +976,7 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Broken> {
         dir: spec.dir,
         origin: spec.origin,
         tier: spec.tier,
-    })
+    }))
 }
 
 /// When `spec` loads, from `[load]` alone (`catalog::uses` is not asked:

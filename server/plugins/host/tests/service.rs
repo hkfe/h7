@@ -27,6 +27,7 @@ fn ok(reply: Reply) -> Vec<u8> {
     match reply {
         Reply {
             result: Some(reply::Result::Ok(ok)),
+            ..
         } => ok,
         other => panic!("{other:?}"),
     }
@@ -36,6 +37,7 @@ fn error_code(reply: Reply) -> String {
     match reply {
         Reply {
             result: Some(reply::Result::Error(e)),
+            ..
         } => e.code,
         other => panic!("{other:?}"),
     }
@@ -89,6 +91,7 @@ async fn list_and_reload_answer_through_svc_plugins() {
     let reply = support::call(&h.kernel, SVC, method("list", vec![])).await;
     let Reply {
         result: Some(reply::Result::Ok(ok)),
+        ..
     } = reply
     else {
         panic!("{reply:?}")
@@ -103,6 +106,7 @@ async fn list_and_reload_answer_through_svc_plugins() {
     let reply = support::call(&h.kernel, SVC, method("reload", reload.encode_to_vec())).await;
     let Reply {
         result: Some(reply::Result::Error(e)),
+        ..
     } = reply
     else {
         panic!("{reply:?}")
@@ -145,6 +149,7 @@ async fn install_opens_a_prompt_and_a_cancel_reply_declines() {
     let reply = pending.await.unwrap();
     let Reply {
         result: Some(reply::Result::Error(e)),
+        ..
     } = reply
     else {
         panic!("{reply:?}")
