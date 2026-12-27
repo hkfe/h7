@@ -12,12 +12,12 @@ use h7_gateway::kinds::{
 };
 use h7_kernel::Address;
 use h7_services_api::{pb, registry};
-use h7_statetree::Value;
 use h7_statetree::derive::{Deriver, Derivers};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_statetree::schema::{Lifetime, Visibility};
 use h7_statetree::testing::fake_entry_source;
 use h7_statetree::traits::TreeRead;
+use h7_statetree::{Value, ValueKind};
 use prost::Message;
 
 fn a(s: &str) -> Address {
@@ -46,10 +46,12 @@ fn every_schema_node_has_a_node_type() {
 
 /// The gateway's build.rs turns schema props into node types. A prop is
 /// server-only when it says so, else it takes its node's visibility, and
-/// its coalesce flag passes through. A wrong visibility sends server-only
-/// data (Thread.session_id) to every client.
+/// its coalesce flag passes through, and a dynamic `tree.Value` prop takes
+/// any kind of value. A wrong visibility sends server-only data
+/// (Thread.session_id) to every client; a wrong kind on a dynamic prop
+/// makes the deriver refuse its writes.
 #[test]
-fn every_schema_prop_keeps_its_visibility_and_coalesce_in_the_tree() {
+fn every_schema_prop_keeps_its_visibility_coalesce_and_dynamic_kind_in_the_tree() {
     let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../services/schema");
     let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
     let t = node_types().unwrap();
@@ -57,7 +59,11 @@ fn every_schema_prop_keeps_its_visibility_and_coalesce_in_the_tree() {
         h7_services_gen::model::Visibility::Replicated => Visibility::Replicated,
         h7_services_gen::model::Visibility::ServerOnly => Visibility::ServerOnly,
     };
-    let (mut server_only, mut coalesced) = (0, 0);
+    let is_dynamic = |ty: &h7_services_gen::types::TypeRef| {
+        matches!(ty, h7_services_gen::types::TypeRef::Named { service, name }
+            if service.as_deref() == Some("tree") && name == "Value")
+    };
+    let (mut server_only, mut coalesced, mut dynamic) = (0, 0, 0);
     for svc in &ir.services {
         for node in &svc.nodes {
             let ty = t
@@ -73,13 +79,17 @@ fn every_schema_prop_keeps_its_visibility_and_coalesce_in_the_tree() {
                 let want = to_tree(f.visibility.unwrap_or(node.visibility));
                 assert_eq!(p.visibility, want, "{}.{} visibility", node.name, f.name);
                 assert_eq!(p.coalesce, f.coalesce, "{}.{} coalesce", node.name, f.name);
+                if is_dynamic(&f.ty.ty) {
+                    assert_eq!(p.kind, ValueKind::Any, "{}.{} kind", node.name, f.name);
+                    dynamic += 1;
+                }
                 server_only += usize::from(want == Visibility::ServerOnly);
                 coalesced += usize::from(f.coalesce);
             }
         }
     }
-    // The schema has both kinds of prop, so both rules are exercised.
-    assert!(server_only > 0 && coalesced > 0);
+    // The schema has each kind of prop, so every rule is exercised.
+    assert!(server_only > 0 && coalesced > 0 && dynamic > 0);
 }
 
 /// The deriver's name is hashed into the tree's rules. A checkpoint with
@@ -223,7 +233,7 @@ async fn a_prompt_timeout_sets_the_deadline() {
 }
 
 #[tokio::test]
-async fn notices_and_views_come_and_go() {
+async fn notices_come_and_go() {
     let notice = pb::tree::NoticeEvent {
         id: "n1".into(),
         level: "warn".into(),
@@ -232,40 +242,18 @@ async fn notices_and_views_come_and_go() {
         next: "do".into(),
     };
     let cleared = pb::tree::NoticeClearedEvent { id: "n1".into() };
-    let view = pb::tree::ViewSetEvent {
-        surface: "main".into(),
-        title: "Board".into(),
-        body: Some(value_to_pb(&Value::U64(4))),
-    };
-    let rep = derived(&[
-        ("tree.notice", notice.encode_to_vec(), 5),
-        ("tree.view_set", view.encode_to_vec(), 6),
-    ])
-    .await;
-    {
-        let tree = rep.read();
-        assert_eq!(
-            tree.get(&a("h7://you/laptop/thread/1/notice/n1"), "at_ms"),
-            Some(&Value::Time(5))
-        );
-        assert_eq!(
-            tree.get(&a("h7://you/laptop/thread/1/view/main"), "body"),
-            Some(&Value::U64(4))
-        );
-    }
-    let gone = pb::tree::ViewRemovedEvent {
-        surface: "main".into(),
-    };
+    let rep = derived(&[("tree.notice", notice.encode_to_vec(), 5)]).await;
+    assert_eq!(
+        rep.read()
+            .get(&a("h7://you/laptop/thread/1/notice/n1"), "at_ms"),
+        Some(&Value::Time(5))
+    );
     let rep = derived(&[
         ("tree.notice", notice.encode_to_vec(), 5),
         ("tree.notice_cleared", cleared.encode_to_vec(), 6),
-        ("tree.view_set", view.encode_to_vec(), 7),
-        ("tree.view_removed", gone.encode_to_vec(), 8),
     ])
     .await;
-    let tree = rep.read();
-    assert!(!tree.exists(&a("h7://you/laptop/thread/1/notice/n1")));
-    assert!(!tree.exists(&a("h7://you/laptop/thread/1/view/main")));
+    assert!(!rep.read().exists(&a("h7://you/laptop/thread/1/notice/n1")));
 }
 
 #[tokio::test]

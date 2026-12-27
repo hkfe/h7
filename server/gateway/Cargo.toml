@@ -22,6 +22,10 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 
+[features]
+# Lets tests crash a session on purpose (`Gateway::crash_session`).
+testing = []
+
 [build-dependencies]
 # build.rs reads the schema IR for the node-type statics; prost code
 # comes from h7-services-api.
@@ -31,6 +35,7 @@ h7-services-gen = { path = "../services/gen" }
 h7-errors.workspace = true
 # Reads the schema IR to check the generated node types against it.
 h7-services-gen = { path = "../services/gen" }
+h7-gateway = { path = ".", features = ["testing"] }
 h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-test-support = { workspace = true, features = ["proptest"] }
 proptest.workspace = true
