@@ -80,6 +80,7 @@ pub fn exclusive(home: &Path, wait: Duration) -> io::Result<Held> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(TryLockError::WouldBlock) => {
+                // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "another plugin command is still running; try again once it ends",

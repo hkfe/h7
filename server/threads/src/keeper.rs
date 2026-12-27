@@ -144,6 +144,21 @@ pub trait KeeperActions: Send + Sync + 'static {
     fn advertise(&self, advert: NodeAdvert);
 }
 
+/// Where a sender's grant comes from, asked again at every send. The
+/// thread system's grant is renewed before it expires
+/// (`system::SystemGrant`), so a sender that runs longer than
+/// `grants::GRANT_DAYS` never sends with an expired token.
+pub trait GrantSource: Send + Sync + 'static {
+    fn grant(&self) -> Grant;
+}
+
+/// A fixed token, for tests and senders that live shorter than their grant.
+impl GrantSource for Grant {
+    fn grant(&self) -> Grant {
+        self.clone()
+    }
+}
+
 /// `h7://<owner>/<node>/limits/main`.
 pub fn limits_address(home: &Address) -> Address {
     // "limits" and "main" are valid segments, so this cannot fail; fall
@@ -154,23 +169,33 @@ pub fn limits_address(home: &Address) -> Address {
     addr.unwrap_or(node)
 }
 
-/// The production actions: letters through the kernel's router (as events:
-/// nobody waits for a reply), parks through the kernel, records through the
-/// store the replicator follows.
+/// The production actions: letters through the kernel's router, parks
+/// through the kernel, records through the store the replicator follows.
+///
+/// Letters go as calls, not events: the Warden admits an event only as a
+/// follow-up of an open stream (Plan 4's kind rules), so keeper events
+/// would be refused. Nobody waits for the replies; the thread system
+/// registers a sink at `limits/main` that drops them, which also closes
+/// each call in the Warden's table of open calls.
 pub struct KernelActions {
     kernel: Arc<Kernel>,
     store: Arc<dyn ActorStore>,
     me: Address,
     placement: Address,
-    grant: Grant,
+    grant: Arc<dyn GrantSource>,
 }
 
 impl KernelActions {
+    /// The caller must register an inbox at `limits_address(&home)` on
+    /// `kernel` (`ThreadSystem::start` does): the replies to the keeper's
+    /// calls go there, and without it each one is a `NoRoute` warning.
+    /// `grant` is asked at every send, so a renewing source keeps the
+    /// keeper's letters admitted past the first token's expiry.
     pub fn new(
         kernel: Arc<Kernel>,
         store: Arc<dyn ActorStore>,
         home: Address,
-        grant: Grant,
+        grant: Arc<dyn GrantSource>,
     ) -> KernelActions {
         KernelActions {
             kernel,
@@ -181,15 +206,15 @@ impl KernelActions {
         }
     }
 
-    /// Sends an event letter. With `retry`, a full mailbox does not drop
+    /// Sends a call letter (see the type's doc). With `retry`, a full mailbox does not drop
     /// it: a lost `Cool` would leave the thread marked cooling in the tier
     /// book until its next tier event, so the letter is sent again on its
     /// own task, waiting out the busy mailbox, and the tick goes on.
     /// Without `retry` (adverts) a busy letter is dropped: the next one
     /// replaces it, and resends would pile up and land stale, out of order.
     fn send(&self, to: &Address, body: Body, retry: bool) {
-        let env = Envelope::new(Kind::Event, self.me.clone(), to.clone(), body)
-            .with_grant(self.grant.clone());
+        let env = Envelope::new(Kind::Call, self.me.clone(), to.clone(), body)
+            .with_grant(self.grant.grant());
         match self.kernel.router().send(env) {
             Ok(()) => {}
             Err(SendError::Busy { .. }) if !retry => {
@@ -691,6 +716,13 @@ pub struct KeeperTask {
 }
 
 impl KeeperTask {
+    /// Tells the keeper to stop without waiting for it (for `Drop`, where
+    /// nothing can be awaited). `stop` is the waiting variant.
+    pub fn signal(&self) {
+        // An error only means the loop already ended and dropped its receiver.
+        let _ = self.stop.send(true);
+    }
+
     pub async fn stop(self) {
         // An error only means the loop already ended and dropped its receiver.
         let _ = self.stop.send(true);
