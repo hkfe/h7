@@ -4,15 +4,6 @@
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 
-/// How many cases each property runs: `PROPTEST_CASES` when set (the
-/// nightly job sets 20000), else `default`.
-pub(crate) fn cases(default: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(default)
-}
-
 /// Pieces of text the readers treat specially, and a little of anything.
 fn atom() -> impl Strategy<Value = String> {
     prop_oneof![

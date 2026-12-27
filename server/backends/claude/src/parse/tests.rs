@@ -697,6 +697,20 @@ fn a_control_request_h7_does_not_handle_gets_an_error_answer() {
 }
 
 #[test]
+fn an_answer_names_the_request_with_the_id_the_cli_sent() {
+    for id in [json!("req-9"), json!(5), json!("")] {
+        let mut parser = Parser::new();
+        let line = json!({"type": "control_request", "request_id": id,
+                          "request": {"subtype": "elicitation"}});
+        parser.bodies(&line.to_string());
+        let replies = parser.take_replies();
+        assert_eq!(replies.len(), 1, "{id}");
+        let reply: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(reply["response"]["request_id"], id);
+    }
+}
+
+#[test]
 fn a_hook_callback_is_answered_at_once_and_told() {
     let mut parser = Parser::new();
     parser.initialize(crate::wire::HookEvent::ALL);

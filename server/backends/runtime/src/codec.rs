@@ -14,4 +14,18 @@ pub enum CodecError {
 
 pub trait EntryCodec: Send + Sync {
     fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError>;
+
+    /// The log kind stored for a record kind (default: unchanged).
+    fn kind(&self, record_kind: &'static str) -> String {
+        record_kind.to_owned()
+    }
+
+    /// Encodes a record stored under `record_kind` (default: `encode`). A
+    /// codec whose payload follows the kind (Plan 7's schema codec) uses it
+    /// for bodies the mirror stores under another kind, such as subagent
+    /// events folded into `agent_progress`.
+    fn encode_as(&self, record_kind: &'static str, body: &RecordBody) -> Result<Bytes, CodecError> {
+        let _ = record_kind;
+        self.encode(body)
+    }
 }

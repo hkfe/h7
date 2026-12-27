@@ -1543,6 +1543,7 @@ dependencies = [
  "h7-acp",
  "h7-backend",
  "h7-backend-contract",
+ "h7-backend-runtime",
  "h7-test-support",
  "proptest",
  "serde_json",
@@ -1590,6 +1591,7 @@ dependencies = [
  "h7-backend",
  "h7-backend-contract",
  "h7-codex",
+ "h7-test-support",
  "proptest",
  "serde",
  "serde_json",
@@ -1601,6 +1603,7 @@ version = "0.5.0"
 dependencies = [
  "h7-backend-contract",
  "h7-errors",
+ "h7-test-support",
  "proptest",
  "serde",
  "serde_json",
@@ -1628,6 +1631,20 @@ dependencies = [
  "thiserror",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-backend-services"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "h7-backend-contract",
+ "h7-backend-runtime",
+ "h7-kernel",
+ "h7-services-api",
+ "prost",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1756,6 +1773,7 @@ dependencies = [
  "arbitrary",
  "bytes",
  "h7-backend-acp",
+ "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
  "h7-claude",
@@ -2029,6 +2047,7 @@ dependencies = [
 name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "bytes",
  "h7-commands",
  "h7-config",
@@ -2049,6 +2068,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "tracing",
 ]
@@ -2187,6 +2207,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-config"
+version = "0.5.0"
+dependencies = [
+ "h7-config",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "h7-svc-exec"
 version = "0.5.0"
 dependencies = [
@@ -2200,6 +2235,20 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-svc-history"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-warden",
+ "prost",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2227,6 +2276,20 @@ dependencies = [
  "prost",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "h7-svc-tools"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
