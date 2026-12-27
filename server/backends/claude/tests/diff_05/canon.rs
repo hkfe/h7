@@ -104,7 +104,12 @@ pub const KNOWN_DIVERGENCES: &[(&str, &str)] = &[
 /// the line has when that id is not a string (see `control_reply_id`).
 /// Returns how many replies changed.
 pub fn reply_ids_05(line: &str, replies: &mut [String]) -> usize {
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
+    // Read as 0.5 does (trimmed; a lone surrogate does not stop it), and
+    // without a byte order mark.
+    let line = line.trim().trim_start_matches('\u{feff}');
+    let Ok(value) =
+        serde_json::from_str::<Value>(line).or_else(|_| serde_json::from_str(&no_surrogates(line)))
+    else {
         return 0;
     };
     if value["type"] != "control_request" || value["request_id"].is_string() {
@@ -119,6 +124,24 @@ pub fn reply_ids_05(line: &str, replies: &mut [String]) -> usize {
         }
     }
     changed
+}
+
+/// `line` with every `\\uD800`..`\\uDFFF` escape made `\\uFFFD`, so a
+/// lone surrogate in some string does not hide the line's `request_id`.
+fn no_surrogates(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("\\u") {
+        out.push_str(&rest[..at]);
+        let hex = rest.get(at + 2..at + 6).unwrap_or_default();
+        match u16::from_str_radix(hex, 16) {
+            Ok(0xD800..=0xDFFF) if hex.len() == 4 => out.push_str("\\uFFFD"),
+            _ => out.push_str(&rest[at..at + 2 + hex.len()]),
+        }
+        rest = &rest[at + 2 + hex.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Fixtures neither parser has events for in this harness, each with the
