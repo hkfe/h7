@@ -43,11 +43,9 @@ fn on_disk<T>(done: Result<std::io::Result<T>, tauri::Error>, what: &str) -> Res
         .map_err(|e| OpenError::failed(format!("{what}: {e}")))
 }
 
-/// Connects to the home's 0.6 server; with `start`, starts it when none
+/// Connects to the home's server; with `start`, starts it when none
 /// listens. The client key is made and paired first, when it has to be.
-///
-/// Until the cutover, with no 0.6 server running and none to start this
-/// fails as [`Kind::NothingListens`]: the page then takes the 0.5 link.
+/// With none running and none to start it fails as [`Kind::NothingListens`].
 pub async fn open(relay: &Arc<Relay>, start: bool, page: impl Page) -> Result<Opened, OpenError> {
     let home = Home::find();
     let server = launch::server_path(&home.path);
@@ -60,7 +58,7 @@ pub async fn open(relay: &Arc<Relay>, start: bool, page: impl Page) -> Result<Op
             return Err(OpenError::new(
                 Kind::NothingListens,
                 format!(
-                    "no H7 0.6 server runs, and none is installed: {}",
+                    "no h7-server runs, and none was found to start: {}",
                     missing.message
                 ),
             ));

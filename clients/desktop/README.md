@@ -377,11 +377,10 @@ To turn a request on, in the change whose page code sends it:
 ### On H7 0.6
 
 The core also links the page to an H7 0.6 server (`src-tauri/src/wire/`).
-It finds `H7_SERVER_06`, else `h7-server-06` (the same places as above),
-and starts it as `serve --home <home>` when nothing listens on the home's
-pipe. While `h7-server` is the 0.5 server, a window with no 0.6 server
-running and none to start takes the 0.5 link; the cutover renames the 0.6
-server to `h7-server`, and this fallback goes.
+It finds `h7-server` as above (`H7_SERVER`, the installed version, beside
+the app), and starts it as `serve --home <home>` when nothing listens on
+the home's pipe. The page uses only this link; the 0.5 link below is left
+for the tests and `dev:mock`, until they move to the 0.6 one.
 The app is the client `desktop` of the node: its key is
 `identity/client/desktop.key` in the home, made on first use and paired
 with `h7-server pair` when `clients.toml` (read as TOML, so an entry edited
