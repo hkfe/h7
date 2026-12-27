@@ -344,5 +344,7 @@ fn requests_h7_does_not_take_are_answered_not_supported() {
             ],
             "{method}"
         );
+        // Nothing was kept pending: ending the output withdraws nothing.
+        assert!(parser.finish().is_empty(), "{method}");
     }
 }

@@ -7,7 +7,7 @@
 //!
 //! `collab.jsonl` is not a fixture here: a Codex collaboration agent runs
 //! its own turns, and the suite allows turn starts and ends of the main
-//! agent only (`tests/collab.rs` covers those streams).
+//! agent only. `tests/collab.rs` runs the other rules over it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use h7_backend_codex::CodexParser;
