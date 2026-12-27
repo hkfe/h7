@@ -167,13 +167,13 @@ async fn bad_rules_are_refused() {
         .unwrap_err(),
         "h7/approvals_bad_rule"
     );
-    let dotted = env
-        .root()
-        .join("a")
-        .join("..")
-        .join("b")
-        .to_string_lossy()
-        .into_owned();
+    // Built as a string: on Windows the root is a verbatim (\\?\) path, and
+    // PathBuf::join on a verbatim path resolves `..` away before the call.
+    let dotted = format!(
+        "{}{s}a{s}..{s}b",
+        env.root().display(),
+        s = std::path::MAIN_SEPARATOR
+    );
     assert_eq!(
         call::<a::AddRuleReply>(&svc, &ctx, "add_rule", add("Bash", "allow", Some(&dotted)))
             .await
