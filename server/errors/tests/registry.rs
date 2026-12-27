@@ -42,6 +42,37 @@ fn the_codes_this_plan_uses_are_builtin() {
     }
 }
 
+/// The service runtime's own codes (`h7_services_gen::ir::BUILTIN_ERRORS`):
+/// the generator never emits them in a schema's part, so they live here.
+#[test]
+fn the_service_runtime_codes_are_builtin() {
+    let reg = Registry::builtin();
+    for code in [
+        "h7/bad_argument",
+        "h7/bad_request",
+        "h7/busy",
+        "h7/denied",
+        "h7/internal",
+        "h7/unknown_method",
+    ] {
+        assert!(reg.by_text(code).is_some(), "{code}");
+    }
+}
+
+#[test]
+fn the_service_host_codes_are_builtin() {
+    let reg = Registry::builtin();
+    for code in [
+        "h7/svc_call_failed",
+        "h7/svc_call_timeout",
+        "h7/svc_log_too_long",
+        "h7/svc_no_outbound",
+        "h7/svc_busy",
+    ] {
+        assert!(reg.by_text(code).is_some(), "{code}");
+    }
+}
+
 #[test]
 fn duplicates_across_parts_are_refused() {
     static ONE: &[ErrorSpec] = &[A];

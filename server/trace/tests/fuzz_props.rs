@@ -4,13 +4,25 @@
 //! (`tree_root`), envelope ids, causes, trees and span names
 //! (`CauseSpans::span`), and log writes and folder faults
 //! (`RotatingLog`). The properties are in `props/`, shared with the
-//! cargo-fuzz targets `devtools/fuzz/fuzz_targets/trace_*.rs`. `PROPTEST_CASES` sets the case count.
+//! cargo-fuzz targets `devtools/fuzz/fuzz_targets/trace_*.rs`.
+//!
+//! The PR gate runs 32 cases per property; `PROPTEST_CASES` sets the count
+//! (the nightly job runs many more).
 
 mod props;
 
 use proptest::prelude::*;
+use proptest::test_runner::Config;
 
 use props::{LogOp, SpanOp};
+
+/// The case count: `PROPTEST_CASES` when it is set, else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n)
+}
 
 fn address() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -79,6 +91,8 @@ fn log_op() -> impl Strategy<Value = LogOp> {
 }
 
 proptest! {
+    #![proptest_config(Config::with_cases(cases(32)))]
+
     #[test]
     fn tree_root_props(address in address()) {
         props::check_tree_root(&address);
@@ -140,7 +154,11 @@ fn the_fuzz_decoders_run() {
 type Target = (&'static str, fn(&[u8]));
 
 // Minimized crashing inputs from the trace_* cargo-fuzz targets, replayed.
+// Nightly only: the rule behind each saved input has its own test (the one
+// input today, trace_rotating_log_faults/stray-after-reopen, is
+// logfile.rs::a_stray_rotated_log_found_after_reopen_is_shifted_not_a_panic).
 #[test]
+#[ignore = "nightly"]
 fn the_fuzz_regressions_pass() {
     let targets: [Target; 4] = [
         ("trace_tree_root", props::tree_root_bytes),
