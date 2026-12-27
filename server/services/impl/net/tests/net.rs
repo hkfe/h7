@@ -1,0 +1,405 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use h7_identity::Level;
+use h7_services_api::pb::net as n;
+use h7_services_host::testing::{TestEnv, unary};
+use h7_services_host::{CallCtx, Hosted};
+use h7_svc_net::{Net, public};
+use prost::Message;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+/// Answers every connection with `response` as is.
+async fn serve(response: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(response.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    port
+}
+
+/// Reads one whole request (head, then `content-length` bytes of body).
+async fn read_request(sock: &mut TcpStream) -> String {
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 4096];
+    let head_end = loop {
+        if let Some(i) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        let got = sock.read(&mut buf).await.unwrap();
+        if got == 0 {
+            return String::from_utf8_lossy(&seen).into_owned();
+        }
+        seen.extend_from_slice(&buf[..got]);
+    };
+    let head = String::from_utf8_lossy(&seen[..head_end]).to_ascii_lowercase();
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .map(|v| v.trim().parse().unwrap())
+        .unwrap_or(0);
+    while seen.len() < head_end + length {
+        let got = sock.read(&mut buf).await.unwrap();
+        if got == 0 {
+            break;
+        }
+        seen.extend_from_slice(&buf[..got]);
+    }
+    String::from_utf8_lossy(&seen).into_owned()
+}
+
+/// Answers every connection with `response` and sends what it was asked.
+async fn serve_seen(response: &'static str) -> (u16, mpsc::UnboundedReceiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let seen = read_request(&mut sock).await;
+            let _ = tx.send(seen);
+            let _ = sock.write_all(response.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    (port, rx)
+}
+
+/// Counts connections and answers none of them.
+async fn count_accepts() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            held.push(sock);
+        }
+    });
+    (port, accepted)
+}
+
+fn get(url: String, max_bytes: Option<u64>) -> n::RequestRequest {
+    n::RequestRequest {
+        method: "GET".into(),
+        url,
+        headers: vec![],
+        body: None,
+        timeout_ms: Some(5000),
+        max_bytes,
+    }
+}
+
+fn header(name: &str, value: &str) -> n::Header {
+    n::Header {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
+async fn call_err(
+    ctx: &CallCtx,
+    req: n::RequestRequest,
+) -> Result<n::RequestReply, (String, String)> {
+    unary(Net::new().dispatch(ctx, "request", &req.encode_to_vec()))
+        .await
+        .map(|b| n::RequestReply::decode(b.as_slice()).unwrap())
+        .map_err(|e| (e.code, e.message))
+}
+
+async fn call(ctx: &CallCtx, req: n::RequestRequest) -> Result<n::RequestReply, String> {
+    call_err(ctx, req).await.map_err(|(code, _)| code)
+}
+
+#[tokio::test]
+async fn requests_an_allowed_host() {
+    let port = serve("HTTP/1.1 200 OK\r\ncontent-length: 5\r\nx-h7: yes\r\n\r\nhello").await;
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    let r = call(&ctx, get(format!("http://127.0.0.1:{port}/a"), None))
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.status, r.body.as_slice(), r.truncated),
+        (200, &b"hello"[..], false)
+    );
+    assert!(
+        r.headers
+            .iter()
+            .any(|h| h.name == "x-h7" && h.value == "yes")
+    );
+    let cut = call(&ctx, get(format!("http://127.0.0.1:{port}/a"), Some(2)))
+        .await
+        .unwrap();
+    assert_eq!((cut.body.as_slice(), cut.truncated), (&b"he"[..], true));
+}
+
+#[tokio::test]
+async fn redirects_are_returned_not_followed() {
+    let port =
+        serve("HTTP/1.1 302 Found\r\nlocation: http://example.com/\r\ncontent-length: 0\r\n\r\n")
+            .await;
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    assert_eq!(
+        call(&ctx, get(format!("http://127.0.0.1:{port}/"), None))
+            .await
+            .unwrap()
+            .status,
+        302
+    );
+}
+
+#[tokio::test]
+async fn hosts_and_urls_are_checked() {
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:example.com"]);
+    assert_eq!(
+        call(&ctx, get("http://127.0.0.1:9/".into(), None))
+            .await
+            .unwrap_err(),
+        "h7/net_host_not_allowed"
+    );
+    assert_eq!(
+        call(&ctx, get("ftp://example.com/".into(), None))
+            .await
+            .unwrap_err(),
+        "h7/net_bad_url"
+    );
+    assert_eq!(
+        call(&ctx, get("not a url".into(), None)).await.unwrap_err(),
+        "h7/net_bad_url"
+    );
+    assert!(Net::new().web("request"));
+    let mut host_header = get("https://example.com/".into(), None);
+    host_header.headers.push(header("Host", "other"));
+    assert_eq!(
+        call(&ctx, host_header).await.unwrap_err(),
+        "h7/bad_argument"
+    );
+}
+
+#[tokio::test]
+async fn all_tools_never_reach_private_addresses() {
+    let port = serve("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+    let env = TestEnv::new();
+    let everything = env.i0(&["*"]);
+    for url in [
+        format!("http://127.0.0.1:{port}/"),
+        format!("http://localhost:{port}/"),
+        "http://169.254.169.254/latest/meta-data/".into(),
+        "http://[::1]/".into(),
+        "http://10.0.0.1/".into(),
+    ] {
+        assert_eq!(
+            call(&everything, get(url.clone(), None)).await.unwrap_err(),
+            "h7/net_private_address",
+            "{url}"
+        );
+    }
+    let named = env.i0(&["net:request", "net:127.0.0.1"]);
+    assert_eq!(
+        call(&named, get(format!("http://127.0.0.1:{port}/"), None))
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+}
+
+#[test]
+fn public_addresses() {
+    for ip in [
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "255.255.255.255",
+        "::1",
+        "::",
+        "fe80::1",
+        "fd00::1",
+        "::ffff:127.0.0.1",
+        "64:ff9b::a9fe:a9fe",
+        "2002:7f00:1::",
+        "2002:a9fe:a9fe::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        "64:ff9b:1::a01:203",
+    ] {
+        assert!(!public(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in [
+        "1.1.1.1",
+        "93.184.216.34",
+        "2606:4700:4700::1111",
+        "2002:101:101::1",
+    ] {
+        assert!(public(ip.parse().unwrap()), "{ip}");
+    }
+}
+
+#[tokio::test]
+async fn refused_requests_never_connect() {
+    let (port, accepted) = count_accepts().await;
+    let env = TestEnv::new();
+    let other = env.i1(&["net:request", "net:example.com"]);
+    assert_eq!(
+        call(&other, get(format!("http://127.0.0.1:{port}/"), None))
+            .await
+            .unwrap_err(),
+        "h7/net_host_not_allowed"
+    );
+    let everything = env.i0(&["*"]);
+    assert_eq!(
+        call(&everything, get(format!("http://127.0.0.1:{port}/"), None))
+            .await
+            .unwrap_err(),
+        "h7/net_private_address"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn h7_owns_some_headers() {
+    let (port, accepted) = count_accepts().await;
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut proxy = get(url.clone(), None);
+    proxy.headers.push(header("Proxy-Authorization", "Basic x"));
+    assert_eq!(call(&ctx, proxy).await.unwrap_err(), "h7/bad_argument");
+    let mut injected = get(url.clone(), None);
+    injected.headers.push(header("x-a", "1\r\nx-b: 2"));
+    assert_eq!(call(&ctx, injected).await.unwrap_err(), "h7/bad_argument");
+    let mut bad_name = get(url.clone(), None);
+    bad_name.headers.push(header("x a", "1"));
+    assert_eq!(call(&ctx, bad_name).await.unwrap_err(), "h7/bad_argument");
+    assert_eq!(
+        call(&ctx, get(format!("http://user:pw@127.0.0.1:{port}/"), None))
+            .await
+            .unwrap_err(),
+        "h7/bad_argument"
+    );
+    let mut trace = get(url, None);
+    trace.method = "TRACE".into();
+    assert_eq!(call(&ctx, trace).await.unwrap_err(), "h7/bad_argument");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn names_itself_in_user_agent() {
+    let (port, mut seen) = serve_seen("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+    let env = TestEnv::new();
+    let version = env!("CARGO_PKG_VERSION");
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    let mut mine = get(format!("http://127.0.0.1:{port}/"), None);
+    mine.headers.push(header("User-Agent", "mine/1"));
+    assert_eq!(call(&ctx, mine).await.unwrap().status, 200);
+    let head = seen.recv().await.unwrap().to_ascii_lowercase();
+    assert!(
+        head.contains(&format!("\r\nuser-agent: h7/{version} mine/1\r\n")),
+        "{head}"
+    );
+    assert_eq!(head.matches("user-agent:").count(), 1, "{head}");
+
+    let plugin = env.ctx(
+        "plugin/demo",
+        env.limits(Level::I1, &["net:request", "net:127.0.0.1"], false),
+    );
+    assert_eq!(
+        call(&plugin, get(format!("http://127.0.0.1:{port}/"), None))
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+    let head = seen.recv().await.unwrap().to_ascii_lowercase();
+    assert!(
+        head.contains(&format!("\r\nuser-agent: h7/{version} plugin/demo\r\n")),
+        "{head}"
+    );
+}
+
+#[tokio::test]
+async fn a_post_sends_its_body() {
+    let (port, mut seen) = serve_seen("HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n").await;
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    let mut post = get(format!("http://127.0.0.1:{port}/x"), None);
+    post.method = "post".into();
+    post.body = Some(b"abc".to_vec());
+    assert_eq!(call(&ctx, post).await.unwrap().status, 201);
+    let request = seen.recv().await.unwrap();
+    assert!(request.starts_with("POST /x HTTP/1.1\r\n"), "{request}");
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("\r\ncontent-length: 3\r\n"),
+        "{request}"
+    );
+    assert!(request.ends_with("\r\n\r\nabc"), "{request}");
+}
+
+#[tokio::test]
+async fn a_slow_host_times_out() {
+    let (port, _accepted) = count_accepts().await;
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    let mut slow = get(format!("http://127.0.0.1:{port}/a?token=s3cret#frag"), None);
+    slow.timeout_ms = Some(300);
+    let started = Instant::now();
+    let (code, message) = call_err(&ctx, slow).await.unwrap_err();
+    assert_eq!(code, "h7/net_failed");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(message.contains("300 ms"), "{message}");
+    assert!(
+        !message.contains("s3cret") && !message.contains("frag"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn tls_to_a_plain_server_fails() {
+    let port = serve("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    assert_eq!(
+        call(&ctx, get(format!("https://127.0.0.1:{port}/"), None))
+            .await
+            .unwrap_err(),
+        "h7/net_failed"
+    );
+}
+
+#[tokio::test]
+async fn bodyless_statuses() {
+    let not_modified = serve("HTTP/1.1 304 Not Modified\r\ncontent-encoding: gzip\r\n\r\n").await;
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:127.0.0.1"]);
+    let r = call(&ctx, get(format!("http://127.0.0.1:{not_modified}/"), None))
+        .await
+        .unwrap();
+    assert_eq!((r.status, r.body.len(), r.truncated), (304, 0, false));
+    let head_only = serve("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n").await;
+    let mut head = get(format!("http://127.0.0.1:{head_only}/"), None);
+    head.method = "HEAD".into();
+    let r = call(&ctx, head).await.unwrap();
+    assert_eq!((r.status, r.body.len(), r.truncated), (200, 0, false));
+}
