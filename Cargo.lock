@@ -1576,11 +1576,13 @@ dependencies = [
  "h7-backend-runtime",
  "h7-claude",
  "h7-test-support",
+ "h7-warden",
  "loom",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "unicode-segmentation",
 ]
 
