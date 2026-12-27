@@ -260,7 +260,7 @@ async fn plugin_clears_only_its_own() {
     assert!(list(&svc, &core, None).await.is_empty());
 }
 
-async fn wait_for(store: &h7_store::Store, log: &h7_kernel::Address, n: usize) -> usize {
+async fn wait_for(store: &h7_store::store::Store, log: &h7_kernel::Address, n: usize) -> usize {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let got = read_all(store, log, 10_000).await.unwrap().len();
@@ -334,7 +334,7 @@ async fn sink_does_not_block() {
 }
 
 /// The entry count once two reads 100 ms apart agree.
-async fn wait_quiet(store: &h7_store::Store, log: &h7_kernel::Address) -> usize {
+async fn wait_quiet(store: &h7_store::store::Store, log: &h7_kernel::Address) -> usize {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut last = usize::MAX;
     loop {
