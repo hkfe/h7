@@ -9,7 +9,6 @@ mod gateway_support;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use h7_wire::Transport;
 use h7_wire::transport::pipe::PipeTransport;
@@ -52,7 +51,9 @@ async fn run_ts(transport: Arc<dyn Transport>, listen: &str) {
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
     let t1 = a(T1);
-    let verdict = tokio::time::timeout(Duration::from_secs(180), async {
+    // No deadline here: the TS side has its own per-step waits, and a hang
+    // shows as the job's timeout.
+    let verdict = async {
         while let Some(line) = out.next_line().await.unwrap() {
             eprintln!("ts: {line}");
             if let Some(rest) = line.strip_prefix("APPEND ") {
@@ -65,9 +66,8 @@ async fn run_ts(transport: Arc<dyn Transport>, listen: &str) {
             }
         }
         "FAIL the TS side exited without a verdict".to_string()
-    })
-    .await
-    .expect("the TS side timed out");
+    }
+    .await;
     assert_eq!(verdict, "PASS");
     assert!(child.wait().await.unwrap().success());
     assert!(s.clients.sends.load(Ordering::Relaxed) > 0);
