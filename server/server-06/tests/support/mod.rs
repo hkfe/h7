@@ -1,0 +1,150 @@
+//! A paired test client over the pipe, shared by the end-to-end tests
+//! (Tasks 13 and 15 reuse it: keep `Client::{connect, send, first, attach,
+//! call}`, `endpoint` and `paired_server` stable).
+#![allow(clippy::expect_used, clippy::unwrap_used, dead_code)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use h7_gateway::codec::encode;
+use h7_identity::{KeyKind, Keypair};
+use h7_kernel::{Address, Envelope, Kind, MsgId};
+use h7_server_06::boot::boot;
+use h7_server_06::pair::{Pairing, pair};
+use h7_server_06::serve::Server;
+use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::gateway::AttachRequest;
+use h7_wire::handshake::{LocalHello, dial_handshake};
+use h7_wire::link::{LinkCtx, LinkState, run_link};
+use h7_wire::testing::Collect;
+use h7_wire::transport::pipe::PipeTransport;
+use h7_wire::transport::split_endpoint;
+use h7_wire::{Transport, WireConfig};
+use prost::Message;
+use tokio::sync::mpsc;
+
+/// How long `first` waits for an answer (R7: a cold devbox).
+const ANSWER_POLLS: usize = 500;
+
+pub fn endpoint(dir: &Path) -> String {
+    if cfg!(windows) {
+        format!("pipe:h7-06-test-{}", MsgId::generate())
+    } else {
+        format!("pipe:{}", dir.join("t.sock").display())
+    }
+}
+
+pub struct Client {
+    pub me: Address,
+    to_server: mpsc::Sender<Envelope>,
+    got: Arc<Collect>,
+}
+
+impl Client {
+    pub async fn connect(
+        endpoint: &str,
+        me: Address,
+        key: Keypair,
+    ) -> Result<Client, h7_wire::WireError> {
+        let target = split_endpoint(endpoint)?.1.to_string();
+        let mut conn = PipeTransport::new(WireConfig::default().max_frame)
+            .dial(&target)
+            .await?;
+        let peer = dial_handshake(
+            &mut conn,
+            &LocalHello::client(me.clone(), Arc::new(key)),
+            Duration::from_secs(5),
+        )
+        .await?;
+        let got = Collect::new();
+        let (to_server, mut submit) = mpsc::channel(256);
+        let (g2, ctx) = (got.clone(), LinkCtx::new(me.clone(), peer));
+        tokio::spawn(async move {
+            let cfg = WireConfig::default();
+            let mut state = LinkState::new(&cfg);
+            run_link(&mut conn, &mut state, &mut submit, &*g2, &cfg, &ctx).await
+        });
+        Ok(Client { me, to_server, got })
+    }
+
+    pub async fn send(&self, kind: Kind, to: &Address, method: &str, args: Vec<u8>) -> MsgId {
+        let call = Call {
+            target: Some(Target::Method(method.into())),
+            args,
+        };
+        let env = Envelope::new(kind, self.me.clone(), to.clone(), encode(&call));
+        let id = env.id;
+        self.to_server.send(env).await.unwrap();
+        id
+    }
+
+    /// The first envelope the server sent in answer to `cause` (any kind).
+    pub async fn first(&self, cause: MsgId) -> Envelope {
+        for _ in 0..ANSWER_POLLS {
+            if let Some(e) = self
+                .got
+                .snapshot()
+                .into_iter()
+                .find(|e| e.cause == Some(cause))
+            {
+                return e;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no answer to {cause}");
+    }
+
+    /// Attaches, and waits until the gateway has answered the attach: until
+    /// then the gateway knows no session for this client, and replies routed
+    /// to it would be dropped.
+    pub async fn attach(&self, gateway: &Address) {
+        let req = AttachRequest {
+            name: "tui".into(),
+            client_version: "0.6.0".into(),
+        }
+        .encode_to_vec();
+        let id = self.send(Kind::StreamOpen, gateway, "attach", req).await;
+        let first = self.first(id).await;
+        // 1A names the chunk kind `StreamChunk` (the plan's `Kind::Chunk`).
+        assert_eq!(
+            first.kind,
+            Kind::StreamChunk,
+            "the attach was not accepted: {first:?}"
+        );
+    }
+
+    /// One call and its reply.
+    pub async fn call(&self, to: &Address, method: &str, args: Vec<u8>) -> Envelope {
+        let id = self.send(Kind::Call, to, method, args).await;
+        let answer = self.first(id).await;
+        assert_eq!(answer.kind, Kind::Reply, "{answer:?}");
+        answer
+    }
+}
+
+/// A home with one client paired at the defaults (`*`, I1), a running server,
+/// and that client linked and attached.
+pub async fn paired_server(seed: u8) -> (tempfile::TempDir, Server, Client) {
+    let home = tempfile::tempdir().unwrap();
+    let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
+    pair(
+        home.path(),
+        &Pairing::new("tui-1", &key.public().to_hex(), None, None).unwrap(),
+    )
+    .unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let server = Server::start(booted, vec![endpoint(home.path())])
+        .await
+        .unwrap();
+    let node = server.node.clone();
+    let client = Client::connect(
+        &server.endpoints[0],
+        node.child("client", "tui-1").unwrap(),
+        key,
+    )
+    .await
+    .unwrap();
+    client.attach(&node.child("gateway", "main").unwrap()).await;
+    (home, server, client)
+}
