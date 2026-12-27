@@ -31,7 +31,7 @@ use crate::ThreadError;
 use crate::approval::gate::{ApprovalHooks, NoHooks};
 use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
 use crate::budgets::LogBudgets;
-use crate::children::ThreadChildren;
+use crate::children::{Opened, ThreadChildren};
 use crate::codes;
 use crate::facts::{JsonFacts, RecordFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
@@ -255,7 +255,7 @@ pub struct ThreadActor {
     /// once instead of opening a prompt that the stop would cancel.
     pub(crate) cooling: bool,
     /// Subagents the CLI opened, created on the next drain (Task 15).
-    pub(crate) opened: Arc<Mutex<Vec<(Address, bool)>>>,
+    pub(crate) opened: Arc<Mutex<Opened>>,
     /// Spawns waiting for a free slot (memory only, Decision 7).
     pub(crate) spawns: SpawnQueue,
     /// This child already told its parent it is done (Task 15).
@@ -309,7 +309,7 @@ impl ThreadActor {
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
             cooling: false,
-            opened: Arc::new(Mutex::new(Vec::new())),
+            opened: Arc::new(Mutex::new(Opened::default())),
             spawns,
             reported: false,
             turn_done: None,
@@ -584,6 +584,8 @@ impl ThreadActor {
         }
         self.cooling = false;
         self.tap = None;
+        // Subagents opened since the last drain still get their thread.
+        self.open_mirrored(ctx).await?;
         // A turn that ended on what was read here still reports.
         if let Some(status) = self.turn_done.take() {
             self.sync_state().await?;
