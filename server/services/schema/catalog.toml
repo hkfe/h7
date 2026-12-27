@@ -51,6 +51,21 @@ description = { n = 2, type = "string", doc = "One line on what it does." }
 args_hint = { n = 3, type = "string", doc = "A short hint for its arguments; may be empty." }
 source = { n = 4, type = "string", doc = "Who offers it: builtin, plugin:<name> or skill:<provider> (any command a backend reports)." }
 
+[types.ModelEntry]
+doc = """
+One model in a provider_set event: the Model node's properties and the id
+its address ends with. The catalog service fills order from the list order."""
+
+[types.ModelEntry.fields]
+id = { n = 1, type = "string", doc = "The provider's id of the model; the last segment of its Model node." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+help = { n = 3, type = "string", doc = "One line on the model; may be empty." }
+options = { n = 4, type = "list<Option>", doc = "Its options, with no value." }
+default = { n = 5, type = "bool", doc = "Whether it is the provider's default model." }
+hidden = { n = 6, type = "bool", doc = "Whether the provider hides it from pickers." }
+images = { n = 7, type = "bool?", doc = "Whether it accepts images, when the provider says." }
+context_window = { n = 8, type = "u32?", doc = "Its context window in tokens, when the provider says." }
+
 [calls.select]
 doc = "Picks a thread's provider, model and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again."
 args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" } }
@@ -111,6 +126,47 @@ own_log), from which the replicator rebuilds catalog/main.settings on restart.""
 visibility = "replicated"
 log = true
 fields = { settings = { n = 1, type = "list<Option>" } }
+
+[events.provider_set]
+doc = """
+A provider's whole entry changed: its state, every model and every command.
+Written to the catalog service's own log; the catalog deriver replaces the
+provider's node and all its Model nodes with it."""
+visibility = "server-only"
+log = true
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" } }
+
+[events.provider_removed]
+doc = "A provider is gone; the catalog deriver removes its node and its models."
+visibility = "server-only"
+log = true
+fields = { id = { n = 1, type = "string" } }
+
+[events.plugin_commands_set]
+doc = "A plugin's whole contribution to the commands list (set_plugin_commands)."
+visibility = "server-only"
+log = true
+fields = { plugin = { n = 1, type = "string" }, commands = { n = 2, type = "list<Command>" } }
+
+[events.plugin_options_set]
+doc = "A plugin's whole contribution to the settings list (set_plugin_options), with no values."
+visibility = "server-only"
+log = true
+fields = { plugin = { n = 1, type = "string" }, options = { n = 2, type = "list<Option>" } }
+
+[events.setting_changed]
+doc = "A builtin setting's value changed (set). An empty value clears it."
+visibility = "server-only"
+log = true
+fields = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+
+[events.selected]
+doc = """
+A thread's whole selection changed (select). The catalog deriver writes it
+to the thread's Selection node."""
+visibility = "server-only"
+log = true
+fields = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string" }, model = { n = 3, type = "string" }, options = { n = 4, type = "map<string, string>" } }
 
 [errors.catalog_unknown_option]
 doc = "No option has that id."

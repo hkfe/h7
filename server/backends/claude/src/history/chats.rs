@@ -275,7 +275,7 @@ fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
 #[cfg(test)]
 mod props {
     use super::*;
-    use crate::history::fuzz::{cases, line, text};
+    use crate::history::fuzz::{line, text};
     use proptest::prelude::*;
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -291,7 +291,7 @@ mod props {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         fn a_title_is_one_short_clean_line(s in prop_oneof![text(), any::<String>()]) {
