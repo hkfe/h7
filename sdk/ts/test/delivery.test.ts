@@ -53,6 +53,26 @@ test("a reset resends everything unacked, in order", () => {
   expect(nums(out.ready(5))).toEqual([0, 2])
 })
 
+test("withdraw drops queued and in-flight envelopes by id or cause; the rest still go after a reset", () => {
+  const out = new Outbox(wireConfig({ laneWindow: 2 }))
+  const open = envelope("stream_open", me, gw, Uint8Array.of(0), gen)
+  const chunk = envelope("stream_chunk", me, gw, Uint8Array.of(1), gen, { cause: open.id })
+  const call = env(gw, 2)
+  const later = envelope("stream_open", me, gw, Uint8Array.of(3), gen)
+  for (const e of [open, chunk, call, later]) out.push(e)
+  expect(nums(out.ready(0))).toEqual([0, 1])
+  out.withdraw(new Set([idHex(open.id), idHex(later.id)]))
+  expect(out.pending).toBe(1)
+  expect(out.ack(idHex(open.id))).toBe(false)
+  out.reset()
+  expect(nums(out.ready(1))).toEqual([2])
+  expect(out.ack(idHex(call.id))).toBe(true)
+  expect(out.pending).toBe(0)
+  // A withdrawn id may be pushed again.
+  out.push(open)
+  expect(nums(out.ready(2))).toEqual([0])
+})
+
 test("the inbox acks, drops duplicates, and keeps a lane's order after a busy", () => {
   const inbox = new Inbox(wireConfig({ laneBlockTtlMs: 100 }), gen)
   let full = true

@@ -13,6 +13,7 @@ import { memPair } from "../src/wire/conn"
 import { acceptHandshake, clientHello, dialHandshake, HANDSHAKE_ADDR, nodeHello, speaksFor } from "../src/wire/handshake"
 import { HandshakeMsgSchema } from "../src/gen/pb/h7/wire/v1/link_pb"
 import { newSeed, signerFromSeed, verify } from "../src/wire/keys"
+import { fakeClock } from "../src/testing/clock"
 
 const gen = new MsgIdGen()
 const NODE = Address.parse("h7://you/laptop")
@@ -20,10 +21,15 @@ const ME = Address.parse("h7://you/laptop/client/tui-1")
 
 test("a silent server times the dialer out and closes the connection", async () => {
   const [c, s] = memPair()
-  const dial = dialHandshake(c, clientHello(ME, await signerFromSeed(newSeed())), 50, gen)
-  await expect(dial).rejects.toMatchObject({ code: "h7/sdk_timeout" })
-  // The hello arrived; then the close reached the server side.
+  const clock = fakeClock()
+  const dial = dialHandshake(c, clientHello(ME, await signerFromSeed(newSeed())), 50, gen, clock)
+  // The hello arrived; the dial waits until the timeout's moment.
   expect((await s.recv())?.to.equals(HANDSHAKE_ADDR)).toBe(true)
+  clock.advance(49)
+  expect(clock.pending).toBe(1)
+  clock.advance(1)
+  await expect(dial).rejects.toMatchObject({ code: "h7/sdk_timeout" })
+  // Then the close reached the server side.
   expect(await s.recv()).toBeUndefined()
 })
 
