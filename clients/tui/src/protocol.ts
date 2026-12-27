@@ -84,6 +84,7 @@ export type Event =
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }
   | { "kind": "goal", condition: string, state: GoalState, reason?: string }
+  | { "kind": "limits", session?: number, weekly?: number, resets_at_ms?: number, limited: boolean }
 
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
@@ -99,6 +100,7 @@ export type UiPiece =
   | { "kind": "form", key: string, title: string, fields: Array<FormField>, note?: string, rev: string }
   | { "kind": "close", key: string }
   | { "kind": "answered", ui_id: string }
+  | { "kind": "waits", count: number }
   | { "kind": "label", target: string, text: string, style?: Style }
   | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
   | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }

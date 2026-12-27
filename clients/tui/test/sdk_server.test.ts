@@ -7,7 +7,7 @@ import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
-import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
+import { LIMITS_UI, SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
@@ -164,6 +164,23 @@ test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed 
   // Back from 0, the count shows again.
   client.transport.waiting.fire(1)
   expect(waiting().at(-1)!.piece).toMatchObject({ kind: "notice" })
+})
+
+test("what waits on the server's limits is the sum over its Limits nodes, sent when it changes", async () => {
+  const { gw, ui } = await setup()
+  const waits = () => ui.filter((m) => m.ui_id === LIMITS_UI).map((m) => (m.piece.kind === "waits" ? m.piece.count : m.piece.kind))
+  const main = "h7://you/laptop/limits/main"
+  gw.set(main, "Limits", "rate_waiting", 2n)
+  gw.set(main, "Limits", "spawns_waiting", 1n)
+  gw.set(main, "Limits", "helpers_waiting", 1n)
+  await waitFor(() => waits().at(-1) === 4, "4 waiting")
+  // A count that stays the same sends nothing.
+  gw.set(main, "Limits", "hot", 3n)
+  gw.set(main, "Limits", "rate_waiting", 0n)
+  gw.set(main, "Limits", "spawns_waiting", 0n)
+  gw.set(main, "Limits", "helpers_waiting", 0n)
+  await waitFor(() => waits().at(-1) === 0, "none waiting")
+  expect(waits().filter((n, i, all) => i > 0 && n === all[i - 1])).toEqual([])
 })
 
 test("window.state is presence: the focused window's thread, typing, and the last known focus", async () => {

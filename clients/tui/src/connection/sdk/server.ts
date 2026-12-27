@@ -7,7 +7,7 @@ import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
 import type { Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -20,6 +20,8 @@ export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plug
 export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
 export const WAITING_UI = "h7:waiting"
+/** The ui_id of the Limits nodes' waits (a `waits` piece). */
+export const LIMITS_UI = "h7:limits"
 const TYPING_MS = 2_000
 
 /**
@@ -95,6 +97,8 @@ export class SdkServer implements LinkedServer {
   private stopping = false
   /** The waiting count last shown; 0 when none is. */
   private waitingShown = 0
+  /** What waits on the server's limits, as last sent to the App. */
+  private serverWaits = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
 
@@ -526,6 +530,7 @@ export class SdkServer implements LinkedServer {
         this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
       }
     }
+    this.limitsChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -645,6 +650,14 @@ export class SdkServer implements LinkedServer {
       this.waitingShown = 0
       this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "answered", ui_id: WAITING_UI } })
     }
+  }
+
+  /** The Limits nodes' waits, summed over every node this window follows: sent when the sum changes. */
+  private limitsChanged(): void {
+    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
+    if (count === this.serverWaits) return
+    this.serverWaits = count
+    this.ui({ type: "ui", ui_id: LIMITS_UI, piece: { kind: "waits", count } })
   }
 
   /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */

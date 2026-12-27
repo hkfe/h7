@@ -75,6 +75,17 @@ export const GUARD_MS = 1000
 export const CHORD_MS = 1000
 
 /** The chat text the mouse selected, as the window has it. */
+/** The account's usage limits (`thread.limits`): each window's share used, 0 to 1, when the backend reported it. */
+export interface UsageLimits {
+  /** The 5-hour window. */
+  session?: number
+  weekly?: number
+  /** When the limit that was hit resets, Unix ms; set while `limited`. */
+  resetsAtMs?: number
+  /** The backend refuses turns until the reset. */
+  limited: boolean
+}
+
 export interface Selection {
   /** The selected text; empty when nothing is selected. */
   text(): string
@@ -284,6 +295,10 @@ export class App {
   context = { used: 0, window: 0 }
   /** The chat's cost so far, in US dollars, as the CLI counts it. */
   cost = 0
+  /** The account's usage limits as the shown thread's backend last reported them. */
+  usageLimits: UsageLimits | undefined
+  /** What waits on the server's limits (rate buckets, spawns, helpers), from its Limits nodes. */
+  serverWaits = 0
   /** The chat area's scroll position. */
   scroll = new Scroll()
   /** Unfolded tools and thinking, by item index. */
@@ -1678,6 +1693,7 @@ export class App {
     this.scroll.reset()
     this.cost = 0
     this.context = { used: 0, window: 0 }
+    this.usageLimits = undefined
     this.agents.clear()
     this.agentTranscripts.clear()
     this.viewing = undefined
@@ -2073,6 +2089,9 @@ export class App {
       case "usage":
         this.turnTokens = event.output_tokens
         break
+      case "limits":
+        this.usageLimits = { session: event.session, weekly: event.weekly, resetsAtMs: event.resets_at_ms, limited: event.limited }
+        break
       case "agent":
         this.agents.set(event.agent.id, event.agent)
         break
@@ -2243,6 +2262,9 @@ export class App {
       }
       case "answered":
         this.answered(piece.ui_id)
+        break
+      case "waits":
+        this.serverWaits = piece.count
         break
       default:
         break
