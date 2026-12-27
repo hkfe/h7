@@ -63,6 +63,7 @@ fn calls_and_replies_are_typed_and_tokens_hidden() {
         Bytes::from(
             Reply {
                 result: Some(ReplyResult::Ok(ok.encode_to_vec())),
+                taint: 0,
             }
             .encode_to_vec(),
         ),
@@ -191,6 +192,7 @@ fn plain(kind: Kind, from: &str, to: &str, payload: Vec<u8>) -> Envelope {
 fn ok_reply(bytes: Vec<u8>) -> Vec<u8> {
     Reply {
         result: Some(ReplyResult::Ok(bytes)),
+        taint: 0,
     }
     .encode_to_vec()
 }

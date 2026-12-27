@@ -112,6 +112,10 @@ enum Delivery {
     /// name is the one its first slice ran under, kept in
     /// [`Scheduler::parked`].
     Resume(Thread, u64, Vec<Value>),
+    /// The first slice of a task [`queue`] began, its arguments and the
+    /// name its slices are profiled under. Its [`Hook`] is in
+    /// [`Scheduler::on_error`].
+    Begin(Thread, Vec<Value>, Option<Rc<str>>),
 }
 
 /// A parked task's park number, and the name its first slice ran under
@@ -493,19 +497,18 @@ pub(crate) fn pending(lua: &Lua) -> usize {
 
 /// The task whose slice runs now, if any. Code in a coroutine the task
 /// made runs inside that slice, so it gets the task too.
-#[allow(dead_code, reason = "used by exports, Plan 10 Task 11")]
 pub(crate) fn current(lua: &Lua) -> Option<Thread> {
     scheduler(lua).ok()?.current.borrow().clone()
 }
 
 /// The entry the next queued slice runs as: the one its task was begun
-/// under by [`start`], or an event.
+/// under by [`start`] or [`queue`], or an event.
 pub(crate) fn next_entry(lua: &Lua) -> Entry {
     let Ok(scheduler) = scheduler(lua) else {
         return Entry::Event;
     };
     let queue = scheduler.queue.borrow();
-    let Some(Delivery::Resume(task, ..)) = queue.front() else {
+    let (Some(Delivery::Resume(task, ..)) | Some(Delivery::Begin(task, ..))) = queue.front() else {
         return Entry::Event;
     };
     (scheduler
@@ -524,7 +527,7 @@ pub(crate) fn next_name(lua: &Lua) -> Option<Rc<str>> {
     let scheduler = scheduler(lua).ok()?;
     let queue = scheduler.queue.borrow();
     match queue.front()? {
-        Delivery::Start(.., name) => name.clone(),
+        Delivery::Start(.., name) | Delivery::Begin(.., name) => name.clone(),
         Delivery::Resume(task, park, _) => {
             let parked = scheduler.parked.borrow();
             let (number, name) = parked.get(&task.to_pointer())?;
@@ -576,6 +579,17 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<Slice> {
             }
             (task, true, args, name)
         }
+        Delivery::Begin(task, args, name) => {
+            // Nothing outside H7 holds the task before it starts, but a
+            // task that cannot start still answers its caller.
+            if task.status() != ThreadStatus::Resumable {
+                if let Some(on_error) = scheduler.take_hook(&task) {
+                    on_error(&dropped());
+                }
+                return Ok(Slice::Skipped);
+            }
+            (task, false, args, name)
+        }
     };
     slice(&scheduler, task, resuming, args, name)?;
     Ok(Slice::Ran)
@@ -609,6 +623,33 @@ pub(crate) fn start(
     };
     scheduler.on_error.raw_set(&task, hook)?;
     slice(&scheduler, task, false, args.into_vec(), name)
+}
+
+/// [`start`], deferred: the task's first slice runs at the next
+/// [`Vm::deliver`](super::Vm::deliver), not now, and it and every later
+/// slice run as `entry`. For a call from another VM, which must not run
+/// inside the host code that received it. `on_error` runs as for
+/// [`start`]; it is dropped unrun if the VM is unloaded first, and
+/// nothing is queued once it is.
+pub(crate) fn queue(
+    lua: &Lua,
+    task: Thread,
+    args: MultiValue,
+    entry: Entry,
+    name: Option<Rc<str>>,
+    on_error: OnError,
+) -> mlua::Result<()> {
+    let scheduler = scheduler(lua)?;
+    if scheduler.closed.get() {
+        return Ok(());
+    }
+    let hook = Hook {
+        on_error: RefCell::new(Some(on_error)),
+        entry,
+    };
+    scheduler.on_error.raw_set(&task, hook)?;
+    (scheduler.queue.borrow_mut()).push_back(Delivery::Begin(task, args.into_vec(), name));
+    Ok(())
 }
 
 /// Runs one slice of `task`, then parks it under `name` if it waited.
@@ -854,6 +895,70 @@ mod tests {
         assert_eq!(next_name(&lua).as_deref(), Some("p.Work"));
         assert_eq!(step(&lua).unwrap(), Slice::Ran);
         assert_eq!(next_entry(&lua), Entry::Event);
+    }
+
+    #[test]
+    fn a_queued_task_runs_at_the_next_delivery_as_its_entry() {
+        let lua = lua();
+        let f: Function = lua.load("return function(x) ran = x end").eval().unwrap();
+        let task = lua.create_thread(f).unwrap();
+        let name = Some(Rc::from("export:F"));
+        let args = (7).into_lua_multi(&lua).unwrap();
+        queue(&lua, task, args, Entry::Call, name, Box::new(|_| {})).unwrap();
+        let ran: Value = lua.globals().get("ran").unwrap();
+        assert_eq!(ran, Value::Nil, "nothing runs before the delivery");
+        assert_eq!(pending(&lua), 1);
+        assert_eq!(next_entry(&lua), Entry::Call);
+        assert_eq!(next_name(&lua).as_deref(), Some("export:F"));
+        assert!(!next_host(&lua));
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
+        let ran: i64 = lua.globals().get("ran").unwrap();
+        assert_eq!(ran, 7);
+        assert_eq!(next_entry(&lua), Entry::Event);
+    }
+
+    #[test]
+    fn a_queued_task_runs_its_on_error_when_it_fails_or_is_dropped() {
+        let lua = lua();
+        let a = Signal::new(&lua).unwrap();
+        lua.globals().set("a", a.clone()).unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        for source in [
+            "return function() error('boom') end",
+            "return function() a:Wait() end",
+        ] {
+            let f: Function = lua.load(source).eval().unwrap();
+            let task = lua.create_thread(f).unwrap();
+            let mine = Rc::clone(&seen);
+            let on_error: OnError = Box::new(move |err| mine.borrow_mut().push(err.to_string()));
+            queue(&lua, task, MultiValue::new(), Entry::Call, None, on_error).unwrap();
+        }
+        assert!(step(&lua).is_err());
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
+        assert_eq!(parked(&lua), 1);
+        a.close();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[0].contains("boom"));
+        assert!(seen[1].contains("dropped"));
+    }
+
+    #[test]
+    fn nothing_is_queued_after_unload() {
+        let lua = lua();
+        unload(&lua);
+        let f: Function = lua.load("return function() end").eval().unwrap();
+        let task = lua.create_thread(f).unwrap();
+        queue(
+            &lua,
+            task,
+            MultiValue::new(),
+            Entry::Call,
+            None,
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        assert_eq!(pending(&lua), 0);
     }
 
     #[test]

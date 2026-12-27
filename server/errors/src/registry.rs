@@ -189,6 +189,40 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "An actor sent a client a local value the server cannot encode. It is a bug in H7.",
     },
     ErrorSpec {
+        code: Code::new("h7/svc_call_failed"),
+        title: "A service could not reach another actor",
+        next: "try again; if it keeps failing, see /log",
+        doc: "A service's call to another actor could not be sent, or the answer was lost \
+              when the service restarted.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_call_timeout"),
+        title: "Another actor did not answer in time",
+        next: "try again later; the actor may be busy",
+        doc: "A service waited longer than its call timeout (30 s by default) for another \
+              actor's answer, or its own method ran longer than its method timeout.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_busy"),
+        title: "A service has too many calls waiting",
+        next: "try again later; the service is busy",
+        doc: "A service had as many calls waiting for a free slot as its backlog holds, \
+              so it answered this one instead of queueing it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_log_too_long"),
+        title: "A service's own log is longer than it reads at once",
+        next: "report it; the service should keep a derived index instead",
+        doc: "A service folded its own log and found more entries than its limit.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_no_outbound"),
+        title: "This service cannot call other actors here",
+        next: "run it under the kernel",
+        doc: "A service ran without a kernel (in a test or a tool) and tried to call another \
+              actor.",
+    },
+    ErrorSpec {
         code: REGISTRY_INVALID,
         title: "Two errors share a code",
         next: "rename one in the schema and regenerate",
@@ -483,6 +517,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "fix the sender: this is a bug, run /log for details",
         doc: "A reply or stream message names a cause the Warden never admitted between these \
               actors.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unknown_event"),
+        title: "No such event",
+        next: "check the service docs",
+        doc: "A subscription named an event the service does not declare in its schema.",
     },
     ErrorSpec {
         code: Code::new("h7/workspace_unknown"),
@@ -948,14 +988,9 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "H7 refuses a vault other users can read.",
     },
     // Gateway codes that never leave the server (gateway/src/error.rs CODES;
-    // h7/busy is above). The client-visible gateway and prompt codes are
-    // declared in server/services/schema/gateway.toml.
-    ErrorSpec {
-        code: Code::new("h7/gateway_bad_request"),
-        title: "The client sent something the server does not understand",
-        next: "update the client: it sent something this server does not understand",
-        doc: "A request could not be decoded or is not valid here.",
-    },
+    // h7/busy is above). The client-visible gateway and prompt codes
+    // (bad_request, refused and session_failed among them) are declared in
+    // server/services/schema/gateway.toml.
     ErrorSpec {
         code: Code::new("h7/gateway_client_gone"),
         title: "The client is not connected",
@@ -967,18 +1002,6 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "The gateway could not make a client grant",
         next: "the gateway could not mint the client grant; check server.log",
         doc: "Minting the grant for a client failed.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_refused"),
-        title: "The warden refused it",
-        next: "see the warden's code for what the grant lacks",
-        doc: "A refusal with no warden code to forward.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_session_failed"),
-        title: "A client session failed",
-        next: "the client reconnects and resumes; send server.log if it repeats",
-        doc: "A client session broke.",
     },
     // The kernel's actor notices (h7_kernel::notice::codes; the next
     // steps are copied from h7_kernel::notice::next_step, Plan 1B Task 2).
@@ -1116,10 +1139,38 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "h7:GetService names a service the plugin's manifest does not list.",
     },
     ErrorSpec {
+        code: Code::new("h7/stream_overrun"),
+        title: "A plugin did not keep up with a stream",
+        next: "read the stream with Next in a loop while it is open",
+        doc: "The plugin left a stream's queue full, so H7 closed the stream and told the service to stop. Nothing is retried.",
+    },
+    ErrorSpec {
         code: Code::new("h7/unavailable"),
         title: "The service exists but this build has no host for it",
         next: "update H7, or use another service",
         doc: "The schema declares the service, but this H7 build does not serve it yet.",
+    },
+    // The plugin host's manifest codes (h7_plugins_host::manifest).
+    ErrorSpec {
+        code: Code::new("h7/runs_parked"),
+        title: "runs = \"with-thread\" is not built yet: the plugin runs at home",
+        next: "remove runs, or keep it: the plugin works the same in 0.6.0",
+        doc: "The manifest asks to run the plugin with each thread; 0.6.0 runs every plugin at \
+              home, so the key changes nothing yet.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/manifest_invalid"),
+        title: "A plugin's plugin.toml is not valid, so the plugin is not loaded",
+        next: "fix the key the problem names; h7 plugin check <folder> lists every problem",
+        doc: "The plugin's manifest has an error (an unknown key, a wrong type or a bad value), \
+              so H7 does not load the plugin.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/needs_migrate"),
+        title: "A plugin is plugin API v1 code, which this H7 does not load",
+        next: "this H7 loads plugin API v2 only; port the plugin to schema = 3",
+        doc: "The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 \
+              plugins.",
     },
     // The thread system's codes (h7_threads::codes; Plan 9). h7/thread_exists
     // is declared by the thread service schema (thread.toml), so it is not here.
