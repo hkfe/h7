@@ -49,7 +49,7 @@ fn a_surface_posts_its_tree_once_and_again_only_when_it_changes() {
         .exec()
     })
     .unwrap();
-    assert_eq!(vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap(), 1);
+    assert_eq!(vm.run(Entry::Render, ui::flush).unwrap(), 1);
     let got = views(&mut rx);
     let ViewUpdate {
         surface,
@@ -57,10 +57,7 @@ fn a_surface_posts_its_tree_once_and_again_only_when_it_changes() {
         place,
         order,
         tree,
-    } = &got[0]
-    else {
-        panic!()
-    };
+    } = &got[0];
     assert_eq!(
         (surface.as_str(), title.as_str(), place.as_str(), *order),
         ("branch", "Branch", "status", 10.0)
@@ -68,17 +65,15 @@ fn a_surface_posts_its_tree_once_and_again_only_when_it_changes() {
     assert_eq!(tree.as_ref().unwrap()["t"], "text");
     assert_eq!(tree.as_ref().unwrap()["p"]["text"], "main");
     assert_eq!(
-        vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap(),
+        vm.run(Entry::Render, ui::flush).unwrap(),
         0,
         "nothing changed"
     );
     vm.run(Entry::Event, |lua| lua.load("Name:Set('dev')").exec())
         .unwrap();
-    assert_eq!(vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap(), 1);
+    assert_eq!(vm.run(Entry::Render, ui::flush).unwrap(), 1);
     let got = views(&mut rx);
-    let ViewUpdate { tree, .. } = &got[0] else {
-        panic!()
-    };
+    let ViewUpdate { tree, .. } = &got[0];
     assert_eq!(tree.as_ref().unwrap()["p"]["text"], "dev");
 }
 
@@ -89,11 +84,11 @@ fn removing_a_surface_posts_none() {
         local UI = h7:GetService("UI")
         S = UI:Surface({ Id = "x", Title = "X", Place = "panel", Render = function() return UI.Text({ Text = "a" }) end })
     "#).exec()).unwrap();
-    vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap();
+    vm.run(Entry::Render, ui::flush).unwrap();
     views(&mut rx);
     vm.run(Entry::Event, |lua| lua.load("S:Remove()").exec())
         .unwrap();
-    vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap();
+    vm.run(Entry::Render, ui::flush).unwrap();
     let got = views(&mut rx);
     assert!(matches!(&got[0], ViewUpdate { surface, tree: None, .. } if surface == "x"));
 }
@@ -129,7 +124,7 @@ fn an_action_runs_the_nodes_handler() {
         .exec()
     })
     .unwrap();
-    vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap();
+    vm.run(Entry::Render, ui::flush).unwrap();
     vm.run(Entry::Event, |lua| {
         ui::act(lua, "b", "", "activate", serde_json::Value::Null)
     })
@@ -191,7 +186,7 @@ fn clear_forgets_every_surface() {
         local UI = h7:GetService("UI")
         UI:Surface({ Id = "a", Title = "A", Place = "panel", Render = function() return UI.Text({ Text = "a" }) end })
     "#).exec()).unwrap();
-    vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap();
+    vm.run(Entry::Render, ui::flush).unwrap();
     assert_eq!(
         vm.run(Entry::Event, |lua| Ok(ui::clear(lua))).unwrap(),
         ["a"]
@@ -222,7 +217,7 @@ fn load(vm: &mut Vm, src: &str) {
 }
 
 fn flush(vm: &mut Vm) -> Result<usize, Fault> {
-    vm.run(Entry::Render, |lua| ui::flush(lua))
+    vm.run(Entry::Render, ui::flush)
 }
 
 fn bad_argument(vm: &mut Vm, src: &str) {
@@ -281,10 +276,7 @@ fn replacing_a_surface_with_a_new_place_sends_it_even_when_the_tree_is_the_same(
         place,
         order,
         tree,
-    } = &got[0]
-    else {
-        panic!()
-    };
+    } = &got[0];
     assert_eq!(
         (surface.as_str(), title.as_str(), place.as_str(), *order),
         ("x", "Y", "panel", 3.0)
@@ -585,7 +577,7 @@ fn a_flush_with_no_change_renders_nothing_and_refresh_renders_again() {
     assert_eq!(vm.run(Entry::Event, |lua| Ok(ui::pending(lua))).unwrap(), 1);
     assert_eq!(flush(&mut vm).unwrap(), 0, "same tree: nothing sent");
     assert_eq!(renders(&mut vm), 2);
-    assert!(views(&mut rx).is_empty());
+    assert_eq!(views(&mut rx).len(), 1, "only the first draw went out");
 }
 
 #[test]
