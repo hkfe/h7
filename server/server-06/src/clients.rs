@@ -3,7 +3,7 @@
 //! whatever is routed to a client address goes back through the gateway.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -87,7 +87,7 @@ fn send_error(err: SendError) -> GatewayError {
 /// the gateway (Warden check here) or the router (Warden check at its gate).
 /// A refusal is answered with its code, never dropped.
 pub struct ToGateway {
-    gw: OnceLock<(Gateway, GatewayClassify, Address)>,
+    gw: RwLock<Option<(Gateway, GatewayClassify, Address)>>,
     warden: Arc<Warden>,
     grants: Arc<ClientGrants>,
     router: Router,
@@ -107,7 +107,7 @@ impl ToGateway {
         clock: Clock,
     ) -> ToGateway {
         ToGateway {
-            gw: OnceLock::new(),
+            gw: RwLock::new(None),
             warden,
             grants,
             router,
@@ -116,10 +116,28 @@ impl ToGateway {
         }
     }
 
-    /// `address`: the gateway's own (`GatewayConfig::address`).
+    /// `address`: the gateway's own (`GatewayConfig::address`). The first
+    /// gateway set wins; `false` if one was already set.
     pub fn set_gateway(&self, gw: Gateway, address: Address) -> bool {
+        let mut slot = self.gw.write().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return false;
+        }
         let classify = gw.classify();
-        self.gw.set((gw, classify, address)).is_ok()
+        *slot = Some((gw, classify, address));
+        true
+    }
+
+    /// Drops the gateway (at shutdown): it holds the client link, which
+    /// holds the wire node, which holds this, so without it none is freed.
+    /// Envelopes delivered after this wait as if the gateway were not set.
+    pub fn detach(&self) {
+        let gone = self
+            .gw
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(gone);
     }
 
     fn refuse(&self, env: &Envelope, err: &GatewayError) {
@@ -133,7 +151,8 @@ impl ToGateway {
 
 impl Deliver for ToGateway {
     fn try_deliver(&self, env: Envelope) -> Result<(), Refused> {
-        let Some((gw, classify, address)) = self.gw.get() else {
+        let slot = self.gw.read().unwrap_or_else(PoisonError::into_inner);
+        let Some((gw, classify, address)) = slot.as_ref() else {
             return Err(Refused {
                 env,
                 retry_after: NOT_READY,
@@ -194,10 +213,11 @@ impl Deliver for ToGateway {
     }
 }
 
-/// The gateway's `ClientLink` over the wire node. Down until `set_node`.
+/// The gateway's `ClientLink` over the wire node. Down until `set_node`
+/// and after `detach`.
 #[derive(Default)]
 pub struct ToClients {
-    node: OnceLock<WireNode>,
+    node: RwLock<Option<WireNode>>,
 }
 
 impl ToClients {
@@ -208,13 +228,30 @@ impl ToClients {
 
     /// Sets the node once; `false` if one was already set.
     pub fn set_node(&self, node: WireNode) -> bool {
-        self.node.set(node).is_ok()
+        let mut slot = self.node.write().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(node);
+        true
+    }
+
+    /// Drops the wire node (at shutdown), which breaks the cycle wire node
+    /// -> `ToGateway` -> this. Every later send is `LinkError::Down`.
+    pub fn detach(&self) {
+        let gone = self
+            .node
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(gone);
     }
 }
 
 impl ClientLink for ToClients {
     fn send(&self, env: Envelope) -> Result<(), LinkError> {
-        let Some(node) = self.node.get() else {
+        let slot = self.node.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(node) = slot.as_ref() else {
             return Err(LinkError::Down);
         };
         node.send(env).map_err(|e| match e {

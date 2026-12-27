@@ -2044,6 +2044,7 @@ dependencies = [
 name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "bytes",
  "h7-commands",
  "h7-config",
@@ -2064,6 +2065,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "tracing",
 ]
