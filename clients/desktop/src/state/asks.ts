@@ -1,6 +1,7 @@
 // The user's answers, on their way to h7-server: to the cards of the thread
 // shown (./cards.ts), to the server's question whether to trust a folder,
-// and the thread's mode. It is what the TUI App's approvals, questions and
+// and the thread's mode. On H7 0.6 the modes are the server's: the mode
+// Option of the thread's model in the catalog, set with `catalog.select`. It is what the TUI App's approvals, questions and
 // pick-lists do (clients/tui/src/state/app.ts), without the keys.
 //
 // The Rust core checks each answer, and asks in a system dialog before what
@@ -68,16 +69,35 @@ export interface TrustPick extends Sent {
   options: readonly { label: string; description?: string; current?: boolean }[]
 }
 
-/** The modes the page may set; never the one without approvals. */
+/** The modes the page may set on the 0.5 link; never the one without approvals. */
 export const MODES = ["default", "plan", "acceptEdits", "auto"] as const
 export type Mode = (typeof MODES)[number]
 
-/** Those the core asks about in a system dialog. */
-const LOOSER: readonly Mode[] = ["acceptEdits", "auto"]
+/** Those the core asks about in a system dialog (the 0.5 link). */
+const LOOSER: readonly string[] = ["acceptEdits", "auto"]
+
+/** The model Option a thread's mode is on H7 0.6 (the SDK's `ui.pick_mode` target). */
+const MODE_OPTION = "mode"
+
+/** The one mode no window sets: without approvals. The core refuses it too. */
+const UNGUARDED = "bypasspermissions"
+
+/** A mode the server lists (H7 0.6), in its words. */
+export interface ModeChoice {
+  value: string
+  label: string
+  help: string
+}
+
+/** A thread's modes on H7 0.6: what it has, and what it can be given. */
+export interface CatalogModes {
+  current: string | undefined
+  choices: readonly ModeChoice[]
+}
 
 export interface ModeChange extends Sent {
   /** The mode asked for last. */
-  to?: Mode
+  to?: string
 }
 
 const NEW: Answering = { stage: "open", shows: "options", choice: 0, reason: "", edits: new Map() }
@@ -95,7 +115,7 @@ export class Asks {
   private readonly keys = new WeakMap<Card, string>()
   private changes: { session: string; change: ModeChange } | undefined
   /** The mode each thread was given last, until it shows: the server takes it before Claude does. */
-  private readonly given = new Map<string, Mode>()
+  private readonly given = new Map<string, string>()
   /** When what is in front came into sight, and when a character was typed last. */
   private shownAt = Number.NEGATIVE_INFINITY
   private typedAt = Number.NEGATIVE_INFINITY
@@ -115,6 +135,8 @@ export class Asks {
       const gone = this.prune()
       if (this.look() || gone) this.watch.changed()
     })
+    // The modes listed, and the one a thread has, are the catalog's on 0.6.
+    link.onCatalog?.(() => this.watch.changed())
   }
 
   /**
@@ -393,11 +415,28 @@ export class Asks {
     return this.changes?.session === this.session.info?.session_id ? (this.changes?.change ?? NO_CHANGE) : NO_CHANGE
   }
 
+  /**
+   * The shown thread's modes as the server lists them (H7 0.6): the mode
+   * Option of its model, never the one without approvals. None on the 0.5
+   * link, whose modes are MODES; no choices when the model has no modes.
+   */
+  catalogModes(): CatalogModes | undefined {
+    const { catalog } = this.link
+    if (!catalog) return undefined
+    const thread = this.session.info?.session_id
+    const option = thread === undefined ? undefined : catalog.effortOptions(thread).find((o) => o.id === MODE_OPTION && o.enabled)
+    if (!option) return { current: undefined, choices: [] }
+    const choices = option.choices.filter((c) => c.value.toLowerCase() !== UNGUARDED).map((c) => ({ value: c.value, label: c.label || c.value, help: c.help }))
+    return { current: option.value ?? option.default, choices }
+  }
+
   /** Sets the thread's mode. The new one shows once the server says it. */
-  setMode(to: Mode) {
+  setMode(to: string) {
     const info = this.session.info
     if (!info || this.mode.stage !== "open") return
     const session = info.session_id
+    const listed = this.catalogModes()
+    if (listed) return this.selectMode(session, to, listed)
     // A change that was taken may not show yet: choosing the mode shown takes that back.
     if (info.mode === to && !this.given.has(session)) return
     const put = (change: ModeChange) => {
@@ -420,6 +459,28 @@ export class Asks {
         else this.given.set(session, to)
         done()
       },
+      (error: Error) => done(refusal(error)),
+    )
+  }
+
+  /** Sets the mode with `catalog.select` (H7 0.6): only one the server lists, and it shows once the catalog says it. */
+  private selectMode(session: string, to: string, listed: CatalogModes) {
+    if (listed.current === to || !listed.choices.some((c) => c.value === to)) return
+    const put = (change: ModeChange) => {
+      this.changes = { session, change }
+      this.watch.changed()
+    }
+    const why = this.notNow()
+    if (why) return put({ to, stage: "open", said: why })
+    const sent: ModeChange = { to, stage: "sending" }
+    put(sent)
+    const done = (said?: Refusal) => {
+      if (this.changes?.change === sent) put({ to, stage: "open", said })
+    }
+    const { select } = this.link
+    if (!select) return done(refusal(new Error("the server takes no mode")))
+    select.call(this.link, session, { options: { [MODE_OPTION]: to } }).then(
+      () => done(),
       (error: Error) => done(refusal(error)),
     )
   }

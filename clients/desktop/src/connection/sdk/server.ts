@@ -180,6 +180,11 @@ export class SdkServer implements ServerLink {
     )
   }
 
+  /** The catalog changed: a list or a thread's selection. */
+  onCatalog(handler: () => void): void {
+    this.stops.push(this.catalogTree.replica.changed.connect(() => handler()))
+  }
+
   /** catalog.select: a pick from the catalog's lists for `thread`. */
   select(thread: string, pick: CatalogPick): Promise<void> {
     return this.ports.select({ thread, ...pick })

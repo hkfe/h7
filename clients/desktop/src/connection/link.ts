@@ -78,6 +78,8 @@ export interface ServerLink {
   readonly catalog?: Catalog
   /** H7 0.6: a thread's provider, model or model options picked (`catalog.select`). */
   select?(thread: string, pick: CatalogPick): Promise<void>
+  /** H7 0.6: the catalog changed. */
+  onCatalog?(handler: () => void): void
 }
 
 /** An error no retry fixes: another version of the server answers. */
