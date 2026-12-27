@@ -10,13 +10,12 @@ import type { Image } from "./attach"
 type Chip = { label: string; text?: string; image?: Image }
 
 /**
- * A message kept for recall; `picked`: the `/` menu pick it was sent with;
- * `draft`: what it was taken or kept from; `kept`: a draft that was not
+ * A message kept for recall; `draft`: what it was taken or kept from; `kept`: a draft that was not
  * sent (see `keep`), never trimmed away; `was`: once its images are
  * dropped (and `draft` with them), which draft and line it came from, so
  * that the message is still known if its send fails (see `forget`).
  */
-type Sent = { text: string; chips: Chip[]; picked?: string; draft?: Draft; kept?: boolean; was?: { self: object; line?: object } }
+type Sent = { text: string; chips: Chip[]; draft?: Draft; kept?: boolean; was?: { self: object; line?: object } }
 
 /** What the composer holds, to put back later: its text, cursor and chips. */
 export interface Draft {
@@ -82,10 +81,10 @@ function lineOf(draft: Draft): object {
 }
 
 /**
- * The message recalled when each draft was saved, and its `/` menu pick:
- * `restore` puts them back. `unedited`: it showed that message as it was.
+ * The message recalled when each draft was saved: `restore` puts it
+ * back. `unedited`: it showed that message as it was.
  */
-const recalls = new WeakMap<Draft, { entry?: Sent; pick?: string; unedited?: boolean }>()
+const recalls = new WeakMap<Draft, { entry?: Sent; unedited?: boolean }>()
 
 /** A recalled message as a draft, to compare. */
 const asDraft = (entry: Sent): Draft => ({ text: entry.text, cursor: 0, pastes: entry.chips })
@@ -155,14 +154,12 @@ export class Composer {
   private _text = ""
   /** Offset of the cursor in `text` (UTF-16 units, on a code point boundary). */
   private cursor = 0
-  /** Messages sent, oldest first, for Up/Down recall, with their chips and `/` menu pick (see `recalledPick`). */
+  /** Messages sent, oldest first, for Up/Down recall, with their chips. */
   private sent: Sent[] = []
   /** Position in `sent` while recalling. */
   private recall: number | undefined
   /** The message last recalled, while the input holds it, edited or not (see `recalledKept`). */
   private recalled: Sent | undefined
-  /** Its `/` menu pick, kept while its command is (see `recalledPick`). */
-  private recallPick: string | undefined
   /** Large pastes and images: the placeholder in `text` and what it stands for. */
   private pastes: Chip[] = []
   /** The line of the draft `restore` put back, while the input comes from it. */
@@ -184,8 +181,8 @@ export class Composer {
   }
 
   /**
-   * Replaces the text. The same text again (a `/` menu pick of the command
-   * it holds) is still the draft it was: a failed send put back and sent
+   * Replaces the text. The same text again (the `/` menu's row of the
+   * command it holds) is still the draft it was: a failed send put back and sent
    * so again is one message in recall, and a kept draft recalled and sent
    * so is sent (see `recalledKept`).
    */
@@ -196,7 +193,6 @@ export class Composer {
     this.cursor = text.length
     this.recall = undefined
     this.recalled = same ? entry : undefined
-    this.recallPick = undefined
     this.pastes = []
     if (!same) this.origin = undefined
   }
@@ -210,8 +206,7 @@ export class Composer {
     const draft = { text: this._text, cursor: this.cursor, pastes: [...this.pastes] }
     if (this.origin) lines.set(draft, this.origin)
     const entry = this.recall === undefined ? this.recalled : this.sent[this.recall]
-    const pick = this.recalledPick()
-    if (entry || pick !== undefined) recalls.set(draft, { entry, pick, ...(this.recall !== undefined ? { unedited: true } : {}) })
+    if (entry) recalls.set(draft, { entry, ...(this.recall !== undefined ? { unedited: true } : {}) })
     return draft
   }
 
@@ -226,7 +221,7 @@ export class Composer {
 
   /**
    * Puts back what `save` took: the message it was recalled from too, if
-   * still kept for recall, and its pick. `asWas`: a sent message it showed
+   * still kept for recall. `asWas`: a sent message it showed
    * unedited is shown so again, still history and not a draft.
    */
   restore(draft: Draft, asWas = false) {
@@ -235,7 +230,6 @@ export class Composer {
     this.cursor = Math.min(draft.cursor, draft.text.length)
     this.recall = undefined
     this.recalled = was?.entry && this.sent.includes(was.entry) ? was.entry : undefined
-    this.recallPick = was?.pick
     this.pastes = [...draft.pastes]
     this.origin = lineOf(draft)
     const at = asWas && was?.unedited && this.recalled ? this.sent.indexOf(this.recalled) : -1
@@ -254,11 +248,11 @@ export class Composer {
   /**
    * Takes the message out: its text with pastes put back (an image's
    * `[Image #N]` stays, for Claude to refer to), and its images in the
-   * order they appear. It is remembered, chips and all, for recall, with
-   * `picked`, the `/` menu pick it goes with; `draft`: what `save` took
-   * of it, the one to `keep` if the message is not sent after all.
+   * order they appear. It is remembered, chips and all, for recall;
+   * `draft`: what `save` took of it, the one to `keep` if the message is
+   * not sent after all.
    */
-  takeMessage(picked?: string, draft = this.save()): { text: string; images: Image[] } {
+  takeMessage(draft = this.save()): { text: string; images: Image[] } {
     const { text, images } = this.message()
     const present = this.pastes.filter((p) => this._text.includes(p.label))
     // A kept draft sent (recalled with Up): it is a sent message now, not
@@ -271,12 +265,11 @@ export class Composer {
     // it is that message, not the ones before it.
     lines.set(draft, {})
     recalls.delete(draft)
-    if (text.trim().length > 0) this.remember({ text: this._text, chips: present, picked, draft })
+    if (text.trim().length > 0) this.remember({ text: this._text, chips: present, draft })
     this._text = ""
     this.cursor = 0
     this.recall = undefined
     this.recalled = undefined
-    this.recallPick = undefined
     this.pastes = []
     this.origin = undefined
     return { text, images }
@@ -289,12 +282,12 @@ export class Composer {
    * brings it back, images too, however many are sent after it. A message
    * being recalled stays in the input, still recalled.
    */
-  keep(draft: Draft, picked?: string) {
+  keep(draft: Draft) {
     if (draft.text.trim().length === 0) return
     const chips = draft.pastes.filter((p) => draft.text.includes(p.label))
     const recalled = this.recall === undefined ? undefined : this.sent[this.recall]
     this.forget(draft)
-    this.remember({ text: draft.text, chips, picked, draft, kept: true })
+    this.remember({ text: draft.text, chips, draft, kept: true })
     // The one last recalled was this draft's entry: it is the new one now.
     if (this.recalled && !this.sent.includes(this.recalled)) this.recalled = this.sent[this.sent.length - 1]
     if (!recalled) return
@@ -334,21 +327,6 @@ export class Composer {
     this.sent = this.sent.filter((e) => (e.draft ? !same(e.draft) : !e.was || !was(e.was, e.text)))
   }
 
-  /**
-   * The `/` menu pick of the sent message recalled, if any: kept while it
-   * is edited (arguments typed after the command), as long as it still
-   * starts with the command picked.
-   */
-  recalledPick(): string | undefined {
-    if (this.recall !== undefined) return this.sent[this.recall]?.picked
-    return this.recallPick
-  }
-
-  /** The recalled message's pick no longer holds: the user moved the `/` menu's highlight. */
-  dropPick() {
-    this.recallPick = undefined
-  }
-
   /** The draft kept (see `keep`) that the input holds, recalled with its text as it was, if any. */
   recalledKept(): Draft | undefined {
     return this.recalledEntry()?.draft
@@ -360,10 +338,9 @@ export class Composer {
     return entry?.kept && sameDraft(asDraft(entry), { text: this._text, cursor: this.cursor, pastes: this.pastes }) ? entry : undefined
   }
 
-  /** An edit: the text is no longer the recalled message's; its pick goes once its command does. */
+  /** An edit: the text is no longer the recalled message's. */
   private edited() {
     this.recall = undefined
-    if (this.recallPick !== undefined && this.command() !== this.recallPick) this.recallPick = undefined
   }
 
   /** The `/command` the message starts with, pasted text put back, if it does. */
@@ -579,7 +556,6 @@ export class Composer {
     this.recall = next
     const entry = next === undefined ? undefined : this.sent[next]!
     this.recalled = entry
-    this.recallPick = entry?.picked
     // A kept draft recalled: one saved from it is that draft, the same message
     // still, so keeping that one again drops this entry (see `forget`).
     this.origin = entry?.kept && entry.draft ? lineOf(entry.draft) : undefined

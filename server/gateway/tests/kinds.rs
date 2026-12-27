@@ -24,8 +24,11 @@ fn a(s: &str) -> Address {
     s.parse().unwrap()
 }
 
+/// Every node of every service has a node type, and the gateway's
+/// lifetime rule holds: the tree is rebuilt from the logs, so every node
+/// is Derived, except client, which lives only as long as its session.
 #[test]
-fn the_schema_node_types_are_generated() {
+fn every_schema_node_has_a_node_type() {
     let t = node_types().unwrap();
     assert_eq!(
         t.iter().count(),
@@ -35,38 +38,71 @@ fn the_schema_node_types_are_generated() {
     for n in registry::NODES {
         assert!(t.for_name(n.node).is_some(), "{} is missing", n.node);
     }
-    let thread = t.for_kind("thread").unwrap();
-    assert_eq!(thread.name, "Thread");
-    let sid = thread.prop("session_id").unwrap();
-    assert_eq!(sid.visibility, Visibility::ServerOnly);
-    assert!(thread.prop("tokens").unwrap().coalesce);
-    assert_eq!(thread.prop("updated_ms").unwrap().kind, ValueKind::Time);
     assert_eq!(t.for_kind("client").unwrap().lifetime, Lifetime::Ephemeral);
-    assert_eq!(
-        t.for_kind("prompt").unwrap().prop("choices").unwrap().kind,
-        ValueKind::List
-    );
-    assert_eq!(
-        t.for_kind("limits").unwrap().prop("rate").unwrap().kind,
-        ValueKind::Any
-    );
-    assert_eq!(t.for_kind("agent").unwrap().lifetime, Lifetime::Derived);
     for n in t.iter().filter(|n| n.kind != "client") {
         assert_eq!(n.lifetime, Lifetime::Derived, "{} is not derived", n.name);
     }
-    assert_eq!(
-        t.for_addr(&a("h7://you/laptop/thread/1/agent/2/agent/3"))
-            .unwrap()
-            .name,
-        "Agent",
-        "a path is an address suffix"
-    );
+}
+
+/// The gateway's build.rs turns schema props into node types. A prop is
+/// server-only when it says so, else it takes its node's visibility, and
+/// its coalesce flag passes through, and a dynamic `tree.Value` prop takes
+/// any kind of value. A wrong visibility sends server-only data
+/// (Thread.session_id) to every client; a wrong kind on a dynamic prop
+/// makes the deriver refuse its writes.
+#[test]
+fn every_schema_prop_keeps_its_visibility_coalesce_and_dynamic_kind_in_the_tree() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../services/schema");
+    let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
+    let t = node_types().unwrap();
+    let to_tree = |v: h7_services_gen::model::Visibility| match v {
+        h7_services_gen::model::Visibility::Replicated => Visibility::Replicated,
+        h7_services_gen::model::Visibility::ServerOnly => Visibility::ServerOnly,
+    };
+    let is_dynamic = |ty: &h7_services_gen::types::TypeRef| {
+        matches!(ty, h7_services_gen::types::TypeRef::Named { service, name }
+            if service.as_deref() == Some("tree") && name == "Value")
+    };
+    let (mut server_only, mut coalesced, mut dynamic) = (0, 0, 0);
+    for svc in &ir.services {
+        for node in &svc.nodes {
+            let ty = t
+                .for_name(&node.name)
+                .unwrap_or_else(|| panic!("{} has no node type", node.name));
+            assert_eq!(ty.visibility, to_tree(node.visibility), "{}", node.name);
+            let msg = svc.message(&node.message).unwrap();
+            assert_eq!(ty.props.len(), msg.fields.len(), "{}", node.name);
+            for f in &msg.fields {
+                let p = ty
+                    .prop(&f.name)
+                    .unwrap_or_else(|| panic!("{}.{} is missing", node.name, f.name));
+                let want = to_tree(f.visibility.unwrap_or(node.visibility));
+                assert_eq!(p.visibility, want, "{}.{} visibility", node.name, f.name);
+                assert_eq!(p.coalesce, f.coalesce, "{}.{} coalesce", node.name, f.name);
+                if is_dynamic(&f.ty.ty) {
+                    assert_eq!(p.kind, ValueKind::Any, "{}.{} kind", node.name, f.name);
+                    dynamic += 1;
+                }
+                server_only += usize::from(want == Visibility::ServerOnly);
+                coalesced += usize::from(f.coalesce);
+            }
+        }
+    }
+    // The schema has each kind of prop, so every rule is exercised.
+    assert!(server_only > 0 && coalesced > 0 && dynamic > 0);
+}
+
+/// The deriver's name is hashed into the tree's rules. A checkpoint with
+/// other rules is dropped, so a changed name rebuilds the whole tree at
+/// startup and invalidates every client mark.
+#[test]
+fn the_tree_kinds_identity_never_changes() {
+    assert_eq!(TreeKinds.name(), "h7_gateway::kinds::TreeKinds");
 }
 
 #[test]
 fn the_tree_kinds_are_plan_5_log_kinds() {
     assert_eq!(TreeKinds.kinds(), &KINDS[..]);
-    assert_eq!(TreeKinds.name(), "h7_gateway::kinds::TreeKinds");
     for k in KINDS {
         let e =
             registry::event_by_log_kind(k).unwrap_or_else(|| panic!("{k} is not a logged event"));
