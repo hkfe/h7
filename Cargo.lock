@@ -1543,6 +1543,7 @@ dependencies = [
  "h7-acp",
  "h7-backend",
  "h7-backend-contract",
+ "h7-test-support",
  "proptest",
  "serde_json",
 ]
@@ -1569,8 +1570,11 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
+ "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
+ "h7-claude",
+ "h7-test-support",
  "loom",
  "proptest",
  "serde",
@@ -2164,6 +2168,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-notices"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "h7-test-support"
 version = "0.5.0"
 dependencies = [
@@ -2184,6 +2202,7 @@ dependencies = [
  "h7-errors",
  "h7-identity",
  "h7-kernel",
+ "h7-placement",
  "h7-services-api",
  "h7-statetree",
  "h7-store",
