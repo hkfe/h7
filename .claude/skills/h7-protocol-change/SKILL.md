@@ -34,7 +34,7 @@ description: Change H7's client-server protocol (protocol/rust, h7-protocol) wit
 2. `protocol/CHANGES.md`: one line per change under its protocol.
 3. The TypeScript: add new types to the list in `protocol/rust/src/ts.rs`,
    then `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`
-   rewrites `clients/tui/src/protocol.ts`. Commit it: a test fails when
+   rewrites `clients/tui/src/protocol.ts` and `clients/desktop/src/protocol.ts`. Commit it: a test fails when
    it is stale.
 4. `protocol/rust/tests/round_trip.rs`: the new shape both ways, and an
    old message without it still parses.

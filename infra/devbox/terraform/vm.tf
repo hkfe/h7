@@ -82,11 +82,19 @@ resource "azurerm_linux_virtual_machine" "box" {
 # /srv/devbox (infra/devbox/nixos/modules/storage.nix). Raising
 # data_disk_size_gb grows the disk in place; NixOS grows the ext4 file
 # system to match at the next boot (autoResize in storage.nix).
+#
+# Standard SSD (E20 at 512 GB): about 35 instead of 67 EUR a month for a
+# Premium P20, for less IOPS and throughput on disk-heavy build steps.
+# Changing storage_account_type is an in-place update, but Azure only
+# changes a disk's type while its VM is deallocated. If the VM is running,
+# the provider powers it off, deallocates it, changes the disk and starts
+# it again, so the apply kills any running jobs: stop the box first.
+# The OS disk stays Premium: it holds /nix/store and the toolchains.
 resource "azurerm_managed_disk" "data" {
   name                 = "${var.name_prefix}-data"
   location             = azurerm_resource_group.devbox.location
   resource_group_name  = azurerm_resource_group.devbox.name
-  storage_account_type = "Premium_LRS"
+  storage_account_type = "StandardSSD_LRS"
   create_option        = "Empty"
   disk_size_gb         = var.data_disk_size_gb
   tags                 = local.tags
