@@ -20,7 +20,7 @@ use h7_kernel::{
     ActorFault, AddrPattern, Address, AddressError, Behaviour, Body, Ctx, Factory, Grant, Kernel,
     Kind, Letter, MsgId, SendError,
 };
-use h7_services_api::{pb, rt};
+use h7_services_api::{pb, registry, rt};
 use h7_warden::{Taint, Warden};
 use prost::Message;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
@@ -29,7 +29,8 @@ use tokio::time::Instant;
 
 use crate::ctx::{Answered, CallCtx, NoOutbound, Outbound};
 use crate::error::{codes, internal};
-use crate::hosted::{Hosted, admit_call};
+use crate::hosted::{Hosted, admit_call, admit_subscribe};
+use crate::subscribe::{self, Subscriptions};
 
 const REPLY_PATIENCE: Duration = Duration::from_secs(60);
 
@@ -50,6 +51,10 @@ pub struct HostConfig {
     /// waits for changes, and the caller's `Cancel` ends it.
     pub method_timeout: Option<Duration>,
     pub clock: fn() -> u64,
+    /// The node's event subscriptions (Plan 10 decision 10). `new` makes a
+    /// fresh one; the server binary shares one across every service and the
+    /// plugin host. `register` attaches the kernel's router to it.
+    pub subs: Arc<Subscriptions>,
 }
 
 impl HostConfig {
@@ -62,6 +67,7 @@ impl HostConfig {
             call_timeout: Duration::from_secs(30),
             method_timeout: Some(Duration::from_secs(300)),
             clock: now_ms,
+            subs: Arc::default(),
         }
     }
 }
@@ -77,7 +83,8 @@ pub fn service_address(node: &Address, key: &str) -> Result<Address, AddressErro
     node.child("svc", key)
 }
 
-/// Registers a service at `svc/<key>` under `node`.
+/// Registers a service at `svc/<key>` under `node`, and gives `cfg.subs` the
+/// kernel's router (the first router wins).
 pub fn register(
     kernel: &Kernel,
     node: &Address,
@@ -85,6 +92,7 @@ pub fn register(
     cfg: Arc<HostConfig>,
 ) -> Result<Address, AddressError> {
     let addr = service_address(node, svc.key())?;
+    cfg.subs.attach(kernel.router());
     kernel.register(
         AddrPattern::exact(&addr),
         Arc::new(ServiceFactory::new(svc, cfg)),
@@ -200,6 +208,9 @@ impl ServiceBehaviour {
                 );
             }
         };
+        if stream && method == subscribe::SUBSCRIBE && registry::method(key, &method).is_none() {
+            return self.subscribe(ctx, letter, &call.args);
+        }
         let cctx = match self.admit(ctx, &letter, &method, stream) {
             Ok(cctx) => cctx,
             Err(e) => return answer_soon(ctx, letter, stream, e),
@@ -264,6 +275,20 @@ impl ServiceBehaviour {
         Ok(cctx)
     }
 
+    /// Keeps a subscription open (Plan 10 decision 10). Nothing is answered
+    /// while it lasts: each event comes back as a `Kind::Event` caused by
+    /// the open (`Subscriptions::publish`). A refusal closes it at once.
+    fn subscribe(&self, ctx: &Ctx, letter: Letter, args: &[u8]) {
+        let cfg = &self.shared.cfg;
+        let key = self.shared.svc.key();
+        match admit_subscribe(&cfg.warden, &letter, key, args, (cfg.clock)()) {
+            Ok(event) => cfg
+                .subs
+                .add(ctx.addr(), &event, letter.from.clone(), letter.id),
+            Err(e) => answer_soon(ctx, letter, true, e),
+        }
+    }
+
     fn answered(&self, letter: Letter) {
         let Some(cause) = letter.cause else { return };
         let Some(waiter) = lock(&self.waiters).remove(&cause) else {
@@ -272,9 +297,14 @@ impl ServiceBehaviour {
         let _ = waiter.send(decode_reply(letter.payload));
     }
 
-    /// Ends a running call, or drops a queued one (the caller gave up).
+    /// Ends a subscription or a running call, or drops a queued one (the
+    /// caller gave up). The Warden closed the open on this `Cancel`, so
+    /// nothing more is sent for it.
     fn cancel(&self, letter: &Letter) {
         let Some(cause) = letter.cause else { return };
+        if self.shared.cfg.subs.remove_from(&letter.from, cause) {
+            return;
+        }
         let mut running = lock(&self.shared.running);
         if let Some(handle) = running.remove(&cause) {
             handle.abort();

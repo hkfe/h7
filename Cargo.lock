@@ -1758,6 +1758,7 @@ dependencies = [
  "h7-core",
  "h7-kernel",
  "h7-lua",
+ "h7-services-gen",
  "h7-wire",
  "prost",
  "serde",
@@ -1778,6 +1779,7 @@ dependencies = [
  "h7-services-api",
  "h7-services-gen",
  "h7-statetree",
+ "h7-test-support",
  "h7-warden",
  "proptest",
  "prost",
@@ -1916,6 +1918,7 @@ dependencies = [
  "h7-plugins-runtime",
  "h7-services-api",
  "h7-statetree",
+ "h7-store",
  "prost",
  "regex-lite",
  "ring",
@@ -2058,9 +2061,11 @@ dependencies = [
 name = "h7-services-gen"
 version = "0.5.0"
 dependencies = [
+ "h7-test-support",
  "heck",
  "miette",
  "prettyplease 0.2.37",
+ "proptest",
  "prost",
  "prost-build",
  "prost-types",

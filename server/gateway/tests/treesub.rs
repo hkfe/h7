@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod replica_model;
 mod tree_support;
 
 use h7_gateway::treesub::{TreeBatch, TreeOpen, TreeSub};
@@ -7,6 +8,7 @@ use h7_kernel::{Address, Hash};
 use h7_statetree::Value;
 use h7_statetree::image::{Mark, Src};
 use h7_statetree::tree::{Change, StateTree};
+use replica_model::{Chain, Replica, expected, thread};
 use tree_support::*;
 
 const T1: &str = "h7://you/laptop/thread/1";
@@ -224,27 +226,65 @@ fn resume_includes_removals_past_the_mark() {
 
 #[test]
 fn forgotten_removals_turn_a_resume_into_a_full_resend() {
-    let mut tree = StateTree::with_tombstones(types(), 1);
-    for i in 1..=3u64 {
-        let ag = format!("{T1}/agent/{i}");
-        tree.set(&a(&ag), "status", "running".into(), src(T1, i))
-            .unwrap();
+    // Who set agent/1, which thread/1 removes: thread/1 itself, or another
+    // thread whose own mark is still valid and above its floor.
+    for owner in [T1, T2] {
+        let mut tree = StateTree::with_tombstones(types(), 1);
+        for i in 1..=3u64 {
+            let ag = format!("{T1}/agent/{i}");
+            let by = if i == 1 { owner } else { T1 };
+            tree.set(&a(&ag), "status", "running".into(), src(by, i))
+                .unwrap();
+        }
+        tree.remove(&a(&format!("{T1}/agent/1")), src(T1, 4));
+        tree.remove(&a(&format!("{T1}/agent/2")), src(T1, 5));
+        tree.set_position(&a(T1), mark(5));
+        tree.set_position(&a(T2), mark(1));
+        let open = TreeOpen {
+            pattern: pat("h7://you/laptop/**"),
+            rules: 1,
+            marks: vec![(a(T1), mark(3)), (a(T2), mark(1))],
+            resume: true,
+        };
+        let mut sub = TreeSub::open(&tree, 1, open, &|_, _| true);
+        let batches = drain(&mut sub, &tree, 100);
+        assert!(batches[0].full, "agent/1 set by {owner}");
+        assert!(batches.last().unwrap().live);
+        let total: usize = batches.iter().map(|b| props(b).len()).sum();
+        assert_eq!(total, 1, "only agent/3 is left, sent in full");
     }
-    tree.remove(&a(&format!("{T1}/agent/1")), src(T1, 4));
-    tree.remove(&a(&format!("{T1}/agent/2")), src(T1, 5));
-    tree.set_position(&a(T1), mark(5));
-    let open = TreeOpen {
-        pattern: pat("h7://you/laptop/**"),
-        rules: 1,
-        marks: vec![(a(T1), mark(3))],
-        resume: true,
-    };
-    let mut sub = TreeSub::open(&tree, 1, open, &|_, _| true);
-    let batches = drain(&mut sub, &tree, 100);
-    assert!(batches[0].full);
-    assert!(batches.last().unwrap().live);
-    let total: usize = batches.iter().map(|b| props(b).len()).sum();
-    assert_eq!(total, 1, "only agent/3 is left, sent in full");
+}
+
+/// When a batch ends exactly at the head but is not live, the client still
+/// gets one live batch with the marks before `None` means caught up.
+#[test]
+fn a_subscription_goes_live_with_marks_before_it_answers_none() {
+    let mut tree = StateTree::new(types());
+    let threads: Vec<String> = (0..4u64)
+        .map(|i| format!("h7://you/laptop/thread/{i}"))
+        .collect();
+    for th in &threads {
+        tree.set(&a(th), "status", "running".into(), src(th, 1))
+            .unwrap();
+        tree.set_position(&a(th), mark(1));
+    }
+    for page in 1..=5 {
+        let mut sub = TreeSub::open(&tree, 1, fresh("h7://you/laptop/thread/*"), &|_, _| true);
+        let mut batches = Vec::new();
+        while let Some(b) = sub.next_batch(&tree, page) {
+            batches.push(b);
+            assert!(batches.len() < 100, "page {page}: no end");
+        }
+        let last = batches.last().unwrap();
+        assert!(last.live, "page {page}: the last batch is live");
+        assert_eq!(last.marks.len(), 4, "page {page}: with every mark");
+        assert!(
+            batches.iter().all(|b| b.live || b.marks.is_empty()),
+            "page {page}: marks only on live batches"
+        );
+        let total: usize = batches.iter().map(|b| props(b).len()).sum();
+        assert_eq!(total, 4, "page {page}");
+    }
 }
 
 #[test]
@@ -398,4 +438,128 @@ fn a_fresh_subscription_starts_over_when_removals_are_forgotten_while_paging() {
     assert!(rest.last().unwrap().live);
     let total: usize = rest[restart..].iter().map(|b| props(b).len()).sum();
     assert_eq!(total, 3, "the three nodes left, sent again in full");
+}
+
+// ---- resumes after a thread is dropped and replayed ----
+
+/// Appends one entry to `chain` and applies it: `Some(v)` sets `status`,
+/// `None` removes the node.
+fn entry(tree: &mut StateTree, chain: &mut Chain<()>, ops: &[(&str, Option<&str>)]) {
+    let seq = chain.push(());
+    let s = Some(Src {
+        thread: chain.thread.clone(),
+        seq,
+    });
+    for (addr, v) in ops {
+        match v {
+            Some(v) => {
+                tree.set(&a(addr), "status", Value::from(*v), s.clone())
+                    .unwrap();
+            }
+            None => {
+                tree.remove(&a(addr), s.clone());
+            }
+        }
+    }
+    tree.set_position(&chain.thread, chain.mark());
+}
+
+/// Applies batches until one is live.
+fn catch_up(sub: &mut TreeSub, tree: &StateTree, replica: &mut Replica, page: usize) {
+    for _ in 0..10_000 {
+        let Some(b) = sub.next_batch(tree, page) else {
+            return;
+        };
+        replica.apply(&b);
+        if b.live {
+            return;
+        }
+    }
+    panic!("no live batch");
+}
+
+fn resume_from(tree: &StateTree, p: &str, replica: &Replica, chains: &[&Chain<()>]) -> TreeSub {
+    let open = TreeOpen {
+        pattern: pat(p),
+        rules: 1,
+        marks: replica.marks(),
+        resume: true,
+    };
+    TreeSub::open(tree, 1, open, &|t, m| {
+        chains.iter().any(|c| &c.thread == t && c.valid(m))
+    })
+}
+
+/// A resume with a mark still on the chain, below the head a later drop
+/// replaced, leaves no value of the dropped branch in the replica.
+#[test]
+fn a_fork_past_a_valid_mark_does_not_leave_the_old_branch_in_the_replica() {
+    let mut tree = StateTree::new(types());
+    let mut t1 = Chain::new(thread(1));
+    entry(&mut tree, &mut t1, &[(T1, Some("a"))]);
+    let p = "h7://you/laptop/thread/1/**";
+    let mut sub = TreeSub::open(&tree, 1, fresh(p), &|_, _| true);
+    let mut replica = Replica::default();
+    catch_up(&mut sub, &tree, &mut replica, 64);
+    for k in 1..=6 {
+        let ag = format!("{T1}/agent/{k}");
+        let s = format!("s{k}");
+        entry(&mut tree, &mut t1, &[(&ag, Some("x")), (T1, Some(&s))]);
+    }
+    let b = sub.next_batch(&tree, 1).unwrap();
+    assert!(!b.live, "a partial catch-up");
+    replica.apply(&b);
+    drop(sub);
+    // The log forks at #2; the replicator drops thread/1 and replays it
+    // from genesis.
+    t1.fork(2);
+    t1.push(());
+    tree.drop_thread(&thread(1));
+    tree.set(&a(T1), "status", Value::from("a"), src(T1, 1))
+        .unwrap();
+    tree.set_position(&thread(1), t1.mark());
+    assert!(
+        t1.valid(&replica.marks[&thread(1)]),
+        "the client's mark #1 is still on the chain"
+    );
+    let mut sub = resume_from(&tree, p, &replica, &[&t1]);
+    catch_up(&mut sub, &tree, &mut replica, 64);
+    assert_eq!(replica.props, expected(&tree, &pat(p)));
+}
+
+/// A removal in the resume header never wipes a node that a thread with a
+/// kept mark created again since: its new props are resent.
+#[test]
+fn a_header_removal_does_not_wipe_a_node_created_again() {
+    let mut tree = StateTree::new(types());
+    let mut t1 = Chain::new(thread(1));
+    let mut t2 = Chain::new(thread(2));
+    let mut t3 = Chain::new(thread(3));
+    let x = format!("{T1}/agent/1");
+    entry(&mut tree, &mut t1, &[(&x, Some("old"))]);
+    let p = "h7://you/laptop/**";
+    let mut sub = TreeSub::open(&tree, 1, fresh(p), &|_, _| true);
+    let mut replica = Replica::default();
+    catch_up(&mut sub, &tree, &mut replica, 64);
+    entry(&mut tree, &mut t3, &[(&x, None)]);
+    entry(&mut tree, &mut t2, &[(&x, Some("new"))]);
+    catch_up(&mut sub, &tree, &mut replica, 64);
+    assert_eq!(replica.props, expected(&tree, &pat(p)));
+    drop(sub);
+    // thread/3's log forks at #1, so its mark is invalid and it resets.
+    t3.fork(1);
+    t3.push(());
+    tree.drop_thread(&thread(3));
+    tree.set_position(&thread(3), t3.mark());
+    let mut sub = resume_from(&tree, p, &replica, &[&t1, &t2, &t3]);
+    let first = sub.next_batch(&tree, 64).unwrap();
+    assert!(
+        !first.full && first.resets.contains(&thread(3)),
+        "{first:?}"
+    );
+    replica.apply(&first);
+    if !first.live {
+        catch_up(&mut sub, &tree, &mut replica, 64);
+    }
+    assert_eq!(replica.props, expected(&tree, &pat(p)));
 }

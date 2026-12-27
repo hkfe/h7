@@ -6,3 +6,6 @@ server/config
 server/gateway
 server/statetree
 server/warden
+server/services/gen
+server/services/api
+server/trace
