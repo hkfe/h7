@@ -1,0 +1,17 @@
+//! Plugin host (spec 12): each plugin is a supervised kernel actor at
+//! `h7://<owner>/<node>/plugin/<name>` with its own Luau VM, mailbox,
+//! budget and grant.
+
+pub mod actor;
+pub mod books;
+pub mod catalog;
+pub mod consent;
+pub mod derive;
+pub mod grant;
+pub mod host;
+pub mod language;
+pub mod manifest;
+pub mod packages;
+pub mod pump;
+pub mod service;
+pub mod view_value;

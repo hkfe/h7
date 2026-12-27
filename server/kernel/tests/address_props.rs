@@ -5,6 +5,14 @@
 use h7_kernel::{AddrPattern, Address, PatternError, WorkspaceRef};
 use proptest::prelude::*;
 
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly), else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(n)
+}
+
 /// A valid segment: the first byte is not `.`, so never `.` or `..`.
 const SEG: &str = "[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,11}";
 
@@ -39,6 +47,8 @@ fn pattern_segment() -> impl Strategy<Value = String> {
 }
 
 proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(cases(32)))]
+
     #[test]
     fn address_round_trips(a in address()) {
         prop_assert_eq!(a.to_string().parse::<Address>().unwrap(), a);

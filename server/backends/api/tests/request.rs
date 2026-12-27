@@ -163,36 +163,95 @@ async fn images_go_as_base64_blocks() {
 #[test]
 fn bad_turns_are_refused_with_a_code() {
     let user = || ApiMessage::User(vec![UserBlock::Text("hi".into())]);
-    assert!(matches!(
-        build(&turn(vec![])).unwrap_err(),
-        BuildError::NoMessages
-    ));
-    assert!(matches!(
-        build(&turn(vec![ApiMessage::Assistant(vec![
-            AssistantBlock::Text("x".into())
-        ])]))
-        .unwrap_err(),
-        BuildError::FirstNotUser
-    ));
+    let image = |media_type: &str| UserBlock::Image {
+        media_type: media_type.into(),
+        data: "x".into(),
+    };
+    let tool = |name: &str, input_schema: Value| ApiTool {
+        name: name.into(),
+        description: String::new(),
+        input_schema,
+    };
     let mut zero = turn(vec![user()]);
     zero.max_tokens = 0;
-    assert!(matches!(build(&zero).unwrap_err(), BuildError::MaxTokens));
-    let bmp = turn(vec![ApiMessage::User(vec![UserBlock::Image {
-        media_type: "image/bmp".into(),
-        data: "x".into(),
-    }])]);
-    assert!(matches!(build(&bmp).unwrap_err(), BuildError::ImageType(t) if t == "image/bmp"));
     let mut bad_tool = turn(vec![user()]);
-    bad_tool.tools.push(ApiTool {
-        name: "t".into(),
-        description: String::new(),
-        input_schema: json!("not a schema"),
-    });
-    let error = build(&bad_tool).unwrap_err();
-    assert!(matches!(&error, BuildError::ToolSchema { name, .. } if name == "t"));
-    // The SDK's reason is kept as the source, not flattened into text.
-    assert!(std::error::Error::source(&error).is_some());
-    assert_eq!(BuildError::NoMessages.code(), "h7/backend_api_request");
+    bad_tool.tools.push(tool("t", json!("not a schema")));
+    let mut second_bad_tool = turn(vec![user()]);
+    second_bad_tool.tools.extend([
+        tool("good", json!({"type": "object"})),
+        tool("bad", json!(null)),
+    ]);
+    let cases = [
+        (turn(vec![]), "the turn has no messages"),
+        (
+            turn(vec![ApiMessage::Assistant(vec![AssistantBlock::Text(
+                "x".into(),
+            )])]),
+            "the first message of a turn must be the user's",
+        ),
+        (zero, "max_tokens must be above zero"),
+        (
+            turn(vec![
+                user(),
+                ApiMessage::Assistant(vec![AssistantBlock::Text("ok".into())]),
+                ApiMessage::User(vec![]),
+            ]),
+            "message 2 is empty or has an empty text block",
+        ),
+        (
+            turn(vec![ApiMessage::User(vec![image("image/bmp")])]),
+            "image type image/bmp is not one the API takes (png, jpeg, gif, webp)",
+        ),
+        // In a later message too.
+        (
+            turn(vec![
+                user(),
+                ApiMessage::Assistant(vec![AssistantBlock::Text("send it".into())]),
+                ApiMessage::User(vec![UserBlock::Text("here".into()), image("image/svg+xml")]),
+            ]),
+            "image type image/svg+xml is not one the API takes (png, jpeg, gif, webp)",
+        ),
+        // Media types match exactly.
+        (
+            turn(vec![ApiMessage::User(vec![image("IMAGE/PNG")])]),
+            "image type IMAGE/PNG is not one the API takes (png, jpeg, gif, webp)",
+        ),
+        (bad_tool, "tool t has a bad input schema"),
+        (second_bad_tool, "tool bad has a bad input schema"),
+    ];
+    for (turn, message) in cases {
+        let error = build(&turn).unwrap_err();
+        assert_eq!(
+            h7_errors::Coded::code(&error).as_str(),
+            "h7/backend_api_request",
+            "{message}"
+        );
+        assert_eq!(error.to_string(), message);
+        // Only a schema error has a cause: the SDK's reason is kept as the
+        // source, not flattened into the message.
+        let source = std::error::Error::source(&error);
+        assert_eq!(
+            source.is_some(),
+            matches!(error, BuildError::ToolSchema { .. }),
+            "{message}"
+        );
+        if let Some(source) = source {
+            assert!(!message.contains(&source.to_string()), "{message}");
+        }
+    }
+}
+
+#[test]
+fn refusals_are_checked_in_order() {
+    // max_tokens comes first, then empty messages, then the first's role.
+    let mut both = turn(vec![]);
+    both.max_tokens = 0;
+    assert!(matches!(build(&both).unwrap_err(), BuildError::MaxTokens));
+    let empty_assistant_first = turn(vec![ApiMessage::Assistant(vec![])]);
+    assert!(matches!(
+        build(&empty_assistant_first).unwrap_err(),
+        BuildError::EmptyMessage(0)
+    ));
 }
 
 #[test]
@@ -234,12 +293,59 @@ fn empty_messages_and_empty_text_are_refused() {
         is_error: false,
     }])]);
     assert!(build(&quiet).is_ok());
-    assert_eq!(BuildError::EmptyMessage(0).code(), "h7/backend_api_request");
+    assert_eq!(
+        h7_errors::Coded::code(&BuildError::EmptyMessage(0)).as_str(),
+        "h7/backend_api_request"
+    );
 }
 
 #[test]
-fn effort_names_parse() {
-    assert_eq!(Effort::parse("xhigh"), Some(Effort::XHigh));
-    assert_eq!(Effort::parse("medium"), Some(Effort::Medium));
-    assert_eq!(Effort::parse("turbo"), None);
+fn effort_names_are_the_sdk_levels() {
+    use anthropic::types::messages::EffortLevel;
+    // Every level the SDK knows parses to itself; nothing else parses.
+    let known = EffortLevel::values()
+        .iter()
+        .map(|name| (*name, Some(*name)));
+    let unknown = ["turbo", "", "Medium", " low"].map(|name| (name, None));
+    for (name, parsed) in known.chain(unknown) {
+        let got = Effort::parse(name).map(|effort| effort.level());
+        assert_eq!(got.as_ref().map(EffortLevel::as_str), parsed, "{name:?}");
+    }
+}
+
+#[test]
+fn redacted_thinking_and_server_tool_blocks_go_back_unchanged() {
+    let server_call = json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "rust"}});
+    let request = build(&turn(vec![
+        ApiMessage::User(vec![UserBlock::Text("look it up".into())]),
+        ApiMessage::Assistant(vec![
+            AssistantBlock::RedactedThinking {
+                data: "EncRypted".into(),
+            },
+            AssistantBlock::Raw(server_call.clone()),
+            AssistantBlock::Text("Found it.".into()),
+        ]),
+        ApiMessage::User(vec![UserBlock::Text("thanks".into())]),
+    ]))
+    .unwrap();
+    let body = serde_json::to_value(&request).unwrap();
+    let blocks = &body["messages"][1]["content"];
+    assert_eq!(
+        blocks[0],
+        json!({"type": "redacted_thinking", "data": "EncRypted"})
+    );
+    assert_eq!(blocks[1], server_call);
+    assert_eq!(blocks[2]["text"], "Found it.");
+}
+
+#[test]
+fn a_build_error_is_coded() {
+    let e = BuildError::NoMessages;
+    assert_eq!(h7_errors::Coded::code(&e), codes::typed::API_REQUEST);
+    assert_eq!(h7_errors::Coded::code(&e).as_str(), codes::API_REQUEST);
+    let next = h7_errors::Registry::builtin()
+        .get(codes::typed::API_REQUEST)
+        .unwrap()
+        .next;
+    assert_eq!(h7_errors::Coded::next_step(&e).as_deref(), Some(next));
 }
