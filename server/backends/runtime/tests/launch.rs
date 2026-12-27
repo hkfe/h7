@@ -325,15 +325,16 @@ async fn a_spawned_child_reads_its_secret_from_its_environment() {
     assert!(spawned.child.wait().await.unwrap().success());
 }
 
+/// Gone or a zombie. `ps` rather than /proc, which macOS does not have.
 #[cfg(unix)]
 fn dead(pid: u32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(_) => true,
-        Ok(stat) => stat
-            .rsplit(") ")
-            .next()
-            .is_some_and(|rest| rest.starts_with('Z')),
-    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    stat.is_empty() || stat.starts_with('Z')
 }
 
 #[cfg(unix)]
