@@ -147,6 +147,20 @@ pub const BUILTIN: &[ErrorSpec] = &[
               then stays parked until reloaded.",
     },
     ErrorSpec {
+        code: Code::new("h7/task_failed"),
+        title: "A spawned task raised an error without a code",
+        next: "see the cause; raise h7:Error(...) for a coded error",
+        doc: "Tasks:Spawn ran a function that raised a plain error. Its Future fails with this \
+              code. When nothing awaits it or takes it with Then, the fault book counts it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/too_many"),
+        title: "A plugin holds too many timers, sleeps or tasks",
+        next: "remove a timer or let tasks finish before starting more",
+        doc: "A plugin holds at most 64 timers (Delay, Every and a pending Debounce), 256 \
+              pending sleeps and 32 spawned tasks. Past that it is arming them in a loop.",
+    },
+    ErrorSpec {
         code: Code::new("h7/trace_setup"),
         title: "Tracing could not start",
         next: "check H7_TRACE, H7_LOG and OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -517,6 +531,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "fix the sender: this is a bug, run /log for details",
         doc: "A reply or stream message names a cause the Warden never admitted between these \
               actors.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unknown_event"),
+        title: "No such event",
+        next: "check the service docs",
+        doc: "A subscription named an event the service does not declare in its schema.",
     },
     ErrorSpec {
         code: Code::new("h7/workspace_unknown"),
@@ -1144,6 +1164,28 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "update H7, or use another service",
         doc: "The schema declares the service, but this H7 build does not serve it yet.",
     },
+    // The plugin host's manifest codes (h7_plugins_host::manifest).
+    ErrorSpec {
+        code: Code::new("h7/runs_parked"),
+        title: "runs = \"with-thread\" is not built yet: the plugin runs at home",
+        next: "remove runs, or keep it: the plugin works the same in 0.6.0",
+        doc: "The manifest asks to run the plugin with each thread; 0.6.0 runs every plugin at \
+              home, so the key changes nothing yet.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/manifest_invalid"),
+        title: "A plugin's plugin.toml is not valid, so the plugin is not loaded",
+        next: "fix the key the problem names; h7 plugin check <folder> lists every problem",
+        doc: "The plugin's manifest has an error (an unknown key, a wrong type or a bad value), \
+              so H7 does not load the plugin.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/needs_migrate"),
+        title: "A plugin is plugin API v1 code, which this H7 does not load",
+        next: "this H7 loads plugin API v2 only; port the plugin to schema = 3",
+        doc: "The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 \
+              plugins.",
+    },
     // The thread system's codes (h7_threads::codes; Plan 9). h7/thread_exists
     // is declared by the thread service schema (thread.toml), so it is not here.
     ErrorSpec {
@@ -1253,6 +1295,13 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "An approval prompt timed out",
         next: "nobody answered in time, so the tool was denied; send again and answer the prompt",
         doc: "A tool approval prompt stayed open longer than [approvals] prompt_timeout_s (10 minutes by default); the tool call was denied and the prompt closed.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/signature"),
+        title: "A plugin build or the registry index failed its signature check",
+        next: "nothing was installed; try again later, and report it if it keeps failing",
+        doc: "H7 installs plugins only from its signed registry. The index, or a build in it, \
+              did not match the keys this H7 trusts, so it was refused.",
     },
 ];
 
