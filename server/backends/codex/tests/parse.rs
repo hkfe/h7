@@ -94,8 +94,19 @@ fn the_thread_is_the_first_one_a_line_names() {
     ];
     for (name, line, thread) in cases {
         let mut parser = stream(None);
-        parser.feed(line);
+        let shown = bodies(parser.feed(line));
         assert_eq!(parser.handler().thread_id(), thread, "{name}");
+        if name == "a notification" {
+            // The line that names the thread is shown, not only adopted.
+            assert_eq!(
+                shown,
+                [
+                    EventBody::TurnStarted,
+                    EventBody::TextDelta { text: "a".into() }
+                ],
+                "{name}"
+            );
+        }
         if thread.is_some() {
             // Adopted: another thread's lines are dropped from now on.
             assert!(parser.feed(&delta("zz")).is_empty(), "{name}");
