@@ -2190,7 +2190,7 @@ export class App {
     }
     switch (piece.kind) {
       case "notice":
-        this.transcript.notice(piece.text, piece.level)
+        this.transcript.notice(piece.text, piece.level, message.ui_id)
         break
       case "action":
         // A shared action id (`ui.pick_model`): the server asks for a picker or a form.
@@ -2261,6 +2261,8 @@ export class App {
 
   /** A question was answered (in any window) or withdrawn: it closes, shown or waiting, with no reply. */
   private answered(uiId: string) {
+    // A notice the server removed shows as resolved.
+    this.transcript.resolveNotice(uiId)
     this.picks = this.picks.filter((p) => p.uiId !== uiId)
     if (this.picker?.kind === "pick" && this.picker.uiId === uiId) this.closePicker()
   }

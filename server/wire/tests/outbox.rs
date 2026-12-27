@@ -240,3 +240,33 @@ fn busy_behind_an_unacked_envelope_resends_only_from_the_refused_one() {
     assert_eq!(o.oldest_unacked(), Some(t0));
     assert_eq!(o.pending(), 3);
 }
+
+/// A busy for a copy that was resent since is stale: the newer copy's
+/// answer is still to come on the ordered connection, so the lane is not
+/// paused and nothing is written again. Each extra copy would be one more
+/// refusal against the peer's busy budget.
+#[test]
+fn a_busy_for_a_resent_copy_is_ignored() {
+    let mut o = Outbox::new(&cfg(8));
+    let m: Vec<Envelope> = (0..3).map(|n| msg("h7://o/a/thread/1", n)).collect();
+    for e in &m {
+        o.push(e.clone());
+    }
+    let t0 = Instant::now();
+    assert_eq!(o.poll_send(t0).len(), 3);
+    // The head's busy comes first and every copy is written again.
+    o.on_busy(m[0].id, Duration::from_millis(1), t0);
+    let t1 = t0 + Duration::from_millis(1);
+    assert_eq!(ids(&o.poll_send(t1)), ids(&m));
+    // The first copies' busies for the followers arrive after the resend.
+    o.on_busy(m[1].id, Duration::from_millis(1), t1);
+    o.on_busy(m[2].id, Duration::from_millis(1), t1);
+    assert_eq!(o.next_deadline(), None, "no pause");
+    assert!(o.poll_send(t1 + Duration::from_millis(5)).is_empty());
+    // The second copy's busy is current again.
+    o.on_busy(m[1].id, Duration::from_millis(1), t1);
+    assert_eq!(
+        ids(&o.poll_send(t1 + Duration::from_millis(1))),
+        ids(&m[1..])
+    );
+}

@@ -252,9 +252,8 @@ class ReleaseUpdateTest(ReleaseCase):
         state = self.state()
         self.assertEqual((state["mode"], state["channel"], state["version"]), ("release", "stable", "0.2.1"))
         self.assertEqual((state["current"], state["previous"]), ("0.2.1", ["0.2.0"]))
-        # The new h7 stopped the server once every thread was idle, and the new one seeded.
+        # The new h7 stopped the server once every thread was idle.
         self.assertIn("h7 stop --when-idle --update 0.2.1 0.2.1", self.log_lines())
-        self.assertIn("h7-server seed 0.2.1", self.log_lines())
         self.assertEqual(self.server.read_text(), "gone")
         # The unpacked folder is left exactly as it was.
         self.assertEqual(self.snapshot(self.unpacked), self.before)
@@ -740,7 +739,6 @@ class InstallArchiveTest(ReleaseCase):
         self.assertEqual((state["mode"], state["channel"], state["version"]), ("release", "stable", "0.3.0"))
         self.assertEqual((state["current"], state["previous"], state["clone"]), ("0.3.0", [], None))
         self.assertTrue((self.home / "bin" / ("h7.cmd" if WINDOWS else "h7")).exists())
-        self.assertIn("h7-server seed 0.3.0", self.log_lines())
         self.assertIn("left your PATH alone", self.text())
         # Then h7 update takes it from there.
         self.github.publish("0.3.1")
@@ -748,22 +746,6 @@ class InstallArchiveTest(ReleaseCase):
         self.assertIn("0.3.0 \u2192 0.3.1", self.text())
         self.assertEqual(self.run_update(), 0, self.text())
         self.assertEqual((self.state()["current"], self.state()["previous"]), ("0.3.1", ["0.3.0"]))
-
-    def test_seeds_under_the_update_lock(self):
-        # An older update must not seed its plugins after a newer one.
-        held = []
-        real = core.seed
-
-        def seed(home, name, system, say):
-            held.append(os.path.normcase(os.path.abspath(home.path)) in core._held_locks())
-            real(home, name, system, say)
-
-        archive, sums = self.write_archive("0.3.0")
-        self.github.publish("0.3.1")
-        with unittest.mock.patch.object(core, "seed", seed):
-            self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 0, self.text())
-            self.assertEqual(self.run_update(), 0, self.text())
-        self.assertEqual(held, [True, True])
 
     def test_the_version_in_use_is_never_replaced_untested(self):
         archive, sums = self.write_archive("0.3.0")

@@ -40,8 +40,27 @@ pub fn resolve_home(arg: Option<&Path>) -> PathBuf {
         .unwrap_or_else(h7_config::h7_home)
 }
 
-/// Refuses a home a 0.5 server wrote.
-pub fn check_home(home: &Path) -> Result<(), ServerError> {
+/// The installer's entries in a home (tools/h7up/core.py, install.py) and
+/// what a 0.6 client may write before the server's first start (its key,
+/// `identity/`): a 0.5 home's backup never moves them.
+pub const KEPT: [&str; 7] = [
+    "versions",
+    "current",
+    "bin",
+    "install.json",
+    "update.lock",
+    "src",
+    "identity",
+];
+
+/// Entries kept by prefix: h7up's self-test folders and earlier backups.
+pub const KEPT_PREFIXES: [&str; 2] = [".self-test-", BACKUP_PREFIX];
+
+/// `<home>/backup-0.5-<unix seconds>`: where a 0.5 home's files go.
+pub const BACKUP_PREFIX: &str = "backup-0.5-";
+
+/// Whether `home` holds files only a 0.5 server writes.
+pub fn is_old_home(home: &Path) -> Result<bool, ServerError> {
     for marker in OLD_HOME_MARKERS {
         // try_exists: an unreadable home is a start error, not a fresh one.
         let found = home
@@ -49,13 +68,65 @@ pub fn check_home(home: &Path) -> Result<(), ServerError> {
             .try_exists()
             .map_err(|e| ServerError::start("the home folder", e))?;
         if found {
-            return Err(ServerError::OldHome {
-                home: home.to_path_buf(),
-                marker,
-            });
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+/// Readies a home for 0.6 (spec 13, first start of 0.6.0): a home a 0.5
+/// server wrote has its 0.5 files moved into a backup folder (never
+/// deleted), so the two never mix. Returns that folder when it made one.
+/// The 0.5 threads are not imported (no importer yet).
+pub fn check_home(home: &Path) -> Result<Option<PathBuf>, ServerError> {
+    if !is_old_home(home)? {
+        return Ok(None);
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    back_up_old_home(home, secs).map(Some)
+}
+
+/// Moves every entry of `home` except [`KEPT`] and [`KEPT_PREFIXES`] into
+/// a new `<home>/backup-0.5-<secs>` (a suffix when that exists), by rename.
+/// On a failure what was moved stays in the backup and the error names it.
+pub fn back_up_old_home(home: &Path, secs: u64) -> Result<PathBuf, ServerError> {
+    let mut backup = home.join(format!("{BACKUP_PREFIX}{secs}"));
+    let mut n = 0u32;
+    loop {
+        match std::fs::create_dir(&backup) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => {
+                n += 1;
+                backup = home.join(format!("{BACKUP_PREFIX}{secs}-{n}"));
+            }
+            Err(source) => return Err(old_home(home, &backup, source)),
+        }
+    }
+    let entries = std::fs::read_dir(home).map_err(|e| old_home(home, &backup, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| old_home(home, &backup, e))?;
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        let kept =
+            KEPT.contains(&text.as_ref()) || KEPT_PREFIXES.iter().any(|p| text.starts_with(p));
+        if kept {
+            continue;
+        }
+        std::fs::rename(entry.path(), backup.join(&name))
+            .map_err(|e| old_home(home, &backup, e))?;
+    }
+    Ok(backup)
+}
+
+fn old_home(home: &Path, backup: &Path, source: std::io::Error) -> ServerError {
+    ServerError::OldHome {
+        home: home.to_path_buf(),
+        backup: backup.to_path_buf(),
+        source,
+    }
 }
 
 /// H7's codes: the built-in ones (this binary's included) and the schema's.
@@ -67,7 +138,7 @@ pub fn registry() -> Result<Registry, ServerError> {
 /// Checks the home, makes `<home>/logs`, reads config.toml, installs the
 /// error registry and, when asked, starts tracing.
 pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
-    check_home(home)?;
+    let backup = check_home(home)?;
     let log_dir = home.join("logs");
     std::fs::create_dir_all(&log_dir).map_err(|e| ServerError::start("the home folder", e))?;
     let config = Config::load(home).map_err(|e| ServerError::Coded(e.into()))?;
@@ -83,6 +154,9 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
     } else {
         None
     };
+    if let Some(at) = &backup {
+        tracing::info!(backup = %at.display(), "moved the H7 0.5 files of this home into a backup folder");
+    }
     Ok(Booted {
         home: home.to_path_buf(),
         config,

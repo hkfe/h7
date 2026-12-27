@@ -19,8 +19,13 @@ pub mod codes {
 pub enum ServerError {
     #[error("{0}")]
     Usage(String),
-    #[error("{} holds H7 0.5 data ({marker})", home.display())]
-    OldHome { home: PathBuf, marker: &'static str },
+    #[error("{} holds H7 0.5 data that could not be moved into {}", home.display(), backup.display())]
+    OldHome {
+        home: PathBuf,
+        backup: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{0}")]
     Pair(String),
     #[error("{what} did not start")]
@@ -62,10 +67,10 @@ impl Coded for ServerError {
     fn next_step(&self) -> Option<String> {
         match self {
             ServerError::Usage(_) => Some("run h7-server-06 --help for the commands".into()),
-            ServerError::OldHome { .. } => Some(
-                "point H7_HOME at a new folder for 0.6; the 0.5 importer comes with the 0.6.0 release"
-                    .into(),
-            ),
+            ServerError::OldHome { backup, .. } => Some(format!(
+                "stop any H7 0.5 server (h7 stop), then start again; what was moved is in {}, nothing was deleted",
+                backup.display()
+            )),
             ServerError::Pair(_) => Some(
                 "h7-server-06 pair <name> <64-hex key> [--tools a,b|*] [--isolation I1]".into(),
             ),

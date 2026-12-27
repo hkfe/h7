@@ -13,10 +13,14 @@ use h7_identity::{Level, Limits, Tools, mint};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Body, Grant, Kernel, Letter};
+use h7_services_api::pb::catalog as cat;
 use h7_services_host::follow::Follower;
 use h7_services_host::{
     HostClassify, HostConfig, Hosted, Subscriptions, now_ms, register, service_address,
 };
+use h7_statetree::derive::Derivers;
+use h7_statetree::replicator::Replicator;
+use h7_svc_catalog::{AppendHook, Builtins, Catalog, CatalogDeriver, TomlSettings};
 use h7_svc_workspace::WorkspaceBook;
 use h7_warden::{Action, Classify};
 
@@ -40,6 +44,7 @@ pub enum Misuse {
 struct Built {
     hosted: Vec<Arc<dyn Hosted>>,
     followers: Vec<Arc<Follower>>,
+    catalog: Arc<Catalog>,
 }
 
 /// What `start` registered and spawned, for `stop` to undo.
@@ -57,6 +62,9 @@ pub struct ServicesSystem {
     /// The node's one event bus (Plan 10 decision 10): every hosted service
     /// and the plugin host share it.
     subs: Arc<Subscriptions>,
+    /// The replicator, once the spine made it: the catalog's append hook
+    /// tells it of each catalog entry.
+    replicator: Arc<OnceLock<Replicator>>,
 }
 
 /// The tools a service calls other actors with; every service not named calls out with none.
@@ -146,10 +154,35 @@ impl ServicesSystem {
             .unwrap_or_default()
     }
 
+    /// The catalog service, once `parts` built it: the server offers each
+    /// backend's provider through it.
+    pub fn catalog(&self) -> Option<Arc<Catalog>> {
+        self.built.get().map(|b| b.catalog.clone())
+    }
+
     /// The services merged on core-0.6. Each service still to come adds its
     /// constructor here (and its follower, for search and usage).
-    fn build(at: &PartsCtx<'_>, book: Arc<WorkspaceBook>) -> Built {
+    fn build(
+        at: &PartsCtx<'_>,
+        book: Arc<WorkspaceBook>,
+        replicator: Arc<OnceLock<Replicator>>,
+    ) -> Result<Built, ServerError> {
         let store = at.store.clone();
+        let hook: AppendHook = Arc::new(move |log| {
+            if let Some(r) = replicator.get() {
+                r.appended(log);
+            }
+        });
+        let catalog = Arc::new(
+            Catalog::new(
+                at.node,
+                store.clone(),
+                builtins(),
+                Arc::new(TomlSettings::new(at.home.to_path_buf())),
+                Some(hook),
+            )
+            .map_err(|e| ServerError::start("the catalog", e))?,
+        );
         let config = Arc::new(at.booted.config.clone());
         let hosted: Vec<Arc<dyn Hosted>> = vec![
             Arc::new(h7_svc_workspace::Workspace::new(book)),
@@ -164,11 +197,37 @@ impl ServicesSystem {
             )),
             // No history source yet: the backend adapters come with Plan 7 Task 26.
             Arc::new(h7_svc_history::History::new(Vec::new())),
+            catalog.clone(),
         ];
-        Built {
+        Ok(Built {
             hosted,
             followers: Vec::new(),
-        }
+            catalog,
+        })
+    }
+}
+
+/// What H7 itself offers the catalog: the built-in commands (spec 12), in
+/// `/help` order. No builtin settings yet.
+pub fn builtins() -> Builtins {
+    let commands = h7_commands::builtin::COMMANDS
+        .iter()
+        .map(|b| cat::Command {
+            name: b.name.to_owned(),
+            description: b.summary.to_owned(),
+            args_hint: b
+                .usage
+                .strip_prefix('/')
+                .and_then(|u| u.strip_prefix(b.name))
+                .unwrap_or("")
+                .trim()
+                .to_owned(),
+            source: "builtin".to_owned(),
+        })
+        .collect();
+    Builtins {
+        commands,
+        settings: Vec::new(),
     }
 }
 
@@ -184,7 +243,8 @@ impl System for ServicesSystem {
         let book = WorkspaceBook::open(at.home, &at.name.owner, &at.name.node)
             .map_err(|e| ServerError::start("workspaces.toml", e))?;
         parts.workspaces = book.clone();
-        if self.built.set(ServicesSystem::build(at, book)).is_err() {
+        let built = ServicesSystem::build(at, book, self.replicator.clone())?;
+        if self.built.set(built).is_err() {
             return Err(ServerError::start("the services", Misuse::PartsTwice));
         }
         Ok(())
@@ -193,6 +253,12 @@ impl System for ServicesSystem {
     fn classify(&self, _core: &Core) -> Option<Arc<dyn Classify<Body>>> {
         let built = self.built.get()?;
         Some(Arc::new(HostedClassify::new(&built.hosted)))
+    }
+
+    /// The catalog log shapes `catalog/main`, its providers and models, and
+    /// each thread's selection.
+    fn derivers(&self, d: &mut Derivers) {
+        d.add(Arc::new(CatalogDeriver));
     }
 
     fn wrap_notices(&self, core: &Core, next: Arc<dyn NoticeSink>) -> Arc<dyn NoticeSink> {
@@ -208,7 +274,10 @@ impl System for ServicesSystem {
 
     fn start<'a>(&'a self, ctx: &'a SystemCtx<'a>) -> BoxFuture<'a, Result<(), ServerError>> {
         Box::pin(async move {
-            let started = self.start_all(ctx);
+            let mut started = self.start_all(ctx);
+            if started.is_ok() {
+                started = self.publish(ctx).await;
+            }
             if started.is_err() {
                 self.undo();
             }
@@ -243,6 +312,23 @@ impl ServicesSystem {
                 .map_err(|e| ServerError::start("a service feed", e))?;
             running.tasks.push(f.clone().spawn());
         }
+        Ok(())
+    }
+
+    /// Hooks the catalog to the replicator and writes its merged lists if
+    /// they changed (the builtins may have). The replicator is told of the
+    /// catalog log once, so a tree restored without it catches up.
+    async fn publish(&self, ctx: &SystemCtx<'_>) -> Result<(), ServerError> {
+        let Some(built) = self.built.get() else {
+            return Err(ServerError::start("the services", Misuse::StartBeforeParts));
+        };
+        let _ = self.replicator.set(ctx.replicator.clone());
+        built
+            .catalog
+            .publish()
+            .await
+            .map_err(|e| ServerError::start("the catalog", e))?;
+        ctx.replicator.appended(built.catalog.log());
         Ok(())
     }
 

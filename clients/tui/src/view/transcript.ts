@@ -38,7 +38,11 @@ export type Item =
       ms?: number
     }
   | { kind: "tool"; tool: Tool }
-  | { kind: "notice"; text: string; level: "info" | "warn" | "error" }
+  /**
+   * A notice; `id` is the server's (its Notice node), and `resolved` is set
+   * once the server removed it: it then shows plain, as an info line.
+   */
+  | { kind: "notice"; text: string; level: "info" | "warn" | "error"; id?: string; resolved?: boolean }
   /** Lines shown as they are (help). */
   | { kind: "info"; lines: Line[] }
   /** What the user answered a subagent: `◆ agent 2 · name   approved <what> ……… 1 · by you`. */
@@ -369,9 +373,22 @@ export class Transcript {
     else this.labels.delete(id)
   }
 
-  notice(text: string, level: "info" | "warn" | "error" = "info") {
+  notice(text: string, level: "info" | "warn" | "error" = "info", id?: string) {
     this.changes++
-    this.ownPush({ kind: "notice", text, level })
+    this.ownPush({ kind: "notice", text, level, ...(id === undefined ? {} : { id }) })
+  }
+
+  /** The server removed notice `id`: each item of it shows as resolved. True when one was shown. */
+  resolveNotice(id: string): boolean {
+    let found = false
+    for (const item of this.items) {
+      if (item.kind === "notice" && item.id === id && !item.resolved) {
+        item.resolved = true
+        found = true
+      }
+    }
+    if (found) this.changes++
+    return found
   }
 
   info(lines: Line[]) {
@@ -787,8 +804,9 @@ export function itemLines(
     case "tool":
       return toolRows(item.tool, cwd, columns, open, spinner, now, waits)
     case "notice": {
-      const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
-      const warn = item.level === "warn"
+      // A notice the server resolved shows plain, as an info line.
+      const error = !item.resolved && (item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not"))
+      const warn = !item.resolved && item.level === "warn"
       // Each of its lines on rows of its own (a draft it shows has several).
       const lines = item.text.split(/\r\n?|\n/)
       if (!error && !warn) return lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]]))
