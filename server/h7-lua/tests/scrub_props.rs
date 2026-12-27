@@ -85,12 +85,17 @@ fn name() -> impl Strategy<Value = String> {
     .prop_filter("not a shared folder", |n| {
         let words: Vec<String> = n.to_lowercase().split(' ').map(String::from).collect();
         // Nor a word the texts around it have (it would go from them too).
+        // The scrubber's words end at any byte that is not a letter or a
+        // digit: `max_tokens` holds the words `max` and `tokens`.
         let taken = |w: &String| {
             [
                 "public", "default", "shared", "all", "proj", "users", "home", "by",
             ]
             .contains(&w.as_str())
-                || WORDS.iter().any(|x| x.eq_ignore_ascii_case(w))
+                || WORDS
+                    .iter()
+                    .flat_map(|x| x.split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric()))
+                    .any(|x| x.eq_ignore_ascii_case(w))
         };
         !words.iter().any(taken)
     })
