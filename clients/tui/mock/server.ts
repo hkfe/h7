@@ -99,20 +99,6 @@ export const BUILTINS: Command[] = [
   { name: "panel", description: "Toggle a panel", source: "script", detail: "demo.luau", runs: true },
 ]
 
-/**
- * As h7-server's `session.send` for a client with `commands.claude`:
- * `/claude:name rest` goes to Claude as `/name rest`, unless `claude:name`
- * is a real command; an H7 built-in's name is refused.
- */
-export function claudeText(text: string, commands: Command[]): string | { error: string } {
-  const name = /^\/(claude:\S*)/.exec(text)?.[1]
-  if (name === undefined) return text
-  const claude = name.slice("claude:".length)
-  if (claude === "" || commands.some((c) => c.name === name && c.sends === undefined)) return text
-  if (commands.some((c) => c.source === "h7" && c.name === claude)) return { error: `/${name}: H7's /${claude} stands in for Claude's, which is not sent` }
-  return `/${claude}${text.slice(1 + name.length)}`
-}
-
 interface Session {
   info: SessionInfo
   seq: number
@@ -242,7 +228,7 @@ function cutId(id: string): string {
 }
 
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
 /** The services the mock lists as an H7 0.6 server does, whatever the client declared: its catalog and the shared actions. Not as an older server (`caps` given). */
 const SERVICE_CAPS = ["catalog.v1", "ui.v1"]
 
@@ -765,8 +751,7 @@ export class MockServer {
           this.refuseSends--
           return this.error(c, m.id, "claude_failed", "the send was cut off")
         }
-        const text = c.caps?.includes("commands.claude") ? claudeText(m.text, [...BUILTINS, ...(this.script.commands ?? [])]) : m.text
-        if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
+        const text = m.text
         if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         const sendId = m.send_id
         if (sendId !== undefined) {
@@ -929,8 +914,7 @@ export class MockServer {
           return this.error(c, m.id, "busy", "the plugins did not list their commands in time")
         }
         const commands = [...BUILTINS, ...(this.script.commands ?? [])]
-        if (c.caps?.includes("commands.claude")) return this.ok(c, m.id, { commands })
-        // As h7-server without commands.claude: Claude's row keeps its own name and does not run.
+        // As h7-server for a client without commands.claude (this TUI): Claude's row keeps its own name and does not run.
         return this.ok(c, m.id, { commands: commands.map(({ sends, ...row }) => (sends === undefined ? row : { ...row, name: sends, runs: false })) })
       }
       case "command.run":

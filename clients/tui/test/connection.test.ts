@@ -450,7 +450,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "output.delta", "commands.claude", "update", "chips", "clipboard", "approvals.seen", "window.state", "view"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "output.delta", "update", "chips", "clipboard", "approvals.seen", "window.state", "view"])
       // It draws plugin views: every component, in the bars' segments and the transcript's rows.
       expect(declared.view).toEqual(VIEW)
       expect(VIEW.surfaces).toEqual(["segment", "decoration", "row", "split", "float", "screen"])

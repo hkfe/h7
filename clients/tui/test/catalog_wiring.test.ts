@@ -8,7 +8,7 @@ import type { ActionId } from "@h7/client"
 
 import type { CatalogPick, Request } from "../src/connection/port"
 import { DEFAULT_KEYS } from "../src/input/actions"
-import { char, ctrl, type Key } from "../src/input/key"
+import { char, ctrl, key, type Key } from "../src/input/key"
 import { catalogWorld, changedUntil, demo, hasText, press, type, type World } from "./helpers"
 
 let w: World | undefined
@@ -92,6 +92,22 @@ test("the settings form saves a changed setting with catalog.set, and the server
   expect(w.app.settings).toBeUndefined()
 })
 
+test.each<{ name: string; close: Key }>([
+  { name: "esc", close: key("escape") },
+  { name: "ctrl+c", close: ctrl("c") },
+])("$name with unsaved edits asks first, and a second $name closes the settings form", async ({ close }) => {
+  w = await catalogWorld()
+  press(w.app, keyOf("ui.open_settings"))
+  press(w.app, "enter")
+  press(w.app, "down")
+  press(w.app, "enter")
+  press(w.app, close)
+  expect(w.app.settings?.form.changes()).toEqual([{ id: "theme", value: "light" }])
+  press(w.app, close)
+  expect(w.app.settings).toBeUndefined()
+  expect(w.server.catalog.sets).toEqual([])
+})
+
 test("ctrl+c closes the settings form and does not stop the turn", async () => {
   w = await catalogWorld()
   const id = w.app.session!.session_id
@@ -118,18 +134,27 @@ test("a server rewrite of the commands list redraws the menu in the server's ord
   expect(w.app.menu()![w.app.menuSelected]!.name).toBe(names[1]!)
 })
 
-test("a key whose action the server did not list does nothing; a plain character is still text", async () => {
+/** A key whose action the server did not list, pressed over `draft`. */
+type UnlistedRow = { name: string; key: Key; draft: string }
+
+test.each<UnlistedRow>([
+  { name: "ctrl+r (recent chats)", key: ctrl("r"), draft: "" },
+  { name: "alt+m (pick model)", key: keyOf("ui.pick_model"), draft: "" },
+  { name: "? (shortcuts)", key: char("?"), draft: "" },
+  { name: "enter (send)", key: key("enter"), draft: "hi" },
+])("$name does nothing when the server did not list its action", async ({ key: k, draft }) => {
   w = await catalogWorld({ ...demo, without: ["ui.v1"] })
+  type(w.app, draft)
   const sent = requests(w)
-  press(w.app, ctrl("r"))
-  press(w.app, keyOf("ui.pick_model"))
+  press(w.app, k)
   expect(w.app.picker).toBeUndefined()
-  press(w.app, { name: "char", char: "?" })
-  expect(w.app.composer.text()).toBe("")
-  type(w.app, "hi")
-  expect(w.app.composer.text()).toBe("hi")
-  press(w.app, "enter")
+  expect(w.app.composer.text()).toBe(draft)
   expect(sent.filter((t) => t === "session.send" || t === "command.run" || t === "chats.list")).toEqual([])
+})
+
+test("a plain character is still text when the server lists no actions", async () => {
+  w = await catalogWorld({ ...demo, without: ["ui.v1"] })
+  type(w.app, "hi")
   expect(w.app.composer.text()).toBe("hi")
 })
 

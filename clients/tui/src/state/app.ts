@@ -41,7 +41,7 @@ import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions
 import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
-import { type OptionStep, OptionPicker, SettingsForm } from "./options"
+import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
 import { Picker, chatPicker } from "./picker"
 import { type Pager, approvalPage, textPage, toolPage } from "./pager"
 import { chipPage } from "./chips"
@@ -614,9 +614,13 @@ export class App {
     return this.pluginViews.popups
   }
 
-  /** Called after every change. */
-  onChange(listener: () => void) {
+  /** Called after every change, until the returned function is called. */
+  onChange(listener: () => void): () => void {
     this.listeners.push(listener)
+    return () => {
+      const at = this.listeners.indexOf(listener)
+      if (at >= 0) this.listeners.splice(at, 1)
+    }
   }
 
   changed() {
@@ -629,7 +633,8 @@ export class App {
     }
     this.followTool()
     this.noteFront()
-    this.listeners.forEach((listener) => listener())
+    // A copy: a listener may stop itself while they run.
+    for (const listener of [...this.listeners]) listener()
   }
 
   /**
@@ -2436,6 +2441,8 @@ export class App {
    */
   runAction(action: ActionId) {
     if (!availableActions(this.actionCaps()).includes(action)) return
+    // The settings form is the whole window: a picker opened under it could not be seen.
+    if (this.settings) return
     if (action === "ui.open_settings") this.openSettings()
     else this.openOptionPicker(action)
     this.changed()
@@ -2467,9 +2474,10 @@ export class App {
    * stays open with it until the next key. A pick closes the picker at
    * once and goes to the server as the catalog call it means; should the
    * server refuse it, its reason shows as a notice, with the picker gone.
-   * A save sends each change with `catalog.set`, and the form marks what
-   * the server took (its next list drops those edits); a refused change
-   * shows the server's reason as a notice and stays in the form.
+   * A save is the SDK's (`SettingsForm.save`: `saveSettings`, one
+   * `catalog.set` per change, in order, over the port), and the form marks
+   * what the server took (its next list drops those edits); a refused
+   * change shows the server's reason as a notice and stays in the form.
    */
   private optionStep(step: OptionStep, where: OptionPicker | SettingsForm) {
     if (step.kind === "close") {
@@ -2480,23 +2488,38 @@ export class App {
       this.closePicker()
       if (call) this.catalogCall(call)?.catch((error) => this.fail("could not pick", error))
     } else if (step.kind === "save" && where instanceof SettingsForm) {
-      for (const change of where.form.changes()) {
-        this.server
-          .set?.(change.id, change.value)
-          .then(() => {
-            where.form.accept([change])
-            this.changed()
-          })
-          .catch((error) => this.fail("could not save the setting", error))
-      }
+      where
+        .save(this.saveCatalog())
+        .then((results) => {
+          for (const r of results) if (!r.ok) this.notice(`could not save the setting: ${r.error.message}`, "error")
+          this.changed()
+        })
+        .catch((error) => this.fail("could not save the setting", error))
     }
   }
 
-  /** A pick's catalog call, through the port's `select` or `set`. */
+  /** The catalog calls a save makes (`SettingsForm.save`), over the port. */
+  private saveCatalog(): SaveCatalog {
+    return {
+      set: (change) => this.catalogCall({ method: "set", request: change }) ?? Promise.reject(new Error("this server cannot save settings")),
+      select: (request) => this.catalogCall({ method: "select", request }) ?? Promise.reject(new Error("this server cannot change the thread's options")),
+    }
+  }
+
+  /**
+   * A catalog call, through the port's `select` or `set`. A call with no
+   * option id or no thread is refused here: an empty one would go to the
+   * server as a real name.
+   */
   private catalogCall(call: PickRequest): Promise<void> | undefined {
-    if (call.method === "set") return this.server.set?.(call.request.id ?? "", call.request.value ?? "")
+    if (call.method === "set") {
+      const { id, value } = call.request
+      if (!id) return Promise.reject(new Error("the setting has no id"))
+      return this.server.set?.(id, value ?? "")
+    }
     const r = call.request
-    return this.server.select?.(r.thread ?? "", { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options } })
+    if (!r.thread) return Promise.reject(new Error("no thread to change"))
+    return this.server.select?.(r.thread, { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options } })
   }
 
   /** Keys of the settings form. */
@@ -2843,10 +2866,12 @@ export class App {
     // The pager takes every key over whatever it covers; ctrl+c closes it.
     if (this.pager) return this.pagerKey(key, ctrlC === true)
     // The settings form is the whole window, over a script's screen too: it
-    // takes every key, before a script's binding. Ctrl+C closes it and does
-    // nothing else (no turn stops, no card is answered under it).
+    // takes every key, before a script's binding. Ctrl+C closes it (with
+    // unsaved edits it asks first) and does nothing else (no turn stops, no
+    // card is answered under it).
     if (this.settings) {
-      if (ctrlC) this.settings = undefined
+      // With unsaved edits, ctrl+c asks first, as esc does.
+      if (ctrlC) this.optionStep(this.settings.close(), this.settings)
       else this.settingsKey(key)
       return
     }

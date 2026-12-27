@@ -77,6 +77,8 @@ export class SdkServer implements LinkedServer {
   private readonly closedAt = new Map<string, number>()
   /** Subscriptions whose refusal was told once already. */
   private readonly treeFailed = new Set<string>()
+  /** The catalog warnings shown, by notice id: each once. */
+  private readonly catalogWarnings = new Set<string>()
   private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
@@ -442,15 +444,18 @@ export class SdkServer implements LinkedServer {
   }
 
   /**
-   * Something in the catalog this client does not know: a notice, once per
-   * warning. A node type the TUI does not draw is not one: the catalog's
-   * tree holds the node's every node, and the other trees draw those.
+   * Something in the catalog this client does not know (design section 4):
+   * an Option kind, a choice, a node type the schema this client was built
+   * with does not have (a newer server), or an entry it cannot read. A
+   * notice, once per warning for the window's life.
    */
   private catalogWarned(w: ClientWarning): void {
-    if (w.kind === "unknown_node") return
     const ui_id = `h7:catalog:${w.kind}:${w.address ?? ""}:${w.detail}`
-    const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : "an entry"
-    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the catalog has ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
+    // A full resync raises the same warnings again: the window still shows each once.
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : w.kind === "unknown_node" ? "a node type" : "an entry"
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the server sent ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
   }
 
   private session(thread: string): SessionInfo {

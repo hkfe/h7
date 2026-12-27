@@ -168,8 +168,10 @@ export function hasReply(app: App, wanted: string): boolean {
 export function changedUntil(app: App, done: () => boolean): Promise<void> {
   return new Promise((resolve) => {
     if (done()) return resolve()
-    app.onChange(() => {
-      if (done()) resolve()
+    const stop = app.onChange(() => {
+      if (!done()) return
+      stop()
+      resolve()
     })
   })
 }

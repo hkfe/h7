@@ -52,8 +52,10 @@ type World = NonNullable<typeof w>
 function untilApp(app: World["app"], done: () => boolean): Promise<void> {
   return new Promise((resolve) => {
     if (done()) return resolve()
-    app.onChange(() => {
-      if (done()) resolve()
+    const stop = app.onChange(() => {
+      if (!done()) return
+      stop()
+      resolve()
     })
   })
 }
@@ -150,25 +152,54 @@ test("prompt: a reply to a prompt the server shows closed sends nothing and show
   expect(notices(w).slice(before)).toEqual([])
 })
 
-test("catalog: the / menu is the catalog's commands, and an effort pick is catalog.select", async () => {
+const CATALOG = "h7://you/laptop/catalog/main"
+const MODEL = `${CATALOG}/provider/claude/model/opus`
+const EFFORT = { id: "effort", label: "Effort", help: "", kind: OptionKind.CHOICE, choices: ["low", "high"].map((v) => ({ value: v, label: v, help: "" })), default: "low", enabled: true, source: "builtin" }
+
+/** The catalog lists one model, opus, with `options`, and the thread is on it. */
+async function onOpus(world: World, options: (typeof EFFORT & { value?: string })[] = [EFFORT]): Promise<void> {
+  world.gw.set(`${CATALOG}/provider/claude`, "Provider", "enabled", true)
+  world.gw.set(MODEL, "Model", "label", "Opus")
+  world.gw.set(MODEL, "Model", "options", options.map((o) => toBinary(OptionSchema, create(OptionSchema, o))))
+  world.gw.set(`${T1}/selection/current`, "Selection", "provider", "claude", T1)
+  world.gw.set(`${T1}/selection/current`, "Selection", "model", "opus", T1)
+  await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
+}
+
+test("catalog: the / menu is the catalog's commands", async () => {
   w = await sdkWorld()
-  const catalog = "h7://you/laptop/catalog/main"
-  const model = `${catalog}/provider/claude/model/opus`
-  const effort = { id: "effort", label: "Effort", help: "", kind: OptionKind.CHOICE, choices: ["low", "high"].map((v) => ({ value: v, label: v, help: "" })), default: "low", enabled: true, source: "builtin" }
-  w.gw.set(catalog, "Catalog", "commands", [toBinary(CommandSchema, create(CommandSchema, { name: "plan", description: "Make a plan", source: "builtin" }))])
-  w.gw.set(`${catalog}/provider/claude`, "Provider", "enabled", true)
-  w.gw.set(model, "Model", "label", "Opus")
-  w.gw.set(model, "Model", "options", [toBinary(OptionSchema, create(OptionSchema, effort))])
-  w.gw.set(`${T1}/selection/current`, "Selection", "provider", "claude", T1)
-  w.gw.set(`${T1}/selection/current`, "Selection", "model", "opus", T1)
-  await changedUntil(w.app, () => w!.app.selectionLabels().model === "Opus" && w!.app.commandList().length === 1)
+  w.gw.set(CATALOG, "Catalog", "commands", [toBinary(CommandSchema, create(CommandSchema, { name: "plan", description: "Make a plan", source: "builtin" }))])
+  await changedUntil(w.app, () => w!.app.commandList().length === 1)
   type(w.app, "/")
   expect(w.app.menu()!.map((c) => c.name)).toEqual(["plan"])
-  w.app.composer.clear()
+})
+
+test("catalog: an effort pick is catalog.select", async () => {
+  w = await sdkWorld()
+  await onOpus(w)
   press(w.app, char("e", { alt: true }))
   press(w.app, "down")
   press(w.app, "enter")
   expect(w.calls.filter((c) => c.startsWith("select"))).toEqual([`select ${T1} {"thread":"${T1}","options":{"effort":"high"}}`])
+})
+
+/** Something in the catalog this window does not know (design section 4), and the notice detail it gives. */
+type WarnRow = { name: string; write: (world: World) => Promise<void>; detail: string }
+
+test.each<WarnRow>([
+  { name: "an option kind", write: (world) => onOpus(world, [EFFORT, { ...EFFORT, id: "speed", kind: 99 as OptionKind }]), detail: "99" },
+  { name: "a choice", write: (world) => onOpus(world, [{ ...EFFORT, value: "max" }]), detail: "effort=max" },
+  { name: "a node type", write: async (world) => world.gw.setUnknown(`${CATALOG}/gadget/one`, "Gadget", 1, "x"), detail: "Gadget" },
+])("catalog: $name this window does not know shows one notice, and the same warning again shows none", async ({ write, detail }) => {
+  w = await sdkWorld()
+  const world = w
+  const warned = () => notices(world).filter((n) => n.includes("does not know") && n.includes(detail))
+  await write(world)
+  world.app.selectionLabels()
+  await changedUntil(world.app, () => warned().length > 0)
+  await write(world)
+  world.app.selectionLabels()
+  expect(warned().length).toBe(1)
 })
 
 /** The thread's prompt `n`, open, asking `question` with `choices`. */
