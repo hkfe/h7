@@ -484,6 +484,23 @@ impl Sim {
         2 * (self.now_ms - written_ms) >= u64::from(self.plan.lane_block_ttl_ms)
     }
 
+    /// The oldest unacked envelope of link `l` waited `ack_timeout`.
+    fn ack_timed_out(&self, l: usize) -> bool {
+        self.links[l]
+            .out
+            .oldest_unacked()
+            .is_some_and(|t| self.now().saturating_duration_since(t) >= self.cfg.ack_timeout)
+    }
+
+    /// Link `l` holds an unread frame, either way, past the staleness bound.
+    fn holds_stale(&self, l: usize) -> bool {
+        let link = &self.links[l];
+        [link.s2r.front().map(|f| f.1), link.r2s.front().map(|f| f.1)]
+            .into_iter()
+            .flatten()
+            .any(|written| self.is_stale(written))
+    }
+
     fn now(&self) -> Instant {
         self.base + Duration::from_millis(self.now_ms)
     }
@@ -658,6 +675,21 @@ impl Sim {
             if !self.links[l].up {
                 continue;
             }
+            // Before anything is sent: the link driver checks its ack timer
+            // ahead of `poll_send` (link.rs), and a connection that holds a
+            // frame older than the staleness bound is already gone. A
+            // virtual time jump (Sleep) must not let a follower out on such
+            // a connection, ahead of a busy the sender never read.
+            if self.ack_timed_out(l) {
+                self.report.timeouts += 1;
+                self.redial(l);
+                continue;
+            }
+            if self.holds_stale(l) {
+                self.report.stale += 1;
+                self.redial(l);
+                continue;
+            }
             // poll_send walks a HashMap: give lanes a seeded order (each
             // lane's own order is kept), so the case replays exactly.
             let mut frames = self.links[l].out.poll_send(now);
@@ -685,10 +717,7 @@ impl Sim {
                 }
             }
             // The link driver's liveness check.
-            let now = self.now();
-            if let Some(t) = self.links[l].out.oldest_unacked()
-                && now.saturating_duration_since(t) >= self.cfg.ack_timeout
-            {
+            if self.ack_timed_out(l) {
                 self.report.timeouts += 1;
                 self.redial(l);
             }

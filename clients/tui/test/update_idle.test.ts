@@ -3,12 +3,22 @@
 
 import { expect, test } from "bun:test"
 
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { H7Error } from "@h7/client"
+
 import { MockServer } from "../mock/server"
-import { Client, ServerError } from "../src/connection/client"
+import { Client } from "../src/connection/client"
+import { type Request, ServerError } from "../src/connection/port"
+import { toServerError } from "../src/connection/sdk/errors"
+import { nodeFile, prepareClient } from "../src/connection/sdk/identity"
+import { NOT_RUNNING } from "../src/connection/stop"
 import type { SessionInfo } from "../src/protocol"
 import { App } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
-import { busyLines, waitIdleAndStop, whenIdleFailed, type IdleServer } from "../src/update"
+import { busyLines, type IdleServer, stopWhenIdle, waitIdleAndStop } from "../src/update"
 import { plain } from "../src/view/text"
 import { demo, freshAddress, waitFor } from "./helpers"
 
@@ -109,11 +119,59 @@ test("a window says an update is ready while h7 update waits, and stops saying i
   }
 })
 
-test("h7 stop --when-idle: a server gone is done, any other error fails", () => {
-  expect(whenIdleFailed(new Error("the server closed the connection"), true)).toEqual({ code: 0, text: "" })
-  expect(whenIdleFailed(new TypeError("sessions is undefined"), false)).toEqual({
-    code: 1,
-    text: "h7: h7-server did not stop: sessions is undefined",
-  })
-  expect(whenIdleFailed(new ServerError("busy", "refused"), true).code).toBe(1)
+/** A home with node.toml and a paired tui-1 key, so stopWhenIdle links to it. */
+async function home06(): Promise<string> {
+  const h = mkdtempSync(join(tmpdir(), "h7-idle-"))
+  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  await prepareClient(h, "tui-1", async () => {})
+  return h
+}
+
+/** A fake 0.6 link: `threads` lists the threads each poll; `stop` is how the stop request ends. */
+function fakeIdle(threads: SessionInfo[][], stop: unknown | "closed" = "closed") {
+  let gone: ((e: Error) => void) | undefined
+  const link = {
+    asked: [] as string[],
+    closed: false,
+    ready: async () => {},
+    onGone: (fn: (e: Error) => void) => void (gone = fn),
+    go: () => gone?.(new Error("gone")),
+    close: () => void (link.closed = true),
+    request: async (r: Request) => {
+      link.asked.push(r.type)
+      if (r.type === "sessions.list") return { sessions: threads.length > 1 ? threads.shift() : threads[0] }
+      if (r.type === "server.stop") {
+        if (stop === "closed") throw toServerError(H7Error.sdk("h7/sdk_closed", "the link closed"))
+        throw stop
+      }
+      throw new ServerError("unavailable", `${r.type} is not in H7 0.6.0`)
+    },
+  }
+  return link
+}
+
+test("h7 stop --when-idle on 0.6: waits for the busy thread, then stops; the link closing is the stop", async () => {
+  const h = await home06()
+  const link = fakeIdle([[thread({ busy: true })], [thread({})]])
+  const out = await stopWhenIdle(h, "0.6.1", { env: {}, connect: async () => link, sleep: async () => {}, say: () => {} })
+  expect(out).toEqual({ code: 0, text: "" })
+  expect(link.asked).toEqual(["server.update_ready", "sessions.list", "sessions.list", "server.stop"])
+  expect(link.closed).toBe(true)
+})
+
+test("h7 stop --when-idle on 0.6: a server that does not stop fails, and a link that goes is done", async () => {
+  const h = await home06()
+  const refused = fakeIdle([[thread({})]], new ServerError("unavailable", "stopping the server is not in H7 0.6.0"))
+  const out = await stopWhenIdle(h, undefined, { env: {}, connect: async () => refused, sleep: async () => {}, say: () => {} })
+  expect(out.code).toBe(1)
+  expect(out.text).toStartWith("h7: h7-server did not stop:")
+  const going = fakeIdle([[thread({ busy: true })]])
+  const gone = await stopWhenIdle(h, undefined, { env: {}, connect: async () => going, sleep: async () => going.go(), say: () => {} })
+  expect(gone).toEqual({ code: 0, text: "" })
+  expect(going.asked).not.toContain("server.stop")
+})
+
+test("h7 stop --when-idle with no 0.6 server on the home says nothing runs", async () => {
+  const h = mkdtempSync(join(tmpdir(), "h7-idle-"))
+  expect(await stopWhenIdle(h, undefined, { env: {} })).toEqual({ code: 0, text: NOT_RUNNING })
 })

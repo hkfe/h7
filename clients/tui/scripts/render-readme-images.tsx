@@ -19,7 +19,7 @@ import type { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 
 import { canonicalHome, serverAddress } from "../src/connection/address"
-import { CLIENT_VERSION } from "../src/connection/client"
+import { CLIENT_VERSION } from "../src/version"
 import { connectOrStart } from "../src/connection/start"
 import { char, ctrl, key } from "../src/input/key"
 import { App } from "../src/state/app"

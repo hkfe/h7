@@ -3,5 +3,6 @@
 //! messages lives here, never in `services/impl`.
 
 mod codec;
+pub mod offers;
 
 pub use codec::SchemaCodec;

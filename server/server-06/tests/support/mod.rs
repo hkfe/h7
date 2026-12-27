@@ -3,6 +3,8 @@
 //! call}`, `endpoint` and `paired_server` stable).
 #![allow(clippy::expect_used, clippy::unwrap_used, dead_code)]
 
+pub mod engines;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
