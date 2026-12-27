@@ -604,6 +604,7 @@ impl ThreadActor {
             Some(Body::wire(
                 pb::common::Reply {
                     result: Some(pb::common::reply::Result::Ok(Vec::new())),
+                    ..pb::common::Reply::default()
                 }
                 .encode_to_vec(),
             ))
@@ -616,6 +617,7 @@ impl ThreadActor {
                         message: what.to_owned(),
                         ..pb::common::ServiceError::default()
                     })),
+                    ..pb::common::Reply::default()
                 }
                 .encode_to_vec(),
             ))

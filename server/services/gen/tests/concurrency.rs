@@ -1,6 +1,8 @@
-//! The generator under concurrency: outputs are written whole (a reader never
-//! sees half a file), runs leave no temporary files, and generating from many
-//! threads at once gives the same bytes every time.
+//! The generator's file contracts: runs leave no temporary files, the build
+//! entry writes services.rs alone, and file modes are kept. The two
+//! real-thread stress tests (a reader never sees half a file, many threads
+//! generate the same bytes) run nightly; layer 1 keeps the single-thread
+//! determinism check in generate.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -54,6 +56,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn a_reader_never_sees_a_half_written_output() {
     let with = services_rs(true);
     let without = services_rs(false);
@@ -93,7 +96,7 @@ fn a_reader_never_sees_a_half_written_output() {
             if r.is_err() {
                 done.store(true, Ordering::Release);
             }
-            assert!(matches!(r, Ok(Outcome::Written(17))), "{r:?}");
+            assert!(matches!(r, Ok(Outcome::Written(19))), "{r:?}");
         }
         done.store(true, Ordering::Release);
         assert!(reader.join().unwrap() > 0, "the reader never read the file");
@@ -102,7 +105,7 @@ fn a_reader_never_sees_a_half_written_output() {
     // temporary file left in an output folder would show here.
     let mut check = sample_opts(out, true);
     check.check = true;
-    assert!(matches!(generate::run(&check), Ok(Outcome::Current(17))));
+    assert!(matches!(generate::run(&check), Ok(Outcome::Current(19))));
 }
 
 #[test]
@@ -118,7 +121,7 @@ fn writing_the_lock_and_outputs_leaves_no_temporary_files() {
         check: false,
         rust: RustOptions { luau: true },
     };
-    assert!(matches!(generate::run(&o), Ok(Outcome::Written(17))));
+    assert!(matches!(generate::run(&o), Ok(Outcome::Written(19))));
     let mut expected = before;
     expected.push("fields.lock".to_string());
     expected.sort();
@@ -129,7 +132,7 @@ fn writing_the_lock_and_outputs_leaves_no_temporary_files() {
         check: true,
         ..o
     };
-    assert!(matches!(generate::run(&check), Ok(Outcome::Current(17))));
+    assert!(matches!(generate::run(&check), Ok(Outcome::Current(19))));
 }
 
 #[test]
@@ -151,6 +154,7 @@ fn the_build_entry_writes_services_rs_whole_and_alone() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn generating_on_many_threads_at_once_is_deterministic() {
     let expected = services_rs(true);
     let schema = common::fixtures().join("sample");
@@ -173,7 +177,7 @@ fn generating_on_many_threads_at_once_is_deterministic() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for (i, files) in all.iter().enumerate() {
-        assert_eq!(files.len(), 17);
+        assert_eq!(files.len(), 19);
         assert_eq!(files, &all[i % 2], "thread {i} generated different output");
     }
     let rust = all[0]

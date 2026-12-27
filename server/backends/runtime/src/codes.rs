@@ -15,13 +15,17 @@ pub const STALLED: &str = "h7/backend_stalled";
 pub const INPUT_REFUSED: &str = "h7/backend_input_refused";
 /// The session could not write its events to the thread log.
 pub const RECORD_FAILED: &str = "h7/backend_record_failed";
+/// A backend's CLI is older than the oldest version H7 supports, or printed
+/// no version H7 can read.
+pub const VERSION: &str = "h7/backend_version";
 
 /// Every code above.
-pub const ALL: [&str; 6] = [
+pub const ALL: [&str; 7] = [
     SPAWN_FAILED,
     EXITED,
     RPC_ERROR,
     STALLED,
     INPUT_REFUSED,
     RECORD_FAILED,
+    VERSION,
 ];

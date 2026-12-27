@@ -18,6 +18,7 @@ use crate::kinds::thread as tk;
 use crate::msg::{
     ChildAsk, ChildDone, CreateThread, Say, SpawnChild, ThreadKind, ThreadMsg, ThreadReply,
 };
+use crate::session::TAP_CAPACITY;
 use crate::signals::TierEvent;
 
 /// `thread.child_done` status of a queued spawn a restart lost.
@@ -28,24 +29,40 @@ const REFUSED: &str = "refused";
 /// `Create` or `Say` with a failure.
 const FAILED: &str = "failed";
 
+/// Subagents the CLI opened that the actor has not created yet. Bounded
+/// (`TAP_CAPACITY`) and without repeats: a noisy CLI stream cannot grow it
+/// without limit.
+#[derive(Debug, Default)]
+pub struct Opened {
+    /// Child address and whether the CLI hides it (opaque), oldest first.
+    pub list: Vec<(Address, bool)>,
+    /// Subagents left out because the list was full.
+    pub lost: usize,
+}
+
 /// Plan 6B calls `opened` from the session's pump; the actor creates the
-/// child on its next drain.
+/// child on its next drain (or when it cools).
 pub struct ThreadChildren {
-    opened: Arc<Mutex<Vec<(Address, bool)>>>,
+    opened: Arc<Mutex<Opened>>,
 }
 
 impl ThreadChildren {
-    pub fn new(opened: Arc<Mutex<Vec<(Address, bool)>>>) -> ThreadChildren {
+    pub fn new(opened: Arc<Mutex<Opened>>) -> ThreadChildren {
         ThreadChildren { opened }
     }
 }
 
 impl Children for ThreadChildren {
     fn opened(&self, child: &Address, _parent: &Address, opaque: bool) {
-        self.opened
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((child.clone(), opaque));
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        if opened.list.iter().any(|(c, _)| c == child) {
+            return;
+        }
+        if opened.list.len() >= TAP_CAPACITY {
+            opened.lost = opened.lost.saturating_add(1);
+            return;
+        }
+        opened.list.push((child.clone(), opaque));
     }
 }
 
@@ -76,16 +93,30 @@ impl ThreadActor {
     /// background, the parent's chain plus `mirrored_limits` per missing
     /// level, sent with this thread's own grant.
     pub(crate) async fn open_mirrored(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
-        let opened: Vec<(Address, bool)> =
+        let opened =
             std::mem::take(&mut *self.opened.lock().unwrap_or_else(PoisonError::into_inner));
+        if opened.lost > 0 {
+            self.notice(
+                codes::SPAWN_REFUSED,
+                format!(
+                    "{} subagents the CLI opened are not shown: too many at once",
+                    opened.lost
+                ),
+            );
+        }
         let Some(created) = self.state.created.clone() else {
             return Ok(());
         };
         let Some(last) = created.chain.last() else {
             return Ok(());
         };
-        for (child, opaque) in opened {
-            if !child.is_within(&self.me) || child == self.me {
+        for (child, opaque) in opened.list {
+            // A subagent this thread already has (an earlier turn opened
+            // it) needs no second `Create`.
+            if !child.is_within(&self.me)
+                || child == self.me
+                || self.state.children.contains_key(&child)
+            {
                 continue;
             }
             let Some(kind) = ThreadKind::of(&child) else {
@@ -300,7 +331,11 @@ impl ThreadActor {
                 images: vec![],
             });
             if let Err(e) = ctx.send(child.clone(), Kind::Call, Body::local(say)) {
-                self.notice(codes::SPAWN_REFUSED, send_failure(&child, e).to_string());
+                // A child with no prompt never runs a turn and never
+                // reports: close it now so its slot is not lost.
+                let e = send_failure(&child, e);
+                self.close_child(ctx, &child, FAILED.into(), 0).await?;
+                self.notice(e.code(), e.to_string());
             }
         }
         Ok(Ok(child))
