@@ -258,14 +258,21 @@ impl NoticeSink for Tee {
 /// replaces its own placeholder line and nothing else.
 /// No system writes into the home here: that waits for `parts`, after the store lock.
 pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
+    with_services(booted).0
+}
+
+/// [`all`], and the services system in it (the server offers providers
+/// through its catalog).
+pub fn with_services(booted: &Booted) -> (Vec<Arc<dyn System>>, Arc<services::ServicesSystem>) {
     let services = Arc::new(services::ServicesSystem::new());
     let subs = services.subs();
-    vec![
+    let all = vec![
         Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
         services.clone(),
-        Arc::new(threads::ThreadsSystem::new(booted, Some(services))),
+        Arc::new(threads::ThreadsSystem::new(booted, Some(services.clone()))),
         Arc::new(plugins::PluginsSystem::new(booted, subs)),
-    ]
+    ];
+    (all, services)
 }
 
 #[cfg(test)]

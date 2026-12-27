@@ -27,6 +27,7 @@ const HOSTED: &[&str] = &[
     "notices",
     "config",
     "history",
+    "catalog",
 ];
 
 #[tokio::test]
@@ -58,6 +59,23 @@ async fn every_merged_plan_7_service_but_plugins_and_tools_is_built_once_from_th
     );
     assert!(sys.classify(&core).is_some());
     assert!(all(&booted).iter().any(|s| s.name() == "services"));
+}
+
+/// The catalog is hosted, its deriver shapes the tree, and the server can
+/// reach it to offer providers.
+#[tokio::test]
+async fn the_catalog_is_hosted_with_its_deriver() {
+    let home = tempfile::tempdir().unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let sys = ServicesSystem::new();
+    assert!(sys.catalog().is_none());
+    let _core = Core::open(&booted, |at, parts| sys.parts(at, parts)).unwrap();
+    assert!(sys.catalog().is_some());
+    let mut d = h7_statetree::derive::Derivers::new();
+    sys.derivers(&mut d);
+    for kind in h7_svc_catalog::KINDS {
+        assert!(d.handles(kind), "{kind} has no deriver");
+    }
 }
 
 #[tokio::test]

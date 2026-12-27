@@ -10,6 +10,7 @@ pub mod boot;
 pub mod clients;
 pub mod error;
 pub mod node;
+pub mod offers;
 pub mod pair;
 pub mod selftest;
 pub mod serve;
