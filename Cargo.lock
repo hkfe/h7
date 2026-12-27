@@ -1576,11 +1576,13 @@ dependencies = [
  "h7-backend-runtime",
  "h7-claude",
  "h7-test-support",
+ "h7-warden",
  "loom",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "unicode-segmentation",
 ]
 
@@ -1591,6 +1593,7 @@ dependencies = [
  "h7-backend",
  "h7-backend-contract",
  "h7-codex",
+ "h7-test-support",
  "proptest",
  "serde",
  "serde_json",
@@ -1602,6 +1605,7 @@ version = "0.5.0"
 dependencies = [
  "h7-backend-contract",
  "h7-errors",
+ "h7-test-support",
  "proptest",
  "serde",
  "serde_json",
@@ -1629,6 +1633,20 @@ dependencies = [
  "thiserror",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-backend-services"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "h7-backend-contract",
+ "h7-backend-runtime",
+ "h7-kernel",
+ "h7-services-api",
+ "prost",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1757,6 +1775,7 @@ dependencies = [
  "arbitrary",
  "bytes",
  "h7-backend-acp",
+ "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
  "h7-claude",
@@ -1943,6 +1962,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "tracing",
  "ureq",
 ]
 
@@ -2030,6 +2050,7 @@ dependencies = [
 name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "bytes",
  "h7-commands",
  "h7-config",
@@ -2050,6 +2071,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "tracing",
 ]
@@ -2177,6 +2199,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-catalog"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-statetree",
+ "h7-store",
+ "prost",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "h7-svc-config"
+version = "0.5.0"
+dependencies = [
+ "h7-config",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "h7-svc-exec"
 version = "0.5.0"
 dependencies = [
@@ -2206,6 +2260,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-history"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-warden",
+ "prost",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "h7-svc-net"
 version = "0.5.0"
 dependencies = [
@@ -2220,6 +2288,20 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-notices"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "h7-svc-search"
 version = "0.5.0"
 dependencies = [
  "h7-identity",

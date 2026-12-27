@@ -263,7 +263,7 @@ mod tests;
 #[cfg(test)]
 mod props {
     use super::*;
-    use crate::history::fuzz::{cases, value};
+    use crate::history::fuzz::value;
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -325,7 +325,7 @@ mod props {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         fn any_events_keep_the_limits_sane(
