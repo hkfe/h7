@@ -12,11 +12,15 @@
 
 import { PICK_OPTIONS } from "@h7/client"
 
-import { clip as clipText } from "../connection/declare"
 import type { App } from "../state/app"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
+
+/** `text` without control characters, at most 64 characters. */
+function clipText(text: string): string {
+  return [...text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")].slice(0, 64).join("")
+}
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }

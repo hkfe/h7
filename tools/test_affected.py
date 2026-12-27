@@ -238,7 +238,7 @@ class ExtraTest(unittest.TestCase):
             ("qa/scenarios/approvals.toml", ["h7-qa"]),
             ("qa/golden/scenarios/approvals/denied.toml", ["h7-qa"]),
             ("protocol/conformance/hello-v7.toml", ["h7-qa"]),
-            ("clients/tui/src/connection/declare.ts", ["h7-qa"]),
+            ("clients/tui/snap/v05/declare.ts", ["h7-qa"]),
             ("devtools/drift/reads.toml", ["h7-claude"]),
             ("clients/tui/src/connection/env.ts", ["h7-core"]),
             ("apis/tasks/Tasks.d.luau", ["h7-api"]),
