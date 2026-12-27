@@ -472,7 +472,9 @@ class RecoveryAndCleanupTest(Base):
         s = self.scheduler(slots=2)
         a = s.submit(req("a"))
         st = s.status()
-        self.assertEqual(st["slots"], [{"slot": 0, "job": None}, {"slot": 1, "job": None}])
+        self.assertEqual(
+            st["slots"], [{"slot": 0, "job": None, "state": "idle"}, {"slot": 1, "job": None, "state": "idle"}]
+        )
         self.assertEqual(st["queue"], [a.id])
         self.assertEqual(st["free_mem_gb"], 0.0)
         self.assertEqual(st["free_disk_gb"], 500.0)
@@ -566,7 +568,9 @@ class DiskMaintenanceTest(Base):
         self.base = 15.0
         await self.maintain(s)
         self.assertEqual(self.exists(0, 1), [0, 1])
-        self.assertIsNone(s.last_cleanup)
+        # The pass is recorded, so status says it could free nothing.
+        last = s.last_cleanup
+        self.assertEqual((last["reason"], last["removed"], last["freed_gb"]), ("low disk", [], 0.0))
         self.runner.finish("a")
         self.runner.finish("b")
         await a.done.wait()
@@ -647,8 +651,12 @@ class DiskMaintenanceTest(Base):
             await a.done.wait()
             self.assertIsNotNone(s._cleanup_task)
             await s._cleanup_task
-        self.assertEqual(self.exists(0, 1), [], "slot 0 is idle now too")
-        self.assertIn("devbox-scheduler: cleanup (low disk): removed slot 1 target, slot 0 target", err.getvalue())
+            await s.wait_for_trash()
+        self.assertEqual(self.exists(0, 1), [])
+        # The idle slot goes by the watermarks; the slot that just freed up
+        # is cleaned on its own before it can take a job.
+        self.assertIn("devbox-scheduler: cleanup (low disk): removed slot 1 target", err.getvalue())
+        self.assertIn("devbox-scheduler: slot 0 cleaned (low disk)", err.getvalue())
 
     async def test_status_shows_the_last_cleanup(self):
         self.make_targets(1)

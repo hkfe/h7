@@ -1518,12 +1518,14 @@ dependencies = [
 name = "h7-api"
 version = "0.5.0"
 dependencies = [
+ "libc",
  "memchr",
  "mlua",
  "proptest",
  "semver",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1576,11 +1578,13 @@ dependencies = [
  "h7-backend-runtime",
  "h7-claude",
  "h7-test-support",
+ "h7-warden",
  "loom",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "unicode-segmentation",
 ]
 
@@ -1590,6 +1594,7 @@ version = "0.5.0"
 dependencies = [
  "h7-backend",
  "h7-backend-contract",
+ "h7-backend-runtime",
  "h7-codex",
  "h7-test-support",
  "proptest",
@@ -1652,6 +1657,7 @@ name = "h7-claude"
 version = "0.5.0"
 dependencies = [
  "h7-backend",
+ "h7-history",
  "proptest",
  "serde",
  "serde_json",
@@ -1820,6 +1826,7 @@ dependencies = [
 name = "h7-history"
 version = "0.5.0"
 dependencies = [
+ "memchr",
  "serde_json",
  "tempfile",
  "unicode-segmentation",
@@ -1891,6 +1898,7 @@ dependencies = [
  "h7-core",
  "h7-manifest",
  "h7-protocol",
+ "libc",
  "memchr",
  "mlua",
  "proptest",
@@ -1899,6 +1907,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1960,6 +1969,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "tracing",
  "ureq",
 ]
 
@@ -2056,8 +2066,15 @@ dependencies = [
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
+ "h7-services-host",
  "h7-statetree",
  "h7-store",
+ "h7-svc-config",
+ "h7-svc-exec",
+ "h7-svc-history",
+ "h7-svc-net",
+ "h7-svc-notices",
+ "h7-svc-workspace",
  "h7-trace",
  "h7-warden",
  "h7-wire",
@@ -2196,6 +2213,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-activity"
+version = "0.5.0"
+dependencies = [
+ "h7-discord",
+ "h7-services-api",
+ "h7-services-host",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-approvals"
+version = "0.5.0"
+dependencies = [
+ "futures-util",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-svc-backends"
 version = "0.5.0"
 dependencies = [
@@ -2204,6 +2246,23 @@ dependencies = [
  "h7-services-host",
  "prost",
  "tokio",
+]
+
+[[package]]
+name = "h7-svc-catalog"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-statetree",
+ "h7-store",
+ "prost",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -2235,6 +2294,19 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-svc-files"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tokio",
 ]
 
 [[package]]
@@ -2279,6 +2351,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-notify"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-notify",
+ "h7-services-api",
+ "h7-services-host",
+ "prost",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-search"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "h7-svc-storage"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-svc-tools"
 version = "0.5.0"
 dependencies = [
@@ -2289,6 +2401,19 @@ dependencies = [
  "h7-store",
  "prost",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-usage"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
  "tokio",
 ]
 
