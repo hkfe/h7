@@ -737,7 +737,8 @@ end
 
 -- Keys H7 keeps (h7_manifest::keys): in every mode, and outside a
 -- plugin's own surface.
-local CORE_KEYS = { "ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "ctrl+w",
+local CORE_KEYS = { "ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "alt+m",
+	"alt+e", "alt+p", "alt+s", "ctrl+w",
 	"ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end" }
 local INPUT_KEYS = { "enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left",
 	"right", "home", "end", "pageup", "pagedown", "backspace", "delete" }

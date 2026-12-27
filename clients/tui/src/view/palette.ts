@@ -93,6 +93,9 @@ const ALIASES: Record<string, string> = {
   magenta: "mcp",
   added: "add_bg",
   removed: "del_bg",
+  // A provider's rows in the `/` menu. Until the Theme API has a
+  // src_provider token, a theme colours them with its src_claude one.
+  src_provider: "src_claude",
 }
 
 /** `#rrggbb` for a colour name or value, or `undefined` for the terminal's own. */
