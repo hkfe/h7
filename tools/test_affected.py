@@ -215,32 +215,15 @@ class ExtraTest(unittest.TestCase):
             ("devtools/fuzz/regressions/wire_handshake/case", ["h7-fuzz-targets", "h7-wire"]),
             (
                 "devtools/fake-claude/src/main.rs",
-                [
-                    "fake-claude",
-                    "h7-backend-claude",
-                    "h7-backend-codex",
-                    "h7-claude",
-                    "h7-core",
-                    "h7-lua",
-                    "h7-qa",
-                    "h7-server",
-                ],
+                ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
             ),
             ("clients/tui/src/protocol.ts", ["h7-protocol"]),
             ("clients/desktop/src/protocol.ts", ["h7-protocol"]),
-            ("plugins/motion/init.luau", ["h7-lua", "h7-manifest", "h7-server"]),
-            ("tools/h7pkg/core.py", ["h7-manifest", "h7-server"]),
-            ("tools/plugin-toolchain.toml", ["h7-server"]),
-            ("tools/plugin-toolchain/h7.yml", ["h7-server"]),
-            (".gitattributes", ["h7-server"]),
+            ("plugins/motion/init.luau", ["h7-manifest"]),
+            ("tools/h7pkg/core.py", ["h7-manifest"]),
             ("qa/fixtures/semver.json", ["h7-manifest"]),
-            ("qa/fixtures/session.jsonl", ["h7-manifest", "h7-qa"]),
-            ("qa/scenarios/approvals.toml", ["h7-qa"]),
-            ("qa/golden/scenarios/approvals/denied.toml", ["h7-qa"]),
-            ("protocol/conformance/hello-v7.toml", ["h7-qa"]),
-            ("clients/tui/src/connection/declare.ts", ["h7-qa"]),
+            ("qa/fixtures/session.jsonl", ["h7-manifest"]),
             ("devtools/drift/reads.toml", ["h7-claude"]),
-            ("clients/tui/src/connection/env.ts", ["h7-core"]),
             ("apis/tasks/Tasks.d.luau", ["h7-api"]),
             ("server/services/schema/thread.toml", ["h7-lints", "h7-services-gen"]),
             ("sdk/ts/src/gen/index.ts", ["h7-services-gen"]),
@@ -250,8 +233,8 @@ class ExtraTest(unittest.TestCase):
             ("server/server-06/src/main.rs", ["h7-lints"]),
             ("sdk/ts/src/address.ts", []),
             ("clients/tui/src/main.tsx", []),
-            # h7-lints scans the 0.6 folders only, not the 0.5 server.
-            ("server/h7-server/src/main.rs", []),
+            # h7-lints scans the 0.6 folders only, not the 0.5 crates.
+            ("server/h7-claude/src/lib.rs", []),
         ]:
             self.assertEqual(affected.affected(LEAVES, [path]), expected, path)
 

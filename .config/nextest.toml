@@ -52,14 +52,6 @@ path = "junit.xml"
 store-success-output = false
 store-failure-output = true
 
-# The chaos tests alone (h7_core::testkit), in a build with the testkit
-# feature: `cargo nextest run -P testkit -p h7-core -p h7-server --features
-# h7-server/testkit`. CI has no tier of its own for them: the rust job
-# builds every test with the feature when it tests h7-server, so they run
-# in the unit and integration tiers.
-[profile.testkit]
-default-filter = "binary(testkit) | binary(crash) | binary(/^chaos_/) | test(testkit)"
-
 # Coverage (cargo llvm-cov nextest, on pushes to staging): both tiers at once.
 [profile.ci-coverage]
 retries = 1

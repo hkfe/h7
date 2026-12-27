@@ -70,7 +70,7 @@ test("first run through openSdk: the key is made and paired, and a server that a
   const h = home()
   const paired: [string, string][] = []
   const server = await openSdk(h, {
-    env: { H7_ENDPOINT: "mem:", H7_SERVER: join(h, "h7-server-06-not-there") },
+    env: { H7_ENDPOINT: "mem:", H7_SERVER: join(h, "h7-server-not-there") },
     pair: async (name, key) => void paired.push([name, key]),
     dial: gw.dial,
     start: () => {

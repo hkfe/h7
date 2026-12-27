@@ -68,35 +68,21 @@ EXTRA = {
     "devtools/fuzz/regressions/trace_*": ["h7-trace"],
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
-    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude", "h7-core", "h7-lua", "h7-server", "h7-qa"],
+    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
     # Generated from h7-protocol, which checks it is current.
     "clients/tui/src/protocol.ts": ["h7-protocol"],
     "clients/desktop/src/protocol.ts": ["h7-protocol"],
-    "plugins/*": ["h7-lua", "h7-server", "h7-manifest"],
+    "plugins/*": ["h7-manifest"],
     # h7-manifest's tests check scaffold.py's copy of the reserved names.
-    "tools/h7pkg/*": ["h7-server", "h7-manifest"],
-    # The pinned Luau toolchain and its configs (toolchain.rs embeds them).
-    "tools/plugin-toolchain*": ["h7-server"],
-    # toolchain.rs's tests check that Luau files are checked out with LF.
-    ".gitattributes": ["h7-server"],
+    "tools/h7pkg/*": ["h7-manifest"],
     # The shared manifest and semver cases (h7-manifest's tests read them,
     # and every registry plugin's manifest).
     "qa/fixtures/*": ["h7-manifest"],
-    # h7-qa's tests parse every scenario.
-    "qa/scenarios/*": ["h7-qa"],
-    "qa/fixtures/*.jsonl": ["h7-qa"],
-    "qa/golden/*": ["h7-qa"],
-    "protocol/conformance/*": ["h7-qa"],
-    # h7-qa's golden clients declare the TUI's capabilities (a test
-    # checks the list against it).
-    "clients/tui/src/connection/declare.ts": ["h7-qa"],
     # h7-backend-claude's scenarios test checks backend.toml's
     # checked_version against this README's "Last drift check" line.
     "server/h7-claude/tests/fixtures/README.md": ["h7-backend-claude"],
     # h7-claude's reads.rs checks the parser against the drift manifest.
     "devtools/drift/reads.toml": ["h7-claude"],
-    # h7-core's env.rs checks the TUI sends the variables it allows.
-    "clients/tui/src/connection/env.ts": ["h7-core"],
     # h7-api's method-set test reads apis/<key>/*.d.luau.
     "apis/*": ["h7-api"],
     # h7-services-gen's tests read the service schema, which sits under no

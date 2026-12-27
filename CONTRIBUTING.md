@@ -69,17 +69,13 @@ protocol/
   rust/          crate h7-protocol: messages between clients and the server;
                  generates src/protocol.ts in clients/tui and clients/desktop
 server/
-  h7-server/     the server: connections, sessions, plugins, builtin.luau
-                 (H7's own commands), seed.rs and build.rs (the defaults,
-                 embedded from plugins/), pkg.rs
-  h7-core/       sessions and the core API
+  server-06/     crate h7-server: the server binary (serve, check, pair)
   h7-backend/    what every agent CLI driver shares: events, answers,
                  process trees (depends on no other H7 crate)
   h7-claude/     drives the `claude` CLI in stream-json mode
   h7-codex/      drives the Codex CLI's app-server (experimental)
   h7-acp/        drives ACP agents: Gemini CLI, OpenCode (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
-  h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
 clients/
   tui/           the terminal UI (Bun, OpenTUI, Solid)
@@ -207,44 +203,24 @@ node_modules\.bin\bun test
 CI runs what a change needs (see [CI](#ci) below); run the rest
 yourself before you open a pull request.
 
-### Running QA
-
-`h7-qa` runs scenarios: TOML files of requests and expected replies and
-events, each against a fresh `h7-server` on a temp home with fake-claude
-(it never touches `~/.h7` or `~/.claude`). The protocol's conformance
-scenarios are in `protocol/conformance`, the smoke ones in
-`qa/scenarios/smoke`, their fixtures in `qa/fixtures`.
-
-```
-cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
-target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
-```
-
-CI's `qa` job runs both folders on Windows and Linux whenever the server,
-h7-qa or a scenario changes, and on macOS too when the change can differ
-there (see [CI](#ci)). `--json` prints one line per scenario, with the failing step, what it
-expected and the last messages the client got; `--keep` keeps a failed
-scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
-
-CI's `perf` job runs with it, on Linux only: `h7-qa perf` on a release
-build times the plugin startup budget (a VM made in at most 2 ms p95,
-the 20 defaults loaded eagerly in at most 60 ms p95) and fails when
-either is over.
-
 ### Test tiers
 
 | Tier | What | Run it |
 | --- | --- | --- |
 | unit | Rust tests inside the crates (`src/`, `#[cfg(test)]`); every TUI test except `*.e2e.test.ts` | `cargo nextest run -P unit`; `cd clients/tui`, `node_modules\.bin\bun test` |
-| integration | each crate's `tests/` folder: a real `h7-server`, Luau runtime or `claude` process (fake-claude), the registry plugins | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
-| e2e | the TUI against the real server (`clients/tui/test/*.e2e.test.ts`) | as above, with `H7_SERVER` set: `node_modules\.bin\bun test e2e.test` |
-| desktop | the page's tests, some against the real server; its Rust core's; the built app, once, with `--smoke` | see [clients/desktop](clients/desktop/README.md#test) |
+| integration | each crate's `tests/` folder: a real server in process, or a `claude` process (fake-claude) | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
+| desktop | the page's tests; its Rust core's | see [clients/desktop](clients/desktop/README.md#test) |
+
+The TUI's and the desktop app's tests against the real server
+(`*.e2e.test.ts`, the snapshot scenes, the desktop smoke test) were
+written for the 0.5 server and do not run in CI until the clients move
+to 0.6.
 
 The profiles are in `.config/nextest.toml`
 ([cargo-nextest](https://nexte.st): `cargo install cargo-nextest`).
 `cargo test --workspace` still runs both Rust tiers. To test one crate and
-what depends on it, as CI does: `cargo nextest run -p h7-core -p h7-lua
--p h7-server` (`python .github/scripts/affected.py --help`).
+what depends on it, as CI does: `cargo nextest run -p h7-store -p h7-server`
+(`python .github/scripts/affected.py --help`).
 
 CI retries a failing test once. A test that passes only on the retry is
 **flaky**: CI says so in a `Flaky: ...` comment on the pull request and
@@ -258,11 +234,9 @@ or use `~/.h7`.
 
 `clients/tui/snap/scenes/*.scene.ts` are screens of the real TUI (home,
 a chat, the `/` menu, ...) in a made-up world on a fixed clock, drawn as
-cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`. The
-`snap` CI job draws them on Linux, Windows and (see [CI](#ci)) macOS (the ubuntu leg is the
-reference and the only one that can fail `ci`) and, on a pull request, the pictures of what
-changed, which a comment on the pull request shows. When a change to how
-the TUI looks is meant, build as for the end-to-end test above, then:
+cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`.
+They need the 0.5 server, so CI's `snap` job is gone until the TUI moves
+to 0.6. With a 0.5 `H7_SERVER`:
 
 ```
 cd clients\tui
@@ -301,31 +275,28 @@ queue, and on pushes to `staging`, `master` and `v2`. Its first job,
 `staging` or `v2` the paths changed since the branch's last green CI run
 (`.github/scripts/changes.py`), and the other jobs run only when the
 change needs them. Its last job, **`ci`**, is one of the two required
-checks (the other is `parity`, below): it passes when every job that had
+check: it passes when every job that had
 to run passed. A job skipped as irrelevant counts as passed; a failed or
 cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| a crate under `server/`, `protocol/` or `devtools/` that the 0.5 app (`h7-server`, `fake-claude`, `h7-qa`, `h7-snap`) does not reach: the 0.6 crates | rust |
-| a crate the 0.5 app reaches, a `Cargo.toml` or `Cargo.lock` change that changes what it builds, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
-| the same under `server/` or `protocol/`, the same `Cargo.toml` or `Cargo.lock` change, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
-| any other `Cargo.toml` or `Cargo.lock` change (a new 0.6 crate's members line and lock entries) | rust, every crate |
-| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust (e2e, qa, snap when they reach the 0.5 app) |
-| `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
+| a crate under `server/`, `protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust |
+| a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
+| `protocol/rust/` | rust, tui |
+| `clients/tui/` | tui (`clients/tui/src/protocol.ts`: rust too; `src/view/palette.ts`: python too) |
 | `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src/view/components.ts`: python and apis too; `src-tauri/Cargo.lock`: python too) |
 | `protocol/`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
-| `qa/golden/` | rust, tui, e2e, qa, snap |
+| `qa/golden/` | tui |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
-| `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |
+| `plugins/registry.toml`, a default plugin's folder | rust too |
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
 | `devtools/test-rules/` (the testing rules check) | python (its unittests); the `test-rules` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
-| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau`, `server/h7-lua/src/harness/fake.luau` (`tools/test_apis_bundle.py` reads them) | python too |
+| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
 | `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, `components.json` and the two clients' `components.ts`, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
@@ -335,10 +306,10 @@ cancelled one fails it.
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
-| `qa/parity/` (the parity ledger and its gate) | python |
-| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse/names.rs`: python too) |
-| `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, e2e, qa, snap, index, python |
-| `server/h7-lua/src/settings_form.rs`, `server/h7-lua/src/http.rs`, `server/h7-lua/src/api.rs`, `server/h7-lua/src/store.rs`, `server/h7-core/src/run.rs`, `server/h7-server/src/net/tests.rs`, `server/h7-claude/src/complete.rs`, `server/h7-server/src/notify.rs`, `server/h7-notify/src/lib.rs` | rust, e2e, qa, snap, python (and luau: `server/`) |
+| `qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
+| `server/h7-manifest/` | rust, luau, index (`server/h7-manifest/src/parse/names.rs`: python too) |
+| `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, luau, index, python |
+| `server/h7-claude/src/complete.rs`, `server/h7-notify/src/lib.rs` | rust, python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs` (not `clients/desktop/`'s), `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -351,27 +322,14 @@ cancelled one fails it.
 Zones. Rust tests run only for the crates a change touches and every
 crate that depends on them (`.github/scripts/affected.py`). Docs run
 nothing. CI's own files, the workspace `Cargo.toml` and `Cargo.lock`, the
-toolchain and cargo settings test every crate. The 0.5 app jobs (e2e, qa,
-snap, luau) run for a crate, `Cargo.toml` or `Cargo.lock` change only
-when it reaches `h7-server`, `fake-claude`, `h7-qa` or `h7-snap`
-(`affected.py --touches --base`, the plan's `legacy` output). A manifest
-or lock change reaches them only when it changes a lock entry they
-resolve to, a workspace dependency they use, or anything in the root
-manifest but `members`. So a 0.6 pull request that adds a crate, its
-members line and its lock entries runs rust only (every crate, as for
-any manifest or lock change); one that bumps a dependency the 0.5 app
-uses runs the 0.5 app jobs too. The rust job then skips the
-`fake-claude` and `h7-server` build and the `h7-server
---no-default-features` clippy. Clippy covers the whole workspace on
+toolchain and cargo settings test every crate. Clippy covers the whole workspace on
 Linux; on Windows and macOS it covers the tested crates. The `changes`
 job also checks that `ci.yml` agrees with `changes.py` (`changes.py
 check-workflow`: every gated job is in `ci`'s needs, every plan key is
 an output, every macOS leg and the python job's Windows leg follow the
-plan). The TUI always runs all its tests: they are fast. The plugin
-startup budget (`h7-qa perf`, `h7-qa startup`) is a wall-clock budget, so
-it runs nightly (`.github/workflows/startup-budget.yml`), not here.
+plan). The TUI always runs all its tests: they are fast.
 
-On a pull request, `rust`, `qa` and `snap` run on macOS only when the
+On a pull request, `rust` runs on macOS only when the
 change can behave differently there: a build, toolchain, packaging or
 updater input (`build.rs`, `scripts/build*`, `rust-toolchain.toml`,
 `.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
@@ -416,15 +374,8 @@ release pull request runs it), and from *Run workflow* with another
 not start it: use *Run workflow* on your branch if your change touches
 those paths. It is not required and not part of `ci`.
 
-*Parity* (`.github/workflows/parity.yml`) runs on every change, and its
-`parity` check is required next to `ci` on branches that hold it
-(`RELEASING.md` says when). It checks the parity ledger
-(`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
-description must be done in the ledger, with a test and the pull
-request's number, every row it marks done must be ticked, and v1 plugin
-code may be deleted (or renamed away) only once its area's rows are
-done. Editing the description starts a new Parity run (seconds), not a
-new CI run. `qa/parity/README.md` has the details.
+The parity ledger (`qa/parity/`) is a record of the 0.5 default
+plugins; its gate went with the 0.5 server.
 
 Reports:
 
@@ -724,9 +675,8 @@ Plugins reach the registry by pull request to this repo:
    a maintainer sets or changes the rest.
 
    H7's own plugins are `default = true` there (and in their
-   `plugin.toml`, until manifests drop the key): `h7-server` embeds them
-   at build time (`server/h7-server/build.rs`) and seeds them on first
-   start. A default is official, may require only other defaults, and
+   `plugin.toml`, until manifests drop the key); the 0.5 server embedded
+   and seeded them, the 0.6 server does not. A default is official, may require only other defaults, and
    its `version` is H7's (the workspace version in `Cargo.toml`): after
    raising H7's version, `python scripts/registry.py bump` sets the
    defaults' `version` and `min_h7` to it.

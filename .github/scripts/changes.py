@@ -3,11 +3,10 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
                     [--base BRANCH] [--head BRANCH] [--diffed] [--root DIR]
-                    [--legacy true|false]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, sdk, e2e, desktop, qa, snap, python, index, luau, plugins,
-        apis, actionlint, build, upload, coverage), the legs (macos,
-        python_windows), `full` and `legacy`. FILE holds the changed paths
+        (rust, tui, sdk, desktop, python, index, luau, plugins, apis,
+        actionlint, build, upload, coverage), the legs (macos,
+        python_windows) and `full`. FILE holds the changed paths
         (or the labels), one per line. --diffed says FILE is a push's own
         diff (see below). A Markdown table of the plan goes to
         $GITHUB_STEP_SUMMARY when that is set.
@@ -42,35 +41,23 @@ the pull request.
 
 A change to `plugins/` alone runs the publish gates (`plugins`, from
 .github/workflows/plugins.yml) and the registry checks (`index`), not the
-Rust, TUI and e2e jobs (spec 14.1). The gates run only for the plugins a
+Rust and TUI jobs (spec 14.1). The gates run only for the plugins a
 pull request changes, so a full run without a list of files has none; a
-change to the gates themselves runs them on their fixture plugin. The
-server embeds the default plugins (`default = true` in
-plugins/registry.toml, read with --root), so a change to one, or to
-registry.toml, also runs `luau`, `snap` and `qa`. The Rust tests build the
-server and read some plugins' files (include_str!, plugin folders), so a
-change to a default plugin, to registry.toml or to a plugin a Rust file
-under server/ names (`plugins/<name>`) also runs `rust`.
+change to the gates themselves runs them on their fixture plugin. Some
+Rust tests read plugins' files (include_str!, plugin folders), so a
+change to a default plugin (`default = true` in plugins/registry.toml,
+read with --root), to registry.toml or to a plugin a Rust file under
+server/ names (`plugins/<name>`) also runs `rust`.
 
 The desktop app (clients/desktop/) is a Cargo workspace of its own with a
-job of its own: a change to it alone runs `desktop`, not the Rust, TUI and
-e2e jobs. The two files generated into it are checked where the TUI's are
+job of its own: a change to it alone runs `desktop`, not the Rust and TUI
+jobs. The two files generated into it are checked where the TUI's are
 (protocol.ts from `rust`, components.ts from `python` and `apis`).
 
-Zones. The 0.5 app jobs (e2e, qa, snap, luau) build and drive h7-server,
-fake-claude, h7-qa and h7-snap. On a pull request a file under a
-workspace crate folder, or the root Cargo.toml or Cargo.lock (LEGACY_ZONE:
-server/, protocol/, devtools/h7-*, devtools/fake-claude), plans them only
-when the change reaches those packages (`--legacy true`, from
-`affected.py --touches --base`, which counts a manifest or lock change
-only when it changes what those packages build). Their other inputs (the
-TUI, qa/, plugins, apis/, the toolchain, CI itself) plan them as before.
-So a change to 0.6 crates, with the new crate's members line and lock
-entries, plans rust only; rust still tests every package on a manifest
-or lock change. Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no
-pull request job: they run on release pull requests.
+Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no pull request
+job: they run on release pull requests.
 
-The legs. On a pull request the macOS legs of rust, qa and snap run only
+The legs. On a pull request the macOS leg of rust runs only
 when the change can behave differently there (`macos`): a build,
 toolchain, packaging or updater input (MACOS_PATHS), a diff that branches
 on the platform (PLATFORM_CODE in its added, removed or context lines), a
@@ -109,7 +96,6 @@ RUST_INPUTS = [
     "server/*",
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
-    "devtools/h7-qa/*",
     # Cross-crate test crates. The e2e tests themselves are release layer
     # (RELEASE_LAYER below), never in the PR gate.
     "tests/*",
@@ -118,12 +104,6 @@ RUST_INPUTS = [
     "devtools/fuzz/regressions/*",
     # h7-claude's reads test checks the parser against it.
     "devtools/drift/reads.toml",
-    # h7-qa's scenarios and stored chats: its tests parse every one.
-    "qa/scenarios/*",
-    "qa/fixtures/*.jsonl",
-    # The golden captures: h7-qa parses their scenarios, and the qa job
-    # captures them again and compares.
-    "qa/golden/*",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
@@ -139,24 +119,16 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # The server reads tools/h7pkg (pkg.rs) and embeds
-    # tools/plugin-toolchain* (toolchain.rs) and its tests read
-    # .gitattributes, and h7-protocol checks the TUI's and the desktop's
-    # generated protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
-    # Plugins are not here: their gates are `plugins`, and
-    # plan() adds the ones the server embeds or its tests read.
-    # h7-qa checks its golden clients declare the TUI's capabilities.
-    # h7-core checks the TUI's list of the variables a thread keeps
-    # (connection/env.ts).
+    # h7-manifest's tests read tools/h7pkg (scaffold.py), qa/fixtures and
+    # apis/ (design spec 12.4), and h7-protocol checks the TUI's and the
+    # desktop's generated protocol.ts. Plugins are not here: their gates
+    # are `plugins`, and plan() adds the ones Rust tests read.
     "rust": RUST_INPUTS
     + [
         "tools/h7pkg/*",
-        "tools/plugin-toolchain*",
         ".gitattributes",
         "clients/tui/src/protocol.ts",
         "clients/desktop/src/protocol.ts",
-        "clients/tui/src/connection/declare.ts",
-        "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
         "apis/*",
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
@@ -166,13 +138,12 @@ GROUPS = {
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # The shared row id cases: the TUI's tests read them too; apis/ui: the
     # generated components.ts (design spec 12.4).
-    # The golden captures: clients/tui/test/golden.test.ts reads them, and
-    # h7-qa's spawn.rs (its env list and repo config).
+    # The golden captures: clients/tui/test/golden.test.ts reads them.
     # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
     # change must typecheck and test the TUI too.
     "tui": [
         "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
-        "qa/golden/*", "devtools/h7-qa/*", "sdk/ts/*",
+        "qa/golden/*", "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
     # protos, service schema and generator it makes src/gen from (the job
@@ -182,17 +153,12 @@ GROUPS = {
         "sdk/ts/*", "server/kernel/proto/*", "server/wire/proto/*", "server/services/schema/*",
         "server/services/gen/*", "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
     ],
-    # The TUI against the real server: any server or TUI code. The server is
-    # every crate (they are all its dependencies or fake-claude).
-    "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
     # The desktop app: the page, its Rust core (a workspace of its own, so
     # no Rust job builds it) and the crates that core uses (protocol/). The
     # root Cargo.toml has the version and the dependencies those crates
     # inherit, and the toolchain, lint and cargo settings apply to every
     # folder below. The installers name the licence of every crate the server
-    # has, so its crates run it. No other server change does: the TUI's e2e
-    # does. A
-    # default plugin does (SEEDED_KEYS).
+    # has, so its crates run it. No other server change does.
     "desktop": [
         "clients/desktop/*",
         "protocol/*",
@@ -206,10 +172,6 @@ GROUPS = {
         "rustfmt.toml",
         ".rustfmt.toml",
     ],
-    # The snapshot scenes (clients/tui/snap): whatever can change a frame
-    # (the TUI, the server, fake-claude) or how frames are compared and
-    # drawn (h7-snap, which RUST_INPUTS has).
-    "snap": RUST_INPUTS + ["clients/tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
@@ -217,6 +179,8 @@ GROUPS = {
         "tools/*",
         # tools/test_release.py checks the release bumps every H7 crate in it.
         "clients/desktop/src-tauri/Cargo.lock",
+        # The snapshot comment's checks (snap-comment.yml runs them).
+        "devtools/h7-snap/*.py",
         "devtools/drift/*",
         # The testing rules check and its tests (the test-rules job runs the
         # check itself on every change).
@@ -243,11 +207,6 @@ GROUPS = {
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
-        # The snapshot comment's checks (snap-comment.yml runs them).
-        "devtools/h7-snap/*.py",
-        # The editor definitions and the reference made from them
-        # (tools/test_gen_plugin_docs.py checks it is up to date).
-        "server/h7-lua/types/*",
         "docs/plugins/api.md",
         # The docs generator (h7.adam.lol/docs) and its tests, which build the
         # plugin guides and the components gallery from the repo.
@@ -274,11 +233,6 @@ GROUPS = {
         "CONTRIBUTING.md",
         ".github/pull_request_template.md",
         ".github/workflows/pr-hygiene.yml",
-        # The parity ledger and its gate (tools/test_parity.py, which runs
-        # parity.yml's step). The `parity` check (parity.yml) runs on every
-        # change, so it is not planned.
-        "qa/parity/*",
-        ".github/workflows/parity.yml",
         # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout),
         # and the other files that test reads: the TUI palette its Tokens must
         # cover, the plugins, settings form, HTTP limits, plugin name rule and
@@ -289,21 +243,13 @@ GROUPS = {
         "apis/*",
         "clients/tui/src/view/palette.ts",
         "plugins/approvals/src/match.luau",
-        "server/h7-lua/src/harness/fake.luau",
         "plugins/discord/plugin.toml",
         "plugins/dispatch/src/agent.luau",
         "plugins/working/plugin.toml",
         "plugins/worktrees/plugin.toml",
         "plugins/worktrees/src/init.luau",
         "server/h7-claude/src/complete.rs",
-        "server/h7-core/src/run.rs",
-        "server/h7-lua/src/api.rs",
-        "server/h7-lua/src/http.rs",
-        "server/h7-lua/src/settings_form.rs",
-        "server/h7-lua/src/store.rs",
         "server/h7-notify/src/lib.rs",
-        "server/h7-server/src/net/tests.rs",
-        "server/h7-server/src/notify.rs",
         "server/h7-manifest/src/parse/names.rs",
         # The nextest config's lint (tools/test_nextest_config.py).
         ".config/nextest.toml",
@@ -311,15 +257,12 @@ GROUPS = {
         # tools/devbox/, above.
         "infra/devbox/bench/*",
     ],
-    # h7-qa's scenarios against the real server: any server code, h7-qa,
-    # fake-claude and the scenarios.
-    "qa": RUST_INPUTS,
     # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
     # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
     # apis/: the manifest's service list is generated from it (design spec 12.4).
     "index": [
         "plugins/*", "plugin-registry/*", "scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
-        "server/h7-manifest/*", "server/h7-lua/src/api_version.rs", "apis/*",
+        "server/h7-manifest/*", "apis/*",
     ],
     # apigen's gates (design spec 12.4): `gen.py --check` (every output is
     # up to date) and `gen.py semver --base <the PR's base>` (each service's
@@ -338,15 +281,10 @@ GROUPS = {
         "clients/desktop/src/view/components.ts",
         "docs/plugins/api/*",
     ],
-    # The registry test and every plugin's specs on the server and its Luau
-    # runtime (h7-lua, h7-server's plugin-test): the server's crates and how
-    # they build, not the dev tools and scenarios. A changed plugin's own
-    # specs run in `plugins`. And the plugin API v2 type bundle (apis/),
-    # checked by luau-lsp.
+    # The plugin API v2 type bundle (apis/) and the manifest checker's
+    # generated type fixtures, checked by luau-lsp.
     "luau": [
-        "server/*", "protocol/*", "crates/*",
-        "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
-        "apis/*", ".github/scripts/apis_bundle.py",
+        "apis/*", ".github/scripts/apis_bundle.py", "server/h7-manifest/*", "tools/plugin-toolchain.toml",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves (they then check their fixture plugin).
@@ -392,16 +330,10 @@ SPIKE = ["spike/*"]
 # PR gate. plan() drops these paths like SPIKE's.
 RELEASE_LAYER = ["tests/e2e-06/*"]
 
-# Workspace crate folders, and the root manifest and lock. On a pull
-# request a file here plans the 0.5 app jobs (LEGACY_KEYS) only when the
-# change reaches the packages they build (`--legacy`, affected.py --touches
-# h7-server,fake-claude,h7-qa,h7-snap --base: a manifest or lock change
-# reaches them only when it changes what they build). Without --base,
-# --touches counts every manifest and lock change, so they plan as before.
-LEGACY_ZONE = ["server/*", "protocol/*", "devtools/h7-*", "devtools/fake-claude/*", "Cargo.toml", "Cargo.lock"]
-LEGACY_KEYS = ("e2e", "qa", "snap", "luau")
-
 NO_JOB = [
+    # The 0.5 plugin behaviour ledger, kept as a record: its gate went with
+    # the 0.5 server, which ran the plugins its rows were tested on.
+    "qa/parity/*",
     # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
     "devtools/fuzz/*",
     "docs/*",
@@ -436,12 +368,6 @@ NO_JOB = [
     *RELEASE_LAYER,
 ]
 
-# The jobs that run what h7-server embeds (server/h7-server/build.rs): the
-# default plugins, listed in plugins/registry.toml. e2e drives their commands
-# and keys (clients/tui/test/server.e2e.test.ts), and the desktop's tests and
-# smoke run wait for the status plugin's segment.
-SEEDED_KEYS = ("luau", "snap", "qa", "e2e", "desktop")
-
 # A change to CI itself runs every test job on its pull request (not the
 # release build, which has its own inputs above).
 CI_ITSELF = [
@@ -460,7 +386,7 @@ CI_ITSELF = [
     "tools/test_ci_summary.py",
 ]
 
-# The macOS legs (rust, qa, snap) on a pull request: what builds, packs or
+# The macOS leg (rust) on a pull request: what builds, packs or
 # installs H7 differently there. Not the manifests and lock: nearly every
 # change edits them, and a platform-specific dependency shows as platform
 # code in the diff that uses it.
@@ -517,7 +443,7 @@ MAX_FILES = 3000
 MAX_COMPARE_FILES = 300
 
 KEYS = [
-    "rust", "tui", "sdk", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
+    "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
     "upload", "coverage", "macos", "python_windows",
 ]
 
@@ -534,10 +460,7 @@ JOB_KEYS = {
     "rust": "rust",
     "tui": "tui",
     "sdk": "sdk",
-    "e2e": "e2e",
     "desktop": "desktop",
-    "qa": "qa",
-    "snap": "snap",
     "python": "python",
     "index": "index",
     "luau": "luau",
@@ -609,14 +532,12 @@ def has_platform_code(root, files):
     return found
 
 
-def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", head="", platform=(), legacy=True,
-         diffed=False):
-    """The plan: {key: bool} for KEYS plus `full` and `legacy`. `defaults`
-    are the default plugins' names; `read_by_rust` the plugins Rust tests
-    read; `base` and `head` the pull request's branches; `platform` why it
-    touches platform code (platform_reasons); `legacy` whether the change
-    reaches the 0.5 app's packages (affected.py --touches); `diffed` that
-    `files` is a push's diff (a push without one runs everything)."""
+def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", head="", platform=(), diffed=False):
+    """The plan: {key: bool} for KEYS plus `full`. `defaults` are the
+    default plugins' names; `read_by_rust` the plugins Rust tests read;
+    `base` and `head` the pull request's branches; `platform` why it
+    touches platform code (platform_reasons); `diffed` that `files` is a
+    push's diff (a push without one runs everything)."""
     labels = set(labels)
     files = [f for f in files if not matches(f, SPIKE) and not matches(f, RELEASE_LAYER)]
     push = event == "push"
@@ -625,15 +546,12 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     else:
         full = event in FULL_EVENTS or len(files) >= MAX_FILES
     full = full or "ci:full" in labels
-    legacy = full or legacy
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
-    for key in ["rust", "tui", "sdk", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
-        paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else []) + (read if key == "rust" else [])
-        # Crates the 0.5 app does not reach do not plan its jobs.
-        considered = files if legacy or key not in LEGACY_KEYS else [f for f in files if not matches(f, LEGACY_ZONE)]
-        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in considered)
+    for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "apis", "actionlint"]:
+        paths = GROUPS[key] + (read if key == "rust" else [])
+        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.
     # On pull requests only: plugins.yml reads the pull request (its files,
     # its base, its review), and the pull request into a branch ran them.
@@ -661,12 +579,11 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
         or bool(platform)
         or any(matches(f, MACOS_PATHS) for f in files)
     )
-    result["macos"] = (result["rust"] or result["qa"] or result["snap"]) and macos_reason
+    result["macos"] = result["rust"] and macos_reason
     result["python_windows"] = result["python"] and (
         full or push or any(matches(f, CI_ITSELF) or matches(f, PYTHON_WINDOWS) for f in files)
     )
     result["full"] = full
-    result["legacy"] = legacy
     return result
 
 
@@ -674,8 +591,7 @@ def summary(result, event, files):
     lines = [
         "### CI plan",
         "",
-        f"Event `{event}`, {len(files)} changed file(s)" + (", **full run**" if result["full"] else "")
-        + ("" if result["legacy"] else ", the 0.5 app is not reached") + ".",
+        f"Event `{event}`, {len(files)} changed file(s)" + (", **full run**" if result["full"] else "") + ".",
         "",
         "| Job | Runs |",
         "| --- | --- |",
@@ -780,7 +696,7 @@ def check_workflow(text):
         elif job not in gate_needs:
             problems.append(f"{job}: gated (JOB_KEYS) but not in the ci job's needs")
     outputs = job_outputs(jobs.get("changes", []))
-    for key in KEYS + ["full", "legacy"]:
+    for key in KEYS + ["full"]:
         if key not in outputs:
             problems.append(f"changes: plan key `{key}` is not a job output")
     for job, lines in jobs.items():
@@ -814,8 +730,6 @@ def main(argv=None):
     p.add_argument("--unpatched", help="changed files the diff omits, one per line (read whole)")
     p.add_argument("--diffed", action="store_true", help="--files is a push's diff (else a push runs everything)")
     p.add_argument("--root", default=str(ROOT), help="the checkout whose plugins/registry.toml lists the defaults")
-    p.add_argument("--legacy", choices=["true", "false"], default="true",
-                   help="whether the change reaches the 0.5 app's packages (affected.py --touches)")
     g = sub.add_parser("gate")
     g.add_argument("needs")
     w = sub.add_parser("check-workflow")
@@ -831,11 +745,11 @@ def main(argv=None):
         platform = platform_reasons(args.root, files, patch, read_lines(args.unpatched))
         result = plan(
             args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root), rust_plugins(args.root),
-            args.base, args.head, platform, args.legacy == "true", args.diffed,
+            args.base, args.head, platform, args.diffed,
         )
         for reason in platform[:10]:
             print(f"Platform code ({reason})", file=sys.stderr)
-        for key in KEYS + ["full", "legacy"]:
+        for key in KEYS + ["full"]:
             print(f"{key}={'true' if result[key] else 'false'}")
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if step_summary:

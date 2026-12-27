@@ -1,4 +1,4 @@
-//! `h7-server-06 pair` and `unpair`: the paired clients in
+//! `h7-server pair` and `unpair`: the paired clients in
 //! `<home>/clients.toml` (the gateway's format, `h7_gateway::admit`). Only
 //! a paired key may link, and only as `client/<its name>`.
 //!
