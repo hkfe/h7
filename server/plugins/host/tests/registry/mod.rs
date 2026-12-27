@@ -37,7 +37,7 @@ impl Registry {
     ) -> Registry {
         let files: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (*p, b.as_bytes())).collect();
         // `pack` already gzips.
-        let gz = tarball::pack(&files);
+        let gz = tarball::pack(&files).unwrap();
         let sha = to_hex(&Sha256::digest(&gz));
         std::fs::create_dir_all(self.dir.join("builds")).unwrap();
         std::fs::write(self.dir.join(format!("builds/{sha}.tar.gz")), &gz).unwrap();
