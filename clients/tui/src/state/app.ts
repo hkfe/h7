@@ -11,6 +11,7 @@ import type {
   ClipboardAnswer,
   ClipboardRequest,
   EventMessage,
+  LimitsEvent,
   Request,
   Server,
   SessionsChangedMessage,
@@ -74,7 +75,6 @@ export const GUARD_MS = 1000
 /** How long after ctrl+w a `q` still closes the split that had the focus. */
 export const CHORD_MS = 1000
 
-/** The chat text the mouse selected, as the window has it. */
 /** The account's usage limits (`thread.limits`): each window's share used, 0 to 1, when the backend reported it. */
 export interface UsageLimits {
   /** The 5-hour window. */
@@ -86,6 +86,7 @@ export interface UsageLimits {
   limited: boolean
 }
 
+/** The chat text the mouse selected, as the window has it. */
 export interface Selection {
   /** The selected text; empty when nothing is selected. */
   text(): string
@@ -544,6 +545,10 @@ export class App {
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
+    server.onLimits?.((waits) => {
+      this.serverWaits = waits
+      this.changed()
+    })
     server.onChips?.((message) => this.chipsChanged(message))
     server.onUpdate?.((version) => {
       this.updateReady = version
@@ -2042,7 +2047,11 @@ export class App {
     if (live && this.editing === id) this.endEdit()
   }
 
-  private follow(event: Event, live = true) {
+  private follow(event: Event | LimitsEvent, live = true) {
+    if (event.kind === "limits") {
+      this.usageLimits = { session: event.session, weekly: event.weekly, resetsAtMs: event.resets_at_ms, limited: event.limited }
+      return
+    }
     const session = this.session
     switch (event.kind) {
       case "approval_needed":
@@ -2088,9 +2097,6 @@ export class App {
         break
       case "usage":
         this.turnTokens = event.output_tokens
-        break
-      case "limits":
-        this.usageLimits = { session: event.session, weekly: event.weekly, resetsAtMs: event.resets_at_ms, limited: event.limited }
         break
       case "agent":
         this.agents.set(event.agent.id, event.agent)
@@ -2262,9 +2268,6 @@ export class App {
       }
       case "answered":
         this.answered(piece.ui_id)
-        break
-      case "waits":
-        this.serverWaits = piece.count
         break
       default:
         break

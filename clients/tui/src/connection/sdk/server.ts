@@ -20,8 +20,6 @@ export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plug
 export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
 export const WAITING_UI = "h7:waiting"
-/** The ui_id of the Limits nodes' waits (a `waits` piece). */
-export const LIMITS_UI = "h7:limits"
 const TYPING_MS = 2_000
 
 /**
@@ -66,6 +64,7 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
+  private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
@@ -173,6 +172,10 @@ export class SdkServer implements LinkedServer {
 
   onSessions(handler: (message: SessionsChangedMessage) => void): void {
     this.sessionsFns.add(handler)
+  }
+
+  onLimits(handler: (waits: number) => void): void {
+    this.limitsFns.add(handler)
   }
 
   onLost(handler: (stopped: boolean) => void): void {
@@ -657,7 +660,7 @@ export class SdkServer implements LinkedServer {
     const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
     if (count === this.serverWaits) return
     this.serverWaits = count
-    this.ui({ type: "ui", ui_id: LIMITS_UI, piece: { kind: "waits", count } })
+    for (const fn of this.limitsFns) fn(count)
   }
 
   /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */

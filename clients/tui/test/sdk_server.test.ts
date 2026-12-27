@@ -7,7 +7,7 @@ import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
-import { LIMITS_UI, SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
+import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
@@ -167,8 +167,10 @@ test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed 
 })
 
 test("what waits on the server's limits is the sum over its Limits nodes, sent when it changes", async () => {
-  const { gw, ui } = await setup()
-  const waits = () => ui.filter((m) => m.ui_id === LIMITS_UI).map((m) => (m.piece.kind === "waits" ? m.piece.count : m.piece.kind))
+  const { gw, server } = await setup()
+  const sent: number[] = []
+  server.onLimits((n) => sent.push(n))
+  const waits = () => sent
   const main = "h7://you/laptop/limits/main"
   gw.set(main, "Limits", "rate_waiting", 2n)
   gw.set(main, "Limits", "spawns_waiting", 1n)
