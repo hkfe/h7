@@ -68,7 +68,7 @@ EXTRA = {
     "devtools/fuzz/regressions/trace_*": ["h7-trace"],
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
-    "devtools/fake-claude/*": ["fake-claude", "h7-claude", "h7-core", "h7-lua", "h7-server", "h7-qa"],
+    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-claude", "h7-core", "h7-lua", "h7-server", "h7-qa"],
     # Generated from h7-protocol, which checks it is current.
     "clients/tui/src/protocol.ts": ["h7-protocol"],
     "plugins/*": ["h7-lua", "h7-server", "h7-manifest"],
@@ -89,6 +89,9 @@ EXTRA = {
     # h7-qa's golden clients declare the TUI's capabilities (a test
     # checks the list against it).
     "clients/tui/src/connection/declare.ts": ["h7-qa"],
+    # h7-backend-claude's scenarios test checks backend.toml's
+    # checked_version against this README's "Last drift check" line.
+    "server/h7-claude/tests/fixtures/README.md": ["h7-backend-claude"],
     # h7-claude's reads.rs checks the parser against the drift manifest.
     "devtools/drift/reads.toml": ["h7-claude"],
     # h7-core's env.rs checks the TUI sends the variables it allows.
@@ -116,6 +119,9 @@ EXTRA = {
     "server/config/*": ["h7-lints"],
     "server/errors/*": ["h7-lints"],
     "server/trace/*": ["h7-lints"],
+    # Plan 11b: the import-rules lint (imports.rs) also covers these.
+    "server/threads/*": ["h7-lints"],
+    "server/server-06/*": ["h7-lints"],
 }
 
 # Release-layer packages: never in a package list (tests/e2e-06).

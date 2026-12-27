@@ -109,7 +109,9 @@ impl Refusal {
                 "send from the node this link belongs to; relaying is not supported in 0.6.0"
             }
             Refusal::GrantOwnerMismatch(_) => "use a grant from the receiver's owner",
-            Refusal::IsolationUnavailable(_) => "ask for I0, I1 or I2 (I2 runs as I1 in 0.6.0)",
+            Refusal::IsolationUnavailable(_) => {
+                "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)"
+            }
             Refusal::ToolNotGranted(_) => "ask for a grant that lists this tool",
             Refusal::ToolPathsUnknown(_) => {
                 "run this tool at I0, or use a tool whose paths the approval hook can list"

@@ -2,6 +2,7 @@
 // inbound checks, acks, busy, credit-limited writes and the ack timeout.
 
 import type { Address } from "../address.js"
+import { type Clock, realClock, type Timer } from "../clock.js"
 import { busyRetryAfter, type Envelope } from "../envelope.js"
 import { asH7, H7Error } from "../errors.js"
 import { idHex, type MsgIdGen } from "../msgid.js"
@@ -26,24 +27,30 @@ export interface LinkDeps {
   outbox: Outbox
   inbox: Inbox
   deliver: Deliver
+  /** The ack timeout's and the busy waits' timers (default realClock). */
+  clock?: Clock
+  /** Overrides clock.now. */
   now?: () => number
 }
 
 const TICK_MS = 1000
 
 export class Link {
+  private readonly clock: Clock
   private readonly now: () => number
   private ended?: LinkEnd
   private finish!: (end: LinkEnd) => void
   private readonly done: Promise<LinkEnd>
-  private timer: ReturnType<typeof setTimeout> | undefined
+  private timer: Timer | undefined
   // One chain for every write, so the order on the conn is the call order.
   private writing: Promise<void> = Promise.resolve()
   private reading = false
   private readonly deliver: Deliver
 
   constructor(private readonly d: LinkDeps) {
-    this.now = d.now ?? Date.now
+    this.clock = d.clock ?? realClock
+    const clock = this.clock
+    this.now = d.now ?? (() => clock.now())
     // A deliver that throws is a bug in the handler, not in the peer: the
     // envelope is reported, acked and dropped, so one bad payload cannot
     // end the link and come back first on every reconnect.
@@ -90,13 +97,13 @@ export class Link {
   }
 
   private schedule(now: number): void {
-    clearTimeout(this.timer)
+    this.timer?.cancel()
     if (this.ended) return
     const wake = this.d.outbox.nextWakeAt(now)
     const oldest = this.d.outbox.oldestUnackedAt()
     const deadline = oldest === undefined ? undefined : oldest + this.d.cfg.ackTimeoutMs
     const next = Math.min(wake ?? Infinity, deadline ?? Infinity, now + TICK_MS)
-    this.timer = setTimeout(() => this.tick(), Math.max(0, next - now))
+    this.timer = this.clock.setTimer(() => this.tick(), Math.max(0, next - now))
   }
 
   private tick(): void {
@@ -162,7 +169,7 @@ export class Link {
   private end(end: LinkEnd): void {
     if (this.ended) return
     this.ended = end
-    clearTimeout(this.timer)
+    this.timer?.cancel()
     this.timer = undefined
     void this.d.conn.close().catch(() => {})
     this.finish(end)

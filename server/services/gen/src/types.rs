@@ -111,6 +111,7 @@ pub enum TypeError {
     #[error(
         "unknown type `{0}`: use a scalar (bool i32 i64 u32 u64 f64 string bytes address time), a Name, key.Name, list<T> or map<string, T>"
     )]
+    // h7-lint: allow(plain-error) the field is the unknown type's name, not a message
     Unknown(String),
     #[error("`{0}`: a list or map cannot be optional; leave out `?`")]
     OptionalCollection(String),
@@ -210,23 +211,36 @@ impl fmt::Display for Rate {
     }
 }
 
+/// Why a rate does not parse; each variant holds the rate as written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RateError {
+    #[error("rate `{0}`: write N/s or N/m")]
+    Shape(String),
+    #[error("rate `{0}`: N is a whole number")]
+    NotWhole(String),
+    #[error("rate `{0}`: N is at least 1")]
+    Zero(String),
+    #[error("rate `{0}`: the unit is s or m")]
+    BadUnit(String),
+}
+
 /// Parses `N/s` or `N/m`: digits, a slash and the unit, with no spaces or sign.
-pub fn parse_rate(src: &str) -> Result<Rate, String> {
+pub fn parse_rate(src: &str) -> Result<Rate, RateError> {
     let (n, unit) = src
         .split_once('/')
-        .ok_or_else(|| format!("rate `{src}`: write N/s or N/m"))?;
-    let whole = || format!("rate `{src}`: N is a whole number");
+        .ok_or_else(|| RateError::Shape(src.to_string()))?;
+    let whole = || RateError::NotWhole(src.to_string());
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
         return Err(whole());
     }
     let count: u32 = n.parse().map_err(|_| whole())?;
     if count == 0 {
-        return Err(format!("rate `{src}`: N is at least 1"));
+        return Err(RateError::Zero(src.to_string()));
     }
     let per = match unit {
         "s" => Per::Second,
         "m" => Per::Minute,
-        _ => return Err(format!("rate `{src}`: the unit is s or m")),
+        _ => return Err(RateError::BadUnit(src.to_string())),
     };
     Ok(Rate { count, per })
 }
