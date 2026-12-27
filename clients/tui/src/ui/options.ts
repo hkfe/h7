@@ -109,9 +109,11 @@ function valueCell(form: SettingsForm, option: FormOption): { text: string; dim:
 /** The keys line under the form. */
 export function optionHint(form: SettingsForm): Line {
   const open = form.form.editing !== undefined || form.form.picking !== undefined
-  const keys: [string, string][] = open
-    ? [["enter", "keep"], ["esc", "cancel"]]
-    : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
+  const keys: [string, string][] = form.asking
+    ? [["esc", "drop the changes"], ["ctrl+s", "save"], ["other keys", "keep editing"]]
+    : open
+      ? [["enter", "keep"], ["esc", "cancel"]]
+      : [["↑↓", "move"], ["enter", "change"], ["ctrl+r", "reset"], ["ctrl+s", "save"], ["esc", "close"]]
   const out: Line = [span(" ")]
   for (const [k, label] of keys) {
     out.push(span(k, { fg: "t0", bold: true, bg: "head_bg" }))
