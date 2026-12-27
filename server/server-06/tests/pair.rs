@@ -97,6 +97,31 @@ fn an_upper_case_key_and_a_star_list_are_normalised() {
     assert!(adm.admit(&me, &Keypair::from_seed(KeyKind::Client, &[4; 32]).public()));
 }
 
+/// `*` leaves out logs:read: a default pairing (a paired device) cannot
+/// read server.log, and `*,logs:read` (the local owner's window) can.
+#[test]
+fn logs_read_needs_naming_beside_the_star() {
+    let home = tempfile::tempdir().unwrap();
+    let device = Pairing::new("phone", &key_hex(5), None, None).unwrap();
+    let owner = Pairing::new("tui-1", &key_hex(6), Some("*,logs:read,gateway:read"), None).unwrap();
+    assert_eq!(owner.tools, ["*", "logs:read"]);
+    pair(home.path(), &device).unwrap();
+    pair(home.path(), &owner).unwrap();
+    let adm = ClientAdmission::load(&home.path().join(FILE)).unwrap();
+    let tools = |name: &str| {
+        adm.paired()
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .tools
+            .clone()
+    };
+    assert!(!tools("phone").allows("logs:read"));
+    assert!(tools("phone").allows("commands:run"));
+    assert!(tools("tui-1").allows("logs:read"));
+    assert!(tools("tui-1").allows("commands:run"));
+}
+
 #[test]
 fn bad_pairings_are_coded() {
     for (name, key, tools, iso) in [

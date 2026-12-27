@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use h7_identity::{ALL_TOOLS, Enforce, Level, PublicKey};
+use h7_identity::{ALL_TOOLS, Enforce, Level, PublicKey, is_named_only};
 use h7_kernel::Address;
 use toml::{Table, Value};
 
@@ -21,7 +21,7 @@ pub struct Pairing {
     pub name: String,
     /// Lower-case hex, the form `PublicKey::to_hex` writes.
     pub key: String,
-    /// `["*"]` or a list of tool names.
+    /// `["*"]`, `["*", <named-only tools>]` or a list of tool names.
     pub tools: Vec<String>,
     pub isolation: String,
 }
@@ -39,7 +39,10 @@ fn level(text: &str) -> Option<Level> {
 
 impl Pairing {
     /// `tools`: `*` or a comma list (default `*`); `isolation`: a level
-    /// 0.6.0 enforces (default I1).
+    /// 0.6.0 enforces (default I1). `*` does not cover the named-only tools
+    /// (`logs:read`): `*,logs:read` keeps them, other names beside `*` are
+    /// dropped. So a device paired with the default cannot read server.log;
+    /// the local owner's window pairs itself with `*,logs:read`.
     pub fn new(
         name: &str,
         key: &str,
@@ -69,7 +72,14 @@ impl Pairing {
             return Err(bad("--tools needs * or at least one tool"));
         }
         if tools.iter().any(|t| t == ALL_TOOLS) {
-            tools = vec![ALL_TOOLS.to_string()];
+            // `*` covers every tool but the named-only ones; keep those.
+            let mut kept = vec![ALL_TOOLS.to_string()];
+            for t in tools {
+                if is_named_only(&t) && !kept.contains(&t) {
+                    kept.push(t);
+                }
+            }
+            tools = kept;
         }
         let asked = isolation.unwrap_or("I1").trim().to_ascii_uppercase();
         let isolation = level(&asked)

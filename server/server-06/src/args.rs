@@ -48,7 +48,8 @@ usage:
   h7-server-06 --help | --version
   h7-server-06 check [--home <dir>]      check the home and config.toml, then exit
   h7-server-06 pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
-                                         let a client key link as client/<name>
+                                         let a client key link as client/<name>;
+                                         * leaves out logs:read (/log): add it, *,logs:read
   h7-server-06 unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
   h7-server-06 wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
