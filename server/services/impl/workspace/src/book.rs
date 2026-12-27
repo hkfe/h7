@@ -58,11 +58,20 @@ pub struct WorkspaceBook {
     writing: Mutex<()>,
 }
 
+/// The book's file, or a folder named in it, is not what the book can read.
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {what}", file.display())]
+struct BadBook {
+    file: PathBuf,
+    what: String,
+}
+
 fn invalid(file: &Path, what: impl std::fmt::Display) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("{}: {what}", file.display()),
-    )
+    let bad = BadBook {
+        file: file.to_path_buf(),
+        what: what.to_string(),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, bad)
 }
 
 /// A stored root: canonical when it is on a local disk and exists, else
