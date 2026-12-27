@@ -56,6 +56,8 @@ export {
   Catalog,
   type CommandFilter,
   type ModelEntry,
+  modelIdOf,
+  modelSegment,
   type ProviderEntry,
   type Selection,
   type SelectionLabels,

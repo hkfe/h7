@@ -105,6 +105,7 @@ fn a_provider_set_replaces_the_provider_and_all_its_models() {
         set(node, "label", "Claude"),
         set(node, "enabled", true),
         set(node, "order", 2u64),
+        set(opus, "id", "opus"),
         set(opus, "label", "Opus"),
         set(opus, "default", true),
         set(opus, "order", 0u64),
@@ -121,6 +122,28 @@ fn a_provider_set_replaces_the_provider_and_all_its_models() {
     };
     assert!(unset(node, "reason"), "an enabled provider has no reason");
     assert!(unset(opus, "hidden"), "a shown model leaves hidden unset");
+}
+
+/// The Model node's last segment is the id encoded
+/// (`catalog_rules::model_segment`); its `id` prop is the real id.
+#[test]
+fn a_model_node_keeps_the_real_id_and_ends_in_the_encoded_one() {
+    let p = c::ProviderSetEvent {
+        id: "claude".into(),
+        label: "Claude".into(),
+        enabled: true,
+        models: vec![c::ModelEntry {
+            id: "opus[1m]".into(),
+            label: "Opus".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let opus = "h7://you/laptop/catalog/main/provider/claude/model/opus~5B1m~5D";
+    for op in [set(opus, "id", "opus[1m]"), set(opus, "label", "Opus")] {
+        assert!(ops.contains(&op), "{op:?} is missing from {ops:?}");
+    }
 }
 
 #[test]
