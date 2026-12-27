@@ -240,7 +240,10 @@ jobs:
         # when the plan says it can differ there (`macos`, changes.py).
         os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # A full run (`all`: any change to the root Cargo.toml or Cargo.lock,
+    # such as a new workspace member) takes 40 to 45 minutes on Windows:
+    # about 10 for clippy, 23 to 28 for unit tests, 8 for integration.
+    timeout-minutes: 60
     env:
       PACKAGES: ${{ needs.changes.outputs.rust_packages }}
       LEGACY: ${{ needs.changes.outputs.legacy }}
