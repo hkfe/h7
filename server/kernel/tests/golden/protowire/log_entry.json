@@ -1,0 +1,392 @@
+[
+  {
+    "name": "actor_edge_chars",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://-/_/~/.../a.b/x-y_z~\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://-/_/~/.../a.b/x-y_z~",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f2d2f5f2f7e2f2e2e2e2f612e622f782d795f7a7e320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "actor_max_segments",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-/n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-/k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-/i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-/n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-/k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-_.~aZ09k-/i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-_.~aZ09i-",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a880468373a2f2f6f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d2f6e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d2f6b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d5f2e7e615a30396b2d2f692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d5f2e7e615a3039692d320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "all_limits",
+    "canonical_json": "{\"seq\":\"18446744073709551615\",\"prev_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"time_ms\":\"18446744073709551615\",\"cause\":\"ffffffffffffffffffffffffffffffff\",\"actor\":\"h7://o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-/n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-\",\"kind\":\"k\",\"taint\":4294967295,\"payload_hex\":\"ff\"}",
+    "fields": {
+      "seq": "18446744073709551615",
+      "prev_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "time_ms": "18446744073709551615",
+      "cause": "ffffffffffffffffffffffffffffffff",
+      "actor": "h7://o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-_.~aZ09o-/n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-_.~aZ09n-",
+      "kind": "k",
+      "taint": 4294967295,
+      "payload": "ff"
+    },
+    "hex": "08ffffffffffffffffff011220ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff18ffffffffffffffffff012210ffffffffffffffffffffffffffffffff2a860268373a2f2f6f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d5f2e7e615a30396f2d2f6e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d5f2e7e615a30396e2d32016b38ffffffff0f4201ff"
+  },
+  {
+    "name": "cause_absent",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "cause_nil",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":\"00000000000000000000000000000000\",\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": "00000000000000000000000000000000",
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322210000000000000000000000000000000002a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "cause_present",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":\"0193f5a012347abc8def0123456789ab\",\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": "0193f5a012347abc8def0123456789ab",
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf3222100193f5a012347abc8def0123456789ab2a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "json_rs_vector",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "kind_200_chars",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.tu\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.turn_end.tu",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f343232c8017475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e7475726e5f656e642e747542026869"
+  },
+  {
+    "name": "kind_empty",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f343242026869"
+  },
+  {
+    "name": "payload_1_mib",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"{5a*1048576}\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "{5a*1048576}"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542808040{5a*1048576}"
+  },
+  {
+    "name": "payload_all_byte_values",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d657373616765428002000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+  },
+  {
+    "name": "payload_empty",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": ""
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d657373616765"
+  },
+  {
+    "name": "prev_hash_genesis",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"7445c3860778aab5db600f704801f1eef0b9400187238a02f60c6e9acb35bd46\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "7445c3860778aab5db600f704801f1eef0b9400187238a02f60c6e9acb35bd46",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "080112207445c3860778aab5db600f704801f1eef0b9400187238a02f60c6e9acb35bd461880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "prev_hash_max",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "08011220ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "prev_hash_of_hi",
+    "canonical_json": "{\"seq\":\"2\",\"prev_hash\":\"85052e9aab1b67b6622d94a08441b09fd5b7aca61ee360416d70de5da67d86ca\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "2",
+      "prev_hash": "85052e9aab1b67b6622d94a08441b09fd5b7aca61ee360416d70de5da67d86ca",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0802122085052e9aab1b67b6622d94a08441b09fd5b7aca61ee360416d70de5da67d86ca1880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "seq_0",
+    "canonical_json": "{\"seq\":\"0\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "0",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "seq_1",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "seq_128",
+    "canonical_json": "{\"seq\":\"128\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "128",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "088001122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "seq_2p53_plus_1",
+    "canonical_json": "{\"seq\":\"9007199254740993\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "9007199254740993",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "088180808080808010122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "seq_u64_max",
+    "canonical_json": "{\"seq\":\"18446744073709551615\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "18446744073709551615",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "08ffffffffffffffffff01122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "taint_all_defined",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":15,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 15,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d657373616765380f42026869"
+  },
+  {
+    "name": "taint_clean",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "taint_u32_max",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":4294967295,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 4294967295,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676538ffffffff0f42026869"
+  },
+  {
+    "name": "taint_web",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"1735084800000\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":1,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "1735084800000",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 1,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000001880f0f3d8bf322a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d657373616765380142026869"
+  },
+  {
+    "name": "time_ms_0",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"0\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "0",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "0801122000000000000000000000000000000000000000000000000000000000000000002a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  },
+  {
+    "name": "time_ms_u64_max",
+    "canonical_json": "{\"seq\":\"1\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"time_ms\":\"18446744073709551615\",\"cause\":null,\"actor\":\"h7://you/laptop/thread/42\",\"kind\":\"user_message\",\"taint\":0,\"payload_hex\":\"6869\"}",
+    "fields": {
+      "seq": "1",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "time_ms": "18446744073709551615",
+      "cause": null,
+      "actor": "h7://you/laptop/thread/42",
+      "kind": "user_message",
+      "taint": 0,
+      "payload": "6869"
+    },
+    "hex": "08011220000000000000000000000000000000000000000000000000000000000000000018ffffffffffffffffff012a1968373a2f2f796f752f6c6170746f702f7468726561642f3432320c757365725f6d65737361676542026869"
+  }
+]

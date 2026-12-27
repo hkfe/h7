@@ -9,8 +9,10 @@ pub enum Refusal {
     #[error("no grant on this envelope")]
     GrantMissing,
     /// Carries only the verifier's error kind: never token bytes or block
-    /// contents, since refusals reach logs and peers.
-    #[error("the grant is not valid: {0}")]
+    /// contents, since refusals reach logs and peers. The kind can still
+    /// quote a hostile block, so it is escaped like peer text, but left
+    /// unquoted so a plain reason reads as plain text.
+    #[error("the grant is not valid: {}", .0.escape_debug())]
     GrantInvalid(String),
     #[error("the grant was issued by a key this node does not trust")]
     GrantUntrusted,
@@ -107,7 +109,9 @@ impl Refusal {
                 "send from the node this link belongs to; relaying is not supported in 0.6.0"
             }
             Refusal::GrantOwnerMismatch(_) => "use a grant from the receiver's owner",
-            Refusal::IsolationUnavailable(_) => "ask for I0, I1 or I2 (I2 runs as I1 in 0.6.0)",
+            Refusal::IsolationUnavailable(_) => {
+                "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)"
+            }
             Refusal::ToolNotGranted(_) => "ask for a grant that lists this tool",
             Refusal::ToolPathsUnknown(_) => {
                 "run this tool at I0, or use a tool whose paths the approval hook can list"

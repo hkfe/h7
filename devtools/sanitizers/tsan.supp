@@ -1,0 +1,9 @@
+# ThreadSanitizer suppressions for devtools/sanitizers/run.sh tsan.
+#
+# Rules (see README.md):
+# - Only third-party frames: std/crossbeam fences TSan cannot model,
+#   parking_lot, ring or Luau C code built without instrumentation.
+# - One line above each entry says why it is noise.
+# - A report whose top frame is H7 code is a bug: fix it, never add it here.
+#
+# Format: race:<frame>, deadlock:<frame>, signal:<frame>, called_from_lib:<lib>

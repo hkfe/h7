@@ -1,0 +1,102 @@
+# The Claude Code CLI in stream-json mode (spec 11).
+[backend]
+id = "claude"
+name = "Claude Code"
+kind = "cli"
+protocol = "claude-stream-json"
+
+[capabilities]
+fork = true
+resume = true
+subagents = "mirrored"
+sandbox_modes = []
+images = true
+text_deltas = true
+thinking = true
+# Off until a recorded fixture proves a version (0.5 steer.rs).
+steer = false
+cost = true
+context = true
+usage_limits = true
+mode_live = true
+model_live = true
+questions = true
+effort = "at-launch"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[[models]]
+id = "opus"
+name = "Opus"
+description = "The most capable, for complex work"
+context = 1000000
+max_output = 128000
+price_input_per_mtok = 4.0
+price_output_per_mtok = 20.0
+default = true
+
+[[models]]
+id = "sonnet"
+name = "Sonnet"
+description = "Fast and capable, for everyday tasks"
+context = 1000000
+max_output = 128000
+price_input_per_mtok = 2.0
+price_output_per_mtok = 10.0
+
+[[models]]
+id = "haiku"
+name = "Haiku"
+description = "The fastest, for quick answers"
+context = 1000000
+max_output = 128000
+price_input_per_mtok = 0.10
+price_output_per_mtok = 0.50
+
+[[modes]]
+id = "default"
+name = "Default"
+description = "Ask before edits and commands"
+h7 = "default"
+
+[[modes]]
+id = "acceptEdits"
+name = "Accept edits"
+description = "Edit without asking; ask before commands"
+h7 = "acceptEdits"
+
+[[modes]]
+id = "plan"
+name = "Plan"
+description = "Read and plan; change nothing"
+h7 = "plan"
+
+[[modes]]
+id = "auto"
+name = "Auto"
+description = "Claude approves or refuses each action itself"
+h7 = "auto"
+
+[[modes]]
+id = "bypassPermissions"
+name = "Bypass permissions"
+description = "Run every tool without asking"
+h7 = "bypassPermissions"
+bypass = true
+
+[install]
+program = "claude"
+min_version = "2.1.346"
+checked_version = "2.1.356"
+version_args = ["--version"]
+hint = "Install Claude Code: npm install -g @anthropic-ai/claude-code"
+
+[settings.effort]
+type = "enum"
+description = "How hard Claude thinks; default leaves --effort off"
+choices = ["default", "low", "medium", "high", "xhigh", "max"]
+default = "default"
+
+[settings.hooks]
+type = "bool"
+description = "Register H7's hooks with the CLI"
+default = false
