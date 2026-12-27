@@ -17,9 +17,17 @@ use prost::Message;
 use support::paired_server;
 
 /// The Plan 7 services merged on core-0.6. Still to come (each adds its key
-/// here when it lands): files, git, search, threads, approvals, secrets,
+/// here when it lands): files, search, threads, approvals, secrets,
 /// notify, activity, storage, usage, backends.
-const HOSTED: &[&str] = &["workspace", "exec", "net", "notices", "config", "history"];
+const HOSTED: &[&str] = &[
+    "workspace",
+    "exec",
+    "git",
+    "net",
+    "notices",
+    "config",
+    "history",
+];
 
 #[tokio::test]
 async fn every_merged_plan_7_service_but_plugins_and_tools_is_built_once_from_the_open_store() {

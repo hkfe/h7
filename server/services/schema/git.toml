@@ -4,7 +4,9 @@
 # ssh, hooks, fsmonitor and filter drivers (smudge on checkout, clean on
 # status). So calls that check files out or reach a remote are I0, and at
 # I1 files.write and files.remove refuse any path with a .git component
-# (see files.toml), so an I1 caller can never author repository config.
+# (see files.toml), and every git call passes -c safe.bareRepository=explicit
+# (needs git 2.38 or newer), so git never takes a bare repository an I1
+# caller laid out by hand: an I1 caller can never author repository config.
 [service]
 name = "Git"
 key = "git"

@@ -218,6 +218,7 @@ class ExtraTest(unittest.TestCase):
                 [
                     "fake-claude",
                     "h7-backend-claude",
+                    "h7-backend-codex",
                     "h7-claude",
                     "h7-core",
                     "h7-lua",
