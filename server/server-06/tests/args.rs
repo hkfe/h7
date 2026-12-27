@@ -71,3 +71,16 @@ fn serve_takes_a_home_and_any_number_of_endpoints() {
     assert!(p(&["serve", "--port", "1"]).is_err());
     assert!(USAGE.contains("--listen"));
 }
+
+#[test]
+fn self_test_takes_one_folder() {
+    assert_eq!(
+        p(&["--self-test", "/tmp/st"]),
+        Ok(Command::SelfTest {
+            dir: PathBuf::from("/tmp/st")
+        })
+    );
+    assert!(p(&["--self-test"]).is_err());
+    assert!(p(&["--self-test", "/a", "/b"]).is_err());
+    assert!(USAGE.contains("--self-test <dir>"));
+}

@@ -11,6 +11,7 @@ pub mod clients;
 pub mod error;
 pub mod node;
 pub mod pair;
+pub mod selftest;
 pub mod serve;
 pub mod systems;
 pub mod wiredump;
@@ -60,6 +61,10 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             } else {
                 println!("client/{name} was not paired");
             }
+            Ok(())
+        }
+        Command::SelfTest { dir } => {
+            println!("{}", selftest::self_test(&dir)?);
             Ok(())
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
