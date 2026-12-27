@@ -56,7 +56,7 @@ pub struct Uses {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UseError {
     #[error("[services] {key}: there is no such service")]
-    Unknown { key: String },
+    NoSuchService { key: String },
     #[error("[services] {key} = {req}: this H7 has {key} {have}")]
     Version {
         key: String,
@@ -73,7 +73,7 @@ pub const SERVICE_VERSION: Code = Code::new("h7/service_version");
 impl Coded for UseError {
     fn code(&self) -> Code {
         match self {
-            UseError::Unknown { .. } => SERVICE_UNKNOWN,
+            UseError::NoSuchService { .. } => SERVICE_UNKNOWN,
             UseError::Version { .. } => SERVICE_VERSION,
             UseError::Reserved => h7_plugins_runtime::error::SERVICE_UNDECLARED,
         }
@@ -81,7 +81,7 @@ impl Coded for UseError {
 
     fn next_step(&self) -> Option<String> {
         Some(match self {
-            UseError::Unknown { key } => {
+            UseError::NoSuchService { key } => {
                 format!("remove {key} from [services] in plugin.toml, or update H7")
             }
             UseError::Version { key, have, .. } => {
@@ -104,7 +104,7 @@ pub fn uses(m: &Manifest) -> Result<Uses, UseError> {
         if LOCAL_KEYS.contains(&key.as_str()) {
             continue;
         }
-        let def = by_key(key).ok_or_else(|| UseError::Unknown { key: key.clone() })?;
+        let def = by_key(key).ok_or_else(|| UseError::NoSuchService { key: key.clone() })?;
         // build.rs refuses a schema version that is not semver, so this
         // fallback is never taken.
         let have = Version::parse(def.version).unwrap_or(Version::new(0, 0, 0));

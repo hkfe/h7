@@ -53,8 +53,14 @@ fn no_plugin_is_ever_granted_plugins_manage() {
 
 #[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
-    let err = catalog::uses(&manifest("nope = { version = \"^1\" }\n")).unwrap_err();
-    assert_eq!(err, UseError::Unknown { key: "nope".into() });
+    // `clipboard` is a 0.5 service with no 0.6 schema service.
+    let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();
+    assert_eq!(
+        err,
+        UseError::NoSuchService {
+            key: "clipboard".into()
+        }
+    );
     assert_eq!(err.code(), "h7/service_unknown");
     assert!(err.next_step().is_some());
     let err = catalog::uses(&manifest("plugins = { version = \"^9\" }\n")).unwrap_err();
@@ -74,15 +80,16 @@ fn the_parser_accepts_a_schema_key_it_does_not_know_and_refuses_scopes_on_it() {
     assert!(refused(
         "plugins = { version = \"^1\", scopes = [\"x\"] }\n"
     ));
-    // A key the 0.5 vocabulary never had takes the new branch.
-    let m = manifest("nope = { version = \"^1\", why = \"w\" }\n");
-    assert_eq!(m.services["nope"].why.as_deref(), Some("w"));
-    assert!(m.services["nope"].scopes.is_empty());
-    assert!(refused("nope = { version = \"^1\", scopes = [\"x\"] }\n"));
+    // A schema service the 0.5 vocabulary never had takes the new branch.
+    let m = manifest("search = { version = \"^1\", why = \"w\" }\n");
+    assert_eq!(m.services["search"].why.as_deref(), Some("w"));
+    assert!(m.services["search"].scopes.is_empty());
+    assert!(refused("search = { version = \"^1\", scopes = [\"x\"] }\n"));
     assert!(
-        refused("Nope = \"^1\"\n"),
-        "only lowercase keys are schema keys"
+        refused("nope = \"^1\"\n"),
+        "a key that is no schema service is still refused"
     );
+    assert!(refused("Nope = \"^1\"\n"));
 }
 
 #[test]

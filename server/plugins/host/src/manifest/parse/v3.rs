@@ -485,9 +485,10 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         let p = path!["services", key];
         let Some(def) = services::by_key(key) else {
-            if schema_key(key) {
-                // A 0.6 schema key: only a range and why; the host checks it
-                // against the schema at start (catalog::uses).
+            if crate::catalog::by_key(key).is_some() {
+                // A 0.6 schema service the 0.5 vocabulary does not know: only
+                // a range and why; the host checks the range at start
+                // (catalog::uses).
                 schema_only(ck, key, v, &p, m);
             } else {
                 let hint = crate::manifest::did_you_mean(key, &keys)
@@ -589,15 +590,6 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         m.services.insert(key.clone(), svc);
     }
-}
-
-/// A key the 0.5 vocabulary does not know but a 0.6 schema may: non-empty,
-/// lowercase letters, digits and `_`.
-fn schema_key(key: &str) -> bool {
-    !key.is_empty()
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// `[services] <key>` for a 0.6-only key: a range, or `{ version, why }`.
