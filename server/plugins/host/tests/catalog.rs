@@ -1,0 +1,166 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use h7_errors::Coded;
+use h7_plugins_host::catalog::{self, SERVICES, UseError};
+use h7_plugins_host::manifest::parse;
+use h7_services_api::registry::{EVENTS, METHODS};
+
+fn manifest(services: &str) -> h7_plugins_host::manifest::Manifest {
+    parse(
+        &format!(
+            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+        ),
+        "plugin.toml",
+    )
+    .unwrap()
+}
+
+fn refused(services: &str) -> bool {
+    let toml = format!(
+        "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+    );
+    parse(&toml, "plugin.toml").is_err()
+}
+
+#[test]
+fn the_catalog_lists_every_schema_service_by_key_and_name() {
+    assert!(SERVICES.windows(2).all(|w| w[0].key < w[1].key));
+    let plugins = catalog::by_key("plugins").unwrap();
+    assert_eq!(plugins.name, "Plugins");
+    assert_eq!(catalog::by_name("Plugins").unwrap().key, "plugins");
+    assert!(catalog::by_key("nope").is_none());
+}
+
+#[test]
+fn a_declared_service_grants_its_calls_tools_and_its_name() {
+    let m = manifest("plugins = { version = \"^1\" }\n");
+    let uses = catalog::uses(&m).unwrap();
+    assert!(uses.names.contains("Plugins"));
+    assert!(uses.tools.contains("plugins:read"), "{:?}", uses.tools);
+    assert!(uses.forced.is_none());
+}
+
+#[test]
+fn no_plugin_is_ever_granted_plugins_manage() {
+    // Declaring `plugins` to call List must not hand out install, update,
+    // remove and reload (review C2).
+    let uses = catalog::uses(&manifest("plugins = { version = \"^1\" }\n")).unwrap();
+    assert!(!uses.tools.contains("plugins:manage"), "{:?}", uses.tools);
+    for tool in catalog::NEVER_GRANTED {
+        assert!(!uses.tools.contains(*tool));
+    }
+}
+
+#[test]
+fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
+    // `clipboard` is a 0.5 service with no 0.6 schema service.
+    let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();
+    assert_eq!(
+        err,
+        UseError::NoSuchService {
+            key: "clipboard".into()
+        }
+    );
+    assert_eq!(err.code(), "h7/service_unknown");
+    assert!(err.next_step().is_some());
+    let err = catalog::uses(&manifest("plugins = { version = \"^9\" }\n")).unwrap_err();
+    assert_eq!(err.code(), "h7/service_version");
+}
+
+#[test]
+fn the_plugin_service_is_reserved() {
+    let err = catalog::uses(&manifest("plugin = { version = \"^1\" }\n")).unwrap_err();
+    assert_eq!(err, UseError::Reserved);
+}
+
+#[test]
+fn the_parser_accepts_a_schema_key_it_does_not_know_and_refuses_scopes_on_it() {
+    let m = manifest("plugins = { version = \"^1\", why = \"to list them\" }\n");
+    assert_eq!(m.services["plugins"].why.as_deref(), Some("to list them"));
+    assert!(refused(
+        "plugins = { version = \"^1\", scopes = [\"x\"] }\n"
+    ));
+    // A schema service the 0.5 vocabulary never had takes the new branch.
+    let m = manifest("search = { version = \"^1\", why = \"w\" }\n");
+    assert_eq!(m.services["search"].why.as_deref(), Some("w"));
+    assert!(m.services["search"].scopes.is_empty());
+    assert!(refused("search = { version = \"^1\", scopes = [\"x\"] }\n"));
+    assert!(
+        refused("nope = \"^1\"\n"),
+        "a key that is no schema service is still refused"
+    );
+    assert!(refused("Nope = \"^1\"\n"));
+}
+
+#[test]
+fn a_declared_service_with_events_gets_its_subscribe_tool() {
+    let uses = catalog::uses(&manifest("plugins = { version = \"^1\" }\n")).unwrap();
+    assert!(uses.tools.contains("plugins:subscribe"), "{:?}", uses.tools);
+}
+
+#[test]
+fn a_local_table_key_grants_nothing_and_is_not_refused() {
+    let uses = catalog::uses(&manifest("ui = \"^2.0\"\n")).unwrap();
+    assert!(uses.names.is_empty() && uses.tools.is_empty(), "{uses:?}");
+}
+
+fn declared(scopes: &[&str]) -> Vec<String> {
+    scopes.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn a_tool_named_after_an_undeclared_0_5_scope_is_not_granted() {
+    // `narrow` is a 0.5 scope of `approvals`; `read` is not a 0.5 scope.
+    let calls = ["approvals:narrow", "approvals:read", "approvals:widen"];
+    let vocab = ["narrow", "widen"];
+    let none = catalog::tools_for("approvals", &declared(&[]), &vocab, calls);
+    assert_eq!(none.into_iter().collect::<Vec<_>>(), ["approvals:read"]);
+    let some = catalog::tools_for("approvals", &declared(&["narrow"]), &vocab, calls);
+    assert_eq!(
+        some.into_iter().collect::<Vec<_>>(),
+        ["approvals:narrow", "approvals:read"]
+    );
+}
+
+#[test]
+fn tools_for_never_grants_plugins_manage_even_when_declared() {
+    let calls = ["plugins:read", "plugins:manage"];
+    let got = catalog::tools_for("plugins", &declared(&["manage"]), &["manage"], calls);
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), ["plugins:read"]);
+}
+
+#[test]
+fn a_forced_eager_scope_is_reported_only_when_declared() {
+    assert_eq!(
+        catalog::forced_for("approvals", "Approvals", &declared(&["narrow"])),
+        Some(("Approvals", "narrow"))
+    );
+    assert_eq!(
+        catalog::forced_for("approvals", "Approvals", &declared(&[])),
+        None
+    );
+    assert_eq!(
+        catalog::forced_for("plugins", "Plugins", &declared(&["narrow"])),
+        None
+    );
+}
+
+#[test]
+fn no_local_key_is_a_schema_service_with_calls_or_events() {
+    // `uses` skips local keys before the catalog, so a schema service with
+    // one of these keys and calls or events would silently get no grant.
+    // The `ui` schema service (client actions only) has neither.
+    for key in catalog::LOCAL_KEYS {
+        if catalog::by_key(key).is_none() {
+            continue;
+        }
+        assert!(
+            !METHODS.iter().any(|m| m.service == *key),
+            "{key} is a local key and a schema service with calls"
+        );
+        assert!(
+            !EVENTS.iter().any(|e| e.service == *key),
+            "{key} is a local key and a schema service with events"
+        );
+    }
+}

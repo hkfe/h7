@@ -116,6 +116,14 @@ const ALLOW: &[((&str, &str), &str)] = &[
         ("server/backends/acp", "server/h7-backend"),
         "dev only: tests/diff_05 checks the parser against the 0.5 one (until 0.5 crates go)",
     ),
+    (
+        ("server/backends/claude", "server/h7-claude"),
+        "dev only: tests/diff_05 checks the parser against the 0.5 one (until 0.5 crates go)",
+    ),
+    (
+        ("server/backends/claude", "server/h7-backend"),
+        "dev only: tests/diff_05 checks the parser against the 0.5 one (until 0.5 crates go)",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

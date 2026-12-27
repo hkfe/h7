@@ -1,0 +1,25 @@
+[package]
+name = "h7-svc-notices"
+description = "The notices service: coded notices for people, as tree.notice entries."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-identity = { path = "../../../identity" }
+h7-kernel = { path = "../../../kernel" }
+h7-services-api = { path = "../../api" }
+h7-services-host = { path = "../../host" }
+h7-store = { path = "../../../store" }
+prost.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+h7-services-host = { path = "../../host", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true
