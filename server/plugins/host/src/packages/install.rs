@@ -55,6 +55,7 @@ pub enum InstallError {
     #[error("installing {name} was declined")]
     Declined { name: String },
     #[error("no plugin is named {name}")]
+    // h7-lint: allow(plain-error) a coded variant (h7/plugin_unknown): the field is the plugin's name
     Unknown { name: String },
 }
 
@@ -336,9 +337,11 @@ fn installed_map(lock: &lockfile::Lock) -> BTreeMap<String, Installed> {
 
 /// A plugin folder the lock does not name is the person's own: H7 never
 /// replaces it.
+// h7-lint: allow(plain-error) the text is the reason; callers code it as InstallError::Failed (h7/plugin_install)
 fn own_folder(home: &Path, lock: &lockfile::Lock, name: &str) -> Result<(), String> {
     let target = lockfile::plugins_dir(home).join(name);
     if target.exists() && !lock.plugins.contains_key(name) {
+        // h7-lint: allow(plain-error) the text is the reason; callers code it as InstallError::Failed (h7/plugin_install)
         return Err(format!(
             "{} is a plugin of your own; H7 does not replace it (move it to install {name})",
             target.display()
@@ -551,6 +554,7 @@ fn entry(lock: &lockfile::Lock, p: &Pick, registry: &str, mark_explicit: bool) -
 
 /// 0.5's `check_manifest`, minus the consent tier check and the v1 branch:
 /// the build is the plugin the index says, for plugin API v2, for this H7.
+// h7-lint: allow(plain-error) the text is the reason; callers code it as InstallError::Failed (h7/plugin_install)
 fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result<Manifest, String> {
     let what = format!("{} {}", p.name, p.version);
     let text = (files.iter())
@@ -565,17 +569,20 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
         format!("{what}: its plugin.toml has errors: {first}")
     })?;
     if m.name != p.name || m.version != p.version {
+        // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
         return Err(format!(
             "{what}: its plugin.toml says {} {}",
             m.name, m.version
         ));
     }
     if m.schema < 3 {
+        // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
         return Err(format!(
             "{what}: needs plugin API v2 (plugin.toml schema 3)"
         ));
     }
     if let Some(min) = m.h7.min.as_ref().filter(|min| *min > h7) {
+        // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
         return Err(format!("{what} needs H7 {min} or newer; this is {h7}"));
     }
     let deps: BTreeMap<String, VersionReq> = (m.dependencies.iter())
@@ -583,6 +590,7 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
         .map(|(n, d)| (n.clone(), d.req.clone()))
         .collect();
     if deps != p.build.dependencies {
+        // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
         return Err(format!("{what}: its dependencies differ from the index's"));
     }
     Ok(m)

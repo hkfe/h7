@@ -1315,29 +1315,6 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "H7 installs plugins only from its signed registry. The index, or a build in it, \
               did not match the keys this H7 trusts, so it was refused.",
     },
-    ErrorSpec {
-        code: Code::new("h7/plugin_install"),
-        title: "A plugin could not be installed",
-        next: "try again; the message names anything that stayed installed",
-        doc: "Installing, updating or removing a registry plugin failed: the registry could \
-              not be reached, a build failed its checks, or another plugin needs the one \
-              being removed. Nothing was changed unless the message names what stayed \
-              installed; trying again finishes the rest.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/plugin_declined"),
-        title: "An install was declined",
-        next: "/plugin install <name> asks again",
-        doc: "H7 asks before it installs a plugin. The prompt was declined, or nobody answered \
-              it in time, so nothing was installed.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/plugin_unknown"),
-        title: "No plugin has that name",
-        next: "check the name; /plugin list shows what is installed",
-        doc: "The plugin named is not installed, or (for an install or update) not in the \
-              plugin registry.",
-    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
