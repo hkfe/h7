@@ -110,6 +110,20 @@ pub fn public(ip: IpAddr) -> bool {
 /// IP literal, which is why `request` checks literals itself.
 struct Pinned;
 
+/// A name `Pinned` found no public address for.
+#[derive(Debug)]
+struct NoPublicAddress {
+    host: String,
+}
+
+impl std::fmt::Display for NoPublicAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} has no public address", self.host)
+    }
+}
+
+impl std::error::Error for NoPublicAddress {}
+
 impl reqwest::dns::Resolve for Pinned {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
@@ -119,7 +133,9 @@ impl reqwest::dns::Resolve for Pinned {
                 .filter(|a| public(a.ip()))
                 .collect();
             if kept.is_empty() {
-                return Err(format!("{host} has no public address").into());
+                return Err(
+                    Box::new(NoPublicAddress { host }) as Box<dyn std::error::Error + Send + Sync>
+                );
             }
             Ok(Box::new(kept.into_iter()) as reqwest::dns::Addrs)
         })
@@ -129,9 +145,9 @@ impl reqwest::dns::Resolve for Pinned {
 /// The net service. Holds two HTTP clients and no state.
 pub struct Net {
     /// For hosts the grant allows only through all tools: public addresses only.
-    public_only: Result<reqwest::Client, String>,
+    public_only: Result<reqwest::Client, reqwest::Error>,
     /// For hosts the grant names itself (`net:<host>`).
-    named: Result<reqwest::Client, String>,
+    named: Result<reqwest::Client, reqwest::Error>,
 }
 
 impl Default for Net {
@@ -143,7 +159,7 @@ impl Default for Net {
 /// A client that never follows a redirect, never uses a proxy and keeps no
 /// idle connection. A client that cannot start is kept as its error: every
 /// call then fails as `internal`, never with a looser default client.
-fn client(pinned: bool) -> Result<reqwest::Client, String> {
+fn client(pinned: bool) -> Result<reqwest::Client, reqwest::Error> {
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -153,7 +169,7 @@ fn client(pinned: bool) -> Result<reqwest::Client, String> {
     } else {
         builder
     };
-    builder.build().map_err(|e| why(&e))
+    builder.build()
 }
 
 impl Net {
@@ -166,8 +182,8 @@ impl Net {
 }
 
 /// Whether the grant names `tool` itself, not only through all tools.
-/// `CallCtx::limits` is the grant's effective limits, the same set
-/// `CallCtx::allows` checks, so the gate and this rule never disagree.
+/// It reads the grant's effective tools, the same set `CallCtx::allows`
+/// checks, so the gate and this rule never disagree.
 fn names(ctx: &CallCtx, tool: &str) -> bool {
     match &ctx.grant().effective.tools {
         Tools::All => false,
@@ -351,7 +367,10 @@ impl NetService<CallCtx> for Net {
                 &self.public_only
             };
             let client = client.as_ref().map_err(|e| {
-                NetError::Other(internal(format!("the HTTP client could not start: {e}")))
+                NetError::Other(internal(format!(
+                    "the HTTP client could not start: {}",
+                    why(e)
+                )))
             })?;
             // What the lookup above used is gone from the request's time.
             let left = u64::from(ms)
