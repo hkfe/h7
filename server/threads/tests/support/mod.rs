@@ -1,0 +1,591 @@
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+//! Shared by the thread system's integration tests: a kernel over a real
+//! store in a temp folder, a fake backend host, and recording sinks.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use h7_backend_contract::{Approval, BackendEvent, EventBody, TurnStatus};
+use h7_backend_runtime::hot::Children;
+use h7_backend_runtime::mirror::MirrorState;
+use h7_backend_runtime::warm::WarmState;
+use h7_backend_runtime::{BoxFuture, EngineError, Input, RunEnd, SessionEvent, SessionStart};
+use h7_config::{Isolation, Level};
+use h7_identity::{KeyKind, Keypair, Limits, TrustedIssuers};
+use h7_kernel::gate::Gate;
+use h7_kernel::notice::{Notice, NoticeSink};
+use h7_kernel::store::{ActorStore, NewEntry};
+use h7_kernel::{
+    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Factory, Kernel,
+    KernelConfig, Kind, Letter, MsgId,
+};
+use h7_store::StoreConfig;
+use h7_store::catchup::CatchUp;
+use h7_store::store::Store;
+use h7_threads::ThreadError;
+use h7_threads::actor::{ThreadDeps, ThreadFactory, thread_pattern};
+use h7_threads::grants::{NodeGrants, root_limits};
+use h7_threads::msg::{CreateThread, ThreadKind, ThreadMsg, ThreadReply};
+use h7_threads::session::{HeatRequest, HotSession, SessionHost};
+use h7_threads::signals::{TierEvent, TierSink};
+use tokio::sync::mpsc;
+
+pub fn a(s: &str) -> Address {
+    s.parse().unwrap()
+}
+
+pub fn home() -> Address {
+    Address::new("you", "laptop").unwrap()
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+pub fn iso() -> Isolation {
+    Isolation {
+        default: Level::I0,
+        swarm_workers: Level::I2,
+        max: Level::I3,
+    }
+}
+
+pub fn root_chain() -> Vec<Limits> {
+    vec![Limits {
+        token_budget: Some(1_000_000),
+        concurrency: Some(2),
+        ..root_limits("you", None, &iso(), now_secs()).unwrap()
+    }]
+}
+
+pub fn create(title: &str) -> ThreadMsg {
+    ThreadMsg::Create(CreateThread {
+        kind: ThreadKind::Thread,
+        title: title.into(),
+        backend: "fake".into(),
+        model: None,
+        mode: None,
+        cwd: std::env::temp_dir(),
+        background: false,
+        mirrored: false,
+        chain: root_chain(),
+    })
+}
+
+/// `create` with the root level's concurrency and isolation chosen
+/// (Task 15's spawn tests).
+pub fn create_with(title: &str, concurrency: Option<u32>, isolation: Level) -> ThreadMsg {
+    let mut chain = root_chain();
+    chain[0].concurrency = concurrency;
+    chain[0].isolation = isolation;
+    ThreadMsg::Create(CreateThread {
+        kind: ThreadKind::Thread,
+        title: title.into(),
+        backend: "fake".into(),
+        model: None,
+        mode: None,
+        cwd: std::env::temp_dir(),
+        background: false,
+        mirrored: false,
+        chain,
+    })
+}
+
+pub struct AllowAll;
+
+impl<P> Gate<P> for AllowAll {
+    fn admit(
+        &self,
+        env: Envelope<P>,
+        _remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Envelope<P>, (&'static str, String)> {
+        Ok(env)
+    }
+}
+
+struct Inbox(mpsc::UnboundedSender<Letter>);
+
+impl Behaviour for Inbox {
+    fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn handle<'a>(
+        &'a mut self,
+        _ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        let _ = self.0.send(letter);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[derive(Default)]
+pub struct RecTiers(pub Mutex<Vec<TierEvent>>);
+
+impl TierSink for RecTiers {
+    fn tier(&self, event: TierEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+impl RecTiers {
+    pub fn has(&self, f: impl Fn(&TierEvent) -> bool) -> bool {
+        self.0.lock().unwrap().iter().any(f)
+    }
+}
+
+#[derive(Default)]
+pub struct RecNotices(pub Mutex<Vec<Notice>>);
+
+impl NoticeSink for RecNotices {
+    fn notice(&self, notice: Notice) {
+        self.0.lock().unwrap().push(notice);
+    }
+}
+
+impl RecNotices {
+    pub fn codes(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().iter().map(|n| n.code).collect()
+    }
+}
+
+/// What the fake backend saw.
+#[derive(Default)]
+pub struct Seen {
+    pub heats: AtomicUsize,
+    pub starts: Mutex<Vec<SessionStart>>,
+    pub inputs: Mutex<Vec<String>>,
+    pub approvals: Mutex<Vec<(String, Approval)>>,
+    /// The thread log's head seq when each approval reached the CLI.
+    pub approval_heads: Mutex<Vec<u64>>,
+    pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
+    pub stops: AtomicUsize,
+}
+
+/// A backend that answers each user message with one turn: it records
+/// `turn_started` and `turn_ended` (Plan 6B's JSON shape) into the
+/// thread's log and sends the same events on the tap. A message `ask:<tool>`
+/// asks for approval of `<tool>` instead (request id `r1`); `question`
+/// asks a question (request id `q1`); `exit` makes the process exit;
+/// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
+/// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
+/// then exits; `sub` opens the mirrored subagent `agent/x` (Plan 6B
+/// `Children::opened`) and ends the turn.
+pub struct FakeHost {
+    pub store: Arc<dyn ActorStore>,
+    pub seen: Arc<Seen>,
+    pub fail: std::sync::atomic::AtomicBool,
+}
+
+impl FakeHost {
+    pub fn new(store: Arc<dyn ActorStore>) -> FakeHost {
+        FakeHost {
+            store,
+            seen: Arc::new(Seen::default()),
+            fail: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl SessionHost for FakeHost {
+    fn heat(
+        &self,
+        req: HeatRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>> {
+        self.seen.heats.fetch_add(1, Ordering::SeqCst);
+        self.seen.starts.lock().unwrap().push(req.start.clone());
+        let fail = self.fail.load(Ordering::SeqCst);
+        let session = FakeSession {
+            store: self.store.clone(),
+            seen: self.seen.clone(),
+            thread: req.thread.clone(),
+            start: req.start,
+            children: req.children,
+            tap: req.tap,
+        };
+        Box::pin(async move {
+            if fail {
+                return Err(ThreadError::Session {
+                    addr: session.thread.clone(),
+                    code: "h7/backend_spawn_failed",
+                    source: ThreadError::source_of(std::io::Error::other("no such program")),
+                });
+            }
+            Ok(Box::new(session) as Box<dyn HotSession>)
+        })
+    }
+}
+
+pub struct FakeSession {
+    store: Arc<dyn ActorStore>,
+    seen: Arc<Seen>,
+    thread: Address,
+    start: SessionStart,
+    children: Arc<dyn Children>,
+    tap: mpsc::Sender<SessionEvent>,
+}
+
+impl FakeSession {
+    async fn record(&self, kind: &str, v: serde_json::Value) {
+        let e = NewEntry::new(
+            self.thread.clone(),
+            kind,
+            Bytes::from(serde_json::to_vec(&v).unwrap()),
+        );
+        self.store.append(&self.thread, &e).await.unwrap();
+    }
+
+    async fn emit(&self, body: EventBody) {
+        let _ = self
+            .tap
+            .send(SessionEvent::Backend(BackendEvent { agent: None, body }))
+            .await;
+    }
+}
+
+impl HotSession for FakeSession {
+    fn pid(&self) -> Option<u32> {
+        Some(4242)
+    }
+
+    fn send(&self, input: Input, _cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {
+        Box::pin(async move {
+            match input {
+                Input::User { text, .. } => {
+                    self.seen.inputs.lock().unwrap().push(text.clone());
+                    if text == "gone" {
+                        // The write to the CLI fails: no turn starts.
+                        return Err(EngineError::Gone);
+                    }
+                    if text == "exit" {
+                        let _ = self
+                            .tap
+                            .send(SessionEvent::Exited {
+                                code: Some(1),
+                                expected: false,
+                                stderr_tail: "boom".into(),
+                            })
+                            .await;
+                        return Ok(());
+                    }
+                    if text == "sub" {
+                        let child = self.thread.child("agent", "x").unwrap();
+                        self.children.opened(&child, &self.thread, false);
+                        self.record(
+                            "agent_started",
+                            serde_json::json!({"record": "agent_started", "child": child.to_string(),
+                                "parent": self.thread.to_string(), "kind": "agent", "description": "explore",
+                                "subagent_type": null, "background": false, "implicit": false, "opaque": false}),
+                        )
+                        .await;
+                        self.end_turn().await;
+                        return Ok(());
+                    }
+                    self.record(
+                        "turn_started",
+                        serde_json::json!({"record": "event", "type": "turn_started"}),
+                    )
+                    .await;
+                    self.emit(fake_turn_started()).await;
+                    if let Some(tool) = text.strip_prefix("ask:") {
+                        let input =
+                            serde_json::json!({"command": "cargo test", "file_path": "src/a.rs"});
+                        self.record(
+                            "approval_needed",
+                            serde_json::json!({"record": "event", "type": "approval_needed"}),
+                        )
+                        .await;
+                        self.emit(EventBody::ApprovalNeeded {
+                            request_id: "r1".into(),
+                            tool: tool.into(),
+                            input,
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                        return Ok(());
+                    }
+                    if text == "askcancel" || text == "askexit" {
+                        self.emit(EventBody::ApprovalNeeded {
+                            request_id: "r1".into(),
+                            tool: "Bash".into(),
+                            input: serde_json::json!({"command": "cargo test"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                        if text == "askcancel" {
+                            self.emit(EventBody::ApprovalCancelled {
+                                request_id: "r1".into(),
+                            })
+                            .await;
+                        } else {
+                            let _ = self
+                                .tap
+                                .send(SessionEvent::Exited {
+                                    code: Some(1),
+                                    expected: false,
+                                    stderr_tail: "boom".into(),
+                                })
+                                .await;
+                        }
+                        return Ok(());
+                    }
+                    if text == "question" {
+                        self.record(
+                            "question",
+                            serde_json::json!({"record": "event", "type": "question"}),
+                        )
+                        .await;
+                        self.emit(fake_question()).await;
+                        return Ok(());
+                    }
+                    self.end_turn().await;
+                }
+                Input::Approval {
+                    request_id,
+                    approval,
+                    ..
+                } => {
+                    let head = self.store.head(&self.thread).await.unwrap().seq;
+                    self.seen.approval_heads.lock().unwrap().push(head);
+                    self.seen
+                        .approvals
+                        .lock()
+                        .unwrap()
+                        .push((request_id, approval));
+                    self.end_turn().await;
+                }
+                Input::Answer {
+                    request_id,
+                    answers,
+                } => {
+                    self.seen
+                        .answers
+                        .lock()
+                        .unwrap()
+                        .push((request_id, answers));
+                    self.end_turn().await;
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    fn stop(
+        self: Box<Self>,
+        _grace: Duration,
+    ) -> BoxFuture<'static, Result<WarmState, ThreadError>> {
+        self.seen.stops.fetch_add(1, Ordering::SeqCst);
+        let end = RunEnd {
+            session_id: Some("s-1".into()),
+            ..RunEnd::default()
+        };
+        let warm = WarmState::new(self.start.clone(), end, MirrorState::default(), 1);
+        Box::pin(async move { Ok(warm) })
+    }
+}
+
+impl FakeSession {
+    async fn end_turn(&self) {
+        self.record("turn_ended", serde_json::json!({"record": "event", "type": "turn_ended", "status": "completed",
+            "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 0, "cache_write_tokens": 0, "raw": null},
+            "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1}))
+            .await;
+        self.emit(fake_turn_ended()).await;
+    }
+}
+
+/// Builds the `TurnStarted`, `TurnEnded` and `Question` bodies from the
+/// same JSON the recorder writes, so the test does not depend on the
+/// contract's struct literals.
+fn body(v: serde_json::Value) -> EventBody {
+    serde_json::from_value(v).unwrap()
+}
+
+pub fn fake_turn_started() -> EventBody {
+    body(serde_json::json!({"type": "turn_started"}))
+}
+
+pub fn fake_turn_ended() -> EventBody {
+    body(
+        serde_json::json!({"type": "turn_ended", "status": "completed",
+        "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 0, "cache_write_tokens": 0, "raw": null},
+        "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1}),
+    )
+}
+
+pub fn fake_question() -> EventBody {
+    body(
+        serde_json::json!({"type": "question", "request_id": "q1", "input": {}, "tool_use_id": null,
+        "questions": [{"question": "Which?", "header": "Pick", "multi_select": false,
+                       "options": [{"label": "A", "description": ""}, {"label": "B", "description": ""}]}]}),
+    )
+}
+
+pub fn turn_status_completed() -> TurnStatus {
+    TurnStatus::Completed
+}
+
+pub struct Rig {
+    pub kernel: Kernel,
+    /// The test client's grant: a wide root token from the rig's node key,
+    /// attached to every call (a `Create` needs a verified sender grant).
+    pub grant: h7_kernel::Grant,
+    pub store: Arc<Store>,
+    pub host: Arc<FakeHost>,
+    pub tiers: Arc<RecTiers>,
+    pub notices: Arc<RecNotices>,
+    pub deps: Arc<ThreadDeps>,
+    pub replies: mpsc::UnboundedReceiver<Letter>,
+    pub dir: tempfile::TempDir,
+}
+
+pub fn grants() -> Arc<NodeGrants> {
+    let key = Keypair::from_seed(KeyKind::Node, &[9; 32]);
+    let mut issuers = TrustedIssuers::new();
+    issuers.trust(key.public());
+    Arc::new(NodeGrants::new(key, issuers))
+}
+
+/// A wide grant for a test sender (what Plan 7's threads service holds).
+pub fn client_grant(grants: &NodeGrants) -> h7_kernel::Grant {
+    let wide = root_limits("you", None, &iso(), now_secs()).unwrap();
+    let issued = grants.issue(&Rig::client(), &wide).unwrap();
+    h7_kernel::Grant::Token(Bytes::from(issued.token.as_bytes().to_vec()))
+}
+
+/// A rig with the default deps, changed by `tweak` (Tasks 14 to 18 swap
+/// in their own sinks and seams).
+pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(StoreConfig::new(dir.path())).unwrap());
+    let actor_store: Arc<dyn ActorStore> = Arc::new(store.logs().clone());
+    let host = Arc::new(FakeHost::new(actor_store.clone()));
+    let tiers = Arc::new(RecTiers::default());
+    let notices = Arc::new(RecNotices::default());
+    let deps = ThreadDeps::new(store.clone(), dir.path(), grants(), host.clone())
+        .with_tiers(tiers.clone())
+        .with_notices(notices.clone())
+        .with_isolation(iso())
+        .with_grace(Duration::from_millis(10));
+    let deps = Arc::new(tweak(deps));
+    let grant = client_grant(&deps.grants);
+    let kernel = Kernel::start(KernelConfig::new(actor_store, Arc::new(AllowAll))).unwrap();
+    let factory: Arc<dyn Factory> = Arc::new(ThreadFactory::new(deps.clone()));
+    kernel.register(thread_pattern(&home()), factory);
+    let (tx, replies) = mpsc::unbounded_channel();
+    let inbox: Arc<dyn Factory> =
+        Arc::new(move |_a: &Address| -> Box<dyn Behaviour> { Box::new(Inbox(tx.clone())) });
+    kernel.register(
+        "h7://you/laptop/client/*".parse::<AddrPattern>().unwrap(),
+        inbox.clone(),
+    );
+    // The gateway's prompt desk sends `prompt.reply` from here (Plan 8).
+    kernel.register(
+        "h7://you/laptop/gateway/*".parse::<AddrPattern>().unwrap(),
+        inbox,
+    );
+    Rig {
+        kernel,
+        grant,
+        store,
+        host,
+        tiers,
+        notices,
+        deps,
+        replies,
+        dir,
+    }
+}
+
+pub async fn rig() -> Rig {
+    rig_with(|d| d).await
+}
+
+impl Rig {
+    pub fn client() -> Address {
+        a("h7://you/laptop/client/test")
+    }
+
+    /// Sends `body` as a call and waits (at most 5 s) for the reply.
+    pub async fn call_body(&mut self, to: &Address, body: Body) -> Body {
+        let grant = self.grant.clone();
+        self.call_body_as(to, body, grant).await
+    }
+
+    /// `call_body` with a chosen grant (tests of the create check).
+    pub async fn call_body_as(
+        &mut self,
+        to: &Address,
+        body: Body,
+        grant: h7_kernel::Grant,
+    ) -> Body {
+        self.call_body_from(&Rig::client(), to, body, grant).await
+    }
+
+    /// `call_body_as` from a chosen sender (a client or the gateway).
+    pub async fn call_body_from(
+        &mut self,
+        from: &Address,
+        to: &Address,
+        body: Body,
+        grant: h7_kernel::Grant,
+    ) -> Body {
+        let mut env = Envelope::new(Kind::Call, from.clone(), to.clone(), body);
+        env.grant = grant;
+        self.kernel.router().send(env).unwrap();
+        let letter = tokio::time::timeout(Duration::from_secs(5), self.replies.recv())
+            .await
+            .expect("a reply in time")
+            .unwrap();
+        assert_eq!(letter.kind, Kind::Reply);
+        letter.payload
+    }
+
+    /// Sends `msg` as a call from `from` (a thread, so its reply goes
+    /// there, not to the test). Follow with a `call` to the same thread to
+    /// know it was handled.
+    pub fn send_from(&self, from: &Address, to: &Address, msg: ThreadMsg) {
+        let mut env = Envelope::new(Kind::Call, from.clone(), to.clone(), Body::local(msg));
+        env.grant = self.grant.clone();
+        self.kernel.router().send(env).unwrap();
+    }
+
+    pub async fn call(&mut self, to: &Address, msg: ThreadMsg) -> ThreadReply {
+        self.call_body(to, Body::local(msg))
+            .await
+            .take::<ThreadReply>()
+            .unwrap()
+    }
+
+    /// Polls `f` every 10 ms for up to 5 s.
+    pub async fn until(&self, what: &str, f: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// Every entry kind of a thread's log, oldest first.
+    pub async fn kinds(&self, thread: &Address) -> Vec<String> {
+        match self
+            .store
+            .logs()
+            .catch_up(thread, 0, h7_kernel::genesis_hash(thread), 10_000)
+            .await
+            .unwrap()
+        {
+            CatchUp::Entries { entries, .. } => entries.into_iter().map(|e| e.entry.kind).collect(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

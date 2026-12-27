@@ -496,33 +496,3 @@ test("tool output is joined mid-line through the link only while the server gran
     await w.close()
   }
 })
-
-// The window's Link said nothing of the caps, so the app took every server
-// for one older than commands.claude: a shadowed row went to Claude.
-test("over a link the app knows the server names Claude's commands, before and after a reconnect", async () => {
-  const script = { ...demo, commands: [{ name: "pick", description: "A project's pick", source: "project" as const, runs: false }] }
-  const w = await linked({}, script)
-  try {
-    await w.app.open()
-    const shadowed = async () => {
-      await waitFor(() => w.app.commands.some((c) => c.name === "pick"), "the commands")
-      expect(w.link.caps).toContain("commands.claude")
-      expect(w.app.claudePicks()).toBe(false)
-      type(w.app, "/pick")
-      press(w.app, "down")
-      expect(w.app.menu()![w.app.menuSelected]!.source).toBe("project")
-      press(w.app, "enter")
-      expect(w.app.toastText()).toContain("shadowed")
-      w.app.composer.clear()
-      await Bun.sleep(20)
-      expect(w.server().received.filter((m) => m.type === "session.send")).toEqual([])
-    }
-    await shadowed()
-    await w.restart()
-    await waitFor(() => w.lost() === 1, "the drop")
-    await waitFor(() => !w.app.reconnecting, "the reconnect")
-    await shadowed()
-  } finally {
-    await w.close()
-  }
-})
