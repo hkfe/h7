@@ -1,0 +1,31 @@
+//! The catalog service (client parity design, section 2): what a person can
+//! pick, published in the state tree so every client draws the same lists.
+//!
+//! The service keeps its state as entries in its own log at
+//! `h7://<owner>/<node>/catalog/main` (Plan 7 decision 7):
+//!
+//! - inputs: `provider_set` / `provider_removed` (from the backends, through
+//!   [`Catalog::offer_provider`] and [`Catalog::remove_provider`]),
+//!   `plugin_commands_set` / `plugin_options_set` (the plugin calls),
+//!   `setting_changed` (`set` on a builtin setting) and `selected`
+//!   (`select`);
+//! - outputs: `commands_set` and `settings_set`, the whole merged lists,
+//!   written only when they change.
+//!
+//! [`CatalogDeriver`] turns that log into the tree: the `commands` and
+//! `settings` lists of `catalog/main`, `catalog/main/provider/<id>` and its
+//! `model/<m>` nodes, and `thread/<id>/selection/current`. Every write is a
+//! whole list or a whole node, never a partial merge.
+//!
+//! Merge order: builtin commands beat plugin commands, which beat provider
+//! commands (`skill:<provider>`); between plugins the first by name keeps
+//! the command. Settings merge the same way (builtin, then plugins by name).
+
+mod book;
+mod derive;
+mod service;
+mod settings;
+
+pub use derive::{CatalogDeriver, KINDS, RULES};
+pub use service::{AppendHook, Builtins, Catalog, LOG_ID};
+pub use settings::{PluginSettings, TomlSettings, valid_plugin};

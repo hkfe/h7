@@ -1,5 +1,6 @@
 //! Seed corpora for the 0.6 backend line parser targets (`codex_lines`,
-//! `acp_lines`), built from the backends' recorded fixtures.
+//! `acp_lines`, `claude06_lines`), built from the backends' recorded
+//! fixtures.
 //!
 //! Nightly only (`#[ignore = "nightly"]`): each test writes
 //! `devtools/fuzz/seeds/<target>` and replays every input through the
@@ -39,13 +40,23 @@ fn seed_and_replay(
 
 /// The `.jsonl` streams under `dir` (and its folders), sorted.
 fn streams(dir: &str) -> io::Result<Vec<Vec<u8>>> {
+    streams_except(dir, &[])
+}
+
+/// [`streams`], without the folders named in `skip` (files that are not
+/// a CLI's output).
+fn streams_except(dir: &str, skip: &[&str]) -> io::Result<Vec<Vec<u8>>> {
     let mut paths = Vec::new();
     let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             if path.is_dir() {
-                dirs.push(path);
+                let skipped = (path.file_name().and_then(|n| n.to_str()))
+                    .is_some_and(|name| skip.contains(&name));
+                if !skipped {
+                    dirs.push(path);
+                }
             } else if path.extension().is_some_and(|ext| ext == "jsonl") {
                 paths.push(path);
             }
@@ -137,6 +148,36 @@ fn acp_fixtures() -> io::Result<()> {
     seed_and_replay(
         "acp_lines",
         targets::backends::acp_lines,
+        backend_inputs(&recorded, &extra),
+    )
+}
+
+#[test]
+#[ignore = "nightly"]
+fn claude_fixtures() -> io::Result<()> {
+    // Recorded stream-json output, without the history import's session
+    // files, plus the fake CLI's scenarios.
+    let mut recorded = streams_except("../../server/backends/claude/tests/fixtures", &["history"])?;
+    recorded.extend(streams("../fake-claude/scenarios")?);
+    let extra: [&[u8]; 3] = [
+        ODD_LINES,
+        br#"{"type":"control_request","request_id":"r1","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{}}}
+{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback","callback_id":"h7-Nope","input":{}}}
+{"type":"control_request","request_id":"r3","request":{"subtype":"mcp_message","server_name":"x"}}
+{"type":"control_request","request_id":5,"request":{"subtype":"interrupt"}}
+{"type":"control_request","request":{"subtype":"hook_callback","callback_id":"h7-Stop"}}
+{"type":"control_request","request_id":"r4","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}
+{"type":"control_response","response":{"subtype":"error","request_id":"h7-initialize","error":"no"}}
+"#,
+        br#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"m1","model":"m","content":[{"type":"text","text":"before its spawn"}]}}
+{"type":"stream_event","parent_tool_use_id":"toolu_2","event":{"type":"message_start","message":{"id":"m2","usage":{"input_tokens":1}}}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"usage":{},"total_cost_usd":0.1}
+{"type":"result","subtype":"success","is_error":false,"usage":{},"total_cost_usd":0.1}
+"#,
+    ];
+    seed_and_replay(
+        "claude06_lines",
+        targets::backends::claude06_lines,
         backend_inputs(&recorded, &extra),
     )
 }
