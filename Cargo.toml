@@ -23,12 +23,15 @@ members = [
     "server/plugins/host",
     "server/services/api",
     "server/services/host",
+    "server/services/impl/net",
     "server/wire",
     "server/wire-chaos",
     "server/services/gen",
     "server/services/gen/sample",
     "server/services/impl/backends",
+    "server/services/impl/exec",
     "server/services/impl/notices",
+    "server/services/impl/workspace",
     "server/server-06",
     "server/statetree",
     "server/store",
@@ -100,6 +103,8 @@ ractor = { version = "0.16", default-features = false, features = ["tokio_runtim
 redb = "5"
 regex = "1"
 regex-lite = "0.1"
+# HTTP/1.1 with rustls on ring (no native-tls, no system proxy lookup).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ring = "0.17"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 schemars = "1"
@@ -124,6 +129,7 @@ tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
 ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "socks-proxy"] }
+url = "2"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
 walkdir = "2"
