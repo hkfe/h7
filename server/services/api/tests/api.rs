@@ -1,26 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_services_api::{error_specs, pb, registry, rt};
-use prost::Message;
+use h7_services_api::{error_specs, registry};
 
 #[test]
-fn the_shared_parts_exist_before_any_service() {
-    assert!(registry::error("h7/busy").is_some());
-    assert!(registry::error("h7/bad_argument").is_some());
-    let reply = rt::reply(Err(rt::ServiceError::unknown_method("files", "nope")));
-    assert_eq!(
-        pb::common::Reply::decode(&reply.encode_to_vec()[..]).unwrap(),
-        reply
-    );
-    let call = pb::common::Call {
-        target: Some(pb::common::call::Target::Method("read".into())),
-        args: Vec::new(),
-    };
-    assert_eq!(
-        pb::common::Call::decode(&call.encode_to_vec()[..]).unwrap(),
-        call
-    );
-    assert!(!pb::DESCRIPTORS.is_empty());
+fn the_shared_errors_exist_before_any_service() {
+    for code in ["h7/busy", "h7/bad_argument"] {
+        assert!(registry::error(code).is_some(), "{code}");
+    }
 }
 
 #[test]

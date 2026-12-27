@@ -409,10 +409,37 @@ async fn fail<T>(conn: &mut Conn, from: &Address, err: WireError) -> Result<T, W
     Err(err)
 }
 
+/// The most characters of a peer's refusal code kept in errors and logs.
+pub const REFUSAL_CODE_MAX: usize = 64;
+/// The most characters of a peer's refusal detail or message kept.
+pub const REFUSAL_TEXT_MAX: usize = 512;
+
+/// Peer text made safe for errors and logs: control characters (newlines
+/// included) become spaces, so a peer cannot forge log lines, and the text
+/// is cut to `max` characters, so a peer cannot fill a log with one
+/// refusal.
+fn peer_text(s: &str, max: usize) -> String {
+    let mut out: String = s
+        .chars()
+        .take(max)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if s.chars().nth(max).is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 /// The error a peer's `Refusal` stands for. `local` is this side's hello
 /// and `peer_kind` the refuser's kind, so a version refusal on a client
 /// link names the same side to upgrade on both ends.
 fn from_refusal(r: pb::Refusal, local: &LocalHello, peer_kind: PeerKind) -> WireError {
+    let r = pb::Refusal {
+        code: peer_text(&r.code, REFUSAL_CODE_MAX),
+        detail: peer_text(&r.detail, REFUSAL_TEXT_MAX),
+        message: peer_text(&r.message, REFUSAL_TEXT_MAX),
+        ..r
+    };
     match r.code.as_str() {
         "h7/wire_feature_missing" => WireError::MissingFeature {
             feature: r.detail,

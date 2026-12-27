@@ -534,7 +534,8 @@ fn subagent_lines_carry_their_task_as_agent() {
 fn a_subagent_message_counts_its_tokens_once() {
     let mut parser = Parser::new();
     let line = r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":9},"content":[{"type":"text","text":"a"}]}}"#;
-    assert_eq!(parser.line(line).len(), 2);
+    // An implicit start of `p`, its text and its tokens.
+    assert_eq!(parser.line(line).len(), 3);
     assert_eq!(parser.line(line).len(), 1);
     let streamed = r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}"#;
     assert!(parser.line(streamed).is_empty());
@@ -872,4 +873,22 @@ fn a_failed_turn_leaves_the_goal_on() {
         goals(&parser.bodies(&ok.to_string())),
         [("met".into(), "g".into(), None)]
     );
+}
+
+#[test]
+fn the_calls_of_an_agent_that_ended_are_forgotten() {
+    let mut parser = Parser::new();
+    let lines = [
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_t","name":"Task","input":{"description":"d"}}]}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":"toolu_t","message":{"id":"n1","content":[{"type":"tool_use","id":"toolu_n","name":"Bash","input":{"command":"ls"}}]}}"#,
+    ];
+    for line in lines {
+        parser.line(line);
+    }
+    assert!(parser.calls.contains_key("toolu_n"));
+    // The turn ends with the task still open: it is interrupted, and its
+    // unanswered call goes with it.
+    parser.line(r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#);
+    assert!(!parser.agents.is_open(&AgentId::new("toolu_t")));
+    assert!(parser.calls.is_empty());
 }

@@ -142,6 +142,7 @@ fn errors_are_coded() {
         EngineError::from(DriverError::NoRequest("r".into())).code(),
         codes::INPUT_REFUSED
     );
+    assert_eq!(EngineError::Unrecorded.code(), codes::RECORD_FAILED);
 }
 
 #[test]
