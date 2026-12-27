@@ -8,17 +8,19 @@ export const SERVICE = "tree";
 
 /** Replicated state-tree nodes: path patterns and child node types. */
 export const NODES = {
-  Agent: { path: "agent/{id}", children: [] },
+  Agent: { path: "agent/{id}", children: ["Agent", "Workflow", "Prompt", "Notice"] },
+  Limits: { path: "limits/{id}", children: ["Notice"] },
   Notice: { path: "notice/{id}", children: [] },
   Presence: { path: "client/{id}", children: [] },
   Prompt: { path: "prompt/{id}", children: [] },
-  Thread: { path: "thread/{id}", children: ["Agent", "Prompt", "Notice", "View"] },
-  View: { path: "view/{surface}", children: [] },
-  Workflow: { path: "workflow/{id}", children: [] },
+  Thread: { path: "thread/{id}", children: ["Agent", "Workflow", "Prompt", "Notice"] },
+  Workflow: { path: "workflow/{id}", children: ["Agent", "Workflow", "Prompt", "Notice"] },
 } as const;
 
 export type AgentView = pb.AgentView;
 export const AgentViewSchema = pb.AgentViewSchema;
+export type LimitsView = pb.LimitsView;
+export const LimitsViewSchema = pb.LimitsViewSchema;
 export type NoticeView = pb.NoticeView;
 export const NoticeViewSchema = pb.NoticeViewSchema;
 export type PresenceView = pb.PresenceView;
@@ -27,8 +29,6 @@ export type PromptView = pb.PromptView;
 export const PromptViewSchema = pb.PromptViewSchema;
 export type ThreadView = pb.ThreadView;
 export const ThreadViewSchema = pb.ThreadViewSchema;
-export type ViewView = pb.ViewView;
-export const ViewViewSchema = pb.ViewViewSchema;
 export type WorkflowView = pb.WorkflowView;
 export const WorkflowViewSchema = pb.WorkflowViewSchema;
 
@@ -58,15 +58,5 @@ export class TreeClient {
   /** An actor asks a person. Any client may answer; the first answer wins. */
   onPromptOpen(fn: (event: pb.PromptOpenEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "prompt_open", (payload) => fn(fromBinary(pb.PromptOpenEventSchema, payload)));
-  }
-
-  /** A plugin removes a view. */
-  onViewRemoved(fn: (event: pb.ViewRemovedEvent) => void): () => void {
-    return this.transport.subscribe(SERVICE, "view_removed", (payload) => fn(fromBinary(pb.ViewRemovedEventSchema, payload)));
-  }
-
-  /** A plugin sets one of its replicated views (spec 9.3). */
-  onViewSet(fn: (event: pb.ViewSetEvent) => void): () => void {
-    return this.transport.subscribe(SERVICE, "view_set", (payload) => fn(fromBinary(pb.ViewSetEventSchema, payload)));
   }
 }

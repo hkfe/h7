@@ -15,7 +15,7 @@ use h7_services_api::{pb, registry};
 use h7_statetree::derive::{Deriver, Derivers};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_statetree::schema::{Lifetime, Visibility};
-use h7_statetree::source::MemSource;
+use h7_statetree::testing::fake_entry_source;
 use h7_statetree::traits::TreeRead;
 use h7_statetree::{Value, ValueKind};
 use prost::Message;
@@ -47,7 +47,7 @@ fn the_schema_node_types_are_generated() {
         ValueKind::List
     );
     assert_eq!(
-        t.for_kind("view").unwrap().prop("body").unwrap().kind,
+        t.for_kind("limits").unwrap().prop("rate").unwrap().kind,
         ValueKind::Any
     );
     assert_eq!(t.for_kind("agent").unwrap().lifetime, Lifetime::Derived);
@@ -60,12 +60,6 @@ fn the_schema_node_types_are_generated() {
             .name,
         "Agent",
         "a path is an address suffix"
-    );
-    assert_eq!(
-        t.for_addr(&a("h7://you/laptop/plugin/board/view/main"))
-            .unwrap()
-            .name,
-        "View"
     );
 }
 
@@ -130,7 +124,7 @@ fn values_round_trip_through_the_client_protocol() {
 }
 
 async fn derived(entries: &[(&str, Vec<u8>, u64)]) -> Replicator {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let t = a("h7://you/laptop/thread/1");
     for (kind, payload, time) in entries {
         src.append(&t, kind, payload.clone(), *time);
@@ -203,7 +197,7 @@ async fn a_prompt_timeout_sets_the_deadline() {
 }
 
 #[tokio::test]
-async fn notices_and_views_come_and_go() {
+async fn notices_come_and_go() {
     let notice = pb::tree::NoticeEvent {
         id: "n1".into(),
         level: "warn".into(),
@@ -212,40 +206,18 @@ async fn notices_and_views_come_and_go() {
         next: "do".into(),
     };
     let cleared = pb::tree::NoticeClearedEvent { id: "n1".into() };
-    let view = pb::tree::ViewSetEvent {
-        surface: "main".into(),
-        title: "Board".into(),
-        body: Some(value_to_pb(&Value::U64(4))),
-    };
-    let rep = derived(&[
-        ("tree.notice", notice.encode_to_vec(), 5),
-        ("tree.view_set", view.encode_to_vec(), 6),
-    ])
-    .await;
-    {
-        let tree = rep.read();
-        assert_eq!(
-            tree.get(&a("h7://you/laptop/thread/1/notice/n1"), "at_ms"),
-            Some(&Value::Time(5))
-        );
-        assert_eq!(
-            tree.get(&a("h7://you/laptop/thread/1/view/main"), "body"),
-            Some(&Value::U64(4))
-        );
-    }
-    let gone = pb::tree::ViewRemovedEvent {
-        surface: "main".into(),
-    };
+    let rep = derived(&[("tree.notice", notice.encode_to_vec(), 5)]).await;
+    assert_eq!(
+        rep.read()
+            .get(&a("h7://you/laptop/thread/1/notice/n1"), "at_ms"),
+        Some(&Value::Time(5))
+    );
     let rep = derived(&[
         ("tree.notice", notice.encode_to_vec(), 5),
         ("tree.notice_cleared", cleared.encode_to_vec(), 6),
-        ("tree.view_set", view.encode_to_vec(), 7),
-        ("tree.view_removed", gone.encode_to_vec(), 8),
     ])
     .await;
-    let tree = rep.read();
-    assert!(!tree.exists(&a("h7://you/laptop/thread/1/notice/n1")));
-    assert!(!tree.exists(&a("h7://you/laptop/thread/1/view/main")));
+    assert!(!rep.read().exists(&a("h7://you/laptop/thread/1/notice/n1")));
 }
 
 #[tokio::test]

@@ -154,9 +154,11 @@ GROUPS = {
     # generated components.ts (design spec 12.4).
     # The golden captures: clients/tui/test/golden.test.ts reads them, and
     # h7-qa's spawn.rs (its env list and repo config).
+    # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
+    # change must typecheck and test the TUI too.
     "tui": [
         "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
-        "qa/golden/*", "devtools/h7-qa/*",
+        "qa/golden/*", "devtools/h7-qa/*", "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
     # protos, service schema and generator it makes src/gen from (the job
@@ -241,6 +243,7 @@ GROUPS = {
         "devtools/apigen/*",
         "server/h7-api/*",
         "server/h7-manifest/src/gen/*",
+        "server/plugins/host/src/manifest/gen/*",
         "protocol/rust/src/view/components.json",
         "clients/tui/src/view/components.ts",
         "clients/desktop/src/view/components.ts",
@@ -311,6 +314,7 @@ GROUPS = {
         "server/h7-api/src/gen/*",
         "server/h7-api/types/*",
         "server/h7-manifest/src/gen/*",
+        "server/plugins/host/src/manifest/gen/*",
         "protocol/rust/src/view/components.json",
         "clients/tui/src/view/components.ts",
         "clients/desktop/src/view/components.ts",
@@ -408,6 +412,8 @@ NO_JOB = [
     "devtools/sanitizers/*",
     # Bench baselines: the nightly benches compare against them (layer 2).
     "bench/*",
+    # ASan/TSan suppressions and runner: nightly-deep.yml runs them.
+    "devtools/sanitizers/*",
     *SPIKE,
     *RELEASE_LAYER,
 ]
