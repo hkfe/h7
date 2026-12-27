@@ -64,7 +64,7 @@ impl Wire {
     }
 
     /// An envelope from the server: the welcome is kept for the transcript.
-    fn from_server(&self, bytes: &[u8]) -> bool {
+    fn on_server(&self, bytes: &[u8]) -> bool {
         {
             let mut state = self.state();
             if !state.linked
@@ -79,7 +79,7 @@ impl Wire {
     }
 
     /// An envelope from the page: the handshake's pass; after it, the gate's.
-    fn from_page(&self, bytes: Vec<u8>) -> Result<(), String> {
+    fn on_page(&self, bytes: Vec<u8>) -> Result<(), String> {
         let env = pb::envelope(&bytes)
             .map_err(|pb::Bad(why)| format!("the page sent an unreadable envelope: {why}"))?;
         let mut state = self.state();
@@ -263,7 +263,7 @@ impl Relay {
     /// loses it.
     pub fn send(&self, link: u32, envelope: Vec<u8>) {
         let Some(wire) = self.get(link) else { return };
-        if let Err(why) = wire.from_page(envelope) {
+        if let Err(why) = wire.on_page(envelope) {
             self.links().remove(&link);
             if wire.end() {
                 wire.page.closed(Some(why));
@@ -344,7 +344,7 @@ async fn read_frames(pipe: &mut ReadHalf<Pipe>, wire: &Wire) -> Option<String> {
                 return None;
             }
             let body: Vec<u8> = buf.drain(..end).skip(head).collect();
-            if !wire.from_server(&body) {
+            if !wire.on_server(&body) {
                 return Some("the page is gone".into());
             }
         }
@@ -421,11 +421,11 @@ mod tests {
 
     /// Hello out, welcome in, signed, proof out: the link is up.
     fn handshake(wire: &Wire) {
-        wire.from_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
+        wire.on_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
             .unwrap();
-        wire.from_server(&env(kind::CALL, 2, HANDSHAKE, &[], b"welcome"));
+        wire.on_server(&env(kind::CALL, 2, HANDSHAKE, &[], b"welcome"));
         wire.sign(&transcript(b"hello", b"welcome")).unwrap();
-        wire.from_page(env(kind::EVENT, 3, HANDSHAKE, &[], b"proof"))
+        wire.on_page(env(kind::EVENT, 3, HANDSHAKE, &[], b"proof"))
             .unwrap();
     }
 
@@ -434,9 +434,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (wire, _rx, _) = wire(temp.path());
         assert!(wire.sign(b"anything").is_err());
-        wire.from_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
+        wire.on_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
             .unwrap();
-        wire.from_server(&env(kind::CALL, 2, HANDSHAKE, &[], b"welcome"));
+        wire.on_server(&env(kind::CALL, 2, HANDSHAKE, &[], b"welcome"));
         assert!(wire.sign(b"anything").is_err());
         assert!(wire.sign(&transcript(b"hello", b"other")).is_err());
         assert!(wire.sign(&transcript(b"hello", b"welcome")).is_ok());
@@ -448,7 +448,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (wire, _rx, _) = wire(temp.path());
         let early = env(kind::CALL, 1, &format!("{NODE}/svc/threads"), &[], b"");
-        assert!(wire.from_page(early).is_err());
+        assert!(wire.on_page(early).is_err());
     }
 
     #[test]
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(sent(&mut rx), 2);
         // `list` at svc/threads: method = 1.
         let list = [&[0x0a, 4][..], b"list"].concat();
-        wire.from_page(env(
+        wire.on_page(env(
             kind::CALL,
             4,
             &format!("{NODE}/svc/threads"),
@@ -469,7 +469,7 @@ mod tests {
         .unwrap();
         assert_eq!(sent(&mut rx), 1);
         let exec = [&[0x0a, 3][..], b"run"].concat();
-        wire.from_page(env(kind::CALL, 5, &format!("{NODE}/svc/exec"), &[], &exec))
+        wire.on_page(env(kind::CALL, 5, &format!("{NODE}/svc/exec"), &[], &exec))
             .unwrap();
         assert_eq!(sent(&mut rx), 0);
         // The page hears an ack and a failed reply, both for its call.
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(reply.cause, &[5; 16]);
         // Its ack of that reply goes nowhere.
         let ack = env(kind::ACK, 6, &format!("{NODE}/svc/exec"), reply.id, &[]);
-        wire.from_page(ack).unwrap();
+        wire.on_page(ack).unwrap();
         assert_eq!(sent(&mut rx), 0);
     }
 
