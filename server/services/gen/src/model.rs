@@ -31,6 +31,20 @@ pub struct SchemaFile {
     pub remotes: BTreeMap<String, RemoteDef>,
     #[serde(default)]
     pub nodes: BTreeMap<String, NodeDef>,
+    #[serde(default)]
+    pub actions: BTreeMap<String, ActionDef>,
+}
+
+/// `[actions.<name>]`: a client action that keys bind to, with the id
+/// `<key>.<name>`. Keys stay local to each client; the ids are shared.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionDef {
+    /// Required: what clients show for it, in the server's words.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub doc: String,
 }
 
 /// `[service]`: who this file describes.
