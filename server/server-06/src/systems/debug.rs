@@ -8,9 +8,10 @@
 //! Nothing is built while nobody taps: the wire's hooks return at once
 //! when no stream reads. An envelope prints as `wire dump` prints it, so
 //! grant tokens, the payloads that carry a grant and the args of a vault
-//! call never leave the server; a body is cut to [`MAX_BODY`]. A stream
-//! leaves out its own client's link (else each record it sends would be a
-//! record), and ends when that link goes down.
+//! call never leave the server; a body is cut to [`MAX_BODY`]. The links
+//! of the clients that tap are left out (else each record sent to one
+//! would be a record for it or another tap, without end); their linking
+//! and leaving is kept, and a stream ends when its own link goes down.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -73,6 +74,8 @@ pub struct Tapped {
 pub struct DebugHub {
     tx: broadcast::Sender<Arc<Tapped>>,
     readers: AtomicUsize,
+    /// The callers of the streams open now, once per stream.
+    tappers: Mutex<Vec<Address>>,
     wire: Mutex<Option<WireNode>>,
     log: PathBuf,
 }
@@ -87,6 +90,7 @@ impl DebugHub {
         Arc::new(DebugHub {
             tx: broadcast::channel(CAPACITY).0,
             readers: AtomicUsize::new(0),
+            tappers: Mutex::new(Vec::new()),
             wire: Mutex::new(None),
             log: log_dir.join(LOG_FILE),
         })
@@ -108,15 +112,24 @@ impl DebugHub {
         }));
     }
 
-    /// The wire's tap: every envelope but acks and busies. It holds the hub
-    /// weakly, so the wire node and the hub never keep each other alive.
+    /// Whether `peer` is the link of a client that taps now.
+    fn taps(&self, peer: &Address) -> bool {
+        lock(&self.tappers).iter().any(|t| t.is_within(peer))
+    }
+
+    /// The wire's tap: every envelope but acks, busies and those of the
+    /// links that tap. It holds the hub weakly, so the wire node and the
+    /// hub never keep each other alive.
     pub fn peer_tap(self: &Arc<DebugHub>) -> PeerTap {
         let hub = Arc::downgrade(self);
         Arc::new(move |peer: &Peer, dir: TapDir, env: &Envelope| {
             if matches!(env.kind, Kind::Ack | Kind::Busy) {
                 return;
             }
-            if let Some(hub) = hub.upgrade() {
+            if let Some(hub) = hub.upgrade()
+                && hub.readers.load(Ordering::Relaxed) > 0
+                && !hub.taps(&peer.addr)
+            {
                 hub.publish(|| Event::Envelope {
                     dir,
                     peer: peer.addr.clone(),
@@ -141,13 +154,16 @@ impl DebugHub {
         self.publish(|| Event::Unlink(peer.addr.clone()));
     }
 
-    fn subscribe(self: &Arc<DebugHub>) -> Subscribed {
+    /// A reader for a stream whose caller is `me`.
+    fn subscribe(self: &Arc<DebugHub>, me: &Address) -> Subscribed {
+        lock(&self.tappers).push(me.clone());
         // Count first: an event put on the hub after `subscribe` is never
         // skipped for want of a reader.
         self.readers.fetch_add(1, Ordering::Relaxed);
         Subscribed {
             rx: self.tx.subscribe(),
             hub: self.clone(),
+            me: me.clone(),
         }
     }
 
@@ -181,11 +197,16 @@ fn linked_client(p: Peer) -> d::LinkedClient {
 struct Subscribed {
     rx: broadcast::Receiver<Arc<Tapped>>,
     hub: Arc<DebugHub>,
+    me: Address,
 }
 
 impl Drop for Subscribed {
     fn drop(&mut self) {
         self.hub.readers.fetch_sub(1, Ordering::Relaxed);
+        let mut tappers = lock(&self.hub.tappers);
+        if let Some(at) = tappers.iter().position(|t| *t == self.me) {
+            tappers.swap_remove(at);
+        }
     }
 }
 
@@ -494,7 +515,7 @@ impl DebugService<CallCtx> for DebugTap {
         req: d::TapRequest,
     ) -> rt::BoxStream<'a, Result<d::TapReply, DebugError>> {
         let log = req.logs.then(|| LogTail::at_end(self.hub.log.clone()));
-        let reader = Reader::new(self.hub.subscribe(), ctx.caller().clone(), log);
+        let reader = Reader::new(self.hub.subscribe(ctx.caller()), ctx.caller().clone(), log);
         Box::pin(futures_util::stream::unfold(reader, |mut r| async move {
             let record = r.next().await?;
             Some((
@@ -677,7 +698,7 @@ mod tests {
         let hub = DebugHub::new(dir.path());
         let me = a("h7://o/n/client/tui-1-debug");
         let other = a("h7://o/n/client/tui-1");
-        let mut reader = Reader::new(hub.subscribe(), me.clone(), None);
+        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), None);
         let env = call("h7://o/n/svc/commands", "run");
         for peer in [me.clone(), other.clone()] {
             let env = env.clone();
@@ -697,6 +718,34 @@ mod tests {
             reader.next().await.is_none(),
             "the stream ends with its link"
         );
+    }
+
+    /// Two taps never feed each other: the wire tap leaves out the links
+    /// of every client that taps, not only a stream's own.
+    #[tokio::test]
+    async fn the_wire_tap_leaves_out_every_tapping_link() {
+        use h7_identity::{KeyKind, Keypair};
+        let dir = tempfile::tempdir().unwrap();
+        let hub = DebugHub::new(dir.path());
+        let (a_addr, b_addr) = (a("h7://o/n/client/a-debug"), a("h7://o/n/client/b-debug"));
+        let mut reader_a = Reader::new(hub.subscribe(&a_addr), a_addr.clone(), None);
+        let _reader_b = hub.subscribe(&b_addr);
+        let key = Keypair::from_seed(KeyKind::Client, &[7; 32]).public();
+        let peer = |addr: &Address| Peer {
+            kind: PeerKind::Client,
+            addr: addr.clone(),
+            node: a("h7://o/n"),
+            key,
+            ver: 1,
+            features: Default::default(),
+            offered: Default::default(),
+        };
+        let tap = hub.peer_tap();
+        let env = call("h7://o/n/svc/commands", "run");
+        tap(&peer(&b_addr), TapDir::Out, &env);
+        tap(&peer(&a("h7://o/n/client/tui-1")), TapDir::In, &env);
+        let first = reader_a.next().await.unwrap();
+        assert_eq!(first.client, "h7://o/n/client/tui-1");
     }
 
     #[test]
