@@ -379,3 +379,28 @@ test("a thread opened after its agents ran gets them in its transcript", async (
   expect(agents).toHaveLength(1)
   expect(agents[0]).toMatchObject({ kind: "agent", agent: { id: "a1", n: 1, name: "explore", state: "running" } })
 })
+
+test("a built-in command's words show in the thread it ran in; /quit and /help act in the window", async () => {
+  const said: Record<string, { text: string; action: "show" | "quit" | "help" }> = {
+    version: { text: "H7 0.6.0", action: "show" },
+    quit: { text: "", action: "quit" },
+    help: { text: "/help  Keys and commands", action: "help" },
+    silent: { text: "", action: "show" },
+  }
+  const { server, ui } = await setup({
+    ports: (p) => {
+      p.runCommand = async (req) => (said[req.name] ? { handled: true, ...said[req.name] } : { handled: false })
+    },
+  })
+  const run = (name: string) => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args: "" })
+  expect(await run("version")).toEqual({ handled: true })
+  expect(await run("silent")).toEqual({ handled: true })
+  expect(await run("quit")).toEqual({ handled: true })
+  expect(await run("help")).toEqual({ handled: true })
+  expect(await run("nope")).toEqual({ handled: false })
+  expect(ui.map((m) => [m.piece, m.session_id])).toEqual([
+    [{ kind: "notice", text: "H7 0.6.0", level: "info" }, T1],
+    [{ kind: "action", name: "quit" }, T1],
+    [{ kind: "action", name: "help" }, T1],
+  ])
+})
