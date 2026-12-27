@@ -27,6 +27,33 @@ fn ended(duration_ms: u64) -> EventBody {
     }
 }
 
+/// The suite over `collab.jsonl`, for the rules a collaboration stream
+/// keeps. `turns_are_bracketed` is left out: a collaboration agent runs its
+/// own turns, which the suite allows only for the main agent (an open
+/// question for the owner, see `tests/contract.rs`).
+fn collab_suite() -> testing::Suite {
+    testing::Suite {
+        make: |options: &ParserOptions| -> Box<dyn StreamParser> {
+            Box::new(Lines::new(CodexParser::new(
+                options.session_id.clone(),
+                options.context_tokens,
+            )))
+        },
+        oversize: None,
+        fixtures: vec![("collab".into(), COLLAB.to_vec())],
+        eof: testing::Eof::LeftToRuntime,
+    }
+}
+
+#[test]
+fn a_collaboration_stream_keeps_the_contract_rules_that_apply() {
+    let suite = collab_suite();
+    suite.chunking_never_changes_the_output();
+    suite.every_warning_and_error_carries_a_known_code();
+    suite.subagent_events_follow_their_spawn();
+    suite.every_reply_is_one_line_of_json_rpc();
+}
+
 #[test]
 fn a_collaboration_agent_is_a_mirrored_child_with_its_own_stream() {
     let events = tagged(replay(
