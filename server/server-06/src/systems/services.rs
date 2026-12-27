@@ -110,7 +110,7 @@ impl h7_svc_tools::ToolRunner for NoRunner {
         _by: &'a Address,
     ) -> rt::BoxFuture<'a, Result<(String, bool), rt::ServiceError>> {
         Box::pin(async {
-            Err(rt::ServiceError::new(
+            Err::<(String, bool), _>(rt::ServiceError::new(
                 "h7/tools_failed",
                 NO_RUNNER,
                 "update H7; plugin tools run in a later 0.6 release",
