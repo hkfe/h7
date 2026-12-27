@@ -23,7 +23,9 @@ VM boots.
     state).
 - The whole Tailscale policy: only the listed users reach `tag:devbox`, only
   on SSH (port 22 and Tailscale SSH as `builder`; `tailscale_admin_login`
-  alone may also log in as `admin`, after a Tailscale re-auth). Plus a reusable,
+  alone may also log in as `admin`, after a Tailscale re-auth). The same
+  users reach `tag:docsbox`, the docs server, on HTTPS (port 443) only; an
+  admin sets that tag in the Tailscale admin console. Plus a reusable,
   preauthorized auth key tagged `tag:devbox`.
 - A monthly budget on the resource group with email alerts (80% actual,
   100% forecast).
