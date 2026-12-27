@@ -117,7 +117,7 @@ pub(crate) fn plugin_addr(ctx: &Ctx, name: &str) -> Option<Address> {
 /// `h7/unavailable`.
 pub(crate) fn code_of(e: &SendError) -> &'static str {
     match e {
-        SendError::Refused { code, .. } => *code,
+        SendError::Refused { code, .. } => code,
         _ => UNAVAILABLE.as_str(),
     }
 }

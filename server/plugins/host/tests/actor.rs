@@ -82,15 +82,17 @@ async fn state_is(
     what: &str,
     want: impl Fn(&str) -> bool,
 ) -> String {
+    let mut last = None;
     for _ in 0..100 {
-        if let Some(s) = state(fx, plugin).await
-            && want(&s)
+        last = state(fx, plugin).await;
+        if let Some(s) = &last
+            && want(s)
         {
-            return s;
+            return s.clone();
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("timed out waiting for {what}");
+    panic!("timed out waiting for {what}; the last state was {last:?}");
 }
 
 fn plugin_notices(fx: &support::Fx, name: &str) -> Vec<Notice> {
