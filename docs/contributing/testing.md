@@ -105,10 +105,10 @@ async fn the_quic_transport_meets_the_contract() {
 | --- | --- | --- |
 | `MemTransport` | h7-wire | exists, feature `testing` |
 | `fake_transport()` | h7-wire | exists, feature `testing`; `tests/transport_contract.rs` runs the transport contract over it and every real transport, `tests/conformance.rs` runs the link suite over it, pipe, ws and quic |
-| `fake_log_store()` | h7-store | missing |
-| `fake_blob_store()` | h7-store | missing |
-| `fake_backend()` | the backend contract crate | missing; a scripted agent in process |
-| `fake_store()` | h7-store (Plan 1B, pending) | missing |
+| `fake_log_store()` | h7-store | exists, feature `testing`; `tests/contract_log.rs` runs the log contract over it and the real `LogStore` |
+| `fake_blob_store()` | h7-store | exists, feature `testing`; `tests/contract_blob.rs` runs the blob contract over it and the real `BlobStore` |
+| `fake_backend()` | the backend contract crate | exists, feature `testing`; a scripted agent in process, checked by `tests/fake_contract.rs` |
+| `fake_store()` | h7-kernel | exists, feature `testing`; the in-memory `ActorStore`, checked by `actor_store_contract!` |
 
 For time, use tokio's paused clock. For files, use a temporary directory.
 
@@ -216,10 +216,10 @@ run again at 20000 cases. Plain `cargo test` users get the same set with
 `cargo test --workspace -- --include-ignored`; `-- --ignored` alone would
 skip the layer-1 property tests. Crates with file-level `nightly` gates
 are built with `--features nightly`. To start a run by
-hand, trigger the workflow (today `quality-nightly.yml`):
+hand, trigger `nightly-tests.yml`:
 
 ```
-gh workflow run quality-nightly.yml -R hkfe/h7
+gh workflow run nightly-tests.yml -R hkfe/h7
 ```
 
 Fuzz triage is in [devtools/fuzz/README.md](../../devtools/fuzz/README.md).

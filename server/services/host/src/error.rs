@@ -12,7 +12,16 @@ pub mod codes {
     pub const NO_OUTBOUND: &str = "h7/svc_no_outbound";
     /// The backlog is full; `KernelOutbound` retries it until its deadline.
     pub const BUSY: &str = "h7/svc_busy";
-    pub const ALL: [&str; 5] = [CALL_FAILED, CALL_TIMEOUT, LOG_TOO_LONG, NO_OUTBOUND, BUSY];
+    /// A subscription named an event the service does not declare.
+    pub const UNKNOWN_EVENT: &str = "h7/unknown_event";
+    pub const ALL: [&str; 6] = [
+        CALL_FAILED,
+        CALL_TIMEOUT,
+        LOG_TOO_LONG,
+        NO_OUTBOUND,
+        BUSY,
+        UNKNOWN_EVENT,
+    ];
 }
 
 /// A Warden refusal, with the same code and next step as at the gate.

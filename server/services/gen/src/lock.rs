@@ -81,6 +81,13 @@ pub fn check(ir: &Ir, lock: &Lock) -> Result<Lock, Vec<Diag>> {
     for (full, numbers) in &lock.enums {
         validate(&format!("enums.{full}"), numbers, false, &mut diags);
     }
+    for full in lock.messages.keys().filter(|k| lock.enums.contains_key(*k)) {
+        diags.push(Diag::new(
+            LOCK_FILE,
+            format!("messages.{full}"),
+            format!("`{full}` is both a message and an enum: fix the lock by hand"),
+        ));
+    }
     if !diags.is_empty() {
         return Err(diags);
     }
@@ -89,6 +96,16 @@ pub fn check(ir: &Ir, lock: &Lock) -> Result<Lock, Vec<Diag>> {
     for s in &ir.services {
         for m in &s.messages {
             messages.insert(m.full.clone());
+            // A field naming it keeps its type text (`x: Foo`) while its wire
+            // type changes, so the field check below cannot see it.
+            if lock.enums.contains_key(&m.full) {
+                diags.push(Diag::new(
+                    &s.file,
+                    m.schema_path(),
+                    format!("`{}` was an enum; a name never switches between enum and message: pick a new name", m.name),
+                ));
+                continue;
+            }
             let known = lock.messages.contains_key(&m.full);
             let fields: Vec<Locked<'_>> = m
                 .fields
@@ -107,6 +124,14 @@ pub fn check(ir: &Ir, lock: &Lock) -> Result<Lock, Vec<Diag>> {
         }
         for e in &s.enums {
             enums.insert(e.full.clone());
+            if lock.messages.contains_key(&e.full) {
+                diags.push(Diag::new(
+                    &s.file,
+                    format!("enums.{}", e.name),
+                    format!("`{}` was a message; a name never switches between message and enum: pick a new name", e.name),
+                ));
+                continue;
+            }
             let values: Vec<Locked<'_>> = e
                 .values
                 .iter()
@@ -135,12 +160,23 @@ pub fn check(ir: &Ir, lock: &Lock) -> Result<Lock, Vec<Diag>> {
 }
 
 /// Checks one lock entry on its own: no name both live and retired, no number held
-/// twice, and (for messages) a type for every name.
+/// twice, (for messages) a type for every name, and a number for every type.
 fn validate(path: &str, n: &Numbers, needs_types: bool, diags: &mut Vec<Diag>) {
     let bad = |message: String| Diag::new(LOCK_FILE, path, message);
     for name in n.live.keys().filter(|k| n.retired.contains_key(*k)) {
         diags.push(bad(format!(
             "`{name}` is both live and retired: fix the lock by hand"
+        )));
+    }
+    // A deleted number line leaves its type behind; without this the number
+    // would be free for any new field.
+    for name in n
+        .types
+        .keys()
+        .filter(|k| !n.live.contains_key(*k) && !n.retired.contains_key(*k))
+    {
+        diags.push(bad(format!(
+            "`{name}` has a type but no number: restore its line from git"
         )));
     }
     let mut holders: BTreeMap<u32, Vec<String>> = BTreeMap::new();
