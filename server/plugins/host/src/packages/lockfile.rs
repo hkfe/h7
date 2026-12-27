@@ -184,12 +184,13 @@ pub fn read_or_recover(home: &Path) -> io::Result<(Lock, Option<String>)> {
 
 /// Writes the lockfile whole (see [`h7_store::atomic::write`]): a reader,
 /// or a crash, never leaves half of it, and a full disk shows as for any
-/// write. Called with the plugins lock held, so the temporary files of
-/// lockfile writers killed before their rename are removed first.
+/// write. Called with the plugins lock held; taking it
+/// ([`super::plugins_lock::exclusive`]) removes the temporary files of
+/// lockfile writers killed before their rename, so this never touches
+/// another live writer's.
 pub fn write(home: &Path, lock: &Lock) -> io::Result<()> {
     let path = lock_path(home);
     fs::create_dir_all(plugins_dir(home))?;
-    remove_lock_temps(&plugins_dir(home));
     let mut text = serde_json::to_string_pretty(lock).map_err(io::Error::other)?;
     text.push('\n');
     h7_store::atomic::write(&path, text.as_bytes())
@@ -197,8 +198,10 @@ pub fn write(home: &Path, lock: &Lock) -> io::Result<()> {
 
 /// Removes the lockfile's temporary files in `dir` that killed writers
 /// of this server left: `lock.json.<pid>-<n>.tmp`, and
-/// `lock.json.<pid>.<n>.tmp` of earlier versions. No other file.
-fn remove_lock_temps(dir: &Path) {
+/// `lock.json.<pid>.<n>.tmp` of earlier versions. No other file. Only
+/// safe while no other writer is live: [`super::plugins_lock::exclusive`]
+/// calls it once it holds the lock.
+pub(super) fn remove_lock_temps(dir: &Path) {
     h7_store::atomic::remove_temps(dir, |name| name == "lock.json");
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -217,6 +220,8 @@ fn remove_lock_temps(dir: &Path) {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::time::Duration;
+
     use super::*;
 
     fn home() -> tempfile::TempDir {
@@ -234,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lockfile_is_written_whole_and_killed_writers_temps_go() {
+    fn taking_the_lock_removes_killed_writers_temps_and_write_keeps_live_ones() {
         let home = home();
         let dir = plugins_dir(home.path());
         fs::create_dir_all(&dir).unwrap();
@@ -249,21 +254,33 @@ mod tests {
         for name in ours.iter().chain(&theirs) {
             fs::write(dir.join(name), "{").unwrap();
         }
+        let left = || {
+            let mut left: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name != ".lock")
+                .collect();
+            left.sort();
+            left
+        };
         let lock = Lock {
             version: LOCK_VERSION,
             ..Lock::default()
         };
+        // A write alone may race a live writer, so it leaves every temp.
         write(home.path(), &lock).unwrap();
         assert_eq!(read(home.path()).unwrap().version, LOCK_VERSION);
-        let mut left: Vec<String> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
+        let mut all: Vec<String> = ours.iter().chain(&theirs).map(|s| s.to_string()).collect();
+        all.push("lock.json".into());
+        all.sort();
+        assert_eq!(left(), all);
+        // Holding the lock, no other writer is live: killed writers' go.
+        let held = super::super::plugins_lock::exclusive(home.path(), Duration::ZERO).unwrap();
         let mut want: Vec<String> = theirs.iter().map(|s| s.to_string()).collect();
         want.push("lock.json".into());
         want.sort();
-        assert_eq!(left, want);
+        assert_eq!(left(), want);
+        drop(held);
     }
 
     #[test]

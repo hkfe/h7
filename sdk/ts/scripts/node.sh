@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Puts a pinned Node (and its npm) first on PATH. Linux x86_64 devbox only.
-# Source it: `source sdk/ts/scripts/node.sh`. An exported H7_NODE_DIR that
-# already holds this Node is reused (no second download).
+# Puts a pinned Node (and its npm) first on PATH. Linux x86_64 only.
+# Opt-in: check.sh and gen.sh source it only when H7_PINNED_NODE=1, and
+# otherwise use the Node on PATH. The `sdk` job in .github/workflows/ci.yml
+# reads NODE_VERSION from this file for actions/setup-node, so CI runs the
+# same Node. An exported H7_NODE_DIR that already holds this Node is reused
+# (no second download).
 set -euo pipefail
 NODE_VERSION=v26.15.1
 NODE_SHA256=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae

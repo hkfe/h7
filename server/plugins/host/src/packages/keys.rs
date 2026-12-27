@@ -71,20 +71,25 @@ struct RawKey {
 
 impl Keys {
     /// The keys in [`EMBEDDED`].
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     pub fn embedded() -> Result<Keys, String> {
         Keys::parse(EMBEDDED)
     }
 
     /// Reads a `keys.toml`.
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     pub fn parse(text: &str) -> Result<Keys, String> {
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
         let file: File = toml::from_str(text).map_err(|e| format!("keys.toml: {e}"))?;
         let mut keys = Vec::new();
         for raw in file.key {
             let bytes = from_hex(&raw.public)
                 .ok_or_else(|| format!("keys.toml: key {} is not hex", raw.id))?;
             let public: [u8; 32] = (bytes.try_into())
+                // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
                 .map_err(|_| format!("keys.toml: key {} is not 32 bytes", raw.id))?;
             if keys.iter().any(|k: &Key| k.id == raw.id) {
+                // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
                 return Err(format!("keys.toml: key {} is listed twice", raw.id));
             }
             keys.push(Key {

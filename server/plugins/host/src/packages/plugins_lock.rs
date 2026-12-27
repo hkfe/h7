@@ -63,14 +63,19 @@ fn held(home: &Path, file: File) -> Held {
     }
 }
 
-/// Takes the lock, waiting up to `wait` for whoever has it. A
-/// `TimedOut` error when they still do.
+/// Takes the lock, waiting up to `wait` for whoever has it, then removes
+/// the lockfile temps that killed writers left. A `TimedOut` error when
+/// they still do.
 pub fn exclusive(home: &Path, wait: Duration) -> io::Result<Held> {
     let file = open(home)?;
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(held(home, file)),
+            Ok(()) => {
+                // No other writer is live now: what killed ones left goes.
+                lockfile::remove_lock_temps(&lockfile::plugins_dir(home));
+                return Ok(held(home, file));
+            }
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }
