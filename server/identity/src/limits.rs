@@ -9,8 +9,18 @@ use std::collections::BTreeSet;
 use h7_kernel::{MAX_SEGMENT, WorkspaceRef};
 use serde::{Deserialize, Serialize};
 
-/// The tool fact value that means every tool.
+/// The tool fact value that means every tool but the [`NAMED_ONLY_TOOLS`].
 pub const ALL_TOOLS: &str = "*";
+
+/// Tools that `*` does not cover: a grant has one only when it names it.
+/// `logs:read` reads all of `server.log` (`/log`), so the local owner's
+/// window names it and a paired device does not get it by default.
+pub const NAMED_ONLY_TOOLS: &[&str] = &["logs:read"];
+
+/// Whether `*` leaves `name` out (see [`NAMED_ONLY_TOOLS`]).
+pub fn is_named_only(name: &str) -> bool {
+    NAMED_ONLY_TOOLS.contains(&name)
+}
 
 /// The one isolation type, owned by `h7-config` (Plan 11a): I2 runs as
 /// I1 in 0.6.0, I3 and I4 are refused (`Level::enforce`).
@@ -28,11 +38,16 @@ pub(crate) fn level_from_code(code: u8) -> Option<Level> {
     Level::from_level(code)
 }
 
-/// Which tools a grant allows: all of them, or the named ones.
+/// Which tools a grant allows: every tool but the [`NAMED_ONLY_TOOLS`]
+/// (`All`, the `*` fact), that and some named-only tools (`AllAnd`, `*`
+/// with their facts), or the named ones (`Only`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Tools {
     All,
+    /// Never empty and only named-only tools: build it with
+    /// [`Tools::all_and`], and `validate` refuses anything else.
+    AllAnd(BTreeSet<String>),
     Only(BTreeSet<String>),
 }
 
@@ -45,25 +60,66 @@ impl Tools {
         Tools::Only(names.into_iter().map(Into::into).collect())
     }
 
+    /// `*` and the named-only tools among `names`; the others add nothing
+    /// to `*` and are dropped. `All` when none is named-only.
+    pub fn all_and<I, S>(names: I) -> Tools
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let extra: BTreeSet<String> = names
+            .into_iter()
+            .map(Into::into)
+            .filter(|n| is_named_only(n))
+            .collect();
+        if extra.is_empty() {
+            Tools::All
+        } else {
+            Tools::AllAnd(extra)
+        }
+    }
+
+    /// A list as config files write it: with `*` it is [`Tools::all_and`]
+    /// of the other names, without it [`Tools::only`].
+    pub fn from_list<I, S>(names: I) -> Tools
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let names: Vec<String> = names.into_iter().map(Into::into).collect();
+        if names.iter().any(|n| n == ALL_TOOLS) {
+            Tools::all_and(names.into_iter().filter(|n| n != ALL_TOOLS))
+        } else {
+            Tools::Only(names.into_iter().collect())
+        }
+    }
+
     pub fn allows(&self, name: &str) -> bool {
         match self {
-            Tools::All => true,
+            Tools::All => !is_named_only(name),
+            Tools::AllAnd(extra) => !is_named_only(name) || extra.contains(name),
             Tools::Only(names) => names.contains(name),
         }
     }
 
     pub fn meet(&self, other: &Tools) -> Tools {
         match (self, other) {
-            (Tools::All, x) | (x, Tools::All) => x.clone(),
             (Tools::Only(a), Tools::Only(b)) => Tools::Only(a.intersection(b).cloned().collect()),
+            (Tools::Only(a), x) | (x, Tools::Only(a)) => {
+                Tools::Only(a.iter().filter(|n| x.allows(n.as_str())).cloned().collect())
+            }
+            (Tools::All, _) | (_, Tools::All) => Tools::All,
+            (Tools::AllAnd(a), Tools::AllAnd(b)) => Tools::all_and(a.intersection(b).cloned()),
         }
     }
 
     pub fn is_within(&self, parent: &Tools) -> bool {
         match (self, parent) {
-            (_, Tools::All) => true,
-            (Tools::All, Tools::Only(_)) => false,
-            (Tools::Only(c), Tools::Only(p)) => c.is_subset(p),
+            (Tools::Only(c), p) => c.iter().all(|n| p.allows(n)),
+            (Tools::All | Tools::AllAnd(_), Tools::Only(_)) => false,
+            (Tools::All, _) => true,
+            (Tools::AllAnd(c), Tools::All) => c.is_empty(),
+            (Tools::AllAnd(c), Tools::AllAnd(p)) => c.is_subset(p),
         }
     }
 }
@@ -214,16 +270,28 @@ impl Limits {
         if !is_segment(&self.owner) {
             return Err(LimitsError::BadOwner(self.owner.clone()));
         }
-        if let Tools::Only(names) = &self.tools
-            && let Some(bad) = names.iter().find(|n| {
-                n.is_empty()
-                    || n.len() > MAX_TOOL_NAME
-                    || n.as_str() == ALL_TOOLS
-                    || n.trim() != n.as_str()
-                    || n.chars().any(char::is_control)
-            })
-        {
-            return Err(LimitsError::BadTool(bad.clone()));
+        let bad_name = |n: &String| {
+            n.is_empty()
+                || n.len() > MAX_TOOL_NAME
+                || n.as_str() == ALL_TOOLS
+                || n.trim() != n.as_str()
+                || n.chars().any(char::is_control)
+        };
+        match &self.tools {
+            Tools::All => {}
+            Tools::Only(names) => {
+                if let Some(bad) = names.iter().find(|n| bad_name(n)) {
+                    return Err(LimitsError::BadTool(bad.clone()));
+                }
+            }
+            Tools::AllAnd(extra) => {
+                if extra.is_empty() {
+                    return Err(LimitsError::BadTool(ALL_TOOLS.to_string()));
+                }
+                if let Some(bad) = extra.iter().find(|n| bad_name(n) || !is_named_only(n)) {
+                    return Err(LimitsError::BadTool(bad.clone()));
+                }
+            }
         }
         if let Some(ws) = &self.workspace {
             if ws.handle.owner() != self.owner {

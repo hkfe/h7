@@ -298,6 +298,30 @@ fn tools_allow() {
     let rows: &[(&str, Tools, &str, bool)] = &[
         ("every tool allows any name", Tools::All, "Anything", true),
         (
+            "every tool leaves out logs:read",
+            Tools::All,
+            "logs:read",
+            false,
+        ),
+        (
+            "every tool and logs:read allows it",
+            Tools::from_list(["*", "logs:read"]),
+            "logs:read",
+            true,
+        ),
+        (
+            "every tool and logs:read allows the rest",
+            Tools::from_list(["*", "logs:read"]),
+            "Anything",
+            true,
+        ),
+        (
+            "a list that names logs:read allows it",
+            Tools::only(["logs:read"]),
+            "logs:read",
+            true,
+        ),
+        (
             "a named tool is allowed",
             Tools::only(["Read", "Bash"]),
             "Bash",
@@ -541,4 +565,62 @@ fn unknown_json_fields_are_refused() {
         serde_json::from_str::<Limits>(&extra).is_err(),
         "fail closed on fields a later H7 adds"
     );
+}
+
+/// `*` covers every tool but the named-only ones: a grant gets one only by
+/// naming it, and narrowing to `*` drops it.
+#[test]
+fn named_only_tools_meet_and_nest() {
+    let all = Tools::All;
+    let owner = Tools::from_list(["*", "logs:read"]);
+    let named = Tools::only(["logs:read", "Read"]);
+    // (name, a, b, a.meet(b), a within b)
+    let rows: Vec<(&str, &Tools, &Tools, Tools, bool)> = vec![
+        ("owner within itself", &owner, &owner, owner.clone(), true),
+        ("star within the owner", &all, &owner, Tools::All, true),
+        ("the owner not within star", &owner, &all, Tools::All, false),
+        (
+            "a list naming it within the owner",
+            &named,
+            &owner,
+            named.clone(),
+            true,
+        ),
+        (
+            "a list naming it not within star",
+            &named,
+            &all,
+            Tools::only(["Read"]),
+            false,
+        ),
+    ];
+    for (name, a, b, meet, within) in rows {
+        assert_eq!(a.meet(b), meet, "{name}: meet");
+        assert_eq!(b.meet(a), meet, "{name}: meet is commutative");
+        assert_eq!(a.is_within(b), within, "{name}: within");
+    }
+    // `*` beside names that are not named-only is plain `*`.
+    assert_eq!(Tools::from_list(["*", "Read"]), Tools::All);
+    assert_eq!(
+        serde_json::to_string(&owner).unwrap(),
+        "{\"all_and\":[\"logs:read\"]}"
+    );
+}
+
+#[test]
+fn validate_refuses_an_all_and_that_is_not_named_only() {
+    for (name, tools) in [
+        ("empty", Tools::AllAnd(Default::default())),
+        ("a plain tool", Tools::AllAnd(["Read".to_string()].into())),
+    ] {
+        let mut l = base();
+        l.tools = tools;
+        assert!(
+            matches!(l.validate(), Err(LimitsError::BadTool(_))),
+            "{name}"
+        );
+    }
+    let mut l = base();
+    l.tools = Tools::from_list(["*", "logs:read"]);
+    assert_eq!(l.validate(), Ok(()));
 }

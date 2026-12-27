@@ -44,6 +44,7 @@
 "call:catalog.set_plugin_commands" = "no: plugin-only; a caller that is not a plugin gets h7/denied"
 "call:catalog.set_plugin_options" = "no: plugin-only; a caller that is not a plugin gets h7/denied"
 "call:commands.list" = "no: the / menu reads the catalog's commands list (design section 2)"
+"call:commands.log" = "no: /log runs through commands.run, which calls commands.log with the window's grant"
 "call:commands.run" = "supported"
 "call:config.get" = "no: settings come from catalog/settings as Options (design section 2)"
 "call:config.plugin_settings" = "no: plugin settings reach clients as catalog/settings Options"

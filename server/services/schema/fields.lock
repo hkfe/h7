@@ -794,6 +794,26 @@ commands = "list<Command>"
 
 [messages."h7.svc.commands.ListRequest".retired]
 
+[messages."h7.svc.commands.LogReply".live]
+text = 1
+
+[messages."h7.svc.commands.LogReply".retired]
+
+[messages."h7.svc.commands.LogReply".types]
+text = "string"
+
+[messages."h7.svc.commands.LogRequest".live]
+code = 3
+level = 2
+lines = 1
+
+[messages."h7.svc.commands.LogRequest".retired]
+
+[messages."h7.svc.commands.LogRequest".types]
+code = "string?"
+level = "string?"
+lines = "u32"
+
 [messages."h7.svc.commands.RunReply".live]
 action = 2
 text = 1

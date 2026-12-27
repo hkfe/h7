@@ -52,7 +52,7 @@ PATHS = [
     # The TUI's golden test reads h7-qa's spawn.rs.
     ("devtools/h7-qa/src/spawn.rs", APP | {"tui"}),
     # Read by Rust tests from the TUI's folder.
-    ("clients/tui/src/connection/declare.ts", {"tui", "e2e", "snap", "rust"}),
+    ("clients/tui/snap/v05/declare.ts", {"tui", "e2e", "snap", "rust"}),
     ("clients/tui/src/connection/env.ts", {"tui", "e2e", "snap", "rust"}),
     ("clients/tui/src/protocol.ts", {"tui", "e2e", "snap", "rust"}),
     ("clients/tui/src/view/app.tsx", {"tui", "e2e", "snap"}),
