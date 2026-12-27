@@ -216,6 +216,14 @@ fn filter_of(settings: &TraceSettings) -> Result<EnvFilter, TraceError> {
     })
 }
 
+/// Why the Perfetto path was refused, carried inside the `io::Error` of
+/// [`TraceError::PerfettoFile`] (spec 10.2: no plain-string errors).
+#[derive(Debug, thiserror::Error)]
+enum PerfettoRefusal {
+    #[error("it is a symbolic link, which H7 does not follow")]
+    Symlink,
+}
+
 /// Creates the Perfetto file (and its folder) here, so a bad path is an
 /// error: `ChromeLayerBuilder::file` would panic on it. The trace holds
 /// what server.log holds, so it is the owner's only, like server.log, and
@@ -237,9 +245,7 @@ fn perfetto_file(path: &Path) -> Result<std::fs::File, TraceError> {
         dirs.create(parent).map_err(fail)?;
     }
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(fail(std::io::Error::other(
-            "it is a symbolic link, which H7 does not follow",
-        )));
+        return Err(fail(std::io::Error::other(PerfettoRefusal::Symlink)));
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
