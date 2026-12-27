@@ -58,23 +58,11 @@ visibility = "replicated"
 log = true
 fields = { id = { n = 1, type = "string" } }
 
-[events.view_set]
-doc = "A plugin sets one of its replicated views (spec 9.3)."
-visibility = "replicated"
-log = true
-fields = { surface = { n = 1, type = "string" }, title = { n = 2, type = "string" }, body = { n = 3, type = "Value?" } }
-
-[events.view_removed]
-doc = "A plugin removes a view."
-visibility = "replicated"
-log = true
-fields = { surface = { n = 1, type = "string" } }
-
 [nodes.Thread]
 doc = "A thread."
 path = "thread/{id}"
 visibility = "replicated"
-children = ["Agent", "Workflow", "Prompt", "Notice", "View"]
+children = ["Agent", "Workflow", "Prompt", "Notice"]
 
 [nodes.Thread.props]
 title = { n = 1, type = "string", visibility = "replicated" }
@@ -160,15 +148,6 @@ status = { n = 3, type = "string", visibility = "replicated" }
 deadline_ms = { n = 4, type = "time", visibility = "replicated" }
 answer = { n = 5, type = "string", visibility = "replicated" }
 answered_by = { n = 6, type = "address", visibility = "replicated" }
-
-[nodes.View]
-doc = "A plugin's replicated UI surface; every client draws it."
-path = "view/{surface}"
-visibility = "replicated"
-
-[nodes.View.props]
-title = { n = 1, type = "string", visibility = "replicated" }
-body = { n = 2, type = "Value", visibility = "replicated" }
 
 [nodes.Presence]
 doc = "A connected client: live session state, never logged."
