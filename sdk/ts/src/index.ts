@@ -89,3 +89,5 @@ export {
 export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget, PICK_OPTIONS, pickTargetFor } from "./client/pick.js"
 // Prompts as Options, and answering them (client parity design section 3).
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
+// Thread rename, pin and fork, and clearing a notice (the ui.*_thread and ui.clear_notice actions).
+export { atAddress, clearNotice, type ForkOptions, forkThread, fullAddressOf, noticeIdOf, pinThread, renameThread } from "./client/threads.js"
