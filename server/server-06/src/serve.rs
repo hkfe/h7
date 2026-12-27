@@ -24,7 +24,7 @@ use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_store::store::Store;
 use h7_wire::transport::pipe::PipeTransport;
-use h7_wire::{AdmitFn, NodeConfig, Peer, PeerKind, WireConfig, WireNode};
+use h7_wire::{AdmitFn, NodeConfig, Peer, PeerKind, WireNode};
 use tokio::task::JoinHandle;
 
 use crate::boot::{Booted, boot, resolve_home};

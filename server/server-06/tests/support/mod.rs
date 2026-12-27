@@ -27,11 +27,13 @@ use tokio::sync::mpsc;
 /// How long `first` waits for an answer (R7: a cold devbox).
 const ANSWER_POLLS: usize = 500;
 
+/// The socket goes in `<dir>/run`, which the pipe transport makes 0700:
+/// a tempdir itself is 0755 on Linux and the transport refuses it.
 pub fn endpoint(dir: &Path) -> String {
     if cfg!(windows) {
         format!("pipe:h7-06-test-{}", MsgId::generate())
     } else {
-        format!("pipe:{}", dir.join("t.sock").display())
+        format!("pipe:{}", dir.join("run").join("t.sock").display())
     }
 }
 
