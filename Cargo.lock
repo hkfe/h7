@@ -1679,6 +1679,8 @@ name = "h7-config"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-test-support",
+ "proptest",
  "serde",
  "serde_json",
  "sysinfo",
@@ -2246,6 +2248,7 @@ dependencies = [
  "file-rotate",
  "h7-config",
  "h7-errors",
+ "h7-test-support",
  "libc",
  "opentelemetry",
  "opentelemetry-otlp",
@@ -2254,7 +2257,6 @@ dependencies = [
  "quick_cache",
  "tempfile",
  "thiserror",
- "toml",
  "tracing",
  "tracing-appender",
  "tracing-chrome",
