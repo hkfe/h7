@@ -13,6 +13,7 @@
 "action:ui.history_prev" = "gap: not triaged yet"
 "action:ui.newline" = "gap: not triaged yet"
 "action:ui.next_waiting_thread" = "gap: not triaged yet"
+"action:ui.open_panels" = "gap: the desktop renderer is not built yet"
 "action:ui.open_settings" = "gap: not triaged yet"
 "action:ui.paste_image" = "gap: not triaged yet"
 "action:ui.pick_effort" = "gap: not triaged yet"

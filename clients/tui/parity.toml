@@ -13,6 +13,7 @@
 "action:ui.history_prev" = "supported"
 "action:ui.newline" = "supported"
 "action:ui.next_waiting_thread" = "supported"
+"action:ui.open_panels" = "gap: the TUI panel renderer lands in its own pull request"
 "action:ui.open_settings" = "supported"
 "action:ui.paste_image" = "supported"
 "action:ui.pick_effort" = "supported"
