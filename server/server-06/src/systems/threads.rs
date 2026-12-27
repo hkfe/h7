@@ -88,7 +88,7 @@ impl AppendHook for Hooks {
 }
 
 /// `<home>/secrets.toml` when it exists, else an empty vault.
-fn vault(home: &Path) -> Result<Vault, ServerError> {
+pub fn vault(home: &Path) -> Result<Vault, ServerError> {
     let path = home.join(SECRETS_FILE);
     if !path.exists() {
         return Ok(Vault::new());

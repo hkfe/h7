@@ -21,6 +21,8 @@ bytes.workspace = true
 h7-backend-acp = { path = "../backends/acp" }
 h7-backend-claude = { path = "../backends/claude" }
 h7-backend-codex = { path = "../backends/codex" }
+h7-backend-contract = { path = "../backends/contract" }
+h7-backend-runtime = { path = "../backends/runtime" }
 h7-backend-services = { path = "../backends/services" }
 h7-commands = { path = "../commands" }
 h7-config = { path = "../config" }
@@ -35,6 +37,7 @@ h7-services-api = { path = "../services/api" }
 h7-services-host = { path = "../services/host" }
 h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
+h7-svc-catalog = { path = "../services/impl/catalog" }
 h7-svc-config = { path = "../services/impl/config" }
 h7-svc-exec = { path = "../services/impl/exec" }
 h7-svc-git = { path = "../services/impl/git" }
@@ -58,6 +61,7 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+h7-services-host = { path = "../services/host", features = ["testing"] }
 h7-wire = { path = "../wire", features = ["testing"] }
 tempfile.workspace = true
 

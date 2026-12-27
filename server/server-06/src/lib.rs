@@ -10,6 +10,7 @@ pub mod boot;
 pub mod clients;
 pub mod error;
 pub mod node;
+pub mod offers;
 pub mod pair;
 pub mod selftest;
 pub mod serve;
@@ -43,7 +44,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
         }
         Command::Pair { home, pairing } => {
             let home = boot::resolve_home(home.as_deref());
-            boot::check_home(&home)?;
+            said_backup(boot::check_home(&home)?);
             std::fs::create_dir_all(&home).map_err(|e| ServerError::start("the home folder", e))?;
             let replaced = pair::pair(&home, &pairing)?;
             println!(
@@ -55,7 +56,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
         }
         Command::Unpair { home, name } => {
             let home = boot::resolve_home(home.as_deref());
-            boot::check_home(&home)?;
+            said_backup(boot::check_home(&home)?);
             if pair::unpair(&home, &name)? {
                 println!("unpaired client/{name}; a running server drops it at its next restart");
             } else {
@@ -68,6 +69,13 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             Ok(())
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
+    }
+}
+
+/// Tells the user where a 0.5 home's files went (`boot` logs it instead).
+fn said_backup(backup: Option<std::path::PathBuf>) {
+    if let Some(at) = backup {
+        eprintln!("moved the H7 0.5 files of this home into {}", at.display());
     }
 }
 

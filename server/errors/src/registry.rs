@@ -182,11 +182,11 @@ pub const BUILTIN: &[ErrorSpec] = &[
     },
     ErrorSpec {
         code: Code::new("h7/server_old_home"),
-        title: "This home holds H7 0.5 data",
-        next: "point H7_HOME at a new folder for 0.6; the 0.5 importer comes with the 0.6.0 \
-               release",
-        doc: "The 0.6 server never opens a home a 0.5 server wrote (chats.json or server.lock), \
-              so the two never mix.",
+        title: "The H7 0.5 files of this home could not be backed up",
+        next: "stop any H7 0.5 server (h7 stop), then start again; nothing was deleted",
+        doc: "On its first start in a home a 0.5 server wrote (chats.json or server.lock), the \
+              server moves the 0.5 files into backup-0.5-<time> in the home, and one could not \
+              be moved (a 0.5 server still running holds it, or the disk refused).",
     },
     ErrorSpec {
         code: Code::new("h7/pair_invalid"),
