@@ -419,6 +419,33 @@ async fn protected_names_are_not_written_through_a_link() {
     assert!(!env.root().join(".claude/settings.local.json").exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_takes_a_link_not_its_target() {
+    let env = TestEnv::new();
+    std::fs::write(env.root().join("real.txt"), "keep").unwrap();
+    std::fs::create_dir(env.root().join(".git")).unwrap();
+    std::fs::write(env.root().join(".git/config"), "keep").unwrap();
+    std::os::unix::fs::symlink(env.root().join("real.txt"), env.root().join("link")).unwrap();
+    std::os::unix::fs::symlink(env.root().join(".git/config"), env.root().join("cfg")).unwrap();
+    let svc = Files;
+    let ctx = env.i1(&["files:write"]);
+    for (link, target) in [("link", "real.txt"), ("cfg", ".git/config")] {
+        let r: f::RemoveReply = call(&svc, &ctx, "remove", f::RemoveRequest { path: link.into() })
+            .await
+            .unwrap();
+        assert!(r.removed, "{link}");
+        assert!(
+            std::fs::symlink_metadata(env.root().join(link)).is_err(),
+            "{link}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(env.root().join(target)).unwrap(),
+            "keep"
+        );
+    }
+}
+
 #[tokio::test]
 async fn read_text_caps_at_max_read() {
     let env = TestEnv::new();

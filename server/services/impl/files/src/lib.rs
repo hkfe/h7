@@ -31,10 +31,10 @@ pub const MAX_READ: u64 = 8 * 1024 * 1024;
 /// escape the jail. Each is a run of path parts, compared by
 /// [`plain_name`].
 pub const PROTECTED: &[&[&str]] = &[
-    &[".claude"],
-    &[".claude.json"],
-    &[".codex"],
-    &[".gemini"],
+    &[".claude"],      // h7-lint: allow(agent-name) an agent's settings, 0.5 parity
+    &[".claude.json"], // h7-lint: allow(agent-name) an agent's settings, 0.5 parity
+    &[".codex"],       // h7-lint: allow(agent-name) an agent's settings, 0.5 parity
+    &[".gemini"],      // h7-lint: allow(agent-name) an agent's settings, 0.5 parity
     &[".mcp.json"],
     &[".git"],
     &[".gitconfig"],
@@ -114,6 +114,17 @@ fn check_protected(ctx: &CallCtx, full: &Path, path: &str) -> Result<(), FilesEr
             "write it from an I0 thread, or pick another path",
         ))),
     }
+}
+
+/// The entry `path` names itself: its folder resolved through the jail,
+/// its last part kept, so a link there is not followed. `None` when the
+/// path has no last part to keep (`.`, `..`, a root).
+fn unfollowed(ctx: &CallCtx, path: &str) -> Result<Option<PathBuf>, FilesError> {
+    let p = Path::new(path);
+    let (Some(parent), Some(name)) = (p.parent().and_then(Path::to_str), p.file_name()) else {
+        return Ok(None);
+    };
+    Ok(Some(resolve(ctx, parent, true)?.join(name)))
 }
 
 fn entry_of(name: String, meta: &std::fs::Metadata) -> f::DirEntry {
@@ -315,6 +326,9 @@ impl FilesService<CallCtx> for Files {
     ) -> rt::BoxFuture<'a, Result<f::RemoveReply, FilesError>> {
         Box::pin(async move {
             let full = resolve(ctx, &req.path, true)?;
+            // The jail follows a link in the last part: remove the link
+            // itself, never the file it points at.
+            let full = unfollowed(ctx, &req.path)?.unwrap_or(full);
             check_protected(ctx, &full, &req.path)?;
             match tokio::fs::symlink_metadata(&full).await {
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(f::RemoveReply { removed: false }),
