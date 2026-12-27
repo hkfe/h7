@@ -21,6 +21,10 @@ name: devbox-eu-1-deploy
 #   encrypted to the box. A full run also pushes a box-secrets branch when
 #   box.yaml lacks a key the state has (VERCEL_DNS_TOKEN, once set, which
 #   turns on docs.intra.adam.lol).
+# destroy (a manual run, phase destroy): skips cache and runs terraform
+#   destroy in apply, behind the same approval. The state is in the devbox
+#   state account (h7-devbox-tfstate), not in h7devboxeu1, so it outlives
+#   the resources it lists. The resource group goes last.
 # CI never holds an age identity: it can encrypt sops files, not decrypt.
 on:
   pull_request:
@@ -36,10 +40,10 @@ on:
   workflow_dispatch:
     inputs:
       phase:
-        description: "1: keys, secrets and storage only (first apply). full: everything."
+        description: "1: keys, secrets and storage only (first apply). full: everything. destroy: delete everything, the resource group included."
         type: choice
         default: full
-        options: [full, "1"]
+        options: [full, "1", destroy]
       replace:
         description: "Recreate one resource: an auth key (renewal) or the VM (OS rebuild; remove the old Tailscale nodes first)."
         type: choice
@@ -121,6 +125,7 @@ jobs:
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/staging' &&
       (inputs.phase || 'full') != '1' &&
+      (inputs.phase || 'full') != 'destroy' &&
       vars.DEVBOX_EU1_CACHE_CLIENT_ID != ''
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
@@ -312,6 +317,13 @@ jobs:
             echo "::error title=Not applied::$1"
             exit 1
           }
+          if [ "$PHASE" = destroy ]; then
+            [ "$EVENT" = workflow_dispatch ] || stop "Only a manual run destroys."
+            [ "$REPLACE" = none ] || stop "Destroy takes no replace."
+            [ -n "$state" ] || stop "The state is empty: nothing to destroy."
+            echo "mode=destroy" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$PHASE" = 1 ]; then
             has azurerm_linux_virtual_machine.box && stop "The VM exists, so phase 1 has nothing to do."
             [ "$REPLACE" = none ] || stop "Phase 1 takes no replace."
@@ -333,6 +345,9 @@ jobs:
         run: |
           set -uo pipefail
           args=(-no-color -out=tfplan -detailed-exitcode)
+          if [ "$MODE" = destroy ]; then
+            args+=(-destroy)
+          fi
           if [ "$MODE" = phase1 ]; then
             for t in azurerm_resource_group.box tls_private_key.host \
               tailscale_tailnet_key.box tailscale_tailnet_key.idp \
@@ -364,8 +379,19 @@ jobs:
       - name: terraform apply
         if: steps.plan.outputs.changes == 'true'
         run: terraform apply -no-color tfplan
+      - name: What is left
+        if: always() && steps.guard.outputs.mode == 'destroy'
+        run: |
+          set -uo pipefail
+          {
+            echo "## State after destroy"
+            echo
+            echo '```'
+            terraform state list || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Outputs
-        if: steps.guard.outputs.mode != 'skip'
+        if: steps.guard.outputs.mode != 'skip' && steps.guard.outputs.mode != 'destroy'
         run: |
           set -uo pipefail
           {
