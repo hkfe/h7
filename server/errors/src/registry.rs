@@ -1296,6 +1296,13 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "nobody answered in time, so the tool was denied; send again and answer the prompt",
         doc: "A tool approval prompt stayed open longer than [approvals] prompt_timeout_s (10 minutes by default); the tool call was denied and the prompt closed.",
     },
+    ErrorSpec {
+        code: Code::new("h7/signature"),
+        title: "A plugin build or the registry index failed its signature check",
+        next: "nothing was installed; try again later, and report it if it keeps failing",
+        doc: "H7 installs plugins only from its signed registry. The index, or a build in it, \
+              did not match the keys this H7 trusts, so it was refused.",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -1915,6 +1915,7 @@ dependencies = [
  "h7-plugins-runtime",
  "h7-services-api",
  "h7-statetree",
+ "h7-store",
  "prost",
  "regex-lite",
  "ring",
