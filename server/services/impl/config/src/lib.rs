@@ -19,7 +19,7 @@ use h7_services_api::pb::config as c;
 use h7_services_api::rt;
 use h7_services_host::own_log::append_event;
 use h7_services_host::{CallCtx, Hosted, denied, internal};
-use h7_store::Store;
+use h7_store::store::Store;
 use tokio::sync::Mutex;
 
 /// The keys `get` reports an origin for, in reply order.
