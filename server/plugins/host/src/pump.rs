@@ -1,8 +1,8 @@
 //! One tokio task per incarnation: drains the VM's outbox into envelopes.
-//! It never appends. Views go back to the actor through a queue and a
-//! `Wake::Views` letter; timers are incarnation timer letters.
+//! It never appends. Timers are incarnation timer letters. Views are
+//! dropped: no node holds them since the parity design (no server-described UI).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -19,15 +19,13 @@ use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
 use tokio::sync::mpsc;
 
-use crate::actor::{Stamped, ViewOut, Wake};
+use crate::actor::{Stamped, Wake};
 use crate::books::Books;
 
 /// What each letter the plugin sent waits for, by the letter's id.
 pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
 /// The incoming `plugin.invoke` calls this plugin serves: (caller, call id).
 pub(crate) type Answers = Arc<Mutex<HashMap<CallId, (Address, MsgId)>>>;
-/// Views the pump handed over and the actor has not appended yet.
-pub(crate) type Views = Arc<Mutex<VecDeque<ViewOut>>>;
 
 /// Each entry names the address the letter went to: only a letter from
 /// that address settles it (review M3).
@@ -75,7 +73,6 @@ pub(crate) struct PumpParts {
     pub rx: mpsc::Receiver<Outgoing>,
     pub pending: Pending,
     pub answers: Answers,
-    pub views: Views,
     pub vm: VmHandle,
     pub books: Books,
     pub name: String,
@@ -336,37 +333,9 @@ impl PumpParts {
             // Only Task 16's dependency check asks for exports.
             Outgoing::Exports { .. } => {}
             Outgoing::Timer { id, after } => self.wake(Wake::Timer(id), after),
-            Outgoing::View {
-                surface,
-                title,
-                place,
-                order,
-                tree,
-            } => {
-                // One queue keeps the views in order; a newer view of a
-                // surface replaces the queued one in place (design D3).
-                let v = ViewOut {
-                    surface,
-                    title,
-                    place,
-                    order,
-                    tree,
-                };
-                // A queue that already held views has its wake on the way:
-                // the actor drains the whole queue on one wake (review M6).
-                let was_empty = {
-                    let mut views = lock(&self.views);
-                    let was_empty = views.is_empty();
-                    match views.iter_mut().find(|q| q.surface == v.surface) {
-                        Some(q) => *q = v,
-                        None => views.push_back(v),
-                    }
-                    was_empty
-                };
-                if was_empty {
-                    self.wake(Wake::Views, Duration::ZERO);
-                }
-            }
+            // The parity design has no server-described UI: clients draw
+            // the catalog's commands and settings, so no node holds a view.
+            Outgoing::View(_) => {}
             Outgoing::Answer { id, result } => {
                 let Some((from, cause)) = lock(&self.answers).remove(&id) else {
                     return;

@@ -210,7 +210,14 @@ pub struct Fx {
     pub store: Arc<MemStore>,
     pub notices: Arc<Notices>,
     pub shared: Arc<Shared>,
+    /// Every reply [`PROBE`] got: (cause, `pb::common::Reply` bytes).
+    pub replies: Replies,
 }
+
+/// A client stand-in that reads plugin state through `plugin.invoke`.
+pub const PROBE: &str = "h7://you/laptop/client/probe";
+
+pub type Replies = Arc<Mutex<Vec<(Option<MsgId>, Vec<u8>)>>>;
 
 pub enum Check {
     AllowAll,
@@ -287,11 +294,13 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         }),
         RestartPolicy::plugin(),
     );
+    let replies = replies(&kernel, PROBE);
     Fx {
         kernel,
         store,
         notices,
         shared,
+        replies,
     }
 }
 
@@ -373,6 +382,23 @@ pub fn publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
     });
     let at: Address = at.parse().unwrap();
     kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
+
+/// A stand-in at `at` that keeps every reply it gets, by cause.
+pub fn replies(kernel: &Kernel, at: &str) -> Replies {
+    let seen: Replies = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |_, letter| {
+        if letter.kind != Kind::Reply {
+            return;
+        }
+        if let Body::Wire(b) = &letter.payload {
+            log.lock().unwrap().push((letter.cause, b.to_vec()));
+        }
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
 }
 
 /// The calls a stand-in service holds without answering.

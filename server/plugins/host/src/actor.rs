@@ -25,8 +25,7 @@ use h7_plugins_runtime::rt::{
 use h7_plugins_runtime::{bridge, exports, future, loader, tasks, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::plugin::{
-    ActionReply, ActionRequest, CommandReply, CommandRequest, ExportsReply, InvokeReply,
-    InvokeRequest, KeyReply, KeyRequest,
+    CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
 };
 use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
 use h7_services_api::rt::{self, ServiceError};
@@ -37,8 +36,7 @@ use crate::catalog::{self, Uses};
 use crate::grant::{mint_for, renew_after};
 use crate::language::{SelfInfo, language};
 use crate::manifest::{Manifest, code_dir};
-use crate::pump::{Answers, Pending, Pump, PumpParts, Views, Waiting, letter, lock, send_waiting};
-use crate::view_value::{view_removed, view_set};
+use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -82,23 +80,11 @@ pub struct Shared {
     pub grant_lifetime: Duration,
 }
 
-/// A surface the plugin drew (`tree` Some) or removed.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ViewOut {
-    pub surface: String,
-    pub title: String,
-    pub place: String,
-    pub order: f64,
-    pub tree: Option<serde_json::Value>,
-}
-
 /// The incarnation's own wake letters (Plan 1B decision 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wake {
     /// A `Tasks` timer is due.
     Timer(CallId),
-    /// Views wait in the queue (design D3).
-    Views,
     /// The frame after a turn that left work behind.
     Frame,
     /// Mint the grant again.
@@ -146,7 +132,6 @@ struct Live {
     _pump: Pump,
     pending: Pending,
     answers: Answers,
-    views: Views,
     uses: Uses,
     frame_armed: bool,
 }
@@ -176,13 +161,6 @@ fn bytes_of<T: Message + Default + 'static>(body: &Body) -> Option<Vec<u8>> {
         Body::Wire(b) => Some(b.to_vec()),
         local => local.get::<T>().map(Message::encode_to_vec),
     }
-}
-
-/// `ui::act`'s own refusal (an unknown surface or handler): the client's
-/// mistake, not the plugin's (design D7). A handler's error comes back
-/// through Lua and never matches.
-fn refused_by_act(e: &mlua::Error) -> bool {
-    matches!(e, mlua::Error::RuntimeError(m) if m.starts_with("h7/bad_argument: "))
 }
 
 fn heap_of(memory: u64) -> usize {
@@ -371,13 +349,11 @@ impl PluginActor {
 
         let pending: Pending = Arc::default();
         let answers: Answers = Arc::default();
-        let views: Views = Arc::default();
         let pump = Pump::start(PumpParts {
             ctx: ctx.clone(),
             rx,
             pending: Arc::clone(&pending),
             answers: Arc::clone(&answers),
-            views: Arc::clone(&views),
             vm: vm.clone(),
             books: self.shared.books.clone(),
             name: self.name.clone(),
@@ -389,7 +365,6 @@ impl PluginActor {
             _pump: pump,
             pending,
             answers,
-            views,
             uses,
             frame_armed: false,
         });
@@ -439,11 +414,7 @@ impl PluginActor {
         faults: &mut Vec<Fault>,
     ) -> Result<Option<Stopped>, ActorFault> {
         // Clone what the arms need, so no borrow of `live` is held (D11).
-        let Some((pending, views)) = self
-            .live
-            .as_ref()
-            .map(|l| (Arc::clone(&l.pending), Arc::clone(&l.views)))
-        else {
+        let Some(pending) = self.live.as_ref().map(|l| Arc::clone(&l.pending)) else {
             return Ok(None);
         };
         if letter.from == *ctx.addr() && letter.payload.is::<Stamped>() {
@@ -460,19 +431,6 @@ impl PluginActor {
                         future::settle(lua, id, Ok(mlua::Value::Nil))
                     })
                     .await;
-                }
-                Wake::Views => {
-                    let batch: Vec<_> = lock(&views).drain(..).collect();
-                    for v in batch {
-                        let (kind, payload) = match &v.tree {
-                            Some(tree) => (
-                                "tree.view_set",
-                                view_set(&v.surface, &v.title, &v.place, v.order, tree),
-                            ),
-                            None => ("tree.view_removed", view_removed(&v.surface)),
-                        };
-                        self.append(ctx, self.entry(ctx, kind, payload)).await?;
-                    }
                 }
                 Wake::Frame => {
                     if let Some(l) = self.live.as_mut() {
@@ -647,24 +605,6 @@ impl PluginActor {
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),
             },
-            "action" => match ActionRequest::decode(args.as_slice()) {
-                Ok(r) => {
-                    let value = serde_json::from_str(&r.value).unwrap_or(serde_json::Value::Null);
-                    let acted = self
-                        .job(faults, Entry::Event, move |lua| {
-                            match ui::act(lua, &r.surface, &r.path, &r.kind, value) {
-                                Err(e) if refused_by_act(&e) => Ok(Some(e.to_string())),
-                                other => other.map(|()| None),
-                            }
-                        })
-                        .await;
-                    match acted {
-                        Some(Some(why)) => Err(ServiceError::bad_request(why)),
-                        _ => handler_failed(faults).map_or(Ok(ActionReply {}.encode_to_vec()), Err),
-                    }
-                }
-                Err(e) => Err(ServiceError::bad_request(e)),
-            },
             "exports" => {
                 let l = self
                     .job(faults, Entry::Event, |lua| Ok(exports::listing(lua)))
@@ -767,7 +707,7 @@ impl PluginActor {
     }
 
     /// Frees what a live incarnation holds: the VM leaves the pool, the
-    /// pump stops (with the queued views), every open stream and
+    /// pump stops, every open stream and
     /// subscription is cancelled (one try each: review M4), and the
     /// replies owed to the invokes it served and did not answer come back
     /// for the caller to send (design D9).
@@ -805,8 +745,8 @@ impl PluginActor {
         (ctx, replies)
     }
 
-    /// Stops this incarnation: the VM goes, the pump goes (with the queued
-    /// views; the incarnation timers die with the cell), every invoke it
+    /// Stops this incarnation: the VM goes, the pump goes (the incarnation
+    /// timers die with the cell), every invoke it
     /// served and did not answer gets an error (design D9),
     /// `plugins.stopped` is logged, and the Err makes the kernel hold the
     /// address.
