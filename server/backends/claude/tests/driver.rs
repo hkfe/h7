@@ -71,6 +71,23 @@ fn resume_model_mode_effort_and_fork_become_flags() {
 }
 
 #[test]
+fn only_a_bypass_mode_skips_permission_prompts() {
+    let skips = |mode: &str| {
+        let mut start = SessionStart::new("claude", "/w");
+        start.mode = Some(mode.into());
+        driver(&start)
+            .args()
+            .contains(&"--dangerously-skip-permissions".to_owned())
+    };
+    assert!(skips("bypassPermissions"));
+    for mode in ["default", "acceptEdits", "plan", "auto"] {
+        assert!(!skips(mode), "{mode}");
+    }
+    let plain = driver(&SessionStart::new("claude", "/w")).args();
+    assert!(!plain.contains(&"--dangerously-skip-permissions".to_owned()));
+}
+
+#[test]
 fn an_unknown_mode_is_refused() {
     let mut start = SessionStart::new("claude", "/w");
     start.mode = Some("yolo".into());
