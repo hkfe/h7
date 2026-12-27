@@ -1,26 +1,30 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
 // and logs through @h7/client, other requests through the service ports.
 
-import type { Changes, H7Client, LinkStatus, LogSub, ReplicaNode, TreeSub } from "@h7/client"
-import { type AnswerResult, answerPrompt, H7Error, serverText } from "@h7/client"
+import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
-import type { Attached, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
+import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord, viewMount } from "./model"
+import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
 import type { Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
 export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**"]
+/**
+ * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
+ * `selection/current` from one replica, so it takes the node's whole tree.
+ */
+export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
 export const WAITING_UI = "h7:waiting"
 const TYPING_MS = 2_000
 
 /**
  * Requests that only inform the server: nothing in 0.6.0 needs them yet.
- * `view.resync` sends no mounts again (a known gap): 0.6.0 views are
- * replica nodes, mounted as they change.
+ * 0.6.0 has no plugin views (the parity design draws the catalog
+ * instead), so `view.size` and `view.resync` have nothing to change.
  */
 const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
 
@@ -53,10 +57,12 @@ export class SdkServer implements LinkedServer {
   /** This window's id: views mount in window 0. */
   readonly conn = 0
   private readonly trees: TreeSub[]
+  private readonly catalogTree: TreeSub
+  /** The server's lists (models, options, commands, settings) and the threads' selections. */
+  readonly catalog: Catalog
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
-  private readonly viewFns = new Set<(m: ViewMessage) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
@@ -70,11 +76,12 @@ export class SdkServer implements LinkedServer {
   private readonly closedAt = new Map<string, number>()
   /** Subscriptions whose refusal was told once already. */
   private readonly treeFailed = new Set<string>()
+  /** The catalog warnings shown, by notice id: each once. */
+  private readonly catalogWarnings = new Set<string>()
   private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
-  private readonly views = new Map<string, number>()
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
   private status: LinkStatus = "up"
@@ -94,10 +101,17 @@ export class SdkServer implements LinkedServer {
   ) {
     this.openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
+    this.catalogTree = client.tree(CATALOG_PATTERN)
+    // The catalog warns, in its tree's Warnings, of an Option kind, a choice
+    // or a node this client does not know (design section 4): each shows once.
+    this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
     }
+    // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
+    this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
+    this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
     this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
     this.stops.push(
       ports.onDelta((d) => {
@@ -112,6 +126,16 @@ export class SdkServer implements LinkedServer {
         for (const fn of this.goneFns) fn(e)
       }),
     )
+  }
+
+  /** catalog.select: a pick from the catalog's lists for `thread`. */
+  select(thread: string, pick: CatalogPick): Promise<void> {
+    return this.ports.select({ thread, ...pick })
+  }
+
+  /** catalog.set: a setting's value. */
+  set(id: string, value: string): Promise<void> {
+    return this.ports.set(id, value)
   }
 
   get up(): boolean {
@@ -134,10 +158,6 @@ export class SdkServer implements LinkedServer {
     this.sessionsFns.add(handler)
   }
 
-  onView(handler: (message: ViewMessage) => void): void {
-    this.viewFns.add(handler)
-  }
-
   onLost(handler: (stopped: boolean) => void): void {
     this.lostFns.add(handler)
   }
@@ -157,6 +177,8 @@ export class SdkServer implements LinkedServer {
     this.open.clear()
     this.shown = undefined
     for (const t of this.trees) t.close()
+    this.catalog.dispose()
+    this.catalogTree.close()
     void this.client.close()
   }
 
@@ -206,10 +228,6 @@ export class SdkServer implements LinkedServer {
         return p.interrupt(r.session_id).then(() => ({}))
       case "session.queue":
         return p.queue(r.session_id, r.item, r.rev, r.op)
-      case "session.set_model":
-        return p.setModel(r.session_id, r.model).then(() => ({}))
-      case "session.set_mode":
-        return p.setMode(r.session_id, r.mode).then(() => ({}))
       case "session.agent": {
         const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
         if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
@@ -217,8 +235,6 @@ export class SdkServer implements LinkedServer {
       }
       case "sessions.list":
         return { sessions: this.sessions() }
-      case "commands.list":
-        return { commands: await p.commands(r.cwd, r.session_id) }
       case "command.run":
         return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
       case "ui.reply": {
@@ -235,8 +251,6 @@ export class SdkServer implements LinkedServer {
           throw e
         }
         return {}
-      case "backends.list":
-        return { backends: await p.backends() }
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
       case "window.state": {
@@ -423,6 +437,21 @@ export class SdkServer implements LinkedServer {
     this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `cannot follow ${pattern}: ${e.message} [${e.code}]`, level: "warn" } })
   }
 
+  /**
+   * Something in the catalog this client does not know (design section 4):
+   * an Option kind, a choice, a node type the schema this client was built
+   * with does not have (a newer server), or an entry it cannot read. A
+   * notice, once per warning for the window's life.
+   */
+  private catalogWarned(w: ClientWarning): void {
+    const ui_id = `h7:catalog:${w.kind}:${w.address ?? ""}:${w.detail}`
+    // A full resync raises the same warnings again: the window still shows each once.
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : w.kind === "unknown_node" ? "a node type" : "an entry"
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the server sent ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
+  }
+
   private session(thread: string): SessionInfo {
     const node = this.node(thread)
     if (!node) return { session_id: thread, rev: 0, title: "", pinned: false, cwd: "", mode: "default", busy: false, waiting: false, attached_clients: 1 }
@@ -465,13 +494,11 @@ export class SdkServer implements LinkedServer {
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address)))
       } else if (node.type === "Prompt") this.promptChanged(node)
       else if (node.type === "Notice") this.noticeChanged(node)
-      else if (node.type === "View") this.viewChanged(node)
     }
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
       this.notices.delete(address)
-      if (this.views.delete(address)) for (const fn of this.viewFns) fn({ type: "view.unmount", view: address })
     }
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
@@ -507,14 +534,6 @@ export class SdkServer implements LinkedServer {
     this.notices.add(node.address)
     const thread = threadOf(node.address)
     this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node), ...(thread ? { session_id: thread } : {}) })
-  }
-
-  private viewChanged(node: ReplicaNode): void {
-    const rev = (this.views.get(node.address) ?? 0) + 1
-    const mount = viewMount(node, rev)
-    if (!mount) return
-    this.views.set(node.address, rev)
-    for (const fn of this.viewFns) fn(mount)
   }
 
   /**
