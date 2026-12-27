@@ -19,6 +19,18 @@ use tokio::process::Command;
 
 use gateway_support::*;
 
+/// `sdk/ts`, where the TS side runs.
+fn sdk_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sdk/ts")
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
 /// Serves a gateway on `transport`, runs e2e/gateway.e2e.ts against it, and
 /// answers its APPEND lines until it says PASS or FAIL.
 async fn run_ts(transport: Arc<dyn Transport>, listen: &str) {
@@ -45,7 +57,7 @@ async fn run_ts(transport: Arc<dyn Transport>, listen: &str) {
             eprintln!("ts: {line}");
             if let Some(rest) = line.strip_prefix("APPEND ") {
                 let (kind, hex) = rest.split_once(' ').unwrap();
-                s.log.append(&t1, kind, unhex(hex), NOW_MS);
+                s.log.append(&t1, kind, unhex(hex)).await;
                 s.rep.appended(&t1);
                 stdin.write_all(b"OK\n").await.unwrap();
             } else if line == "PASS" || line.starts_with("FAIL") {
@@ -85,7 +97,9 @@ async fn the_ts_sdk_over_the_local_pipe() {
             .as_nanos();
         format!("pipe:h7-e2e-{}-{nanos}", std::process::id())
     } else {
-        format!("pipe:{}", dir.path().join("h7.sock").display())
+        // The transport makes `run` private (0700); a temp dir itself may
+        // be readable by others, which the transport refuses.
+        format!("pipe:{}", dir.path().join("run/h7.sock").display())
     };
     run_ts(Arc::new(PipeTransport::new(16 << 20)), &listen).await;
 }
