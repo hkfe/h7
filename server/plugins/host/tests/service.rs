@@ -10,7 +10,8 @@ use h7_kernel::Address;
 use h7_kernel::budget::RestartPolicy;
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, ReloadRequest, RemoveRequest,
+    InstallReply, InstallRequest, ListReply, ReloadRequest, RemoveRequest, UpdateReply,
+    UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
@@ -72,6 +73,12 @@ fn statuses(h: &support::Host, name: &str) -> Option<(String, String, String)> {
     (h.host.list().into_iter())
         .find(|p| p.name == name)
         .map(|p| (p.status, p.origin, p.version))
+}
+
+fn opens(h: &support::Host, svc: &Address) -> usize {
+    (h.store.kinds(svc).iter())
+        .filter(|k| *k == "tree.prompt_open")
+        .count()
 }
 
 fn method(m: &str, args: Vec<u8>) -> Call {
@@ -238,6 +245,45 @@ async fn an_install_answered_yes_runs_and_remove_takes_it_out() {
     let again = support::call(&h.kernel, SVC, method("remove", remove.encode_to_vec())).await;
     assert_eq!(error_code(again), "h7/plugin_unknown");
     assert_eq!(statuses(&h, "later"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_through_svc_plugins_keeps_a_current_plugin_and_refuses_an_unknown_name() {
+    // Review M11: `update` answers through svc/plugins. `later` is at the
+    // newest build, so nothing changes and no second prompt opens.
+    let h = start_host(&[], RestartPolicy::plugin()).await;
+    let svc: Address = SVC.parse().unwrap();
+    let pending = install_later(&h);
+    let open = prompt(&h).await;
+    support::call_from(&h.kernel, DESK, SVC, answer(&open.id, "install")).await;
+    ok(pending.await.unwrap());
+    let opened = opens(&h, &svc);
+
+    let all = UpdateRequest { name: None }.encode_to_vec();
+    let done = ok(support::call(&h.kernel, SVC, method("update", all)).await);
+    assert_eq!(
+        UpdateReply::decode(done.as_slice()).unwrap().updated,
+        Vec::<String>::new()
+    );
+    let one = UpdateRequest {
+        name: Some("later".into()),
+    }
+    .encode_to_vec();
+    let done = ok(support::call(&h.kernel, SVC, method("update", one)).await);
+    assert_eq!(
+        UpdateReply::decode(done.as_slice()).unwrap().updated,
+        Vec::<String>::new()
+    );
+    assert_eq!(opens(&h, &svc), opened, "asked nothing");
+    let (_, origin, version) = statuses(&h, "later").unwrap();
+    assert_eq!((origin.as_str(), version.as_str()), ("registry", "1.0.0"));
+
+    let nope = UpdateRequest {
+        name: Some("nope".into()),
+    }
+    .encode_to_vec();
+    let refused = support::call(&h.kernel, SVC, method("update", nope)).await;
+    assert_eq!(error_code(refused), "h7/plugin_unknown");
 }
 
 #[tokio::test(flavor = "multi_thread")]
