@@ -17,13 +17,15 @@ use crate::kinds::{backend, limits, thread};
 use crate::msg::ThreadKind;
 
 /// The rules number of both derivers; bump it when what they derive changes.
-pub const RULES: u32 = 1;
+pub const RULES: u32 = 2;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show.
-pub const THREAD_KINDS: [&str; 21] = [
+pub const THREAD_KINDS: [&str; 23] = [
     thread::CREATED,
     thread::TITLED,
+    thread::RENAMED,
+    thread::PINNED,
     thread::TIER,
     thread::RULE_ADDED,
     thread::CHILD_SPAWNED,
@@ -189,6 +191,17 @@ impl Deriver for ThreadDeriver {
             thread::TITLED => {
                 let e = pb::thread::TitledEvent::decode(bytes).map_err(|e| bad(kind, e))?;
                 tx.set(me, name_prop(me), e.title);
+            }
+            thread::RENAMED => {
+                let e = pb::thread::RenamedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                tx.set(me, name_prop(me), e.title);
+            }
+            thread::PINNED => {
+                let e = pb::thread::PinnedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has `pinned` (tree.toml).
+                if is_thread {
+                    tx.set(me, "pinned", Value::Bool(e.pinned));
+                }
             }
             thread::TIER => {
                 let e = pb::thread::TierEvent::decode(bytes).map_err(|e| bad(kind, e))?;
