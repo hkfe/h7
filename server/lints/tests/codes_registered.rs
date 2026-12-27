@@ -154,7 +154,23 @@ fn planted_codes_are_found_in_every_core_file() {
         let lines: Vec<&str> = text.split('\n').collect();
         let base = unregistered(&text, &re, &registry);
         let before = test_module_start(&lines).unwrap_or(lines.len() - 1);
-        let ok = |k: usize| k == 0 || !lines[k - 1].trim().starts_with("#[cfg(test)]");
+        // A plant goes where Rust code stands: the first line, the test
+        // module's start (or the end), or before a line that starts an
+        // item at the left margin. Not inside a literal: the Luau source in
+        // a raw string (plugins/runtime/src/stdlib.rs) is not code, and a
+        // code planted there is rightly not seen.
+        let item = |l: &str| {
+            [
+                "pub ", "pub(", "fn ", "use ", "const ", "static ", "struct ", "enum ", "impl",
+                "trait ", "type ", "mod ", "#[", "//",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
+        };
+        let ok = |k: usize| {
+            (k == 0 || k == before || item(lines[k]))
+                && (k == 0 || !lines[k - 1].trim().starts_with("#[cfg(test)]"))
+        };
         let points: Vec<usize> = (0..=before).filter(|&k| ok(k)).collect();
         let (Some(&start), Some(&end)) = (points.first(), points.last()) else {
             failures.push_str(&format!("{}: no place to plant\n", file.display()));
