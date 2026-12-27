@@ -2,14 +2,6 @@
 # may reach the box, and only on SSH. The box is tagged, so it can start no
 # connections of its own. Members keep access to their own devices.
 #
-# The same users may also reach devbox-eu-1, the Outline wiki
-# (infra/outline), on HTTPS, and its OIDC provider tsidp (the node idp) on
-# HTTPS. devbox-eu-1 may reach idp, for the token and userinfo calls of a
-# sign-in. Only tailscale_admin_login may SSH into devbox-eu-1, as `admin`.
-# infra/outline's Terraform makes the auth keys for both nodes with this
-# Terraform's OAuth client, which is tagged tag:devbox, so tag:devbox owns
-# their tags.
-#
 # Everyone listed may SSH as `builder`. Only tailscale_admin_login may SSH
 # as `admin` (passwordless sudo), for emergency maintenance, and only after
 # a recent Tailscale re-auth (`check`, default period 12 hours).
@@ -22,9 +14,7 @@ locals {
 
   tailscale_policy = {
     tagOwners = {
-      "tag:devbox"      = ["autogroup:admin"]
-      "tag:devbox-eu-1" = ["autogroup:admin", "tag:devbox"]
-      "tag:idp"         = ["autogroup:admin", "tag:devbox"]
+      "tag:devbox" = ["autogroup:admin"]
     }
 
     acls = [
@@ -32,21 +22,6 @@ locals {
         action = "accept"
         src    = local.tailscale_ssh_users
         dst    = ["tag:devbox:22"]
-      },
-      {
-        action = "accept"
-        src    = local.tailscale_ssh_users
-        dst    = ["tag:devbox-eu-1:443", "tag:idp:443"]
-      },
-      {
-        action = "accept"
-        src    = [var.tailscale_admin_login]
-        dst    = ["tag:devbox-eu-1:22"]
-      },
-      {
-        action = "accept"
-        src    = ["tag:devbox-eu-1"]
-        dst    = ["tag:idp:443"]
       },
       {
         action = "accept"
@@ -65,26 +40,17 @@ locals {
       {
         action = "check"
         src    = [var.tailscale_admin_login]
-        dst    = ["tag:devbox", "tag:devbox-eu-1"]
+        dst    = ["tag:devbox"]
         users  = ["admin"]
       },
     ]
 
-    tests = concat(
-      [
-        for user in local.tailscale_ssh_users : {
-          src    = user
-          accept = ["tag:devbox:22", "tag:devbox-eu-1:443", "tag:idp:443"]
-        }
-      ],
-      [
-        {
-          src    = "tag:devbox-eu-1"
-          accept = ["tag:idp:443"]
-          deny   = ["tag:devbox:22"]
-        },
-      ],
-    )
+    tests = [
+      for user in local.tailscale_ssh_users : {
+        src    = user
+        accept = ["tag:devbox:22"]
+      }
+    ]
 
     # Tailscale rejects the policy if these fail: the owner gets admin
     # (after a check), contributors only builder.
