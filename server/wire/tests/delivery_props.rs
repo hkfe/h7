@@ -15,7 +15,7 @@
 //! reader, and time jumps past `lane_block_ttl` and `ack_timeout`.
 //!
 //! Invariants checked on every case: I1 at-least-once, I2 no duplicate
-//! effect while per-sender unacked <= dedupe_window, I3 per-lane order
+//! effect while every sender is remembered (dedupe_senders), I3 per-lane order
 //! 0,1,2,..., I4 the system drains in a bounded number of steps once faults
 //! stop and never answers `Overrun` to a compliant sender, I5 the bounded
 //! structures stay under their caps.
@@ -998,64 +998,50 @@ fn replay() {
     }
 }
 
-// ---------------------------------------------------------------- targeted: dedupe vs credit gap
+// ---------------------------------------------------------------- targeted: dedupe span
 
-/// Pushes a full window on `lanes` lanes of one sender, delivers it, drops
-/// every ack (a kill), resets and resends. Returns (unacked at the kill,
-/// duplicate deliveries after the resend). Used by the control test at
-/// the dedupe window limit; past that limit see hkfe/h7#1252.
-fn dedupe_gap(cfg: &WireConfig, lanes: usize) -> (usize, usize) {
+/// I2 past the old lane limit (hkfe/h7#1252): one sender with more lanes
+/// than `dedupe_window / lane_window`, a mailbox that never fills, and
+/// every other connection dies before any ack reaches the sender. Every id
+/// still takes effect once: the Outbox keeps a sender's new envelopes within
+/// half the dedupe window of its oldest unacked one.
+#[test]
+fn acks_lost_on_every_other_connection_never_duplicate() {
+    let cfg = WireConfig::default();
+    let lanes = cfg.dedupe_window / cfg.lane_window + 1;
     let from = sender_addr(0, 0);
     let tos: Vec<Address> = (0..lanes).map(target_addr).collect();
     let mail = mailboxes(&tos, usize::MAX, Duration::from_millis(50));
-    let mut out = Outbox::new(cfg);
-    let mut inbox = Inbox::new(cfg);
+    let mut out = Outbox::new(&cfg);
+    let mut inbox = Inbox::new(&cfg);
     let mut n = 0u128;
-    for (t, to) in tos.iter().enumerate() {
+    for to in &tos {
         for seq in 0..cfg.lane_window as u32 {
-            let mut env = Envelope::new(
-                Kind::Event,
-                from.clone(),
-                to.clone(),
-                Bytes::copy_from_slice(&seq.to_le_bytes()),
-            );
             n += 1;
-            env.id = MsgId::from_u128(((t as u128) << 64) | n);
-            out.push(env);
+            out.push(one(&from, to, seq, n));
         }
     }
     let now = Instant::from_std(std::time::Instant::now());
-    // First connection: everything is delivered, then the connection dies
-    // before any ack reaches the sender.
-    let first = out.poll_send(now);
-    for env in first {
-        let (_ack, outcome) = inbox.receive(env, &mail, now);
-        assert_eq!(outcome, Outcome::Delivered);
+    let mut round = 0u32;
+    while out.pending() > 0 {
+        assert!(round < 1_000, "the sender drains");
+        let mut acks = Vec::new();
+        for env in out.poll_send(now) {
+            let (ack, _) = inbox.receive(env, &mail, now);
+            acks.push(ack);
+        }
+        if round % 2 == 0 {
+            out.reset();
+        } else {
+            for ack in acks {
+                out.on_ack(ack.cause.unwrap());
+            }
+        }
+        round += 1;
     }
-    let unacked = out.pending();
-    // New connection: reset, resend every unacked envelope.
-    out.reset();
-    let later = now + Duration::from_millis(10);
-    let resent = out.poll_send(later);
-    assert_eq!(resent.len(), unacked);
-    for env in resent {
-        let (ack, _) = inbox.receive(env, &mail, later);
-        out.on_ack(ack.cause.unwrap());
-    }
-    assert_eq!(out.pending(), 0);
-    let dups = mail.st.lock().unwrap().duplicates.len();
-    (unacked, dups)
-}
-
-/// Control: at exactly dedupe_window / lane_window lanes the window covers
-/// every unacked id and the resend is fully deduped.
-#[test]
-fn dedupe_gap_control_at_the_limit_is_exactly_once() {
-    let cfg = WireConfig::default();
-    let lanes = cfg.dedupe_window / cfg.lane_window;
-    let (unacked, dups) = dedupe_gap(&cfg, lanes);
-    assert_eq!(unacked, cfg.dedupe_window);
-    assert_eq!(dups, 0);
+    let m = mail.st.lock().unwrap();
+    assert_eq!(m.duplicates, Vec::<String>::new());
+    assert_eq!(m.delivered.len() as u128, n);
 }
 
 // ---------------------------------------------------------------- targeted: busy accounting
