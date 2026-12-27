@@ -9,14 +9,14 @@
 //!
 //! [`Gate::rule`] is the one table: every request type, whether it is on,
 //! and its rule. The rules are in the files below: threads and folders,
-//! approvals and other asks, model, mode and commands.
+//! approvals and other asks, model, mode and commands, plugins' views.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use h7_protocol::{ClientMessage, ErrorCode};
+use h7_protocol::{ClientMessage, ErrorCode, QueueOp};
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
@@ -24,9 +24,12 @@ use serde_json::Value;
 use crate::dialogs::Question;
 
 mod asks;
+mod floats;
 mod settings;
 mod text;
 mod threads;
+
+pub(crate) use threads::UNKNOWN_FOLDER;
 
 /// The longest line the page may send: no request but a message (sent, or
 /// edited in the queue) is near it.
@@ -96,6 +99,23 @@ enum Asked {
     /// Leaves this thread.
     Detach(String),
     Agent,
+    /// Chooses `id` in the list of agents, float `view` as opened then.
+    Choose {
+        view: String,
+        opened: u64,
+        id: String,
+    },
+    /// Closes float, split or screen `view`, as opened then.
+    Close {
+        view: String,
+        opened: u64,
+    },
+    /// Opens the list of agents for `session`. A list opened up to `opened`
+    /// is an older one.
+    Backend {
+        session: String,
+        opened: u64,
+    },
     Other,
 }
 
@@ -118,14 +138,23 @@ impl Refusal {
 /// A rule's answer: pass, or pass once the user says yes to the question.
 type Ruling = Result<Option<Question>, Refusal>;
 
-/// The folders the user picked in the system's dialog, as the page was
-/// given them. Every link has the same ones: they outlive a reconnect.
+/// What the user said yes to in the system's dialogs that lasts as long as
+/// the app. Every link has the same: it outlives a reconnect.
 #[derive(Debug, Default)]
-pub struct Picked(Mutex<HashSet<String>>);
+pub struct Picked {
+    /// The folders picked, as the page was given them.
+    folders: Mutex<HashSet<String>>,
+    /// The threads in bypass mode that the page may write to, by id.
+    bypass: Mutex<HashSet<String>>,
+}
 
 impl Picked {
     fn folders(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bypass(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.bypass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn add(&self, folder: String) {
@@ -156,6 +185,7 @@ impl Line {
 pub struct Gate {
     threads: threads::Threads,
     asks: asks::Asks,
+    floats: floats::Floats,
     /// The requests without an answer yet, by id.
     waiting: HashMap<u64, Asked>,
 }
@@ -165,6 +195,7 @@ impl Gate {
         Gate {
             threads: threads::Threads::new(picked),
             asks: asks::Asks::default(),
+            floats: floats::Floats::default(),
             waiting: HashMap::new(),
         }
     }
@@ -175,6 +206,12 @@ impl Gate {
         let answers = self.answered(message);
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
+        self.floats.heard(message, answers.as_ref());
+    }
+
+    /// Whether a new thread may use `folder` on this link.
+    pub fn knows_folder(&self, folder: &str) -> bool {
+        self.threads.knows_folder(folder)
     }
 
     /// The request `message` answers. One whose answer comes in parts waits
@@ -230,6 +267,28 @@ impl Gate {
             ClientMessage::SessionOpen { .. } => Asked::Open,
             ClientMessage::SessionDetach { session_id, .. } => Asked::Detach(session_id.clone()),
             ClientMessage::SessionAgent { .. } => Asked::Agent,
+            ClientMessage::ViewEvent {
+                view,
+                node,
+                event,
+                value,
+                ..
+            } => {
+                let event = floats::Event {
+                    node,
+                    kind: *event,
+                    value: value.as_ref(),
+                };
+                self.floats.asked(view, &event)
+            }
+            ClientMessage::CommandRun {
+                session_id: Some(session),
+                name,
+                ..
+            } if name == settings::BACKEND => Asked::Backend {
+                session: session.clone(),
+                opened: self.floats.opened(),
+            },
             _ => Asked::Other,
         };
         let value = match serde_json::to_value(&message) {
@@ -268,13 +327,32 @@ impl Gate {
             .map_err(|e| (ErrorCode::BadRequest, not_a_message(&e)))?;
         match self.rule(&message, reach, now) {
             Ok(None) => Ok(()),
-            Ok(Some(asked)) if asked.about == question.about => Ok(()),
+            Ok(Some(asked)) if asked.about == question.about => {
+                if let ClientMessage::SessionSend { session_id, .. }
+                | ClientMessage::SessionQueue { session_id, .. } = &message
+                {
+                    self.threads.may_write(session_id);
+                }
+                Ok(())
+            }
             Ok(Some(_)) => Err((
                 ErrorCode::Forbidden,
                 "what the user said yes to has changed".into(),
             )),
             Err(Refusal { code, why }) => Err((code, why)),
         }
+    }
+
+    /// Whether a `/backend` has no answer yet.
+    fn backend_waits(&self) -> bool {
+        (self.waiting.values()).any(|asked| matches!(asked, Asked::Backend { .. }))
+    }
+
+    /// Whether what is chosen in the list of agents `view` may be another
+    /// once the server has answered.
+    fn choice_waits(&self, view: &str) -> bool {
+        let chooses = |asked: &Asked| matches!(asked, Asked::Choose { view: v, .. } if v == view);
+        self.backend_waits() || self.waiting.values().any(chooses)
     }
 
     /// An id used twice would leave open which request an answer is for.
@@ -298,7 +376,7 @@ impl Gate {
     /// field in the protocol does not build until someone has decided on it.
     fn rule(&self, request: &ClientMessage, reach: Reach, now: Instant) -> Ruling {
         use ClientMessage as M;
-        use Reach::{Later, Page, Smoke};
+        use Reach::{Page, Smoke};
         let on = |from: Reach| if from <= reach { Ok(()) } else { Err(never()) };
         let threads = &self.threads;
         match request {
@@ -355,10 +433,11 @@ impl Gate {
                 send_id,
                 steer,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
-                threads::send(attachments, send_id.as_deref(), *steer)
+                threads::send(attachments, send_id.as_deref(), *steer)?;
+                Ok(threads.unasked(session_id))
             }
             M::SessionQueue {
                 id: _,
@@ -367,12 +446,20 @@ impl Gate {
                 rev: _,
                 op,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
-                threads::queue(op)
+                // Each is about a message of the thread's own queue, and none
+                // does more than sending one: a new op is decided on here.
+                // `SendNow` may still put it into a turn that waits on an
+                // approval, which it does not answer: that is the server's to
+                // say, one message at a time.
+                match op {
+                    QueueOp::Edit { text: _ } | QueueOp::SendNow => Ok(threads.unasked(session_id)),
+                    QueueOp::Withdraw | QueueOp::Move { to: _ } | QueueOp::Get => Ok(None),
+                }
             }
             M::SessionInterrupt { id: _, session_id } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)
             }
             M::SessionApprove {
@@ -384,7 +471,7 @@ impl Gate {
                 reason,
                 scope,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 let answer = asks::Approve {
                     decision: *decision,
@@ -400,7 +487,7 @@ impl Gate {
                 request_id,
                 answers,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 self.asks.answer(session_id, request_id, answers, now)
             }
@@ -409,7 +496,7 @@ impl Gate {
                 ui_id,
                 value,
             } => {
-                on(Later)?;
+                on(Page)?;
                 self.asks.pick(ui_id, *value, now)
             }
             // The smoke run needs a thread whose model is known, for the
@@ -428,7 +515,7 @@ impl Gate {
                 session_id,
                 mode,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 settings::mode(mode, &threads.shown(session_id), threads.folder(session_id))
             }
@@ -439,9 +526,34 @@ impl Gate {
                 name,
                 args,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.place(session_id.as_deref(), cwd)?;
-                settings::command(name, args)
+                // Two at once, and nobody could say whose list is up.
+                if name == settings::BACKEND && self.backend_waits() {
+                    return Err(Refusal::forbidden("the last /backend has no answer yet"));
+                }
+                let thread = session_id.as_deref().map(|id| threads.named(id));
+                settings::command(name, args, thread.as_ref())
+            }
+            // Closes a plugin's float or screen, or does there what the
+            // table in `floats` has for it.
+            M::ViewEvent {
+                id: _,
+                view,
+                node,
+                event,
+                value,
+                // The server's to compare: it drops an event too old.
+                rev: _,
+            } => {
+                on(Page)?;
+                let event = floats::Event {
+                    node,
+                    kind: *event,
+                    value: value.as_ref(),
+                };
+                self.floats
+                    .event(view, &event, threads, self.choice_waits(view))
             }
             // Never: they stop the server, watch other clients, drive the
             // plugins, or have had no review of their own.
@@ -458,7 +570,6 @@ impl Gate {
             | M::UiLoad { .. }
             | M::UiKey { .. }
             | M::BackendsList { .. }
-            | M::ViewEvent { .. }
             | M::ViewSize { .. }
             | M::ClipboardReply { .. }
             | M::WindowState { .. } => Err(never()),

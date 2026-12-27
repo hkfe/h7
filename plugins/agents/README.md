@@ -10,7 +10,8 @@ Every thread, in any folder and any window: this window's first (▶), then
 the ones that need you (waiting on an answer with no window on them, the
 oldest wait first), then the rest by last activity, then the dormant ones,
 dimmed. Each thread's running and waiting subagents are under it; its
-finished ones fold into one `✓ N done` row.
+finished ones fold into one `✓ N done` row. A thread on another agent than
+Claude Code says which before what it is doing: `Codex CLI · idle`.
 
 - **Enter** on a thread goes to it; on a subagent, opens its transcript
   (Esc there comes back to the list); on `✓ N done`, unfolds the finished

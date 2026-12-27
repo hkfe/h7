@@ -1,0 +1,9 @@
+# devbox-eu-1-deploy sets every input from GitHub variables and secrets
+# (README.md). This file only lists them.
+subscription_id      = "00000000-0000-0000-0000-000000000000"
+tailscale_tailnet    = "hkfe.github"
+admin_ssh_public_key = "ssh-ed25519 AAAA... owner"
+cache_principal_id   = "00000000-0000-0000-0000-000000000000"
+budget_alert_emails  = ["you@example.com"]
+# TF_VAR_tailscale_oauth_client_id and TF_VAR_tailscale_oauth_client_secret
+# come from the environment, never from a file.

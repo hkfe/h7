@@ -803,6 +803,7 @@ fn events() {
         }],
         result: None,
         todo: None,
+        parent: None,
     };
     check(
         Event::Agent {
@@ -811,6 +812,17 @@ fn events() {
         json!({"kind":"agent","agent":{"id":"toolu_t","n":1,"name":"audit","kind":"","state":"waiting",
                "action":"Bash cargo test","started_at":5,"tools":2,"tokens":90,
                "todos":[{"content":"read","status":"completed"}]}}),
+    );
+    check(
+        Event::Agent {
+            agent: Agent {
+                parent: Some("toolu_p".into()),
+                ..agent.clone()
+            },
+        },
+        json!({"kind":"agent","agent":{"id":"toolu_t","n":1,"name":"audit","kind":"","state":"waiting",
+               "action":"Bash cargo test","started_at":5,"tools":2,"tokens":90,
+               "todos":[{"content":"read","status":"completed"}],"parent":"toolu_p"}}),
     );
     check(
         Event::AgentEvent {

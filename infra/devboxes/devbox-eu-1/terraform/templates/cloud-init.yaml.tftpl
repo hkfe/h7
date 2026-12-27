@@ -1,0 +1,57 @@
+#cloud-config
+# Installs the SSH host key Terraform made (its age recipient decrypts the
+# box's sops secrets), then runs a pinned nixos-infect, which turns this
+# Ubuntu VM into NixOS. On the first NixOS boot, bootstrap.nix switches the
+# box to the flake. If nixos-infect fails, the box stays on Ubuntu with no
+# way in; rebuild it with devbox-eu-1-deploy
+# replace=azurerm_linux_virtual_machine.box and read the serial log
+# (`az vm boot-diagnostics get-boot-log -g h7-devbox-eu-1 -n devbox-eu-1`).
+ssh_deletekeys: true
+ssh_genkeytypes: []
+ssh_keys:
+  ed25519_private: |
+    ${indent(4, host_private_key)}
+  ed25519_public: ${host_public_key}
+
+write_files:
+  - path: /etc/nixos/devbox-bootstrap.nix
+    permissions: "0644"
+    content: |
+      ${indent(6, bootstrap_nix)}
+  - path: /var/lib/cloud/scripts/per-boot/devbox-infect.sh
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -u
+      [ -d /run/current-system ] && exit 0
+      log=/var/log/nixos-infect.log
+      started=/var/lib/devbox-infect-started
+      if [ -e "$started" ]; then
+        echo "devbox-eu-1: an earlier nixos-infect run did not finish; rebuild the VM" | tee -a "$log" > /dev/console
+        exit 1
+      fi
+      touch "$started"
+      fail() { echo "devbox-eu-1: $1" | tee -a "$log" > /dev/console; exit 1; }
+
+      # Generation 2 (UEFI): the EFI system partition on /boot/efi, the
+      # kernels in /boot on the root file system, as the flake expects.
+      [ -d /sys/firmware/efi ] && mountpoint -q /boot/efi ||
+        fail "expected the EFI system partition on /boot/efi"
+      mountpoint -q /boot && fail "/boot is a separate partition, which nixos-infect cannot carry over"
+      command -v fatlabel >/dev/null ||
+        { apt-get update && apt-get install -y dosfstools; } >> "$log" 2>&1 ||
+        fail "could not install dosfstools"
+
+      curl -fsSL --retry 5 \
+        https://raw.githubusercontent.com/elitak/nixos-infect/${nixos_infect_rev}/nixos-infect \
+        -o /root/nixos-infect || fail "could not download nixos-infect"
+      NIX_CHANNEL=${nixos_channel} NIXOS_IMPORT=./devbox-bootstrap.nix NO_REBOOT=1 \
+        timeout 90m bash /root/nixos-infect >> "$log" 2>&1 ||
+        fail "nixos-infect failed or took longer than 90 minutes"
+      [ "$(awk '$2 == "/" { print $1, $3 }' /nix/var/nix/profiles/system/etc/fstab)" = \
+        "/dev/disk/by-label/nixos ext4" ] ||
+        fail "the new system does not mount root by its nixos label as ext4"
+      e2label "$(findmnt -n -o SOURCE /)" nixos || fail "could not label the root file system"
+      fatlabel "$(findmnt -n -o SOURCE /boot/efi)" ESP >> "$log" 2>&1 ||
+        fail "could not label the EFI system partition"
+      reboot

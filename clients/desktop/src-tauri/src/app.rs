@@ -5,12 +5,15 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_protocol::transport;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::bridge::Links;
 use crate::commands;
 use crate::dialogs::{Dialogs, Nobody, System};
+use crate::drafts::Drafts;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -46,6 +49,14 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
                 std::process::exit(1);
             })?;
     }
+    let mut context = tauri::generate_context!();
+    if smoke {
+        // macOS suspends the page of a window that others cover, and with
+        // it the check.
+        for window in &mut context.config_mut().app.windows {
+            window.background_throttling = Some(BackgroundThrottlingPolicy::Disabled);
+        }
+    }
     let app = tauri::Builder::default()
         .manage(Smoke(smoke))
         .invoke_handler(tauri::generate_handler![
@@ -55,7 +66,11 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::link_close,
             commands::link_caught_up,
             commands::pick_folder,
+            commands::list_files,
+            commands::drafts_load,
+            commands::drafts_keep,
             commands::open_link,
+            commands::zoom,
             commands::smoke_done,
         ])
         // A page that loads again knows nothing of the links it had.
@@ -70,7 +85,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
                 window.state::<Arc<Links>>().close_all();
             }
         })
-        .build(tauri::generate_context!())?;
+        .build(context)?;
     // Here and not in `setup`, which runs after the window's page has begun
     // to load: its first call must find them.
     let dialogs: Arc<dyn Dialogs> = match smoke {
@@ -83,6 +98,10 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         links.picked().add(SMOKE_FOLDER.into());
     }
     app.manage(Arc::new(links));
+    app.manage(Arc::new(match smoke {
+        true => Drafts::default(),
+        false => Drafts::new(transport::resolve_home()),
+    }));
     app.run(move |_, event| {
         // Only the page's report passes a smoke run (`smoke_done`).
         if smoke && matches!(event, RunEvent::Exit) {

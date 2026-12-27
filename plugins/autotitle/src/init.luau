@@ -235,7 +235,7 @@ local function checkTitle(session: Session)
 		return
 	end
 	if not title then
-		noTitle(session, if err then err.message else "empty answer", first, seen)
+		noTitle(session, if err then err.message else "no title in its answer", first, seen)
 		return
 	end
 	retrying[session.Id] = nil

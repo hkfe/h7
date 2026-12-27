@@ -17,3 +17,13 @@ export function workspaceVersion(cargoToml: string): string {
   }
   throw new Error("no [workspace.package] version in Cargo.toml")
 }
+
+/** Below 0 when version `a` is older than `b`, by number: 2.4 is older than 2.35. */
+export function compareVersions(a: string, b: string): number {
+  const [left, right] = [a.split(".").map(Number), b.split(".").map(Number)]
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const by = (left[i] ?? 0) - (right[i] ?? 0)
+    if (by !== 0) return by
+  }
+  return 0
+}

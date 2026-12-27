@@ -49,6 +49,29 @@ describe("clean", function()
 		expect(Title.clean("  \n")):toBeNil()
 	end)
 
+	it("takes no answer that talks to the user for a title", function()
+		for _, said in
+			{
+				"I can't open those screenshots or files.",
+				"I can’t help with that",
+				"I cannot see a chat",
+				"I don't have access",
+				"I need more context",
+				"I am unable to",
+				"\"I'm sorry, but\"",
+				"Sorry, there is no chat here",
+				"Unfortunately I see no text",
+			}
+		do
+			expect(Title.clean(said)):toBeNil()
+		end
+		for _, title in { "I/O errors in the parser", "Ideas for the login", "I test del parser", "I file di log" } do
+			expect(Title.clean(title)):toBe(title)
+		end
+		-- Nor is one kept from before asked about.
+		expect(string.find(Title.prompt("I can't open those", {}), "titled", 1, true)):toBeNil()
+	end)
+
 	it("never cuts a character in half", function()
 		local long = string.rep("é", 4000)
 		local excerpt = Title.excerpt({ { Type = "user", Id = "u1", Text = long } })

@@ -1,7 +1,8 @@
 //! How long a plugin may run, and what happens to one that keeps failing.
 //!
 //! Every entry point H7 calls (a handler, key, command, callback, or a
-//! file loading) has a deadline. A Luau interrupt stops the code past it,
+//! file loading) has a budget of CPU time, with a longer limit on the
+//! clock behind it (see `meter`). A Luau interrupt stops the code past it,
 //! and stays tripped until the entry returns, so `pcall` cannot swallow
 //! it. The [`FaultBook`] counts each plugin's errors and overruns: one
 //! that fails too often is turned off until its files change or H7
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::PluginId;
+use crate::meter::{Meter, clock_limit};
 
 /// How long each kind of entry point may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,12 +164,13 @@ impl Faults {
     }
 }
 
-/// The deadline the interrupt enforces, and which file ran when it
+/// The budget the interrupt enforces, and which file ran when it
 /// tripped. Once tripped it stays tripped until the entry ends.
 #[derive(Default)]
 pub(crate) struct Gate {
-    deadline: Cell<Option<Instant>>,
-    budget: Cell<Duration>,
+    meter: Meter,
+    /// The limit it tripped at: the budget, or the clock's.
+    passed: Cell<Duration>,
     tripped: Cell<bool>,
     /// The chunk that ran when it tripped (`motion/init.luau`).
     blamed: RefCell<Option<String>>,
@@ -185,16 +188,17 @@ impl Gate {
     pub fn install(gate: &std::rc::Rc<Gate>, lua: &mlua::Lua) {
         let gate = std::rc::Rc::clone(gate);
         lua.set_interrupt(move |lua| {
-            let late = (gate.deadline.get()).is_some_and(|d| Instant::now() >= d);
-            if !late && !gate.tripped.get() {
-                return Ok(mlua::VmState::Continue);
-            }
-            if !gate.tripped.replace(true) {
+            if !gate.tripped.get() {
+                let Some(limit) = gate.meter.over() else {
+                    return Ok(mlua::VmState::Continue);
+                };
+                gate.tripped.set(true);
+                gate.passed.set(limit);
                 *gate.blamed.borrow_mut() = running_file(lua);
             }
             Err(mlua::Error::runtime(format!(
                 "took longer than {} ms",
-                gate.budget.get().as_millis()
+                gate.passed.get().as_millis()
             )))
         });
     }
@@ -202,13 +206,17 @@ impl Gate {
     /// Starts an entry with `budget`. An entry inside another keeps the
     /// outer deadline; `None` then.
     pub fn arm(&self, budget: Duration) -> Option<Armed<'_>> {
-        if self.deadline.get().is_some() {
+        self.arm_until(budget, clock_limit(budget))
+    }
+
+    /// [`Gate::arm`], for an entry somebody waits only `clock` for.
+    pub fn arm_until(&self, budget: Duration, clock: Duration) -> Option<Armed<'_>> {
+        if self.meter.running() {
             return None;
         }
-        self.budget.set(budget);
         self.tripped.set(false);
         self.blamed.borrow_mut().take();
-        self.deadline.set(Some(Instant::now() + budget));
+        self.meter.start(budget, clock);
         Some(Armed { gate: self })
     }
 }
@@ -223,7 +231,7 @@ impl Armed<'_> {
     pub fn end(self) -> Option<Trip> {
         let gate = self.gate;
         let trip = gate.tripped.get().then(|| Trip {
-            budget: gate.budget.get(),
+            budget: gate.passed.get(),
             file: gate.blamed.borrow_mut().take(),
         });
         drop(self);
@@ -233,7 +241,7 @@ impl Armed<'_> {
 
 impl Drop for Armed<'_> {
     fn drop(&mut self) {
-        self.gate.deadline.set(None);
+        self.gate.meter.stop();
         self.gate.tripped.set(false);
     }
 }
@@ -248,4 +256,30 @@ fn running_file(lua: &mlua::Lua) -> Option<String> {
         })
         .flatten()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Time the entry's thread waits is not the plugin's.
+    #[test]
+    fn an_entry_that_waited_past_its_budget_goes_on() {
+        let lua = mlua::Lua::new();
+        let gate = Rc::new(Gate::default());
+        Gate::install(&gate, &lua);
+        let armed = gate.arm(Duration::from_millis(300)).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        let ran = lua.load("for i = 1, 1000 do end return 1").eval::<i64>();
+        assert_eq!(ran.unwrap(), 1);
+        assert!(armed.end().is_none());
+
+        let armed = gate.arm(Duration::from_millis(50)).unwrap();
+        assert!(lua.load("while true do end").exec().is_err());
+        assert!(armed.end().is_some());
+    }
 }
