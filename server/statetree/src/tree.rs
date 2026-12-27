@@ -126,6 +126,9 @@ pub struct StateTree {
     tomb_cap: usize,
     tomb_floor_ver: u64,
     floors: HashMap<Address, u64>,
+    /// Per thread: the highest position seq it had when `drop_thread` ran.
+    /// One entry per dropped thread, until a restart.
+    drop_heads: HashMap<Address, u64>,
     positions: HashMap<Address, Mark>,
     version: u64,
 }
@@ -163,6 +166,7 @@ impl StateTree {
             tomb_cap: cap.max(1),
             tomb_floor_ver: 0,
             floors: HashMap::new(),
+            drop_heads: HashMap::new(),
             positions: HashMap::new(),
             version: 0,
         }
@@ -195,6 +199,21 @@ impl StateTree {
         value: Value,
         src: Option<Src>,
     ) -> Result<Option<Change>, TreeError> {
+        self.write(addr, prop, value, src, false)
+    }
+
+    /// `set`, except that `restore` keeps a null prop even when the node or
+    /// prop is not there yet. `from_image` uses it, so an image restores
+    /// exactly: null props and nodes left with only null props survive a
+    /// checkpoint, as they survive a rebuild from the log.
+    fn write(
+        &mut self,
+        addr: &Address,
+        prop: &str,
+        value: Value,
+        src: Option<Src>,
+        restore: bool,
+    ) -> Result<Option<Change>, TreeError> {
         let key = addr.to_string();
         let ty = match self.nodes.get(&key) {
             Some(n) => n.ty,
@@ -214,6 +233,16 @@ impl StateTree {
                 want: def.kind.name(),
                 got: value.kind_name(),
             });
+        }
+        // Null is absent: clearing a prop that is not there is a same-value
+        // set. It must not bump the version or create a node with only null
+        // props (a ghost every client would then see).
+        let had = self
+            .nodes
+            .get(&key)
+            .is_some_and(|n| n.props.contains_key(def.name));
+        if !had && value.is_null() && !restore {
+            return Ok(None);
         }
         let node = self.nodes.entry(key.clone()).or_insert_with(|| Node {
             addr: addr.clone(),
@@ -304,6 +333,10 @@ impl StateTree {
     }
 
     pub fn drop_thread(&mut self, thread: &Address) -> Vec<Change> {
+        if let Some(m) = self.positions.get(thread) {
+            let head = self.drop_heads.entry(thread.clone()).or_insert(0);
+            *head = (*head).max(m.seq);
+        }
         let mut hits: Vec<(Address, &'static str)> = Vec::new();
         // Node keys, so removal order (tombstone versions, the returned
         // changes, which tombstones are trimmed first) is deterministic.
@@ -330,8 +363,10 @@ impl StateTree {
             if emptied.contains(&addr.to_string()) {
                 continue;
             }
-            // Clearing a prop removes it from the node and from `by_ver`
-            // (a Set to Null is a removal of that property).
+            // Clearing a prop sets it to Null, which is absent by rule. The
+            // node keeps the Null prop at a new version, so a scan sends the
+            // clear to clients and an image restores it; a node left with
+            // only Null props is removed below instead.
             let src = Some(Src {
                 thread: thread.clone(),
                 seq: 0,
@@ -367,6 +402,19 @@ impl StateTree {
 
     pub fn positions(&self) -> impl Iterator<Item = (&Address, &Mark)> + '_ {
         self.positions.iter()
+    }
+
+    /// The highest position seq the thread had when `drop_thread` ran (0
+    /// if it never ran). A client mark below it can still be on the new
+    /// chain, but the client may hold values of the dropped branch past
+    /// it, so a resume must reset the thread. The tree does not know where
+    /// a fork starts (the replicator drops the whole thread and replays it
+    /// from genesis), so this keeps the old head: a mark issued after the
+    /// drop but below it also resets its thread, which costs a resend of
+    /// that thread, never a wrong replica. Not in the image: a restart
+    /// raises every floor to the position, which covers it.
+    pub fn drop_head(&self, thread: &Address) -> u64 {
+        self.drop_heads.get(thread).copied().unwrap_or(0)
     }
 
     pub fn floor(&self, thread: &Address) -> u64 {
@@ -637,7 +685,7 @@ impl StateTree {
             }
             for p in &node.props {
                 if tree
-                    .set(&node.addr, &p.name, p.value.clone(), p.src.clone())
+                    .write(&node.addr, &p.name, p.value.clone(), p.src.clone(), true)
                     .is_err()
                 {
                     skipped += 1;

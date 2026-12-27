@@ -1,0 +1,93 @@
+//! The seam between a thread actor and its backend session (spec 7.1:
+//! "Thread actor (one per thread, owns one backend session)"). Task 17's
+//! `BackendHost` is the real host over Plan 6B's `BackendSession`; tests
+//! use a fake.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use h7_backend_runtime::hot::Children;
+use h7_backend_runtime::warm::WarmState;
+use h7_backend_runtime::{BoxFuture, EngineError, Input, SessionEvent, SessionStart};
+use h7_kernel::{Address, MsgId};
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use crate::ThreadError;
+use crate::codes;
+use crate::grants::IssuedGrant;
+
+pub const TAP_TICK: Duration = Duration::from_millis(50);
+pub const TAP_CAPACITY: usize = 1024;
+
+pub struct HeatRequest {
+    pub thread: Address,
+    pub start: SessionStart,
+    pub warm: Option<WarmState>,
+    /// No resume and no fork: a pooled process may serve it.
+    pub fresh: bool,
+    pub children: Arc<dyn Children>,
+    pub tap: mpsc::Sender<SessionEvent>,
+}
+
+pub trait HotSession: Send + Sync + 'static {
+    fn pid(&self) -> Option<u32>;
+    fn send(&self, input: Input, cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>>;
+    fn stop(self: Box<Self>, grace: Duration)
+    -> BoxFuture<'static, Result<WarmState, ThreadError>>;
+}
+
+pub trait SessionHost: Send + Sync + 'static {
+    fn heat(
+        &self,
+        req: HeatRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolRefusal {
+    pub code: &'static str,
+    pub reason: String,
+}
+
+/// Asks whether a tool the CLI wants to run fits the thread's grant
+/// (Decision 8). Task 14's `WardenTools` asks the Warden; `GrantTools`
+/// checks the grant's tool list only.
+pub trait ToolCheck: Send + Sync + 'static {
+    fn check_tool(
+        &self,
+        thread: &Address,
+        grant: Option<&IssuedGrant>,
+        tool: &str,
+        input: &Value,
+        now_ms: u64,
+    ) -> Result<(), ToolRefusal>;
+}
+
+pub struct GrantTools;
+
+impl ToolCheck for GrantTools {
+    fn check_tool(
+        &self,
+        _thread: &Address,
+        grant: Option<&IssuedGrant>,
+        tool: &str,
+        _input: &Value,
+        _now_ms: u64,
+    ) -> Result<(), ToolRefusal> {
+        let Some(grant) = grant else {
+            return Err(ToolRefusal {
+                code: codes::THREAD_GRANT_FAILED,
+                reason: "the thread has no grant".into(),
+            });
+        };
+        if grant.verified.effective.tools.allows(tool) {
+            Ok(())
+        } else {
+            Err(ToolRefusal {
+                code: codes::APPROVAL_DENIED,
+                reason: format!("the grant does not allow {tool}"),
+            })
+        }
+    }
+}

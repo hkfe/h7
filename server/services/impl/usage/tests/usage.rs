@@ -9,8 +9,8 @@ use h7_services_host::follow::{FollowSink, Follower};
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
-use h7_store::Store;
 use h7_store::log::NewEntry;
+use h7_store::store::Store;
 use h7_svc_usage::{NoBudgets, Usage, UsageSink, day_of};
 use prost::Message;
 
@@ -50,6 +50,7 @@ fn created(model: &str) -> Vec<u8> {
         parent: None,
         forked_from: None,
         from_seq: None,
+        ..Default::default()
     }
     .encode_to_vec()
 }

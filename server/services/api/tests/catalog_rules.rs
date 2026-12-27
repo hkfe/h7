@@ -86,10 +86,12 @@ fn a_well_formed_option_of_every_kind_is_accepted() {
 }
 
 #[test]
-fn an_option_without_an_id_or_label_is_refused() {
-    let cases = [
+fn a_malformed_option_is_refused_with_its_reason() {
+    // (option, where it is published, the fault it is refused with)
+    let mut cases: Vec<(CatalogOption, Place, OptionFault)> = vec![
         (
             option("", OptionKind::Text),
+            Place::Settings,
             OptionFault::EmptyId {
                 offered_by: "builtin".into(),
             },
@@ -99,123 +101,100 @@ fn an_option_without_an_id_or_label_is_refused() {
                 label: String::new(),
                 ..note()
             },
+            Place::Settings,
             OptionFault::EmptyLabel { id: "note".into() },
         ),
+        (
+            CatalogOption {
+                choices: Vec::new(),
+                default: None,
+                ..effort()
+            },
+            Place::Settings,
+            OptionFault::NoChoices {
+                id: "effort".into(),
+            },
+        ),
+        (
+            CatalogOption {
+                choices: vec![choice("low"), choice("high"), choice("low")],
+                default: None,
+                ..effort()
+            },
+            Place::Settings,
+            OptionFault::DuplicateChoice {
+                id: "effort".into(),
+                value: "low".into(),
+            },
+        ),
+        (
+            CatalogOption {
+                value: Some("high".into()),
+                ..effort()
+            },
+            Place::Model,
+            OptionFault::ValueOnModel {
+                id: "effort".into(),
+            },
+        ),
     ];
-    for (o, fault) in cases {
-        assert_eq!(check_option(&o, Place::Settings), Err(fault));
-    }
-}
-
-#[test]
-fn an_option_whose_source_is_not_builtin_plugin_or_provider_is_refused() {
+    // The source is builtin, plugin:<name> or provider:<name>.
     for source in ["", "plugin:", "provider:", "skill:claude", "Builtin", "x"] {
-        let o = CatalogOption {
-            source: source.into(),
-            ..note()
-        };
-        assert_eq!(
-            check_option(&o, Place::Settings),
-            Err(OptionFault::BadSource {
+        cases.push((
+            CatalogOption {
+                source: source.into(),
+                ..note()
+            },
+            Place::Settings,
+            OptionFault::BadSource {
                 id: "note".into(),
                 offered_by: source.into(),
-            }),
-            "{source:?}"
-        );
+            },
+        ));
     }
-}
-
-#[test]
-fn a_disabled_option_without_a_reason_is_refused() {
+    // A disabled option says why; an enabled one has no reason.
     for reason in [None, Some(String::new())] {
-        let o = CatalogOption {
-            enabled: false,
-            reason,
-            ..note()
-        };
-        assert_eq!(
-            check_option(&o, Place::Settings),
-            Err(OptionFault::DisabledWithoutReason { id: "note".into() })
-        );
+        cases.push((
+            CatalogOption {
+                enabled: false,
+                reason,
+                ..note()
+            },
+            Place::Settings,
+            OptionFault::DisabledWithoutReason { id: "note".into() },
+        ));
     }
-}
-
-#[test]
-fn an_enabled_option_with_a_reason_is_refused() {
     for reason in ["", "why"] {
-        let o = CatalogOption {
-            reason: Some(reason.into()),
-            ..note()
-        };
-        assert_eq!(
-            check_option(&o, Place::Settings),
-            Err(OptionFault::ReasonWhileEnabled { id: "note".into() }),
-            "{reason:?}"
-        );
+        cases.push((
+            CatalogOption {
+                reason: Some(reason.into()),
+                ..note()
+            },
+            Place::Settings,
+            OptionFault::ReasonWhileEnabled { id: "note".into() },
+        ));
     }
-}
-
-#[test]
-fn an_option_of_no_known_kind_is_refused() {
     for kind in [OptionKind::Unspecified as i32, 99] {
-        let o = CatalogOption { kind, ..note() };
-        assert_eq!(
-            check_option(&o, Place::Settings),
-            Err(OptionFault::UnknownKind { id: "note".into() })
-        );
+        cases.push((
+            CatalogOption { kind, ..note() },
+            Place::Settings,
+            OptionFault::UnknownKind { id: "note".into() },
+        ));
     }
-}
-
-#[test]
-fn a_choice_option_with_no_choices_is_refused() {
-    let o = CatalogOption {
-        choices: Vec::new(),
-        default: None,
-        ..effort()
-    };
-    assert_eq!(
-        check_option(&o, Place::Settings),
-        Err(OptionFault::NoChoices {
-            id: "effort".into()
-        })
-    );
-}
-
-#[test]
-fn an_option_that_is_not_a_choice_but_lists_choices_is_refused() {
+    // Only a choice option lists choices.
     for base in [fast(), budget(), note()] {
-        let o = CatalogOption {
-            choices: vec![choice("a")],
-            ..base
-        };
-        let id = o.id.clone();
-        assert_eq!(
-            check_option(&o, Place::Settings),
-            Err(OptionFault::ChoicesOnOtherKind { id })
-        );
+        let id = base.id.clone();
+        cases.push((
+            CatalogOption {
+                choices: vec![choice("a")],
+                ..base
+            },
+            Place::Settings,
+            OptionFault::ChoicesOnOtherKind { id },
+        ));
     }
-}
-
-#[test]
-fn a_choice_option_offering_a_value_twice_is_refused() {
-    let o = CatalogOption {
-        choices: vec![choice("low"), choice("high"), choice("low")],
-        default: None,
-        ..effort()
-    };
-    assert_eq!(
-        check_option(&o, Place::Settings),
-        Err(OptionFault::DuplicateChoice {
-            id: "effort".into(),
-            value: "low".into(),
-        })
-    );
-}
-
-#[test]
-fn a_value_or_default_its_kind_does_not_allow_is_refused() {
-    // (option, which field holds the bad value, the bad value)
-    let cases: Vec<(CatalogOption, &'static str, &str)> = vec![
+    // A value or default its kind does not allow.
+    for (base, field, bad) in [
         (effort(), "value", "max"),
         (effort(), "default", "max"),
         (fast(), "value", "yes"),
@@ -228,23 +207,25 @@ fn a_value_or_default_its_kind_does_not_allow_is_refused() {
         (budget(), "value", " 1"),
         (budget(), "value", "NaN"),
         (budget(), "value", ""),
-    ];
-    for (base, field, bad) in cases {
+    ] {
         let mut o = base;
         match field {
             "value" => o.value = Some(bad.into()),
             _ => o.default = Some(bad.into()),
         }
         let id = o.id.clone();
-        assert_eq!(
-            check_option(&o, Place::Settings),
-            Err(OptionFault::BadValue {
+        cases.push((
+            o,
+            Place::Settings,
+            OptionFault::BadValue {
                 id,
                 field,
                 value: bad.into(),
-            }),
-            "{field} {bad:?}"
-        );
+            },
+        ));
+    }
+    for (o, place, fault) in cases {
+        assert_eq!(check_option(&o, place), Err(fault.clone()), "{fault:?}");
     }
 }
 
@@ -272,20 +253,6 @@ fn values_each_kind_allows_are_accepted() {
             o.id
         );
     }
-}
-
-#[test]
-fn a_model_option_with_a_value_is_refused() {
-    let o = CatalogOption {
-        value: Some("high".into()),
-        ..effort()
-    };
-    assert_eq!(
-        check_option(&o, Place::Model),
-        Err(OptionFault::ValueOnModel {
-            id: "effort".into()
-        })
-    );
 }
 
 #[test]

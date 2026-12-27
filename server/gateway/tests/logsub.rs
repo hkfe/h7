@@ -7,7 +7,8 @@ use h7_gateway::logsub::{LogFilter, LogSub, MAX_MARKS, check_marks};
 use h7_kernel::{Address, Hash, LogEntry};
 use h7_statetree::TreeError;
 use h7_statetree::image::Mark;
-use h7_statetree::source::{EntrySource, MemSource, Page};
+use h7_statetree::source::{EntrySource, Page};
+use h7_statetree::testing::fake_entry_source;
 use h7_statetree::traits::BoxFuture;
 
 fn a(s: &str) -> Address {
@@ -52,7 +53,7 @@ impl EntrySource for Broken {
 
 #[tokio::test]
 async fn pages_from_the_start_and_then_waits() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     for i in 0..5u64 {
         src.append(&a(T1), "said", format!("{i}"), i);
     }
@@ -76,7 +77,7 @@ async fn pages_from_the_start_and_then_waits() {
 
 #[tokio::test]
 async fn server_only_kinds_are_skipped_but_the_head_moves() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "said", "hi", 1);
     src.append(&a(T1), "vault.key_rotated", "secret-ish", 2);
     let last = src.append(&a(T1), "said", "bye", 3);
@@ -95,7 +96,7 @@ async fn server_only_kinds_are_skipped_but_the_head_moves() {
 
 #[tokio::test]
 async fn resuming_from_a_mark_sends_only_the_rest_and_a_bad_mark_resets() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let m1 = src.append(&a(T1), "said", "a", 1);
     src.append(&a(T1), "said", "b", 2);
     let mut sub = LogSub::new(
@@ -129,7 +130,7 @@ async fn resuming_from_a_mark_sends_only_the_rest_and_a_bad_mark_resets() {
 
 #[tokio::test]
 async fn a_mark_past_the_head_resets() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "said", "a", 1);
     src.append(&a(T1), "said", "b", 2);
     let ahead = Mark {
@@ -151,7 +152,7 @@ async fn a_mark_past_the_head_resets() {
 
 #[tokio::test]
 async fn a_page_of_only_server_only_entries_is_empty_but_moves_the_head() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "said", "hi", 1);
     src.append(&a(T1), "vault.key_rotated", "x", 2);
     let last = src.append(&a(T1), "vault.key_rotated", "y", 3);
@@ -174,7 +175,7 @@ async fn a_page_of_only_server_only_entries_is_empty_but_moves_the_head() {
 
 #[tokio::test]
 async fn a_page_size_of_zero_reads_one_entry() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "said", "a", 1);
     src.append(&a(T1), "said", "b", 2);
     let mut sub = LogSub::new(a(T1), None, Arc::new(LogFilter::new(&[])), src.clone(), 0);
@@ -207,7 +208,7 @@ async fn a_store_error_is_session_failed_without_the_store_text() {
 
 #[tokio::test]
 async fn check_marks_keeps_only_marks_on_the_chain() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let m1 = src.append(&a(T1), "said", "a", 1);
     let t2 = a("h7://you/laptop/thread/2");
     let marks = vec![
@@ -251,7 +252,7 @@ async fn check_marks_drops_marks_when_the_store_fails() {
 
 #[tokio::test]
 async fn check_marks_reads_at_most_max_marks() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let m1 = src.append(&a(T1), "said", "a", 1);
     let mut marks = vec![(a(T1), Mark::genesis(&a(T1))); MAX_MARKS];
     marks.push((a(T1), m1));

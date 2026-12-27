@@ -1,0 +1,34 @@
+schema = 3
+name = "git"
+version = "0.5.0"
+description = "The folder's git branch at the top right, with a dirty marker and ahead/behind counts"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["git", "status"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+settings = "^2.0"
+git = { version = "^2.0", scopes = ["read"], why = "shows the branch and whether it has changes" }
+
+[load]
+on = ["event:Sessions.Opened"]
+
+[settings.show_counts]
+type = "bool"
+default = true
+title = "Count changed files"
+help = "●3 for three changed files; off shows ● alone."
+folder = true
+
+[settings.show_ahead_behind]
+type = "bool"
+default = true
+title = "Show ahead and behind"
+help = "↑2 ↓1: commits to push and to pull, against the upstream branch."
+folder = true

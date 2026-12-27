@@ -25,8 +25,8 @@ use h7_services_api::rt;
 use h7_services_api::usage::{self, UsageService};
 use h7_services_host::follow::{FollowError, FollowSink};
 use h7_services_host::{CallCtx, Hosted};
-use h7_store::Store;
 use h7_store::frame::StoredEntry;
+use h7_store::store::Store;
 use prost::Message;
 
 /// How many tokens a grant has used so far (Plan 9 keeps the count).
@@ -181,6 +181,11 @@ impl States for Store {
     }
 }
 
+/// The service's one error: the index could not be read.
+fn failed(e: impl std::fmt::Display) -> UsageError {
+    UsageError::UsageFailed { why: e.to_string() }
+}
+
 /// A thread's stored usage; missing or undecodable reads as empty (it is
 /// derived, and the next write replaces it).
 fn load<S: States + ?Sized>(s: &S, thread: &str) -> Result<ThreadUsage, FollowError> {
@@ -191,9 +196,9 @@ fn load<S: States + ?Sized>(s: &S, thread: &str) -> Result<ThreadUsage, FollowEr
 
 /// The thread list. An undecodable one is an error, not an empty list:
 /// rewriting it empty would drop every other thread from `days`.
-fn list<S: States + ?Sized>(s: &S) -> Result<ThreadList, String> {
-    match s.get(THREADS).map_err(|e| e.to_string())? {
-        Some(b) => ThreadList::decode(b.as_slice()).map_err(|e| format!("{THREADS}: {e}")),
+fn list<S: States + ?Sized>(s: &S) -> Result<ThreadList, UsageError> {
+    match s.get(THREADS).map_err(failed)? {
+        Some(b) => ThreadList::decode(b.as_slice()).map_err(|e| failed(format!("{THREADS}: {e}"))),
         None => Ok(ThreadList::default()),
     }
 }
@@ -244,9 +249,9 @@ fn apply<S: States + ?Sized>(
     if threads.is_empty() {
         return Ok(());
     }
-    let mut known = list(s).map_err(|message| FollowError::Sink {
+    let mut known = list(s).map_err(|e| FollowError::Sink {
         code: USAGE_FAILED,
-        message,
+        message: e.to_string(),
     })?;
     let have: BTreeSet<&str> = known.threads.iter().map(String::as_str).collect();
     let new: Vec<String> = threads
@@ -277,14 +282,15 @@ fn settle(pending: &mut Pending, written: BTreeMap<String, ThreadUsage>) {
 }
 
 /// The node's book: the sum of every thread's, sorted by day then model.
-fn total<S: States + ?Sized>(s: &S) -> Result<u::UsageBook, String> {
+fn total<S: States + ?Sized>(s: &S) -> Result<u::UsageBook, UsageError> {
     let mut all = u::UsageBook::default();
     for thread in list(s)?.threads {
         let key = thread_key(&thread);
-        let Some(bytes) = s.get(&key).map_err(|e| e.to_string())? else {
+        let Some(bytes) = s.get(&key).map_err(failed)? else {
             continue;
         };
-        let state = ThreadUsage::decode(bytes.as_slice()).map_err(|e| format!("{key}: {e}"))?;
+        let state =
+            ThreadUsage::decode(bytes.as_slice()).map_err(|e| failed(format!("{key}: {e}")))?;
         for r in state.book.unwrap_or_default().rows {
             merge(&mut all, &r);
         }
@@ -395,10 +401,6 @@ impl Usage {
     }
 }
 
-fn failed(e: impl std::fmt::Display) -> UsageError {
-    UsageError::UsageFailed { why: e.to_string() }
-}
-
 impl UsageService<CallCtx> for Usage {
     fn days<'a>(
         &'a self,
@@ -414,8 +416,7 @@ impl UsageService<CallCtx> for Usage {
             let store = Arc::clone(&self.store);
             let book = tokio::task::spawn_blocking(move || total(&*store))
                 .await
-                .map_err(failed)?
-                .map_err(failed)?;
+                .map_err(failed)??;
             Ok(u::DaysReply {
                 rows: book.rows.into_iter().filter(|r| r.day >= since).collect(),
             })
