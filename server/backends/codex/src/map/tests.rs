@@ -385,7 +385,7 @@ fn compaction_and_a_failed_turn_without_usage() {
 }
 
 #[test]
-fn turn_statuses_codex_does_not_name_end_completed() {
+fn turn_statuses_map_to_end_statuses() {
     for (status, want) in [
         (json!("failed"), TurnStatus::Failed),
         (json!("interrupted"), TurnStatus::Interrupted),
