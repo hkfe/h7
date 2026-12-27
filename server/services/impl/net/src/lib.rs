@@ -166,8 +166,10 @@ impl Net {
 }
 
 /// Whether the grant names `tool` itself, not only through all tools.
+/// `CallCtx::limits` is the grant's effective limits, the same set
+/// `CallCtx::allows` checks, so the gate and this rule never disagree.
 fn names(ctx: &CallCtx, tool: &str) -> bool {
-    match &ctx.limits().tools {
+    match &ctx.grant().effective.tools {
         Tools::All => false,
         only => only.allows(tool),
     }

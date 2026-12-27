@@ -82,3 +82,52 @@ and commit the rewritten files. New items show up as
 `gap: not triaged yet` in each client's file, so the gap is visible in
 review; the client's owners turn them into `supported` or `no: <reason>`
 when they triage them.
+
+## No hard-coded choice lists
+
+`python tools/choice_lint.py check` scans the `.ts`, `.tsx`, `.mts`, `.cts`,
+`.js`, `.jsx`, `.mjs` and `.cjs` files in `clients/*/src` and `sdk/ts/src`
+(not `sdk/ts/src/gen/`, tests, `__tests__` or `node_modules`). Code outside
+`src` (mocks, scripts, snapshot scenes) is not scanned, so keep client code
+in `src`. It fails on literal groups of strings that list choices. A group
+is:
+
+- the string items of an array literal (also in `new Set([...])` and
+  `new Map([...])`), plus the first string of each child array (Map or
+  tuple entries) and the `value`, `id` or `name` string of each child
+  object (lists shaped like the catalog's Choice or Command);
+- the keys of an object literal (quoted or bare, so label maps count);
+- a string union (`"a" | "b"`);
+- the string `case` labels of one `switch` block.
+
+A group fails when it lists:
+
+- efforts: 3 or more of `minimal low medium high xhigh max`;
+- models: a model id (`claude-...`, `gpt-...`, `gemini-...`, `o3`, `opus`...)
+  among 2 or more strings;
+- permission modes: 2 or more modes, one of them other than `default`,
+  `plan` or `auto`. This covers Claude's modes and Codex's approval
+  policies and sandbox modes (`on-request`, `read-only`,
+  `danger-full-access`, `workspaceWrite`...);
+- commands: 2 or more `/name` strings with a known command name among
+  them, or 3 or more known command names without the slash (`help`,
+  `model`, `clear`, `compact`...; not object keys). Routes such as
+  `["/settings", "/threads"]` pass.
+
+Read them from the catalog through the `@h7/client` selectors
+(`effortOptions(thread)`, `models()`, `commands(filter)`, `settings()`)
+instead.
+
+The lint does not see equality chains (`m === "plan" || m === "dontAsk"`)
+or lists built at run time; reviewers must catch those. It also flags some
+lists that are not catalog choices, such as `type Risk = "low" | "medium" |
+"high"`: escape them.
+
+A real exception takes `// choice-lint: allow <reason>` on the group's
+first line, or alone on the line above; the reason is required, and an
+escape that suppresses nothing warns. Known hits are listed in
+`clients/choice-lint.toml` as `[[allow]]` entries (`file`, `category`,
+`reason` and, if you can, `values`: an entry with `values` covers only the
+group with exactly those values, so a new list in the same file still
+fails). An entry that no longer matches only warns, so delete it when the
+code goes.

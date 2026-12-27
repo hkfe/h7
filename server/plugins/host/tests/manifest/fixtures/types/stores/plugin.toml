@@ -1,0 +1,17 @@
+schema = 3
+name = "stores"
+version = "0.1.0"
+description = "A test case: a keyed store, list and optional atoms, a nested table"
+
+[settings.limit]
+type = "int"
+default = 10
+optional = true
+
+[storage.stores.runs]
+scope = "folder"
+schema = { id = "string", tags = "string[]", took_ms = "number?", meta = { by = "string", retries = "number[]?", extra = "any" } }
+
+[storage.stores.seen]
+scope = "global"
+schema = "boolean"
