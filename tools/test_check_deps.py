@@ -312,6 +312,10 @@ class RustTest(Base):
                 "server/errors",
                 crate("h7-errors", 'h7-test-support = { path = "../test-support" }\n'),
             ),
+            "test helpers on an internal crate": (
+                "server/test-support",
+                crate("h7-test-support", 'h7-kernel = { path = "../kernel" }\n'),
+            ),
             "outside path": ("server/errors", crate("h7-errors", 'local = { path = "../local" }\n')),
             "server crate": ("server/kernel", crate("h7-kernel", 'h7-core = { path = "../h7-core" }\n')),
         }

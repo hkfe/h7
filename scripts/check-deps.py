@@ -139,6 +139,7 @@ L0: dict[str, tuple[tuple[str, ...], str]] = {
     "h7-config": (("h7-errors",), "settings: every 0.6 crate reads them"),
     "h7-trace": (("h7-errors", "h7-config"), "tracing: every 0.6 crate logs through it"),
     "h7-kernel": ((), "the kernel types: every 0.6 crate builds on them"),
+    "h7-test-support": ((), "dev-only test helpers: every L0 crate's tests may use them"),
 }
 #: R12: what any L0 crate may also use in [dev-dependencies]: test helpers
 #: that hold no product code.
