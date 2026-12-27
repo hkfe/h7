@@ -250,7 +250,7 @@ impl ServicesSystem {
         for task in running.tasks.drain(..) {
             task.abort();
         }
-        let patterns: Vec<AddrPattern> = running.patterns.drain(..).collect();
+        let patterns = std::mem::take(&mut running.patterns);
         if let Some(kernel) = running.kernel.upgrade() {
             for pattern in &patterns {
                 kernel.unregister(pattern);
