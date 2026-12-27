@@ -1,7 +1,7 @@
 //! `h7_errors::Coded` for the runtime's errors: the same text as each
 //! type's own `code()`, as a typed code.
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, INTERNAL};
 
 use crate::hot::SessionError;
 use crate::launch::{DetectError, SpawnError};
@@ -9,8 +9,6 @@ use crate::rate::RateError;
 use crate::record::RecordError;
 use crate::session::{DriverError, EngineError};
 use crate::warm::WarmError;
-
-const INTERNAL: Code = Code::new("h7/internal");
 
 /// The typed form of a code text.
 fn typed(text: &'static str) -> Code {
