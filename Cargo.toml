@@ -30,6 +30,7 @@ members = [
     "server/wire-chaos",
     "server/services/gen",
     "server/services/gen/sample",
+    "server/services/impl/approvals",
     "server/services/impl/config",
     "server/services/impl/exec",
     "server/services/impl/files",
