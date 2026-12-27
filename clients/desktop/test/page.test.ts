@@ -6,6 +6,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import type { Event } from "../src/protocol"
+import { daysOf, timeOf } from "../src/state/timeline"
 import { MockServer } from "./mock"
 import { trustPick } from "./mock_gate"
 import { Clock, openWindow } from "./page"
@@ -680,6 +681,160 @@ test("an agent opened from the page of all goes back to it, on its row and as it
   await w.settle()
   expect([w.has(".agents-page"), w.app.session.viewing]).toEqual([false, undefined])
   expect(w.mock.requests("session.interrupt")).toEqual([])
+})
+
+/** Presses `Table` or `Timeline` on the page of all agents. */
+const views = (w: { all: (selector: string) => { textContent: string; click: () => void; attributes: Map<string, string> }[] }) => (name: string) => w.all(".agents-views button").find((one) => one.textContent === name)!
+
+test("the timeline has the table's rows with a bar for each, inside the line; how one stands is in its words too", async () => {
+  const w = await swarmed(4)
+  const at = Date.now() - 180_000
+  await w.change(1, { started_at: at + 60_000, ended_at: at + 120_000, state: "done", tokens: 4100 })
+  await w.change(2, { started_at: at + 30_000, ended_at: at + 40_000, state: "failed", parent: "a1", result: "no runner" })
+  await w.change(3, { state: "waiting", started_at: at })
+  await w.change(4, { state: "failed", started_at: at + 90_000, ended_at: at + 91_000, result: "stopped" })
+  w.expand()
+  await w.settle()
+  expect([w.has(".time-bar"), w.has('[role="columnheader"]')]).toEqual([false, true])
+  views(w)("Timeline").click()
+  expect([w.has('[role="columnheader"]'), w.text(".time-axis .time-end")]).toEqual([false, "now"])
+  const row = (n: number) => w.row(n, ".agents-row")
+  const words = (n: number) => row(n).attributes.get("aria-label")
+  // By when they began, each under its own.
+  expect(w.all(".agents-row").map((one) => /agent \d/.exec(one.textContent)?.[0])).toEqual(["agent 3", "agent 1", "agent 2", "agent 4"])
+  /** When, as the row says it: over midnight it has the days too. */
+  const ran = (from: number, to: number) => {
+    const day = daysOf(from, from) === daysOf(to, to) ? () => "" : (time: number) => `${daysOf(time, time)} `
+    return `${day(at + from)}${timeOf(at + from)} to ${day(at + to)}${timeOf(at + to)}`
+  }
+  expect(words(3)).toBe(`agent 3, waits for your answer, 3 minutes, since ${timeOf(at)}`)
+  expect(words(1)).toBe(`agent 1, done, 0 of 1 done, 1:00, ${ran(60_000, 120_000)}`)
+  expect(words(2)).toBe(`agent 2, failed, 0:10, ${ran(30_000, 40_000)}`)
+  expect(words(4)).toBe(`agent 4, stopped, 0:01, ${ran(90_000, 91_000)}`)
+  expect(w.all(".time-bar").map((bar) => bar.attributes.get("title"))).toEqual([`Waits for your answer\nsince ${timeOf(at)}`, `${ran(60_000, 120_000)}\n4.1k tokens`, `no runner\n${ran(30_000, 40_000)}`, `Stopped\n${ran(90_000, 91_000)}`])
+  const bars = w.all(".time-bar i").map(({ style }) => [Number(/^min\(([\d.]+)%/.exec(style.left!)![1]), Number.parseFloat(style.width!)] as const)
+  // Three minutes of the 15 that the line shows.
+  expect(bars[0]!.map(Math.round)).toEqual([80, 20])
+  for (const [left, width] of bars) expect(left >= 0 && width >= 0 && left + width <= 100.01).toBe(true)
+  expect(bars[1]!.map(Math.round)).toEqual([87, 7])
+  expect(bars[2]!.map(Math.round)).toEqual([83, 1])
+  // Closed, a swarm's bar and its time are those of all that is in it.
+  w.row(1, ".agents-row").focus()
+  w.press("ArrowLeft")
+  expect(words(1)).toBe(`agent 1, done, 0 of 1 done, 1:30, ${ran(30_000, 120_000)}`)
+  expect(row(1).textContent).toEndWith("1:30")
+})
+
+test("a closed swarm says that one in it waits, and that it still works though the one over them is done", async () => {
+  const w = await swarmed(3)
+  const at = Date.now() - 540_000
+  await w.change(1, { started_at: at, ended_at: at + 60_000, state: "done" })
+  await w.change(2, { started_at: at + 60_000, parent: "a1" })
+  await w.change(3, { started_at: at + 120_000, parent: "a1", state: "waiting" })
+  w.expand()
+  await w.settle()
+  views(w)("Timeline").click()
+  const [from, to] = [at, at + 60_000]
+  const ran = daysOf(from, from) === daysOf(to, to) ? `${timeOf(from)} to ${timeOf(to)}` : `${daysOf(from, from)} ${timeOf(from)} to ${daysOf(to, to)} ${timeOf(to)}`
+  const lead = () => {
+    const bar = w.all(".time-bar")[0]!
+    return { words: w.row(1, ".agents-row").attributes.get("aria-label"), runs: bar.attributes.has("data-running"), waits: bar.attributes.has("data-waits"), title: bar.attributes.get("title") }
+  }
+  expect(lead()).toEqual({ words: `agent 1, done, 0 of 2 done, 1:00, ${ran}`, runs: false, waits: false, title: ran })
+  w.row(1, ".agents-row").focus()
+  w.press("ArrowLeft")
+  expect(lead()).toEqual({ words: `agent 1, done, 0 of 2 done, 1 waits for your answer, 1 still works, 9 minutes, since ${timeOf(at)}`, runs: true, waits: true, title: `1 waits for your answer\n1 still works\nsince ${timeOf(at)}` })
+})
+
+test("the timeline shows the part of the day the user chose, says how many ran before it, and stays so", async () => {
+  const w = await swarmed(3)
+  const at = Date.now() - 30 * 3_600_000
+  await w.change(1, { started_at: at, ended_at: at + 60_000, state: "done" })
+  await w.change(2, { started_at: at + 29 * 3_600_000, ended_at: at + 29 * 3_600_000 + 60_000, state: "done" })
+  await w.change(3, { started_at: at + 30 * 3_600_000 - 60_000 })
+  w.expand()
+  await w.settle()
+  expect(w.has(".agents-ranges")).toBe(false)
+  views(w)("Timeline").click()
+  const rows = () => w.all(".agents-row").map((one) => /agent \d/.exec(one.textContent)![0])
+  const range = (name: string) => w.all(".agents-ranges button").find((one) => one.textContent === name)!
+  const chosen = () => w.all('.agents-ranges [aria-pressed="true"]').map((one) => one.textContent)
+  const steps = () => w.all(".time-step").map((one) => `${one.attributes.get("aria-label")}${one.attributes.has("disabled") ? " (off)" : ""}`)
+  expect([w.all(".agents-ranges button").map((one) => one.textContent), chosen()]).toEqual([["15m", "1h", "6h", "24h"], ["24h"]])
+  expect([rows(), steps()]).toEqual([["agent 2", "agent 3"], ["Earlier: 1 agent", "Later (off)"]])
+  expect(w.text(".time-days")).toContain(daysOf(Date.now(), Date.now()).split(" ")[0]!)
+  range("15m").click()
+  expect([chosen(), rows(), steps()]).toEqual([["15m"], ["agent 3"], ["Earlier: 2 agents", "Later (off)"]])
+  // Over the time in which none ran.
+  w.all(".time-step")[0]!.click()
+  expect([rows(), steps()]).toEqual([["agent 2"], ["Earlier: 1 agent", "Later: 1 agent"]])
+  w.all(".time-step")[0]!.click()
+  expect([rows(), steps()]).toEqual([["agent 1"], ["Earlier (off)", "Later: 2 agents"]])
+  expect(w.text(".time-axis")).not.toContain("now")
+  // One opened from it comes back to it.
+  w.row(1, ".agents-row").click()
+  await w.settle()
+  w.press("Escape")
+  await w.settle()
+  // The mock has it at work again once its page was asked for.
+  await w.change(1, { started_at: at, ended_at: at + 60_000, state: "done" })
+  expect([chosen(), rows()]).toEqual([["15m"], ["agent 1"]])
+  w.all(".time-step")[1]!.click()
+  w.all(".time-step")[1]!.click()
+  expect([rows(), steps()[1], w.text(".time-axis")]).toEqual([["agent 3"], "Later (off)", expect.stringContaining("now")])
+  w.all(".agents-filters button").find((one) => one.textContent.startsWith("Finished"))!.click()
+  expect(w.text(".agents-none")).toMatch(/^None ran from .+ to .+, .+$/)
+})
+
+test("from the table to the timeline and back what is open, the filter and the row of the keys stay, and one opened comes back to it", async () => {
+  const w = await swarmed(4)
+  await w.change(2, { parent: "a1" })
+  await w.change(4, w.done)
+  w.expand()
+  await w.settle()
+  const rows = () => w.all(".agents-row").map((one) => /agent \d/.exec(one.textContent)![0])
+  const stops = () => w.all('.agents-row[tabindex="0"]').map((one) => /agent \d/.exec(one.textContent)![0])
+  const filter = () => w.all('.agents-filters [aria-pressed="true"]').map((one) => one.textContent)
+  w.all(".agents-filters button").find((one) => one.textContent.startsWith("Working"))!.click()
+  w.row(1, ".agents-row").focus()
+  w.press("ArrowLeft")
+  expect(rows()).toEqual(["agent 1", "agent 3"])
+  w.press("ArrowDown")
+  views(w)("Timeline").click()
+  expect([rows(), stops(), filter()]).toEqual([["agent 1", "agent 3"], ["agent 3"], ["Working 3"]])
+  // The same keys.
+  w.row(3, ".agents-row").focus()
+  w.press("Home")
+  w.press("ArrowRight")
+  expect(rows()).toEqual(["agent 1", "agent 2", "agent 3"])
+  w.press("ArrowDown")
+  w.press("Enter")
+  await w.settle()
+  expect(w.app.session.viewing).toBe("a2")
+  w.press("Escape")
+  await w.settle()
+  expect(views(w)("Timeline").attributes.get("aria-pressed")).toBe("true")
+  expect([w.has(".time-bar"), /agent \d/.exec(w.focused().textContent)?.[0]]).toEqual([true, "agent 2"])
+  views(w)("Table").click()
+  expect([w.has(".time-bar"), rows(), stops(), filter()]).toEqual([false, ["agent 1", "agent 2", "agent 3"], ["agent 2"], ["Working 3"]])
+})
+
+test("the timeline goes on with the clock and with agents that come and end, and the keys stay on their row", async () => {
+  const w = await swarmed(3)
+  w.expand()
+  await w.settle()
+  views(w)("Timeline").click()
+  w.row(2, ".agents-row").focus()
+  const kept = w.focused()
+  await w.change(1, w.done)
+  await w.change(5, { started_at: 1 })
+  expect(w.focused()).toBe(kept)
+  w.all(".agents-filters button").find((one) => one.textContent.startsWith("Working"))!.click()
+  w.row(2, ".agents-row").focus()
+  await w.change(2, w.done)
+  expect(w.focused().textContent).toContain("agent 3")
+  w.all(".agents-filters button").find((one) => one.textContent.startsWith("Failed"))!.click()
+  expect([w.text(".agents-none"), w.has(".time-end")]).toEqual(["None failed since your last message", true])
 })
 
 test("the usual mode is an icon alone, another says its name", async () => {
