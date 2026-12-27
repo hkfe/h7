@@ -36,7 +36,7 @@ async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Po
 }
 
 test("the window subscribes where its nodes live", () => {
-  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*"])
+  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "svc/notices/**"])
 })
 
 test("threadOf finds the thread an address is under", () => {
@@ -422,4 +422,51 @@ test("a built-in command's words show in the thread it ran in; /quit and /help a
     [{ kind: "action", name: "quit" }, T1],
     [{ kind: "action", name: "help" }, T1],
   ])
+})
+
+test("/rename, /pin, /unpin and /fork are thread calls, not server commands", async () => {
+  const { server, calls } = await setup()
+  const run = (name: string, args = "") => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args })
+  for (const [name, args] of [["rename", "new name"], ["pin", ""], ["unpin", ""], ["fork", "try b"], ["fork", ""]] as const) {
+    expect(await run(name, args)).toEqual({ handled: true })
+  }
+  expect(calls).toEqual([`rename ${T1} new name`, `pin ${T1} true`, `pin ${T1} false`, `fork ${T1} try b`, `fork ${T1}`])
+})
+
+test("a thread command with no open thread is refused before any call", async () => {
+  const { server, calls } = await setup()
+  const e = await server.request({ type: "command.run", cwd: "/w", name: "pin", args: "" }).catch((x: unknown) => x)
+  expect(e).toBeInstanceOf(ServerError)
+  expect(calls).toEqual([])
+})
+
+test("recent chats show the title and pin their Thread node has now", async () => {
+  const { gw, server, sessions } = await setup({
+    ports: (p) => {
+      p.listChats = async () => [{ id: T1, title: "first words", cwd: "/w", updated_at: 1, pinned: false }]
+    },
+  })
+  gw.set(T1, "Thread", "title", "renamed", T1)
+  gw.set(T1, "Thread", "pinned", true, T1)
+  await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.title === "renamed" && x.pinned)), "the renamed, pinned thread")
+  const { chats } = await server.request({ type: "chats.list", cwd: "/w", scope: "all" })
+  expect(chats.map((c) => [c.title, c.pinned])).toEqual([["renamed", true]])
+})
+
+test("notice.clear clears the newest notice the notices service raised, and only that kind", async () => {
+  const { gw, server, ui, calls } = await setup()
+  const svc = "h7://you/laptop/svc/notices/notice/n1"
+  gw.set(svc, "Notice", "message", "backend crashed")
+  gw.set(`${T1}/notice/n2`, "Notice", "message", "disk almost full", T1)
+  await waitFor(() => ui.filter((m) => m.piece.kind === "notice").length === 2, "both notices")
+  expect(await server.request({ type: "notice.clear" })).toEqual({ cleared: true })
+  expect(calls).toEqual([`clear ${svc}`])
+})
+
+test("notice.clear with no notice the server can clear clears nothing", async () => {
+  const { gw, server, ui, calls } = await setup()
+  gw.set(`${T1}/notice/n2`, "Notice", "message", "disk almost full", T1)
+  await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
+  expect(await server.request({ type: "notice.clear" })).toEqual({ cleared: false })
+  expect(calls).toEqual([])
 })

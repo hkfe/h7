@@ -51,6 +51,14 @@ export interface Ports {
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
+  /** thread.rename; the server refuses an empty title. */
+  rename(thread: string, title: string): Promise<void>
+  /** thread.pin: pins or unpins. */
+  pin(thread: string, pinned: boolean): Promise<void>
+  /** thread.fork: the new thread's address. */
+  fork(thread: string, title?: string): Promise<string>
+  /** notices.clear for a Notice node; false when it is not one the server clears. */
+  clearNotice(address: string): Promise<boolean>
   /** commands.run; a handled command brings what to show (`text`) and what the window does (`action`). */
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRan>
   /** commands.stop; with ifIdle the server stops only when no thread is busy (else h7/command_threads_busy). */

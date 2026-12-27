@@ -88,6 +88,8 @@ export interface Results {
   "view.size": Record<string, never>
   "clipboard.reply": Record<string, never>
   "window.state": Record<string, never>
+  /** Clears the newest notice this window shows that the server can clear. */
+  "notice.clear": { cleared: boolean }
 }
 
 /** An `error` reply. */

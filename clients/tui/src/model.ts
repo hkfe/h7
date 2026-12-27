@@ -34,6 +34,7 @@ export type ClientMessage =
   | { "type": "view.size", id: number, window: number, columns: number, rows: number }
   | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
   | { "type": "window.state", id: number, window: number, focused?: boolean, idle_ms?: number }
+  | { "type": "notice.clear", id: number }
 
 export type ServerMessage =
   | { "type": "ok", id: number, result: unknown }
