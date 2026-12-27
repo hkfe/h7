@@ -105,18 +105,22 @@ pub const KNOWN_DIVERGENCES: &[Divergence] = &[
     },
     // A `serverRequest/resolved` that names another thread. 0.5's driver
     // dropped every notification of another thread, this one too, so the
-    // prompt stayed open. 0.6 does not filter requests by thread
-    // (plan-6a:3414, and `tests/parse.rs::requests_are_not_thread_filtered`),
-    // and since the collaboration agents task (Plan 6A Task 11,
-    // plan-6a:4727, plan-6a:4740: a child thread's request is tagged with
-    // that child) every request is pending in the main mapper, so its
-    // resolution cancels it whichever thread names it
-    // (`tests/collab.rs::a_closed_agents_request_is_still_cancelled_when_codex_resolves_it`).
+    // prompt stayed open. The plan's text says the same of notifications
+    // (plan-6a:3414: "notifications of other threads are dropped. ...
+    // Requests are not filtered"). The 0.6 behaviour comes from the
+    // collaboration agents code (Plan 6A Task 11, plan-6a:4727 and
+    // plan-6a:4740): `src/parse.rs::resolved` runs before the thread
+    // filter, because every request is pending in the main mapper whatever
+    // thread asked. Task 11 speaks of child threads only; 0.6 extends this
+    // to any thread name, an unknown one included, which is safe because
+    // request ids are unique per connection. Layer 1 guards it:
+    // `tests/parse.rs::a_request_is_cancelled_when_its_resolution_names_any_thread`
+    // and `tests/collab.rs::a_closed_agents_request_is_still_cancelled_when_codex_resolves_it`.
     // The harness hands 0.5 the resolution even for another thread, so
     // both sides stay in step, and the outputs must then be equal.
     Divergence {
         id: "resolved-request-of-another-thread",
-        plan: "plan-6a:3414 (requests are not filtered by thread), plan-6a:4727 and plan-6a:4740 (Task 11, collaboration agents: requests of other threads)",
+        plan: "plan-6a:4727 and plan-6a:4740 (Task 11, collaboration agents: every request is pending in the main mapper; `src/parse.rs::resolved` runs before the thread filter), extended to any thread; plan-6a:3414 drops other threads' notifications, which 0.5 did",
         what: "serverRequest/resolved of another thread still cancels the request",
     },
 ];

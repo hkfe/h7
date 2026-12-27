@@ -1590,6 +1590,7 @@ dependencies = [
  "h7-backend",
  "h7-backend-contract",
  "h7-codex",
+ "h7-test-support",
  "proptest",
  "serde",
  "serde_json",

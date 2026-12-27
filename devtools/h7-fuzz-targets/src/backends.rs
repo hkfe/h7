@@ -271,26 +271,56 @@ pub fn check_replies(replies: &[String]) {
     }
 }
 
-/// Every line Claude Code's parser writes itself answers a control
-/// request of the CLI: a `control_response` that names the request.
-pub fn check_control_replies(replies: &[String]) {
-    for reply in replies {
+/// Claude Code's parser answers every control request of the CLI at
+/// once, but `can_use_tool` (H7 answers those later), and writes nothing
+/// else: one `control_response` per request, in the order asked, naming
+/// the request with the id the CLI wrote (the CLI waits for an answer to
+/// that id). A hook callback gets a success or an error, any other
+/// request an error.
+pub fn check_control_replies(lines: &[Line], replies: &[String]) {
+    let asked: Vec<(Value, bool)> = lines
+        .iter()
+        .filter_map(|line| {
+            let Line::Text(text) = line else {
+                return None;
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let value: Value = serde_json::from_str(&lenient(text)).ok()?;
+            if value["type"] != "control_request" {
+                return None;
+            }
+            let subtype = value["request"]["subtype"].as_str().unwrap_or_default();
+            (subtype != "can_use_tool")
+                .then(|| (value["request_id"].clone(), subtype == "hook_callback"))
+        })
+        .collect();
+    assert_eq!(
+        replies.len(),
+        asked.len(),
+        "one answer per control request: asked {asked:?}, answered {replies:?}"
+    );
+    for (reply, (id, hook)) in replies.iter().zip(&asked) {
         let value: Value = match serde_json::from_str(reply) {
             Ok(value) => value,
             Err(e) => panic!("not JSON ({e}): {reply}"),
         };
         assert_eq!(value["type"], "control_response", "not a reply: {reply}");
-        assert!(
-            matches!(
-                value["response"]["subtype"].as_str(),
-                Some("success" | "error")
-            ),
-            "no subtype: {reply}"
+        assert_eq!(
+            &value["response"]["request_id"], id,
+            "the answer names another request: {reply}"
         );
-        assert!(
-            value["response"]["request_id"].is_string(),
-            "no request id: {reply}"
-        );
+        let subtype = value["response"]["subtype"].as_str();
+        if *hook {
+            assert!(
+                matches!(subtype, Some("success" | "error")),
+                "no subtype: {reply}"
+            );
+        } else {
+            assert_eq!(subtype, Some("error"), "not an error answer: {reply}");
+        }
     }
 }
 
@@ -309,16 +339,19 @@ pub fn check_stream<H: LineHandler>(
     mirrors_agents: bool,
     rejects: impl Fn(&str) -> bool,
 ) -> Run {
-    check_stream_with(input, make, mirrors_agents, rejects, check_replies)
+    check_stream_with(input, make, mirrors_agents, rejects, |_, replies| {
+        check_replies(replies)
+    })
 }
 
-/// [`check_stream`] with the check of the lines the parser writes.
+/// [`check_stream`] with the check of the lines the parser writes, given
+/// the stream's lines and those written.
 pub fn check_stream_with<H: LineHandler>(
     input: &Input<'_>,
     make: impl Fn() -> H,
     mirrors_agents: bool,
     rejects: impl Fn(&str) -> bool,
-    check_written: fn(&[String]),
+    check_written: fn(&[Line], &[String]),
 ) -> Run {
     let bytes = input.bytes();
     let max = input.max_line();
@@ -331,7 +364,7 @@ pub fn check_stream_with<H: LineHandler>(
         input.split, input.seed
     );
     check_events(&whole.events, mirrors_agents);
-    check_written(&whole.replies);
+    check_written(&model_lines(&bytes, max), &whole.replies);
     let warned = whole
         .events
         .iter()

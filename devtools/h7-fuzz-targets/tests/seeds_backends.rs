@@ -164,6 +164,9 @@ fn claude_fixtures() -> io::Result<()> {
         br#"{"type":"control_request","request_id":"r1","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{}}}
 {"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback","callback_id":"h7-Nope","input":{}}}
 {"type":"control_request","request_id":"r3","request":{"subtype":"mcp_message","server_name":"x"}}
+{"type":"control_request","request_id":5,"request":{"subtype":"interrupt"}}
+{"type":"control_request","request":{"subtype":"hook_callback","callback_id":"h7-Stop"}}
+{"type":"control_request","request_id":"r4","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}
 {"type":"control_response","response":{"subtype":"error","request_id":"h7-initialize","error":"no"}}
 "#,
         br#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"m1","model":"m","content":[{"type":"text","text":"before its spawn"}]}}

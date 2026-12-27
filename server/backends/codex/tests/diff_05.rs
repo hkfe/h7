@@ -6,8 +6,8 @@
 //! (`diff_05/normalize.rs`); every difference the plan intends is an entry
 //! of `normalize::KNOWN_DIVERGENCES`, anything else fails.
 //!
-//! Not covered: Codex collaboration subagents (Plan 6A Task 11, not on
-//! `core-0.6` yet). Every test here is heavy and runs nightly only
+//! Codex collaboration subagents (Plan 6A Task 11) have no 0.5 oracle:
+//! `tests/collab.rs` covers them. Every test here is heavy and runs nightly only
 //! (`#[ignore = "nightly"]`); the proptest cases follow `PROPTEST_CASES`
 //! (default 32, nightly 20000).
 
@@ -654,16 +654,8 @@ fn a_declined_request_gets_the_05_reply() {
 
 // ---- generated codex-shaped lines ----
 
-/// Layer-1 proptest case count: `PROPTEST_CASES` when set, else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
-
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+    #![proptest_config(h7_test_support::prop::config(32))]
     #[test]
     #[ignore = "nightly"]
     fn generated_codex_lines_match_05(
