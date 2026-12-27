@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use h7_kernel::{Address, LogEntry};
 use h7_plugins_host::derive::{KINDS, PluginDeriver};
-use h7_plugins_host::view_value;
 use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Op, Tx};
@@ -66,11 +65,11 @@ fn the_deriver_has_a_fixed_name() {
 }
 
 #[test]
-fn started_clears_old_views_and_sets_the_node() {
+fn started_clears_the_old_subtree_and_sets_the_node() {
     let mut tree = Tree::default();
-    let view: Address = "h7://you/laptop/plugin/manager/view/main".parse().unwrap();
+    let notice: Address = "h7://you/laptop/plugin/manager/notice/n1".parse().unwrap();
     tree.0
-        .insert((view.to_string(), "title".into()), Value::from("Manager"));
+        .insert((notice.to_string(), "message".into()), Value::from("old"));
     let mut tx = Tx::new(&tree);
     let e = entry(
         "plugins.started",
@@ -93,8 +92,8 @@ fn started_clears_old_views_and_sets_the_node() {
     );
     assert!(
         ops.iter()
-            .all(|op| !matches!(op, Op::Set { addr, .. } if *addr == view)),
-        "the old view is not set again"
+            .all(|op| !matches!(op, Op::Set { addr, .. } if *addr == notice)),
+        "the old notice is not set again"
     );
     assert!(ops.contains(&set("status", Value::from("running"))));
     assert!(ops.contains(&set("version", Value::from("1.2.0"))));
@@ -194,54 +193,6 @@ fn another_kind_is_a_payload_error() {
 }
 
 #[test]
-fn view_values_carry_place_order_and_the_tree() {
-    let tree = serde_json::json!({"t": "text", "p": {"text": "main", "n": 2, "ok": true}, "c": []});
-    let b = view_value::body("status", 10.0, &tree);
-    let dict = b.dict.unwrap().entries;
-    assert_eq!(dict["place"].text.as_deref(), Some("status"));
-    assert_eq!(dict["order"].real, Some(10.0));
-    let t = dict["tree"].dict.as_ref().unwrap();
-    assert_eq!(t.entries["t"].text.as_deref(), Some("text"));
-    let p = t.entries["p"].dict.as_ref().unwrap();
-    assert_eq!(p.entries["n"].int, Some(2));
-    assert_eq!(p.entries["ok"].flag, Some(true));
-    assert!(t.entries["c"].items.as_ref().unwrap().items.is_empty());
-}
-
-#[test]
-fn view_numbers_map_to_int_uint_and_real() {
-    let v = view_value::to_pb(&serde_json::json!([-1, u64::MAX, 1.5, null]));
-    let items = v.items.unwrap().items;
-    assert_eq!(items[0].int, Some(-1));
-    assert_eq!(items[1].uint, Some(u64::MAX));
-    assert_eq!(items[1].int, None);
-    assert_eq!(items[2].real, Some(1.5));
-    assert_eq!(items[3], h7_services_api::pb::tree::Value::default());
-}
-
-#[test]
-fn view_payloads_decode_and_are_deterministic() {
-    use h7_services_api::pb::tree::{ViewRemovedEvent, ViewSetEvent};
-    // Without serde_json's `preserve_order` both maps are already sorted, so
-    // this only bites when a workspace dependency unifies that feature on
-    // (it does in the full workspace via `indexmap`).
-    let a = serde_json::json!({"z": 1, "a": 2, "m": {"y": true, "b": false}});
-    let b = serde_json::json!({"a": 2, "m": {"b": false, "y": true}, "z": 1});
-    let bytes = view_value::view_set("main", "Manager", "status", 10.0, &a);
-    assert_eq!(
-        bytes,
-        view_value::view_set("main", "Manager", "status", 10.0, &b),
-        "key order never changes the hashed log bytes"
-    );
-    let e = ViewSetEvent::decode(bytes.as_slice()).unwrap();
-    assert_eq!(e.surface, "main");
-    assert_eq!(e.title, "Manager");
-    assert_eq!(e.body, Some(view_value::body("status", 10.0, &a)));
-    let r = ViewRemovedEvent::decode(view_value::view_removed("main").as_slice()).unwrap();
-    assert_eq!(r.surface, "main");
-}
-
-#[test]
 fn a_log_that_is_not_a_plugins_is_an_address_error_with_no_ops() {
     let svc: Address = "h7://you/laptop/svc/plugins".parse().unwrap();
     let tree = Tree::default();
@@ -261,57 +212,4 @@ fn a_log_that_is_not_a_plugins_is_an_address_error_with_no_ops() {
         tx.into_ops().is_empty(),
         "svc/plugins' subtree is untouched"
     );
-}
-
-/// A plugin UI node `{t, p, c: [child]}`, `levels` deep, ending in a leaf.
-fn node_tree(levels: u32) -> serde_json::Value {
-    let mut tree = serde_json::json!({"t": "text", "p": {"text": "leaf"}});
-    for _ in 0..levels {
-        tree = serde_json::json!({"t": "box", "p": {}, "c": [tree]});
-    }
-    tree
-}
-
-fn nested_arrays(levels: u32) -> serde_json::Value {
-    let mut tree = serde_json::json!(1);
-    for _ in 0..levels {
-        tree = serde_json::json!([tree]);
-    }
-    tree
-}
-
-#[test]
-fn nesting_counts_prost_decode_levels() {
-    assert_eq!(view_value::nesting(&serde_json::json!("x")), 4);
-    assert_eq!(view_value::nesting(&serde_json::json!([1])), 6);
-    assert_eq!(view_value::nesting(&serde_json::json!({"a": 1})), 7);
-    // leaf {t, p: {..}} is 6; each node level adds 5 (object 3 + array 2).
-    assert_eq!(view_value::nesting(&node_tree(0)), 10);
-    assert_eq!(view_value::nesting(&node_tree(3)), 25);
-}
-
-#[test]
-fn a_view_at_the_nesting_limit_decodes() {
-    use h7_services_api::pb::tree::ViewSetEvent;
-    let exact = nested_arrays(46);
-    assert_eq!(view_value::nesting(&exact), view_value::MAX_NESTING);
-    let bytes = view_value::view_set("main", "Deep", "status", 1.0, &exact);
-    let e = ViewSetEvent::decode(bytes.as_slice()).expect("decodes at the limit");
-    assert_eq!(e.body, Some(view_value::body("status", 1.0, &exact)));
-
-    let deepest_nodes = node_tree(17);
-    assert!(view_value::nesting(&deepest_nodes) <= view_value::MAX_NESTING);
-    let bytes = view_value::view_set("main", "Deep", "status", 1.0, &deepest_nodes);
-    ViewSetEvent::decode(bytes.as_slice()).expect("a 17-level node tree decodes");
-}
-
-#[test]
-fn a_view_past_the_nesting_limit_is_reported() {
-    use h7_services_api::pb::tree::ViewSetEvent;
-    assert!(view_value::nesting(&node_tree(18)) > view_value::MAX_NESTING);
-    assert!(view_value::nesting(&nested_arrays(47)) > view_value::MAX_NESTING);
-    // What the check prevents: far enough past it, the reader cannot decode.
-    let too_deep = nested_arrays(60);
-    let bytes = view_value::view_set("main", "Deep", "status", 1.0, &too_deep);
-    assert!(ViewSetEvent::decode(bytes.as_slice()).is_err());
 }
