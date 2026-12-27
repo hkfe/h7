@@ -115,6 +115,7 @@ export function crateParts(crates: Crate[]): Part[] {
       if (sibling) texts = own.get(sibling.id)!
       else if (offersMit(licence)) texts = [mit(crate.authors.join(", ") || `the authors of ${crate.name}`)]
       else if (licence === "MPL-2.0") texts = [mplFrom(own)]
+      else if (offersApache(licence) && apacheFrom(own) !== undefined) texts = [apacheFrom(own)!]
       else throw new Error(`${crate.name} ${crate.version} (${licence}) comes without a licence text: add one to scripts/notices.ts`)
     }
     return { name: `${crate.name} ${crate.version}`, licence, source: `https://crates.io/crates/${crate.name}/${crate.version}`, texts }
@@ -128,6 +129,20 @@ function mplFrom(own: Map<string, string[]>): string {
     if (text) return text
   }
   throw new Error("no crate brings the text of the MPL 2.0: add it to scripts/notices.ts")
+}
+
+/** Whether `licence` lets us take the Apache 2.0 licence alone. */
+export function offersApache(licence: string): boolean {
+  return !/\bAND\b/i.test(licence) && licence.split(/\s+OR\s+|\s*\/\s*/i).includes("Apache-2.0")
+}
+
+/** The Apache 2.0 licence names no holder either: its text is the same in every crate. */
+function apacheFrom(own: Map<string, string[]>): string | undefined {
+  for (const texts of own.values()) {
+    const text = texts.find((text) => /^Apache License\s+Version 2\.0, January 2004/.test(text))
+    if (text) return text
+  }
+  return undefined
 }
 
 interface Lock {
