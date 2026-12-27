@@ -972,8 +972,8 @@ declare extern type Input with
 	--- come. A key H7 reserves is never given to a plugin,
 	--- whatever its tier. In every mode those are
 	--- ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v,
-	--- ctrl+w and ctrl+up/down/home/end; outside the plugin's own surface
-	--- also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
+	--- alt+m, alt+e, alt+p, alt+s, ctrl+w and ctrl+up/down/home/end;
+	--- outside the plugin's own surface also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
 	--- home, end, pageup, pagedown, backspace, delete and every plain
 	--- character ("j", "?"). That key is dropped from the binding (its
 	--- Binding.Keys leaves it out), its Conflicts lists "h7",

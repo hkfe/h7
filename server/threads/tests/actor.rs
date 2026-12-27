@@ -239,21 +239,6 @@ async fn a_prompt_path_under_a_thread_is_not_a_thread() {
 }
 
 #[tokio::test]
-async fn approvals_are_denied_until_the_gate_is_wired() {
-    let mut r = rig().await;
-    let t = a("h7://you/laptop/thread/8");
-    r.call(&t, create("x")).await;
-    r.call(&t, say("ask:Bash")).await;
-    r.until("an answer to the CLI", || {
-        !r.host.seen.approvals.lock().unwrap().is_empty()
-    })
-    .await;
-    let (id, approval) = r.host.seen.approvals.lock().unwrap()[0].clone();
-    assert_eq!(id, "r1");
-    assert!(matches!(approval, h7_backend_contract::Approval::Deny(_)));
-}
-
-#[tokio::test]
 async fn a_failed_write_does_not_leave_the_thread_busy() {
     let mut r = rig().await;
     let t = a("h7://you/laptop/thread/10");

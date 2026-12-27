@@ -293,20 +293,8 @@ fn run_model(cap: usize, ops: &[Op]) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// Layer-1 case count: `PROPTEST_CASES` when set, else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
-
 proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: cases(32),
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     fn prompt_book_matches_the_model(cap in 1usize..5, ops in prop::collection::vec(op(), 1..120)) {

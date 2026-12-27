@@ -29,7 +29,6 @@ use std::collections::HashSet;
 
 use h7_backend_contract::LineBuffer;
 use proptest::prelude::*;
-use proptest::test_runner::RngSeed;
 use serde_json::{Value, json};
 
 use canon::KNOWN_DIVERGENCES;
@@ -38,29 +37,6 @@ use harness::{
     lines, mapper_diff, out_types, stream_diff, update_line,
 };
 use mutate::{Order, Seg};
-
-/// Layer-1 proptest case count: `PROPTEST_CASES` when set, else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
-
-/// A fixed seed unless `PROPTEST_RNG_SEED` names one; `cases(32)` cases
-/// (nightly sets `PROPTEST_CASES`).
-fn config() -> ProptestConfig {
-    let base = ProptestConfig::with_cases(cases(32));
-    let rng_seed = match base.rng_seed {
-        RngSeed::Random => RngSeed::Fixed(5),
-        seed => seed,
-    };
-    ProptestConfig {
-        rng_seed,
-        failure_persistence: None,
-        ..base
-    }
-}
 
 /// `lines` with line `at` replaced by `with` (left out if `None`).
 fn replaced(lines: &[String], at: usize, with: Option<String>) -> Vec<String> {
@@ -516,7 +492,7 @@ fn mutation(lines: &[String], at: usize, op: u8, pick: usize) -> Vec<String> {
 }
 
 proptest! {
-    #![proptest_config(config())]
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     #[ignore = "nightly"]

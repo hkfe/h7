@@ -86,15 +86,17 @@ fn a_looser_child_is_refused_not_tightened() {
 
 #[test]
 fn within_is_the_one_never_looser_rule() {
-    assert_eq!(Level::I1.within(Level::I1), Ok(()));
-    assert_eq!(Level::I3.within(Level::I1), Ok(()));
-    assert_eq!(
-        Level::I0.within(Level::I2),
-        Err(IsolationError::Looser {
-            parent: Level::I2,
-            asked: Level::I0
-        })
-    );
+    // All 25 pairs: only a looser child is refused.
+    for parent in Level::ALL {
+        for asked in Level::ALL {
+            let want = if asked < parent {
+                Err(IsolationError::Looser { parent, asked })
+            } else {
+                Ok(())
+            };
+            assert_eq!(asked.within(parent), want, "{asked} within {parent}");
+        }
+    }
 }
 
 #[test]

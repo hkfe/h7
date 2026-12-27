@@ -19,6 +19,8 @@
 //   backspace widens the filter; enter picks; esc closes.
 // - form: up, down and the page keys move; enter changes the selected option
 //   (or keeps what was typed or picked); esc drops an edit or closes;
+//   with unsaved edits, esc or ctrl+c asks first and the second one closes
+//   (any other key keeps the form);
 //   ctrl+r puts back the server's value; ctrl+s saves.
 
 import {
@@ -35,7 +37,9 @@ import {
   type Refusal,
   type Selection,
   saveSettings,
+  type SelectCatalog,
   selectOptions,
+  type SettingsCatalog,
   type Warnings,
 } from "@h7/client"
 
@@ -50,8 +54,12 @@ export type OptionStep = { kind: "none" } | { kind: "close" } | { kind: "pick"; 
 const NONE: OptionStep = { kind: "none" }
 const CLOSE: OptionStep = { kind: "close" }
 
-/** The catalog calls a save needs (the generated CatalogClient). */
-export type SaveCatalog = Parameters<typeof saveSettings>[1]
+/**
+ * The catalog calls a save needs: `set` for settings, `select` for a
+ * thread form. The generated CatalogClient has both; the App gives an
+ * adapter over its port.
+ */
+export type SaveCatalog = SettingsCatalog & SelectCatalog
 
 /** Up, down and the page keys as a move; undefined for any other key. */
 function move(key: Key, page: number): number | undefined {
@@ -175,6 +183,11 @@ export class SettingsForm {
   readonly form: OptionForm
   /** The last refusal, with the server's reason when it sent one; cleared by the next key. */
   refusal: Refusal | undefined
+  /**
+   * Esc or ctrl+c came with unsaved edits: the form asks before it drops
+   * them. The next esc or ctrl+c closes; any other key keeps the form.
+   */
+  asking = false
   private readonly thread: string | undefined
   private readonly page: number
 
@@ -193,10 +206,30 @@ export class SettingsForm {
     return this.thread === undefined ? saveSettings(this.form, catalog) : selectOptions(this.thread, this.form.changes(), catalog, this.form)
   }
 
+  /** Unsaved edits: changes not sent yet, or a field still open. */
+  dirty(): boolean {
+    return this.form.changes().length > 0 || this.form.editing !== undefined || this.form.picking !== undefined
+  }
+
+  /**
+   * Ctrl+c, or esc with no field open: close, but with unsaved edits ask
+   * first (`asking`), so typed values are not lost by one key.
+   */
+  close(): OptionStep {
+    this.refusal = undefined
+    if (this.asking || !this.dirty()) return CLOSE
+    this.asking = true
+    return NONE
+  }
+
   key(key: Key): OptionStep {
     this.refusal = undefined
     const form = this.form
     const open = form.editing !== undefined || form.picking !== undefined
+    if (this.asking) {
+      if (key.name === "escape") return this.close()
+      this.asking = false
+    }
     if (key.ctrl && key.name === "char" && key.char === "s" && !open) return form.changes().length === 0 ? NONE : { kind: "save" }
     if (key.ctrl && key.name === "char" && key.char === "r" && !open) {
       form.reset()
@@ -209,7 +242,7 @@ export class SettingsForm {
       return NONE
     }
     if (key.name === "escape") {
-      if (!open) return CLOSE
+      if (!open) return this.close()
       form.cancel()
       return NONE
     }
