@@ -121,3 +121,26 @@ write a seed corpus for each target to `seeds/wire_<name>/`:
 cargo test -p h7-fuzz-targets --test seeds_wire -- --ignored
 cargo +nightly fuzz run wire_<name> devtools/fuzz/seeds/wire_<name> --fuzz-dir devtools/fuzz
 ```
+
+## h7-services-gen
+
+`services_gen_grammar` (field types, rates, error-message placeholders),
+`services_gen_schema` (one schema file as TOML through lower, validate,
+lock and every emitter: a schema that validates must generate) and
+`services_gen_lock` (`fields.lock` text) include
+`server/services/gen/fuzz/checks.rs`. h7-services-gen's
+`tests/gen_props.rs` includes the same file and runs every check at a
+low case count on each PR (the whole-pipeline properties on generated
+schemas run only at night). `tests/seeds_services_gen.rs` writes the
+seeds from the sample schema, its `fields.lock` and a few grammar
+strings:
+
+```
+cargo test -p h7-fuzz-targets --test seeds_services_gen -- --ignored
+cargo +nightly fuzz run services_gen_schema devtools/fuzz/seeds/services_gen_schema --fuzz-dir devtools/fuzz
+```
+
+The nightly fuzz rotation picks the three targets up from the `[[bin]]`
+list like any other. For a crash, fix the bug and add a test for the
+rule it broke (a row in `tests/validate.rs`, `tests/ir.rs` or
+`tests/lock.rs`), not a replay of the crashing input.

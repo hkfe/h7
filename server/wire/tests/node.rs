@@ -386,3 +386,42 @@ async fn connections_past_the_handshake_limit_are_dropped() {
     na.shutdown().await;
     nb.shutdown().await;
 }
+
+/// A node whose `on_link_down` hook reports each peer it was told about.
+fn node_told(name: &str, mem: &Arc<MemTransport>) -> (WireNode, mpsc::UnboundedReceiver<Address>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let n = node(name, mem, Collect::new(), |c| {
+        c.on_link_down = Some(Arc::new(move |p: &Peer| {
+            let _ = tx.send(p.addr.clone());
+        }))
+    });
+    (n, rx)
+}
+
+#[tokio::test]
+async fn a_link_closed_by_the_peer_tells_the_owner() {
+    let mem = Arc::new(MemTransport::new(64));
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let (nb, mut told) = node_told("b", &mem);
+    let ep = nb.listen("mem:b").await.unwrap();
+    na.connect(&ep).await.unwrap();
+    na.shutdown().await;
+    assert_eq!(told.recv().await, Some(a("h7://o/a")));
+    nb.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_severed_link_tells_the_owner() {
+    let mem = Arc::new(MemTransport::new(64));
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let (nb, mut told) = node_told("b", &mem);
+    let ep = nb.listen("mem:b").await.unwrap();
+    na.connect(&ep).await.unwrap();
+    // The accepting side learns the peer a moment after the handshake.
+    while !nb.sever(&a("h7://o/a")) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(told.recv().await, Some(a("h7://o/a")));
+    na.shutdown().await;
+    nb.shutdown().await;
+}

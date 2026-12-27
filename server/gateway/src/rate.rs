@@ -43,6 +43,36 @@ impl Rate {
     }
 }
 
+/// A `governor` clock on tokio's time: real monotonic time in the server,
+/// the paused clock in tests, so a session's limits and its timers agree.
+#[derive(Clone, Copy, Debug)]
+pub struct TokioClock {
+    start: tokio::time::Instant,
+}
+
+impl TokioClock {
+    /// A clock that counts from now.
+    pub fn new() -> TokioClock {
+        TokioClock {
+            start: tokio::time::Instant::now(),
+        }
+    }
+}
+
+impl Default for TokioClock {
+    fn default() -> TokioClock {
+        TokioClock::new()
+    }
+}
+
+impl Clock for TokioClock {
+    type Instant = Duration;
+
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
 /// One GCRA limiter for one remote, reading time from `C`.
 pub struct Limiter<C: Clock = DefaultClock> {
     rate: Rate,

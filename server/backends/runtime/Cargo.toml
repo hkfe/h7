@@ -10,6 +10,7 @@ publish = false
 blake3.workspace = true
 bytes.workspace = true
 h7-backend-contract = { path = "../contract" }
+h7-errors = { path = "../../errors" }
 h7-kernel = { path = "../../kernel" }
 governor.workspace = true
 h7-warden = { path = "../../warden", features = ["tokio"] }
@@ -30,7 +31,6 @@ test-util = []
 
 [dev-dependencies]
 h7-backend-runtime = { path = ".", features = ["test-util"] }
-h7-errors = { path = "../../errors" }
 # The real store behind the kernel seam (tests/real_store.rs); never a normal dependency.
 h7-store = { path = "../../store" }
 tempfile.workspace = true

@@ -1,7 +1,6 @@
 //! `plugins.started` / `plugins.stopped` in a plugin's log become its
 //! `Plugin` node (decision 8). Both first remove the plugin's subtree, so
-//! views of a past incarnation never linger; the view nodes themselves come
-//! from Plan 8's `tree.view_set` deriver.
+//! nodes of a past incarnation never linger.
 
 use h7_kernel::{Address, LogEntry};
 use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};

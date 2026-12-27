@@ -279,6 +279,46 @@ fn drop_thread_removes_what_only_the_thread_set() {
     );
 }
 
+fn pos(seq: u64) -> Mark {
+    Mark {
+        seq,
+        hash: Hash([seq as u8; 32]),
+    }
+}
+
+/// `drop_head` is the highest position seq a thread had when `drop_thread`
+/// ran, 0 if it never ran.
+#[test]
+fn drop_head_is_the_highest_position_a_drop_replaced() {
+    for (case, drops, want) in [
+        ("before any drop", &[][..], 0),
+        ("the position at the drop", &[5][..], 5),
+        ("the max over two drops", &[7, 3][..], 7),
+    ] {
+        let mut t = StateTree::new(types());
+        for &seq in drops {
+            t.set_position(&a(T1), pos(seq));
+            t.drop_thread(&a(T1));
+            t.clear_position(&a(T1));
+        }
+        assert_eq!(t.drop_head(&a(T1)), want, "{case}");
+        assert_eq!(t.drop_head(&a(T2)), 0, "{case}: another thread");
+    }
+}
+
+/// A restart forgets drop heads: `from_image` raises the floor to the
+/// position instead, which turns every older resume fresh.
+#[test]
+fn a_restart_forgets_drop_heads_and_the_floor_covers_them() {
+    let mut t = StateTree::new(types());
+    t.set_position(&a(T1), pos(5));
+    t.drop_thread(&a(T1));
+    t.set_position(&a(T1), pos(2));
+    let (back, _) = StateTree::from_image(types(), &t.image(1), 16);
+    assert_eq!(back.drop_head(&a(T1)), 0);
+    assert_eq!(back.floor(&a(T1)), 2);
+}
+
 #[test]
 fn from_image_raises_floors_to_positions() {
     let mut t = StateTree::new(types());

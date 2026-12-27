@@ -1543,6 +1543,7 @@ dependencies = [
  "h7-acp",
  "h7-backend",
  "h7-backend-contract",
+ "h7-test-support",
  "proptest",
  "serde_json",
 ]
@@ -1569,8 +1570,10 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
+ "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
+ "h7-claude",
  "h7-test-support",
  "loom",
  "proptest",
@@ -1757,6 +1760,7 @@ dependencies = [
  "h7-core",
  "h7-kernel",
  "h7-lua",
+ "h7-services-gen",
  "h7-wire",
  "prost",
  "serde",
@@ -1772,11 +1776,13 @@ dependencies = [
  "bytes",
  "governor",
  "h7-errors",
+ "h7-gateway",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
  "h7-services-gen",
  "h7-statetree",
+ "h7-test-support",
  "h7-warden",
  "proptest",
  "prost",
@@ -1915,6 +1921,7 @@ dependencies = [
  "h7-plugins-runtime",
  "h7-services-api",
  "h7-statetree",
+ "h7-store",
  "prost",
  "regex-lite",
  "ring",
@@ -2057,9 +2064,11 @@ dependencies = [
 name = "h7-services-gen"
 version = "0.5.0"
 dependencies = [
+ "h7-test-support",
  "heck",
  "miette",
  "prettyplease 0.2.37",
+ "proptest",
  "prost",
  "prost-build",
  "prost-types",

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { H7Error } from "@h7/client"
 import { FakeGateway } from "@h7/client/testing"
 
-import type { EventMessage, SessionsChangedMessage, UiMessage, ViewMessage } from "../src/connection/port"
+import type { EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
@@ -28,13 +28,11 @@ async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Po
   closers.push(() => server.close())
   const events: EventMessage[] = []
   const ui: UiMessage[] = []
-  const views: ViewMessage[] = []
   const sessions: SessionsChangedMessage[] = []
   server.onEvent((m) => events.push(m))
   server.onUi((m) => ui.push(m))
-  server.onView?.((m) => views.push(m))
   server.onSessions?.((m) => sessions.push(m))
-  return { gw, client, server, ports, calls, events, ui, views, sessions }
+  return { gw, client, server, ports, calls, events, ui, sessions }
 }
 
 test("the window subscribes where its nodes live", () => {
@@ -102,31 +100,22 @@ test("a prompt is a pick; ui.reply answers it with the chosen choice; then it is
   await waitFor(() => ui.some((m) => m.piece.kind === "answered"), "the answered piece")
 })
 
-test("notices, views and live deltas", async () => {
-  const { gw, ports, ui, views, events } = await setup()
+test("notices and live deltas", async () => {
+  const { gw, ports, ui, events } = await setup()
   gw.set(`${T1}/notice/n1`, "Notice", "level", "warn", T1)
   gw.set(`${T1}/notice/n1`, "Notice", "message", "disk almost full", T1)
   await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
   const notice = ui.find((m) => m.piece.kind === "notice")!.piece
   expect(notice).toMatchObject({ kind: "notice", level: "warn" })
-  const v = `${T1}/view/side`
-  gw.set(v, "View", "body", { surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "hi" } } }, T1)
-  await waitFor(() => views.some((m) => m.type === "view.mount"), "the mount")
-  expect(views[0]).toMatchObject({ type: "view.mount", view: v, surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "hi" } } })
-  gw.remove(v, "View")
-  await waitFor(() => views.some((m) => m.type === "view.unmount"), "the unmount")
   ports.delta({ thread: T1, kind: "text", text: "par" })
   expect(events.at(-1)).toEqual({ type: "event", session_id: T1, seq: 0, event: { kind: "text_delta", text: "par" } })
 })
 
-test("nodes outside thread/** reach the window: other clients, plugin views, node notices", async () => {
-  const { gw, server, ui, views, sessions } = await setup()
+test("nodes outside thread/** reach the window: other clients and node notices", async () => {
+  const { gw, server, ui, sessions } = await setup()
   gw.set(T1, "Thread", "title", "one", T1)
   await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.title === "one")), "the thread")
   gw.set("h7://you/laptop/client/desk-2", "Presence", "focus", T1)
-  const v = "h7://you/laptop/plugin/todo/view/side"
-  gw.set(v, "View", "body", { surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "todo" } } })
-  await waitFor(() => views.some((m) => m.type === "view.mount" && m.view === v), "the plugin view")
   gw.set("h7://you/laptop/notice/n9", "Notice", "code", "h7/plugin_error")
   gw.set("h7://you/laptop/notice/n9", "Notice", "message", "manager stopped")
   await waitFor(() => ui.some((m) => m.piece.kind === "notice" && m.ui_id === "h7://you/laptop/notice/n9"), "the node notice")
