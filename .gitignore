@@ -33,3 +33,6 @@ __pycache__/
 /spike/target/
 # Written by vercel link and vercel pull
 /.vercel/
+# Sanitizer builds (devtools/sanitizers/run.sh)
+/target-asan*/
+/target-tsan*/

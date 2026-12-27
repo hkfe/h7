@@ -1,99 +1,130 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_services_api::{pb, registry, rt};
+use h7_services_api::registry;
+use h7_services_api::rt::{self, Isolation, Workspace};
 
 fn method(key: &str, name: &str) -> &'static rt::MethodInfo {
     registry::method(key, name).unwrap_or_else(|| panic!("{key}.{name} missing"))
 }
 
 #[test]
-fn file_calls_name_their_workspace_access() {
-    for read in ["read", "read_text", "exists", "list", "stat"] {
-        let m = method("files", read);
-        assert_eq!(m.requires.tool, "files:read", "{read}");
-        assert!(
-            matches!(m.requires.workspace, rt::Workspace::Read),
-            "{read}"
-        );
-    }
-    for write in ["write", "remove"] {
-        let m = method("files", write);
-        assert_eq!(m.requires.tool, "files:write", "{write}");
-        assert!(
-            matches!(m.requires.workspace, rt::Workspace::Write),
-            "{write}"
-        );
-    }
-}
-
-#[test]
-fn workspace_open_is_for_trusted_callers_only() {
-    let open = method("workspace", "open");
-    assert!(matches!(open.requires.isolation, rt::Isolation::I0));
-    assert!(matches!(
-        method("workspace", "describe").requires.workspace,
-        rt::Workspace::Read
-    ));
-    let inside = method("workspace", "inside");
-    assert_eq!(inside.requires.tool, "workspace:read");
-    assert!(matches!(inside.requires.workspace, rt::Workspace::None));
-    let list = method("workspace", "list");
-    assert_eq!(list.requires.tool, "workspace:read");
-    assert!(
-        matches!(list.requires.isolation, rt::Isolation::I0),
-        "every workspace root lies outside an I1 folder jail"
-    );
-}
-
-#[test]
-fn git_reads_watch_and_writes() {
-    assert!(method("git", "watch").stream);
-    assert_eq!(method("git", "status").requires.tool, "git:read");
-    for w in [
-        "add_worktree",
-        "remove_worktree",
-        "prune_worktrees",
-        "delete_branch",
-        "fetch",
+fn capability_calls_need_their_tool_grant() {
+    for (key, call, tool) in [
+        ("files", "read", "files:read"),
+        ("files", "read_text", "files:read"),
+        ("files", "exists", "files:read"),
+        ("files", "list", "files:read"),
+        ("files", "stat", "files:read"),
+        ("files", "write", "files:write"),
+        ("files", "remove", "files:write"),
+        ("workspace", "inside", "workspace:read"),
+        ("workspace", "list", "workspace:read"),
+        ("git", "status", "git:read"),
+        ("git", "add_worktree", "git:write"),
+        ("git", "remove_worktree", "git:write"),
+        ("git", "prune_worktrees", "git:write"),
+        ("git", "delete_branch", "git:write"),
+        ("git", "fetch", "git:write"),
+        ("exec", "run", "exec:run"),
+        ("exec", "has", "exec:run"),
+        ("net", "request", "net:request"),
     ] {
-        let m = method("git", w);
-        assert_eq!(m.requires.tool, "git:write", "{w}");
-        assert!(matches!(m.requires.workspace, rt::Workspace::Write), "{w}");
+        assert_eq!(method(key, call).requires.tool, tool, "{key}.{call}");
     }
 }
 
 #[test]
-fn git_calls_that_run_repo_configured_programs_are_trusted_only() {
-    // add_worktree checks files out (smudge filters); fetch runs credential
-    // helpers and ssh. The repository's config can name any program.
-    for w in ["add_worktree", "fetch"] {
-        assert!(
-            matches!(method("git", w).requires.isolation, rt::Isolation::I0),
-            "git.{w} runs programs the repository's config names"
+fn capability_calls_name_their_workspace_access() {
+    for (key, call, workspace) in [
+        ("files", "read", Workspace::Read),
+        ("files", "read_text", Workspace::Read),
+        ("files", "exists", Workspace::Read),
+        ("files", "list", Workspace::Read),
+        ("files", "stat", Workspace::Read),
+        ("files", "write", Workspace::Write),
+        ("files", "remove", Workspace::Write),
+        ("workspace", "describe", Workspace::Read),
+        ("workspace", "inside", Workspace::None),
+        ("git", "add_worktree", Workspace::Write),
+        ("git", "remove_worktree", Workspace::Write),
+        ("git", "prune_worktrees", Workspace::Write),
+        ("git", "delete_branch", Workspace::Write),
+        ("git", "fetch", Workspace::Write),
+        ("exec", "run", Workspace::Write),
+        ("net", "request", Workspace::None),
+    ] {
+        assert_eq!(
+            method(key, call).requires.workspace,
+            workspace,
+            "{key}.{call}"
         );
     }
 }
 
 #[test]
-fn exec_and_net() {
-    let run = method("exec", "run");
-    assert_eq!(run.requires.tool, "exec:run");
-    assert!(matches!(run.requires.workspace, rt::Workspace::Write));
-    assert!(
-        matches!(run.requires.isolation, rt::Isolation::I0),
-        "a program escapes the I1 folder jail"
-    );
-    let has = method("exec", "has");
-    assert_eq!(has.requires.tool, "exec:run");
-    assert!(matches!(has.requires.isolation, rt::Isolation::I0));
-    let req = method("net", "request");
-    assert_eq!(req.requires.tool, "net:request");
-    assert!(matches!(req.requires.workspace, rt::Workspace::None));
-    assert!(matches!(req.requires.isolation, rt::Isolation::I4));
+fn capability_calls_need_their_isolation_level() {
+    for (key, call, isolation, why) in [
+        (
+            "workspace",
+            "open",
+            Isolation::I0,
+            "it names any folder as a workspace",
+        ),
+        (
+            "workspace",
+            "list",
+            Isolation::I0,
+            "every workspace root lies outside an I1 folder jail",
+        ),
+        // add_worktree checks files out (smudge filters); fetch runs
+        // credential helpers and ssh. The repository's config can name any
+        // program.
+        (
+            "git",
+            "add_worktree",
+            Isolation::I0,
+            "it runs programs the repository's config names",
+        ),
+        (
+            "git",
+            "fetch",
+            Isolation::I0,
+            "it runs programs the repository's config names",
+        ),
+        (
+            "exec",
+            "run",
+            Isolation::I0,
+            "a program escapes the I1 folder jail",
+        ),
+        (
+            "exec",
+            "has",
+            Isolation::I0,
+            "an I1 caller can never run a program, so it has no reason to probe PATH",
+        ),
+        (
+            "net",
+            "request",
+            Isolation::I4,
+            "every isolation level may make a request",
+        ),
+    ] {
+        assert_eq!(
+            method(key, call).requires.isolation,
+            isolation,
+            "{key}.{call}: {why}"
+        );
+    }
 }
 
 #[test]
-fn declared_errors_and_types() {
+fn git_watch_is_a_stream() {
+    assert!(method("git", "watch").stream);
+}
+
+#[test]
+fn declared_errors_are_registered_with_a_plain_next_step() {
     for code in [
         "h7/files_not_found",
         "h7/files_is_dir",
@@ -117,35 +148,4 @@ fn declared_errors_and_types() {
         // `next` is shown as written: a brace would reach the user literally.
         assert!(!e.next.contains('{'), "{code} next: {}", e.next);
     }
-    let e = pb::files::DirEntry {
-        name: "a".into(),
-        dir: false,
-        size: 1,
-        modified_ms: 2,
-    };
-    assert_eq!(e.size, 1);
-    let s = pb::git::GitStatus {
-        branch: Some("main".into()),
-        ahead: 0,
-        behind: 0,
-        staged: 0,
-        unstaged: 0,
-        untracked: 0,
-        conflicted: 0,
-        detached: false,
-    };
-    assert!(!s.detached);
-    let w = pb::git::Worktree {
-        path: "/r".into(),
-        branch: None,
-        head: None,
-        bare: true,
-        locked: false,
-    };
-    assert!(w.head.is_none(), "a bare or unborn worktree has no head");
-    let h = pb::net::Header {
-        name: "accept".into(),
-        value: "*/*".into(),
-    };
-    assert_eq!(h.name, "accept");
 }
