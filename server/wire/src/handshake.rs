@@ -61,8 +61,16 @@ pub struct LocalHello {
     pub addr: Address,
     pub node: Address,
     pub key: Arc<Keypair>,
+    /// The features this side offers. A node's welcome sends the whole
+    /// list, so capabilities need no wire change: the gateway's client
+    /// acceptor appends the generated `CAPABILITIES` (one `<service>.v<n>`
+    /// per service) to these, and a client reads them from
+    /// `Peer::offered`.
     pub features: Vec<String>,
     pub required: Vec<String>,
+    /// The ProtoWire versions this side speaks, `(MIN_VER, MAX_VER)` unless
+    /// a test stands in for an older or newer build.
+    pub versions: (u32, u32),
 }
 
 impl LocalHello {
@@ -74,6 +82,7 @@ impl LocalHello {
             key,
             features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
             required: Vec::new(),
+            versions: (MIN_VER, MAX_VER),
         }
     }
 
@@ -94,7 +103,12 @@ pub struct Peer {
     pub node: Address,
     pub key: PublicKey,
     pub ver: u32,
+    /// The features both sides offer: what the link may use.
     pub features: BTreeSet<String>,
+    /// Every feature the peer listed, known here or not. A client reads the
+    /// server's capabilities (`<service>.v<n>`) from this and shows only
+    /// what is listed.
+    pub offered: BTreeSet<String>,
 }
 
 impl Peer {
@@ -120,13 +134,87 @@ impl Peer {
 /// be pure (no audit entry, no pairing) and is not an authentication event.
 pub type Admit<'a> = &'a (dyn Fn(&Peer) -> bool + Send + Sync);
 
+/// The version a node-to-node link runs: the highest both ranges share.
 pub fn pick_version(ours: (u32, u32), theirs: (u32, u32)) -> Result<u32, WireError> {
     let lo = ours.0.max(theirs.0);
     let hi = ours.1.min(theirs.1);
     if lo <= hi {
         Ok(hi)
     } else {
-        Err(WireError::Version { ours, theirs })
+        Err(WireError::Version {
+            ours,
+            theirs,
+            client: None,
+            said: None,
+        })
+    }
+}
+
+/// The version a client link runs, decided by the node (`ours`). A client
+/// must speak exactly the node's newest version: its max equals ours. Any
+/// other client is refused, never downgraded, and the error names the side
+/// to upgrade. A client range with min above max is a bad hello
+/// (`h7/wire_handshake`): it names no version, so neither side is older.
+pub fn client_version(ours: (u32, u32), theirs: (u32, u32)) -> Result<u32, WireError> {
+    if theirs.0 > theirs.1 {
+        return Err(unexpected("a version range with min at most max"));
+    }
+    if theirs.1 == ours.1 && ours.0 <= ours.1 {
+        Ok(ours.1)
+    } else {
+        Err(WireError::Version {
+            ours,
+            theirs,
+            client: Some(Side::Remote),
+            said: None,
+        })
+    }
+}
+
+/// A version refusal's detail: both ranges, the refuser's first.
+fn version_detail(ours: (u32, u32), theirs: (u32, u32)) -> String {
+    format!(
+        "ours={}-{};theirs={}-{}",
+        ours.0, ours.1, theirs.0, theirs.1
+    )
+}
+
+/// A ProtoWire version range, `(min, max)`.
+type Range = (u32, u32);
+
+fn parse_range(s: &str) -> Option<Range> {
+    let (a, b) = s.split_once('-')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+/// The sentence a version refusal carries for the refused side
+/// (`Refusal.message`): this side's error, told from the peer's side. The
+/// refuser writes the wording, so a client shows it as it came and older
+/// clients get newer advice without an upgrade.
+fn version_message_for_peer(ours: (u32, u32), theirs: (u32, u32), client: Option<Side>) -> String {
+    let flip = |s: Side| match s {
+        Side::Local => Side::Remote,
+        Side::Remote => Side::Local,
+    };
+    WireError::Version {
+        ours: theirs,
+        theirs: ours,
+        client: client.map(flip),
+        said: None,
+    }
+    .to_string()
+}
+
+/// Reads a version refusal's detail as (refuser's range, our range as the
+/// refuser saw it). Takes `ours=a-b;theirs=c-d` and the older bare `a-b`
+/// (the refuser's range only).
+fn parse_version_detail(detail: &str) -> Option<(Range, Option<Range>)> {
+    match detail.split_once(';') {
+        Some((refuser, us)) => Some((
+            parse_range(refuser.strip_prefix("ours=")?)?,
+            Some(parse_range(us.strip_prefix("theirs=")?)?),
+        )),
+        None => Some((parse_range(detail)?, None)),
     }
 }
 
@@ -290,13 +378,23 @@ async fn refuse(conn: &mut Conn, from: &Address, err: &WireError) {
             missing_on,
         } => (feature.clone(), *missing_on == Side::Local),
         WireError::NotAdmitted { node } => (node.clone(), false),
-        WireError::Version { ours, .. } => (format!("{}-{}", ours.0, ours.1), false),
+        WireError::Version { ours, theirs, .. } => (version_detail(*ours, *theirs), false),
         other => (other.to_string(), false),
+    };
+    let message = match err {
+        WireError::Version {
+            ours,
+            theirs,
+            client,
+            ..
+        } => version_message_for_peer(*ours, *theirs, *client),
+        _ => String::new(),
     };
     let refusal = pb::Refusal {
         code: err.code().to_owned(),
         detail,
         refuser_lacks,
+        message,
     };
     let _ = send_msg(conn, from, Msg::Refusal(refusal)).await;
     let _ = conn.tx.close().await;
@@ -311,7 +409,37 @@ async fn fail<T>(conn: &mut Conn, from: &Address, err: WireError) -> Result<T, W
     Err(err)
 }
 
-fn from_refusal(r: pb::Refusal) -> WireError {
+/// The most characters of a peer's refusal code kept in errors and logs.
+pub const REFUSAL_CODE_MAX: usize = 64;
+/// The most characters of a peer's refusal detail or message kept.
+pub const REFUSAL_TEXT_MAX: usize = 512;
+
+/// Peer text made safe for errors and logs: control characters (newlines
+/// included) become spaces, so a peer cannot forge log lines, and the text
+/// is cut to `max` characters, so a peer cannot fill a log with one
+/// refusal.
+fn peer_text(s: &str, max: usize) -> String {
+    let mut out: String = s
+        .chars()
+        .take(max)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if s.chars().nth(max).is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
+/// The error a peer's `Refusal` stands for. `local` is this side's hello
+/// and `peer_kind` the refuser's kind, so a version refusal on a client
+/// link names the same side to upgrade on both ends.
+fn from_refusal(r: pb::Refusal, local: &LocalHello, peer_kind: PeerKind) -> WireError {
+    let r = pb::Refusal {
+        code: peer_text(&r.code, REFUSAL_CODE_MAX),
+        detail: peer_text(&r.detail, REFUSAL_TEXT_MAX),
+        message: peer_text(&r.message, REFUSAL_TEXT_MAX),
+        ..r
+    };
     match r.code.as_str() {
         "h7/wire_feature_missing" => WireError::MissingFeature {
             feature: r.detail,
@@ -324,14 +452,30 @@ fn from_refusal(r: pb::Refusal) -> WireError {
         "h7/wire_not_admitted" => WireError::NotAdmitted { node: r.detail },
         "h7/wire_bad_proof" => WireError::BadProof,
         "h7/wire_version" => {
-            let theirs = r
-                .detail
-                .split_once('-')
-                .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-                .unwrap_or((0, 0));
+            // A detail without ranges stays a plain refusal: never made-up
+            // versions in the message.
+            let Some((theirs, ours)) = parse_version_detail(&r.detail) else {
+                return WireError::Refused {
+                    code: r.code,
+                    detail: if r.message.is_empty() {
+                        r.detail
+                    } else {
+                        r.message
+                    },
+                };
+            };
+            let client = if local.kind == PeerKind::Client {
+                Some(Side::Local)
+            } else if peer_kind == PeerKind::Client {
+                Some(Side::Remote)
+            } else {
+                None
+            };
             WireError::Version {
-                ours: (MIN_VER, MAX_VER),
+                ours: ours.unwrap_or(local.versions),
                 theirs,
+                client,
+                said: (!r.message.is_empty()).then_some(r.message),
             }
         }
         _ => WireError::Refused {
@@ -377,10 +521,19 @@ fn check_welcome(
 ) -> Result<Peer, WireError> {
     let key = parse_key(&w.node_key)?;
     check_tls(info, &key)?;
-    if !(MIN_VER..=MAX_VER).contains(&w.ver) {
+    // A client runs only on its newest version: a server that picked a
+    // lower one (an older server, or one that still negotiates) is a
+    // mismatch, refused like any other. Nodes take any version they speak.
+    let fits = match local.kind {
+        PeerKind::Client => w.ver == local.versions.1,
+        PeerKind::Node | PeerKind::Agent => (local.versions.0..=local.versions.1).contains(&w.ver),
+    };
+    if !fits {
         return Err(WireError::Version {
-            ours: (MIN_VER, MAX_VER),
+            ours: local.versions,
             theirs: (w.ver, w.ver),
+            client: (local.kind == PeerKind::Client).then_some(Side::Local),
+            said: None,
         });
     }
     nonce_of(&w.nonce)?;
@@ -407,14 +560,15 @@ fn check_welcome(
         key,
         ver: w.ver,
         features,
+        offered: w.features.iter().cloned().collect(),
     })
 }
 
 async fn dial_inner(conn: &mut Conn, local: &LocalHello) -> Result<Peer, WireError> {
     let me = local.key.public();
     let hello = pb::Hello {
-        min_ver: MIN_VER,
-        max_ver: MAX_VER,
+        min_ver: local.versions.0,
+        max_ver: local.versions.1,
         node_key: Bytes::copy_from_slice(&me.to_bytes()),
         features: local.features.clone(),
         required: local.required.clone(),
@@ -426,7 +580,7 @@ async fn dial_inner(conn: &mut Conn, local: &LocalHello) -> Result<Peer, WireErr
     let hello_bytes = send_msg(conn, &local.addr, Msg::Hello(hello)).await?;
     let (welcome, welcome_bytes, from) = match recv_msg(conn).await {
         Ok((Msg::Welcome(w), b, from)) => (w, b, from),
-        Ok((Msg::Refusal(r), ..)) => return Err(from_refusal(r)),
+        Ok((Msg::Refusal(r), ..)) => return Err(from_refusal(r, local, PeerKind::Node)),
         Ok(_) => return fail(conn, &local.addr, unexpected("welcome")).await,
         Err(e) => return fail(conn, &local.addr, e).await,
     };
@@ -436,7 +590,7 @@ async fn dial_inner(conn: &mut Conn, local: &LocalHello) -> Result<Peer, WireErr
     };
     let proof = match recv_msg(conn).await {
         Ok((Msg::Proof(p), _, from)) if from == peer.addr => p,
-        Ok((Msg::Refusal(r), ..)) => return Err(from_refusal(r)),
+        Ok((Msg::Refusal(r), ..)) => return Err(from_refusal(r, local, PeerKind::Node)),
         Ok(_) => return fail(conn, &local.addr, unexpected("proof from the acceptor")).await,
         Err(e) => return fail(conn, &local.addr, e).await,
     };
@@ -475,7 +629,14 @@ fn check_hello(
     let key = parse_key(&h.node_key)?;
     check_tls(info, &key)?;
     nonce_of(&h.nonce)?;
-    let ver = pick_version((MIN_VER, MAX_VER), (h.min_ver, h.max_ver))?;
+    // A client must match this node's version exactly; nodes negotiate.
+    // Agents negotiate too: they run under this node, from the same build,
+    // so they never lag it the way a separately installed client can.
+    let ver = if h.kind == pb::PeerKind::Client as i32 {
+        client_version(local.versions, (h.min_ver, h.max_ver))?
+    } else {
+        pick_version(local.versions, (h.min_ver, h.max_ver))?
+    };
     let features = check_features(
         (&local.features, &local.required),
         (&h.features, &h.required),
@@ -496,6 +657,7 @@ fn check_hello(
         key,
         ver,
         features,
+        offered: h.features.iter().cloned().collect(),
     };
     if admit(&peer) {
         Ok(peer)
@@ -557,7 +719,7 @@ async fn accept_inner(
             }
             Ok(peer)
         }
-        Ok((Msg::Refusal(r), ..)) => Err(from_refusal(r)),
+        Ok((Msg::Refusal(r), ..)) => Err(from_refusal(r, local, peer.kind)),
         Ok(_) => fail(conn, &local.addr, unexpected("proof from the dialer")).await,
         Err(e) => fail(conn, &local.addr, e).await,
     }

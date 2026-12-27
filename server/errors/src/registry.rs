@@ -153,11 +153,128 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "server.log could not be opened, the log filter is not valid, or an exporter \
               named in H7_TRACE could not start.",
     },
+    // The server binary's codes (h7_server_06::error::codes).
+    ErrorSpec {
+        code: Code::new("h7/server_usage"),
+        title: "h7-server-06 was given arguments it does not know",
+        next: "run h7-server-06 --help for the commands",
+        doc: "The server binary's command line did not parse.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_start"),
+        title: "The server could not start",
+        next: "read the cause; server.log in the home's logs folder has the details",
+        doc: "A part the server needs (store, keys, wire listener, kernel) failed to open.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_old_home"),
+        title: "This home holds H7 0.5 data",
+        next: "point H7_HOME at a new folder for 0.6; the 0.5 importer comes with the 0.6.0 \
+               release",
+        doc: "The 0.6 server never opens a home a 0.5 server wrote (chats.json or server.lock), \
+              so the two never mix.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/pair_invalid"),
+        title: "The pairing is not valid",
+        next: "give a client name and its 64-hex public key: h7-server-06 pair <name> <key>",
+        doc: "h7-server-06 pair or unpair got a bad name, key, tool list or isolation level, or \
+              clients.toml could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_unencodable"),
+        title: "A message could not be put on the wire",
+        next: "it was logged in server.log; /log h7/server_unencodable shows it, attach those \
+               lines to a bug report",
+        doc: "An actor sent a client a local value the server cannot encode. It is a bug in H7.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_call_failed"),
+        title: "A service could not reach another actor",
+        next: "try again; if it keeps failing, see /log",
+        doc: "A service's call to another actor could not be sent, or the answer was lost \
+              when the service restarted.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_call_timeout"),
+        title: "Another actor did not answer in time",
+        next: "try again later; the actor may be busy",
+        doc: "A service waited longer than its call timeout (30 s by default) for another \
+              actor's answer, or its own method ran longer than its method timeout.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_busy"),
+        title: "A service has too many calls waiting",
+        next: "try again later; the service is busy",
+        doc: "A service had as many calls waiting for a free slot as its backlog holds, \
+              so it answered this one instead of queueing it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_log_too_long"),
+        title: "A service's own log is longer than it reads at once",
+        next: "report it; the service should keep a derived index instead",
+        doc: "A service folded its own log and found more entries than its limit.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_no_outbound"),
+        title: "This service cannot call other actors here",
+        next: "run it under the kernel",
+        doc: "A service ran without a kernel (in a test or a tool) and tried to call another \
+              actor.",
+    },
     ErrorSpec {
         code: REGISTRY_INVALID,
         title: "Two errors share a code",
         next: "rename one in the schema and regenerate",
         doc: "Every error code is declared once across H7 and its schemas.",
+    },
+    // The backend runtime's codes (h7_backend_runtime::codes, Plan 6B).
+    ErrorSpec {
+        code: Code::new("h7/backend_spawn_failed"),
+        title: "A backend could not be started",
+        next: "check that the CLI is installed and on the thread's PATH, and that its secrets \
+               are in the vault",
+        doc: "H7 could not find or start the backend's program, or a secret it needs is missing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_exited"),
+        title: "A backend stopped on its own",
+        next: "read the cause; send a message to start it again",
+        doc: "The backend's process ended without H7 stopping it. The last line it wrote to \
+              stderr is the cause.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_rpc_error"),
+        title: "A backend did not answer a request",
+        next: "update the CLI; if it goes on, h7 bug --with-log reports it",
+        doc: "A request H7 sent was answered with an error, or never answered before the \
+              process ended.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_stalled"),
+        title: "A backend is slow to answer",
+        next: "wait, or interrupt the turn; a stuck CLI is stopped when the thread cools",
+        doc: "A request H7 sent has had no answer for the stall limit (60 s by default), or an \
+              API stream stopped sending in the middle of a reply.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_input_refused"),
+        title: "The backend cannot take that input",
+        next: "read the cause: the backend may not support it, or the request it answers is gone",
+        doc: "An input the backend session refused: an unknown mode, an unsupported change, an \
+              answer to no open request, or a session that has ended.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_record_failed"),
+        title: "H7 could not record a backend's events",
+        next: "check the disk H7's home is on; h7 doctor checks the store",
+        doc: "Appending to or flushing a thread's log failed, or stayed busy past the limit.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_version"),
+        title: "A backend's CLI is too old",
+        next: "update the CLI: {hint}",
+        doc: "The installed CLI printed a version older than the minimum in its backend.toml, or no version H7 could read.",
     },
     // Backends (Plan 6, backends/contract and backends/api).
     ErrorSpec {
@@ -318,6 +435,31 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "trust the issuing node's key, or ask this node for a grant",
         doc: "The grant was issued by a key this node does not trust.",
     },
+    // Grant format (Plan 4 Task 10, identity/src/grant.rs).
+    ErrorSpec {
+        code: Code::new("h7/grant_unknown_version"),
+        title: "The grant uses an unknown format",
+        next: "update H7 on this node, or ask for a grant in a format it knows",
+        doc: "A block of the grant is written in a grant format this H7 does not know.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_widens"),
+        title: "The attenuation would widen the grant",
+        next: "ask for limits within the parent grant's",
+        doc: "An attenuated grant may only narrow its parent's limits, never widen them.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_owner_changed"),
+        title: "The attenuation would change the owner",
+        next: "keep the parent grant's owner",
+        doc: "A grant's owner is set when it is minted and never changes.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_too_large"),
+        title: "The grant is too large",
+        next: "start from a shorter grant with fewer attenuations",
+        doc: "A grant may hold at most 16 KiB and 32 blocks.",
+    },
     ErrorSpec {
         code: Code::new("h7/link_control"),
         title: "Link control reached the Warden",
@@ -336,6 +478,19 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A path is outside the workspace",
         next: "use a path inside the workspace",
         doc: "The folder jail (isolation I1) refuses any path outside the grant's workspace.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/jail_root"),
+        title: "The workspace folder is missing",
+        next: "check that the workspace folder exists and is a folder",
+        doc: "The folder jail (isolation I1) needs the workspace root to be an existing folder.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/bad_path"),
+        title: "A path H7 cannot check",
+        next: "use a plain path inside the workspace",
+        doc: "The folder jail refuses paths it cannot check safely: a NUL byte, a drive-relative \
+              path, or a path the system cannot look up.",
     },
     ErrorSpec {
         code: Code::new("h7/read_only"),
@@ -362,6 +517,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "fix the sender: this is a bug, run /log for details",
         doc: "A reply or stream message names a cause the Warden never admitted between these \
               actors.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unknown_event"),
+        title: "No such event",
+        next: "check the service docs",
+        doc: "A subscription named an event the service does not declare in its schema.",
     },
     ErrorSpec {
         code: Code::new("h7/workspace_unknown"),
@@ -826,73 +987,10 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "chmod 600 the vault file",
         doc: "H7 refuses a vault other users can read.",
     },
-    // Gateway (Plan 7, gateway/src/error.rs CODES; h7/busy is above).
-    ErrorSpec {
-        code: Code::new("h7/gateway_bad_request"),
-        title: "The client sent something the server does not understand",
-        next: "update the client: it sent something this server does not understand",
-        doc: "A request could not be decoded or is not valid here.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_unknown_remote"),
-        title: "No such remote",
-        next: "check the remote's name and direction in server/services/schema",
-        doc: "The client named a remote the schema does not declare.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_wrong_direction"),
-        title: "A remote used the wrong way",
-        next: "check the remote's name and direction in server/services/schema",
-        doc: "The remote exists but goes the other way.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_no_handler"),
-        title: "Nothing answers this remote",
-        next: "the service that answers it is not running; check /plugin or server.log",
-        doc: "No running service handles the remote.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_not_granted"),
-        title: "The grant does not allow this",
-        next: "ask for a grant that names this tool",
-        doc: "The client's grant does not cover the call.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_too_many_subs"),
-        title: "Too many subscriptions",
-        next: "close subscriptions you no longer draw",
-        doc: "A connection holds a bounded number of subscriptions.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_already_attached"),
-        title: "Already attached",
-        next: "attach once per connection",
-        doc: "A connection attaches once.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_not_attached"),
-        title: "Not attached",
-        next: "open the attach stream before firing remote events",
-        doc: "Remote events need an attached connection.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_answered"),
-        title: "The prompt was already answered",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "Another client answered the prompt first.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_expired"),
-        title: "The prompt timed out",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "The prompt closed before an answer came.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_unknown"),
-        title: "No such open prompt",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "The prompt is not open (it never was, or it closed).",
-    },
+    // Gateway codes that never leave the server (gateway/src/error.rs CODES;
+    // h7/busy is above). The client-visible gateway and prompt codes
+    // (bad_request, refused and session_failed among them) are declared in
+    // server/services/schema/gateway.toml.
     ErrorSpec {
         code: Code::new("h7/gateway_client_gone"),
         title: "The client is not connected",
@@ -905,17 +1003,284 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "the gateway could not mint the client grant; check server.log",
         doc: "Minting the grant for a client failed.",
     },
+    // The kernel's actor notices (h7_kernel::notice::codes; the next
+    // steps are copied from h7_kernel::notice::next_step, Plan 1B Task 2).
     ErrorSpec {
-        code: Code::new("h7/gateway_refused"),
-        title: "The warden refused it",
-        next: "see the warden's code for what the grant lacks",
-        doc: "A refusal with no warden code to forward.",
+        code: Code::new("h7/actor_restarted"),
+        title: "An actor failed on a message and was rebuilt",
+        next: "nothing to do: it rebuilt its state from its log and kept its queue",
+        doc: "A behaviour panicked or returned a fault while handling one message. The kernel \
+              rebuilt it from its log and went on with the next queued message; only the \
+              failing message was lost. Too many in a short time hold the actor (h7/actor_cold).",
     },
     ErrorSpec {
-        code: Code::new("h7/gateway_session_failed"),
-        title: "A client session failed",
-        next: "the client reconnects and resumes; send server.log if it repeats",
-        doc: "A client session broke.",
+        code: Code::new("h7/actor_failed"),
+        title: "An actor stopped outside its message handler",
+        next: "it starts again on the next message; h7 log shows the cause",
+        doc: "An actor could not wake or rebuild its state (for example the store failed), so \
+              the kernel stopped it. Its queued messages are counted (h7/actor_undelivered) and \
+              the next message starts a fresh one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_undelivered"),
+        title: "Accepted messages were dropped",
+        next: "the senders saw their replies drop; send them again",
+        doc: "An actor stopped with messages still in its queue. The notice gives how many; \
+              nothing is dropped without one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_cold"),
+        title: "An actor is held after too many failures",
+        next: "messages to it answer busy until the hold ends; h7 log shows the cause",
+        doc: "An actor failed more often than its restart budget allows (by default more than \
+              3 times in 10 s), so it is held for a while (10 s by default). Messages to it \
+              answer busy with the time left; after that the next message wakes it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_http"),
+        title: "The API request failed",
+        next: "check the API key in the vault and the network; overloaded and rate-limited \
+               answers are retried on their own",
+        doc: "The Messages API answered with an error status, could not be reached, or stopped \
+              sending, after the retries.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_tool_input"),
+        title: "A tool was called with input its schema refuses",
+        next: "nothing to do: H7 told the model, which usually calls it again correctly",
+        doc: "The model's streamed tool input did not match the tool's JSON schema; H7 answered \
+              with an error result.",
+    },
+    // Placement (Plan 9 Task 2, placement/src/error.rs codes).
+    ErrorSpec {
+        code: Code::new("h7/placement_unknown_node"),
+        title: "No such node",
+        next: "leave the node out to run at home, or start H7 on that node",
+        doc: "A thread was asked to run on a node that never advertised itself to this node.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_no_backend"),
+        title: "The node lacks the backend",
+        next: "install the backend on that node, or pick another node",
+        doc: "The named node advertised itself without the backend the thread needs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_stale"),
+        title: "The node is silent",
+        next: "check that node is up; it advertises every 10 s",
+        doc: "The named node's last advert is older than the stale limit (60 s by default).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_remote"),
+        title: "Remote threads are not built yet",
+        next: "leave the node out: 0.6.0 runs threads on the home node",
+        doc: "Placement found another node for the thread, but node links are parked in 0.6.0, so the thread system runs threads on the home node only.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_owner"),
+        title: "An advert of another owner",
+        next: "pair the node with this owner first",
+        doc: "A node advert named an owner other than this node's; it was ignored.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_bad_message"),
+        title: "The placement actor got a message it cannot read",
+        next: "the sender and this server disagree on the message; update the client",
+        doc: "A letter to placement/main carried a body that is not a placement message. It was answered with this code and dropped.",
+    },
+    // The plugin runtime's codes (h7_plugins_runtime::error); h7/bad_argument
+    // is above with the service runtime's.
+    ErrorSpec {
+        code: Code::new("h7/plugin_flood"),
+        title: "A plugin asks for too much at once",
+        next: "look for a loop that calls without waiting; /plugin log {plugin} shows it",
+        doc: "The plugin has more requests waiting than any real load makes, so it is asking in a loop.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/call_failed"),
+        title: "Another plugin's exported function failed",
+        next: "/plugin log {plugin} shows why",
+        doc: "A call to another plugin's export raised an error or ran past its budget.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/cancelled"),
+        title: "The plugin gave up on a call",
+        next: "nothing to do",
+        doc: "The plugin cancelled a Future before its answer came (Future:Cancel()).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/dep_missing"),
+        title: "A plugin needs another plugin that is not there",
+        next: "install the dependency, or add it under [dependencies]",
+        doc: "A dependency is not installed, not loaded, or exports nothing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/export_cycle"),
+        title: "Calls between plugins nest too deep",
+        next: "look for two plugins that call each other while answering",
+        doc: "Exported calls between plugins nest past the depth limit, which a cycle of awaits does.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/lazy_lasting"),
+        title: "A lazy plugin made a lasting call while it loaded",
+        next: "make the plugin eager, or move the call out of load",
+        doc: "A lazy plugin may only make calls that end while it loads; subscriptions and streams wait.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/not_async"),
+        title: "A plugin waited outside a task",
+        next: "wrap the code in Tasks:Spawn",
+        doc: "Waiting (Signal:Wait(), Future:Await()) only works inside a task, not in plain code.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/service_undeclared"),
+        title: "A plugin used a service it did not declare",
+        next: "add it under [services] in plugin.toml",
+        doc: "h7:GetService names a service the plugin's manifest does not list.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/stream_overrun"),
+        title: "A plugin did not keep up with a stream",
+        next: "read the stream with Next in a loop while it is open",
+        doc: "The plugin left a stream's queue full, so H7 closed the stream and told the service to stop. Nothing is retried.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unavailable"),
+        title: "The service exists but this build has no host for it",
+        next: "update H7, or use another service",
+        doc: "The schema declares the service, but this H7 build does not serve it yet.",
+    },
+    // The plugin host's manifest codes (h7_plugins_host::manifest).
+    ErrorSpec {
+        code: Code::new("h7/runs_parked"),
+        title: "runs = \"with-thread\" is not built yet: the plugin runs at home",
+        next: "remove runs, or keep it: the plugin works the same in 0.6.0",
+        doc: "The manifest asks to run the plugin with each thread; 0.6.0 runs every plugin at \
+              home, so the key changes nothing yet.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/manifest_invalid"),
+        title: "A plugin's plugin.toml is not valid, so the plugin is not loaded",
+        next: "fix the key the problem names; h7 plugin check <folder> lists every problem",
+        doc: "The plugin's manifest has an error (an unknown key, a wrong type or a bad value), \
+              so H7 does not load the plugin.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/needs_migrate"),
+        title: "A plugin is plugin API v1 code, which this H7 does not load",
+        next: "this H7 loads plugin API v2 only; port the plugin to schema = 3",
+        doc: "The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 \
+              plugins.",
+    },
+    // The thread system's codes (h7_threads::codes; Plan 9). h7/thread_exists
+    // is declared by the thread service schema (thread.toml), so it is not here.
+    ErrorSpec {
+        code: Code::new("h7/thread_not_created"),
+        title: "The thread does not exist yet",
+        next: "create the thread first, then send to it",
+        doc: "A message reached a thread address whose log has no thread.created entry. Threads are created by the threads service before anything is sent to them.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_bad_message"),
+        title: "A thread got a message it cannot read",
+        next: "the sender and this server disagree on the message; update the client",
+        doc: "A letter carried a body that is neither a thread message nor a prompt reply. It was answered with this code and dropped.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_session_failed"),
+        title: "The backend session did not start",
+        next: "check the backend is installed (h7 doctor), then send again",
+        doc: "Heating a thread starts its backend session (a CLI process or an API engine). It failed; the message that needed it was not sent. The source error names the backend's own code.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_state"),
+        title: "A thread's state could not be read",
+        next: "the thread rebuilds from its log on the next message; h7 log shows the entry",
+        doc: "The thread's snapshot or log could not be read while it woke. Bad entries are skipped and counted; a store failure restarts the actor, which rebuilds from its log.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_cool_failed"),
+        title: "Cooling a thread failed",
+        next: "the thread was stopped anyway; its next message resumes it",
+        doc: "The limits keeper cooled a thread: its backend session stopped but its warm state could not be saved, so the next heat resumes from the session id in its log.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_grant_failed"),
+        title: "A thread's grant could not be made",
+        next: "restart the server; if it stays, h7 log shows why the grant failed",
+        doc: "Threads re-mint their grant at wake from the node key and the limits chain in their log. Minting, attenuating or verifying failed, so the thread runs without a grant and the Warden refuses what it sends.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/approval_denied"),
+        title: "A tool call was denied",
+        next: "change the plugin rule that denied it, or run the tool yourself",
+        doc: "The approval gate denied a tool call: a plugin hook said no, the Warden refused the tool (tools, folder jail, budget), or nobody answered in time.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/rule_invalid"),
+        title: "An approval rule is not valid",
+        next: "fix the rule in config.toml [approvals] allow; h7 log shows which",
+        doc: "A rule names more than H7 keeps (a compound command, a wrapper, a protected folder, another MCP server's tool), or a scope rules cannot be saved in. It allows nothing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/rule_save_failed"),
+        title: "An approval rule could not be saved",
+        next: "the approval still counts for this session; check the disk, then approve again",
+        doc: "A folder or global rule chosen with don't ask again could not be written to H7_HOME/threads/rules.json.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/spawn_refused"),
+        title: "A child thread was refused",
+        next: "raise the parent's budget or concurrency, or wait for a child to finish",
+        doc: "The Warden refused a parent's spawn: its token or wall-clock budget ran out, or the child would be looser than the parent's grant. Spawns over the concurrency cap wait instead.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/helper_timeout"),
+        title: "A helper call waited too long",
+        next: "the helper call was dropped; it runs again on the next request",
+        doc: "A helper call (titles, summaries) did not get a slot within [limits] helper_timeout_s.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/hot_over_budget"),
+        title: "Running threads use more memory than allowed",
+        next: "stop a busy thread, or raise [limits] hot_memory_mb",
+        doc: "The hot set is over [limits] hot_memory_mb and every hot thread is in a turn or already cooling, so the limits keeper cannot cool more. It tries again every tick.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/keeper_lagging"),
+        title: "The limits keeper fell behind",
+        next: "nothing to do: tier changes catch up on the next tick",
+        doc: "Thread actors reported tier changes faster than the limits keeper read them; the oldest were counted and dropped.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/keeper_restarted"),
+        title: "The limits keeper restarted",
+        next: "nothing to do: the limits keeper restarted; h7 log shows the cause",
+        doc: "The limits keeper task panicked and was restarted with backoff; its tier book is rebuilt from the threads' next reports.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_trouble"),
+        title: "The store reported errors",
+        next: "check the disk under H7_HOME; h7 log shows the store error",
+        doc: "The log syncer or the index failed since the last check. Logs stay in memory until a sync succeeds; the index is rebuilt from logs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_no_reply"),
+        title: "No reply from the thread",
+        next: "the thread may be busy or parked; send again, h7 log shows where the letter stopped",
+        doc: "A call to a thread, or to the placement actor, got no reply in time (the thread system waits 10 s by default). The letter may still be handled.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_wider"),
+        title: "The limits asked for are too wide",
+        next: "ask for limits within the sender's grant; a child can only narrow its parent's",
+        doc: "A thread create carried a limits chain that does not hold: a root level looser than the sender's verified grant, a child level looser than its parent's, or a parent chain that is not the parent's logged chain. Nothing was created.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/approval_timed_out"),
+        title: "An approval prompt timed out",
+        next: "nobody answered in time, so the tool was denied; send again and answer the prompt",
+        doc: "A tool approval prompt stayed open longer than [approvals] prompt_timeout_s (10 minutes by default); the tool call was denied and the prompt closed.",
     },
 ];
 

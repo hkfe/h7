@@ -238,11 +238,40 @@ LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import toml
 LUAU_TOOLCHAIN = 'set -euo pipefail\ncargo test --locked -p h7-server --test registry --no-run\ntarget/debug/h7-server plugin tools\ncargo test --locked -p h7-server --test plugin_cmd'
 LUAU_SPECS = 'set -euo pipefail\nplugins=()\nfor dir in plugins/*/; do\n  if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then\n    plugins+=("${dir%/}")\n  fi\ndone\nif [ "${#plugins[@]}" -eq 0 ]; then\n  echo "No plugin has specs."\n  exit 0\nfi\ncargo test --locked -p h7-server --test registry --no-run\nfor dir in "${plugins[@]}"; do\n  echo "::group::$dir"\n  target/debug/h7-server plugin-test "$dir"\n  echo "::endgroup::"\ndone'
 
+# ci.yml's client-parity steps, word for word (check_drift compares them).
+CLIENT_PARITY = """set -o pipefail
+{
+  echo '### Client parity'
+  echo '```'
+} >> "$GITHUB_STEP_SUMMARY"
+status=0
+python tools/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+echo '```' >> "$GITHUB_STEP_SUMMARY"
+exit "$status\""""
+CHOICE_LINT = """set -o pipefail
+{
+  echo '### Choice lists'
+  echo '```'
+} >> "$GITHUB_STEP_SUMMARY"
+status=0
+python tools/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+echo '```' >> "$GITHUB_STEP_SUMMARY"
+exit "$status\""""
+
 JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
     Job("deps", None, "changes", [
         Step("Dependency rules", "python3 scripts/check-deps.py"),
         Step("Workflow lint", "python3 .github/scripts/changes.py check-workflow .github/workflows/ci.yml"),
+    ]),
+    # The layer-1 testing rules: every pull request runs them.
+    Job("test-rules", None, "test-rules", [
+        Step("test-rules", "python3 devtools/test-rules/check.py"),
+    ]),
+    # The client parity ledger and the choice-list lint: every pull request runs them.
+    Job("client-parity", None, "client-parity", [
+        Step("Every client marks every ledger item", CLIENT_PARITY),
+        Step("No hard-coded choice lists in client code", CHOICE_LINT),
     ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),
@@ -299,11 +328,12 @@ JOBS = [
         Step("Goldens", 'node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"',
              cwd="clients/tui", env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}, always=True),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
-    # CI runs the first four on the oldest Python (3.10 on Linux, 3.9 on
+    # CI runs the first five on the oldest Python (3.10 on Linux, 3.9 on
     # Windows); the box has 3.12, so those versions stay CI's to check.
     Job("python", "python", "python", [
         Step("h7up", "python -m unittest discover -s tools/h7up -t tools -v"),
         Step("drift", 'python -m unittest discover -s devtools/drift -p "test_*.py" -v'),
+        Step("test-rules", 'python -m unittest discover -s devtools/test-rules -p "test_*.py" -v'),
         Step("The docs generator on the oldest Python", "python -m unittest discover -s devtools/docs -t devtools/docs -v"),
         Step("The plugin handler on the oldest Python, without tomllib",
              'python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v'),
@@ -390,15 +420,16 @@ SKIPPED = {
 NOT_RUN = [
     ("rust, qa, snap (windows, macos)", "the box is Linux"),
     ("tui, e2e, python (windows)", "the box is Linux"),
-    ("python on its oldest versions", "CI's first four python steps use 3.10 (3.9 on Windows); the box has 3.12"),
+    ("python on its oldest versions", "CI's first five python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),
     ("report, ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
     ("plugins", "plugins.yml's publish gates read the pull request's files and reviews"),
     ("apis semver", "it needs CI's merge commit, whose first parent is the base"),
+    ("sdk", "GitHub ci gates sdk/ts (scripts/check.sh); the devbox is manual-only"),
 ]
 # ci.yml jobs with no counterpart in JOBS, on purpose.
-NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "plugins"}
+NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "plugins", "sdk"}
 
 
 # ---------------------------------------------------------------- ci.yml

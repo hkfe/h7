@@ -66,6 +66,19 @@ retries = 1
 fail-fast = false
 slow-timeout = { period = "60s" }
 
+# The nightly tests' deep suite (.github/workflows/nightly-tests.yml): every
+# test, ignored ones too. No retries and no per-test time limit: the job's
+# time slice bounds the run, and a test that fails once is red.
+[profile.nightly]
+retries = 0
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.nightly.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+
 # The slowest tests (4 s and more on a CI runner) start first, in every
 # profile: started last, one of them runs alone at the end while the other
 # threads have nothing left. A test slower than this belongs here.
@@ -87,6 +100,7 @@ filter = """
   | (binary(idle) & test(/^(an_attach_racing_the_idle_sweep|a_send_with_an_id_during_sleep)/))
   | (binary(seed) & test(=a_plugin_command_at_start_does_not_hold_the_server_up))
   | binary(chaos_persist)
+  | (package(h7-store) & binary(actor_store) & test(/^(ten_thousand_cold_threads|flush_then_evict_evicts_during_a_sync_window|park_after_a_write_evicts_with_the_default_sync_window)$/))
   | test(/^events::tests::an_ask_(too_large_for_any_cut_keeps_its_card|of_many_medium_texts_is_cut_harder)$/)
   | test(/^kept::tests::(every_cut_of_a_file_starts_past_its_epoch|a_damaged_list_of_retained_transcripts_removes_none)$/)
   | test(/^hub::tests::records_of_(thousands|many)_of_full_queues/)

@@ -1,0 +1,7 @@
+# LeakSanitizer suppressions for devtools/sanitizers/run.sh asan.
+#
+# Rules (see README.md):
+# - Only third-party frames, each with a one-line reason above it.
+# - A leak allocated from H7 code is a bug: fix it, never add it here.
+#
+# Format: leak:<frame or library>
