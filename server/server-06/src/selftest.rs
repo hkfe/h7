@@ -56,9 +56,10 @@ pub fn self_test(dir: &Path) -> Result<String, ServerError> {
         let server = Server::start(booted, vec![endpoint(dir)]).await?;
         let dialed = match server.endpoints.first() {
             Some(ep) => dial(ep).await,
+            // Start binds every endpoint it is given, so this is a bug.
             None => Err(ServerError::start(
                 "the self-test's pipe",
-                std::io::Error::other("no endpoint was bound"),
+                std::io::Error::from(std::io::ErrorKind::AddrNotAvailable),
             )),
         };
         server.stop().await;
