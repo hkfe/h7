@@ -7,10 +7,11 @@ import { Signal } from "../signal.js"
 
 /**
  * - `unknown_option_kind`: an Option whose `kind` is not choice, toggle, text or number.
- * - `unknown_node`: a node type under `catalog/` (or another read subtree) this client does not know.
+ * - `unknown_node`: a node type this client does not know (raised by the Replica for any node, the detail is the type name).
  * - `unknown_choice`: an Option whose `value` is not among its `choices` (raised by Option decoding).
+ * - `bad_value`: a list item (an Option or a Command) that cannot be decoded; it is skipped.
  */
-export type ClientWarningKind = "unknown_option_kind" | "unknown_node" | "unknown_choice"
+export type ClientWarningKind = "unknown_option_kind" | "unknown_node" | "unknown_choice" | "bad_value"
 
 export interface ClientWarning {
   readonly kind: ClientWarningKind
@@ -63,8 +64,8 @@ export class Warnings {
   }
 
   /**
-   * Forget the warnings raised so far, so they can fire again. Follow-up: the
-   * replica or H7Client calls this after a full tree resync; nothing calls it yet.
+   * Forget the warnings raised so far, so they can fire again. The Replica
+   * calls this on a full tree resync.
    */
   reset(): void {
     this.seen.clear()

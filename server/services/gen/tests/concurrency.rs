@@ -1,6 +1,8 @@
-//! The generator under concurrency: outputs are written whole (a reader never
-//! sees half a file), runs leave no temporary files, and generating from many
-//! threads at once gives the same bytes every time.
+//! The generator's file contracts: runs leave no temporary files, the build
+//! entry writes services.rs alone, and file modes are kept. The two
+//! real-thread stress tests (a reader never sees half a file, many threads
+//! generate the same bytes) run nightly; layer 1 keeps the single-thread
+//! determinism check in generate.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -54,6 +56,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn a_reader_never_sees_a_half_written_output() {
     let with = services_rs(true);
     let without = services_rs(false);
@@ -151,6 +154,7 @@ fn the_build_entry_writes_services_rs_whole_and_alone() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn generating_on_many_threads_at_once_is_deterministic() {
     let expected = services_rs(true);
     let schema = common::fixtures().join("sample");

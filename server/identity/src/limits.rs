@@ -247,22 +247,52 @@ impl Limits {
     }
 }
 
+/// Why a set of grant limits is refused. Messages carry no code; `code()`
+/// returns it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LimitsError {
-    #[error("h7/bad_workspace_handle: {0:?} is not ws://owner/node/name[@rev]")]
+    #[error("{0:?} is not ws://owner/node/name[@rev]")]
     BadHandle(String),
-    #[error("h7/bad_workspace_subdir: {0:?} must be plain folder names joined by /")]
+    #[error("{0:?} must be plain folder names joined by /")]
     BadSubdir(String),
-    #[error("h7/bad_tool_name: {0:?}")]
+    #[error("tool name {0:?} is not valid")]
     BadTool(String),
-    #[error("h7/grant_no_owner: a grant needs an owner")]
+    #[error("a grant needs an owner")]
     NoOwner,
-    #[error("h7/grant_bad_owner: {0:?} must be 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..")]
+    #[error("{0:?} must be 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..")]
     BadOwner(String),
-    #[error("h7/grant_owner_mismatch: workspace {0} belongs to another owner")]
+    #[error("workspace {0} belongs to another owner")]
     OwnerMismatch(String),
-    #[error("h7/grant_value_too_large: {0} is over i64::MAX")]
+    #[error("{0} is over i64::MAX")]
     TooLarge(&'static str),
+}
+
+impl LimitsError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            LimitsError::BadHandle(_) => "h7/bad_workspace_handle",
+            LimitsError::BadSubdir(_) => "h7/bad_workspace_subdir",
+            LimitsError::BadTool(_) => "h7/bad_tool_name",
+            LimitsError::NoOwner => "h7/grant_no_owner",
+            LimitsError::BadOwner(_) => "h7/grant_bad_owner",
+            LimitsError::OwnerMismatch(_) => "h7/grant_owner_mismatch",
+            LimitsError::TooLarge(_) => "h7/grant_value_too_large",
+        }
+    }
+
+    /// Word for word the registry's `next` for `code()` (spec 10.2: one
+    /// registry); a test holds the two together.
+    pub fn next_step(&self) -> &'static str {
+        match self {
+            LimitsError::BadHandle(_) => "write it as ws://owner/node/name[@rev]",
+            LimitsError::BadSubdir(_) => "use plain folder names joined by /",
+            LimitsError::BadTool(_) => "check the tool's name in the grant",
+            LimitsError::NoOwner => "give the grant an owner",
+            LimitsError::BadOwner(_) => "use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..",
+            LimitsError::OwnerMismatch(_) => "use a grant from the receiver's owner",
+            LimitsError::TooLarge(_) => "use a value at most i64::MAX",
+        }
+    }
 }
 
 fn min_opt<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
