@@ -269,6 +269,39 @@ test("reconnect: a drop keeps the transcript and live entries resume", async () 
   expect(hasText(w.app, "before the drop")).toBe(true)
 })
 
+test("notice: a Notice node the server removes stays in the transcript, marked resolved", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/notice/n1`
+  w.gw.set(at, "Notice", "level", "warn", T1)
+  w.gw.set(at, "Notice", "message", "disk almost full", T1)
+  const item = () => w!.app.transcript.items.find((i): i is Extract<typeof i, { kind: "notice" }> => i.kind === "notice" && i.id === at)
+  await changedUntil(w.app, () => item() !== undefined)
+  expect(item()).toMatchObject({ text: "disk almost full", level: "warn" })
+  w.gw.remove(at, "Notice", T1)
+  await changedUntil(w.app, () => item()?.resolved === true)
+  expect(w.app.transcript.items.filter((i) => i.kind === "notice" && i.id === at)).toHaveLength(1)
+})
+
+test("agents: an Agent node under the shown thread is drawn live, numbered, and ends when the node says so", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/agent/a7`
+  w.gw.set(at, "Agent", "name", "explore the repo", T1)
+  w.gw.set(at, "Agent", "status", "running", T1)
+  await changedUntil(w.app, () => w!.app.agents.get("a7")?.state === "running")
+  expect(w.app.agents.get("a7")).toMatchObject({ n: 1, name: "explore the repo" })
+  w.gw.set(at, "Agent", "status", "done", T1)
+  await changedUntil(w.app, () => w!.app.agents.get("a7")?.state === "done")
+  expect(w.app.agents.get("a7")?.ended_at).toBeNumber()
+})
+
+test("agents: a nested Agent node names its parent agent", async () => {
+  w = await sdkWorld()
+  w.gw.set(`${T1}/agent/a7`, "Agent", "name", "lead", T1)
+  w.gw.set(`${T1}/agent/a7/agent/b2`, "Agent", "name", "helper", T1)
+  await changedUntil(w.app, () => w!.app.agents.has("a7/agent/b2"))
+  expect(w.app.agents.get("a7/agent/b2")).toMatchObject({ n: 2, parent: "a7" })
+})
+
 test("prompt: a prompt with no choices is a question card, and the typed text is its answer", async () => {
   w = await sdkWorld()
   const at = `${T1}/prompt/9`

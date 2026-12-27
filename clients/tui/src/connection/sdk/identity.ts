@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { Address, DEFAULT_WIRE, type DialFn, H7Client, H7Error, type Signer } from "@h7/client"
 import { defaultEndpoint, dialEndpoint, ensureClientKey, loadClientSigner } from "@h7/client/node"
 
-import { CLIENT_VERSION } from "../client"
+import { CLIENT_VERSION } from "../../version"
 import { refusalText } from "../refused"
 import { connectOrStart, nothingListens, serverPath06, type Started, startDetached } from "../start"
 import { logDecoders } from "./decode"

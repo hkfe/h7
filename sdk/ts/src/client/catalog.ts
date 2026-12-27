@@ -96,6 +96,52 @@ function sourceMatches(source: string, want: string): boolean {
   return source === want || (!want.includes(":") && source.startsWith(`${want}:`))
 }
 
+/** The bytes a model id keeps as they are in its Model node's address segment. */
+const plain = (b: number): boolean =>
+  (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) || b === 0x2d || b === 0x5f || b === 0x2e
+
+/**
+ * A model id as its Model node's address segment, the server's encoding
+ * (schema `nodes.Model`): each UTF-8 byte other than `A-Z a-z 0-9 - _ .`
+ * becomes `~` and two uppercase hex digits, and an id of only dots has every
+ * dot written `~2E`. `opus[1m]` is `opus~5B1m~5D`.
+ */
+export function modelSegment(id: string): string {
+  const bytes = new TextEncoder().encode(id)
+  const allDots = bytes.length > 0 && bytes.every((b) => b === 0x2e)
+  let out = ""
+  for (const b of bytes) {
+    out += plain(b) && !(allDots && b === 0x2e) ? String.fromCharCode(b) : `~${b.toString(16).toUpperCase().padStart(2, "0")}`
+  }
+  return out
+}
+
+/** The model id a segment made by `modelSegment` stands for, or undefined for one it cannot have made. */
+export function modelIdOf(segment: string): string | undefined {
+  const bytes: number[] = []
+  for (let i = 0; i < segment.length; ) {
+    const c = segment.charCodeAt(i)
+    if (c === 0x7e) {
+      const hex = segment.slice(i + 1, i + 3)
+      if (!/^[0-9A-F]{2}$/.test(hex)) return undefined
+      bytes.push(Number.parseInt(hex, 16))
+      i += 3
+    } else if (plain(c)) {
+      bytes.push(c)
+      i += 1
+    } else {
+      return undefined
+    }
+  }
+  let id: string
+  try {
+    id = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes))
+  } catch {
+    return undefined
+  }
+  return modelSegment(id) === segment ? id : undefined
+}
+
 const byOrder = <T extends { order: number; address: string }>(a: T, b: T): number =>
   a.order - b.order || (a.address < b.address ? -1 : a.address > b.address ? 1 : 0)
 
@@ -175,7 +221,7 @@ export class Catalog {
     if (!sel || !at || sel.provider === "" || sel.model === "") return []
     let address: string
     try {
-      address = at.child(kindOf("Provider"), sel.provider).child(kindOf("Model"), sel.model).toString()
+      address = at.child(kindOf("Provider"), sel.provider).child(kindOf("Model"), modelSegment(sel.model)).toString()
     } catch {
       return []
     }
@@ -290,8 +336,11 @@ export class Catalog {
   private model(n: ReplicaNode, p: ProviderEntry): ModelEntry {
     const images = n.props.get("images")
     const ctx = n.props.get("context_window")
+    // The real id is the `id` prop; the address ends in it encoded.
+    const sent = n.props.get("id")
+    const segment = Address.tryParse(n.address)?.id ?? ""
     return {
-      id: Address.tryParse(n.address)?.id ?? "",
+      id: typeof sent === "string" && sent !== "" ? sent : (modelIdOf(segment) ?? segment),
       provider: p.id,
       address: n.address,
       label: str(n.props.get("label")),

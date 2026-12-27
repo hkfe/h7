@@ -52,11 +52,9 @@ export {
   type ViewMessage,
 }
 
-/**
- * The H7 version. scripts/build.ts sets it from the workspace Cargo.toml;
- * an unbuilt TUI (bun src/main.tsx, the tests) says "dev".
- */
-export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
+import { CLIENT_VERSION } from "../version"
+
+export { CLIENT_VERSION }
 
 /** How long connecting and saying hello may take by default. */
 export const HANDSHAKE_MS = 15_000

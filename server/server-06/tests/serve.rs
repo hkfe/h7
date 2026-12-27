@@ -36,6 +36,27 @@ async fn a_paired_client_runs_a_command_over_the_pipe() {
     server.stop().await;
 }
 
+/// `serve` ends a client's gateway session when its link goes down
+/// (`NodeConfig::on_link_down`), so the same client on a new connection
+/// attaches again and is not refused with `h7/gateway_already_attached`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_drops_and_links_again_can_attach_again() {
+    let (_home, server, client) = paired_server(8).await;
+    let me = client.me.clone();
+    drop(client);
+    let again = Client::connect(
+        &server.endpoints[0],
+        me,
+        Keypair::from_seed(KeyKind::Client, &[8; 32]),
+    )
+    .await
+    .unwrap();
+    again
+        .attach(&server.node.child("gateway", "main").unwrap())
+        .await;
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unpaired_key_cannot_link_and_a_second_server_cannot_start() {
     let home = tempfile::tempdir().unwrap();
