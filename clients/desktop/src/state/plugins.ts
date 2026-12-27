@@ -5,6 +5,7 @@
 
 import type { Command } from "../protocol"
 
+// choice-lint: allow names of plugins, not commands
 const H7S: ReadonlySet<string> = new Set([
   "agents",
   "approvals",
