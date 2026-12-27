@@ -34,6 +34,7 @@ pub fn normalize_host(entry: &str) -> Result<String, String> {
             ));
         }
         let (host, port) =
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             split_port(rest).ok_or_else(|| format!("{entry:?}: not a valid port"))?;
         if host.contains('*') {
             // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
@@ -226,6 +227,7 @@ pub fn parse_size(v: &toml::Value) -> Result<u64, String> {
             };
             number
                 .checked_mul(scale)
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 .ok_or_else(|| format!("{text:?} is too large"))
         }
         // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message

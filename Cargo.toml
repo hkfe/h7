@@ -29,6 +29,7 @@ members = [
     "server/services/gen/sample",
     "server/services/impl/exec",
     "server/services/impl/notices",
+    "server/services/impl/workspace",
     "server/server-06",
     "server/statetree",
     "server/store",

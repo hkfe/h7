@@ -178,6 +178,7 @@ impl Index {
         // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     ) -> Result<(&Version, &Build), String> {
         let plugin =
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             (self.plugins.get(name)).ok_or_else(|| format!("{name} is not in the plugin index"))?;
         let wanted = |v: &Version| req.matches(v) && also.iter().all(|r| r.matches(v));
         let candidates: Vec<(&Version, &Build)> = (plugin.versions.iter().rev())
