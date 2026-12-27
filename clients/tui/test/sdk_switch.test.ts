@@ -95,5 +95,4 @@ test("main.tsx opens the window over the SDK and stops the 0.6 server", () => {
   expect(main).toContain("openSdk(h7Home()")
   expect(main).toContain("stopServer(h7Home())")
   expect(main).toContain("stopWhenIdle(h7Home(), args.update)")
-  expect(main).toContain('startDetached(path, ["serve"])')
 })

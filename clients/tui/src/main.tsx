@@ -4,9 +4,8 @@
 import { H7Error } from "@h7/client"
 import { createCliRenderer, type CliRenderer, type PasteEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
-import { rmSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { runBug, runServer } from "./bug"
@@ -15,21 +14,17 @@ import { CLIENT_VERSION } from "./version"
 import { shellEnv } from "./connection/env"
 import type { Server } from "./connection/port"
 import { refusalText } from "./connection/refused"
-import { endpointFor, endpointListens, openSdk } from "./connection/sdk/identity"
-import { type Started, startDetached } from "./connection/start"
+import { openSdk } from "./connection/sdk/identity"
 import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
-import { endOnSignals, endPlayground, enterPlayground, killStarted, makePlayground, once, playOpensWindow, runPlugin } from "./plugin"
+import { runPlugin } from "./plugin"
 import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
 import { Window } from "./ui/window"
-
-/** Ends the playground of `h7 plugin play`, if one is under way: `main` runs it when it fails. */
-let endPlay: (() => Promise<void>) | undefined
 
 /** Leaves the alternate screen: the terminal shows what it showed before `h7`. */
 async function shutdown(renderer: CliRenderer | undefined) {
@@ -44,27 +39,15 @@ async function newestChatHere(client: Server, cwd: string): Promise<string | und
   return newest?.id
 }
 
-/** How `h7 plugin play` runs the window. */
-interface PlayOptions {
-  /** What to do once the window is gone, before leaving: the playground goes. */
-  after: () => Promise<void>
-  /** Starts the server, so the playground can end one that never listened. */
-  start: (path: string) => Started
-  /** Where a crash is recorded: the user's home, not the playground that goes with it. */
-  crashHome: string
-}
-
-async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOptions) {
-  const after = playground?.after
+async function run(args: Extract<Args, { kind: "run" }>) {
   // The window is drawn later: until then leaving has no screen to put back.
   let renderer: CliRenderer | undefined
   // What is typed and not sent: none until the app exists.
   let unsent = () => ""
-  // An error nobody caught: recorded (a playground's in the user's home,
-  // as the playground goes), the terminal put back, `after` done, exit 1.
-  installCrashHandlers(() => playground?.crashHome ?? h7Home(), {
+  // An error nobody caught: recorded, the terminal put back, exit 1.
+  installCrashHandlers(() => h7Home(), {
     restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
-    exit: (code) => void (after?.() ?? Promise.resolve()).catch(() => {}).finally(() => process.exit(code)),
+    exit: (code) => process.exit(code),
     stderr: (text) => void process.stderr.write(text),
     unsent: () => unsent(),
   })
@@ -75,10 +58,7 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
   // REDIALS tries. A refusal on the first dial (an old client, a key the
   // server does not admit) comes back from openSdk in the SDK's words, and
   // main prints it.
-  const client = await openSdk(h7Home(), {
-    log: join(h7Home(), "server.log"),
-    ...(playground?.start ? { start: playground.start } : {}),
-  })
+  const client = await openSdk(h7Home(), { log: join(h7Home(), "server.log") })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv() })
   unsent = () => app.draft()
   let leaving = false
@@ -95,8 +75,7 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
     if (message) process.stderr.write(`${message}\n`)
     if (draft) process.stderr.write(`h7: not sent:\n${draft}\n`)
     const id = app.session?.chat_id
-    if (after) await after().catch((error) => void process.stderr.write(`h7: ${(error as Error).message}\n`))
-    else if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
+    if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
   }
   // Before anything is awaited: a drop while the chat opens or the window
@@ -149,42 +128,6 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
   await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }
 
-/**
- * `h7 plugin play`: a window on a new playground (its own home and Claude
- * config folder, fake-claude and the plugin loaded as a dev folder). Its server stops and the
- * playground is deleted when the window closes.
- */
-async function play(argv: string[]) {
-  const ground = makePlayground(argv)
-  if (typeof ground === "number") return process.exit(ground)
-  const crashHome = enterPlayground(ground)
-  process.chdir(ground.folder)
-  // enterPlayground set H7_HOME: the endpoint is the playground's own.
-  const endpoint = endpointFor(ground.home)
-  let started: Started | undefined
-  // Set before anything can fail: the window closing, a crash, a failed
-  // start (`main`) and a signal all end the playground, once.
-  const end = once(() =>
-    endPlayground(ground, {
-      stop: () => stopServer(ground.home),
-      listening: () => endpointListens(endpoint),
-      kill: () => killStarted(started, (ms) => Bun.sleep(ms)),
-      remove: () => {
-        // A folder that is the working directory cannot be deleted on Windows.
-        process.chdir(dirname(ground.root))
-        rmSync(ground.root, { recursive: true, force: true })
-      },
-      sleep: (ms) => Bun.sleep(ms),
-      say: (text) => void process.stderr.write(`${text}\n`),
-    }),
-  )
-  endPlay = end
-  endOnSignals(end, (signal, handler) => void process.on(signal, handler), (code) => process.exit(code))
-  // h7-server-06 needs its command: with none it says so and exits.
-  const start = (path: string) => (started = startDetached(path, ["serve"]))
-  return run({ kind: "run", pick: false, continueNewest: false }, { after: end, start, crashHome })
-}
-
 async function stop(args: Extract<Args, { kind: "stop" }>) {
   // The home's 0.6 server; --when-idle waits until no thread runs a turn or waits for an answer.
   const { code, text } = args.whenIdle ? await stopWhenIdle(h7Home(), args.update) : await stopServer(h7Home())
@@ -206,8 +149,7 @@ async function main() {
     case "stop":
       return stop(args)
     case "plugin":
-      if (args.argv[0] === "play" && playOpensWindow(args.argv.slice(1))) return play(args.argv.slice(1))
-      return process.exit(runPlugin(args.argv))
+      return process.exit(await runPlugin(args.argv))
     case "update":
       return process.exit(runUpdate(args.argv))
     case "bug":
@@ -223,6 +165,5 @@ async function main() {
 
 main().catch(async (error: Error) => {
   process.stderr.write(`h7: ${error.message}\n`)
-  await endPlay?.().catch(() => {})
   process.exit(1)
 })
