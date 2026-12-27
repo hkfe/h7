@@ -33,6 +33,7 @@ members = [
     "server/services/impl/notices",
     "server/services/impl/workspace",
     "server/server-06",
+    "server/services/impl/tools",
     "server/statetree",
     "server/store",
     "server/test-support",
