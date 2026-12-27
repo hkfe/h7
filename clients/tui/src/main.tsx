@@ -1,5 +1,7 @@
 // `h7`: the terminal UI. It attaches to h7-server, starting it if needed.
+// On H7 0.6.0 the window is a paired client of the node, over the SDK.
 
+import { H7Error } from "@h7/client"
 import { createCliRenderer, type CliRenderer, type PasteEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
 import { rmSync } from "node:fs"
@@ -8,12 +10,14 @@ import { dirname, join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { runBug, runServer } from "./bug"
-import { h7Home, serverAddress, serverKey } from "./connection/address"
-import { CLIENT_VERSION, Client } from "./connection/client"
+import { h7Home, serverAddress } from "./connection/address"
+import { CLIENT_VERSION } from "./connection/client"
 import { shellEnv } from "./connection/env"
-import { Link } from "./connection/link"
-import { connectOrStart, type Started, startDetached } from "./connection/start"
-import { listening, stopServer } from "./connection/stop"
+import type { Server } from "./connection/port"
+import { refusalText } from "./connection/refused"
+import { endpointFor, endpointListens, openSdk } from "./connection/sdk/identity"
+import { type Started, startDetached } from "./connection/start"
+import { stopAny } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
@@ -34,7 +38,7 @@ async function shutdown(renderer: CliRenderer | undefined) {
   await renderer.closed.catch(() => {})
 }
 
-async function newestChatHere(client: Link, cwd: string): Promise<string | undefined> {
+async function newestChatHere(client: Server, cwd: string): Promise<string | undefined> {
   const { chats } = await client.request({ type: "chats.list", cwd, scope: "here" })
   const newest = [...chats].sort((a, b) => b.updated_at - a.updated_at)[0]
   return newest?.id
@@ -65,15 +69,16 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
     unsent: () => unsent(),
   })
   const cwd = process.cwd()
-  const address = serverAddress(h7Home())
-  // Only our own server is used: the pipe's name can be taken by another user.
-  const key = serverKey(h7Home())
-  // A dropped connection comes back the way the first came: the server is
-  // started (hidden) if none listens. After `h7 stop` none is started: the
-  // window waits for one (an upgrade), or leaves.
-  const connect = () => connectOrStart({ address, key, log: join(h7Home(), "server.log"), start: playground?.start })
-  const find = () => Client.connect(address, undefined, key)
-  const client = new Link(await connect(), { connect, find })
+  // H7 0.6.0: this window is a paired client of the node (Plan 12 Decision
+  // 11). The first run makes and pairs the key and starts the server
+  // (hidden). A drop later is the SDK's to redial; it gives up after
+  // REDIALS tries. A refusal on the first dial (an old client, a key the
+  // server does not admit) comes back from openSdk in the SDK's words, and
+  // main prints it.
+  const client = await openSdk(h7Home(), {
+    log: join(h7Home(), "server.log"),
+    ...(playground?.start ? { start: playground.start } : {}),
+  })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv() })
   unsent = () => app.draft()
   let leaving = false
@@ -98,7 +103,11 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
   // starts is heard, and the window opens its thread again or leaves.
   client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
-  client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
+  // A refusal (client parity) is shown as the SDK words it, with its next step once.
+  client.onGone((error) => {
+    const refused = error instanceof H7Error ? refusalText(error) : undefined
+    void leave(1, refused ?? `h7: lost the connection to h7-server and could not get it back: ${error.message}`)
+  })
   const asked = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
   // A dev window started again by a saved file goes back to its chat.
   const noted = asked || args.pick ? undefined : rememberedChat(h7Home(), cwd)
@@ -151,13 +160,15 @@ async function play(argv: string[]) {
   const crashHome = enterPlayground(ground)
   process.chdir(ground.folder)
   const address = serverAddress(ground.home)
+  // enterPlayground set H7_HOME: the endpoint is the playground's own.
+  const endpoint = endpointFor(ground.home)
   let started: Started | undefined
   // Set before anything can fail: the window closing, a crash, a failed
   // start (`main`) and a signal all end the playground, once.
   const end = once(() =>
     endPlayground(ground, {
-      stop: () => stopServer(address),
-      listening: () => listening(address),
+      stop: () => stopAny(ground.home, address),
+      listening: () => endpointListens(endpoint),
       kill: () => killStarted(started, (ms) => Bun.sleep(ms)),
       remove: () => {
         // A folder that is the working directory cannot be deleted on Windows.
@@ -170,13 +181,15 @@ async function play(argv: string[]) {
   )
   endPlay = end
   endOnSignals(end, (signal, handler) => void process.on(signal, handler), (code) => process.exit(code))
-  const start = (path: string) => (started = startDetached(path))
+  // h7-server-06 needs its command: with none it says so and exits.
+  const start = (path: string) => (started = startDetached(path, ["serve"]))
   return run({ kind: "run", pick: false, continueNewest: false }, { after: end, start, crashHome })
 }
 
 async function stop(args: Extract<Args, { kind: "stop" }>) {
   const address = serverAddress(h7Home())
-  const { code, text } = args.whenIdle ? await stopWhenIdle(address, args.update) : await stopServer(address)
+  // A 0.6 server on this home first, then a 0.5 one; --when-idle stays 0.5's (Plan 12 Decision 10).
+  const { code, text } = args.whenIdle ? await stopWhenIdle(address, args.update) : await stopAny(h7Home(), address)
   if (code === 0) {
     if (text) console.log(text)
     return

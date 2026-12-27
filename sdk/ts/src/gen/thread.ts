@@ -161,6 +161,16 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "approval_needed", (payload) => fn(fromBinary(pb.ApprovalNeededEventSchema, payload)));
   }
 
+  /** A child thread finished; its tokens count against this thread's budget. */
+  onChildDone(fn: (event: pb.ChildDoneEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "child_done", (payload) => fn(fromBinary(pb.ChildDoneEventSchema, payload)));
+  }
+
+  /** The thread started (or queued) a child thread. */
+  onChildSpawned(fn: (event: pb.ChildSpawnedEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "child_spawned", (payload) => fn(fromBinary(pb.ChildSpawnedEventSchema, payload)));
+  }
+
   /** The thread was closed. */
   onClosed(fn: (event: pb.ClosedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "closed", (payload) => fn(fromBinary(pb.ClosedEventSchema, payload)));
@@ -181,7 +191,7 @@ export class ThreadClient {
     return this.transport.subscribe(SERVICE, "context_removed", (payload) => fn(fromBinary(pb.ContextRemovedEventSchema, payload)));
   }
 
-  /** The thread was created (its first entry). */
+  /** The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. */
   onCreated(fn: (event: pb.CreatedEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "created", (payload) => fn(fromBinary(pb.CreatedEventSchema, payload)));
   }
@@ -249,6 +259,16 @@ export class ThreadClient {
   /** A finished thinking block; empty when redacted. */
   onThinking(fn: (event: pb.ThinkingEvent) => void): () => void {
     return this.transport.subscribe(SERVICE, "thinking", (payload) => fn(fromBinary(pb.ThinkingEventSchema, payload)));
+  }
+
+  /** The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked). */
+  onTier(fn: (event: pb.TierEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "tier", (payload) => fn(fromBinary(pb.TierEventSchema, payload)));
+  }
+
+  /** The thread got a new title from the thread actor (Plan 9), for example a generated one. */
+  onTitled(fn: (event: pb.TitledEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "titled", (payload) => fn(fromBinary(pb.TitledEventSchema, payload)));
   }
 
   /** The agent called a tool. */

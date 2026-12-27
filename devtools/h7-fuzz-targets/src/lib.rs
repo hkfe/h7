@@ -61,6 +61,3 @@ pub fn scrub(data: &[u8]) {
         }
     });
 }
-
-/// Placeholder until a plugin host harness can run the Lua API in isolation.
-pub fn lua_api(_data: &[u8]) {}

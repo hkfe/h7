@@ -1,0 +1,54 @@
+#:schema ./schema.json
+[service]
+name = "Commands"
+key = "commands"
+version = "1.0.0"
+doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log. They run on the server, so every client gets the same commands, help text and coded errors."
+
+[enums.Action]
+doc = "What the client does after it shows the text."
+values = { show = 1, quit = 2, help = 3 }
+
+[types.Command]
+doc = "One built-in command, as /help and completion list it."
+fields = { name = { n = 1, type = "string", doc = "Without the slash, for example `plugin`." }, summary = { n = 2, type = "string" }, usage = { n = 3, type = "string", doc = "For example `/plugin reload <name>`." } }
+
+[types.Client]
+doc = "The client that runs a command, as it describes itself (for /version)."
+fields = { kind = { n = 1, type = "string" }, name = { n = 2, type = "string" }, version = { n = 3, type = "string" }, os = { n = 4, type = "string" }, arch = { n = 5, type = "string" }, terminal = { n = 6, type = "string?" } }
+
+[calls.list]
+doc = "Lists the built-in commands, for /help and completion."
+returns = { commands = { n = 1, type = "list<Command>" } }
+requires = { tool = "commands:list" }
+
+[calls.run]
+doc = "Runs one built-in command line, for example `/plugin reload manager`. A line that names no built-in command fails with h7/command_unknown, so the client can send it to the thread instead."
+args = { line = { n = 1, type = "string" }, thread = { n = 2, type = "address?", doc = "The thread the client shows, if any." }, client = { n = 3, type = "Client?" } }
+returns = { text = { n = 1, type = "string" }, action = { n = 2, type = "Action" } }
+requires = { tool = "commands:run" }
+errors = ["h7/command_unknown", "h7/command_usage", "h7/command_log_unreadable", "h7/command_failed"]
+
+[errors.command_unknown]
+doc = "The line names no built-in command."
+message = "/{name} is not a built-in command"
+next = "type /help to see the commands"
+fields = { name = { n = 1, type = "string" } }
+
+[errors.command_usage]
+doc = "A built-in command was given the wrong words."
+message = "usage: {usage}"
+next = "fix the command and run it again; /help shows every command"
+fields = { usage = { n = 1, type = "string" } }
+
+[errors.command_log_unreadable]
+doc = "/log cannot read server.log."
+message = "cannot read {path}"
+next = "check that H7 can read its home folder, then run /log again"
+fields = { path = { n = 1, type = "string" } }
+
+[errors.command_failed]
+doc = "A command reached a service that did not answer."
+message = "{what} did not answer"
+next = "try again; /log shows what the server wrote"
+fields = { what = { n = 1, type = "string" } }

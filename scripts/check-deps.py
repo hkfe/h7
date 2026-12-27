@@ -36,7 +36,8 @@ true` (through the root [workspace.dependencies]).
     R7  every dependency on an h7-* name is a path dependency into a member
     R8  the root `members` is exactly the folders under protocol/, server/,
         clients/, devtools/ and tests/ that hold a tracked Cargo.toml, except the
-        excluded cargo-fuzz workspace; no other Cargo.toml is tracked
+        excluded standalone workspaces under devtools/ (STANDALONE: cargo-fuzz's
+        devtools/fuzz and the benches' devtools/bench); no other Cargo.toml is tracked
         except the root's and, when the root excludes it, the throwaway
         0.6.0 spike workspace under spike/ (SPIKE)
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
@@ -125,6 +126,10 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
 ALLOW: dict[tuple[str, str], str] = {}
 
 CRATE_ROOTS = ("protocol/", "server/", "clients/", "devtools/", "tests/")
+# Workspaces of their own under devtools/ that the root excludes: cargo-fuzz's
+# and the criterion benches' (so no PR-gate build compiles criterion). Each is
+# allowed only while the root's exclude lists it.
+STANDALONE = ("devtools/fuzz", "devtools/bench")
 # The 0.6.0 spike's own workspace: throwaway prototypes the root excludes.
 # Its manifests are allowed only while the root's exclude lists it.
 SPIKE = "spike"
@@ -247,7 +252,7 @@ def crates(root: Path, files: list[str]) -> list[Crate]:
         if not package:
             continue
         crate_dir = posixpath.dirname(rel)
-        # A crate that is its own workspace (cargo-fuzz's) inherits from itself.
+        # A crate that is its own workspace (STANDALONE) inherits from itself.
         own = data.get("workspace")
         if isinstance(own, dict):
             deps = _deps(crate_dir, data, own.get("dependencies") or {}, crate_dir)
@@ -268,8 +273,8 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     problems = []
     workspace = _load(root / "Cargo.toml").get("workspace", {})
     member_set = {m.rstrip("/") for m in workspace.get("members", [])}
-    # Only cargo-fuzz has its own workspace. Still check its dependencies.
-    standalone = {"devtools/fuzz"}.intersection(workspace.get("exclude", []))
+    # Excluded standalone workspaces (cargo-fuzz, the benches). Still check their dependencies.
+    standalone = set(STANDALONE).intersection(workspace.get("exclude", []))
     by_dir = {c.dir: c for c in crates if c.dir in member_set}
     for crate in crates:
         if crate.dir not in member_set and crate.dir not in standalone:

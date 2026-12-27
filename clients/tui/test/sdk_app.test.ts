@@ -1,0 +1,270 @@
+// A chosen subset of the App suite (spec 17 step 4, spec 18), re-pointed
+// from the 0.5 MockServer to SdkServer over FakeGateway. The rest of the
+// App suite still runs on the mock; its move is owed (Plan 12 owner
+// question 4).
+
+import { afterEach, expect, test } from "bun:test"
+
+import { create, toBinary } from "@bufbuild/protobuf"
+import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { GATEWAY_REFUSALS } from "@h7/client/testing"
+
+import { char } from "../src/input/key"
+import { GUARD_MS } from "../src/state/app"
+import { changedUntil, hasText, press, type, waitFor } from "./helpers"
+import { say, sdkWorld, T1 } from "./sdk_fakes"
+
+let w: Awaited<ReturnType<typeof sdkWorld>> | undefined
+afterEach(() => {
+  w?.close()
+  w = undefined
+})
+
+test("open: the chat opens on the thread and shows what its log says", async () => {
+  w = await sdkWorld()
+  expect(w.app.session?.session_id).toBe(T1)
+  say(w.gw, { kind: "text", text: "hello from the thread" })
+  await waitFor(() => hasText(w!.app, "hello from the thread"), "the transcript")
+})
+
+test("send: typing and enter is thread.send", async () => {
+  w = await sdkWorld()
+  type(w.app, "hi there")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes("send hi there"), "the send")
+})
+
+test("approve: an approval card answered with y is thread.approve allow", async () => {
+  w = await sdkWorld()
+  say(w.gw, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } })
+  await waitFor(() => w!.app.cards.length > 0, "the approval")
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "y" })
+  await waitFor(() => w!.calls.includes("approve r1 allow"), "the approve")
+  expect(w.app.cards).toEqual([])
+})
+
+const T2 = "h7://you/laptop/thread/2"
+
+type World = NonNullable<typeof w>
+
+/** Resolves once `done` holds, checked after each App change: a signal, not a poll. */
+function untilApp(app: World["app"], done: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    if (done()) return resolve()
+    const stop = app.onChange(() => {
+      if (!done()) return
+      stop()
+      resolve()
+    })
+  })
+}
+
+/** The App's ui.reply requests, as promises the test can await. */
+function replies(world: World): Promise<unknown>[] {
+  const sent: Promise<unknown>[] = []
+  const request = world.server.request.bind(world.server)
+  world.server.request = ((r, attached) => {
+    const out = request(r, attached)
+    if (r.type === "ui.reply") sent.push(out.catch(() => undefined))
+    return out
+  }) as typeof world.server.request
+  return sent
+}
+
+/** An open prompt with two choices, once the App shows it as its pick (it shows once its choices come, so they go last). */
+async function openPrompt(world: World, address = `${T1}/prompt/1`, thread = T1): Promise<string> {
+  world.gw.set(address, "Prompt", "status", "open", thread)
+  world.gw.set(address, "Prompt", "question", "Deploy?", thread)
+  world.gw.set(address, "Prompt", "choices", ["yes", "no"], thread)
+  await untilApp(world.app, () => world.app.picker?.kind === "pick" && world.app.picker.uiId === address)
+  return address
+}
+
+/** Chooses the pick's first choice and waits for the reply. */
+async function choose(world: World): Promise<void> {
+  const sent = replies(world)
+  world.advance(GUARD_MS)
+  press(world.app, "enter")
+  await Promise.all(sent)
+  expect(sent.length).toBe(1)
+}
+
+function notices(world: World): string[] {
+  return world.app.transcript.items.flatMap((i) => (i.kind === "notice" ? [i.text] : []))
+}
+
+const expired = GATEWAY_REFUSALS.expired
+
+test("prompt: choosing a pick sends one answer_prompt with that choice", async () => {
+  w = await sdkWorld()
+  const p = await openPrompt(w)
+  await choose(w)
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
+})
+
+test("prompt: a lost answer shows the server's message and next step once, and the pick closes", async () => {
+  w = await sdkWorld()
+  const p = await openPrompt(w)
+  w.gw.expirePrompt(p)
+  const before = notices(w).length
+  await choose(w)
+  expect(notices(w).slice(before)).toEqual([`${expired.message()}\n${expired.next}`])
+  expect(w.app.picker).toBeUndefined()
+  expect(w.gw.answers).toEqual([])
+  // The server then closes the prompt, as the real gateway does: no second notice, no pick again.
+  w.gw.set(p, "Prompt", "status", "timed_out", T1)
+  const q = await openPrompt(w, `${T1}/prompt/2`)
+  expect(notices(w).slice(before)).toEqual([`${expired.message()}\n${expired.next}`])
+  expect(w.app.picker?.kind === "pick" ? w.app.picker.uiId : undefined).toBe(q)
+})
+
+test("prompt: a lost answer to another thread's prompt shows the server's message in this window", async () => {
+  w = await sdkWorld()
+  const p = await openPrompt(w, `${T2}/prompt/1`, T2)
+  w.gw.expirePrompt(p)
+  const before = notices(w).length
+  await choose(w)
+  expect(w.app.session?.session_id).toBe(T1)
+  expect(notices(w).slice(before)).toEqual([`${expired.message()}\n${expired.next}`])
+})
+
+test("prompt: an answer the server refuses with an error shows its words with nothing added", async () => {
+  w = await sdkWorld()
+  await openPrompt(w)
+  const failure = GATEWAY_REFUSALS.noHandler
+  w.gw.answerFailure = { code: failure.code, message: failure.message("gateway.answer_prompt"), next: failure.next }
+  const before = notices(w).length
+  await choose(w)
+  expect(notices(w).slice(before)).toEqual([`${failure.message("gateway.answer_prompt")}\n${failure.next}`])
+})
+
+test("prompt: a reply to a prompt the server shows closed sends nothing and shows no words", async () => {
+  w = await sdkWorld()
+  const p = `${T1}/prompt/1`
+  w.gw.set(p, "Prompt", "status", "timed_out", T1)
+  w.gw.set(p, "Prompt", "choices", ["yes", "no"], T1)
+  // A later prompt on the same stream: once it shows, the closed one is in the replica.
+  await openPrompt(w, `${T1}/prompt/2`)
+  const before = notices(w).length
+  await w.server.request({ type: "ui.reply", ui_id: p, value: 0 })
+  expect(w.gw.answers).toEqual([])
+  expect(notices(w).slice(before)).toEqual([])
+})
+
+const CATALOG = "h7://you/laptop/catalog/main"
+const MODEL = `${CATALOG}/provider/claude/model/opus`
+const EFFORT = { id: "effort", label: "Effort", help: "", kind: OptionKind.CHOICE, choices: ["low", "high"].map((v) => ({ value: v, label: v, help: "" })), default: "low", enabled: true, source: "builtin" }
+
+/** The catalog lists one model, opus, with `options`, and the thread is on it. */
+async function onOpus(world: World, options: (typeof EFFORT & { value?: string })[] = [EFFORT]): Promise<void> {
+  world.gw.set(`${CATALOG}/provider/claude`, "Provider", "enabled", true)
+  world.gw.set(MODEL, "Model", "label", "Opus")
+  world.gw.set(MODEL, "Model", "options", options.map((o) => toBinary(OptionSchema, create(OptionSchema, o))))
+  world.gw.set(`${T1}/selection/current`, "Selection", "provider", "claude", T1)
+  world.gw.set(`${T1}/selection/current`, "Selection", "model", "opus", T1)
+  await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
+}
+
+test("catalog: the / menu is the catalog's commands", async () => {
+  w = await sdkWorld()
+  w.gw.set(CATALOG, "Catalog", "commands", [toBinary(CommandSchema, create(CommandSchema, { name: "plan", description: "Make a plan", source: "builtin" }))])
+  await changedUntil(w.app, () => w!.app.commandList().length === 1)
+  type(w.app, "/")
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["plan"])
+})
+
+test("catalog: an effort pick is catalog.select", async () => {
+  w = await sdkWorld()
+  await onOpus(w)
+  press(w.app, char("e", { alt: true }))
+  press(w.app, "down")
+  press(w.app, "enter")
+  expect(w.calls.filter((c) => c.startsWith("select"))).toEqual([`select ${T1} {"thread":"${T1}","options":{"effort":"high"}}`])
+})
+
+/** Something in the catalog this window does not know (design section 4), and the notice detail it gives. */
+type WarnRow = { name: string; write: (world: World) => Promise<void>; detail: string }
+
+test.each<WarnRow>([
+  { name: "an option kind", write: (world) => onOpus(world, [EFFORT, { ...EFFORT, id: "speed", kind: 99 as OptionKind }]), detail: "99" },
+  { name: "a choice", write: (world) => onOpus(world, [{ ...EFFORT, value: "max" }]), detail: "effort=max" },
+  { name: "a node type", write: async (world) => world.gw.setUnknown(`${CATALOG}/gadget/one`, "Gadget", 1, "x"), detail: "Gadget" },
+])("catalog: $name this window does not know shows one notice, and the same warning again shows none", async ({ write, detail }) => {
+  w = await sdkWorld()
+  const world = w
+  const warned = () => notices(world).filter((n) => n.includes("does not know") && n.includes(detail))
+  await write(world)
+  world.app.selectionLabels()
+  await changedUntil(world.app, () => warned().length > 0)
+  await write(world)
+  world.app.selectionLabels()
+  expect(warned().length).toBe(1)
+})
+
+/** The thread's prompt `n`, open, asking `question` with `choices`. */
+function prompt(n: number, question: string, choices: string[]): string {
+  const p = `${T1}/prompt/${n}`
+  // Its choices go last: the App shows a prompt once they come.
+  w!.gw.set(p, "Prompt", "status", "open", T1)
+  w!.gw.set(p, "Prompt", "question", question, T1)
+  w!.gw.set(p, "Prompt", "choices", choices, T1)
+  return p
+}
+
+const shown = () => (w!.app.picker?.kind === "pick" ? w!.app.picker.uiId : undefined)
+
+test("prompt: a second prompt waits until the first is answered", async () => {
+  w = await sdkWorld()
+  const sent = replies(w)
+  const first = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === first)
+  const second = prompt(2, "Tag it?", ["yes", "no"])
+  await changedUntil(w.app, () => w!.app.picks.length === 1)
+  expect(shown()).toBe(first)
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(shown()).toBe(second)
+  await sent[0]
+  expect(w.gw.answers.map((a) => a.prompt)).toEqual([first])
+})
+
+test("prompt: a prompt answered in another window closes here", async () => {
+  w = await sdkWorld()
+  const p = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === p)
+  w.gw.set(p, "Prompt", "status", "answered", T1)
+  await changedUntil(w.app, () => w!.app.picker === undefined)
+  expect(w.gw.answers).toEqual([])
+})
+
+test("prompt: enter inside the guard does not answer", async () => {
+  w = await sdkWorld()
+  const sent = replies(w)
+  const p = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === p)
+  press(w.app, "enter")
+  expect(shown()).toBe(p)
+  expect(sent).toEqual([])
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(shown()).toBeUndefined()
+  await sent[0]
+  expect(w.gw.answers).toMatchObject([{ prompt: p, answer: "yes" }])
+})
+
+test("reconnect: a drop keeps the transcript and live entries resume", async () => {
+  w = await sdkWorld()
+  say(w.gw, { kind: "text", text: "before the drop" })
+  await waitFor(() => hasText(w!.app, "before the drop"), "the first entry")
+  // The redial (5 to 20 ms) can beat a poll of server.up: wait on the signals.
+  const seen: string[] = []
+  w.server.onLost(() => seen.push("lost"))
+  w.server.onBack(() => seen.push("back"))
+  await w.gw.drop()
+  await waitFor(() => seen.includes("back"), "the reconnect")
+  expect(seen).toEqual(["lost", "back"])
+  say(w.gw, { kind: "text", text: "after the drop" })
+  await waitFor(() => hasText(w!.app, "after the drop"), "the live entry")
+  expect(hasText(w.app, "before the drop")).toBe(true)
+})

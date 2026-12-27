@@ -30,7 +30,12 @@ pub struct WireConfig {
     pub dedupe_senders: usize,
     /// Distinct grant tokens per connection that may be sent as references.
     pub grant_refs: usize,
+    /// Also bounds closing a connection the node drops: a stalled peer
+    /// must not hold the close, or `WireNode::shutdown`, forever.
     pub handshake_timeout: Duration,
+    /// Accepted connections still in the handshake; more are dropped at
+    /// once, so an unauthenticated flood cannot hold unbounded tasks.
+    pub max_handshakes: usize,
     /// In-process connection channel size and per-connection write queue.
     pub conn_buffer: usize,
     /// Acks and busies waiting to be written; when full, the link stops reading.
@@ -56,6 +61,7 @@ impl Default for WireConfig {
             dedupe_senders: 4096,
             grant_refs: 1024,
             handshake_timeout: Duration::from_secs(5),
+            max_handshakes: 256,
             conn_buffer: 1024,
             control_buffer: 4096,
             submit_buffer: 1024,
