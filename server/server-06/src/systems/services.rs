@@ -6,13 +6,13 @@
 //! sees the paths of every hosted call. `plugins` and `tools` are not hosted
 //! here (Plan 11b decision 15; Plan 10 wires them).
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use bytes::Bytes;
 use h7_identity::{Level, Limits, Tools, mint};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
-use h7_kernel::{Body, Grant, Letter};
+use h7_kernel::{AddrPattern, Body, Grant, Kernel, Letter};
 use h7_services_host::follow::Follower;
 use h7_services_host::{
     HostClassify, HostConfig, Hosted, Subscriptions, now_ms, register, service_address,
@@ -42,10 +42,18 @@ struct Built {
     followers: Vec<Arc<Follower>>,
 }
 
+/// What `start` registered and spawned, for `stop` to undo.
+#[derive(Default)]
+struct Running {
+    kernel: Weak<Kernel>,
+    patterns: Vec<AddrPattern>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
 #[derive(Default)]
 pub struct ServicesSystem {
     built: OnceLock<Built>,
-    running: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    running: Mutex<Running>,
 }
 
 /// The tools a service calls other actors with; every service not named calls out with none.
@@ -191,40 +199,64 @@ impl System for ServicesSystem {
 
     fn start<'a>(&'a self, ctx: &'a SystemCtx<'a>) -> BoxFuture<'a, Result<(), ServerError>> {
         Box::pin(async move {
-            let Some(built) = self.built.get() else {
-                return Err(ServerError::start("the services", Misuse::StartBeforeParts));
-            };
-            // One event bus for every hosted service (Plan 10 decision 10).
-            let subs = Arc::new(Subscriptions::default());
-            for svc in &built.hosted {
-                let grant = service_grant(ctx.core, tools_of(svc.key()))?;
-                let mut cfg = HostConfig::new(ctx.core.warden.clone(), grant);
-                cfg.subs = subs.clone();
-                let cfg = Arc::new(cfg);
-                register(ctx.kernel, &ctx.core.node, svc.clone(), cfg)
-                    .map_err(|e| ServerError::start("a service", e))?;
+            let started = self.start_all(ctx);
+            if started.is_err() {
+                self.undo();
             }
-            let mut running = Vec::new();
-            for f in &built.followers {
-                f.mark_all()
-                    .map_err(|e| ServerError::start("a service feed", e))?;
-                running.push(f.clone().spawn());
-            }
-            if let Ok(mut r) = self.running.lock() {
-                r.extend(running);
-            }
-            Ok(())
+            started
         })
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            if let Ok(mut r) = self.running.lock() {
-                for h in r.drain(..) {
-                    h.abort();
-                }
+        Box::pin(async move { self.undo() })
+    }
+}
+
+impl ServicesSystem {
+    fn start_all(&self, ctx: &SystemCtx<'_>) -> Result<(), ServerError> {
+        let Some(built) = self.built.get() else {
+            return Err(ServerError::start("the services", Misuse::StartBeforeParts));
+        };
+        let mut running = self.running();
+        running.kernel = Arc::downgrade(ctx.kernel);
+        // One event bus for every hosted service (Plan 10 decision 10).
+        let subs = Arc::new(Subscriptions::default());
+        for svc in &built.hosted {
+            let grant = service_grant(ctx.core, tools_of(svc.key()))?;
+            let mut cfg = HostConfig::new(ctx.core.warden.clone(), grant);
+            cfg.subs = subs.clone();
+            let addr = register(ctx.kernel, &ctx.core.node, svc.clone(), Arc::new(cfg))
+                .map_err(|e| ServerError::start("a service", e))?;
+            running.patterns.push(AddrPattern::exact(&addr));
+        }
+        for f in &built.followers {
+            f.mark_all()
+                .map_err(|e| ServerError::start("a service feed", e))?;
+            running.tasks.push(f.clone().spawn());
+        }
+        Ok(())
+    }
+
+    fn running(&self) -> MutexGuard<'_, Running> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Unregisters every service and ends the followers. A registered
+    /// service's host config holds the kernel's router, and the kernel holds
+    /// the service: unregistering breaks that cycle, so the services' handles
+    /// on the store drop with the kernel and the home's lock is freed.
+    fn undo(&self) {
+        let mut running = self.running();
+        for task in running.tasks.drain(..) {
+            task.abort();
+        }
+        let patterns: Vec<AddrPattern> = running.patterns.drain(..).collect();
+        if let Some(kernel) = running.kernel.upgrade() {
+            for pattern in &patterns {
+                kernel.unregister(pattern);
             }
-        })
+        }
+        running.kernel = Weak::new();
     }
 }
 
