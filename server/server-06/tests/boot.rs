@@ -49,8 +49,8 @@ fn a_05_home_is_backed_up_and_the_installer_entries_stay() {
             "config.toml",
             "rules.json",
             "scripts",
-            "server.log",
-            "server.lock"
+            "server.lock",
+            "server.log"
         ]
     );
     assert!(backup.join("scripts/x").is_dir());
