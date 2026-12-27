@@ -1,6 +1,9 @@
-// The TUI's reserved keys are copied from the server's key map, which
-// takes them from h7-manifest (server/h7-manifest/src/keys.rs, shared with
-// `h7 plugin check`). This keeps the two lists the same.
+// The reserved keys: the TUI derives its own from its default key map
+// (src/input/actions.ts), while the 0.5 server keeps a copy in h7-manifest
+// (server/h7-manifest/src/keys.rs, used by the server's key map and
+// `h7 plugin check`). The server and the TUI must agree on which keys no
+// plugin binding takes, or a binding the server accepts never fires in the
+// TUI. A TUI default key added without the same change in keys.rs fails here.
 
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
@@ -17,14 +20,10 @@ function rustList(name: string): string[] {
   return [...body![1]!.matchAll(/"([^"]*)"/g)].map((m) => m[1]!)
 }
 
-test("CORE_KEYS matches keys.rs", () => {
-  const keys = rustList("CORE_KEYS")
-  expect(keys.length).toBeGreaterThan(0)
-  expect([...CORE_KEYS].sort()).toEqual(keys.sort())
-})
-
-test("INPUT_KEYS matches keys.rs", () => {
-  const keys = rustList("INPUT_KEYS")
-  expect(keys.length).toBeGreaterThan(0)
-  expect([...INPUT_KEYS].sort()).toEqual(keys.sort())
+test("the server and the TUI reserve the same keys", () => {
+  for (const [name, tui] of [["CORE_KEYS", CORE_KEYS], ["INPUT_KEYS", INPUT_KEYS]] as const) {
+    const server = rustList(name)
+    expect(server.length).toBeGreaterThan(0)
+    expect([name, [...tui].sort()]).toEqual([name, server.sort()])
+  }
 })

@@ -1,0 +1,113 @@
+name: Startup budget
+
+# The plugin startup budget (design spec 7.1): making a VM at most 2 ms
+# p95, and the 20 defaults' eager load at most 60 ms p95, timed by
+# `h7-qa perf` (the plugin runtime alone) and `h7-qa startup` (a real
+# server's cold and warm start, with the seeded defaults, to its first
+# frame) on a release build. One runner, so the times compare from night
+# to night.
+#
+# Layer 2 (nightly), not the pull request gate: a wall-clock budget never
+# runs in `ci` (docs/contributing/testing.md). It moves into the nightly bench suite
+# once that suite runs these two commands. A red night opens or updates one
+# issue, "Startup budget broken" (label `nightly`); the next green night
+# closes it. Only the default branch's runs touch the issue.
+
+on:
+  schedule:
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: startup-budget
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  perf:
+    name: perf
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: perf
+          save-if: ${{ github.ref_name == github.event.repository.default_branch }}
+      - run: cargo build --locked --release -p h7-qa -p h7-server -p fake-claude -j 2
+      - name: Startup budget
+        run: |
+          set -o pipefail
+          target/release/h7-qa perf --rounds 30 --json | tee "$RUNNER_TEMP/perf.json"
+      - name: Server start budget
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          target/release/h7-qa startup --server target/release/h7-server --rounds 10 --json | tee "$RUNNER_TEMP/startup.json"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/perf.json" ]; then
+            {
+              echo "### Plugin startup budget"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/perf.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -s "$RUNNER_TEMP/startup.json" ]; then
+            {
+              echo "### Server start budget"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/startup.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  report:
+    needs: [perf]
+    if: always() && github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: The issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PERF: ${{ needs.perf.result }}
+        run: |
+          set -euo pipefail
+          title="Startup budget broken"
+          number=$(gh issue list --repo "$REPO" --label nightly --state open --limit 20 \
+            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          case "$PERF" in
+            failure|cancelled)
+              body=$(printf '%s\n' "The startup budget nightly is red: perf $PERF." "" "Run: $RUN")
+              gh label create nightly --repo "$REPO" --color d93f0b \
+                --description "The quality nightly is red" 2>/dev/null || true
+              if [ -n "$number" ]; then
+                gh issue comment "$number" --repo "$REPO" --body "$body"
+              else
+                gh issue create --repo "$REPO" --label nightly --title "$title" --body "$body"
+              fi
+              ;;
+            success)
+              if [ -n "$number" ]; then
+                gh issue close "$number" --repo "$REPO" --comment "Green again: $RUN"
+              fi
+              ;;
+          esac
