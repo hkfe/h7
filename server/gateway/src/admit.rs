@@ -14,9 +14,9 @@
 //! origins = []          # browser origins allowed to open the bridge
 //! ```
 //!
-//! The server reads it once at start. Each paired client's own grant
-//! template (its tools and isolation) is installed on Task 12's
-//! `ClientGrants`; that half follows once `ClientGrants` is on core-0.6.
+//! The server reads it once at start, then calls `install_templates` so
+//! each paired client's root grant carries its own tools and isolation
+//! instead of the gateway's default template.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -26,6 +26,7 @@ use h7_kernel::Address;
 use serde::Deserialize;
 
 use crate::GatewayError;
+use crate::grants::{ClientGrants, client_limits};
 
 /// One paired client: it links as `client/<name>` with `key`.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,14 +123,8 @@ fn parse_row(path: &Path, row: ClientRow) -> Result<Paired, GatewayError> {
             })?,
     };
     let check = Limits {
-        owner: "owner".to_string(),
-        tools: tools.clone(),
-        workspace: None,
-        token_budget: None,
-        wall_budget_ms: None,
-        concurrency: None,
         isolation,
-        expires_at: 0,
+        ..client_limits("owner", tools.clone())
     };
     check
         .validate()
@@ -217,6 +212,31 @@ impl ClientAdmission {
                 .paired
                 .iter()
                 .any(|p| p.key == *key && Some(p.name.as_str()) == addr.id())
+    }
+
+    /// Gives each paired client its own grant template on `grants`: its
+    /// tools and isolation, owned by `owner`, keyed by the address it
+    /// links as (`<node>/client/<name>`). `node` may be the node address
+    /// or any address under it (such as the gateway's own); only its
+    /// owner and node segments are used. Any token already cached for
+    /// that client is dropped, so the next one is minted from the new
+    /// template. A name that is not an address segment (only possible
+    /// through `new`, since `load` refuses it) is skipped.
+    ///
+    /// `owner` should be `node`'s owner; the server binary passes both
+    /// from the same config.
+    pub fn install_templates(&self, grants: &ClientGrants, owner: &str, node: &Address) {
+        let node = node.node_address();
+        for p in &self.paired {
+            let Ok(holder) = node.child("client", &p.name) else {
+                continue;
+            };
+            let limits = Limits {
+                isolation: p.isolation,
+                ..client_limits(owner, p.tools.clone())
+            };
+            grants.set_template(&holder, limits);
+        }
     }
 
     /// WebSocket upgrade: no `Origin` is a native client; a browser's
