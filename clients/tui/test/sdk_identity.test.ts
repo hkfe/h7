@@ -160,6 +160,37 @@ test("first run: the key is paired before the server starts, and node.toml is re
   expect((e as Error).message).toContain("run h7 stop, then open the window again")
 })
 
+test("first run also pairs h7 debug's own client, before the server starts", async () => {
+  const h = temp()
+  const steps: string[] = []
+  await openSdk(h, {
+    env: {},
+    pair: async (name) => void steps.push(`pair ${name}`),
+    pairDebug: async (name) => void steps.push(`pair ${name}`),
+    start: () => {
+      steps.push("start")
+      writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+    },
+    dial: async () => {
+      throw new H7Error("h7/wire_not_admitted", "not admitted")
+    },
+  }).catch(() => {})
+  expect(steps.slice(0, 3)).toEqual(["pair tui-1", "pair tui-1-debug", "start"])
+})
+
+test("pairLocal pairs with the tools it is given", async () => {
+  const child = fakeChild()
+  const p = pairLocal("/h", "tui-1-debug", "ab", "/x/s", {}, {
+    tools: "gateway:attach,debug:tap",
+    spawn: (_cmd, args) => {
+      expect(args).toEqual(["pair", "tui-1-debug", "ab", "--tools", "gateway:attach,debug:tap"])
+      return child as never
+    },
+  })
+  child.emit("exit", 0)
+  await p
+})
+
 test("a server that refuses a key paired before shows the SDK's own refusal text", async () => {
   const h = temp()
   writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')

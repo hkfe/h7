@@ -123,6 +123,8 @@ export const PAIR_STDERR_MAX = 4096
 
 export interface PairOptions {
   timeoutMs?: number
+  /** `--tools` (default LOCAL_TOOLS, the window's). */
+  tools?: string
   /** node:child_process spawn; tests inject a fake child. */
   spawn?: (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; stdio: ["ignore", "ignore", "pipe"]; windowsHide: boolean }) => ChildProcess
 }
@@ -133,6 +135,18 @@ export interface PairOptions {
  * read the whole server.log.
  */
 export const LOCAL_TOOLS = "*,logs:read"
+
+/**
+ * `h7 debug` links as its own client beside the window (two links as one
+ * client would push each other off), paired with only these tools: it can
+ * attach and read the server's debug tap, which `*` does not cover.
+ */
+export const DEBUG_TOOLS = "gateway:attach,debug:tap"
+
+/** The client `h7 debug` links as: `tui-1-debug` for the window `tui-1`. */
+export function debugName(window: string): string {
+  return `${window}-debug`
+}
 
 /**
  * `h7-server-06 pair <name> <key hex> --tools *,logs:read` on this home,
@@ -148,7 +162,7 @@ export function pairLocal(
   opts: PairOptions = {},
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = (opts.spawn ?? spawn)(server, ["pair", name, keyHex, "--tools", LOCAL_TOOLS], {
+    const child = (opts.spawn ?? spawn)(server, ["pair", name, keyHex, "--tools", opts.tools ?? LOCAL_TOOLS], {
       env: { ...env, H7_HOME: home },
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
@@ -217,12 +231,17 @@ export async function connectSdk(
 /** The window's whole first-run-safe connect: key, pairing, start, identity. */
 export async function openSdk(
   home: string,
-  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; dial?: DialFn } = {},
+  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; pairDebug?: Pair; dial?: DialFn } = {},
 ): Promise<SdkServer> {
   const env = opts.env ?? process.env
   const name = clientName(env)
   const server = serverPath06(env)
   const fresh = await prepareClient(home, name, opts.pair ?? ((n, k) => pairLocal(home, n, k, server, env)))
+  // `h7 debug` links as its own read-only client: paired now, before a
+  // server starts, so the server reads it. Best effort: the window does
+  // not need it. Tests that pass their own `pair` pair only the window.
+  const pairDebug = opts.pairDebug ?? (opts.pair ? undefined : (n: string, k: string) => pairLocal(home, n, k, server, env, { tools: DEBUG_TOOLS }))
+  if (pairDebug) await prepareClient(home, debugName(name), pairDebug).catch(() => {})
   const dial = opts.dial
   try {
     return await connectOrStart<SdkServer>({

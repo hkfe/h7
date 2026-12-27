@@ -9,8 +9,9 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
-import { runBug, runServer } from "./bug"
+import { runBug } from "./bug"
 import { h7Home } from "./connection/address"
+import { runDebug } from "./debug"
 import { CLIENT_VERSION } from "./version"
 import { shellEnv } from "./connection/env"
 import type { Server } from "./connection/port"
@@ -213,7 +214,9 @@ async function main() {
     case "bug":
       return process.exit(runBug(args.argv))
     case "debug":
-      return process.exit(runServer("debug", args.argv))
+      return process.exit(
+        await runDebug(args.argv, { onInterrupt: (stop) => void process.once("SIGINT", stop) }),
+      )
     case "dev":
       return process.exit(runDev(args.argv))
     case "run":
