@@ -14,4 +14,3 @@ pub mod manifest;
 pub mod packages;
 pub mod pump;
 pub mod service;
-pub mod view_value;
