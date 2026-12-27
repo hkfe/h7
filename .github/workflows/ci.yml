@@ -6,8 +6,11 @@ name: CI
 # real `claude`.
 #
 # Only what a change needs runs: the `changes` job reads the pull request's
-# paths (.github/scripts/changes.py) and the other jobs follow its plan.
-# Pushes to staging, master and v2, the merge queue, workflow_dispatch and the
+# paths, or for a push to staging or v2 the paths changed since the branch's
+# last green run (the compare API), and .github/scripts/changes.py plans the
+# jobs. A push it cannot diff (a new branch, a force push, 300 files or
+# more), pushes to master, the merge queue, workflow_dispatch (how the
+# release workflows start CI on release/ and back-merge/ branches) and the
 # `ci:full` label run everything. The last job, `ci`, is the one check to
 # require: it passes when every job that had to run passed (a job skipped as
 # irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
@@ -50,6 +53,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # A push's last green run (the base of its diff).
+      actions: read
     outputs:
       full: ${{ steps.plan.outputs.full }}
       rust: ${{ steps.plan.outputs.rust }}
@@ -66,6 +71,7 @@ jobs:
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
+      coverage: ${{ steps.plan.outputs.coverage }}
       macos: ${{ steps.plan.outputs.macos }}
       python_windows: ${{ steps.plan.outputs.python_windows }}
       rust_packages: ${{ steps.packages.outputs.packages }}
@@ -90,6 +96,61 @@ jobs:
           # Read now, not from the event: a re-run sees labels added since.
           gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
           echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
+      # A push to staging or v2: the files changed since the branch's last
+      # green CI run, in the pull request's shape. Usually that is the push's
+      # own diff (`before`), but a waiting run that a newer push replaced
+      # (concurrency, above) and a red run checked nothing for good, so
+      # their changes are planned again. The compare API lists at most 300
+      # files (changes.py runs everything from 300 on). A full run when there
+      # is nothing to diff: a new branch (`before` all zeros), a force push,
+      # no green run, a compare that fails or is not `ahead`. A push has no
+      # labels.
+      - name: Changed files (push)
+        id: push
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/labels"
+          if [ "$FORCED" = true ] || [ -z "${BEFORE//0/}" ]; then
+            echo "A new branch or a force push: a full run."
+            exit 0
+          fi
+          # The last green run of this workflow on the branch (push or manual).
+          if ! base="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=$BRANCH&status=success&per_page=50" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].head_sha // empty')"; then
+            echo "::warning title=ci plan::Could not list the branch's runs: a full run."
+            exit 0
+          fi
+          if [ -z "$base" ]; then
+            echo "No green run on $BRANCH: a full run."
+            exit 0
+          fi
+          if [ "$base" != "$BEFORE" ]; then
+            echo "The last green run is of $base, not the push's parent $BEFORE: planning from it."
+          fi
+          if ! gh api "repos/$REPO/compare/$base...$SHA" > "$RUNNER_TEMP/compare.json"; then
+            echo "::warning title=ci plan::The compare of $base...$SHA failed: a full run."
+            exit 0
+          fi
+          status="$(jq -r .status "$RUNNER_TEMP/compare.json")"
+          if [ "$status" != ahead ]; then
+            echo "$base...$SHA is $status, not ahead: a full run."
+            exit 0
+          fi
+          jq '.files // []' "$RUNNER_TEMP/compare.json" > "$RUNNER_TEMP/files.json"
+          # As for a pull request: a rename counts for both paths.
+          jq -r '.[] | .filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
+          jq -r '.[] | .patch // empty' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
+          jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
+          echo "diffed=true" >> "$GITHUB_OUTPUT"
+          echo "$(jq length "$RUNNER_TEMP/files.json") changed file(s) in $base...$SHA"
       # The layout and dependency rules (scripts/check-deps.py): here, so
       # every pull request is checked, whatever it changes.
       - name: Dependency rules
@@ -101,12 +162,15 @@ jobs:
           REF: ${{ github.ref }}
           BASE: ${{ github.base_ref }}
           HEAD: ${{ github.head_ref }}
+          DIFFED: ${{ steps.push.outputs.diffed }}
         run: |
           set -euo pipefail
           touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels" "$RUNNER_TEMP/patch" "$RUNNER_TEMP/unpatched"
+          diffed=()
+          if [ "$DIFFED" = true ]; then diffed=(--diffed); fi
           python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" --base "$BASE" --head "$HEAD" \
             --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" \
-            --patch "$RUNNER_TEMP/patch" --unpatched "$RUNNER_TEMP/unpatched" | tee -a "$GITHUB_OUTPUT"
+            --patch "$RUNNER_TEMP/patch" --unpatched "$RUNNER_TEMP/unpatched" "${diffed[@]}" | tee -a "$GITHUB_OUTPUT"
       # The Rust packages to test: the changed crates and every crate that
       # depends on them (.github/scripts/affected.py), or all of them.
       - name: Affected Rust packages
@@ -1152,12 +1216,13 @@ jobs:
           python3 .github/scripts/junit_report.py post junit --repo "$REPO" \
             --run-url "$RUN_URL" --sha "$SHA" --pr "$PR"
 
-  # Coverage (cargo-llvm-cov) of the Rust tests, on pushes to staging only:
-  # an artifact (lcov.info and the HTML report) and a summary. Test failures
-  # are the rust job's to report; here they only lower the numbers.
+  # Coverage (cargo-llvm-cov) of every Rust test, on pushes to staging that
+  # run `rust` (the plan's `coverage`): an artifact (lcov.info and the HTML
+  # report) and a summary. Test failures are the rust job's to report; here
+  # they only lower the numbers.
   coverage:
     needs: changes
-    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    if: needs.changes.outputs.coverage == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
