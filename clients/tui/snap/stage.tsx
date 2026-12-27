@@ -10,8 +10,8 @@ import { dirname, join, resolve } from "node:path"
 import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 
-import { serverAddress } from "../src/connection/address"
-import type { Client } from "../src/connection/client"
+import { serverAddress } from "./v05/address"
+import { Client } from "./v05/client"
 import { connectOrStart } from "../src/connection/start"
 import { char, key } from "../src/input/key"
 import { App } from "../src/state/app"
@@ -146,6 +146,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
     const connect = async () => {
       const client = await connectOrStart({
         address: serverAddress(world.home),
+        connect: () => Client.connect(serverAddress(world.home)),
         server,
         timeoutMs: 15_000,
         start: (path) => {

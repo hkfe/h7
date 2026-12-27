@@ -25,8 +25,7 @@ import {
 } from "../src/connection/sdk/identity"
 import { portsOver } from "../src/connection/sdk/ports"
 import { connectOrStart, nothingListens, serverPath06 } from "../src/connection/start"
-import { stopAny } from "../src/connection/stop"
-import { freshAddress } from "./helpers"
+import { NOT_RUNNING, stopServer } from "../src/connection/stop"
 
 const temp = () => mkdtempSync(join(tmpdir(), "h7-tui-sdk-"))
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
@@ -183,11 +182,11 @@ test("a server that refuses a key paired before shows the SDK's own refusal text
   expect((e as Error).cause).toBe(refused)
 })
 
-test("h7 stop with no 0.6 server on the home asks the 0.5 address, and says nothing runs", async () => {
-  expect(await stopAny(temp(), freshAddress())).toEqual({ code: 0, text: "h7-server is not running" })
+test("h7 stop with no 0.6 server on the home says nothing runs", async () => {
+  expect(await stopServer(temp())).toEqual({ code: 0, text: NOT_RUNNING })
 })
 
-/** A home with node.toml and a paired tui-1 key, so stopAny takes the 0.6 path. */
+/** A home with node.toml and a paired tui-1 key, so stopServer links to it. */
 async function home06(): Promise<string> {
   const h = temp()
   writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
@@ -214,7 +213,7 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
   const h = await home06()
   const run = async (outcome: unknown) => {
     const link = fakeLink(outcome)
-    const got = await stopAny(h, freshAddress(), { env: {}, connect: async () => link })
+    const got = await stopServer(h, { env: {}, connect: async () => link })
     expect(link.closed).toBe(true)
     return got
   }
@@ -239,7 +238,7 @@ test("h7 stop: node.toml there but no key for this window is not 'not running' w
   const h = temp()
   writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
   const seen: string[] = []
-  const up = await stopAny(h, freshAddress(), {
+  const up = await stopServer(h, {
     env: {},
     listens: async (e) => {
       seen.push(e)
@@ -252,8 +251,8 @@ test("h7 stop: node.toml there but no key for this window is not 'not running' w
   expect(seen).toEqual([endpointFor(h, {})])
   expect(up.code).toBe(1)
   expect(up.text).toContain("this window cannot reach it")
-  // Nothing listens on the 0.6 endpoint: the 0.5 address is asked, and nothing runs there either.
-  expect(await stopAny(h, freshAddress(), { env: {}, listens: async () => false })).toEqual({ code: 0, text: "h7-server is not running" })
+  // Nothing listens on the 0.6 endpoint: nothing runs.
+  expect(await stopServer(h, { env: {}, listens: async () => false })).toEqual({ code: 0, text: NOT_RUNNING })
   expect(await endpointListens(endpointFor(h, {}))).toBe(false)
 })
 
@@ -283,7 +282,7 @@ test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail
   const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server-06", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
-      expect(args).toEqual(["pair", "tui-1", "ab"])
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read"])
       env = opts.env
       return child as never
     },

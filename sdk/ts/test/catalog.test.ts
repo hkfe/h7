@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { Catalog, type Where } from "../src/client/catalog"
+import { Catalog, modelIdOf, modelSegment, type Where } from "../src/client/catalog"
 import { Warnings } from "../src/client/warnings"
 import { OptionKind } from "../src/gen/pb/h7/svc/catalog_pb"
 import {
@@ -342,4 +342,37 @@ test("with no address and more than one machine's catalog, selectors give nothin
   expect(catalog.commands()).toEqual([])
   expect(catalog.settings()).toEqual([])
   expect(warnings.current()).toEqual([])
+})
+
+test("a model id an address segment does not take is read from the id prop and found by its encoded segment", () => {
+  const { replica, warnings, catalog } = setup()
+  apply(replica, [
+    ...provider("claude"),
+    ...model("claude", "opus[1m]", { label: "Opus 1M", options: [choiceOption("effort", ["low", "high"])] }),
+    ...selection("claude", "opus[1m]", { effort: "high" }),
+  ])
+  const [m] = catalog.models()
+  expect(m?.id).toBe("opus[1m]")
+  expect(m?.address).toBe(`${providerAt("claude")}/model/opus~5B1m~5D`)
+  expect(catalog.effortOptions(THREAD).map((o) => [o.id, o.value])).toEqual([["effort", "high"]])
+  expect(catalog.selectionLabels(THREAD).model).toBe("Opus 1M")
+  expect(warnings.current()).toEqual([])
+})
+
+test("model ids encode to address segments and back, as the server does", () => {
+  const table: [string, string][] = [
+    ["opus", "opus"],
+    ["gpt-5.1-codex_max", "gpt-5.1-codex_max"],
+    ["opus[1m]", "opus~5B1m~5D"],
+    ["a~b", "a~7Eb"],
+    ["org/model:v2", "org~2Fmodel~3Av2"],
+    ["é", "~C3~A9"],
+    [".", "~2E"],
+    ["..", "~2E~2E"],
+  ]
+  for (const [id, segment] of table) {
+    expect(modelSegment(id)).toBe(segment)
+    expect(modelIdOf(segment)).toBe(id)
+  }
+  for (const bad of ["a~5b", "a~5", "a~61", "~FF", "a[b", "."]) expect(modelIdOf(bad)).toBeUndefined()
 })

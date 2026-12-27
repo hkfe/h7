@@ -313,7 +313,7 @@ cancelled one fails it.
 | any other `Cargo.toml` or `Cargo.lock` change (a new 0.6 crate's members line and lock entries) | rust, every crate |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust (e2e, qa, snap when they reach the 0.5 app) |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/snap/v05/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
 | `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src/view/components.ts`: python and apis too; `src-tauri/Cargo.lock`: python too) |
 | `protocol/`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
 | `qa/golden/` | rust, tui, e2e, qa, snap |

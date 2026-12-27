@@ -1075,3 +1075,27 @@ fn fake_grant_verifies_to_its_limits() {
         Err(GrantError::Untrusted)
     );
 }
+
+/// A named-only tool beside `*` survives minting and attenuating; a child
+/// that only says `*` loses it.
+#[test]
+fn a_named_only_tool_beside_all_travels_in_the_grant() {
+    let mut owner = base();
+    owner.tools = Tools::from_list(["*", "logs:read"]);
+    let t = mint(&issuer(), &owner).unwrap();
+    let v = verify(t.as_bytes(), &trusted(), NOW).unwrap();
+    assert!(v.effective.tools.allows("logs:read"));
+    assert!(v.effective.tools.allows("Read"));
+    let mut star = owner.clone();
+    star.tools = Tools::All;
+    let child = attenuate(&t, &trusted(), &star, NOW).unwrap();
+    let v = verify(child.as_bytes(), &trusted(), NOW).unwrap();
+    assert!(!v.effective.tools.allows("logs:read"));
+    assert!(v.effective.tools.allows("Read"));
+    // `*` alone never widens to it.
+    let plain = mint(&issuer(), &base()).unwrap();
+    assert_eq!(
+        attenuate(&plain, &trusted(), &owner, NOW),
+        Err(GrantError::Widens)
+    );
+}

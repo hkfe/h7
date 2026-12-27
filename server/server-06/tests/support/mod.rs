@@ -3,6 +3,8 @@
 //! call}`, `endpoint` and `paired_server` stable).
 #![allow(clippy::expect_used, clippy::unwrap_used, dead_code)]
 
+pub mod engines;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -128,11 +130,19 @@ impl Client {
 /// A home with one client paired at the defaults (`*`, I1), a running server,
 /// and that client linked and attached.
 pub async fn paired_server(seed: u8) -> (tempfile::TempDir, Server, Client) {
+    paired_server_with(seed, None).await
+}
+
+/// Like [`paired_server`], with the client paired with `tools` (`pair --tools`).
+pub async fn paired_server_with(
+    seed: u8,
+    tools: Option<&str>,
+) -> (tempfile::TempDir, Server, Client) {
     let home = tempfile::tempdir().unwrap();
     let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
     pair(
         home.path(),
-        &Pairing::new("tui-1", &key.public().to_hex(), None, None).unwrap(),
+        &Pairing::new("tui-1", &key.public().to_hex(), tools, None).unwrap(),
     )
     .unwrap();
     let booted = boot(home.path(), false).unwrap();

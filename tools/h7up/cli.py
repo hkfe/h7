@@ -156,7 +156,7 @@ def deploy(
     home: Home, state: State, source: Source, system: System, say: Say, timeout: float, idle: bool = False
 ) -> str:
     """Builds the clone's HEAD (unless that version is built already),
-    switches to it and seeds the default plugins. Returns its name. When
+    switches to it. Returns its name. When
     that version is the one in use already, the server is left running:
     only ``install.json`` and ``bin/`` are written again. A clone with
     changes in no commit is always built, under a name of its own. It
@@ -191,7 +191,6 @@ def _deploy(home: Home, state: State, source: Source, system: System, say: Say, 
             if staged.exists():
                 shutil.rmtree(staged, ignore_errors=True)
     core.switch(home, state, name, system, say, timeout, fresh=fresh, idle=idle)
-    core.seed(home, name, system, say)
     return name
 
 
@@ -512,7 +511,6 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
         core.switch(home, state, name, system, say, args.timeout, fresh=fresh)
-        core.seed(home, name, system, say)
     say(f"installed h7 {version} ({target}) in {home.folder(name)}")
     put_on_path(home, system, say, ask, args.path, args.no_path)
     return 0
@@ -625,7 +623,6 @@ def update_release(
             fresh=fresh,
             idle=not args.now,
         )
-        core.seed(home, name, system, say)
     say(f"updated H7 to {release.version}, from {current}: {home.folder(name)}")
     number = preview_number(channel)
     if number is not None:

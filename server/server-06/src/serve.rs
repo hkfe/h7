@@ -23,6 +23,8 @@ use h7_statetree::checkpoint::{Checkpointer, open, spawn_checkpointer};
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_store::store::Store;
+use h7_svc_catalog::Catalog;
+use h7_threads::host::EngineFactory;
 use h7_wire::transport::pipe::PipeTransport;
 use h7_wire::{AdmitFn, NodeConfig, Peer, PeerKind, WireNode};
 use tokio::task::JoinHandle;
@@ -143,13 +145,19 @@ pub struct Server {
     replicator_task: JoinHandle<()>,
     desk_task: Option<JoinHandle<()>>,
     store: Arc<Store>,
+    /// The catalog service, for [`Server::offer_providers`].
+    catalog: Option<Arc<Catalog>>,
+    /// `home`: where the provider probes run.
+    home: PathBuf,
+    /// The provider probes still running; aborted by `stop`.
+    probes: Vec<JoinHandle<()>>,
 }
 
 impl Server {
     /// Starts everything in order. On a failure it stops what it started
     /// before it returns the error, so the home's lock is free again.
     pub async fn start(booted: Booted, listen: Vec<String>) -> Result<Server, ServerError> {
-        let systems = systems::all(&booted);
+        let (systems, services) = systems::with_services(&booted);
         // The store and its lock first; systems' parts see the open store (decision 8).
         let core = Core::open(&booted, |at, parts| {
             systems.iter().try_for_each(|s| s.parts(at, parts))
@@ -178,7 +186,11 @@ impl Server {
             replicator_task: spine.replicator_task,
             desk_task: None,
             store: core.store.clone(),
+            catalog: services.catalog(),
+            home: core.home.clone(),
+            probes: Vec::new(),
         };
+        drop(services);
         let ctx = SystemCtx {
             core: &core,
             kernel: &spine.kernel,
@@ -312,6 +324,17 @@ impl Server {
         Ok(())
     }
 
+    /// Fills the catalog's providers: each of `engines` starts once in the
+    /// background with no prompt and reports its models and commands (see
+    /// [`crate::offers`]). `serve` passes the build's backends; tests pass
+    /// fakes. Without a catalog this does nothing.
+    pub fn offer_providers(&mut self, engines: Vec<Arc<dyn EngineFactory>>) {
+        if let Some(catalog) = &self.catalog {
+            let tasks = crate::offers::offer_all(catalog.clone(), engines, self.home.clone());
+            self.probes.extend(tasks);
+        }
+    }
+
     /// Stops in reverse order and drops every handle on the store, so the
     /// home's lock is free when this returns: the clients' sessions and the
     /// links (no client reaches a stopping system), the systems that
@@ -331,8 +354,16 @@ impl Server {
             replicator_task,
             desk_task,
             store,
+            catalog,
+            probes,
             ..
         } = self;
+        // The probes first: each one's process is stopped when its task drops.
+        for probe in probes {
+            probe.abort();
+            let _ = probe.await;
+        }
+        drop(catalog);
         if let Some(wire) = wire {
             if let Some(gw) = &gateway {
                 for peer in wire.peers() {
@@ -409,7 +440,12 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>) -> Result<(), ServerErr
         .build()
         .map_err(|e| ServerError::start("the runtime", e))?;
     let served = runtime.block_on(async move {
-        let server = Server::start(booted, listen).await?;
+        let vault = crate::systems::threads::vault(&home)?;
+        let mut server = Server::start(booted, listen).await?;
+        match crate::systems::threads::engines(Arc::new(vault)) {
+            Ok(engines) => server.offer_providers(engines),
+            Err(e) => tracing::warn!("the providers are not offered: {e}"),
+        }
         for ep in &server.endpoints {
             println!("listening on {ep}");
         }

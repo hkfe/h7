@@ -51,7 +51,14 @@ fn bytes_of(entries: &[LogEntry]) -> (Vec<u8>, Vec<u64>) {
 }
 
 fn payloads() -> impl Strategy<Value = Vec<Vec<u8>>> {
-    prop::collection::vec(prop::collection::vec(any::<u8>(), 0..64), 1..20)
+    payloads_from(1)
+}
+
+/// Chains of `min` to 19 entries. A property that needs a second entry asks
+/// for it here: a `prop_assume!` on the length rejects about one case in
+/// nineteen, and a nightly's 20000 cases pass proptest's reject limit.
+fn payloads_from(min: usize) -> impl Strategy<Value = Vec<Vec<u8>>> {
+    prop::collection::vec(prop::collection::vec(any::<u8>(), 0..64), min..20)
 }
 
 /// Start seqs worth trying: any value, and the top of the range, where the
@@ -140,10 +147,9 @@ proptest! {
     }
 
     #[test]
-    fn verify_chain_catches_any_change_but_the_last_payload(ps in payloads(), at in any::<prop::sample::Index>(), x in 1u8..=255) {
+    fn verify_chain_catches_any_change_but_the_last_payload(ps in payloads_from(2), at in any::<prop::sample::Index>(), x in 1u8..=255) {
         let entries = chain(&ps);
         prop_assert!(verify_chain(genesis(), &entries).is_ok());
-        prop_assume!(entries.len() >= 2);
         let k = at.index(entries.len() - 1);
         let mut bad = entries.clone();
         let mut changed = bad[k].payload.to_vec();

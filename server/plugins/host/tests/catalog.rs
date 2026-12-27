@@ -52,6 +52,17 @@ fn no_plugin_is_ever_granted_plugins_manage() {
 }
 
 #[test]
+fn tools_for_never_grants_logs_read() {
+    // Declaring `commands` to run /help must not hand out server.log.
+    let calls = ["commands:list", "commands:run", "logs:read"];
+    let got = catalog::tools_for("commands", &declared(&[]), &[], calls);
+    assert_eq!(
+        got.into_iter().collect::<Vec<_>>(),
+        ["commands:list", "commands:run"]
+    );
+}
+
+#[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
     let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();

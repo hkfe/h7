@@ -761,7 +761,7 @@ NO_COLOR turns the colours off.
                 $what = if ($again) { "$ver was installed already" } else { "installed h7 $ver" }
                 if ($plugins) { $what += "$dot$plugins default plugins" }
                 Complete-H7Step ok $what
-                $warnings = @($r.Lines | Where-Object { $_ -like 'warning:*' -and $_ -notmatch 'comes first on your PATH|h7-server seed' })
+                $warnings = @($r.Lines | Where-Object { $_ -like 'warning:*' -and $_ -notmatch 'comes first on your PATH' })
                 foreach ($w in $warnings) { Write-H7Note $w warn }
                 $pathLine = @($r.Lines | Where-Object { $_ -match 'PATH' -and $_ -notlike 'warning:*' }) -join ' '
             }

@@ -1,31 +1,23 @@
-// Test helpers: a mock server on a fresh home, a connected app, waiting.
+// Test helpers: an in-memory mock server, a connected app, waiting.
 
-import { mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { Address, Catalog, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { catalog as catalogSvc } from "@h7/client/gen"
 
 import { MOCK_NODE, type MockCatalog } from "../mock/catalog"
+import type { MockClient } from "../mock/client"
 import { MockServer, type Script } from "../mock/server"
-import { serverAddress } from "../src/connection/address"
-import { Client } from "../src/connection/client"
 import type { CatalogPick } from "../src/connection/port"
 import { char, type Key, key } from "../src/input/key"
 import { App, type AppOptions } from "../src/state/app"
 
 export const demo = (await Bun.file(join(import.meta.dir, "..", "mock", "sessions", "demo.json")).json()) as Script
 
-export function freshAddress(): string {
-  return serverAddress(mkdtempSync(join(tmpdir(), "h7-test-")))
-}
-
 export interface World {
+  /** The mock server: `server.connect()` gives another window's connection. */
   server: MockServer
-  /** Where the mock server listens: other windows connect there. */
-  address: string
-  client: Client
+  client: MockClient
   app: App
   /** Turns ended so far. */
   turns: () => number
@@ -51,10 +43,9 @@ export type WorldOptions = Partial<AppOptions> & {
 /** A mock server, a client and an app with a new chat open. Only a world made with `catalog: true` has the catalog's lists. */
 export async function world(script: Script = demo, cwd = "/work/demo", options: WorldOptions = {}): Promise<World> {
   const { catalog, ...appOptions } = options
-  const address = freshAddress()
   const server = new MockServer(script)
-  await server.listen(address)
-  const client = await Client.connect(address)
+  await server.listen()
+  const client = await server.connect()
   const link = catalog ? await catalogLink(server.catalog) : undefined
   // The app's clock stands still until the test moves it, so no key steps over a guard by chance.
   let now = 1_000_000
@@ -77,7 +68,6 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
   if (link && thread !== undefined) await link.until(() => link.port.catalog.selection(thread) !== undefined)
   return {
     server,
-    address,
     client,
     app,
     turns: () => turns,

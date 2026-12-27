@@ -1,3 +1,7 @@
+// The 0.5 server's v8 client, kept only for the snap harness and the README
+// images while they still run against the 0.5 h7-server. The TUI never
+// uses it: windows link over @h7/client. Delete with the 0.5 server.
+
 // A connection to h7-server: the handshake, requests answered by `id`,
 // and the stream of events and plugin UI pieces.
 
@@ -12,7 +16,7 @@ import {
   PROTOCOL,
   type ServerMessage,
   type SessionResult,
-} from "../protocol"
+} from "../../src/protocol"
 import {
   type Attached,
   type ChatsChangedMessage,
@@ -29,7 +33,7 @@ import {
   type SessionsChangedMessage,
   type UiMessage,
   type ViewMessage,
-} from "./port"
+} from "../../src/connection/port"
 import { serverProof } from "./address"
 import { declaration } from "./declare"
 import { encode, LineReader } from "./lines"
@@ -52,11 +56,9 @@ export {
   type ViewMessage,
 }
 
-/**
- * The H7 version. scripts/build.ts sets it from the workspace Cargo.toml;
- * an unbuilt TUI (bun src/main.tsx, the tests) says "dev".
- */
-export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
+import { CLIENT_VERSION } from "../../src/version"
+
+export { CLIENT_VERSION }
 
 /** How long connecting and saying hello may take by default. */
 export const HANDSHAKE_MS = 15_000

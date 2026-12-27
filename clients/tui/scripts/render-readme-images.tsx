@@ -18,8 +18,10 @@ import { dirname, join } from "node:path"
 import type { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 
-import { canonicalHome, serverAddress } from "../src/connection/address"
-import { CLIENT_VERSION } from "../src/connection/client"
+import { canonicalHome } from "../src/connection/address"
+import { serverAddress } from "../snap/v05/address"
+import { CLIENT_VERSION } from "../src/version"
+import { Client } from "../snap/v05/client"
 import { connectOrStart } from "../src/connection/start"
 import { char, ctrl, key } from "../src/input/key"
 import { App } from "../src/state/app"
@@ -396,6 +398,7 @@ function svg(cells: Cell[][]): string {
 let child: ReturnType<typeof Bun.spawn> | undefined
 const client = await connectOrStart({
   address: serverAddress(home),
+  connect: () => Client.connect(serverAddress(home)),
   server: SERVER,
   timeoutMs: 15_000,
   start: (path) => {

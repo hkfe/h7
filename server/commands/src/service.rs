@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use h7_services_api::commands::CommandsService;
 use h7_services_api::errors::CommandsError;
-use h7_services_api::pb::commands::{ListReply, ListRequest, RunReply, RunRequest};
+use h7_services_api::pb::commands::{
+    ListReply, ListRequest, LogReply, LogRequest, RunReply, RunRequest,
+};
 use h7_services_api::rt::{BoxFuture, ServiceError};
 
 use crate::builtin::{self, About};
@@ -72,7 +74,7 @@ impl Commands {
                 req.client.as_ref(),
                 req.thread.as_deref(),
             )),
-            Line::Log(q) => crate::log::read(&self.log_dir, &q).map(builtin::show),
+            Line::Log(q) => crate::log::run(&q, caller).await.map(builtin::show),
             Line::Plugin(verb) => crate::plugin::run(verb, caller).await.map(builtin::show),
         }
     }
@@ -93,5 +95,17 @@ impl<C: Caller + ?Sized> CommandsService<C> for Commands {
         req: RunRequest,
     ) -> BoxFuture<'a, Result<RunReply, CommandsError>> {
         Box::pin(self.run_line(req, ctx))
+    }
+
+    /// Reads `server.log`; the Warden has already checked `logs:read`.
+    fn log<'a>(
+        &'a self,
+        _ctx: &'a C,
+        req: LogRequest,
+    ) -> BoxFuture<'a, Result<LogReply, CommandsError>> {
+        Box::pin(async move {
+            let q = crate::log::query(&req)?;
+            crate::log::read(&self.log_dir, &q).map(|text| LogReply { text })
+        })
     }
 }

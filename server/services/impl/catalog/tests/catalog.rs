@@ -210,7 +210,7 @@ async fn a_provider_report_is_tidied_before_it_is_written() {
         .offer_provider(provider(
             "claude",
             vec![
-                model("opus[1m]", false),
+                model("", false),
                 opus,
                 model("opus", false),
                 model("haiku", true),
@@ -221,13 +221,37 @@ async fn a_provider_report_is_tidied_before_it_is_written() {
         .unwrap();
     let p: c::ProviderSetEvent = f.last("catalog.provider_set").await;
     let ids: Vec<&str> = p.models.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["opus", "haiku"], "a bad or repeated id is left out");
+    assert_eq!(
+        ids,
+        ["opus", "haiku"],
+        "an empty or repeated id is left out"
+    );
     assert!(p.models[0].default && !p.models[1].default, "one default");
     let options = &p.models[0].options;
     assert_eq!(options.len(), 1, "the malformed option is left out");
     assert_eq!(options[0].value, None);
     assert_eq!(options[0].source, "provider:claude");
     assert_eq!(names_and_sources(&p.commands), [("review", "skill:claude")]);
+}
+
+/// A model id an address segment does not take (Claude's `opus[1m]`) is
+/// kept: its node's segment is the id encoded. Only an id too long once
+/// encoded is left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_id_with_brackets_is_kept_and_an_overlong_one_is_left_out() {
+    let f = fixture(Builtins::default());
+    let long = "[".repeat(50);
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus[1m]", true), model(&long, false)],
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    let p: c::ProviderSetEvent = f.last("catalog.provider_set").await;
+    let ids: Vec<&str> = p.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["opus[1m]"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

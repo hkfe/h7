@@ -3,7 +3,7 @@
 
 import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
 
-import type { Event, SessionInfo, SessionResult } from "../../protocol"
+import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
@@ -11,7 +11,8 @@ import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } 
 import type { Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**"]
+/** `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words. */
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**"]
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
@@ -81,7 +82,11 @@ export class SdkServer implements LinkedServer {
   private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
+  /** Free-text prompts shown as a question card, by address (each is its own request id). */
+  private readonly textPrompts = new Set<string>()
   private readonly notices = new Set<string>()
+  /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
+  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
   private status: LinkStatus = "up"
@@ -136,6 +141,14 @@ export class SdkServer implements LinkedServer {
   /** catalog.set: a setting's value. */
   set(id: string, value: string): Promise<void> {
     return this.ports.set(id, value)
+  }
+
+  /** Resolves once the threads' tree has its first copy (or its subscription failed). */
+  ready(): Promise<void> {
+    return this.threadTree.ready.then(
+      () => {},
+      () => {},
+    )
   }
 
   get up(): boolean {
@@ -210,6 +223,8 @@ export class SdkServer implements LinkedServer {
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
+        // A free-text prompt's card dismissed: it stays open for the other windows until it times out.
+        if (this.textPrompts.has(r.request_id)) return {}
         return p
           .approve({
             thread: r.session_id,
@@ -223,6 +238,7 @@ export class SdkServer implements LinkedServer {
       case "session.seen":
         return p.seen(r.session_id, r.request_id).then(() => ({}))
       case "session.answer":
+        if (this.textPrompts.has(r.request_id)) return this.answerText(r.request_id, Object.values(r.answers)[0] ?? "")
         return p.answer(r.session_id, r.request_id, r.answers).then(() => ({}))
       case "session.interrupt":
         return p.interrupt(r.session_id).then(() => ({}))
@@ -231,7 +247,7 @@ export class SdkServer implements LinkedServer {
       case "session.agent": {
         const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
         if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
-        return { agent: agentInfo(node, 1), events: [], more: false, next: 0 }
+        return { agent: this.agentOf(node), events: [], more: false, next: 0 }
       }
       case "sessions.list":
         return { sessions: this.sessions() }
@@ -344,8 +360,12 @@ export class SdkServer implements LinkedServer {
       }
       this.shown = thread
       const session = this.session(thread)
+      // The thread's agents as the tree has them now: the replay draws them.
+      const agents = this.ofType("Agent")
+        .filter((n) => threadOf(n.address) === thread)
+        .map((n): Event => ({ kind: "agent", agent: this.agentOf(n) }))
       for (const w of waiters.splice(0)) {
-        const res: SessionResult = { session, transcript: [...transcript], more: false, seq: entry.seq }
+        const res: SessionResult = { session, transcript: [...transcript, ...agents], more: false, seq: entry.seq }
         w.attached?.(res)
         w.resolve(res)
       }
@@ -492,13 +512,19 @@ export class SdkServer implements LinkedServer {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address)))
-      } else if (node.type === "Prompt") this.promptChanged(node)
+      } else if (node.type === "Agent") this.agentChanged(node)
+      else if (node.type === "Prompt") this.promptChanged(node)
       else if (node.type === "Notice") this.noticeChanged(node)
     }
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
-      this.notices.delete(address)
+      if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+      // A notice the server removed (cleared, or its cause gone) shows as resolved.
+      if (this.notices.delete(address)) {
+        const thread = threadOf(address)
+        this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
+      }
     }
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
@@ -512,6 +538,36 @@ export class SdkServer implements LinkedServer {
   }
 
   /**
+   * An Agent node as the App's agent record: numbered in its thread in the
+   * order this window saw them, its id the path below `<thread>/agent/`
+   * (what `session.agent` reads), its times when this window saw it start
+   * and end (the node has none).
+   */
+  private agentOf(node: ReplicaNode): Agent {
+    const thread = threadOf(node.address) ?? ""
+    let seen = this.agentsSeen.get(node.address)
+    if (!seen) {
+      const n = [...this.agentsSeen.keys()].filter((a) => threadOf(a) === thread).length + 1
+      seen = { n, started: Date.now() }
+      this.agentsSeen.set(node.address, seen)
+    }
+    const agent = agentInfo(node, seen.n)
+    agent.id = node.address.slice(`${thread}/agent/`.length)
+    agent.started_at = seen.started
+    const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
+    if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
+    if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()
+    return agent
+  }
+
+  /** An Agent node changed: the App's agent record, live, for its thread. */
+  private agentChanged(node: ReplicaNode): void {
+    const thread = threadOf(node.address)
+    if (!thread) return
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "agent", agent: this.agentOf(node) } })
+  }
+
+  /**
    * A prompt shows once, when it is open and has its choices: the App
    * takes a second pick with the same ui_id as a replay, so a pick shown
    * before its choices came would stay empty.
@@ -519,6 +575,16 @@ export class SdkServer implements LinkedServer {
   private promptChanged(node: ReplicaNode): void {
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
+    // Open, and the server wrote no choices (an empty list, not one still to come): the prompt takes free text.
+    const choices = node.props.get("choices")
+    if (piece && thread && node.props.get("status") === "open" && Array.isArray(choices) && choices.length === 0) {
+      if (this.textPrompts.has(node.address)) return
+      this.textPrompts.add(node.address)
+      const question = { question: piece.title, header: "", multi_select: false, options: [] }
+      this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "question", request_id: node.address, questions: [question] } })
+      return
+    }
+    if (!piece && this.textPrompts.delete(node.address)) return this.textPromptClosed(node.address)
     if (piece) {
       if (this.prompts.has(node.address) || piece.options.length === 0) return
       this.prompts.add(node.address)
@@ -526,6 +592,36 @@ export class SdkServer implements LinkedServer {
     } else if (this.prompts.delete(node.address)) {
       this.ui({ type: "ui", ui_id: node.address, piece: { kind: "answered", ui_id: node.address }, ...(thread ? { session_id: thread } : {}) })
     }
+  }
+
+  /** A free-text prompt closed (answered anywhere, timed out, removed): its card goes. */
+  private textPromptClosed(address: string): void {
+    const thread = threadOf(address)
+    if (!thread) return
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "approval_resolved", request_id: address } })
+  }
+
+  /**
+   * Answers a free-text prompt with the text typed into its card; the
+   * server decides, as for a pick (replyPrompt). A lost answer or an error
+   * shows the server's words once; the card goes either way.
+   */
+  private async answerText(address: string, text: string): Promise<object> {
+    const replica = this.trees.find((t) => t.replica.node(address))?.replica
+    let out: AnswerResult = { kind: "not_open", status: "" }
+    if (replica) {
+      try {
+        out = await answerPrompt(this.client, replica, address, text)
+      } catch (e) {
+        if (!(e instanceof H7Error)) throw e
+        this.say(address, serverText(e), "error")
+        return {}
+      }
+    }
+    if (out.kind === "answered") return {}
+    if (out.kind === "lost") this.say(address, serverText(out), "warn")
+    if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+    return {}
   }
 
   /** A notice shows once, on the first change that has its message: the App keeps notices in the transcript. */

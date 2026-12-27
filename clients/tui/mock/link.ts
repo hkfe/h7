@@ -1,12 +1,13 @@
-// The window's link to h7-server: one connection at a time, and a new one
-// when it drops (a server restart, a crash, `h7 stop`, or the server
-// letting a window go that stopped reading). The app's handlers stay on
-// the link, so they hear every connection.
+// A reconnecting link over MockClient connections, for the App's
+// reconnect tests: one connection at a time, and a new one when it drops
+// (a restart, a crash, a stop). The app's handlers stay on the link, so
+// they hear every connection, as they do on SdkServer's onLost/onBack.
+// Never shipped: the SDK redials the 0.6 link (src/connection/sdk).
 
+import type { MockClient as Client } from "./client"
 import type {
   Attached,
   ChatsChangedMessage,
-  Client,
   ClipboardHandler,
   EventMessage,
   Request,
@@ -14,7 +15,7 @@ import type {
   SessionsChangedMessage,
   UiMessage,
   ViewMessage,
-} from "./client"
+} from "../src/connection/port"
 
 /** How long the link tries to get a connection back before it gives up. */
 export const RECONNECT_MS = 10_000
