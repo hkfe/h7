@@ -59,6 +59,7 @@ pub struct WorkspaceBook {
 }
 
 fn invalid(file: &Path, what: impl std::fmt::Display) -> io::Error {
+    // h7-lint: allow(plain-error) an io::Error like the file reads beside it; the service codes it
     io::Error::new(
         io::ErrorKind::InvalidData,
         format!("{}: {what}", file.display()),

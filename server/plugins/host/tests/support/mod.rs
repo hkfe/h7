@@ -25,10 +25,13 @@ use h7_services_api::pb::common::{Call, Event, call::Target, event};
 use h7_services_api::{registry, rt};
 use prost::Message;
 
-/// What each test kernel stored: (actor, kind, taint, payload).
+/// One stored entry: (actor, kind, taint, payload).
+pub type Stored = (Address, String, u32, Vec<u8>);
+
+/// What each test kernel stored.
 #[derive(Default)]
 pub struct MemStore {
-    pub entries: Mutex<Vec<(Address, String, u32, Vec<u8>)>>,
+    pub entries: Mutex<Vec<Stored>>,
 }
 
 impl MemStore {
