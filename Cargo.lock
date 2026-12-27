@@ -2033,12 +2033,14 @@ name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
  "bytes",
+ "h7-commands",
  "h7-config",
  "h7-errors",
  "h7-gateway",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
+ "h7-statetree",
  "h7-store",
  "h7-trace",
  "h7-warden",
@@ -2190,6 +2192,19 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-svc-net"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "prost",
+ "reqwest 0.12.28",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -2524,6 +2539,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4294,16 +4310,21 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "js-sys",
  "log",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tower-http",
  "tower-service",
@@ -4311,6 +4332,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots",
 ]
 
 [[package]]
