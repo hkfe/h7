@@ -151,7 +151,13 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.plan).suites, 'deep')
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # Line tables only and no incremental state, as in ci.yml: a panic
+    # still names the file and line, and the whole workspace's test
+    # binaries fit on the runner's disk (with full debug info the build
+    # ran out of space).
     env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       PROPTEST_CASES: "20000"
       SMOKE: ${{ fromJSON(needs.plan.outputs.plan).smoke }}
       PARTITION: hash:${{ matrix.shard }}/${{ fromJSON(needs.plan.outputs.plan).deep_shards }}
@@ -164,6 +170,13 @@ jobs:
         with:
           ref: ${{ inputs.ref || '' }}
           persist-credentials: false
+      # The runner's preinstalled SDKs the job does not use (Android,
+      # .NET, Haskell, CodeQL) take about 20 GB: room for the build.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       # A harness that forgot its own lock dir writes here, never in ~/.h7.
       - name: Lock dir backstop
         run: |
