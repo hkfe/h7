@@ -19,6 +19,7 @@ use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
 
 pub mod commands;
+pub mod plugins;
 pub mod services;
 pub mod threads;
 
@@ -258,11 +259,12 @@ impl NoticeSink for Tee {
 /// No system writes into the home here: that waits for `parts`, after the store lock.
 pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
     let services = Arc::new(services::ServicesSystem::new());
+    let subs = services.subs();
     vec![
         Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
         services.clone(),
         Arc::new(threads::ThreadsSystem::new(booted, Some(services))),
-        // plugins: Task 15 replaces this line.
+        Arc::new(plugins::PluginsSystem::new(booted, subs)),
     ]
 }
 
