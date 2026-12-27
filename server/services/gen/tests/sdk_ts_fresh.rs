@@ -19,6 +19,7 @@ fn sdk_ts_gen_is_fresh() {
     let ir =
         build::load_checked(&schema, &schema.join("fields.lock")).unwrap_or_else(|e| panic!("{e}"));
     let gen_dir = root.join("sdk/ts/src/gen");
+    // test-rules: allow(snapshot): sdk/ts/src/gen is a shipped artifact; the regen label rewrites it
     let bless = std::env::var_os("H7_BLESS").is_some();
     let mut want = BTreeSet::new();
     let mut stale = Vec::new();

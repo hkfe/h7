@@ -2,9 +2,9 @@
 
 //! Lint (spec 10.2 "one registry", plan 11a Decision 8): every `"h7/<name>"`
 //! code the 0.6 core uses is in the error registry: `h7_errors::BUILTIN`
-//! until the Plan 5 generator emits the schema's parts (then build the
-//! registry here from BUILTIN plus those parts). The folder walk and the
-//! test-module rules are the same as `plain_errors.rs`.
+//! plus the schema's parts (`h7_services_api::error_specs::SPECS`), as the
+//! server installs it. The folder walk and the test-module rules are the
+//! same as `plain_errors.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -146,7 +146,9 @@ fn code_literal() -> Regex {
 #[test]
 fn every_code_in_the_core_is_registered() {
     let re = code_literal();
-    let registry = h7_errors::Registry::builtin();
+    let registry =
+        h7_errors::Registry::from_parts(&[h7_errors::BUILTIN, h7_services_api::error_specs::SPECS])
+            .unwrap();
     let mut missing = String::new();
     for file in core_files() {
         let text = std::fs::read_to_string(&file).unwrap();
@@ -159,7 +161,7 @@ fn every_code_in_the_core_is_registered() {
     assert!(
         missing.is_empty(),
         "error codes used in the core but not in the registry (add an ErrorSpec to \
-         h7_errors::BUILTIN, or declare it in the schema once Plan 5 lands):\n{missing}"
+         h7_errors::BUILTIN, or declare it in server/services/schema):\n{missing}"
     );
 }
 

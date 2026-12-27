@@ -21,8 +21,10 @@
 // or a question is a box just over the composer too. Nothing here knows
 // about OpenTUI: tests read the frame as text.
 
+import { actionInfo, type CapabilitySet } from "@h7/client"
 import type { App } from "../state/app"
-import { H7_SHORTCUTS, pluginRows } from "../input/keymap"
+import type { SettingsForm } from "../state/options"
+import { h7Shortcuts, pluginRows } from "../input/keymap"
 import type { KeyBinding } from "../protocol"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
@@ -35,6 +37,7 @@ import { statusLine, topLine, winbarLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
+import { optionScreen } from "./options"
 import { pickerBox } from "./picker"
 import { toolView } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
@@ -64,6 +67,14 @@ export interface Screen {
 
 const DIM: Style = { fg: "dim" }
 const ACCENT: Style = { fg: "accent" }
+
+/** The settings form, the whole window: its rows, an open choice list over them, its keys line at the bottom. */
+function settingsScreen(form: SettingsForm, columns: number, rows: number): Screen {
+  const { lines, hint, cursor, overlay } = optionScreen(form, actionInfo("ui.open_settings").label, columns, rows)
+  const chat = lines.slice(0, Math.max(0, rows - hint.length))
+  while (chat.length < rows - hint.length) chat.push([])
+  return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: overlay ?? [], bottom: hint, cursor }
+}
 
 /**
  * The window at `now`: laid out, then every span that moves drawn for this
@@ -96,6 +107,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
     const chat = app.pager.view(columns, rows - bottom.length)
     return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom, cursor: app.pager.cursor(rows - bottom.length) }
   }
+  if (app.settings) return settingsScreen(app.settings, columns, rows)
   const script = app.screenOnTop()
   if (script) return pluginScreen(app, script, columns, rows, now)
   const viewing = app.agentOf(app.agentShown())
@@ -154,7 +166,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
-  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings))
+  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings, app.actionCaps()))
   else if (!waiting) {
     // Passive: it takes no keys, and never covers a card.
     const which = app.whichKey(now)
@@ -316,8 +328,8 @@ function keyColumns(keys: [string, string][], w: number, minKey: number, maxKey:
 }
 
 /** `?` on an empty input: H7's keys, then the plugins', in columns, in a box over the input. */
-function shortcuts(w: number, bindings: KeyBinding[]): Line[] {
-  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 17, 18)
+function shortcuts(w: number, bindings: KeyBinding[], caps: CapabilitySet): Line[] {
+  const rows = keyColumns([...h7Shortcuts(caps), ...pluginRows(bindings)], w, 13, 17, 18)
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 

@@ -152,6 +152,8 @@ export type Handle = {
 export type H7Error = {
 	code: string,
 	message: string,
+	--- What to do about it, when H7 knows.
+	next: string?,
 	vars: { [string]: any }?,
 }
 
@@ -172,6 +174,15 @@ export type Future<T> = {
 	Cancel: (self: Future<T>) -> (),
 	--- "pending", "done", "failed" or "cancelled".
 	State: (self: Future<T>) -> "pending" | "done" | "failed" | "cancelled",
+}
+
+--- The replies of a stream call, one at a time.
+--- @since 2.0
+export type Stream<T> = {
+	--- Waits for the next item: (item, nil), then (nil, nil) at a clean end or (nil, H7Error).
+	Next: (self: Stream<T>) -> (T?, H7Error?),
+	--- Ends the stream early.
+	Close: (self: Stream<T>) -> (),
 }
 
 --- A repeating or one-off timer from Tasks.
@@ -961,8 +972,8 @@ declare extern type Input with
 	--- come. A key H7 reserves is never given to a plugin,
 	--- whatever its tier. In every mode those are
 	--- ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v,
-	--- ctrl+w and ctrl+up/down/home/end; outside the plugin's own surface
-	--- also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
+	--- alt+m, alt+e, alt+p, alt+s, ctrl+w and ctrl+up/down/home/end;
+	--- outside the plugin's own surface also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
 	--- home, end, pageup, pagedown, backspace, delete and every plain
 	--- character ("j", "?"). That key is dropped from the binding (its
 	--- Binding.Keys leaves it out), its Conflicts lists "h7",

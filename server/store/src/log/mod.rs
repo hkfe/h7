@@ -601,7 +601,10 @@ impl LogStore {
 
     /// Forces every loaded thread's tail to disk (clean shutdown, tests).
     pub async fn flush_all(&self) -> Result<(), StoreError> {
-        let all: Vec<_> = lock(&self.inner.threads).values().cloned().collect();
+        let all: Vec<_> = lock(&self.inner.threads)
+            .values()
+            .map(sync::Queued::of)
+            .collect();
         let (heads, err) = sync::sync_many(&Arc::downgrade(&self.inner), all).await;
         self.inner.run_hook(heads).await;
         err.map_or(Ok(()), Err)
@@ -680,7 +683,8 @@ impl LogStore {
     }
 
     /// Drops an idle thread's memory (call when its actor parks). False if
-    /// it has a pending tail or is in use.
+    /// it has a pending tail or is in use. A queued or running background
+    /// sync does not count as a use, so `flush` then `evict` evicts.
     pub fn evict(&self, thread: &Address) -> bool {
         let id = file_id(thread);
         let mut threads = lock(&self.inner.threads);

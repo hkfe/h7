@@ -36,7 +36,8 @@ true` (through the root [workspace.dependencies]).
     R7  every dependency on an h7-* name is a path dependency into a member
     R8  the root `members` is exactly the folders under protocol/, server/,
         clients/, devtools/ and tests/ that hold a tracked Cargo.toml, except the
-        excluded cargo-fuzz workspace; no other Cargo.toml is tracked
+        excluded standalone workspaces under devtools/ (STANDALONE: cargo-fuzz's
+        devtools/fuzz and the benches' devtools/bench); no other Cargo.toml is tracked
         except the root's and, when the root excludes it, the throwaway
         0.6.0 spike workspace under spike/ (SPIKE)
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
@@ -48,6 +49,16 @@ true` (through the root [workspace.dependencies]).
     R11 a provider crate (WIRED_ONLY_IN: server/h7-discord) is a dependency
         of h7-server (and devtools) only: h7-server wires it behind a neutral
         trait (PresenceProvider), so h7-lua and core never name a provider
+    R12 an L0 crate of the 0.6 core (L0, matched by package name wherever
+        it lives) depends on no internal crate but its allowed list: h7-errors
+        on none, h7-config on h7-errors, h7-trace on h7-errors and
+        h7-config, h7-kernel on none. Every table counts, dev and build
+        dependencies included, and so does a path dependency outside the
+        workspace members: everything else in 0.6 builds on these crates.
+        Two edges are not refused: a crate's dependency on itself (the
+        `path = "."` dev-dependency that turns on its own `testing`
+        feature) and a dev-dependency on h7-test-support (the shared
+        test helpers, such as the proptest case count)
 
 TypeScript rule.
 
@@ -121,10 +132,26 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
         "a presence provider: h7-server wires it behind PresenceProvider",
     ),
 }
+#: R12: the 0.6 L0 crates by package name -> (the internal crates each may
+#: depend on, why). Any other internal or path dependency is refused.
+L0: dict[str, tuple[tuple[str, ...], str]] = {
+    "h7-errors": ((), "coded errors: every 0.6 crate uses them"),
+    "h7-config": (("h7-errors",), "settings: every 0.6 crate reads them"),
+    "h7-trace": (("h7-errors", "h7-config"), "tracing: every 0.6 crate logs through it"),
+    "h7-kernel": ((), "the kernel types: every 0.6 crate builds on them"),
+    "h7-test-support": ((), "dev-only test helpers: every L0 crate's tests may use them"),
+}
+#: R12: what any L0 crate may also use in [dev-dependencies]: test helpers
+#: that hold no product code.
+L0_DEV: tuple[str, ...] = ("h7-test-support",)
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
 
 CRATE_ROOTS = ("protocol/", "server/", "clients/", "devtools/", "tests/")
+# Workspaces of their own under devtools/ that the root excludes: cargo-fuzz's
+# and the criterion benches' (so no PR-gate build compiles criterion). Each is
+# allowed only while the root's exclude lists it.
+STANDALONE = ("devtools/fuzz", "devtools/bench")
 # The 0.6.0 spike's own workspace: throwaway prototypes the root excludes.
 # Its manifests are allowed only while the root's exclude lists it.
 SPIKE = "spike"
@@ -247,7 +274,7 @@ def crates(root: Path, files: list[str]) -> list[Crate]:
         if not package:
             continue
         crate_dir = posixpath.dirname(rel)
-        # A crate that is its own workspace (cargo-fuzz's) inherits from itself.
+        # A crate that is its own workspace (STANDALONE) inherits from itself.
         own = data.get("workspace")
         if isinstance(own, dict):
             deps = _deps(crate_dir, data, own.get("dependencies") or {}, crate_dir)
@@ -268,8 +295,8 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     problems = []
     workspace = _load(root / "Cargo.toml").get("workspace", {})
     member_set = {m.rstrip("/") for m in workspace.get("members", [])}
-    # Only cargo-fuzz has its own workspace. Still check its dependencies.
-    standalone = {"devtools/fuzz"}.intersection(workspace.get("exclude", []))
+    # Excluded standalone workspaces (cargo-fuzz, the benches). Still check their dependencies.
+    standalone = set(STANDALONE).intersection(workspace.get("exclude", []))
     by_dir = {c.dir: c for c in crates if c.dir in member_set}
     for crate in crates:
         if crate.dir not in member_set and crate.dir not in standalone:
@@ -283,6 +310,20 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                     "path dependency into a workspace member. Point it at the member's folder with `path = ...`."
                 )
                 continue
+            if crate.name in L0 and dep.path is not None:
+                allowed, why = L0[crate.name]
+                to = target.name if target is not None else dep.path
+                to_dir = target.dir if target is not None else dep.path
+                own = to_dir == crate.dir
+                helper = dep.kind == "dev-dependencies" and to in L0_DEV
+                if not own and not helper and to not in allowed and (crate.dir, to_dir) not in ALLOW:
+                    may = ", ".join(allowed) if allowed else "no internal crate"
+                    problems.append(
+                        f"check-deps: {crate.dir} -> {to_dir} ({dep.kind}): R12: {crate.name} is an L0 crate "
+                        f"({why}) and may depend on {may}. Move what it needs into it, "
+                        "or add an ALLOW entry with a reason."
+                    )
+                    continue
             if target is None:
                 continue
             if (crate.dir, target.dir) in ALLOW:

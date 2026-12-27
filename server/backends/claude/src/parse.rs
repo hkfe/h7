@@ -8,10 +8,12 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
+use h7_backend_contract::agents::FORKED_SKILL;
 use h7_backend_contract::lenient::lenient;
 use h7_backend_contract::{
-    AgentId, BackendEvent, EventBody as Event, LineHandler, ModelInfo, ParserOptions, Question,
-    QuestionOption, TurnStatus, Usage, codes,
+    AgentId, AgentTree, BackendEvent, EventBody as Event, LineHandler, ParserOptions, Question,
+    QuestionOption, SpawnRequest, SubagentKind, SubagentStatus, TurnStatus, Usage, codes,
+    opens_turn,
 };
 
 use crate::QUESTION_TOOL;
@@ -50,6 +52,13 @@ pub struct Parser {
     goal_capped: bool,
     /// The plan's usage limits, as `rate_limit_event`s report them.
     rate: RateLimits,
+    /// The subagents open in this session (spec 7.2).
+    agents: AgentTree,
+    /// A main-agent turn is open (implicit agents seen now end with it).
+    in_turn: bool,
+    /// Which subagent made each of its tool calls: approvals and questions
+    /// name the call, not the agent.
+    calls: HashMap<String, AgentId>,
     /// The time to use instead of the wall clock (Unix ms), for tests.
     clock: Option<u64>,
 }
@@ -110,8 +119,136 @@ impl Parser {
         crate::wire::initialize(hooks)
     }
 
-    /// The events in one stdout line.
+    /// The events in one stdout line, with the subagent lifecycle mirrored.
     pub fn line(&mut self, line: &str) -> Vec<BackendEvent> {
+        let events = self.parse_line(line);
+        self.mirror(events)
+    }
+
+    /// A `system` line. Task lifecycle lines of known agents feed the
+    /// agent tree; the rest are as before.
+    fn system_line(&mut self, value: &Value) -> Vec<BackendEvent> {
+        let task = value["task_id"].as_str().unwrap_or_default();
+        let named = value["tool_use_id"].as_str().map(AgentId::new);
+        match value["subtype"].as_str().unwrap_or_default() {
+            "task_started" => {
+                if let Some(id) = named {
+                    self.agents.alias(task, &id);
+                }
+                Vec::new()
+            }
+            "task_progress" => {
+                let Some(id) = named.or_else(|| self.agents.resolve(task)) else {
+                    return Vec::new();
+                };
+                let summary = (value["summary"].as_str())
+                    .or_else(|| value["description"].as_str())
+                    .unwrap_or_default();
+                self.agents.progress(&id, summary)
+            }
+            _ => main(self.system(value)),
+        }
+    }
+
+    /// Adds what `events` mean for subagents: implicit starts before a line
+    /// of an unknown agent, starts after start calls, ends after results,
+    /// task ends of agents, and ends at the main turn's end.
+    fn mirror(&mut self, events: Vec<BackendEvent>) -> Vec<BackendEvent> {
+        let mut out = Vec::with_capacity(events.len());
+        for mut event in events {
+            if let (Some(agent), Event::ToolCall { id, .. }) = (&event.agent, &event.body) {
+                self.calls.insert(id.clone(), agent.clone());
+            }
+            // An approval or question about a subagent's call is that
+            // subagent's: its child shows it waiting (spec 7.2).
+            if event.agent.is_none()
+                && let Event::ApprovalNeeded {
+                    tool_use_id: Some(call),
+                    ..
+                }
+                | Event::Question {
+                    tool_use_id: Some(call),
+                    ..
+                } = &event.body
+                && let Some(agent) = self.calls.get(call)
+            {
+                event.agent = Some(agent.clone());
+            }
+            if let Some(agent) = &event.agent {
+                // A forked command belongs to the turn that runs it, even
+                // when its lines come before the main agent's first one.
+                let in_turn = self.in_turn || agent.as_str().starts_with(FORKED_SKILL);
+                out.extend(self.agents.touch(agent, in_turn));
+            } else if opens_turn(&event.body) {
+                self.in_turn = true;
+            }
+            match &event.body {
+                Event::ToolCall { id, name, input } => {
+                    let spawn = spawn_request(id, name, input, event.agent.clone());
+                    out.push(event);
+                    if let Some(request) = spawn {
+                        out.extend(self.agents.spawn(request));
+                    }
+                }
+                Event::ToolResult {
+                    id,
+                    output,
+                    is_error,
+                } => {
+                    // A call that has its result asks for nothing more.
+                    self.calls.remove(id);
+                    let ended =
+                        self.agents
+                            .call_result(&AgentId::new(id.as_str()), output, *is_error);
+                    out.push(event);
+                    out.extend(ended);
+                }
+                Event::TaskEnded {
+                    task_id,
+                    tool_use_id,
+                    status,
+                    summary,
+                } => {
+                    // A notice for any known agent is its end (nothing, if
+                    // it ended already); only unknown tasks (shells) stay
+                    // `TaskEnded`.
+                    let agent = (tool_use_id.as_deref())
+                        .and_then(|id| self.agents.resolve(id))
+                        .or_else(|| self.agents.resolve(task_id));
+                    match agent {
+                        Some(id) => {
+                            let ended = self.agents.task_ended(
+                                &id,
+                                SubagentStatus::from_cli(status),
+                                summary,
+                            );
+                            out.extend(ended);
+                        }
+                        None => out.push(event),
+                    }
+                }
+                Event::TurnEnded { status, .. } if event.agent.is_none() => {
+                    let failed = *status == TurnStatus::Failed;
+                    out.extend(self.agents.turn_ended(failed));
+                    self.in_turn = false;
+                    out.push(event);
+                }
+                _ => out.push(event),
+            }
+        }
+        // The calls of agents that ended ask for nothing more.
+        if out
+            .iter()
+            .any(|e| matches!(e.body, Event::SubagentFinished { .. }))
+        {
+            let agents = &self.agents;
+            self.calls.retain(|_, agent| agents.is_open(agent));
+        }
+        out
+    }
+
+    /// The events in one stdout line, before subagent mirroring.
+    fn parse_line(&mut self, line: &str) -> Vec<BackendEvent> {
         let line = line.trim();
         if line.is_empty() {
             return Vec::new();
@@ -128,7 +265,7 @@ impl Parser {
             return main(vec![Event::warn(codes::BAD_LINE, text)]);
         };
         match value["type"].as_str().unwrap_or_default() {
-            "system" => main(self.system(&value)),
+            "system" => self.system_line(&value),
             "stream_event" => match value["parent_tool_use_id"].as_str() {
                 Some(parent) => self.nested_stream_event(parent, &value),
                 None => main(stream_event(&value)),
@@ -231,7 +368,8 @@ impl Parser {
     fn control_response(&mut self, response: &Value) -> Vec<Event> {
         if self.initializing && response["request_id"] == crate::wire::INITIALIZE_ID {
             self.initializing = false;
-            // The payload can include account details: read only its models.
+            // The payload can include account details: read only its models
+            // and commands.
             // Say so when refused, without the payload's text.
             if response["subtype"] != "success" {
                 return vec![Event::warn(
@@ -239,11 +377,7 @@ impl Parser {
                     "claude refused initialize; hooks and the model list are unavailable".into(),
                 )];
             }
-            let offered = models(&response["response"]["models"]);
-            if offered.is_empty() {
-                return Vec::new();
-            }
-            return vec![Event::ModelsOffered { models: offered }];
+            return crate::catalog::offered(&response["response"]);
         }
         let events = control_response(response);
         for event in &events {
@@ -374,6 +508,9 @@ impl Parser {
             self.nested_messages.insert(parent.to_string(), id);
             events.push(Event::Usage { output_tokens });
         }
+        if let Some(agent_id) = value["agent_id"].as_str() {
+            self.agents.alias(agent_id, &AgentId::new(parent));
+        }
         nest(value, events)
     }
 
@@ -472,46 +609,6 @@ impl Parser {
             format!("claude asked for something H7 cannot answer: {subtype}"),
         )]
     }
-}
-
-/// The models in an `initialize` answer. `default` is hidden: `/model` has
-/// a row of its own for it, and takes its efforts from here. A list with no
-/// other model is no answer. Anything odd is skipped.
-fn models(list: &Value) -> Vec<ModelInfo> {
-    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
-    let entries = || list.as_array().into_iter().flatten();
-    // A CLI that says nothing of efforts for any model leaves them unknown,
-    // which is not the same as none.
-    let says_efforts = entries().any(|model| {
-        !model["supportsEffort"].is_null() || !model["supportedEffortLevels"].is_null()
-    });
-    let models: Vec<ModelInfo> = entries()
-        .filter_map(|model| {
-            let id = text(&model["value"]);
-            if id.is_empty() {
-                return None;
-            }
-            let name = text(&model["displayName"]);
-            let mut efforts = strings(&model["supportedEffortLevels"]);
-            // It takes efforts but does not say which: all we know.
-            if efforts.is_empty() && (model["supportsEffort"] == true || !says_efforts) {
-                efforts = crate::EFFORTS.map(String::from).into();
-            }
-            Some(ModelInfo {
-                name: if name.is_empty() { id.clone() } else { name },
-                description: text(&model["description"]),
-                efforts,
-                default_effort: None,
-                images: true,
-                hidden: id == "default",
-                id,
-            })
-        })
-        .collect();
-    if models.iter().all(|model| model.hidden) {
-        return Vec::new();
-    }
-    models
 }
 
 /// Why a failed turn ended: the CLI's `errors`, else its `result` text,
@@ -665,6 +762,33 @@ fn tool_results(value: &Value) -> Vec<Event> {
             is_error: block["is_error"].as_bool().unwrap_or(false),
         })
         .collect()
+}
+
+/// The subagent a tool call starts, if it starts one.
+fn spawn_request(
+    id: &str,
+    name: &str,
+    input: &Value,
+    parent: Option<AgentId>,
+) -> Option<SpawnRequest> {
+    let (kind, background) = match name {
+        "Task" | "Agent" => (SubagentKind::Task, input["run_in_background"] == true),
+        "Workflow" => (SubagentKind::Workflow, true),
+        _ => return None,
+    };
+    let description = (input["description"].as_str())
+        .or_else(|| input["name"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Some(SpawnRequest {
+        id: AgentId::new(id),
+        parent,
+        kind,
+        description,
+        subagent_type: input["subagent_type"].as_str().map(str::to_owned),
+        background,
+        ends_with_turn: false,
+    })
 }
 
 /// A line's events as a subagent's when it has a `parent_tool_use_id`.
