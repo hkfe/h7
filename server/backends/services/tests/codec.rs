@@ -1,13 +1,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use h7_backend_contract::{
-    AgentId, EventBody, Level, Limits, Question, QuestionOption, SubagentKind, SubagentStatus,
-    TurnStatus, Usage,
+    AgentId, BackendEvent, EventBody, Level, Limits, Question, QuestionOption, SubagentKind,
+    SubagentStatus, SubagentSupport, TurnStatus, Usage,
 };
+use h7_backend_runtime::NoTaint;
 use h7_backend_runtime::codec::EntryCodec;
-use h7_backend_runtime::mirror::{RecordBody, kinds};
+use h7_backend_runtime::mirror::{Mirror, RecordBody, Routed, kinds};
+use h7_backend_runtime::record::Recorder;
+use h7_backend_runtime::testing::MemStore;
 use h7_backend_services::SchemaCodec;
 use h7_kernel::Address;
 use h7_services_api::{pb, registry};
@@ -175,6 +179,13 @@ fn live_only_bodies_are_refused() {
             text: "x".into(),
         },
         EventBody::ModelsOffered { models: Vec::new() },
+        EventBody::CommandsOffered {
+            commands: Vec::new(),
+        },
+        EventBody::SelectionReported {
+            model: None,
+            options: BTreeMap::new(),
+        },
     ] {
         assert!(
             codec.encode(&RecordBody::Event(body.clone())).is_err(),
@@ -538,4 +549,86 @@ fn a_body_under_a_foreign_kind_is_refused() {
     // Live-only bodies keep their own refusal under any kind.
     let delta = RecordBody::Event(EventBody::TextDelta { text: "x".into() });
     assert!(codec.encode_as(kinds::TEXT, &delta).is_err());
+}
+
+/// End to end through the recorder: a backend without subagent support
+/// (`SubagentSupport::None`) folds subagent events under `agent_progress`.
+/// Every stored entry is `thread.<kind>`, a schema event, and its payload
+/// decodes as that event's message.
+#[tokio::test]
+async fn a_folding_mirror_stores_entries_that_decode_as_their_kind() {
+    use pb::thread as t;
+    let root: Address = "h7://you/laptop/thread/1".parse().unwrap();
+    let mut mirror =
+        Mirror::new(root.clone(), Arc::new(NoTaint)).with_support(SubagentSupport::None);
+    let store = Arc::new(MemStore::default());
+    let mut recorder = Recorder::new(store.clone(), Arc::new(SchemaCodec::new()), root);
+    let sub = AgentId::new("toolu_1");
+    let events = [
+        BackendEvent::main(EventBody::SubagentSpawned {
+            id: sub.clone(),
+            kind: SubagentKind::Task,
+            description: "look around".into(),
+            subagent_type: None,
+            background: false,
+            implicit: false,
+        }),
+        BackendEvent::sub(sub.clone(), EventBody::Text { text: "x".into() }),
+        BackendEvent::main(EventBody::SubagentUsage {
+            id: sub.clone(),
+            total_tokens: 7,
+            duration_ms: 9,
+        }),
+        BackendEvent::main(EventBody::SubagentFinished {
+            id: sub.clone(),
+            status: SubagentStatus::Completed,
+            result: "done".into(),
+        }),
+        BackendEvent::main(EventBody::TurnEnded {
+            status: TurnStatus::Completed,
+            usage: Usage::default(),
+            context_tokens: 0,
+            context_window: 0,
+            cost_usd: None,
+            duration_ms: 0,
+        }),
+    ];
+    for event in events {
+        for routed in mirror.route(event) {
+            if matches!(routed, Routed::Log(_)) {
+                recorder.record(routed, None).await.unwrap();
+            }
+        }
+    }
+    let entries = store.all();
+    let mut progress = 0;
+    for (_, entry) in &entries {
+        assert!(
+            registry::event_by_log_kind(&entry.kind).is_some(),
+            "{} is not a schema event",
+            entry.kind
+        );
+        let b = entry.payload.as_ref();
+        match entry.kind.as_str() {
+            "thread.agent_progress" => {
+                let e = t::AgentProgressEvent::decode(b).unwrap();
+                assert_eq!(e.agent_id, "toolu_1");
+                assert!(!e.summary.is_empty());
+                progress += 1;
+            }
+            "thread.agent_started" => {
+                assert!(!t::AgentStartedEvent::decode(b).unwrap().child.is_empty())
+            }
+            "thread.agent_ended" => {
+                assert!(!t::AgentEndedEvent::decode(b).unwrap().child.is_empty())
+            }
+            "thread.text" => assert_eq!(t::TextEvent::decode(b).unwrap().text, "x"),
+            "thread.turn_ended" => assert_eq!(
+                t::TurnEndedEvent::decode(b).unwrap().status,
+                t::TurnStatus::Completed as i32
+            ),
+            other => panic!("unexpected stored kind {other}"),
+        }
+    }
+    assert_eq!(progress, 3, "spawned, usage and finished are folded");
 }

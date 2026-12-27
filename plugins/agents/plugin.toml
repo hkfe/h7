@@ -1,6 +1,6 @@
 schema = 3
 name = "agents"
-version = "0.5.1"
+version = "0.6.0"
 description = "The threads list (ctrl+b), the plan (ctrl+t) and live subagent cards in the chat"
 authors = ["h7"]
 license = "MIT"
@@ -25,6 +25,7 @@ input = "^2.0"
 plugins = "^2.0"
 sessions = { version = "^2.0", scopes = ["read"], why = "lists every thread and what it is doing" }
 agents = { version = "^2.0", scopes = ["read"], why = "shows each thread's subagents and draws their cards" }
+backends = { version = "^2.0", why = "names the agent of a thread that is not on Claude Code" }
 windows = { version = "^2.0", scopes = ["drive"], why = "Enter goes to a thread or opens a subagent" }
 
 [keys.threads]

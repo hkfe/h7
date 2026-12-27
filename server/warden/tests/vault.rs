@@ -36,13 +36,9 @@ fn write_private(path: &Path, text: &str) {
     write_mode(path, text.as_bytes(), 0o600);
 }
 
-/// The code a `VaultError` carries: its message prefix.
+/// The code a `VaultError` carries.
 fn code(e: &VaultError) -> String {
-    e.to_string()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+    e.code().to_owned()
 }
 
 // ---------------------------------------------------------------------

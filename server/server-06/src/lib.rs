@@ -21,6 +21,7 @@ use error::ServerError;
 /// Runs one command. A command that serves blocks until the server stops.
 pub fn run(cmd: Command) -> Result<(), ServerError> {
     match cmd {
+        Command::Serve { home, listen } => serve::serve(home, listen),
         Command::Help => {
             println!("{}", args::USAGE);
             Ok(())
@@ -37,6 +38,28 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
                 booted.home.display(),
                 booted.log_dir.display()
             );
+            Ok(())
+        }
+        Command::Pair { home, pairing } => {
+            let home = boot::resolve_home(home.as_deref());
+            boot::check_home(&home)?;
+            std::fs::create_dir_all(&home).map_err(|e| ServerError::start("the home folder", e))?;
+            let replaced = pair::pair(&home, &pairing)?;
+            println!(
+                "{} client/{}; it can link once the server restarts",
+                if replaced { "re-paired" } else { "paired" },
+                pairing.name
+            );
+            Ok(())
+        }
+        Command::Unpair { home, name } => {
+            let home = boot::resolve_home(home.as_deref());
+            boot::check_home(&home)?;
+            if pair::unpair(&home, &name)? {
+                println!("unpaired client/{name}; a running server drops it at its next restart");
+            } else {
+                println!("client/{name} was not paired");
+            }
             Ok(())
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),

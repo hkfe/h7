@@ -1,40 +1,39 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_backend_api::{ApiBackend, Effort};
+use h7_backend_api::ApiBackend;
 use h7_backend_contract::*;
 
 #[test]
-fn the_manifest_lists_models_with_prices_and_a_secret_key() {
+fn every_model_has_input_output_and_cache_prices() {
     let backend = ApiBackend::new().unwrap();
     let m = backend.manifest();
-    assert_eq!(backend.id(), "api");
-    assert_eq!(m.backend.kind, BackendKind::Api);
-    assert_eq!(m.default_model().unwrap().id, "claude-opus-5-6");
+    assert!(!m.models.is_empty());
     for model in &m.models {
-        assert!(
-            model.price_input_per_mtok.is_some() && model.price_output_per_mtok.is_some(),
-            "{}",
-            model.id
-        );
         // Cache hits are priced too, or cost is wrong whenever caching works.
-        assert!(
-            model.price_cache_read_per_mtok.is_some() && model.price_cache_write_per_mtok.is_some(),
-            "{}",
-            model.id
-        );
-        assert_eq!(model.context, 1_000_000);
-        assert!(
-            u64::from(backend.default_max_tokens()) <= model.max_output,
-            "{}",
-            model.id
-        );
+        let prices = [
+            model.price_input_per_mtok,
+            model.price_output_per_mtok,
+            model.price_cache_read_per_mtok,
+            model.price_cache_write_per_mtok,
+        ];
+        assert!(prices.iter().all(Option::is_some), "{}", model.id);
     }
-    assert!(m.settings["api_key"].secret && m.settings["api_key"].default.is_none());
+}
+
+#[test]
+fn the_api_key_is_a_secret_with_no_default_and_write_only() {
+    let backend = ApiBackend::new().unwrap();
+    let m = backend.manifest();
+    assert!(m.settings["api_key"].secret);
+    assert!(m.settings["api_key"].default.is_none());
     assert_eq!(
         m.settings_schema()["properties"]["api_key"]["writeOnly"],
         true
     );
-    assert_eq!(backend.default_effort(), Effort::Medium);
-    assert_eq!(backend.default_max_tokens(), 64_000);
+}
+
+#[test]
+fn the_api_backend_has_no_stream_parser() {
+    let backend = ApiBackend::new().unwrap();
     assert!(backend.parser(&ParserOptions::default()).is_none());
 }

@@ -1,0 +1,489 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use h7_identity::Level;
+use h7_services_api::pb::catalog as c;
+use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
+use h7_services_host::own_log::read_all;
+use h7_services_host::testing::{TestEnv, unary};
+use h7_services_host::{CallCtx, Hosted};
+use h7_store::frame::StoredEntry;
+use h7_store::store::Store;
+use h7_svc_catalog::{Builtins, Catalog, TomlSettings};
+use prost::Message;
+
+struct Fixture {
+    env: TestEnv,
+    store: Arc<Store>,
+    svc: Catalog,
+}
+
+fn fixture(builtins: Builtins) -> Fixture {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Catalog::new(
+        &env.node,
+        Arc::clone(&store),
+        builtins,
+        Arc::new(TomlSettings::new(env.home())),
+        None,
+    )
+    .unwrap();
+    Fixture { env, store, svc }
+}
+
+impl Fixture {
+    fn thread(&self) -> CallCtx {
+        self.env.i1(&["catalog:select", "catalog:set"])
+    }
+
+    fn plugin(&self, name: &str) -> CallCtx {
+        self.env.ctx(
+            &format!("plugin/{name}"),
+            self.env.limits(Level::I1, &["catalog:plugin"], false),
+        )
+    }
+
+    async fn call(&self, ctx: &CallCtx, method: &str, req: impl Message) -> Result<(), String> {
+        unary(self.svc.dispatch(ctx, method, &req.encode_to_vec()))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.code)
+    }
+
+    async fn log(&self) -> Vec<StoredEntry> {
+        read_all(&self.store, self.svc.log(), 10_000).await.unwrap()
+    }
+
+    async fn count(&self, kind: &str) -> usize {
+        self.log()
+            .await
+            .iter()
+            .filter(|e| e.entry.kind == kind)
+            .count()
+    }
+
+    async fn last<M: Message + Default>(&self, kind: &str) -> M {
+        let log = self.log().await;
+        let e = log
+            .iter()
+            .rev()
+            .find(|e| e.entry.kind == kind)
+            .unwrap_or_else(|| panic!("no {kind} in the log"));
+        M::decode(e.entry.payload.as_ref()).unwrap()
+    }
+}
+
+fn cmd(name: &str) -> c::Command {
+    c::Command {
+        name: name.into(),
+        description: format!("does {name}"),
+        ..Default::default()
+    }
+}
+
+fn choice(value: &str) -> c::Choice {
+    c::Choice {
+        value: value.into(),
+        label: value.into(),
+        help: String::new(),
+    }
+}
+
+fn effort() -> CatOption {
+    CatOption {
+        id: "effort".into(),
+        label: "Reasoning effort".into(),
+        kind: OptionKind::Choice as i32,
+        choices: vec![choice("low"), choice("high")],
+        default: Some("low".into()),
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+fn model(id: &str, default: bool) -> c::ModelEntry {
+    c::ModelEntry {
+        id: id.into(),
+        label: id.to_uppercase(),
+        options: vec![effort()],
+        default,
+        ..Default::default()
+    }
+}
+
+fn provider(
+    id: &str,
+    models: Vec<c::ModelEntry>,
+    commands: Vec<c::Command>,
+) -> c::ProviderSetEvent {
+    c::ProviderSetEvent {
+        id: id.into(),
+        label: id.to_uppercase(),
+        enabled: true,
+        models,
+        commands,
+        ..Default::default()
+    }
+}
+
+fn names_and_sources(commands: &[c::Command]) -> Vec<(&str, &str)> {
+    commands
+        .iter()
+        .map(|c| (c.name.as_str(), c.source.as_str()))
+        .collect()
+}
+
+fn plugin_commands(names: &[&str]) -> c::SetPluginCommandsRequest {
+    c::SetPluginCommandsRequest {
+        commands: names.iter().map(|n| cmd(n)).collect(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_merge_builtin_then_plugins_by_name_then_providers() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("/help")],
+        settings: Vec::new(),
+    });
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus", true)],
+            vec![cmd("help"), cmd("/ship"), cmd("compact")],
+        ))
+        .await
+        .unwrap();
+    let zed = f.plugin("zed");
+    f.call(
+        &zed,
+        "set_plugin_commands",
+        plugin_commands(&["ship", "zz"]),
+    )
+    .await
+    .unwrap();
+    let alpha = f.plugin("alpha");
+    f.call(&alpha, "set_plugin_commands", plugin_commands(&["ship"]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    assert_eq!(
+        names_and_sources(&merged.commands),
+        [
+            ("help", "builtin"),
+            ("ship", "plugin:alpha"),
+            ("zz", "plugin:zed"),
+            ("compact", "skill:claude"),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unchanged_list_or_provider_is_not_written_again() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help")],
+        settings: Vec::new(),
+    });
+    f.svc.publish().await.unwrap();
+    f.svc.publish().await.unwrap();
+    let p = provider("codex", vec![model("gpt", true)], Vec::new());
+    f.svc.offer_provider(p.clone()).await.unwrap();
+    f.svc.offer_provider(p).await.unwrap();
+    assert_eq!(f.count("catalog.commands_set").await, 1);
+    assert_eq!(f.count("catalog.provider_set").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_report_is_tidied_before_it_is_written() {
+    let f = fixture(Builtins::default());
+    let mut opus = model("opus", true);
+    opus.options[0].value = Some("high".into());
+    opus.options.push(CatOption {
+        id: "broken".into(),
+        kind: OptionKind::Choice as i32,
+        enabled: true,
+        ..Default::default()
+    });
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![
+                model("opus[1m]", false),
+                opus,
+                model("opus", false),
+                model("haiku", true),
+            ],
+            vec![cmd("/review"), cmd("review"), cmd("")],
+        ))
+        .await
+        .unwrap();
+    let p: c::ProviderSetEvent = f.last("catalog.provider_set").await;
+    let ids: Vec<&str> = p.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["opus", "haiku"], "a bad or repeated id is left out");
+    assert!(p.models[0].default && !p.models[1].default, "one default");
+    let options = &p.models[0].options;
+    assert_eq!(options.len(), 1, "the malformed option is left out");
+    assert_eq!(options[0].value, None);
+    assert_eq!(options[0].source, "provider:claude");
+    assert_eq!(names_and_sources(&p.commands), [("review", "skill:claude")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_calls_from_a_caller_that_is_not_a_plugin_are_denied() {
+    let f = fixture(Builtins::default());
+    let thread = f.thread();
+    let commands = f
+        .call(&thread, "set_plugin_commands", plugin_commands(&["x"]))
+        .await;
+    let options = f
+        .call(
+            &thread,
+            "set_plugin_options",
+            c::SetPluginOptionsRequest {
+                options: vec![effort()],
+            },
+        )
+        .await;
+    assert_eq!(commands.unwrap_err(), "h7/denied");
+    assert_eq!(options.unwrap_err(), "h7/denied");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_plugin_list_is_refused() {
+    let f = fixture(Builtins::default());
+    let notes = f.plugin("notes");
+    assert_eq!(
+        f.call(&notes, "set_plugin_commands", plugin_commands(&["a", "/a"]))
+            .await
+            .unwrap_err(),
+        "h7/catalog_bad_value",
+        "a repeated command name"
+    );
+    let disabled = CatOption {
+        enabled: false,
+        ..effort()
+    };
+    let no_choices = CatOption {
+        choices: Vec::new(),
+        ..effort()
+    };
+    let bad_default = CatOption {
+        default: Some("max".into()),
+        ..effort()
+    };
+    for (what, options) in [
+        ("disabled without a reason", vec![disabled]),
+        ("a choice with no choices", vec![no_choices]),
+        ("a default that is not a choice", vec![bad_default]),
+        ("a repeated id", vec![effort(), effort()]),
+    ] {
+        let got = f
+            .call(
+                &notes,
+                "set_plugin_options",
+                c::SetPluginOptionsRequest { options },
+            )
+            .await;
+        assert_eq!(got.unwrap_err(), "h7/catalog_bad_value", "{what}");
+    }
+    assert_eq!(f.count("catalog.plugin_options_set").await, 0);
+}
+
+fn select(
+    provider: Option<&str>,
+    model: Option<&str>,
+    options: &[(&str, &str)],
+) -> c::SelectRequest {
+    c::SelectRequest {
+        thread: "h7://you/laptop/thread/t1".into(),
+        provider: provider.map(Into::into),
+        model: model.map(Into::into),
+        options: options
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn select_picks_and_keeps_what_it_is_not_given() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus", false), model("haiku", true)],
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    let t = f.thread();
+    let picked = |model: &str, effort: Option<&str>| c::SelectedEvent {
+        thread: "h7://you/laptop/thread/t1".into(),
+        provider: "claude".into(),
+        model: model.into(),
+        options: effort
+            .map(|e| BTreeMap::from([("effort".to_owned(), e.to_owned())]))
+            .unwrap_or_default(),
+    };
+
+    f.call(&t, "select", select(Some("claude"), None, &[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.last::<c::SelectedEvent>("catalog.selected").await,
+        picked("haiku", None),
+        "a new provider starts on its default model"
+    );
+    f.call(&t, "select", select(None, None, &[("effort", "high")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.last::<c::SelectedEvent>("catalog.selected").await,
+        picked("haiku", Some("high"))
+    );
+    f.call(&t, "select", select(None, Some("opus"), &[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.last::<c::SelectedEvent>("catalog.selected").await,
+        picked("opus", Some("high")),
+        "a pick the new model still takes is kept"
+    );
+    f.call(&t, "select", select(None, None, &[("effort", "")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.last::<c::SelectedEvent>("catalog.selected").await,
+        picked("opus", None),
+        "an empty value clears the pick"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn select_refuses_what_the_catalog_does_not_offer() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_provider(provider("claude", vec![model("opus", true)], Vec::new()))
+        .await
+        .unwrap();
+    f.svc
+        .offer_provider(c::ProviderSetEvent {
+            enabled: false,
+            reason: Some("codex is not installed".into()),
+            ..provider("codex", vec![model("gpt", true)], Vec::new())
+        })
+        .await
+        .unwrap();
+    let t = f.thread();
+    for (what, req, code) in [
+        (
+            "an unknown provider",
+            select(Some("nope"), None, &[]),
+            "h7/catalog_bad_value",
+        ),
+        (
+            "a disabled provider",
+            select(Some("codex"), None, &[]),
+            "h7/catalog_disabled",
+        ),
+        (
+            "an unknown model",
+            select(Some("claude"), Some("sonnet"), &[]),
+            "h7/catalog_bad_value",
+        ),
+        (
+            "an unknown option",
+            select(Some("claude"), None, &[("speed", "fast")]),
+            "h7/catalog_unknown_option",
+        ),
+        (
+            "a value the option does not take",
+            select(Some("claude"), None, &[("effort", "max")]),
+            "h7/catalog_bad_value",
+        ),
+    ] {
+        assert_eq!(f.call(&t, "select", req).await.unwrap_err(), code, "{what}");
+    }
+    assert_eq!(f.count("catalog.selected").await, 0);
+}
+
+fn toggle(id: &str) -> CatOption {
+    CatOption {
+        id: id.into(),
+        label: id.into(),
+        kind: OptionKind::Toggle as i32,
+        default: Some("false".into()),
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+fn text(id: &str) -> CatOption {
+    CatOption {
+        id: id.into(),
+        label: id.into(),
+        kind: OptionKind::Text as i32,
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+fn value_of<'a>(settings: &'a [CatOption], id: &str) -> Option<&'a str> {
+    settings
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.value.as_deref())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
+    let f = fixture(Builtins {
+        commands: Vec::new(),
+        settings: vec![toggle("compact")],
+    });
+    let notes = f.plugin("notes");
+    f.call(
+        &notes,
+        "set_plugin_options",
+        c::SetPluginOptionsRequest {
+            options: vec![CatOption {
+                value: Some("ignored".into()),
+                ..text("token")
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(
+        value_of(&s.settings, "token"),
+        None,
+        "a plugin's own value is ignored"
+    );
+    assert_eq!(s.settings[1].source, "plugin:notes");
+
+    let t = f.thread();
+    let set = |id: &str, value: &str| c::SetRequest {
+        id: id.into(),
+        value: value.into(),
+    };
+    f.call(&t, "set", set("compact", "true")).await.unwrap();
+    f.call(&t, "set", set("token", "abc")).await.unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(value_of(&s.settings, "compact"), Some("true"));
+    assert_eq!(value_of(&s.settings, "token"), Some("abc"));
+    let file = f.env.home().join("plugins/notes/settings.toml");
+    let stored: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
+    assert_eq!(stored.get("token").and_then(|v| v.as_str()), Some("abc"));
+
+    assert_eq!(
+        f.call(&t, "set", set("compact", "yes")).await.unwrap_err(),
+        "h7/catalog_bad_value"
+    );
+    assert_eq!(
+        f.call(&t, "set", set("nope", "1")).await.unwrap_err(),
+        "h7/catalog_unknown_option"
+    );
+}

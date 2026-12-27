@@ -29,7 +29,9 @@ H7 uses [Semantic Versioning](https://semver.org). The one place the version
 lives is `[workspace.package] version` in the root `Cargo.toml`. Every crate
 inherits it, the TUI's build reads it (`clients/tui/scripts/build.ts`), and
 `h7 --version` and `h7-server --version` print it. `clients/tui/package.json` and
-`clients/tui/package-lock.json` are kept equal to it, and so are the default plugins
+`clients/tui/package-lock.json` are kept equal to it, and so are the desktop
+app's (`package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and
+`src-tauri/Cargo.lock` in `clients/desktop/`) and the default plugins
 in `plugins/` (`scripts/registry.py bump`, which `release.py
 set-version` runs). Do not edit any of them by hand: the *Prepare release*
 workflow does, and commits them in either source layout.
@@ -52,8 +54,8 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
    `staging`, and run it. From the shell:
    `gh workflow run prepare-release.yml --ref staging -f version=0.2.0 -f from=staging`.
 
-   It computes the version, bumps `Cargo.toml`, `Cargo.lock` and the TUI's
-   package files, moves the `## [Unreleased]` notes in `CHANGELOG.md` into a
+   It computes the version, bumps `Cargo.toml`, `Cargo.lock`, the TUI's
+   package files and the desktop app's, moves the `## [Unreleased]` notes in `CHANGELOG.md` into a
    new `## [X.Y.Z] - date` section together with the PRs merged since the
    last tag, sorted by label ([The changelog](#the-changelog)), commits that
    on `release/vX.Y.Z` and opens the PR **Release vX.Y.Z** into `master`. It also starts the required
@@ -254,7 +256,7 @@ slice, and a suite that runs out of time is red:
 | Suite | What it runs | Slice |
 |---|---|---|
 | `ignores` | `.github/scripts/check_ignores.py`: every `#[ignore]` reads `#[ignore = "nightly"]` | 5 min |
-| `deep` | `cargo nextest run --workspace --exclude h7-e2e --run-ignored all --profile nightly` with `PROPTEST_CASES=20000`: every heavy test marked `#[ignore = "nightly"]`, and every property test at depth. Split in hash partitions (`--partition hash:k/n`), one job each | 120 min a partition |
+| `deep` | `cargo nextest run --workspace --exclude h7-e2e --run-ignored all --profile nightly` with `PROPTEST_CASES=20000`: every heavy test marked `#[ignore = "nightly"]`, and every property test at depth, and the end-to-end tests of the TS SDK against the real gateway (Bun from `sdk/ts`'s `npm ci`, in `H7_SDK_BUN`). Split in hash partitions (`--partition hash:k/n`), one job each | 120 min a partition |
 | `fuzz` | 6 cargo-fuzz targets a night, rotating by the days since 2026-01-01 (devtools/fuzz/README.md) | 15 min a target |
 
 `.github/scripts/nightly_plan.py` prints the night's plan (fuzz

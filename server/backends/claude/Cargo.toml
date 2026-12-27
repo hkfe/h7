@@ -8,13 +8,24 @@ publish = false
 
 [dependencies]
 h7-backend-contract = { path = "../contract" }
+h7-backend-runtime = { path = "../runtime" }
 serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+# The backend contract suite (tests/contract.rs).
+h7-backend-contract = { path = "../contract", features = ["testing"] }
+h7-test-support = { workspace = true, features = ["proptest"] }
+# tests/session.rs: a session against fake-claude, recorded in memory.
+h7-backend-runtime = { path = "../runtime", features = ["test-util"] }
+h7-warden = { path = "../../warden" }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+# The 0.5 parser, as the oracle of tests/diff_05.rs only: goes with the 0.5 crates.
+h7-claude = { path = "../../h7-claude" }
+h7-backend = { path = "../../h7-backend" }
 
 # Model tests only: RUSTFLAGS="--cfg loom" (see src/history/cache.rs).
 [target.'cfg(loom)'.dependencies]

@@ -83,7 +83,9 @@ fn natural_kind(body: &RecordBody) -> Option<&'static str> {
             | EventBody::ThinkingStarted
             | EventBody::ThinkingDelta { .. }
             | EventBody::ToolOutput { .. }
-            | EventBody::ModelsOffered { .. } => return None,
+            | EventBody::ModelsOffered { .. }
+            | EventBody::CommandsOffered { .. }
+            | EventBody::SelectionReported { .. } => return None,
         },
         RecordBody::AgentStarted { .. } => kinds::AGENT_STARTED,
         RecordBody::AgentReopened { .. } => kinds::AGENT_REOPENED,
@@ -368,6 +370,8 @@ fn event(body: &EventBody) -> Result<Vec<u8>, CodecError> {
         EventBody::ThinkingDelta { .. } => return Err(live_only("thinking_delta")),
         EventBody::ToolOutput { .. } => return Err(live_only("tool_output")),
         EventBody::ModelsOffered { .. } => return Err(live_only("models_offered")),
+        EventBody::CommandsOffered { .. } => return Err(live_only("commands_offered")),
+        EventBody::SelectionReported { .. } => return Err(live_only("selection_reported")),
     })
 }
 

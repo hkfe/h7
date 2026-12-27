@@ -134,10 +134,7 @@ fn wrong_length_key_files_are_bad_key_file() {
             matches!(err, IdentityError::BadKeyFile { .. }),
             "{len}: {err}"
         );
-        assert!(
-            err.to_string().starts_with("h7/identity_bad_key"),
-            "{len}: {err}"
-        );
+        assert_eq!(err.code(), "h7/identity_bad_key", "{len}: {err}");
         assert!(
             matches!(
                 store.load_or_create(KeyKind::Node, "laptop"),

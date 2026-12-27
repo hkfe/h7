@@ -223,6 +223,29 @@ echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV\""""
 
 SERVER = "$GITHUB_WORKSPACE/target/debug/h7-server"
 
+DESKTOP_SMOKE = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
+# A TOML literal string: a Windows path has backslashes.
+echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+# The folder it may write its one message in.
+(cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
+app=clients/desktop/src-tauri/target/debug/h7-desktop
+if [ "$RUNNER_OS" = Linux ]; then
+  xvfb-run -a "$app" --smoke
+else
+  "$app" --smoke
+fi"""
+# The slot's one target dir (CARGO_TARGET_DIR) holds both workspaces' builds.
+DESKTOP_SMOKE_LOCAL = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
+echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+(cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
+xvfb-run -a "${CARGO_TARGET_DIR:-clients/desktop/src-tauri/target}/debug/h7-desktop" --smoke"""
+# tauri.conf.json builds the page with npm; the same build, with bun.
+DESKTOP_BUILD_LOCAL = (
+    "bun run build --debug --config '{\"build\":{\"beforeBuildCommand\":\"bun run build:page\"}}'"
+)
+# The box has them from PR #944 on. Until then the page's steps still run.
+TAURI_LIBS = "pkg-config --exists webkit2gtk-4.1"
+
 # The slot's target dir is outside the checkout (CARGO_TARGET_DIR).
 MANIFEST_LOCAL = """cargo build --locked -p h7-manifest
 echo "H7_MANIFEST=${CARGO_TARGET_DIR:-$PWD/target}/debug/h7-manifest" >> "$GITHUB_ENV\""""
@@ -238,6 +261,26 @@ LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import toml
 LUAU_TOOLCHAIN = 'set -euo pipefail\ncargo test --locked -p h7-server --test registry --no-run\ntarget/debug/h7-server plugin tools\ncargo test --locked -p h7-server --test plugin_cmd'
 LUAU_SPECS = 'set -euo pipefail\nplugins=()\nfor dir in plugins/*/; do\n  if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then\n    plugins+=("${dir%/}")\n  fi\ndone\nif [ "${#plugins[@]}" -eq 0 ]; then\n  echo "No plugin has specs."\n  exit 0\nfi\ncargo test --locked -p h7-server --test registry --no-run\nfor dir in "${plugins[@]}"; do\n  echo "::group::$dir"\n  target/debug/h7-server plugin-test "$dir"\n  echo "::endgroup::"\ndone'
 
+# ci.yml's client-parity steps, word for word (check_drift compares them).
+CLIENT_PARITY = """set -o pipefail
+{
+  echo '### Client parity'
+  echo '```'
+} >> "$GITHUB_STEP_SUMMARY"
+status=0
+python tools/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+echo '```' >> "$GITHUB_STEP_SUMMARY"
+exit "$status\""""
+CHOICE_LINT = """set -o pipefail
+{
+  echo '### Choice lists'
+  echo '```'
+} >> "$GITHUB_STEP_SUMMARY"
+status=0
+python tools/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+echo '```' >> "$GITHUB_STEP_SUMMARY"
+exit "$status\""""
+
 JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
     Job("deps", None, "changes", [
@@ -247,6 +290,11 @@ JOBS = [
     # The layer-1 testing rules: every pull request runs them.
     Job("test-rules", None, "test-rules", [
         Step("test-rules", "python3 devtools/test-rules/check.py"),
+    ]),
+    # The client parity ledger and the choice-list lint: every pull request runs them.
+    Job("client-parity", None, "client-parity", [
+        Step("Every client marks every ledger item", CLIENT_PARITY),
+        Step("No hard-coded choice lists in client code", CHOICE_LINT),
     ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),
@@ -265,6 +313,9 @@ JOBS = [
         Step("Packages", PACKAGES),
         Step("build", "cargo build --locked -p fake-claude -p h7-server",
              when='[ "$PACKAGES" != all ] && [ "$LEGACY" = true ]'),
+        # h7-backend-claude's tests/session.rs starts fake-claude.
+        Step("build fake-claude", "cargo build --locked -p fake-claude",
+             when='[ "$PACKAGES" != all ] && [ "$LEGACY" != true ] && [[ " $PACKAGES " == *" h7-backend-claude "* ]]'),
         Step("Unit tests", UNIT),
         Step("Integration tests", INTEGRATION, run=INTEGRATION_BOX, why=INTEGRATION_WHY, always=True),
     ], setup=NEXTEST_SETUP, env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
@@ -282,6 +333,28 @@ JOBS = [
              cwd="clients/tui", env={
                  "H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "e2e",
                  "NO_SKIPS": "1", "SNAP_OUT": "$RUNNER_TEMP/snap",
+             }),
+    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
+    Job("desktop", "desktop", "desktop", [
+        Step("Lock dir backstop", LOCK_DIR),
+        Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/desktop"),
+        Step("typecheck", "npm run typecheck", run="bun run typecheck", why=BUN_WHY, cwd="clients/desktop"),
+        Step("build the server", "cargo build --locked -p h7-server -p fake-claude"),
+        Step("bun test", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop', cwd="clients/desktop",
+             env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "desktop", "NO_SKIPS": "1"}),
+        Step("Page build", "npm run build:page", run="bun run build:page", why=BUN_WHY, cwd="clients/desktop"),
+        Step("fmt", "cargo fmt -- --check", cwd="clients/desktop/src-tauri"),
+        Step("clippy", "cargo clippy --locked --all-targets -- -D warnings", cwd="clients/desktop/src-tauri",
+             when=TAURI_LIBS),
+        Step("cargo test", "cargo test --locked", cwd="clients/desktop/src-tauri", when=TAURI_LIBS,
+             env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}),
+        Step("Build the app", "npm run build -- --debug", run=DESKTOP_BUILD_LOCAL, why=BUN_WHY,
+             cwd="clients/desktop", when=TAURI_LIBS),
+        Step("Smoke test", DESKTOP_SMOKE, run=DESKTOP_SMOKE_LOCAL,
+             why="the slot's target dir is outside the checkout",
+             when=TAURI_LIBS + " && command -v xvfb-run", env={
+                 "H7_SERVER": SERVER, "FAKE_CLAUDE": "$GITHUB_WORKSPACE/target/debug/fake-claude",
+                 "H7_HOME": "$RUNNER_TEMP/h7-smoke/home", "CLAUDE_CONFIG_DIR": "$RUNNER_TEMP/h7-smoke/claude",
              }),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     Job("qa", "qa", "qa", [
@@ -357,12 +430,14 @@ else
   pkill -9 -x fake-claude || true
 fi"""
 KILL_WHY = "it kills by name, which on the shared box would stop other slots' servers; the tests stop their own"
+INSTALLERS_WHY = "the box's glibc is newer than the users', and its programs name NixOS's own loader: no installer for them"
 
 # ci.yml steps of the jobs above that `devbox ci` does not run, matched by
 # their first line, and why.
 SKIPPED = {
     "changes": [
         ("set -euo pipefail\n# A rename counts for both paths.", "devbox ci lists the changed files with git"),
+        ("set -euo pipefail\n: > \"$RUNNER_TEMP/labels\"", "a push's files from GitHub; devbox ci lists them with git"),
         ("set -euo pipefail\ntouch \"$RUNNER_TEMP/files\" \"$RUNNER_TEMP/labels\"", "devbox ci plans with changes.py itself"),
     ],
     "rust": [
@@ -376,6 +451,13 @@ SKIPPED = {
     # Python); the box runs the Linux leg's whole tools/ step.
     "python": [("modules=(tools/test_*.py)", "the Windows leg's split of tools/; the box is Linux")],
     "e2e": [(KILL_SERVERS, KILL_WHY)],
+    "desktop": [
+        ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devbox/nixos)"),
+        ('if [ "$WANT" != true ]', INSTALLERS_WHY),
+        ('npm run package -- --out "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
+        ('npm run package:check -- --folder "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
+        (KILL_SERVERS, KILL_WHY),
+    ],
     "qa": [
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" - \"$RUNNER_TEMP/qa/results.jsonl\"",
          "a failure summary for GitHub; the scenario output is in the job log"),
@@ -395,6 +477,10 @@ SKIPPED = {
 NOT_RUN = [
     ("rust, qa, snap (windows, macos)", "the box is Linux"),
     ("tui, e2e, python (windows)", "the box is Linux"),
+    ("desktop (windows, macos)", "the box is Linux"),
+    ("desktop's clippy, cargo test and app build", "skipped while the box lacks Tauri's libraries (webkit2gtk-4.1)"),
+    ("desktop's smoke test", "skipped while the box lacks those or xvfb-run"),
+    ("desktop's installers", "they are built and tried on the systems they are for"),
     ("python on its oldest versions", "CI's first five python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),

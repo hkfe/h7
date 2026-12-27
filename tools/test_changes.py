@@ -17,16 +17,22 @@ changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(changes)
 
 
-def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), legacy=True):
-    result = changes.plan(event, files, labels, ref, defaults, read_by_rust, legacy=legacy)
+def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), legacy=True, diffed=False):
+    result = changes.plan(event, files, labels, ref, defaults, read_by_rust, legacy=legacy, diffed=diffed)
     return {key for key in changes.KEYS if key not in changes.LEGS and result[key]}
 
 
-def legs(files, event="pull_request", labels=(), base="", head="", patch="", unpatched=(), root=None):
+def pushed(files, ref="refs/heads/staging"):
+    """What a push that ci.yml could diff runs."""
+    return runs(files, event="push", ref=ref, diffed=True)
+
+
+def legs(files, event="pull_request", labels=(), base="", head="", patch="", unpatched=(), root=None, ref="",
+         diffed=False):
     """The legs the plan runs (macos, python_windows), with the platform
     reasons worked out as the `plan` command does."""
     platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
-    result = changes.plan(event, files, labels, "", (), (), base, head, platform)
+    result = changes.plan(event, files, labels, ref, (), (), base, head, platform, diffed=diffed)
     return {key for key in changes.LEGS if result[key]}
 
 
@@ -38,7 +44,7 @@ FED_BY_APIS = {"python", "luau", "apis", "rust", "tui", "index"}
 PATHS = [
     # h7-qa parses the scenarios; the protocol's conformance runs on the server.
     ("qa/scenarios/smoke/open-send.toml", APP),
-    ("protocol/conformance/hello-v6.toml", APP | {"luau"}),
+    ("protocol/conformance/hello-v6.toml", APP | {"luau", "desktop"}),
     # The golden captures: h7-qa checks them, the TUI's tests read the frames.
     ("qa/golden/v1/transcript/text.jsonl", APP | {"tui"}),
     ("qa/golden/v1/chats/fork.snap", APP | {"tui"}),
@@ -54,7 +60,7 @@ PATHS = [
     ("clients/tui/src/view/palette.ts", {"tui", "e2e", "snap", "python"}),
     # Crates.
     ("server/h7-core/src/lib.rs", APP | {"luau"}),
-    ("protocol/rust/src/message.rs", APP | {"tui", "luau"}),
+    ("protocol/rust/src/message.rs", APP | {"tui", "luau", "desktop"}),
     ("devtools/fake-claude/src/main.rs", APP),
     ("devtools/h7-fuzz-targets/src/lib.rs", APP),
     ("devtools/fuzz/regressions/rules/case", APP),
@@ -116,12 +122,13 @@ PATHS = [
     ("clients/tui/scripts/build.ts", {"tui", "e2e", "snap", "build"}),
     # Gated elsewhere: the devbox infra (devbox.yml).
     ("infra/devbox/terraform/vm.tf", set()),
-    # The TS SDK; its generated half also runs sdk_ts_fresh (rust).
-    ("sdk/ts/src/address.ts", {"sdk"}),
-    ("sdk/ts/package.json", {"sdk"}),
-    ("sdk/ts/scripts/gen.sh", {"sdk"}),
-    ("sdk/ts/test/conn.test.ts", {"sdk"}),
-    ("sdk/ts/src/gen/index.ts", {"sdk", "rust"}),
+    # The TS SDK; its generated half also runs sdk_ts_fresh (rust). The TUI
+    # imports @h7/sdk, so every SDK path runs the TUI's job too.
+    ("sdk/ts/src/address.ts", {"sdk", "tui"}),
+    ("sdk/ts/package.json", {"sdk", "tui"}),
+    ("sdk/ts/scripts/gen.sh", {"sdk", "tui"}),
+    ("sdk/ts/test/conn.test.ts", {"sdk", "tui"}),
+    ("sdk/ts/src/gen/index.ts", {"sdk", "tui", "rust"}),
     # What the SDK generates from (and the generator), and the golden vectors
     # golden_contract.test.ts reads (a Rust re-bless runs it too).
     ("server/kernel/proto/envelope.proto", APP | {"luau", "sdk"}),
@@ -133,8 +140,8 @@ PATHS = [
     # Cross-crate test crates other than the release layer.
     ("tests/support/src/lib.rs", APP),
     # The workspace manifest and lock (a change that reaches the 0.5 app).
-    ("Cargo.toml", APP | {"luau"}),
-    ("Cargo.lock", APP | {"luau", "build"}),
+    ("Cargo.toml", APP | {"luau", "desktop"}),
+    ("Cargo.lock", APP | {"luau", "build", "desktop"}),
     # Nightly bench baselines, and the criterion benches (a standalone
     # workspace the nightly job runs).
     ("bench/baselines/h7-warden.json", set()),
@@ -159,7 +166,10 @@ class PlanTest(unittest.TestCase):
     def test_a_06_crate_plans_rust_only(self):
         # Its manifest too: the crate's folder is the zone.
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml"]
-        self.assertEqual(runs(files, legacy=False), {"rust"})
+        # The manifest also runs desktop: its installers name the licence
+        # of every server crate.
+        self.assertEqual(runs(files[:1], legacy=False), {"rust"})
+        self.assertEqual(runs(files, legacy=False), {"rust", "desktop"})
         self.assertEqual(legs(files), set())
 
     def test_a_05_crate_plans_rust_e2e_qa_snap_and_luau(self):
@@ -178,8 +188,9 @@ class PlanTest(unittest.TestCase):
         # The common 0.6 pull request: a crate, its members line and its
         # lock entries. affected.py --touches --base decides `legacy`.
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml", "Cargo.toml", "Cargo.lock"]
-        self.assertEqual(runs(files, legacy=False), {"rust", "build"})
-        self.assertEqual(runs(files, legacy=True), APP | {"luau", "build"})
+        # The root Cargo.toml runs desktop: its Rust core inherits from it.
+        self.assertEqual(runs(files, legacy=False), {"rust", "build", "desktop"})
+        self.assertEqual(runs(files, legacy=True), APP | {"luau", "build", "desktop"})
 
     def test_full_runs_reach_the_05_app(self):
         result = changes.plan("push", [], [], "refs/heads/staging", legacy=False)
@@ -193,6 +204,36 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual({"rust", "build"}, runs(["Cargo.lock"]))
         self.assertNotIn("macos", legs(["Cargo.lock"]))
         self.assertNotIn("macos", legs(["Cargo.toml", "Cargo.lock"]))
+
+    def test_the_desktop_app_runs_its_own_job_only(self):
+        for path in (
+            "clients/desktop/src/main.tsx",
+            "clients/desktop/package-lock.json",
+            "clients/desktop/test/socket.ts",
+            "clients/desktop/src-tauri/src/main.rs",
+            "clients/desktop/src-tauri/build.rs",
+            "clients/desktop/src-tauri/Cargo.toml",
+        ):
+            self.assertEqual(runs([path]), {"desktop"}, path)
+        # tools/test_release.py reads the lock file.
+        self.assertEqual(runs(["clients/desktop/src-tauri/Cargo.lock"]), {"desktop", "python"})
+
+    def test_the_desktops_generated_files_are_checked_where_the_tuis_are(self):
+        self.assertEqual(runs(["clients/desktop/src/protocol.ts"]), {"desktop", "rust"})
+        self.assertEqual(runs(["clients/desktop/src/view/components.ts"]), {"desktop", "python", "apis"})
+
+    def test_what_the_desktop_builds_with_runs_it(self):
+        # Its Rust core uses protocol/'s crates, which inherit from the root
+        # Cargo.toml; cargo's settings apply to every folder below the root.
+        for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
+            self.assertIn("desktop", runs([path]), path)
+        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
+            self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+        # Its installers name the licence of every crate in them.
+        for path in ("Cargo.lock", "server/h7-core/Cargo.toml"):
+            self.assertIn("desktop", runs([path], defaults=["status"]), path)
+        # Its tests wait for the status plugin's segment.
+        self.assertIn("desktop", runs(["plugins/status/init.luau"], defaults=["status"]))
 
     def test_the_release_layer_plans_nothing(self):
         paths = ["tests/e2e-06/Cargo.toml", "tests/e2e-06/tests/record_reopen.rs", "tests/e2e-06/build.rs"]
@@ -213,7 +254,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
+            {"rust", "tui", "sdk", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
         )
 
     def test_the_sdk_plans_without_the_05_app(self):
@@ -223,6 +264,11 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("sdk", runs(["server/kernel/src/lib.rs"], legacy=False))
         self.assertNotIn("sdk", runs(["clients/tui/src/view/app.tsx"]))
         self.assertFalse(changes.matches("sdk/ts/src/address.ts", changes.NO_JOB))
+
+    def test_an_sdk_change_runs_the_tuis_job(self):
+        # The TUI imports @h7/sdk (file:../../sdk/ts): an SDK change that
+        # breaks the TUI must fail its typecheck and tests in the same PR.
+        self.assertEqual(runs(["sdk/ts/src/wire/dialer.ts"], legacy=False), {"sdk", "tui"})
 
     def test_the_bench_workspace_plans_no_job(self):
         for path in ["devtools/bench/Cargo.toml", "devtools/bench/compare.py"]:
@@ -290,7 +336,7 @@ class PluginsTest(unittest.TestCase):
 
     def test_what_the_server_embeds_runs_the_registry_test_snap_qa_and_e2e(self):
         for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
-            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e"}, path)
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e", "desktop"}, path)
         self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
 
     def test_a_plugin_rust_tests_read_runs_rust(self):
@@ -380,6 +426,79 @@ class RepoLintTest(unittest.TestCase):
             self.assertIn("python", runs([path]), path)
 
 
+class PushTest(unittest.TestCase):
+    """A push to staging or v2 that ci.yml could diff (from staging)."""
+
+    def test_coverage_follows_rust_on_a_diffed_staging_push(self):
+        self.assertIn("coverage", pushed(["server/h7-core/src/lib.rs"]))
+        self.assertIn("coverage", pushed(["qa/scenarios/a.toml"]))
+        self.assertNotIn("coverage", pushed(["clients/tui/src/main.tsx"]))
+        self.assertNotIn("coverage", pushed(["docs/a.md"]))
+        self.assertNotIn("coverage", pushed(["server/h7-core/src/lib.rs"], ref="refs/heads/v2"))
+
+    def test_a_diffed_staging_or_v2_push_runs_only_what_it_changed(self):
+        for ref in ["refs/heads/staging", "refs/heads/v2"]:
+            self.assertEqual(pushed(["docs/a.md"], ref=ref), set(), ref)
+            self.assertEqual(pushed(["clients/tui/src/main.tsx"], ref=ref), {"tui", "e2e", "snap"}, ref)
+            self.assertEqual(pushed(["tools/h7up/cli.py"], ref=ref), {"python"}, ref)
+            self.assertFalse(changes.plan("push", ["docs/a.md"], [], ref, diffed=True)["full"], ref)
+        # The pull request's own rules: CI itself runs every test job.
+        self.assertIn("rust", pushed([".github/workflows/ci.yml"]))
+
+    def test_a_push_that_was_not_diffed_runs_everything(self):
+        # A new branch, a force push, no green run, a failed compare.
+        for ref in ["refs/heads/staging", "refs/heads/v2"]:
+            self.assertTrue(changes.plan("push", [], [], ref)["full"], ref)
+            self.assertTrue(changes.plan("push", ["docs/a.md"], [], ref)["full"], ref)
+
+    def test_master_and_other_pushes_run_everything_even_with_a_diff(self):
+        for ref in ["refs/heads/master", "refs/heads/release/v1.0.0", ""]:
+            self.assertTrue(changes.plan("push", ["docs/a.md"], [], ref, diffed=True)["full"], ref)
+        self.assertIn("build", pushed(["docs/a.md"], ref="refs/heads/master"))
+
+    def test_a_push_at_the_compare_limit_runs_everything(self):
+        files = [f"docs/{i}.md" for i in range(changes.MAX_COMPARE_FILES)]
+        self.assertTrue(changes.plan("push", files, [], "refs/heads/staging", diffed=True)["full"])
+        self.assertFalse(changes.plan("push", files[:-1], [], "refs/heads/staging", diffed=True)["full"])
+
+    def test_a_full_staging_push_still_builds_only_for_build_inputs(self):
+        self.assertNotIn("build", runs(["docs/a.md"], event="push", ref="refs/heads/staging"))
+        files = [f"docs/{i}.md" for i in range(changes.MAX_COMPARE_FILES)]
+        self.assertNotIn("build", pushed(files))
+        self.assertIn("build", pushed(["Cargo.lock"]))
+
+    def test_the_publish_gates_run_on_pull_requests_only(self):
+        # plugins.yml reads the pull request (its files, base and review).
+        self.assertIn("plugins", runs(["plugins/demo/plugin.toml"]))
+        self.assertNotIn("plugins", pushed(["plugins/demo/plugin.toml"]))
+        self.assertIn("index", pushed(["plugins/demo/plugin.toml"]))
+
+    def test_plan_reads_diffed(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+
+        def plan(*extra):
+            with tempfile.TemporaryDirectory() as d:
+                files = Path(d) / "files"
+                files.write_text("docs/a.md\n", encoding="utf-8")
+                out = io.StringIO()
+                old = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+                try:
+                    with contextlib.redirect_stdout(out):
+                        changes.main(["plan", "--event", "push", "--ref", "refs/heads/staging",
+                                      "--files", str(files), *extra])
+                finally:
+                    if old is not None:
+                        os.environ["GITHUB_STEP_SUMMARY"] = old
+            return dict(line.split("=") for line in out.getvalue().split())
+
+        self.assertEqual(plan()["full"], "true")
+        self.assertEqual(plan("--diffed")["full"], "false")
+        self.assertEqual(plan("--diffed")["rust"], "false")
+
+
 class LegsTest(unittest.TestCase):
     def test_server_code_without_platform_code_skips_macos(self):
         self.assertEqual(legs(["server/h7-core/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), set())
@@ -459,6 +578,13 @@ class LegsTest(unittest.TestCase):
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
             self.assertEqual(legs([], event=event), {"macos", "python_windows"}, event)
 
+    def test_a_diffed_push_runs_every_leg_of_the_jobs_it_runs(self):
+        staging = {"event": "push", "ref": "refs/heads/staging", "diffed": True}
+        self.assertEqual(legs(["server/h7-core/src/rules.rs"], **staging), {"macos"})
+        self.assertEqual(legs(["apis/ui/UI.d.luau"], **staging), {"macos", "python_windows"})
+        self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **staging), {"macos"})
+        self.assertEqual(legs(["docs/a.md"], **staging), set())
+
     def test_python_windows_runs_for_python_code_only(self):
         self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
         self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
@@ -485,6 +611,34 @@ class GateTest(unittest.TestCase):
 
     def test_a_cancelled_job_fails(self):
         self.assertEqual(changes.gate(needs({}, e2e="cancelled")), ["e2e: cancelled"])
+
+    def test_desktop_is_gated(self):
+        self.assertEqual(len(changes.gate(needs({"desktop": "true"}, desktop="skipped"))), 1)
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for key in changes.JOB_KEYS.values():
+            self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
+
+    def test_coverage_is_gated(self):
+        self.assertEqual(len(changes.gate(needs({"coverage": "true"}, coverage="skipped"))), 1)
+        self.assertEqual(changes.gate(needs({"coverage": "false"}, coverage="skipped")), [])
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("\n  coverage:\n")
+        job = ci[start:ci.index("\n    steps:", start)]
+        self.assertIn("if: needs.changes.outputs.coverage == 'true'", job)
+
+    def test_a_staging_or_v2_push_is_diffed(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("      - name: Changed files (push)\n")
+        step = ci[start:ci.index("\n      - name:", start + 1)]
+        self.assertIn("github.event_name == 'push'", step)
+        self.assertIn("refs/heads/staging", step)
+        self.assertIn("refs/heads/v2", step)
+        self.assertIn("/compare/", step)
+        self.assertIn("previous_filename", step)
+        self.assertIn("diffed=true", step)
+        self.assertIn("DIFFED: ${{ steps.push.outputs.diffed }}", ci)
+        self.assertIn("(--diffed)", ci)
+        self.assertEqual(changes.DIFF_REFS, ("refs/heads/staging", "refs/heads/v2"))
 
     def test_every_gated_job_skipped_against_its_plan_fails(self):
         for job, key in changes.JOB_KEYS.items():

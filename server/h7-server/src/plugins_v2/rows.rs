@@ -7,7 +7,9 @@
 //! shows a row, the ask is queued; the runtime's pump runs the plugin's
 //! Render for it in the plugin's VM (one scope per window and row), and
 //! each draw is kept and the row drawn again. Enter on a decorated row
-//! (or a click) runs `OnActivate` the same way.
+//! (or a click) runs `OnActivate` the same way. Once the window shows
+//! another thread, or closes, those scopes and draws go: kept, they would
+//! fill the VM's heap with every row ever shown.
 //!
 //! A row's `Live` and `Result` follow the row: each time the manager
 //! shows a row it is kept as the newest of that row, and the runtime is
@@ -31,20 +33,33 @@ use super::{Inner, Waited, wait};
 use crate::services::value;
 use crate::surfaces::{ChatRow, CustomRow, Decoration, check_decoration};
 
-/// What one decoration drew, by (window, row id), and the rows asked for.
+/// What one decoration drew in each window.
+type Drawn = Mutex<BTreeMap<u64, OnThread>>;
+
+/// What one decoration drew in a window, on the thread it shows.
 #[derive(Default)]
-pub(super) struct Drawn {
-    trees: Mutex<BTreeMap<(u64, String), Option<Node>>>,
-    asked: Mutex<BTreeSet<(u64, String)>>,
+struct OnThread {
+    session: String,
+    /// By row id.
+    trees: BTreeMap<String, Option<Node>>,
+    /// The rows asked for.
+    asked: BTreeSet<String>,
 }
 
-/// A row the manager asked about, or one activated: for the pump.
+/// What the manager asked of a decoration: for the pump.
 pub(super) struct Ask {
     plugin: String,
     id: String,
     window: u64,
-    row: ChatRow,
-    activate: bool,
+    what: What,
+}
+
+enum What {
+    /// The window shows this row for the first time.
+    Render(ChatRow),
+    Activate(ChatRow),
+    /// The window left the thread its rows are of, or closed.
+    Forget,
 }
 
 /// The newest of a row the manager showed, and when it was first seen.
@@ -88,9 +103,10 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The key of a window's row in the VM's helpers.
-fn key(window: u64, row: &str) -> String {
-    format!("{window}|{row}")
+/// The key of a window's row in the VM's helpers. Row ids repeat across
+/// threads (`user:1`).
+fn key(window: u64, session: &str, row: &str) -> String {
+    format!("{window}|{session}|{row}")
 }
 
 /// The key of custom row `id` of thread `session` in the VM's helpers.
@@ -148,18 +164,28 @@ impl Inner {
         let (owner, name) = (plugin.to_string(), id.to_string());
         let render = Arc::new(move |window: u64, row: &ChatRow| {
             seen(&now, &news, row);
-            let at = (window, row.id.clone());
-            if let Some(tree) = locked(&d.trees).get(&at) {
-                return tree.clone();
-            }
-            if locked(&d.asked).insert(at) {
+            let ask = |what| {
                 locked(&asks).push(Ask {
                     plugin: owner.clone(),
                     id: name.clone(),
                     window,
-                    row: row.clone(),
-                    activate: false,
+                    what,
                 });
+            };
+            let mut drawn = locked(&d);
+            let on = drawn.entry(window).or_default();
+            if on.session != row.session_id {
+                let left = std::mem::take(on);
+                on.session = row.session_id.clone();
+                if !left.asked.is_empty() {
+                    ask(What::Forget);
+                }
+            }
+            if let Some(tree) = on.trees.get(&row.id) {
+                return tree.clone();
+            }
+            if on.asked.insert(row.id.clone()) {
+                ask(What::Render(row.clone()));
             }
             None
         });
@@ -170,8 +196,7 @@ impl Inner {
                 plugin: owner.clone(),
                 id: name.clone(),
                 window,
-                row: row.clone(),
-                activate: true,
+                what: What::Activate(row.clone()),
             });
         });
         let decoration = Decoration {
@@ -188,15 +213,58 @@ impl Inner {
         hub.surfaces.decorate(decoration)
     }
 
-    /// The plugin drew decoration `id` on `row` in `window`.
-    fn decoration_drawn(&self, plugin: &str, id: &str, window: u64, row: &str, node: Option<Node>) {
+    /// The plugin drew decoration `id` on a row in a window, `at` its
+    /// [`key`]. Dropped when the window left the row's thread meanwhile.
+    fn decoration_drawn(&self, plugin: &str, id: &str, at: &str, node: Option<Node>) {
+        let mut parts = at.splitn(3, '|');
+        let (Some(window), Some(session), Some(row)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return;
+        };
         let drawn = locked(&self.decorations.drawn)
             .get(&(plugin.to_string(), id.to_string()))
             .cloned();
         let Some(drawn) = drawn else { return };
-        locked(&drawn.trees).insert((window, row.to_string()), node);
+        {
+            let mut drawn = locked(&drawn);
+            let on = (window.parse::<u64>().ok()).and_then(|w| drawn.get_mut(&w));
+            let Some(on) = on.filter(|on| on.session == session) else {
+                return;
+            };
+            let blank = node.is_none();
+            let before = on.trees.insert(row.to_string(), node);
+            if blank && before.flatten().is_none() {
+                // Nothing there before, nothing now.
+                return;
+            }
+        }
+        // This row only: a long chat has thousands, and the plugin's entry
+        // that drew it waits for this.
         if let Some(hub) = self.hub.upgrade() {
-            hub.surfaces.refresh_decoration(plugin, id);
+            let of = (plugin.to_string(), id.to_string());
+            hub.surfaces.refresh_row_decorations(&of, session, row);
+        }
+    }
+
+    /// Drops what the decorations drew in windows that closed.
+    pub(super) fn forget_closed_windows(&self) {
+        let all: Vec<_> = (locked(&self.decorations.drawn).iter())
+            .map(|(of, drawn)| (of.clone(), Arc::clone(drawn)))
+            .collect();
+        for ((plugin, id), drawn) in all {
+            // Read before the windows open now: one that is not among them
+            // closed, and did not just come.
+            let had: Vec<u64> = locked(&drawn).keys().copied().collect();
+            let open = self.window_ids();
+            for window in had.into_iter().filter(|w| !open.contains(w)) {
+                locked(&drawn).remove(&window);
+                locked(&self.decorations.asks).push(Ask {
+                    plugin: plugin.clone(),
+                    id: id.clone(),
+                    window,
+                    what: What::Forget,
+                });
+            }
         }
     }
 
@@ -296,16 +364,22 @@ impl Inner {
                 plugin,
                 id,
                 window,
-                row,
-                activate,
+                what,
             } = ask;
-            let name = if activate {
-                "decoration:activate"
-            } else {
-                "decoration"
+            let name = match what {
+                What::Activate(_) => "decoration:activate",
+                _ => "decoration",
             };
             let ran = vm.run_as(Entry::Event, name, move |lua| {
                 let helpers: Table = lua.named_registry_value(HELPERS_KEY)?;
+                let (row, activate) = match what {
+                    What::Forget => {
+                        let f: Function = helpers.get("decoForget")?;
+                        return f.call::<()>((id, window.to_string()));
+                    }
+                    What::Render(row) => (row, false),
+                    What::Activate(row) => (row, true),
+                };
                 let win = window_handle(&core, lua, &grant, window)?;
                 let value = row_value(&core, lua, &grant, &row, &now)?;
                 if activate {
@@ -313,7 +387,8 @@ impl Inner {
                     f.call::<()>((id, value, win))
                 } else {
                     let f: Function = helpers.get("decoRender")?;
-                    f.call::<()>((id, key(window, &row.id), value, win))
+                    let at = key(window, &row.session_id, &row.id);
+                    f.call::<()>((id, at, value, win))
                 }
             });
             let (weak, vm) = (self.me.clone(), vm.clone());
@@ -450,7 +525,10 @@ fn thinking_value(lua: &Lua, entry: &Event) -> mlua::Result<Value> {
 
 /// A `ChatRow` as the plugin sees it. `Live` and `Result` read the
 /// newest of the row each time they are read; its content (`Tool`,
-/// `Result`, `Thinking`) needs `sessions.read`.
+/// `Result`, `Thinking`) needs `sessions.read`. These are made when the
+/// plugin first reads them: a long chat has thousands of rows, a call's
+/// input can be a whole file, and each live value is asked again at
+/// every change, so one nobody reads must cost nothing.
 fn row_value(
     core: &super::wired::Core,
     lua: &Lua,
@@ -473,24 +551,50 @@ fn row_value(
     if row.tool_kind == Some("agent") {
         t.raw_set("AgentId", row.id.as_str())?;
     }
-    let (rows, first) = (Arc::clone(now), row.clone());
-    let live = lua.create_function(move |_, ()| {
-        let row = newest(&rows, &first).map_or_else(|| first.clone(), |(r, _)| r);
-        Ok(!row.done)
-    })?;
-    t.raw_set("Live", value::read_value(lua, live)?)?;
-    if !grant.has("Sessions", "read") {
-        return Ok(Value::Table(t));
-    }
+    let reads = grant.has("Sessions", "read");
     let since_ms = newest(now, row).map_or_else(now_ms, |(_, ms)| ms);
-    match row.kind {
-        "tool" => {
-            if let Some(entry) = &row.entry {
-                t.raw_set("Tool", tool_value(lua, &entry.0, since_ms)?)?;
+    let (rows, first) = (Arc::clone(now), row.clone());
+    let meta = lua.create_table()?;
+    meta.raw_set(
+        "__index",
+        lua.create_function(move |lua, (t, field): (Table, Value)| {
+            let Value::String(field) = field else {
+                return Ok(Value::Nil);
+            };
+            let field = field.to_string_lossy();
+            let made = lazy_field(lua, &field, &first, &rows, since_ms, reads)?;
+            if !made.is_nil() {
+                t.raw_set(field, &made)?;
             }
-            let (rows, first) = (Arc::clone(now), row.clone());
+            Ok(made)
+        })?,
+    )?;
+    t.set_metatable(Some(meta))?;
+    Ok(Value::Table(t))
+}
+
+/// Field `field` of row `first`, for [`row_value`]: nil when the row has
+/// none, or when it is content and the plugin may not read any (`reads`).
+fn lazy_field(
+    lua: &Lua,
+    field: &str,
+    first: &ChatRow,
+    rows: &Rows,
+    since_ms: u64,
+    reads: bool,
+) -> mlua::Result<Value> {
+    let (now, row) = (Arc::clone(rows), first.clone());
+    match (field, first.kind, &first.entry) {
+        ("Live", ..) => {
+            let live = lua.create_function(move |_, ()| {
+                Ok(!newest(&now, &row).map_or(row.done, |(r, _)| r.done))
+            })?;
+            value::read_value(lua, live)
+        }
+        ("Tool", "tool", Some(entry)) if reads => tool_value(lua, &entry.0, since_ms),
+        ("Result", "tool", _) if reads => {
             let result = lua.create_function(move |lua, ()| {
-                let (row, since) = newest(&rows, &first).unwrap_or((first.clone(), since_ms));
+                let (row, since) = newest(&now, &row).unwrap_or((row.clone(), since_ms));
                 match &row.result {
                     Some(entry) => {
                         let took = now_ms().saturating_sub(since);
@@ -499,16 +603,11 @@ fn row_value(
                     None => Ok(Value::Nil),
                 }
             })?;
-            t.raw_set("Result", value::read_value(lua, result)?)?;
+            value::read_value(lua, result)
         }
-        "thinking" => {
-            if let Some(entry) = &row.entry {
-                t.raw_set("Thinking", thinking_value(lua, &entry.0)?)?;
-            }
-        }
-        _ => {}
+        ("Thinking", "thinking", Some(entry)) if reads => thinking_value(lua, &entry.0),
+        _ => Ok(Value::Nil),
     }
-    Ok(Value::Table(t))
 }
 
 /// `UI:Decorate(spec)`.
@@ -555,12 +654,8 @@ pub(super) fn decorate_fn(
         let (weak, p, i) = (me.clone(), plugin.clone(), id.clone());
         let publish = lua.create_function(move |lua, (at, tree): (String, Value)| {
             let node = to_node(lua, &tree, 0)?;
-            let Some((window, row)) = at.split_once('|') else {
-                return Ok(());
-            };
-            let window = window.parse::<u64>().unwrap_or_default();
             if let Some(runtime) = weak.upgrade() {
-                runtime.decoration_drawn(&p, &i, window, row, node);
+                runtime.decoration_drawn(&p, &i, &at, node);
             }
             Ok(())
         })?;

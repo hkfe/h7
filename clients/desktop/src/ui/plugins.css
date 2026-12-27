@@ -1,0 +1,385 @@
+/* The plugins' views: floats, screens and what decorates a row.
+   daily.css has the models' list and the float around it. */
+
+/* Surfaces */
+
+/* All in one cell: the last is on top, and none moves when one closes. */
+.surface-room {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+}
+
+.surface-room > .surface {
+  /* In the order they are in: dimmed, one would come up over those that follow. */
+  position: relative;
+  grid-area: 1 / 1;
+  outline: none;
+}
+
+/* Under another: seen, but not to be read as the one with the keys. A screen
+   stays whole, or the thread would show through it. */
+.float[inert] {
+  opacity: 0.4;
+}
+
+.surface .float-foot > .button {
+  margin-left: auto;
+}
+
+.surface-title {
+  overflow: hidden;
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.surface-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+/* A screen takes the whole room, and the thread behind it does not show. */
+.screen {
+  --h7-t3: var(--color-t2);
+
+  display: flex;
+  box-sizing: border-box;
+  flex-direction: column;
+  place-self: stretch;
+  min-width: 0;
+  padding: 12px 24px;
+  background: var(--color-bg);
+  pointer-events: auto;
+}
+
+.surface-room:has(> .screen) {
+  padding: 0;
+}
+
+/* Right under the top bar; a low window gives a screen that room too (daily.css). */
+@media (min-height: 441px) {
+  .surface-room:has(> .screen) {
+    top: 48px;
+  }
+}
+
+.screen > .float-view {
+  flex: 1 1 auto;
+}
+
+/* Over a card in a low window there may be less room than a float needs: then
+   all of it scrolls, so that nothing of it lies on the card. */
+.surface.float {
+  overflow: hidden auto;
+}
+
+.surface.float > .float-view {
+  min-height: 1.5lh;
+}
+
+@media (max-height: 440px) {
+  .surface-room {
+    top: 0;
+    padding-block: 0;
+  }
+}
+
+/* As low as one row over a card (room.ts): the view and its button are beside
+   each other, so that a field being typed in stays in sight. The dialog keeps
+   the title as its name. */
+.surface-room[data-low] > .float {
+  flex-direction: row;
+  gap: 16px;
+  padding-block: 2px;
+}
+
+.surface-room[data-low] > .float > .surface-head,
+.surface-room[data-low] > .float > .float-foot > span {
+  display: none;
+}
+
+.surface-room[data-low] > .float > .float-view {
+  min-width: 0;
+  min-height: 0;
+}
+
+.surface-room[data-low] > .float > .float-foot {
+  margin-top: 0;
+}
+
+/* The focus is a line at the box it moves in: a frame around a long table would be cut off. */
+.surface .view [tabindex]:focus-visible {
+  outline: 1px solid var(--color-accent-dim);
+  outline-offset: -1px;
+}
+
+/* On the transcript's rows */
+
+.decor-label,
+.decor-gutter,
+.tool-card {
+  --h7-t3: var(--color-t2);
+
+  font-variant-ligatures: none;
+}
+
+.decor-label {
+  overflow: hidden;
+  min-width: 0;
+  margin-left: 1ch;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.call {
+  position: relative;
+}
+
+/* Left of the row, in the margin of the thread's column: the row does not move. */
+.decor-gutter {
+  position: absolute;
+  z-index: 1;
+  top: 1px;
+  left: -20px;
+  min-width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-t2);
+  font-family: var(--font-mono);
+  cursor: default;
+}
+
+.decor-gutter:hover {
+  background: var(--color-faint);
+}
+
+.tool-card {
+  position: relative;
+  max-width: 100%;
+  padding: 2px 0;
+  border-radius: var(--radius-sm);
+  font: var(--text-sm) / 24px var(--font-mono);
+  cursor: default;
+}
+
+.tool-card:hover {
+  background: var(--color-faint);
+}
+
+/* A narrow window has no margin beside the column. */
+@media (max-width: 720px) {
+  .screen {
+    padding: 6px 12px;
+  }
+
+  .call:has(> .decor-gutter) {
+    padding-left: 20px;
+  }
+
+  .decor-gutter {
+    left: 0;
+  }
+}
+
+/* With all backgrounds taken away, what lies over the thread needs an edge. */
+@media (forced-colors: active) {
+  .screen {
+    border: 1px solid;
+  }
+}
+
+/* Components */
+
+/* A Form sets it to its widest label, so that its fields line up. */
+.view {
+  --label: max-content;
+}
+
+.view-line,
+.view-tab {
+  cursor: default;
+}
+
+.view-line[role="treeitem"]:hover,
+.view-line[aria-selected="false"]:hover {
+  background: var(--color-faint);
+}
+
+.view-line[aria-selected="true"] {
+  box-shadow: inset 2px 0 var(--color-accent);
+}
+
+.view-twist:hover {
+  color: var(--color-t0) !important;
+}
+
+.view-titles {
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--color-hair);
+}
+
+.view-tab {
+  border-bottom: 2px solid transparent;
+}
+
+.view-tab:hover {
+  background: var(--color-faint);
+}
+
+.view-tab[aria-selected="true"] {
+  border-bottom-color: var(--color-accent);
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, var(--label)) minmax(0, 1fr);
+  align-items: center;
+  column-gap: 2ch;
+  padding: 2px;
+}
+
+.field > label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.field > :is(input, textarea, select) {
+  min-width: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-t0);
+  font: inherit;
+}
+
+.field > textarea {
+  resize: vertical;
+}
+
+.field > input[type="checkbox"] {
+  justify-self: start;
+  accent-color: var(--color-accent);
+}
+
+.field > [aria-invalid] {
+  border-color: var(--color-err);
+}
+
+/* Under the control, not under the label. */
+.field > p {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+  color: var(--color-t2);
+}
+
+.field > .field-error {
+  color: var(--color-err);
+}
+
+.view-buttons {
+  padding: 8px 2px 2px;
+}
+
+.view-button {
+  padding: 0 12px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  background: var(--color-faint);
+  color: var(--color-t0);
+  cursor: default;
+}
+
+.view-button:hover {
+  background: var(--color-t4);
+}
+
+.view-submit {
+  border-color: var(--color-accent-dim);
+}
+
+/* Motion. base.css stops all of it when the system asks for less. */
+
+/* The times and colours are on the element (src/view/motion.ts). */
+.anim-pulse,
+.anim-sweep,
+.anim-fade,
+.anim-fade-in,
+.anim-fade-out {
+  --anim-ms: 1200ms;
+  --anim-delay: 0ms;
+  --anim-ease: ease;
+  --anim-count: infinite;
+  --anim-from: var(--h7-fg);
+  --anim-to: var(--h7-fg);
+  --anim-width: 8ch;
+  --anim-end: 100ch;
+}
+
+.anim-pulse {
+  animation: view-pulse var(--anim-ms) var(--anim-ease) var(--anim-count);
+}
+
+.anim-fade {
+  animation: view-fade var(--anim-ms) var(--anim-ease) var(--anim-delay) both;
+}
+
+.anim-fade-in {
+  animation: view-fade-in var(--anim-ms) var(--anim-ease) var(--anim-delay) both;
+}
+
+.anim-fade-out {
+  animation: view-fade-out var(--anim-ms) var(--anim-ease) var(--anim-delay) both;
+}
+
+/* The letters are cut out of their own colour with a light that crosses it. */
+.anim-sweep {
+  background: linear-gradient(90deg, transparent, var(--anim-to), transparent) calc(-1 * var(--anim-width)) 0 / var(--anim-width) 100% no-repeat currentcolor;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: view-sweep var(--anim-ms) linear var(--anim-count);
+}
+
+@keyframes view-pulse {
+  50% {
+    color: var(--anim-to, inherit);
+  }
+}
+
+@keyframes view-fade {
+  from {
+    color: var(--anim-from, inherit);
+  }
+  to {
+    color: var(--anim-to, inherit);
+  }
+}
+
+@keyframes view-fade-in {
+  from {
+    color: var(--anim-from, inherit);
+  }
+}
+
+@keyframes view-fade-out {
+  to {
+    color: var(--anim-to, inherit);
+  }
+}
+
+@keyframes view-sweep {
+  to {
+    background-position-x: var(--anim-end);
+  }
+}

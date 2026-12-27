@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use h7_backend_claude::history::{self as claude, ChatSummary, Entry};
 use h7_services_api::pb::history as h;
-use h7_svc_history::HistorySource;
+use h7_svc_history::{HistorySource, SourceError};
 
 /// Claude Code's chats, read from its folder. Read only.
 pub struct ClaudeHistory {
@@ -109,7 +109,7 @@ impl HistorySource for ClaudeHistory {
         "claude"
     }
 
-    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, SourceError> {
         let chats = match cwd {
             Some(cwd) => claude::list_chats(&self.dir, &plain(cwd)),
             // No folder asked: nothing is "here" (the empty key matches no
@@ -125,11 +125,16 @@ impl HistorySource for ClaudeHistory {
         Ok(chats.into_iter().map(chat).collect())
     }
 
-    fn read(&self, id: &str, limit: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+    fn read(
+        &self,
+        id: &str,
+        limit: Option<u32>,
+    ) -> Result<Option<Vec<h::HistoryEntry>>, SourceError> {
         let Some(found) = claude::find_chat(&self.dir, id) else {
             return Ok(None);
         };
-        let entries = claude::load_transcript(&found.path).map_err(|e| e.to_string())?;
+        let entries =
+            claude::load_transcript(&found.path).map_err(|e| SourceError::from(e.to_string()))?;
         let from = limit.map_or(0, |l| {
             entries
                 .len()
@@ -138,8 +143,9 @@ impl HistorySource for ClaudeHistory {
         Ok(Some(entries[from..].iter().map(entry).collect()))
     }
 
-    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, String> {
-        let batch = claude::scan(&self.dir, cursor, max_bytes).map_err(|e| e.to_string())?;
+    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, SourceError> {
+        let batch = claude::scan(&self.dir, cursor, max_bytes)
+            .map_err(|e| SourceError::from(e.to_string()))?;
         Ok(h::ScanReply {
             cursor: batch.cursor,
             done: batch.done,
@@ -161,8 +167,9 @@ impl HistorySource for ClaudeHistory {
         })
     }
 
-    fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
-        let rows = claude::usage(&self.dir, since_ms).map_err(|e| e.to_string())?;
+    fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError> {
+        let rows =
+            claude::usage(&self.dir, since_ms).map_err(|e| SourceError::from(e.to_string()))?;
         Ok(rows
             .into_iter()
             .map(|r| h::UsageRow {

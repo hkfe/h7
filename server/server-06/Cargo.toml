@@ -16,24 +16,49 @@ name = "h7-server-06"
 path = "src/main.rs"
 
 [dependencies]
+blake3.workspace = true
 bytes.workspace = true
+h7-backend-acp = { path = "../backends/acp" }
+h7-backend-claude = { path = "../backends/claude" }
+h7-backend-codex = { path = "../backends/codex" }
+h7-backend-services = { path = "../backends/services" }
+h7-commands = { path = "../commands" }
 h7-config = { path = "../config" }
 h7-errors = { path = "../errors" }
+h7-gateway = { path = "../gateway" }
+h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
+h7-placement = { path = "../placement" }
+h7-plugins-host = { path = "../plugins/host" }
+h7-plugins-runtime = { path = "../plugins/runtime" }
 h7-services-api = { path = "../services/api" }
+h7-services-host = { path = "../services/host" }
+h7-statetree = { path = "../statetree" }
+h7-store = { path = "../store" }
+h7-svc-config = { path = "../services/impl/config" }
+h7-svc-exec = { path = "../services/impl/exec" }
+h7-svc-git = { path = "../services/impl/git" }
+h7-svc-history = { path = "../services/impl/history" }
+h7-svc-net = { path = "../services/impl/net" }
+h7-svc-notices = { path = "../services/impl/notices" }
+h7-svc-workspace = { path = "../services/impl/workspace" }
+h7-threads = { path = "../threads" }
 h7-trace = { path = "../trace" }
-# Not used by `wire dump`; the 0.6 server wires the Warden (Plan 11b Task 10),
-# and the I6 import rule wants it beside h7-wire.
 h7-warden = { path = "../warden" }
 h7-wire = { path = "../wire" }
 hex.workspace = true
 prost.workspace = true
+semver.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-tungstenite.workspace = true
+toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+h7-wire = { path = "../wire", features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

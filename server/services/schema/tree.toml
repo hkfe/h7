@@ -58,23 +58,11 @@ visibility = "replicated"
 log = true
 fields = { id = { n = 1, type = "string" } }
 
-[events.view_set]
-doc = "A plugin sets one of its replicated views (spec 9.3)."
-visibility = "replicated"
-log = true
-fields = { surface = { n = 1, type = "string" }, title = { n = 2, type = "string" }, body = { n = 3, type = "Value?" } }
-
-[events.view_removed]
-doc = "A plugin removes a view."
-visibility = "replicated"
-log = true
-fields = { surface = { n = 1, type = "string" } }
-
 [nodes.Thread]
 doc = "A thread."
 path = "thread/{id}"
 visibility = "replicated"
-children = ["Agent", "Prompt", "Notice", "View"]
+children = ["Agent", "Workflow", "Prompt", "Notice"]
 
 [nodes.Thread.props]
 title = { n = 1, type = "string", visibility = "replicated" }
@@ -85,11 +73,14 @@ phases_total = { n = 5, type = "u64", visibility = "replicated" }
 backend = { n = 6, type = "string", visibility = "replicated" }
 updated_ms = { n = 7, type = "time", visibility = "replicated", coalesce = true }
 session_id = { n = 8, type = "string", visibility = "server-only" }
+tier = { n = 9, type = "string?", visibility = "replicated" }
+model = { n = 10, type = "string?", visibility = "replicated" }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."
 path = "agent/{id}"
 visibility = "replicated"
+children = ["Agent", "Workflow", "Prompt", "Notice"]
 
 [nodes.Agent.props]
 name = { n = 1, type = "string", visibility = "replicated" }
@@ -98,11 +89,13 @@ tokens = { n = 3, type = "u64", visibility = "replicated", coalesce = true }
 phases_done = { n = 4, type = "u64", visibility = "replicated" }
 phases_total = { n = 5, type = "u64", visibility = "replicated" }
 model = { n = 6, type = "string", visibility = "replicated" }
+tier = { n = 7, type = "string?", visibility = "replicated" }
 
 [nodes.Workflow]
 doc = "A workflow run."
 path = "workflow/{id}"
 visibility = "replicated"
+children = ["Agent", "Workflow", "Prompt", "Notice"]
 
 [nodes.Workflow.props]
 name = { n = 1, type = "string", visibility = "replicated" }
@@ -110,6 +103,26 @@ status = { n = 2, type = "string", visibility = "replicated" }
 phase = { n = 3, type = "string", visibility = "replicated" }
 phases_done = { n = 4, type = "u64", visibility = "replicated" }
 phases_total = { n = 5, type = "u64", visibility = "replicated" }
+tier = { n = 6, type = "string?", visibility = "replicated" }
+tokens = { n = 7, type = "u64?", visibility = "replicated", coalesce = true }
+
+[nodes.Limits]
+doc = "The node's limits and waits (spec 10.1), set by Plan 9's deriver from limits.changed; notices of the limits keeper sit under it. Declared here, not in limits.toml, because children must be nodes of the same service."
+path = "limits/{id}"
+visibility = "replicated"
+children = ["Notice"]
+
+[nodes.Limits.props]
+hot = { n = 1, type = "u64", visibility = "replicated" }
+warm = { n = 2, type = "u64", visibility = "replicated" }
+parked = { n = 3, type = "u64", visibility = "replicated" }
+hot_mb = { n = 4, type = "u64", visibility = "replicated", coalesce = true }
+budget_mb = { n = 5, type = "u64", visibility = "replicated" }
+rate_waiting = { n = 6, type = "u64", visibility = "replicated", coalesce = true }
+rate = { n = 7, type = "Value", visibility = "replicated", coalesce = true }
+spawns_waiting = { n = 8, type = "u64", visibility = "replicated" }
+helpers_waiting = { n = 9, type = "u64", visibility = "replicated" }
+updated_ms = { n = 10, type = "time", visibility = "replicated", coalesce = true }
 
 [nodes.Notice]
 doc = "A coded notice."
@@ -135,15 +148,6 @@ status = { n = 3, type = "string", visibility = "replicated" }
 deadline_ms = { n = 4, type = "time", visibility = "replicated" }
 answer = { n = 5, type = "string", visibility = "replicated" }
 answered_by = { n = 6, type = "address", visibility = "replicated" }
-
-[nodes.View]
-doc = "A plugin's replicated UI surface; every client draws it."
-path = "view/{surface}"
-visibility = "replicated"
-
-[nodes.View.props]
-title = { n = 1, type = "string", visibility = "replicated" }
-body = { n = 2, type = "Value", visibility = "replicated" }
 
 [nodes.Presence]
 doc = "A connected client: live session state, never logged."
