@@ -153,7 +153,6 @@ fn acp_fixtures() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn claude_fixtures() -> io::Result<()> {
     // Recorded stream-json output, without the history import's session
     // files, plus the fake CLI's scenarios.
