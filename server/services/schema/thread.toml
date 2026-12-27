@@ -109,7 +109,7 @@ returns = { swapped = { n = 1, type = "bool" } }
 requires = { tool = "thread:control" }
 
 [calls.rename]
-doc = "Renames the thread."
+doc = "Renames the thread. The title is one line; an empty one is h7/bad_argument."
 args = { title = { n = 1, type = "string" } }
 returns = {}
 requires = { tool = "thread:edit" }
@@ -121,10 +121,11 @@ returns = {}
 requires = { tool = "thread:edit" }
 
 [calls.fork]
-doc = "Starts a new thread from this one, up to an entry."
+doc = "Starts a new thread that continues this one's conversation, up to an entry (unset: all of it). The new thread forks the backend's session on its first message; a backend that cannot fork, a thread with no session yet, or an entry before the newest is refused with h7/thread_cannot_fork."
 args = { at_seq = { n = 1, type = "u64?" }, title = { n = 2, type = "string?" } }
 returns = { thread = { n = 1, type = "address" } }
 requires = { tool = "thread:fork" }
+errors = ["h7/thread_cannot_fork"]
 
 [calls.approve]
 doc = "Answers an approval the backend asked for."
@@ -339,10 +340,10 @@ log = true
 fields = { path = { n = 1, type = "string" }, before = { n = 2, type = "bytes?" }, after = { n = 3, type = "bytes?" } }
 
 [events.created]
-doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false."
+doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session)."
 visibility = "replicated"
 log = true
-fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" } }
+fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" }, fork_session = { n = 14, type = "string?" } }
 
 [events.renamed]
 doc = "The thread was renamed."
@@ -421,6 +422,12 @@ doc = "init was called for a thread that already has entries."
 message = "{thread} already exists"
 next = "create the thread with a new address"
 fields = { thread = { n = 1, type = "string" } }
+
+[errors.thread_cannot_fork]
+doc = "fork was refused: the backend cannot fork, the thread has no session yet, or the entry is not the newest."
+message = "{thread} cannot be forked: {why}"
+next = "send a message first if the thread is new; otherwise start a new thread in the same folder"
+fields = { thread = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
 
 [errors.thread_no_request]
 doc = "No open approval or question has this id."

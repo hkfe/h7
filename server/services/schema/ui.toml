@@ -104,3 +104,19 @@ doc = "Choose the thread's mode."
 [actions.open_settings]
 label = "Settings"
 doc = "Open the settings."
+
+[actions.rename_thread]
+label = "Rename the thread"
+doc = "Give the open thread a new title."
+
+[actions.pin_thread]
+label = "Pin or unpin the thread"
+doc = "Keep the open thread at the top of recent chats, or stop keeping it there."
+
+[actions.fork_thread]
+label = "Fork the thread"
+doc = "Start a new thread that continues this thread's conversation so far."
+
+[actions.clear_notice]
+label = "Clear the notice"
+doc = "Clear the newest notice in this window."
