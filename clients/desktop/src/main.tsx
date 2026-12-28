@@ -4,28 +4,29 @@
 import { invoke } from "@tauri-apps/api/core"
 import { render } from "solid-js/web"
 
-import { Client } from "./connection/client"
-import { Link } from "./connection/link"
 import { tauriNative } from "./connection/native"
-import { tauriTransport } from "./connection/tauri"
+import { connectWire } from "./connection/wire"
 import { smoke } from "./smoke"
 import { App } from "./state/app"
 import { Start } from "./state/start"
 import { restoreSize } from "./state/zoom"
 import { change } from "./ui/attachments"
+import { watchPresence } from "./ui/presence"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
-// A dropped connection comes back the way the first came: the server is
-// started if none listens. After `h7 stop` none is started: the window
-// waits for one (an upgrade), or for the user to ask.
-const connect = () => Client.connect(tauriTransport(true, (programs) => start.lacking(programs)))
-const find = () => Client.connect(tauriTransport(false))
-
+// The first link starts the server if none listens. A dropped connection
+// comes back through @h7/client's redials, which only find one; after them
+// the window offers to start it.
 const start: Start = new Start(
-  async () => new Link(await connect(), { connect, find }),
-  (link) => new App(link),
+  () => connectWire(undefined, (programs) => start.lacking(programs)),
+  (link) => {
+    const app = new App(link)
+    present(app.presence)
+    return app
+  },
 )
+const present = watchPresence(() => start.app?.presence)
 
 void restoreSize(tauriNative)
 render(() => <Window start={start} />, document.getElementById("root")!)

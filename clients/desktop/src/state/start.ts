@@ -2,7 +2,7 @@
 // user asks for once the link has given up. The app shown stays until the
 // new connection is up, so its chat can still be read.
 
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { App } from "./app"
 import { Watch } from "./watch"
 
@@ -15,7 +15,7 @@ export class Start {
   failed: string | undefined
   /** A connection is being made. */
   trying = false
-  /** Programs a server that the Rust core started will not find ("claude"), until the user has read it. */
+  /** What a server that the Rust core started lacks, until the user has read it: "claude", which it will not find, or "shell", what the login shell sets. */
   lacks: readonly string[] = []
   /** The epoch of the server they are about; none until the connection to it is up. */
   private lacksIn: number | undefined

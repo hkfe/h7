@@ -1,5 +1,10 @@
 # agents
 
+## 0.6.1
+
+- No longer a default: on H7 0.6 the TUI draws the threads list (ctrl+b), the plan (ctrl+t) and the subagent cards itself. It stays in the registry for H7 0.5.
+- Specs: only the pure cases are kept; the 0.5 harness cases cannot run on the 0.6 harness.
+
 ## 0.6.0
 
 - The threads list says which agent a thread runs on (`Codex CLI · idle`) when

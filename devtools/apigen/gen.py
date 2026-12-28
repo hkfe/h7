@@ -15,12 +15,15 @@ file) and writes what is generated from it (design spec 12.2).
     server/h7-api/src/gen/registry.rs       emit_registry
     server/h7-api/src/gen/mod.rs, <key>.rs  emit_host (the hosted services)
     server/h7-manifest/src/gen/services.rs  emit_manifest
+    server/plugins/host/src/manifest/gen/services.rs  emit_manifest (copy)
     server/h7-api/types/h7.d.luau, h7-test.d.luau, and the GetService
       overloads of apis/_shared/Global.d.luau  emit_bundle
     protocol/rust/src/view/components.json,
       clients/tui/src/view/components.ts,
       clients/desktop/src/view/components.ts  emit_components
-    docs/plugins/api/*.md                   emit_docs
+    docs/plugins/api/*.md                   emit_docs (a service whose
+      service.toml names `docs`, a .d.luau elsewhere, gets its page from
+      that file; nothing else reads it)
 
 An output under apis/ is written to the --apis folder. The deep layout
 checks stay in .github/scripts/apis_bundle.py.
@@ -76,6 +79,13 @@ class Service:
     # Version -> what follows it in its heading ("unreleased", a date);
     # None when there is no CHANGELOG.md.
     changelog: dict[str, str] | None
+    # service.toml `docs`: a .d.luau file elsewhere in the repo that the
+    # reference page is written from instead of `modules` (docs-only: the
+    # registry, host, manifest, bundle and components still read `modules`).
+    # The path it came from, and the file with only this service's class and
+    # the types that come before it (see docs_module); None without `docs`.
+    docs_source: str | None = None
+    docs_module: Module | None = None
 
     @property
     def version_text(self) -> str:
@@ -138,6 +148,44 @@ def changelog_entries(text: str) -> dict[str, str]:
     return {m.group(1): (m.group(2) or "").strip() for m in CHANGELOG_ENTRY.finditer(text)}
 
 
+def docs_module(mod: Module, name: str, where: str) -> Module:
+    """`mod` cut down to class `name` and its types: a type belongs to the
+    first class declared after it (the last class, for one after them all).
+    The file's text is kept, for the page's lead."""
+    own = next((c for c in mod.classes if c.name == name), None)
+    if own is None:
+        raise ApiError(f"{where}: declares no `{name}` class")
+    lines = sorted(c.line for c in mod.classes)
+
+    def owner(line: int) -> int:
+        return next((at for at in lines if at > line), lines[-1])
+
+    return Module(
+        path=mod.path,
+        text=mod.text,
+        types=[t for t in mod.types if owner(t.line) == own.line],
+        classes=[own],
+    )
+
+
+def _docs(apis: Path, meta: dict, name: str, rel: str) -> tuple[str | None, Module | None]:
+    source = meta.get("docs")
+    if source is None:
+        return None, None
+    if not isinstance(source, str) or not source.endswith(SUFFIX):
+        raise ApiError(f"{rel}: docs must be the path of a {SUFFIX} file from the repo root")
+    path = apis.parent / source
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ApiError(f"{rel}: docs {source}: missing") from None
+    try:
+        mod = parse(text, source)
+    except ParseError as err:
+        raise ApiError(str(err)) from None
+    return source, docs_module(mod, name, source)
+
+
 def _service(apis: Path, name: str, set_name: str) -> Service:
     key = name.lower()
     rel = f"{key}/service.toml"
@@ -165,6 +213,7 @@ def _service(apis: Path, name: str, set_name: str) -> Service:
             raise ApiError(f"{mod.path}:{g.line}: declare {g.name}: a service file cannot declare a global")
     changelog_path = apis / key / "CHANGELOG.md"
     changelog = changelog_entries(_read(apis, f"{key}/CHANGELOG.md")) if changelog_path.is_file() else None
+    docs_source, docs = _docs(apis, meta, name, rel)
     return Service(
         name=name,
         key=key,
@@ -179,6 +228,8 @@ def _service(apis: Path, name: str, set_name: str) -> Service:
         depends=list(meta.get("depends", [])),
         modules=modules,
         changelog=changelog,
+        docs_source=docs_source,
+        docs_module=docs,
     )
 
 

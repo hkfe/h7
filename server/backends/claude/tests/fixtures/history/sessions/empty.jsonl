@@ -1,0 +1,2 @@
+{"type":"session-owner","accountUuid":"00000000-0000-0000-0000-000000000000","organizationUuid":"00000000-0000-0000-0000-000000000000","via":"console","sessionId":"55555555-5555-5555-5555-555555555555"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-05T10:00:00.000Z","sessionId":"55555555-5555-5555-5555-555555555555","content":""}

@@ -5,12 +5,15 @@ stand-ins."""
 import argparse
 import hashlib
 import importlib.util
+import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -433,6 +436,48 @@ class ArgsTest(unittest.TestCase):
     def test_the_name_flag_round_trips_into_the_hint(self):
         self.assertEqual(dev.name_arg(argparse.Namespace(name="b")), " --name b")
         self.assertEqual(dev.name_arg(argparse.Namespace(name=None)), "")
+
+
+
+class StatusTest(Temp):
+    """h7 dev status: key and value lines off a terminal, the same facts on one."""
+
+    def status(self, stream, answers=True):
+        def ask(home, what):
+            if not answers:
+                raise dev.NoServer("nothing listens")
+            return {"sessions": [{"busy": True}, {}]}
+
+        with unittest.mock.patch.object(dev, "read_state", lambda home: {"server_pid": 42, "server": "srv"}), \
+                unittest.mock.patch.object(dev, "pid_alive", lambda pid: True), \
+                unittest.mock.patch.object(dev, "ask", ask), \
+                unittest.mock.patch.object(dev, "live_turns", lambda sessions: 1):
+            self.assertEqual(dev.status(self.tmp, stream), 0)
+        return stream.getvalue()
+
+    def test_plain_lines(self):
+        self.assertEqual(
+            self.status(io.StringIO()),
+            f"home     {self.tmp}\nserver   srv\npid      42 (running)\nanswers  yes; 2 thread(s), 1 running\n",
+        )
+        self.assertIn("answers  no (nothing listens)", self.status(io.StringIO(), answers=False))
+
+    def test_a_terminal_shows_the_same_facts(self):
+        class Tty(io.StringIO):
+            encoding = "utf-8"
+
+            def isatty(self):
+                return True
+
+        env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "NO_COLOR", "H7_PLAIN", "TERM")}
+        ui = dev.look()
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(ui, "enable_vt", lambda stream: True), \
+                unittest.mock.patch.object(ui, "capabilities", lambda s, e, vt=None: ui.Caps(True, True, True)):
+            shown = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", self.status(Tty()))
+        for fact in (str(self.tmp), "h7-server running", "pid 42", "srv", "2 thread(s)", "1 running"):
+            with self.subTest(fact=fact):
+                self.assertIn(fact, shown)
 
 
 if __name__ == "__main__":

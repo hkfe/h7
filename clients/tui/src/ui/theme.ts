@@ -9,7 +9,7 @@ import { type Line, oneRow, type Style } from "../view/text"
 import { FALLBACK, type Palette, hex } from "../view/palette"
 
 /** The mouse selection: its own text and background. */
-const SELECTION = { fg: "#ffffff", bg: "#5a3018" }
+const SELECTION = { fg: "#ffffff", bg: "#5a2b18" }
 
 const cache = new Map<string, RGBA>()
 

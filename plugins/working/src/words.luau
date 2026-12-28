@@ -1,5 +1,5 @@
 --!strict
--- The working words and their pace, from the settings.
+-- The working words.
 
 local M = {}
 
@@ -28,21 +28,20 @@ M.WORDS = {
 	"Hatching",
 	"Stewing",
 	"Marinating",
+	"Yak-shaving",
+	"Ideating",
+	"Developing",
+	"Creating",
+	"Establishing",
 }
 
-export type Options = { Words: { string }, EveryMs: number? }
-
---- `words` in place of the built-in list (when set), `extra` after them,
---- and a new word every `every` seconds (none above 0: one a turn).
-function M.options(words: { string }?, extra: { string }, every: number): Options
+--- `words` in place of the built-in list (when set), then `extra`.
+function M.list(words: { string }?, extra: { string }): { string }
 	local out = if words ~= nil then table.clone(words) else table.clone(M.WORDS)
 	for _, word in extra do
 		table.insert(out, word)
 	end
-	return {
-		Words = out,
-		EveryMs = if every > 0 then math.floor(every * 1000) else nil,
-	}
+	return out
 end
 
 return M

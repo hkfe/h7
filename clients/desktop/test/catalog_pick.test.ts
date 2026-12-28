@@ -1,0 +1,277 @@
+// The model, effort and mode on H7 0.6 (state/models.ts, state/asks.ts):
+// the lists are the catalog's, as the server wrote them, and a choice is
+// catalog.select. An App over the 0.6 adapter over the SDK's FakeGateway.
+
+import { afterEach, expect, test } from "bun:test"
+import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
+import { OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { FakeGateway } from "@h7/client/testing"
+
+import { SdkServer } from "../src/connection/sdk/server"
+import { App } from "../src/state/app"
+import { hereOf, routeOf } from "../src/state/complete"
+import { agentRows, CATALOG_FLOAT, pickAgent, pickList, pickModel } from "../src/state/models"
+import { waitFor } from "./helpers"
+import { noNative } from "./mock"
+import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
+
+const CATALOG = `${NODE}/catalog/main`
+const CLAUDE = `${CATALOG}/provider/claude`
+
+const closers: (() => unknown)[] = []
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close()
+})
+
+const option = (o: MessageInitShape<typeof OptionSchema>) => toBinary(OptionSchema, create(OptionSchema, { enabled: true, source: "builtin", kind: OptionKind.CHOICE, ...o }))
+const choices = (...values: string[]) => values.map((value) => ({ value, label: value.toUpperCase(), help: `${value} help` }))
+
+/** A thread on opus, whose model has an effort and a mode Option; sonnet has none. */
+async function world(selected: Record<string, string> | undefined = {}, runs: Record<string, string> = {}) {
+  const gw = await FakeGateway.create(NODE)
+  gw.set(T1, "Thread", "title", "one", T1)
+  gw.set(CLAUDE, "Provider", "label", "Claude")
+  gw.set(CLAUDE, "Provider", "enabled", true)
+  const model = (id: string, order: number, props: Record<string, unknown>) => {
+    for (const [prop, value] of Object.entries({ label: id.toUpperCase(), help: `${id} help`, order, default: false, options: [], ...props })) gw.set(`${CLAUDE}/model/${id}`, "Model", prop, value as never)
+  }
+  model("opus", 0, {
+    options: [
+      option({ id: "effort", label: "Effort", choices: choices("low", "high", "max"), default: "high" }),
+      option({ id: "mode", label: "Mode", choices: choices("default", "plan", "bypassPermissions"), default: "default" }),
+    ],
+  })
+  model("sonnet", 1, {})
+  model("secret", 2, { hidden: true })
+  for (const [prop, value] of Object.entries(runs)) gw.set(T1, "Thread", prop, value, T1)
+  if (selected) {
+    gw.set(`${T1}/selection/current`, "Selection", "provider", "claude", T1)
+    gw.set(`${T1}/selection/current`, "Selection", "model", "opus", T1)
+    gw.set(`${T1}/selection/current`, "Selection", "options", selected, T1)
+  }
+  const client = await fakeClient(gw)
+  const calls: string[] = []
+  const server = new SdkServer(client, fakePorts(calls), decoders)
+  closers.push(() => server.close())
+  const app = new App(server, noNative)
+  await app.enter()
+  await waitFor(() => app.threads.get(T1) !== undefined, "the thread listed")
+  await app.session.open({ session_id: T1, cwd: "/work", title: "one" })
+  await waitFor(() => server.catalog.selection(T1)?.model === "opus", "the catalog")
+  // What the window asked of the catalog: the opening of the thread is no pick.
+  const selects = () => calls.filter((call) => call.startsWith("select "))
+  return { gw, app, selects, calls }
+}
+
+const shown = (app: App) => {
+  const float = app.models.float
+  return float && { id: float.view, ...pickList(float)! }
+}
+
+test("the list of models is the catalog's, in its order, none hidden; the thread's is selected", async () => {
+  const { app } = await world()
+  await pickModel(app)
+  const list = shown(app)!
+  expect(list.id).toBe(CATALOG_FLOAT)
+  expect(list.title).toBe("model")
+  expect(list.items.map((item) => item.id)).toEqual(["claude/opus", "claude/sonnet"])
+  expect(list.items[list.at]!.id).toBe("claude/opus")
+})
+
+test("a model chosen is catalog.select; its efforts follow, and the effort chosen is catalog.select too", async () => {
+  const { app, selects } = await world({ effort: "low" })
+  await pickModel(app)
+  await app.models.choose("claude/opus")
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, provider: "claude", model: "opus", options: {} })}`])
+  const efforts = shown(app)!
+  expect(efforts.title).toBe("effort")
+  expect(efforts.items.map((item) => item.id)).toEqual(["low", "high", "max"])
+  // The thread's own, not the default.
+  expect(efforts.items[efforts.at]!.id).toBe("low")
+  await app.models.choose("max")
+  expect(selects().at(-1)).toBe(`select ${T1} ${JSON.stringify({ thread: T1, options: { effort: "max" } })}`)
+  expect(app.models.float).toBeUndefined()
+})
+
+test("a model with no effort Option closes the list once chosen", async () => {
+  const { app, selects } = await world()
+  await pickModel(app)
+  await app.models.choose("claude/sonnet")
+  expect(selects()).toHaveLength(1)
+  expect(app.models.float).toBeUndefined()
+})
+
+test("a choice the server refuses is told, and the list stays to choose again", async () => {
+  const { app } = await world()
+  ;(app.link as SdkServer).select = async () => {
+    throw new Error("no such model")
+  }
+  await pickModel(app)
+  await app.models.choose("claude/sonnet")
+  expect(app.tells.now?.text).toBe("Could not set the model: no such model")
+  expect(shown(app)?.title).toBe("model")
+})
+
+test("the modes are the model's mode Option, never the one without approvals; one chosen is catalog.select", async () => {
+  const { app, selects } = await world({ mode: "plan" })
+  expect(app.asks.catalogModes()).toEqual({
+    current: "plan",
+    choices: [
+      { value: "default", label: "DEFAULT", help: "default help" },
+      { value: "plan", label: "PLAN", help: "plan help" },
+    ],
+  })
+  app.asks.setMode("bypassPermissions")
+  app.asks.setMode("plan")
+  expect(selects()).toEqual([])
+  app.asks.setMode("default")
+  await waitFor(() => app.asks.mode.stage === "open", "the reply")
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, options: { mode: "default" } })}`])
+  expect(app.asks.mode.said).toBeUndefined()
+})
+
+/** The default of `world`'s argument stands for `undefined`: a new chat, which nothing was picked for. */
+const NEW = null as unknown as undefined
+
+test("a new chat, which has no Selection yet, lists its agent's modes and efforts, and its first pick names its agent and model", async () => {
+  const { app, selects } = await world(NEW, { backend: "claude", model: "opus", mode: "plan" })
+  expect(app.asks.catalogModes()).toMatchObject({ current: "plan", choices: [{ value: "default" }, { value: "plan" }] })
+  app.asks.setMode("default")
+  await waitFor(() => app.asks.mode.stage === "open", "the reply")
+  expect(app.asks.mode.said).toBeUndefined()
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, options: { mode: "default" }, provider: "claude", model: "opus" })}`])
+})
+
+test("a new chat whose model the catalog does not list marks its agent's first one, and a pick of a model names the agent", async () => {
+  const { app, selects } = await world(NEW, { backend: "claude" })
+  expect((app.link as SdkServer).catalog.selection(T1)).toEqual({ provider: "claude", model: "opus", options: {} })
+  await app.link.select?.(T1, { model: "sonnet", options: {} })
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, model: "sonnet", options: {}, provider: "claude" })}`])
+})
+
+test("a model with no mode Option lists no modes", async () => {
+  const { app, gw } = await world()
+  gw.set(`${T1}/selection/current`, "Selection", "model", "sonnet", T1)
+  await waitFor(() => app.asks.catalogModes()?.choices.length === 0, "the move to sonnet")
+  expect(app.asks.catalogModes()).toEqual({ current: undefined, choices: [] })
+})
+
+test("the answer to a choice in a list that was closed and opened again acts on nothing", async () => {
+  const { app } = await world()
+  const server = app.link as SdkServer
+  const answers: (() => void)[] = []
+  const select = server.select.bind(server)
+  server.select = (thread, pick) => new Promise<void>((resolve) => answers.push(() => void select(thread, pick).then(resolve)))
+  await pickModel(app)
+  const first = app.models.choose("claude/opus")
+  app.models.close()
+  await pickModel(app)
+  const second = app.models.choose("claude/sonnet")
+  // Opus's answer comes first: its efforts must not open over the list sonnet was chosen in.
+  answers[0]!()
+  await first
+  expect(shown(app)?.title).toBe("model")
+  answers[1]!()
+  await second
+  expect(app.models.float).toBeUndefined()
+})
+
+test("/model typed opens the model list, as the button does: the page's own command on the 0.6 link", async () => {
+  const { app } = await world()
+  const { commands } = await app.link.request({ type: "commands.list", cwd: "/work", session_id: T1 })
+  expect(commands.filter((c) => c.name === "model")).toEqual([{ name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true }])
+  const here = hereOf(app.link)
+  expect(routeOf("/model", commands, false, here)).toEqual({ kind: "run", name: "model", args: "" })
+  expect(routeOf("/model opus", commands, false, here)).toEqual({ kind: "refused", why: "/model takes nothing after it" })
+})
+
+test("/clear, /resume and /mode typed do what their buttons do on the 0.6 link, and none asks the server", async () => {
+  const { app } = await world()
+  let picked = 0
+  let modes = 0
+  app.pickChat = () => void picked++
+  app.modeAsked.on(() => void modes++)
+  const asked: string[] = []
+  const request = app.link.request.bind(app.link)
+  app.link.request = ((r: { type: string }) => {
+    if (r.type === "command.run" || r.type === "session.send") asked.push(r.type)
+    return request(r as never)
+  }) as never
+  const enter = async (text: string) => {
+    app.composer.type(text)
+    await app.composer.enter()
+  }
+  await enter("/resume")
+  await waitFor(() => picked === 1, "the list of chats")
+  await enter("/mode")
+  await waitFor(() => modes === 1, "the list of modes")
+  await enter("/clear")
+  await waitFor(() => app.session.info === undefined, "the home screen")
+  expect(asked).toEqual([])
+})
+
+test("the smoke run gives its new thread a model with catalog.select, once the server lists it", async () => {
+  const { app, gw, selects } = await world()
+  gw.remove(`${CLAUDE}/model/opus`, "Model")
+  await waitFor(() => app.link.catalog?.models().some((model) => model.id === "opus") === false, "the model gone")
+  const opened = app.openForSmoke()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(selects()).toEqual([])
+  gw.set(`${CLAUDE}/model/opus`, "Model", "label", "Opus")
+  await opened
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, model: "opus", options: {} })}`])
+  expect(app.session.info?.session_id).toBe(T1)
+})
+
+/** The world with Codex beside Claude, and an agent no thread moves to. */
+async function agents(enabled: boolean, listed = true) {
+  const made = await world()
+  const provider = (id: string, props: Record<string, unknown>) => {
+    for (const [prop, value] of Object.entries(props)) made.gw.set(`${CATALOG}/provider/${id}`, "Provider", prop, value as never)
+  }
+  provider("codex", { label: "Codex", order: 1, enabled, ...(enabled ? {} : { reason: "set codex = true" }) })
+  if (listed) for (const [prop, value] of Object.entries({ label: "GPT", help: "", order: 0, default: true, options: [] })) made.gw.set(`${CATALOG}/provider/codex/model/gpt`, "Model", prop, value as never)
+  provider("api", { label: "Some API", order: 2, enabled: true })
+  await waitFor(() => made.app.link.catalog!.providers().length === 3, "the agents")
+  return made
+}
+
+test("/backend lists the agents a chat can go on with; one chosen is catalog.select of it alone", async () => {
+  const { app, selects } = await agents(true)
+  app.composer.type("/backend")
+  await app.composer.enter()
+  await waitFor(() => app.models.float !== undefined, "the list")
+  const list = shown(app)!
+  expect(list.title).toBe("agent")
+  expect(list.items.map(({ id, inUse }) => [id, inUse])).toEqual([["claude", true], ["codex", false]])
+  await app.models.choose("codex")
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, provider: "codex", options: {} })}`])
+  expect(app.models.float).toBeUndefined()
+})
+
+test("an agent whose models the catalog does not list is swapped to directly", async () => {
+  const { app, selects, calls } = await agents(true, false)
+  pickAgent(app)
+  await app.models.choose("codex")
+  expect(selects()).toEqual([])
+  expect(calls.filter((call) => call.startsWith("swap "))).toEqual([`swap ${T1} codex`])
+})
+
+test("the agent in use chosen again changes nothing, and one that is off says how to turn it on", async () => {
+  const { app, selects } = await agents(false)
+  pickAgent(app)
+  await app.models.choose("codex")
+  expect(app.tells.now?.text).toBe("Could not set the agent: Codex is off: set codex = true")
+  await app.models.choose("claude")
+  expect(selects()).toEqual([])
+  expect(app.models.float).toBeUndefined()
+  expect(agentRows(app.link.catalog!, "claude").map(({ id }) => id)).toEqual(["claude", "codex"])
+})
+
+test("a chat on another agent names it, and again none once it is back", async () => {
+  const { gw, app } = await agents(true)
+  gw.set(T1, "Thread", "backend", "codex", T1)
+  await waitFor(() => app.threads.get(T1)?.backend?.name === "Codex", "the agent's name")
+  gw.set(T1, "Thread", "backend", "claude", T1)
+  await waitFor(() => app.threads.get(T1)?.backend === undefined, "no name")
+})

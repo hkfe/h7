@@ -1,0 +1,26 @@
+[package]
+name = "h7-svc-config"
+description = "The config service: effective configuration and plugin settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-config = { path = "../../../config" }
+h7-kernel = { path = "../../../kernel" }
+h7-services-api = { path = "../../api" }
+h7-services-host = { path = "../../host" }
+h7-store = { path = "../../../store" }
+prost.workspace = true
+tokio = { workspace = true, features = ["fs", "rt", "sync"] }
+toml.workspace = true
+
+[dev-dependencies]
+h7-identity = { path = "../../../identity" }
+h7-services-host = { path = "../../host", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

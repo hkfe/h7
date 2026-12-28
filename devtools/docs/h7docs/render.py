@@ -326,7 +326,8 @@ def render_index(sections: List[Section], version: str) -> str:
         f'<p class="label">H7 docs · v{esc(version)}</p>',
         "<h1>Documentation</h1>",
         '<p class="lede">How to install H7, use it day to day, configure it, and write plugins for it. '
-        "H7 is a full-screen terminal app for Claude Code: it runs the real <code>claude</code> CLI underneath.</p>",
+        "H7 is a full-screen terminal app for the coding agents you already use, such as Claude Code, Codex, Gemini CLI or OpenCode: "
+        "it runs the real CLI underneath.</p>",
         "</header>",
         '<div class="start"><p>New here? <a href="/docs/guide/install">Install H7</a>, then '
         '<a href="/docs/guide/first-thread">start your first thread</a>.</p></div>',

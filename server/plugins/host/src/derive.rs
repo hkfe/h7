@@ -1,0 +1,130 @@
+//! `plugins.started` / `plugins.stopped` in a plugin's log become its
+//! `Plugin` node (decision 8). Both first remove the plugin's subtree, so
+//! nodes of a past incarnation (its panels among them) never linger.
+//! `plugins.panel_set` / `plugins.panel_removed` set and remove its
+//! `Panel` nodes at `plugin/<name>/panel/<id>` (spec 9.6).
+
+use bytes::Bytes;
+use h7_kernel::{Address, LogEntry};
+use h7_services_api::pb::plugins::{PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent};
+use h7_statetree::Value;
+use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
+use prost::Message;
+
+/// The log kinds this deriver reads.
+pub const KINDS: [&str; 4] = [
+    "plugins.started",
+    "plugins.stopped",
+    "plugins.panel_set",
+    "plugins.panel_removed",
+];
+/// Bump when the rules below change: old checkpoints and marks are rebuilt.
+pub const RULES: u32 = 2;
+
+/// Derives the `Plugin` node at `plugin/<name>` from that plugin's own log.
+pub struct PluginDeriver;
+
+fn decode<M: Message + Default>(e: &LogEntry) -> Result<M, DeriveError> {
+    M::decode(e.payload.as_ref()).map_err(|err| DeriveError::Payload {
+        kind: e.kind.clone(),
+        why: err.to_string(),
+    })
+}
+
+/// A list property: each item is the message's protobuf encoding, which
+/// clients decode with the generated type.
+fn list<M: Message>(items: &[M]) -> Value {
+    Value::List(
+        items
+            .iter()
+            .map(|m| Value::Bytes(Bytes::from(m.encode_to_vec())))
+            .collect(),
+    )
+}
+
+/// A panel event names the plugin it is for; it must be the log's own.
+fn own(plugin: &Address, name: &str, e: &LogEntry) -> Result<(), DeriveError> {
+    if plugin.id() == Some(name) {
+        Ok(())
+    } else {
+        Err(DeriveError::Payload {
+            kind: e.kind.clone(),
+            why: format!("it names the plugin {name:?}, in the log of {plugin}"),
+        })
+    }
+}
+
+impl Deriver for PluginDeriver {
+    fn kinds(&self) -> &'static [&'static str] {
+        &KINDS
+    }
+
+    fn rules(&self) -> u32 {
+        RULES
+    }
+
+    fn name(&self) -> &'static str {
+        "h7-plugins-host/plugin"
+    }
+
+    fn derive(&self, plugin: &Address, e: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        // Only a plugin's own log may shape a `Plugin` node: anything else
+        // carrying these kinds would wipe a foreign subtree.
+        if plugin.kind() != Some("plugin") {
+            return Err(DeriveError::Address(format!(
+                "{plugin}: {} on a log that is not a plugin's",
+                e.kind
+            )));
+        }
+        // Reads come before the remove: `Tx::get` sees pending ops.
+        match e.kind.as_str() {
+            "plugins.started" => {
+                let s: StartedEvent = decode(e)?;
+                let restarts = tx.get(plugin, "restarts").unwrap_or(Value::U64(0));
+                tx.remove(plugin);
+                tx.set(plugin, "version", s.version);
+                tx.set(plugin, "status", "running");
+                tx.set(plugin, "runs", s.runs);
+                tx.set(plugin, "restarts", restarts);
+                for p in ["code", "message", "cause"] {
+                    tx.set(plugin, p, "");
+                }
+            }
+            "plugins.stopped" => {
+                let s: StoppedEvent = decode(e)?;
+                let version = tx.get(plugin, "version").unwrap_or(Value::from(""));
+                let runs = tx.get(plugin, "runs").unwrap_or(Value::from("home"));
+                tx.remove(plugin);
+                tx.set(plugin, "version", version);
+                tx.set(plugin, "runs", runs);
+                // Held or parked is live kernel state: plugins.list reports it.
+                tx.set(plugin, "status", "stopped");
+                tx.set(plugin, "restarts", Value::U64(u64::from(s.restarts)));
+                tx.set(plugin, "code", s.code);
+                tx.set(plugin, "message", s.message);
+                tx.set(plugin, "cause", s.cause);
+            }
+            // The panel is set whole: `title` and `elements` both change.
+            "plugins.panel_set" => {
+                let p: PanelSetEvent = decode(e)?;
+                own(plugin, &p.name, e)?;
+                let panel = child(plugin, "panel", &p.id)?;
+                tx.set(&panel, "title", p.title);
+                tx.set(&panel, "elements", list(&p.elements));
+            }
+            "plugins.panel_removed" => {
+                let p: PanelRemovedEvent = decode(e)?;
+                own(plugin, &p.name, e)?;
+                let panel = child(plugin, "panel", &p.id)?;
+                tx.remove(&panel);
+            }
+            other => {
+                return Err(DeriveError::Payload {
+                    kind: other.into(),
+                    why: "not a plugins kind".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+}

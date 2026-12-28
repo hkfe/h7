@@ -4,12 +4,13 @@
 // what the user does to the queue and to the turn. It is the TUI's `submit`,
 // `reconcile` and `unsent` (clients/tui/src/state/app.ts).
 
+import { isStored, READ_ONLY } from "../connection/read_only"
 import type { EventMessage, Results, SessionsChangedMessage } from "../connection/client"
 import type { Command, Event, Queued, SessionInfo } from "../protocol"
 import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
-import { parseCommand, routeOf } from "./complete"
-import { pickModel } from "./models"
+import { modeOf, parseCommand, routeOf } from "./complete"
+import { pickAgent, pickModel } from "./models"
 import { pluginOf } from "./surfaces"
 import { label } from "./threads"
 import { Watch } from "./watch"
@@ -64,6 +65,9 @@ interface Followed {
 /** The most kept of the pictures sent, as base64: past it the oldest go. */
 const KEPT_PICTURES = 48 * 1024 * 1024
 
+/** The server could not start `claude`, as there is no such file (server/h7-claude/src/process.rs, `start_error`). */
+const NO_PROGRAM = /^could not start .*\(os error [23]\)/
+
 export class Sends {
   /** `all` or `picturesOf` changed. The queue is in the thread's record: `session.watch`. */
   readonly watch = new Watch()
@@ -108,7 +112,8 @@ export class Sends {
 
   /** Why nothing can be sent now, if so: the words stay in the composer. */
   blocked(): string | undefined {
-    return this.unready("send once it is back", "send once it is shown")
+    const { info } = this.app.session
+    return this.unready("send once it is back", "send once it is shown") ?? (info && isStored(info) ? READ_ONLY : undefined)
   }
 
   /** Why the server cannot be asked about the thread shown now, if so. */
@@ -124,9 +129,10 @@ export class Sends {
    * Sends `draft` to the thread shown, or runs the command it is; while a
    * turn runs the server queues it. False, having said why, when it cannot
    * go: the caller keeps the draft. After true, one that fails comes back
-   * by `composer.giveBack`, never before this returned.
+   * by `composer.giveBack`, never before this returned. `steer`: into the
+   * running turn if the server can, else first in the queue: it says which.
    */
-  send(draft: Draft): boolean {
+  send(draft: Draft, steer = false): boolean {
     const { session, composer } = this.app
     const message = messageOf(draft)
     const why = this.blocked() ?? tooBig(message)
@@ -141,12 +147,17 @@ export class Sends {
     this.followed.push(f)
     this.keepPictures(one)
     this.publish()
-    this.before = this.go(f, this.before)
+    this.before = this.go(f, this.before, steer)
     return true
   }
 
+  /** The link is H7 0.6's: the page runs these commands itself. */
+  private get on06(): boolean {
+    return this.app.link.catalog !== undefined
+  }
+
   /** Resolves once `f` is out, not once it is answered. It never rejects. */
-  private async go(f: Followed, before: Promise<void>): Promise<void> {
+  private async go(f: Followed, before: Promise<void>, steer: boolean): Promise<void> {
     await before
     const { link } = this.app
     const { id, session, message } = f.one
@@ -156,16 +167,37 @@ export class Sends {
       if (this.closed.has(session_id)) throw new Error("it was closed")
       if (text.startsWith("/")) {
         const commands = await this.commandsOf(session)
-        const route = routeOf(text, commands)
+        const route = routeOf(text, commands, false, this.app.commands.here)
         if (route.kind === "refused") throw new Error(route.why)
         if (route.kind === "run") {
           // The `chats` plugin's opens a thread nobody wrote in yet: here the first message makes it. A script's own is run.
-          if (route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && /^chats[\\/]/.test(detail ?? ""))) {
+          if (route.own === undefined && route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && (this.on06 || /^chats[\\/]/.test(detail ?? "")))) {
             this.forget(f)
             if (this.app.session.info?.session_id === session_id) this.app.newThread(cwd)
             return
           }
-          if (route.name === "model" && route.args === "") {
+          // On H7 0.6 no plugin has it: the page's own list of chats.
+          if (this.on06 && route.name === "resume") {
+            this.forget(f)
+            if (this.app.session.info?.session_id === session_id) this.app.pickChat?.()
+            return
+          }
+          if (route.own === undefined && route.name === "mode") {
+            this.forget(f)
+            // The button's own list and its ways: the plugin's has bypass mode too.
+            if (this.app.session.info?.session_id !== session_id) return
+            const mode = modeOf(route.args)
+            if (mode) this.app.asks.setMode(mode)
+            else this.app.modeAsked.changed()
+            return
+          }
+          // On H7 0.6 no plugin has it either.
+          if (this.on06 && route.own === undefined && route.name === "backend") {
+            this.forget(f)
+            if (this.app.session.info?.session_id === session_id) pickAgent(this.app)
+            return
+          }
+          if (route.own === undefined && route.name === "model" && route.args === "") {
             this.forget(f)
             // As the button does: the list is for the thread it was asked in.
             if (this.app.session.info?.session_id === session_id) void pickModel(this.app)
@@ -175,6 +207,7 @@ export class Sends {
           const { handled } = await link.request({ type: "command.run", session_id, cwd, name: route.name, args: route.args })
           if (handled) return this.forget(f)
           // Turned off since it was listed: as words, `/wt rm old` would have Claude do it.
+          if (route.own !== undefined) throw new Error(`${route.own} has no /${route.name} any more`)
           const plugin = pluginOf(route.name)
           if (plugin !== undefined) throw new Error(`the ${plugin} plugin is off`)
         }
@@ -186,7 +219,7 @@ export class Sends {
     f.before = new Set(this.queued(session_id).map((item) => item.id))
     this.become(f, "asked")
     const attachments = attachmentsOf(pictures)
-    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id }).then(
+    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id, ...(steer ? { steer } : {}) }).then(
       (result) => this.answered(f, result),
       (error: Failure) => this.failed(f, error, true),
     )
@@ -255,7 +288,9 @@ export class Sends {
     }
     // Its turn started, so the server has it, whatever became of the reply: `opened` or its end says the rest.
     if (asked && f.started && !f.stopped && !this.closed.has(session_id)) return f.over ? this.forget(f) : this.become(f, "sending")
-    this.giveBack(f, asked ? "same" : "as it was", `Could not send${this.toOther(f)}: ${error.message}`, "error")
+    // Else the system's words are all a new user gets.
+    const missing = NO_PROGRAM.test(error.message) ? ". Is Claude Code installed? It is at claude.com/claude-code" : ""
+    this.giveBack(f, asked ? "same" : "as it was", `Could not send${this.toOther(f)}: ${error.message}${missing}`, "error")
   }
 
   private takenBy(): Sends | undefined {

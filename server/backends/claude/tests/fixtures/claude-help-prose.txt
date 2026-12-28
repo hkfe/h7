@@ -1,0 +1,9 @@
+Usage: claude [options] [command] [prompt]
+
+Options:
+  -p, --print                       Print response and exit (pairs with --forward-subagent-text)
+  -r, --resume [value]              Resume a conversation by session ID; see
+                                    --resume-session-at in the docs
+  --legacy                          --forward-subagent-text is unavailable
+  --forward-subagent-text was removed; subagent text is always sent
+  -h, --help                        Display help for command

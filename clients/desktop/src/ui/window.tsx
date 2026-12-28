@@ -9,6 +9,7 @@ import { nextWaiting, pickThread, stepThread } from "../state/pick"
 import type { Start } from "../state/start"
 import { resize } from "../state/zoom"
 import { AgentView } from "./agent"
+import { AgentsPage, newPage, type PageKept } from "./agents_page"
 import { guardDrops } from "./attachments"
 import { ChatPicker } from "./chats"
 import { ContextMenu } from "./context"
@@ -24,6 +25,7 @@ import { Segments } from "./segments"
 import { Shortcuts } from "./shortcuts"
 import { Sidebar } from "./sidebar"
 import { Surfaces } from "./surfaces"
+import { SwarmPanel } from "./swarm"
 import { TaskPanel } from "./tasks"
 import { TellLine } from "./tells"
 import { AgentBar, TopBar } from "./topbar"
@@ -32,6 +34,32 @@ import { read } from "./watch"
 
 /** The width up to which style.css puts the sidebar over the thread. */
 const NARROW = "(max-width: 759px)"
+
+/** The width from which the agents' sidebar has room beside the thread. */
+const ROOMY = "(min-width: 1100px)"
+
+/** The same while the sidebar on the left is hidden: less by its width. */
+const ROOMY_ALONE = "(min-width: 830px)"
+
+/** Where it is kept that the sidebar is hidden. */
+const HIDDEN = "h7.sidebar.hidden"
+
+function keptHidden(): boolean {
+  try {
+    return localStorage.getItem(HIDDEN) === "1"
+  } catch {
+    return false
+  }
+}
+
+function keepHidden(hidden: boolean) {
+  try {
+    if (hidden) localStorage.setItem(HIDDEN, "1")
+    else localStorage.removeItem(HIDDEN)
+  } catch {
+    // Then it holds for this window only.
+  }
+}
 
 /** Whether media `query` holds, as it changes. */
 function matches(query: string): () => boolean {
@@ -94,6 +122,8 @@ function Connected(props: { app: App; start: Start }) {
   const [taskAt, setTaskAt] = createSignal<string>()
   /** The sidebar, over the thread, in a window too narrow for both. */
   const [side, setSide] = createSignal(false)
+  /** The user hid the sidebar of a wide window. */
+  const [hidden, setHidden] = createSignal(keptHidden())
   const status = read(app.watch, () => app.status)
   const page = read(session.watch, () => session.page)
   const viewing = read(session.watch, () => session.viewing)
@@ -103,8 +133,84 @@ function Connected(props: { app: App; start: Start }) {
     }),
   )
   const narrow = matches(NARROW)
+  const sideShown = () => (narrow() ? side() : !hidden())
+  const [wide, wideAlone] = [matches(ROOMY), matches(ROOMY_ALONE)]
+  const roomy = createMemo(() => (hidden() ? wideAlone() : wide()))
+  const thread = read(session.watch, () => session.info?.session_id)
+  const agents = read(session.watch, () => session.agents)
+  /** The threads in which a subagent worked while they were shown: there the agents' sidebar comes by itself. */
+  const [swarmed, setSwarmed] = createSignal<ReadonlySet<string>>(new Set())
+  createEffect(() => {
+    const id = thread()
+    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => agent.ended_at === undefined)) setSwarmed(new Set([...swarmed(), id]))
+  })
+  /** What the user chose, by thread: to show the agents or to hide them. */
+  const [swarmChoice, setSwarmChoice] = createSignal<ReadonlyMap<string, boolean>>(new Map())
+  /** What they opened and closed in it, by thread. */
+  const [folds, setFolds] = createSignal<ReadonlyMap<string, ReadonlyMap<string, boolean>>>(new Map())
+  /** Without the room it lies over the thread, and only once asked for. */
+  const [swarmOver, setSwarmOver] = createSignal(false)
+  const swarmShown = createMemo(() => {
+    const id = thread()
+    if (id === undefined || agents().length === 0) return false
+    return roomy() ? (swarmChoice().get(id) ?? swarmed().has(id)) : swarmOver()
+  })
+  createEffect(on([thread, roomy], () => setSwarmOver(false), { defer: true }))
+  const swarmCovers = () => swarmShown() && !roomy()
+  /** The page of all agents has the thread's place, and that of their sidebar. */
+  const [allAgents, setAllAgents] = createSignal(false)
+  /** How it was left, by thread. */
+  const pages = new Map<string, PageKept>()
+  const pageOf = (id: string) => {
+    if (!pages.has(id)) pages.set(id, newPage())
+    return pages.get(id)!
+  }
+  /** The subagent whose page was opened from it: Esc there goes back to it. */
+  let fromAll: string | undefined
+  /** On the way back to it. */
+  let toAll = false
+  createEffect(
+    on(
+      [thread, viewing],
+      ([id, agent], before) => {
+        setAllAgents(toAll && id === before?.[0])
+        toAll = false
+        if (agent !== fromAll) fromAll = undefined
+      },
+      { defer: true },
+    ),
+  )
+  const openAllAgents = () => {
+    setSwarmOver(false)
+    setAllAgents(true)
+  }
+  /** Back to what it was opened over; the keys go to the sidebar that comes again, else to the chat. */
+  const closeAllAgents = () => {
+    // Else Esc would go to and fro between the two.
+    fromAll = undefined
+    swarmAsked = true
+    setAllAgents(false)
+    if (!swarmShown()) leaveSide(null)
+  }
+  let swarmAsked = false
+  /** What had the keys before the agents' sidebar lay over it. */
+  let beforeSwarm: Element | null = null
+  const showSwarm = (shown: boolean) => {
+    if (shown === swarmShown()) return
+    swarmAsked = shown
+    const inside = document.activeElement?.closest(".swarm")
+    if (roomy()) setSwarmChoice(new Map(swarmChoice()).set(thread()!, shown))
+    else {
+      if (shown) {
+        closeSide(false)
+        beforeSwarm = document.activeElement
+      }
+      setSwarmOver(shown)
+    }
+    if (!shown && (inside || !roomy())) leaveSide(roomy() ? null : beforeSwarm)
+  }
   /** Over the thread: what it covers is out of reach. */
-  const covers = () => side() && narrow()
+  const covers = () => (side() && narrow()) || swarmCovers()
   // What lay over a card is gone: a key meant for that must not answer it, as in the TUI.
   const float = read(app.viewsWatch, () => app.models.float !== undefined || app.surfaces.top !== undefined)
   createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || float()), (over) => over || app.asks.shown(), { defer: true }))
@@ -118,9 +224,24 @@ function Connected(props: { app: App; start: Start }) {
   /** What had the keys before they went to the threads. */
   let before: Element | null = null
   const openSide = (on: "current" | "start") => {
+    setSwarmOver(false)
     before = document.activeElement
-    setSide(true)
+    if (narrow()) setSide(true)
+    else setSideHidden(false)
     toList(on)
+  }
+  const setSideHidden = (hide: boolean) => {
+    setHidden(hide)
+    keepHidden(hide)
+  }
+  const hideSide = () => {
+    if (narrow()) return closeSide(true)
+    const at = document.activeElement
+    // The agents may come into the room it leaves: not asked for, they take no keys.
+    swarmAsked = false
+    setSideHidden(true)
+    // WebKit gives a pressed button no focus, and takes it from what had it.
+    if (!at || at === document.body || at.closest(".sidebar")) leaveSide(before)
   }
   /** `back`: the keys go where they were, else to what was asked for. */
   const closeSide = (back: boolean) => {
@@ -134,14 +255,18 @@ function Connected(props: { app: App; start: Start }) {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     giveBack(to)
   }
+  // The window became narrow or wide: the keys stay on nothing that went with it.
+  createEffect(on(narrow, () => document.activeElement?.closest(sideShown() ? ".side-open" : ".sidebar") && leaveSide(null), { defer: true }))
   /** ctrl+b: to the threads, and back to what had the keys. */
   const toThreads = () => {
-    if (narrow()) return side() ? closeSide(true) : openSide("start")
+    if (!sideShown()) return openSide("start")
+    if (narrow()) return closeSide(true)
     if (document.activeElement?.closest(".sidebar")) return leaveSide(before)
     before = document.activeElement
     toList("start")
   }
   const pickChat = () => {
+    setSwarmOver(false)
     closeSide(true)
     closeViews()
     setPanel(undefined)
@@ -149,6 +274,7 @@ function Connected(props: { app: App; start: Start }) {
   }
   app.pickChat = pickChat
   const toggle = (which: "tasks" | "keys") => {
+    setSwarmOver(false)
     closeSide(true)
     closeViews()
     setPicking(false)
@@ -156,38 +282,47 @@ function Connected(props: { app: App; start: Start }) {
     setPanel(panel() === which ? undefined : which)
   }
 
+  /** From a subagent's page to where it was opened. */
+  const leaveAgent = () => {
+    const from = fromTasks
+    toAll = fromAll !== undefined
+    session.view(undefined)
+    if (from === undefined) return
+    setTaskAt(from)
+    setPanel("tasks")
+  }
+
   /** What each key does while nothing is open over the thread. */
   const act = (key: WindowKey) => {
     if (isScroll(key)) {
       const reach = transcriptReach()
       if (reach) return reach.scroll(key)
-      const home = main.querySelector<HTMLElement>(":scope > .home")
+      const home = main.querySelector<HTMLElement>(":scope > .home, .agents-rows")
       return home ? scrollBox(home, key) : undefined
     }
     if (key === "threads") return toThreads()
-    // The sidebar over the thread would hide what comes.
+    // A sidebar over the thread would hide what comes.
+    setSwarmOver(false)
     closeSide(false)
     // So would a screen, which lies over the whole thread.
     app.surfaces.closeAll()
+    // They go to a thread: its chat shows, also of the one that is open.
+    if (key !== "back" && key !== "previous" && key !== "next") setAllAgents(false)
     const place = placeOf(key)
     if (place !== undefined) pickThread(app, place)
     else if (key === "waiting") nextWaiting(app)
     else if (key === "next-thread" || key === "previous-thread") stepThread(app, key === "next-thread" ? 1 : -1)
-    else if (key === "back") {
-      const from = fromTasks
-      session.view(undefined)
-      if (from === undefined) return
-      setTaskAt(from)
-      setPanel("tasks")
-    }
+    else if (key === "back") leaveAgent()
     else {
       const other = beside(session.agents, viewing()!, key === "next" ? 1 : -1)
-      if (other) session.view(other.id)
+      if (!other) return
+      if (fromAll !== undefined) pageOf(thread()!).cursor = fromAll = other.id
+      session.view(other.id)
     }
   }
 
   const keydown = (e: KeyboardEvent) => {
-    const pressed = windowKey(e, viewing() !== undefined, typesIn(e.target))
+    const pressed = windowKey(e, viewing() !== undefined && !allAgents(), typesIn(e.target))
     const by = resizeOf(pressed)
     // In a plain browser it is the browser's.
     if (by !== undefined && app.native.zoom) {
@@ -204,7 +339,7 @@ function Connected(props: { app: App; start: Start }) {
     if (e.defaultPrevented && pressed !== "chats") return
     if (covers() && e.key === "Escape" && !e.isComposing) {
       e.preventDefault()
-      return closeSide(true)
+      return swarmCovers() ? showSwarm(false) : closeSide(true)
     }
     // The one that is open, also when the keys have left it.
     if ((panel() || app.models.float) && e.key === "Escape" && !e.isComposing) {
@@ -216,6 +351,10 @@ function Connected(props: { app: App; start: Start }) {
     if (view && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card")) {
       e.preventDefault()
       return app.surfaces.close(view.view)
+    }
+    if (allAgents() && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card")) {
+      e.preventDefault()
+      return closeAllAgents()
     }
     if (pressed === undefined) {
       // What had the keys went away: the arrows and the space bar scroll the chat all the same,
@@ -233,6 +372,7 @@ function Connected(props: { app: App; start: Start }) {
     if (pressed === "new-thread") {
       setPanel(undefined)
       closeViews()
+      setSwarmOver(false)
       closeSide(false)
       return app.newThread()
     }
@@ -250,7 +390,7 @@ function Connected(props: { app: App; start: Start }) {
   })
 
   return (
-    <div class="window" data-link={status()} data-side={side() ? "open" : undefined}>
+    <div class="window" data-link={status()} data-side={narrow() ? (side() ? "open" : undefined) : hidden() ? "hidden" : undefined} data-agents={allAgents() ? "page" : swarmShown() ? (roomy() ? "beside" : "over") : undefined}>
       {/* What was chosen there is what the user wants to see. */}
       <Sidebar
         app={app}
@@ -258,26 +398,39 @@ function Connected(props: { app: App; start: Start }) {
         chosen={(pressed) => {
           setPicking(false)
           setPanel(undefined)
+          setAllAgents(false)
           closeViews()
           closeSide(false)
           // WebKit gives a pressed button no focus, other webviews do: the thread's card takes the keys in all.
           if (pressed && document.activeElement?.closest(".sidebar")) (document.activeElement as HTMLElement).blur()
         }}
         reach={(focus) => (toList = focus)}
+        hide={hideSide}
         showKeys={() => toggle("keys")}
-        keysShown={panel() === "keys"}
       />
       <Show when={side()}>
         <div class="scrim" onClick={() => closeSide(true)} />
       </Show>
-      <main class="main" ref={main} inert={covers()} data-inside={viewing() === undefined ? undefined : ""}>
-        <Show when={viewing()} keyed fallback={<TopBar app={app} side={side()} openSide={() => openSide("current")} />}>
-          {(id) => <AgentBar app={app} id={id} side={side()} openSide={() => openSide("current")} />}
+      <main class="main" ref={main} inert={covers()} data-inside={viewing() === undefined || allAgents() ? undefined : ""}>
+        <Show when={!allAgents() && viewing()} keyed fallback={<TopBar app={app} side={sideShown()} openSide={() => openSide("current")} swarm={swarmShown() || allAgents()} showSwarm={() => showSwarm(true)} />}>
+          {(id) => <AgentBar app={app} id={id} side={sideShown()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} back={leaveAgent} />}
         </Show>
         <Lacks start={props.start} />
         <Segments app={app} bar="winbar" />
         {/* Keyed: a thread opened again is drawn anew, from its new page. */}
         <Switch fallback={<Home app={app} pickChat={pickChat} />}>
+          <Match when={allAgents()}>
+            <AgentsPage
+              app={app}
+              kept={pageOf(thread()!)}
+              opened={(id) => {
+                fromAll = id
+                session.view(id)
+                setAllAgents(false)
+              }}
+              close={closeAllAgents}
+            />
+          </Match>
           <Match when={viewing()} keyed>
             {(id) => <AgentView app={app} id={id} />}
           </Match>
@@ -302,6 +455,28 @@ function Connected(props: { app: App; start: Start }) {
         <Surfaces app={app} />
         <ModelFloat app={app} />
       </main>
+      <Show when={swarmCovers()}>
+        <div class="swarm-scrim" onClick={() => showSwarm(false)} />
+      </Show>
+      <Show when={!allAgents() && swarmShown() && thread()} keyed>
+        {(id) => (
+          <SwarmPanel
+            app={app}
+            asked={swarmAsked}
+            chosen={folds().get(id) ?? new Map()}
+            choose={(key, open) => setFolds(new Map(folds()).set(id, new Map(folds().get(id)).set(key, open)))}
+            // As with a thread chosen on the left: what lay over it goes.
+            opened={() => {
+              setPicking(false)
+              setPanel(undefined)
+              closeViews()
+              if (swarmCovers()) showSwarm(false)
+            }}
+            expand={openAllAgents}
+            close={() => showSwarm(false)}
+          />
+        )}
+      </Show>
       <ContextMenu app={app} />
     </div>
   )

@@ -1,0 +1,20 @@
+[package]
+name = "actors-ractor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dashmap.workspace = true
+futures.workspace = true
+ractor.workspace = true
+spike-core.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+spike-core.workspace = true
+tokio.workspace = true

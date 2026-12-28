@@ -1,0 +1,17 @@
+[package]
+name = "spike-fakeback"
+description = "Replays recorded Claude CLI output through h7-claude's parser into a thread log."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+spike-core.workspace = true
+# The real parser, from the main workspace (its own root resolves its
+# inherited fields).
+h7-claude = { path = "../../server/h7-claude" }
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

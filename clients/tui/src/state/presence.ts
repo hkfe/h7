@@ -4,7 +4,7 @@
 // Windows service reads them for plugins: Window.Size, Window.Focused,
 // Window.IdleMs and Windows.Focused.
 
-import type { Request } from "../connection/client"
+import type { Request } from "../connection/port"
 
 /** Input is reported at most this often: a burst of keys is one report, and one more when it ends. */
 export const INPUT_EVERY_MS = 2_000

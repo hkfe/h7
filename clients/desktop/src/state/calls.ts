@@ -2,11 +2,12 @@
 // waits for you, and one that started a subagent in the background.
 
 import type { Agent } from "../protocol"
-import { type Bit, cutTo, running, type Tool } from "../view/tools"
+import { type Bit, cutTo, running, type Tool, toolView } from "../view/tools"
 import type { Transcript } from "../view/transcript"
 import { oneLine } from "../view/unseen"
 import { dur } from "../view/words"
 import type { Card } from "./cards"
+import { wasStopped } from "./tasks"
 
 /** The backend's tool that asks the user questions. */
 const QUESTION_TOOL = "AskUserQuestion"
@@ -63,7 +64,7 @@ export function callState(tool: Tool, agent: Agent | undefined, card: Card | und
 export function agentOutcome(agent: Agent): { right: Bit[]; time?: string } {
   const said = oneLine(agent.result ?? "").trim()
   return {
-    right: [{ text: said ? cutTo(said, 40) : agent.state, tone: agent.state === "failed" ? "err" : "plain" }],
+    right: [{ text: said ? cutTo(said, 40) : agent.state, tone: agent.state === "failed" && !wasStopped(agent) ? "err" : "plain" }],
     time: agent.ended_at === undefined ? undefined : dur(agent.ended_at - agent.started_at),
   }
 }
@@ -77,3 +78,6 @@ export function batchAtWork(tools: readonly Tool[], agents: readonly Agent[], as
   const words = [waiting > 0 && `${waiting} waiting for you`, working > 0 && `${working} running`].filter(Boolean).join(", ")
   return { state: waiting > 0 ? "waiting" : "running", words }
 }
+
+/** What a call's line names after its verb: of a workflow its name, since its call holds a whole script. */
+export const targetOf = (tool: Tool, agent: Agent | undefined): string => (agent?.kind === "workflow" ? oneLine(agent.name) : toolView(tool.name, tool.view).target)

@@ -1,12 +1,15 @@
 // The thread's mode at the foot: a button with a menu of those that the app
 // may set. A thread without approvals shows so, and can be taken out of it.
-// The TUI has no key for it, and here shift+tab moves the focus.
+// The TUI has no key for it, and here shift+tab moves the focus. On H7 0.6
+// the modes, their names and what they mean are the server's (the catalog);
+// a model with no modes has no button.
 
 import { createEffect, onCleanup, Show } from "solid-js"
 
 import type { App } from "../state/app"
-import { type Mode, MODES } from "../state/asks"
+import { MODES } from "../state/asks"
 import { modeName } from "../view/words"
+import { Icon } from "./marks"
 import { MenuButton } from "./menu"
 import { MODE_MEANS, modeSays } from "./says"
 import { read } from "./watch"
@@ -20,7 +23,21 @@ export function ModeButton(props: { app: App; mode: string }) {
   const change = read(asks.watch, () => asks.mode)
   const status = read(app.watch, () => app.status)
   const thread = read(session.watch, () => session.info?.session_id)
-  const items = () => MODES.map((mode) => ({ id: mode, label: modeName(mode), note: MODE_MEANS[mode], current: props.mode === mode }))
+  const listed = read(asks.watch, () => asks.catalogModes())
+  /** The mode shown: the catalog's on 0.6. */
+  const mode = () => {
+    const modes = listed()
+    return modes ? modes.current : props.mode
+  }
+  const nameOf = (value: string | undefined) => {
+    const modes = listed()
+    return modes ? (modes.choices.find((c) => c.value === value)?.label ?? value ?? "") : modeName(value)
+  }
+  const items = () => {
+    const modes = listed()
+    if (modes) return modes.choices.map((c) => ({ id: c.value, label: c.label, note: c.help, current: c.value === modes.current }))
+    return MODES.map((one) => ({ id: one, label: modeName(one), note: MODE_MEANS[one], current: props.mode === one }))
+  }
   createEffect(() => {
     if (!change().said) return
     const timer = setTimeout(() => asks.dismissMode(), SAID_MS)
@@ -29,16 +46,22 @@ export function ModeButton(props: { app: App; mode: string }) {
   return (
     <>
       {/* Keyed: a menu opened for one thread must not set the mode of the next. */}
-      <Show when={thread()} keyed>
+      <Show when={thread() && (listed()?.choices.length ?? 1) > 0 ? thread() : undefined} keyed>
         <MenuButton
           class="mode"
-          label={`Mode: ${modeName(props.mode)}`}
+          title="Mode"
+          label={`Mode: ${nameOf(mode())}`}
           items={items()}
           off={status() !== "connected" || change().stage !== "open"}
           opened={() => asks.dismissMode()}
-          choose={(id) => asks.setMode(id as Mode)}
+          asked={app.modeAsked}
+          choose={(id) => asks.setMode(id)}
         >
-          {modeName(props.mode)}
+          {/* The usual one goes without saying. */}
+          <Show when={mode() !== "default"} fallback={<Icon name="mode" />}>
+            {nameOf(mode())}
+            <Icon name="fold" small />
+          </Show>
         </MenuButton>
       </Show>
       {/* Always there, or a screen reader would not hear it change. */}

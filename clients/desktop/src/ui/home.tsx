@@ -1,22 +1,21 @@
 // No thread shown: the mark, why the last open failed or the thread went
 // (`app.session.problem`), and the latest chats of `app.threads.recent()`,
 // which alt+1-4 (cmd on a Mac) open too. The composer under it (./foot.tsx)
-// starts a new thread with its first message, in the folder said here
+// starts a new thread with its first message, in the folder said under it
 // (./folders.tsx).
 
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 
 import type { App } from "../state/app"
-import { chatTitle } from "../state/threads"
+import { backendName, chatTitle } from "../state/threads"
 import { oneLine, straight } from "../view/unseen"
 import { ago, base } from "../view/words"
-import { FolderChoice } from "./folders"
 import { recentAt, recentName } from "./keys"
-import { Key, Logo } from "./marks"
+import { Backend, Key, Logo } from "./marks"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
-  const { composer, session, threads, watch } = props.app
+  const { composer, folders, session, threads, watch } = props.app
   const problem = read(session.watch, () => session.problem)
   const notices = read(session.watch, () => session.notices)
   const connected = read(watch, () => props.app.status === "connected")
@@ -24,10 +23,21 @@ export function Home(props: { app: App; pickChat: () => void }) {
   const folder = read(threads.watch, () => threads.folder)
   const recent = createMemo(() => (chats(), folder(), threads.recent()))
   const now = nowEvery(30_000)
+  /** Where the next thread starts, once the chats are known: until then it may change, and the core may not know it. */
+  const next = read(threads.watch, () => (threads.chatsListed ? folders.current() : undefined))
 
   // Again after each reconnect: only chats this connection named can be opened.
   createEffect(() => {
     if (connected()) void threads.loadChats()
+  })
+
+  /** On a new machine there is no folder to start in yet. */
+  const nowhere = read(threads.watch, () => threads.chatsListed && folders.current() === undefined)
+
+  // Whether to trust it is asked before anything is written for it.
+  createEffect(() => {
+    const cwd = next()
+    if (cwd !== undefined) void props.app.meet(cwd)
   })
 
   const open = (at: number) => {
@@ -47,7 +57,7 @@ export function Home(props: { app: App; pickChat: () => void }) {
 
   return (
     <section class="home">
-      <Logo width={208} />
+      <Logo width={91} />
       <Show when={problem()}>
         {(why) => (
           <p class="problem" role="alert">
@@ -62,7 +72,9 @@ export function Home(props: { app: App; pickChat: () => void }) {
           </p>
         )}
       </For>
-      <FolderChoice app={props.app} />
+      <Show when={nowhere()}>
+        <p class="notice">Choose a folder under the box, then write what Claude should do there.</p>
+      </Show>
       <Show when={recent().chats.length > 0}>
         <div class="recent">
           <header>
@@ -76,13 +88,13 @@ export function Home(props: { app: App; pickChat: () => void }) {
               <button type="button" class="button-row" title={oneLine(chat.cwd)} onClick={() => open(at())}>
                 <span class="recent-n">{at() + 1}</span>
                 <span class="recent-title">{chatTitle(chat)}</span>
+                <Backend name={backendName(chat)} />
                 <Show when={chat.pinned}>
                   <span class="recent-pin">pinned</span>
                 </Show>
                 <Show when={!recent().inFolder && chat.cwd}>
                   <span class="recent-folder">{base(chat.cwd)}</span>
                 </Show>
-                <span class="leader" />
                 <span class="recent-time">{ago(chat.updated_at, now())}</span>
               </button>
             )}

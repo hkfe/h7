@@ -14,7 +14,7 @@ import { trustPick } from "./mock_gate"
 
 /** A source without its tests, its texts in one line. */
 const source = (name: string) => readFileSync(join(import.meta.dir, "../src-tauri/src", name), "utf8").replaceAll("\r\n", "\n").split(/#\[cfg\(test\)\]\n(?:#\[allow.*\n)?mod tests \{/)[0]!.replace(/\\\n\s*/g, "")
-const core = ["bridge.rs", "gate.rs", "gate/asks.rs"].map(source).join("\n")
+const core = ["bridge.rs", "dialogs.rs", "gate.rs", "gate/asks.rs", "wire/asks.rs", "wire/lasting.rs"].map(source).join("\n")
 
 test("each refusal of the core that the page tells apart is one it still says", () => {
   const said: [words: string, code: ErrorCode, kind: Refusal["kind"], text: string][] = [

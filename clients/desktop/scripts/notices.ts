@@ -76,7 +76,7 @@ export function offersMit(licence: string): boolean {
 export function textsIn(folder: string, licence: string): string[] {
   const files: string[] = []
   for (const name of readdirSync(folder).sort()) {
-    if (!/^(un)?licen[cs]e|^copying|^copyright|^notice/i.test(name) || /\.(rs|js|ts|json|toml|py|sh)$/i.test(name)) continue
+    if (!/^(un)?licen[cs]e|^[a-z0-9.]+-licen[cs]e|^copying|^copyright|^notice/i.test(name) || /\.(rs|js|ts|json|toml|py|sh)$/i.test(name)) continue
     const path = join(folder, name)
     if (statSync(path).isDirectory()) files.push(...readdirSync(path).sort().map((inner) => join(path, inner)).filter((inner) => statSync(inner).isFile()))
     else files.push(path)
@@ -115,10 +115,19 @@ export function crateParts(crates: Crate[]): Part[] {
       if (sibling) texts = own.get(sibling.id)!
       else if (offersMit(licence)) texts = [mit(crate.authors.join(", ") || `the authors of ${crate.name}`)]
       else if (licence === "MPL-2.0") texts = [mplFrom(own)]
+      else if (offersApache(licence) && apacheFrom(own) !== undefined) texts = [apacheFrom(own)!]
       else throw new Error(`${crate.name} ${crate.version} (${licence}) comes without a licence text: add one to scripts/notices.ts`)
     }
-    return { name: `${crate.name} ${crate.version}`, licence, source: `https://crates.io/crates/${crate.name}/${crate.version}`, texts }
+    return { name: `${crate.name} ${crate.version}`, licence, source: `https://crates.io/crates/${crate.name}/${crate.version}`, texts: withNotices(texts) }
   })
+}
+
+/** A short text (an Apache NOTICE, a pointer to the other files) goes with the first full licence text, not alone. */
+function withNotices(texts: string[]): string[] {
+  const short = (text: string) => text.length < 200
+  const full = texts.filter((text) => !short(text))
+  if (full.length === 0 || full.length === texts.length) return texts
+  return [[full[0], ...texts.filter(short)].join("\n\n"), ...full.slice(1)]
 }
 
 /** The MPL names no holder: its text is the same in every crate. */
@@ -130,21 +139,41 @@ function mplFrom(own: Map<string, string[]>): string {
   throw new Error("no crate brings the text of the MPL 2.0: add it to scripts/notices.ts")
 }
 
-interface Lock {
-  packages: Record<string, { version: string; dev?: boolean }>
+/** Whether `licence` lets us take the Apache 2.0 licence alone. */
+export function offersApache(licence: string): boolean {
+  return !/\bAND\b/i.test(licence) && licence.split(/\s+OR\s+|\s*\/\s*/i).includes("Apache-2.0")
 }
 
-/** The npm packages the page is built from; its fonts come from `fonts`. */
+/** The Apache 2.0 licence names no holder either: its text is the same in every crate. */
+function apacheFrom(own: Map<string, string[]>): string | undefined {
+  for (const texts of own.values()) {
+    const text = texts.find((text) => /^Apache License\s+Version 2\.0, January 2004/.test(text))
+    if (text) return text
+  }
+  return undefined
+}
+
+interface Lock {
+  packages: Record<string, { version: string; dev?: boolean; resolved?: string }>
+}
+
+/** The texts of npm packages that ship none, as their repositories have them. */
+const NPM_TEXTS: Record<string, string> = {
+  "@bufbuild/protobuf": "protobuf-es.txt",
+}
+
+/** The npm packages the page is built from; its fonts come from `fonts`. H7's own (`file:`, the SDK) are under its licence. */
 function pageParts(): Part[] {
   const lock = JSON.parse(readFileSync(join(DESKTOP, "package-lock.json"), "utf8")) as Lock
   return Object.entries(lock.packages)
-    .filter(([path, { dev }]) => path !== "" && !dev && !path.includes("/@fontsource/"))
+    .filter(([path, { dev, resolved }]) => path !== "" && !dev && !path.includes("/@fontsource/") && !resolved?.startsWith("file:"))
     .map(([path, { version }]): Part => {
       const folder = join(DESKTOP, path)
       const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length)
       if (!existsSync(folder)) throw new Error(`${folder} is missing: run npm ci in clients/desktop`)
       const { license = "" } = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { license?: string }
-      const texts = textsIn(folder, license)
+      const known = NPM_TEXTS[name]
+      const texts = known ? [read(join(DESKTOP, "packaging", "licenses", known))] : textsIn(folder, license)
       if (texts.length === 0 && !offersMit(license)) throw new Error(`${name} ${version} (${license}) comes without a licence text`)
       return { name: `${name} ${version}`, licence: license, source: `https://www.npmjs.com/package/${name}/v/${version}`, texts: texts.length > 0 ? texts : [mit(`the authors of ${name}`)] }
     })

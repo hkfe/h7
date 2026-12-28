@@ -6,10 +6,10 @@
 // text of a button cannot be selected. `data-copy` says how a row is
 // copied (./copy.ts).
 
-import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js"
+import { createMemo, ErrorBoundary, For, type JSX, Match, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
-import { agentOutcome, batchAtWork, type CallState, callState, launched } from "../state/calls"
+import { agentOutcome, batchAtWork, type CallState, callState, launched, targetOf } from "../state/calls"
 import type { Card } from "../state/cards"
 import { MORE_ROWS, type Page } from "../state/page"
 import { batchLine, type Bit, type Body, kindColour, liveRows, OPEN_ROWS, outcome, running, toolView } from "../view/tools"
@@ -23,7 +23,7 @@ import { answerOf, copyAndTell, outputOf, rowsShown } from "./copy"
 import { decorOf, Gutter, Label } from "./decor"
 import { foldMessage } from "./heights"
 import { MarkdownView } from "./markdown"
-import { CopyButton, Revealed } from "./marks"
+import { CopyButton, Icon, Revealed } from "./marks"
 import { View } from "./view"
 import { nowEvery, read, tick } from "./watch"
 
@@ -46,10 +46,26 @@ export function BlockView(props: BlockProps) {
       </Show>
       <Show when={!props.block.folded || open()}>
         <div class="items" data-in={props.block.folded ? "batch" : undefined}>
-          <For each={props.block.items}>{(item) => <ItemView app={props.app} page={props.page} item={item} asked={props.asked} />}</For>
+          <For each={props.block.items}>
+            {(item) => (
+              <ErrorBoundary fallback={undrawn}>
+                <ItemView app={props.app} page={props.page} item={item} asked={props.asked} />
+              </ErrorBoundary>
+            )}
+          </For>
         </div>
       </Show>
     </div>
+  )
+}
+
+/** In the place of a row that could not be drawn: without it nothing after it would be drawn either. */
+function undrawn(error: unknown) {
+  console.error("a message could not be drawn", error)
+  return (
+    <p class="notice" data-level="error" role="alert">
+      This message could not be shown: {oneLine(String(error))}
+    </p>
   )
 }
 
@@ -96,9 +112,9 @@ function pressed(act: () => void): JSX.HTMLAttributes<HTMLDivElement> {
 }
 
 const Chevron = (props: { open: boolean; shown: boolean }) => (
-  <svg class="chevron" data-open={props.open} data-none={!props.shown} data-copy="none" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-    <path d="M3.5 2 6.5 5l-3 3" />
-  </svg>
+  <span class="chevron" data-open={props.open} data-none={!props.shown} data-copy="none" aria-hidden="true">
+    <Icon name="next" small />
+  </span>
 )
 
 const Bits = (props: { bits: readonly Bit[] }) => <For each={props.bits}>{(bit) => <span data-tone={bit.tone}>{bit.text}</span>}</For>
@@ -188,7 +204,7 @@ function NoticeRow(props: ItemProps<ItemOf<"notice">>) {
   )
 }
 
-/** A line of a tool or batch: a mark, what it is, a leader and what came of it. */
+/** A line of a tool or batch: a mark, what it is and what came of it. */
 function Line(props: {
   kind: string
   state: CallState
@@ -228,7 +244,6 @@ function Line(props: {
           <span class="verb">{props.verb}</span>
           {/* A name in a right-to-left script must not move what stands beside it. */}
           <Target />
-          <span class="leader" data-copy="none" aria-hidden="true" />
           <Said />
           <span class="result">{props.result}</span>
           <Chevron open={props.open} shown={props.opens} />
@@ -345,7 +360,7 @@ function ToolRow(props: ItemProps<ItemOf<"tool">>) {
         kind={kindColour(view().kind)}
         state={state()}
         verb={view().verb}
-        target={view().target}
+        target={(rev(), targetOf(tool, agent()))}
         opens={opens() || agent() !== undefined}
         open={open()}
         leads={agent() !== undefined}

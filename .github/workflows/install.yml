@@ -8,6 +8,7 @@ name: Install scripts
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "packaging/install/**"
       - "tools/h7up/**"
@@ -19,6 +20,13 @@ on:
       - "tools/h7up/**"
       - ".github/workflows/install.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to check out (default: the caller's ref)."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -31,16 +39,26 @@ concurrency:
 
 jobs:
   shellcheck:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - name: shellcheck (POSIX sh)
         run: shellcheck --shell=sh packaging/install/install.sh
       - name: Runs under dash
         run: dash -n packaging/install/install.sh
 
   scripts:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     name: scripts (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -52,6 +70,8 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - name: install.ps1 parses in Windows PowerShell 5.1
         if: runner.os == 'Windows'
         shell: powershell

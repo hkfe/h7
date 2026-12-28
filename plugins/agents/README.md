@@ -1,5 +1,7 @@
 # agents
 
+> Not a default on H7 0.6: the TUI draws the threads list (ctrl+b), the plan (ctrl+t) and the subagent cards itself. This plugin is for H7 0.5.
+
 Every thread on the server, Claude's todo lists, and its subagents.
 
 ![The threads list](assets/threads.png)

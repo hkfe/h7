@@ -40,15 +40,16 @@ export function shortModel(model: string | undefined): string {
   return name
 }
 
-/** Names for the permission modes. */
+/** Names for the permission modes; the usual one is not called `default`, which beside the model would read as its. */
 export function modeName(mode: string | undefined): string {
   const names: Record<string, string> = {
+    default: "normal",
     acceptEdits: "accept edits",
     plan: "plan mode",
     auto: "auto mode",
     bypassPermissions: "bypass permissions",
   }
-  return mode ? (names[mode] ?? mode) : "default"
+  return names[mode ?? "default"] ?? mode!
 }
 
 /** How long ago, in words for lists: now, 2m, 1h, yesterday, 3d, 2w. */
