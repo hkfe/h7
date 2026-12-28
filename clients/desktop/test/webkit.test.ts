@@ -210,6 +210,43 @@ if (process.platform === "darwin") {
     expect(seen).toEqual({ ops: [{ kind: "move", to: 1 }, { kind: "move", to: 0 }, { kind: "withdraw" }], stops: 1 })
   })
 
+  page("ctrl+Enter and cmd+Enter steer; on a card's Yes too, which is not pressed", async () => {
+    const seen = await inPage("thread=live", async ({ start, mock, box, type, key, sent, until, count, sleep, $ }) => {
+      const app = start.app!
+      const steered = () => mock.requests("session.send").map((m) => (m as { steer?: boolean }).steer === true)
+      const id = app.session.info!.session_id
+      mock.onTurn = undefined
+      box().focus()
+      mock.play(id, { kind: "status", model: "opus", mode: "default", busy: true })
+      await until(() => app.session.info?.busy, "the turn")
+      await type("two")
+      await key("Enter", { ctrlKey: true })
+      await until(() => sent().includes("two"), "two")
+      await type("three")
+      await key("Enter", { metaKey: true })
+      await until(() => sent().includes("three"), "three")
+      await type("four")
+      mock.play(id, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } })
+      await until(() => document.querySelector(".card button.answer"), "the card")
+      // Past the card's first second.
+      await sleep(1200)
+      $(".card button.answer").focus()
+      const taken = await key("Enter", { ctrlKey: true })
+      await until(() => sent().includes("four"), "four")
+      const again = await key("Enter", { ctrlKey: true })
+      return { taken, again, sent: sent(), steered: steered(), answers: count("session.approve"), card: app.session.cards.length, says: $(".composer-said").textContent }
+    })
+    expect(seen).toEqual({
+      taken: true,
+      again: true,
+      sent: ["two", "three", "four"],
+      steered: [true, true, true],
+      answers: 0,
+      card: 1,
+      says: "Nothing to steer: type the message first, or answer the card",
+    })
+  })
+
   page("pictures and long pastes: pasted they are chips, dropped beside the box they open nothing, late they go to no other thread", async () => {
     const seen = await inPage("thread=tools", async ({ start, mock, box, until, sleep, $ }) => {
       const { composer, session } = start.app!
@@ -280,7 +317,7 @@ if (process.platform === "darwin") {
 
   page("a thread opened from the list gives the text box the keys, and what is typed outside goes there, with option too", async () => {
     const seen = await inPage("thread=tools", async ({ start, mock, box, key, until }) => {
-      const row = [...document.querySelectorAll<HTMLElement>(".thread")].find((one) => one.dataset.mark === "idle" && !one.dataset.depth && one.dataset.current === undefined)!
+      const row = [...document.querySelectorAll<HTMLElement>(".thread")].find((one) => one.dataset.mark === "idle" && one.dataset.current === undefined)!
       row.focus()
       row.click()
       await until(() => start.app!.session.info!.session_id !== "tools", "the other thread")
@@ -317,6 +354,34 @@ if (process.platform === "darwin") {
       return { taken, none, one: count("session.open") - opens, hint }
     })
     expect(seen).toMatchObject({ taken: [false, false, false, true], none: 0, one: 1, hint: expect.stringMatching(/^cmd\+alt\+1/) })
+  })
+
+  page("on the home screen the model's button starts the thread with its list; until something is said the folder can still change, and what is written and the model stay", async () => {
+    const seen = await inPage("", async ({ start, box, type, key, until, $ }) => {
+      const app = start.app!
+      box().focus()
+      await type("fix the login")
+      $("button.model").click()
+      await until(() => app.models.float, "the list")
+      const first = app.session.info!
+      const early = [box().value, $(".folder-name").textContent!.trim()]
+      void app.models.choose("sonnet")
+      await until(() => app.session.info?.model === "sonnet", "the model")
+      app.models.close()
+      await until(() => !app.models.float, "no list")
+      $(".folder-name").click()
+      const other = [...document.querySelectorAll<HTMLElement>('.folder-menu [role="menuitemradio"]')].find((row) => row.title !== first.cwd)!
+      const to = other.title
+      other.click()
+      await until(() => app.session.info?.cwd === to && app.session.info.model === "sonnet", "the thread in the other folder")
+      const moved = [box().value, app.session.info!.session_id !== first.session_id]
+      box().focus()
+      await key("Enter")
+      await until(() => app.session.info?.busy || app.session.info?.chat_id, "the message sent")
+      await until(() => !document.querySelector(".folder-name"), "the folder to be only said")
+      return { early, moved, says: $(".folder-is").title === to, left: box().value }
+    })
+    expect(seen).toMatchObject({ early: ["fix the login", expect.stringMatching(/\S/)], moved: ["fix the login", true], says: true, left: "" })
   })
 
   page("the folder cannot be changed while the first message is looked at", async () => {
