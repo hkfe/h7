@@ -25,7 +25,7 @@ fn the_build_ships_its_cli_backends_as_engines() {
         .iter()
         .map(|e| e.manifest().backend.id.clone())
         .collect();
-    assert_eq!(ids, ["claude", "codex", "acp"]);
+    assert_eq!(ids, ["claude", "codex", "acp", "gemini", "opencode"]);
 }
 
 #[test]

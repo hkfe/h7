@@ -37,6 +37,7 @@ use crate::grant::{mint_for, renew_after};
 use crate::language::{SelfInfo, language};
 use crate::manifest::{Manifest, code_dir};
 use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
+use crate::settings::{self, SettingsBook};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -88,6 +89,9 @@ pub struct Shared {
     /// `<home>/secrets.toml`, where the plugins' secret settings are
     /// (`None` in tests: every secret setting reads as unset).
     pub secrets_file: Option<PathBuf>,
+    /// Each running plugin's `Settings` values, and the home their files
+    /// are read from.
+    pub settings: Arc<SettingsBook>,
 }
 
 /// The incarnation's own wake letters (Plan 1B decision 12).
@@ -99,6 +103,8 @@ pub enum Wake {
     Frame,
     /// Mint the grant again.
     Renew,
+    /// The host changed some `Settings` values: fire `Settings.Changed`.
+    Settings,
     /// The plugin set (`panel` Some) or removed (None) its panel `id`
     /// (spec 9.6): the actor writes `plugins.panel_set` or
     /// `plugins.panel_removed` to the plugin's own log. `seq` numbers the
@@ -110,6 +116,18 @@ pub enum Wake {
         seq: u64,
         panel: Option<Box<PanelOut>>,
     },
+}
+
+/// Wakes incarnation `inc`, whose context is `ctx`, to fire
+/// `Settings.Changed` for the values the host changed.
+pub(crate) fn wake_settings(ctx: &Ctx, inc: u64) {
+    let _ = ctx.timer_after(
+        Duration::ZERO,
+        Body::local(Stamped {
+            inc,
+            wake: Wake::Settings,
+        }),
+    );
 }
 
 /// A wake letter with the stamp of the incarnation that set it: a letter
@@ -323,6 +341,15 @@ impl PluginActor {
             return Ok(Err(self.load_failed("the plugin has no src/init.luau")));
         };
 
+        // The saved settings, read off the workers (a file read).
+        let home = self.shared.settings.home().map(PathBuf::from);
+        let manifest = m.clone();
+        let loaded =
+            tokio::task::spawn_blocking(move || settings::load(&manifest, home.as_deref()))
+                .await
+                .unwrap_or_else(|_| settings::load(m, None));
+        let values = settings::declare(m, &loaded);
+
         let (outbox, rx) = Outbox::channel(OUTBOX);
         let mut budgets = self.shared.budgets;
         budgets.heap = heap_of(m.load.memory);
@@ -348,6 +375,10 @@ impl PluginActor {
             (
                 "Net",
                 h7_plugins_runtime::secrets::net_local(secret_settings),
+            ),
+            (
+                "Settings",
+                h7_plugins_runtime::settings::local(Arc::clone(&values)),
             ),
         ];
         let mut me = SelfInfo::of(m, spec.origin == Origin::Dev, &uses);
@@ -409,6 +440,9 @@ impl PluginActor {
             frame_armed: false,
             panels: BTreeMap::new(),
         });
+        self.shared
+            .settings
+            .started(&self.name, self.inc, ctx.clone(), values);
         let started = StartedEvent {
             name: self.name.clone(),
             version: m.version.to_string(),
@@ -425,6 +459,9 @@ impl PluginActor {
             b.started();
             for w in &m.warnings {
                 b.write(Level::Warn, &format!("{}: {}", w.code, w.message));
+            }
+            for w in &loaded.warnings {
+                b.write(Level::Warn, w);
             }
         });
         Ok(Ok(()))
@@ -477,6 +514,13 @@ impl PluginActor {
                     if let Some(l) = self.live.as_mut() {
                         l.frame_armed = false;
                     }
+                }
+                Wake::Settings => {
+                    let keys = self.shared.settings.take_changed(&self.name, self.inc);
+                    self.job(faults, Entry::Event, move |lua| {
+                        h7_plugins_runtime::settings::changed(lua, &keys)
+                    })
+                    .await;
                 }
                 Wake::Panel { id, seq, panel } => self.panel(ctx, id, seq, panel).await?,
                 Wake::Renew => {
@@ -805,6 +849,7 @@ impl PluginActor {
     /// for the caller to send (design D9).
     fn release(&self, live: Live) -> (Ctx, Vec<Letter>) {
         self.shared.pool.remove(&live.vm);
+        self.shared.settings.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
         let open: Vec<(MsgId, Address)> = lock(&live.pending)
             .iter()

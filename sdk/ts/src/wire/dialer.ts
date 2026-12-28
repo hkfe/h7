@@ -11,7 +11,7 @@ import { MsgIdGen } from "../msgid.js"
 import { Signal } from "../signal.js"
 import { DEFAULT_WIRE, type WireConfig } from "./config.js"
 import type { Conn } from "./conn.js"
-import { clientHello, dialHandshake, type Peer } from "./handshake.js"
+import { clientHello, dialHandshake, type ExpectedServer, type Peer } from "./handshake.js"
 import { type Deliver, Inbox } from "./inbox.js"
 import type { Signer } from "./keys.js"
 import { Link, type LinkEnd } from "./link.js"
@@ -24,6 +24,8 @@ export interface DialerOptions {
   endpoint: string
   addr: Address
   signer: Signer
+  /** The node this client must reach: its address and key (clientHello). */
+  server?: ExpectedServer
   dial: DialFn
   deliver: Deliver
   cfg?: WireConfig
@@ -46,6 +48,9 @@ export const FATAL_CODES: ReadonlySet<string> = new Set([
   "h7/wire_bad_proof",
   "h7/wire_peer_key",
   "h7/sdk_refused",
+  "h7/sdk_wrong_server",
+  // Not a refusal: the node's key is missing from the home, which no redial adds.
+  "h7/sdk_node_key",
 ])
 
 /**
@@ -141,7 +146,7 @@ export class Dialer {
     this.pending = conn
     try {
       if (this.closing) throw H7Error.sdk("h7/sdk_closed", "closed while dialing")
-      const peer = await dialHandshake(conn, clientHello(this.opts.addr, this.opts.signer), this.cfg.handshakeTimeoutMs, this.generator, this.clock)
+      const peer = await dialHandshake(conn, clientHello(this.opts.addr, this.opts.signer, this.opts.server), this.cfg.handshakeTimeoutMs, this.generator, this.clock)
       return { conn, peer }
     } catch (e) {
       await conn.close().catch(() => {})

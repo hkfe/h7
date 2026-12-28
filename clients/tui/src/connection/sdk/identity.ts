@@ -8,8 +8,8 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { Address, DEFAULT_WIRE, type DialFn, H7Client, H7Error, type Signer } from "@h7/client"
-import { defaultEndpoint, dialEndpoint, ensureClientKey, loadClientSigner } from "@h7/client/node"
+import { Address, DEFAULT_WIRE, type DialFn, type ExpectedServer, H7Client, H7Error, type Signer } from "@h7/client"
+import { defaultEndpoint, dialEndpoint, ensureClientKey, expectedServer, knownKeysPath, loadClientSigner } from "@h7/client/node"
 
 import { CLIENT_VERSION } from "../../version"
 import { refusalText } from "../refused"
@@ -37,6 +37,8 @@ export interface Identity {
   name: string
   endpoint: string
   signer: Signer
+  /** The home's node and its key from identity/known.toml: the only server this window signs for. */
+  server: ExpectedServer
 }
 
 type Pair = (name: string, keyHex: string) => Promise<void>
@@ -85,12 +87,30 @@ export async function readNode(home: string): Promise<Address> {
   return node
 }
 
+/**
+ * The node's key from identity/known.toml. The server writes it just after
+ * node.toml, so a missing file is ENOENT ("nothing listens" yet) and the
+ * start waits for it; anything else (no entry, a bad key) is the SDK's
+ * h7/sdk_node_key error.
+ */
+export async function readServer(home: string, node: Address): Promise<ExpectedServer> {
+  try {
+    return await expectedServer(home, node)
+  } catch (e) {
+    if (e instanceof H7Error && e.causeText === "ENOENT") {
+      throw Object.assign(new Error(`${knownKeysPath(home)} is not there yet: no H7 0.6 server has started on this home`), { code: "ENOENT" })
+    }
+    throw e
+  }
+}
+
 /** node.toml first, so a home no server has used fails as "nothing listens" before the key is read. */
 export async function loadIdentity(home: string, env: NodeJS.ProcessEnv = process.env): Promise<Identity> {
   const node = await readNode(home)
+  const server = await readServer(home, node)
   const name = clientName(env)
   const signer = await loadClientSigner(home, name)
-  return { home, node, client: node.child("client", name), name, endpoint: endpointFor(home, env), signer }
+  return { home, node, client: node.child("client", name), name, endpoint: endpointFor(home, env), signer, server }
 }
 
 /**
@@ -128,14 +148,15 @@ export interface PairOptions {
 }
 
 /**
- * The local owner's window gets every tool and `logs:read` (`/log`), which
- * `*` alone leaves out: a device paired by hand with the default `*` cannot
- * read the whole server.log.
+ * The local owner's window gets every tool, `logs:read` (`/log`) and
+ * `server:stop` (`h7 stop`), which `*` alone leaves out: a device paired by
+ * hand with the default `*` cannot read the whole server.log or stop the
+ * server.
  */
-export const LOCAL_TOOLS = "*,logs:read"
+export const LOCAL_TOOLS = "*,logs:read,server:stop"
 
 /**
- * `h7-server pair <name> <key hex> --tools *,logs:read` on this home,
+ * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop` on this home,
  * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
  * is killed and named).
  */
@@ -195,6 +216,8 @@ export async function connectSdk(
     endpoint: id.endpoint,
     client: id.client,
     signer: id.signer,
+    // The window signs for this home's node only: another program on the endpoint fails h7/sdk_wrong_server.
+    server: id.server,
     name: id.name,
     clientVersion: CLIENT_VERSION,
     // The SDK dials ws: by default; the local server listens on a pipe.
