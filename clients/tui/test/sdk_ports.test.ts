@@ -487,6 +487,11 @@ describe("log decoders", () => {
     expect(ev("approval_cancelled", th.ApprovalCancelledEventSchema, { requestId: "r1" })).toEqual([{ kind: "approval_cancelled", request_id: "r1" }])
   })
 
+  test("the account's usage limits: the windows reported, and the reset while limited", () => {
+    expect(ev("limits", th.LimitsEventSchema, { session: 0.42, weekly: 0.18, limited: false })).toEqual([{ kind: "limits", session: 0.42, weekly: 0.18, limited: false }])
+    expect(ev("limits", th.LimitsEventSchema, { session: 1, resetsAtMs: 1_800_000n, limited: true })).toEqual([{ kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true }])
+  })
+
   test("kinds the TUI does not show, other services and bad bytes give nothing", () => {
     expect(ev("task_ended", th.TaskEndedEventSchema, { taskId: "x", status: "done", summary: "s" })).toEqual([])
     expect(ev("created", th.CreatedEventSchema, { cwd: "/w", backend: "claude" })).toEqual([])

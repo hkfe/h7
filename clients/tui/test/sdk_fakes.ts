@@ -7,6 +7,7 @@ import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { FakeGateway } from "@h7/client/testing"
 
 import { tuiAddressOf } from "../src/connection/sdk/ports"
+import type { LimitsEvent } from "../src/connection/port"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/protocol"
@@ -24,7 +25,7 @@ export const decoders: Decoders = {
 }
 
 /** Puts one v8 Event in a thread's log, as the thread actor would log it. */
-export function say(gw: FakeGateway, event: Event, thread = T1): void {
+export function say(gw: FakeGateway, event: Event | LimitsEvent, thread = T1): void {
   gw.append(thread, "test.event", new TextEncoder().encode(JSON.stringify(event)))
 }
 

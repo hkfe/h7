@@ -1,6 +1,6 @@
 [package]
-name = "h7-server-06"
-description = "The H7 0.6 server: wires the kernel, store, wire, Warden, services, backends, gateway and plugins."
+name = "h7-server"
+description = "The H7 server: wires the kernel, store, wire, Warden, services, backends, gateway and plugins."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ name = "h7_server_06"
 path = "src/lib.rs"
 
 [[bin]]
-name = "h7-server-06"
+name = "h7-server"
 path = "src/main.rs"
 
 [dependencies]
@@ -37,13 +37,24 @@ h7-services-api = { path = "../services/api" }
 h7-services-host = { path = "../services/host" }
 h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
+h7-svc-activity = { path = "../services/impl/activity" }
+h7-svc-approvals = { path = "../services/impl/approvals" }
+h7-svc-backends = { path = "../services/impl/backends" }
 h7-svc-catalog = { path = "../services/impl/catalog" }
 h7-svc-config = { path = "../services/impl/config" }
 h7-svc-exec = { path = "../services/impl/exec" }
+h7-svc-files = { path = "../services/impl/files" }
 h7-svc-git = { path = "../services/impl/git" }
 h7-svc-history = { path = "../services/impl/history" }
 h7-svc-net = { path = "../services/impl/net" }
 h7-svc-notices = { path = "../services/impl/notices" }
+h7-svc-notify = { path = "../services/impl/notify" }
+h7-svc-search = { path = "../services/impl/search" }
+h7-svc-secrets = { path = "../services/impl/secrets" }
+h7-svc-storage = { path = "../services/impl/storage" }
+h7-svc-threads = { path = "../services/impl/threads" }
+h7-svc-tools = { path = "../services/impl/tools" }
+h7-svc-usage = { path = "../services/impl/usage" }
 h7-svc-workspace = { path = "../services/impl/workspace" }
 h7-threads = { path = "../threads" }
 h7-trace = { path = "../trace" }

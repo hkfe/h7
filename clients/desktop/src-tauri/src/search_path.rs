@@ -18,14 +18,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// How long the shell may take. One that hangs is ended, and the server
-/// starts without its answer.
+/// How long the shell may take: some start files take seconds. One that
+/// hangs is ended, and the server starts without its answer.
 #[cfg(unix)]
-const SHELL_LIMIT: Duration = Duration::from_secs(3);
+const SHELL_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long all of it may take: a folder on a drive that does not answer
 /// must not keep the window from connecting.
-const LIMIT: Duration = Duration::from_secs(5);
+const LIMIT: Duration = Duration::from_secs(12);
 
 /// The most folders taken from the shell or the system.
 const MOST_FOLDERS: usize = 256;
@@ -60,6 +60,21 @@ pub struct Shell {
     pub vars: Vec<Var>,
 }
 
+/// What came of asking the login shell. Windows has none: there only the
+/// tests make the last two.
+#[cfg_attr(windows, allow(dead_code))]
+enum Asked {
+    /// There is none to ask, or no need to.
+    Nobody,
+    /// It gave no answer in time, or none that can be used.
+    Silent,
+    Said(Shell),
+}
+
+/// In [`Found::lacks`]: the login shell did not answer, so the server has
+/// none of what it sets, and whether a program is missing is not known.
+const SHELL: &str = "shell";
+
 /// What a new server gets, and what it will not find. No `Debug`: a value
 /// may be a secret and must not reach a log.
 #[derive(Default)]
@@ -68,7 +83,7 @@ pub struct Found {
     pub vars: Vec<Var>,
     /// The server's PATH; none: the app's own, as it is.
     pub path: Option<OsString>,
-    /// Programs that are not on it and that H7 needs.
+    /// Programs that are not on it and that H7 needs, or [`SHELL`].
     pub lacks: Vec<&'static str>,
 }
 
@@ -83,7 +98,10 @@ pub async fn find(home: &Path) -> Found {
 async fn within(limit: Duration, work: impl FnOnce() -> Found + Send + 'static) -> Found {
     match tokio::time::timeout(limit, tokio::task::spawn_blocking(work)).await {
         Ok(Ok(found)) => found,
-        _ => Found::default(),
+        _ => Found {
+            lacks: vec![SHELL],
+            ..Found::default()
+        },
     }
 }
 
@@ -107,27 +125,30 @@ impl App {
 /// `ask` gives the PATH of the user's login shell. The usual folders are
 /// always added, last: a terminal may lack them too, and there they put
 /// nothing before the folders of an active venv.
-fn look(home: &Path, app: &App, ask: impl FnOnce() -> Option<Shell>) -> Found {
+fn look(home: &Path, app: &App, ask: impl FnOnce() -> Asked) -> Found {
     let own = app.path.as_deref();
     let asked = if from_terminal(app.term.as_deref()) {
-        None
+        Asked::Nobody
     } else {
         ask()
     };
-    let (asked, vars) = asked.map_or((None, Vec::new()), |shell| {
-        (
+    let silent = matches!(asked, Asked::Silent);
+    let (asked, vars) = match asked {
+        Asked::Said(shell) => (
             Some(shell.path),
             taken(shell.vars, |name| std::env::var_os(name)),
-        )
-    });
+        ),
+        Asked::Nobody | Asked::Silent => (None, Vec::new()),
+    };
     let path = joined(&folders(asked.as_deref()), own, &app.usual);
     let on = path.as_deref().or(own).unwrap_or_default();
     let missing = program_on("claude", on, cfg!(windows)).is_none() && !names_claude(home);
-    Found {
-        vars,
-        lacks: missing.then_some("claude").into_iter().collect(),
-        path,
-    }
+    let lacks = match (silent, missing) {
+        (true, _) => vec![SHELL],
+        (false, true) => vec!["claude"],
+        (false, false) => Vec::new(),
+    };
+    Found { vars, lacks, path }
 }
 
 /// Of the shell's variables those a server started in a terminal would
@@ -159,15 +180,18 @@ fn from_terminal(term: Option<&OsStr>) -> bool {
 }
 
 #[cfg(unix)]
-fn ask() -> Option<Shell> {
+fn ask() -> Asked {
     let set = std::env::var_os("SHELL").map(PathBuf::from);
-    login_shell(set, user_shell()).and_then(|shell| shell::ask(&shell, SHELL_LIMIT))
+    match login_shell(set, user_shell()) {
+        Some(shell) => shell::ask(&shell, SHELL_LIMIT).map_or(Asked::Silent, Asked::Said),
+        None => Asked::Nobody,
+    }
 }
 
 /// Windows has no login shell.
 #[cfg(windows)]
-fn ask() -> Option<Shell> {
-    None
+fn ask() -> Asked {
+    Asked::Nobody
 }
 
 /// Where claude and Homebrew install, for a shell that did not answer; then
@@ -200,12 +224,13 @@ fn folders(path: Option<&OsStr>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// One PATH of `first`, the app's `own` folders as they are, and those of
-/// `last` that are there; each folder once. None if they make no PATH.
+/// One PATH of `first`, the app's `own` folders as they are, and `last`,
+/// there or not: the installer of Claude Code makes `~/.local/bin`, and the
+/// server that runs by then should find it. Each folder once. None if they make no PATH.
 fn joined(first: &[PathBuf], own: Option<&OsStr>, last: &[PathBuf]) -> Option<OsString> {
     let own = own.filter(|own| !own.is_empty());
     let own = own.into_iter().flat_map(std::env::split_paths);
-    let last = last.iter().filter(|dir| dir.is_dir()).cloned();
+    let last = last.iter().cloned();
     let mut seen = HashSet::new();
     let all: Vec<PathBuf> = (first.iter().cloned().chain(own).chain(last))
         .filter(|dir| seen.insert(same(dir)))
@@ -283,7 +308,14 @@ fn login_shell(set: Option<PathBuf>, recorded: Option<PathBuf>) -> Option<PathBu
 
 #[cfg(unix)]
 fn user_shell() -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::ffi::OsStringExt;
+    let shell = user_record(|user| user.pw_shell)?;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(shell)))
+}
+
+/// A text of the user's record in the system's list of accounts.
+#[cfg(unix)]
+pub(crate) fn user_record(field: fn(&libc::passwd) -> *mut libc::c_char) -> Option<Vec<u8>> {
     let mut text = vec![0 as libc::c_char; 16 * 1024];
     let mut found = std::ptr::null_mut();
     // SAFETY: `passwd` is numbers and pointers, for which zero is a value.
@@ -299,12 +331,12 @@ fn user_shell() -> Option<PathBuf> {
             &mut found,
         )
     };
-    if code != 0 || found.is_null() || user.pw_shell.is_null() {
+    if code != 0 || found.is_null() || field(&user).is_null() {
         return None;
     }
     // SAFETY: the call succeeded, so it is a C string within `text`.
-    let shell = unsafe { std::ffi::CStr::from_ptr(user.pw_shell) };
-    Some(PathBuf::from(OsStr::from_bytes(shell.to_bytes())))
+    let said = unsafe { std::ffi::CStr::from_ptr(field(&user)) };
+    Some(said.to_bytes().to_vec())
 }
 
 #[cfg(unix)]
@@ -578,7 +610,7 @@ pub(crate) mod tests {
             usual: vec![usual],
         };
         let found = look(&dir(temp, "home"), &app, || {
-            Some(Shell {
+            Asked::Said(Shell {
                 path: shell.into(),
                 vars: vec![("H7_TEST_KEY".into(), "k".into())],
             })
@@ -669,6 +701,22 @@ pub(crate) mod tests {
         assert!(lacks(terminal).is_empty());
     }
 
+    // Not "claude is missing": the shell may have known where it is.
+    #[test]
+    fn a_shell_that_does_not_answer_is_said_and_one_there_is_none_of_is_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = |term: Option<&str>| App {
+            path: Some(dir(temp.path(), "own").into()),
+            term: term.map(Into::into),
+            usual: Vec::new(),
+        };
+        let lacks = |term, asked: Asked| look(temp.path(), &app(term), || asked).lacks;
+        assert_eq!(lacks(None, Asked::Silent), [SHELL]);
+        assert_eq!(lacks(None, Asked::Nobody), ["claude"]);
+        // A terminal gave the app all of it: nobody is asked.
+        assert_eq!(lacks(Some("xterm"), Asked::Silent), ["claude"]);
+    }
+
     #[tokio::test]
     async fn what_takes_too_long_to_find_is_not_waited_for() {
         let (tell, told) = std::sync::mpsc::channel::<()>();
@@ -683,7 +731,8 @@ pub(crate) mod tests {
         let begun = std::time::Instant::now();
         let found = within(Duration::from_millis(50), stuck).await;
         assert!(begun.elapsed() < Duration::from_secs(20));
-        assert!(found.path.is_none() && found.lacks.is_empty());
+        assert!(found.path.is_none());
+        assert_eq!(found.lacks, [SHELL]);
         // Lets the thread end: the runtime waits for it.
         drop(tell);
     }
@@ -691,10 +740,10 @@ pub(crate) mod tests {
     // The page waits this long at most before a server is even started.
     #[test]
     fn the_limits_are_a_few_seconds() {
-        assert_eq!(LIMIT, Duration::from_secs(5));
+        assert_eq!(LIMIT, Duration::from_secs(12));
         // As the README says.
         #[cfg(unix)]
-        assert_eq!(SHELL_LIMIT, Duration::from_secs(3));
+        assert_eq!(SHELL_LIMIT, Duration::from_secs(10));
     }
 
     #[test]
@@ -738,10 +787,12 @@ pub(crate) mod tests {
         // The app's own stay as they are: a drive may only be away.
         let away = temp.path().join("away");
         let own = path_of(&[&b, &away, &a]);
-        let last = [c.clone(), temp.path().join("gone"), b.clone()];
+        // Not there yet: what is installed later is found all the same.
+        let later = temp.path().join("later");
+        let last = [c.clone(), later.clone(), b.clone()];
         let path = joined(std::slice::from_ref(&a), Some(&own), &last).unwrap();
         let all: Vec<PathBuf> = std::env::split_paths(&path).collect();
-        assert_eq!(all, [a, b, away, c]);
+        assert_eq!(all, [a, b, away, c, later]);
     }
 
     #[test]

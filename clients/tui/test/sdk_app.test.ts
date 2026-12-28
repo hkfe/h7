@@ -422,3 +422,22 @@ test("panels: esc in a panel goes back to the list, and esc in the list closes t
   press(w.app, "escape")
   expect(w.app.panelBrowser).toBeUndefined()
 })
+
+test("usage limits: the window keeps the account's limits as the thread's backend last reported them", async () => {
+  w = await sdkWorld()
+  expect(w.app.usageLimits).toBeUndefined()
+  say(w.gw, { kind: "limits", session: 0.42, weekly: 0.18, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.42, "the limits")
+  expect(w.app.usageLimits).toEqual({ session: 0.42, weekly: 0.18, resetsAtMs: undefined, limited: false })
+  say(w.gw, { kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true })
+  await waitFor(() => w!.app.usageLimits?.limited === true, "limited")
+  expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: 1_800_000, limited: true })
+})
+
+test("limits waits: the window keeps what waits on the server's Limits nodes", async () => {
+  w = await sdkWorld()
+  w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 3n)
+  await waitFor(() => w!.app.serverWaits === 3, "3 waiting")
+  w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 0n)
+  await waitFor(() => w!.app.serverWaits === 0, "none waiting")
+})

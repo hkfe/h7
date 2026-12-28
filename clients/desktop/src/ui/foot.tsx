@@ -1,21 +1,25 @@
 // Under the transcript: the card of what Claude waits on, first of
 // `session.cards`, or a quiet line (what the turn does). Then the composer
-// (./composer.tsx), and as its foot, that the link is down, or the mode and
-// the plugins' segments, as in the TUI: the status plugin says the model,
-// the context and the cost, and the window says them itself without it.
+// (./composer.tsx), and as its foot, that the link is down, or the model and
+// the mode; under the box, the folder and the plugins' segments: the status
+// plugin says the context and the cost (the model stands in the box), and the
+// window says them itself without it, and the git plugin the branch; last, the coding agent.
 // The `status` bar is there on every screen: the smoke run waits for it
 // with no thread shown.
 
-import { createMemo, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 
 import { activityOf } from "../state/activity"
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
-import { clock, shortModel, tokens } from "../view/words"
+import { agentName, USUAL_AGENT } from "../state/threads"
+import { clock, tokens } from "../view/words"
 import { AskCard } from "./ask"
 import { Composer, SendButton, StopButton } from "./composer"
-import { Key } from "./marks"
+import { Folder } from "./folders"
+import { Icon, Key } from "./marks"
 import { ModeButton } from "./mode"
+import { ModelButton } from "./model"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
 import { Segments } from "./segments"
 import { TrustCard } from "./trust"
@@ -64,26 +68,89 @@ function Working(props: { app: App; started: number }) {
   )
 }
 
-/** The model, the context and the cost, when no plugin says them. */
-function Own(props: { app: App }) {
+/** The context and the cost, when no plugin says them; `bar`: with a picture of the first. */
+function Own(props: { app: App; bar: boolean }) {
   const { session } = props.app
-  const info = read(session.watch, () => session.info)
   const context = read(session.watch, () => session.context)
   const cost = read(session.watch, () => session.cost)
   const full = () => (context().window > 0 ? Math.min(100, Math.round((context().used * 100) / context().window)) : undefined)
   return (
     <span class="own">
-      <span>{shortModel(info()?.model)}</span>
       <Show when={full() !== undefined}>
-        <span class="meter">
-          <i style={{ width: `${full()}%` }} />
-        </span>
+        <Show when={props.bar}>
+          <span class="meter">
+            <i style={{ width: `${full()}%` }} />
+          </span>
+        </Show>
         <span>{full()}%</span>
       </Show>
       <Show when={cost() > 0}>
         <span>${cost().toFixed(2)}</span>
       </Show>
     </span>
+  )
+}
+
+/** How many parts the status line may lose, one at a time, after all else has gone. */
+const PARTS = 8
+/** What goes from the line under the box as its room gets less, in this order: the agent's name if it is the usual one, the meter's bar, the branch; then the status line's last parts. */
+const [NO_NAME, NO_BAR, NO_BRANCH] = [1, 2, 3]
+const LEAST = NO_BRANCH + PARTS
+
+/** The line under the box: where the work is done, and what it took. No number is cut: what has no room is not there; only the folder is shortened. */
+function Under(props: { app: App }) {
+  const { app } = props
+  const { session } = app
+  let line!: HTMLDivElement
+  let end!: HTMLSpanElement
+  const info = read(session.watch, () => session.info)
+  const [views, thread] = [tick(app.viewsWatch), tick(session.watch)]
+  const branch = () => (views(), app.views.segments("top").some(({ view }) => view.startsWith("git/")))
+  const bare = () => (views(), app.views.segments("status").length === 0)
+  const name = () => (info() ? agentName(info()!) : "")
+  const [less, setLess] = createSignal(0)
+  const fits = () => {
+    const folder = line.querySelector(".folder-says")
+    // The usual name goes before the folder is shortened.
+    if (less() < NO_NAME && folder && folder.scrollWidth > folder.clientWidth) return false
+    return end.getBoundingClientRect().right <= line.getBoundingClientRect().right - parseFloat(getComputedStyle(line).paddingRight) + 0.5
+  }
+  const fit = () => {
+    if (line.clientWidth === 0) return
+    for (let n = 0; n <= LEAST; n++) {
+      setLess(n)
+      if (fits()) return
+    }
+  }
+  // After what changed is drawn.
+  createEffect(() => (views(), thread(), queueMicrotask(() => line.isConnected && fit())))
+  onMount(() => {
+    const sized = new ResizeObserver(fit)
+    sized.observe(line)
+    onCleanup(() => sized.disconnect())
+    void document.fonts?.ready.then(() => line.isConnected && fit())
+  })
+  return (
+    <div class="under" ref={line} data-least={less() === LEAST ? "" : undefined}>
+      <Folder app={app} />
+      <span class="under-end" ref={end}>
+        <Segments app={app} bar="status" most={less() < NO_BAR ? undefined : Math.max(1, LEAST - less())} />
+        <Show when={info() && bare()}>
+          <Own app={app} bar={less() < NO_BAR} />
+        </Show>
+        <Show when={less() < NO_BRANCH}>
+          <Show when={branch()}>
+            <Icon name="branch" />
+          </Show>
+          <Segments app={app} bar="top" />
+        </Show>
+        <Show when={name() && (name() !== USUAL_AGENT || less() < NO_NAME)}>
+          <span class="under-agent" title={`Coding agent: ${name()}`}>
+            {name()}
+          </span>
+        </Show>
+      </span>
+    </div>
   )
 }
 
@@ -106,9 +173,11 @@ export function Foot(props: { app: App; start: Start }) {
   const folder = read(app.asks.watch, () => app.asks.picks[0]?.folder)
   const opening = read(session.watch, () => session.switching)
   const problem = read(session.watch, () => session.problem)
+  /** The subagent's page shown lacks something: the server could not give it. */
+  const lacking = read(session.watch, () => (session.viewing === undefined ? undefined : session.agentProblem(session.viewing)))
   const started = read(session.watch, () => session.turn.started)
-  const views = tick(app.viewsWatch)
-  const bare = () => (views(), app.views.segments("status").length === 0)
+  /** A plugin's screen has the thread's place: nothing can be written, and only what waits for an answer shows under it, as in the TUI. */
+  const covered = read(app.viewsWatch, () => app.surfaces.top?.surface.kind === "screen")
   const inChat = () => info() !== undefined && viewing() === undefined
   /** That the link is down stands in the composer's foot, where there is one: the box over it still takes words. */
   const offline = createMemo((): Say | undefined => {
@@ -126,7 +195,7 @@ export function Foot(props: { app: App; start: Start }) {
   /** When the turn began, if its work is what the line says. */
   const working = () => (say() === undefined && link() === undefined && inChat() && cards().length === 0 && pick() === undefined ? started() : undefined)
   return (
-    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined}>
+    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined} data-covered={covered() ? "" : undefined}>
       {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
       <p class="said" role="status">
         {waitSays(cards(), folder())}
@@ -137,6 +206,20 @@ export function Foot(props: { app: App; start: Start }) {
           <p role="alert">{problem()}</p>
           <button type="button" class="button" onClick={() => session.dismiss()}>
             Dismiss
+          </button>
+        </div>
+      </Show>
+      <Show when={link() === undefined && lacking()}>
+        <div class="foot-problem">
+          <p role="alert">{lacking()}</p>
+          <button
+            type="button"
+            class="button"
+            // It goes with the press, and would take the keys along.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => session.view(viewing())}
+          >
+            Try again
           </button>
         </div>
       </Show>
@@ -165,38 +248,24 @@ export function Foot(props: { app: App; start: Start }) {
       <Show when={viewing() === undefined}>
         <Composer app={app} />
       </Show>
-      <div class="meta">
-        <Show when={offline()}>
-          {(said) => (
-            <span class="offline" role="status">
-              <Said say={said()} again={() => void start.begin()} />
-            </span>
-          )}
-        </Show>
-        <Show when={info()}>
-          {(session) => (
-            <Show when={agent()} fallback={<ModeButton app={app} mode={session().mode} />}>
-              {(a) => (
-                <>
-                  <b class="mode" data-inside>
-                    agent {a().n}/{agents().length}
-                  </b>
-                  <span>main chat {session().busy ? "working" : "idle"}</span>
-                </>
-              )}
-            </Show>
-          )}
-        </Show>
-        <Segments app={app} bar="composer.left" />
-        <Segments app={app} bar="composer.right" />
-        <Segments app={app} bar="status" />
-        <Show when={info() && bare()}>
-          <Own app={app} />
-        </Show>
-        <Show when={viewing() === undefined}>
+      {/* On a subagent's page nothing is written; the top bar says whose it is. */}
+      <Show when={viewing() === undefined}>
+        <div class="meta" data-mode={info()?.mode}>
+          <Show when={offline()}>
+            {(said) => (
+              <span class="offline" role="status">
+                <Said say={said()} again={() => void start.begin()} />
+              </span>
+            )}
+          </Show>
+          <ModelButton app={app} />
+          <Show when={info()}>{(session) => <ModeButton app={app} mode={session().mode} />}</Show>
+          <Segments app={app} bar="composer.left" />
+          <Segments app={app} bar="composer.right" />
           <SendButton app={app} />
-        </Show>
-      </div>
+        </div>
+      </Show>
+      <Under app={app} />
     </footer>
   )
 }

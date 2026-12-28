@@ -138,6 +138,13 @@ export class ServerError extends Error {
  */
 export type Attached = (reply: SessionResult) => void
 
+/**
+ * `thread.limits`: the account's usage limits as the thread's backend last
+ * reported them. protocol.ts is generated from the 0.5 crate, which has no
+ * such event, so the TUI's own port types it.
+ */
+export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean }
+
 /** What the app needs of the server connection. */
 export interface Server {
   /** `attached` takes a session reply as soon as it is read, before what follows it on the wire. */
@@ -164,6 +171,8 @@ export interface Server {
   onPanels?(handler: () => void): void
   /** Runs a panel button's command on the panel's own plugin; true when the plugin ran it. */
   pressPanelButton?(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean>
+  /** What waits on the server's limits (rate buckets, spawns, helpers), when it changes; older or fake servers may not have it. */
+  onLimits?(handler: (waits: number) => void): void
   /** Plugin views (protocol 8); older or fake servers send none. */
   onView?(handler: (message: ViewMessage) => void): void
   /** The SDK catalog, as the server writes it: models and their options, commands, settings, each thread's selection. */
