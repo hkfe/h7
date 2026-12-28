@@ -206,6 +206,21 @@ async fn an_unknown_backend_fails_with_a_code() {
     assert_eq!(e.code(), codes::THREAD_SESSION_FAILED);
 }
 
+#[tokio::test]
+async fn an_off_backend_fails_with_how_to_turn_it_on() {
+    let why = "experimental: set enabled = true under [backends.fake] in config.toml";
+    let host = BackendHost::new(Arc::new(MemStore::default()), Arc::new(JsonCodec))
+        .with_off_backend("fake", why);
+    assert!(host.backends().is_empty());
+    let (req, _tap) = request(start(None), true);
+    let Err(e) = host.heat(req).await else {
+        panic!("the backend is off")
+    };
+    assert_eq!(e.code(), codes::THREAD_SESSION_FAILED);
+    assert!(chain(&e).contains(why), "{}", chain(&e));
+    assert!(!chain(&e).contains("installed"), "{}", chain(&e));
+}
+
 fn pooled(factory: &Arc<FakeFactory>) -> (BackendHost, Arc<ProcessPool>) {
     let host = BackendHost::new(Arc::new(MemStore::default()), Arc::new(JsonCodec))
         .with_backend(factory.clone());
