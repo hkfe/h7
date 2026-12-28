@@ -4,6 +4,7 @@
 
 mod backend;
 mod catalog;
+pub mod cost;
 mod driver;
 pub mod helper;
 pub mod history;
@@ -13,6 +14,7 @@ mod parse;
 pub mod wire;
 
 pub use backend::{ClaudeBackend, MANIFEST};
+pub use cost::TurnCosts;
 pub use driver::{ClaudeDriver, ClaudeTaint};
 pub use keyed::AgentKeys;
 pub use limits::RateLimits;

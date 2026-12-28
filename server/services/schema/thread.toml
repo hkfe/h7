@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.0.0"
+version = "1.1.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -26,6 +26,14 @@ values = { completed = 1, failed = 2, stopped = 3, interrupted = 4 }
 [enums.Level]
 doc = "A notice's weight."
 values = { info = 1, warn = 2, error = 3 }
+
+[enums.ToolKind]
+doc = "What a tool does, the same for every backend; clients pick its colour by it."
+values = { run = 1, look = 2, edit = 3, create = 4, web = 5, agent = 6, plan = 7, mcp = 8, other = 9 }
+
+[types.ToolView]
+doc = "One tool call in a few words, the same for every backend: Run cargo test, Read src/lib.rs. Paths inside the thread's folder are relative to it."
+fields = { kind = { n = 1, type = "ToolKind" }, verb = { n = 2, type = "string" }, target = { n = 3, type = "string" }, summary = { n = 4, type = "string" } }
 
 [types.Usage]
 doc = "Tokens a turn used. raw_json is the backend's own usage object."
@@ -202,10 +210,10 @@ log = true
 fields = { text = { n = 1, type = "string" } }
 
 [events.tool_call]
-doc = "The agent called a tool."
+doc = "The agent called a tool. view says what it does; unset in entries written before thread 1.1."
 visibility = "replicated"
 log = true
-fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, input_json = { n = 3, type = "string" } }
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, view = { n = 4, type = "ToolView?" } }
 
 [events.tool_result]
 doc = "A tool finished."
@@ -217,7 +225,7 @@ fields = { id = { n = 1, type = "string" }, output = { n = 2, type = "string" },
 doc = "The backend asks whether it may run a tool."
 visibility = "replicated"
 log = true
-fields = { request_id = { n = 1, type = "string" }, tool = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, tool_use_id = { n = 4, type = "string?" } }
+fields = { request_id = { n = 1, type = "string" }, tool = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, tool_use_id = { n = 4, type = "string?" }, view = { n = 5, type = "ToolView?" } }
 
 [events.question]
 doc = "The agent asks the person questions."

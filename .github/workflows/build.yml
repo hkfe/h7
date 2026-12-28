@@ -53,6 +53,11 @@ on:
         type: string
         required: false
         default: ""
+      targets:
+        description: "all: every target. pr: x86_64 Linux and Windows only (ci.yml, for an ordinary pull request)."
+        type: string
+        required: false
+        default: all
       save-cache:
         description: "Save the build caches (from staging only). nightly-branch.yml turns it off for other branches: a scheduled run's ref is staging whatever it builds."
         type: boolean
@@ -77,24 +82,13 @@ jobs:
       matrix:
         # Linux: h7-server is built with cargo zigbuild against glibc 2.28
         # (Debian 10, RHEL 8, Ubuntu 20.04 and newer), not the runner's,
-        # and the smoke test checks that floor.
-        include:
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            server_target: x86_64-unknown-linux-gnu.2.28
-            glibc: "2.28"
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-            server_target: aarch64-unknown-linux-gnu.2.28
-            glibc: "2.28"
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
+        # and the smoke test checks that floor. `targets: pr` builds the
+        # x86_64 Windows and Linux targets; `all` builds those two plus
+        # arm64 Windows, arm64 Linux and both Macs.
+        include: >-
+          ${{ fromJSON(inputs.targets == 'pr' &&
+          '[{"target":"x86_64-pc-windows-msvc","os":"windows-latest"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest","server_target":"x86_64-unknown-linux-gnu.2.28","glibc":"2.28"}]' ||
+          '[{"target":"x86_64-pc-windows-msvc","os":"windows-latest"},{"target":"aarch64-pc-windows-msvc","os":"windows-11-arm"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest","server_target":"x86_64-unknown-linux-gnu.2.28","glibc":"2.28"},{"target":"aarch64-unknown-linux-gnu","os":"ubuntu-24.04-arm","server_target":"aarch64-unknown-linux-gnu.2.28","glibc":"2.28"},{"target":"aarch64-apple-darwin","os":"macos-latest"},{"target":"x86_64-apple-darwin","os":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:

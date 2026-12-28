@@ -11,20 +11,27 @@ import {
   type H7Client,
   type LinkStatus,
   type LogSub,
+  type AccentView,
+  accents,
+  type MountView,
+  mounts,
   type PanelElementView,
   type PanelView,
   panels,
   pressPanelButton,
+  sendUiEvent,
+  type UiEvent,
   type ReplicaNode,
   serverText,
   type TreeSub,
 } from "@h7/client"
 
 import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
-import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
+import { entrySeqs } from "../../view/transcript"
+import type { Attached, BackendState, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -87,6 +94,7 @@ export class SdkServer implements LinkedServer {
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
   private readonly panelsFns = new Set<() => void>()
+  private readonly mountsFns = new Set<() => void>()
   private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
@@ -101,7 +109,7 @@ export class SdkServer implements LinkedServer {
   private readonly closedAt = new Map<string, number>()
   /** Subscriptions whose refusal was told once already. */
   private readonly treeFailed = new Set<string>()
-  /** The catalog warnings shown, by notice id: each once. */
+  /** The catalog and plugin UI warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
   private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
@@ -141,6 +149,8 @@ export class SdkServer implements LinkedServer {
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
+      // Plugin UI this window cannot draw (a component or slot from a newer server, a node it cannot read): each shows once.
+      if (t.pattern === "plugin/**") this.stops.push(t.warnings.connect((w) => this.pluginWarned(w)))
     }
     // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
@@ -231,6 +241,32 @@ export class SdkServer implements LinkedServer {
 
   pressPanelButton(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean> {
     return pressPanelButton(this.client, panel, button, this.shown)
+  }
+
+  threadUsage(thread: string): ThreadUsage | undefined {
+    const node = this.node(thread)
+    return node?.type === "Thread" ? threadUsage(node) : undefined
+  }
+
+  /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
+  mounts(): MountView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? mounts(t.replica, t.warnings) : []))
+  }
+
+  accents(): AccentView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica) : []))
+  }
+
+  onMounts(handler: () => void): void {
+    this.mountsFns.add(handler)
+  }
+
+  sendUiEvent(mount: MountView, event: UiEvent): Promise<boolean> {
+    return sendUiEvent(this.client, mount, event, this.shown)
+  }
+
+  backends(): Promise<BackendState[]> {
+    return this.ports.backends()
   }
 
   onLimits(handler: (waits: number) => void): void {
@@ -454,6 +490,7 @@ export class SdkServer implements LinkedServer {
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = this.decoders.decode(toRecord(thread, e))
+        for (const event of events) entrySeqs.set(event, entry.seq)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
         else transcript.push(...events)
       }
@@ -548,6 +585,28 @@ export class SdkServer implements LinkedServer {
     this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the server sent ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
   }
 
+  /**
+   * Plugin UI this window does not know (spec 9.6): a component it draws
+   * as its fallback, a slot whose mount it leaves out, or a node it cannot
+   * read. A notice, once per warning for the window's life.
+   */
+  private pluginWarned(w: ClientWarning): void {
+    const at = w.address ? ` at ${w.address}` : ""
+    const text =
+      w.kind === "unknown_ui_component"
+        ? `a plugin sent a UI component this window does not know (${w.detail})${at}: it shows the plugin's fallback`
+        : w.kind === "unknown_ui_slot"
+          ? `a plugin sent a UI slot this window does not know (${w.detail})${at}: that mount does not show`
+          : w.kind === "bad_value"
+            ? `a plugin sent a UI node this window cannot read${at}: it is left out`
+            : undefined
+    if (!text) return
+    const ui_id = `h7:plugin-ui:${w.kind}:${w.address ?? ""}:${w.detail}`
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level: "warn" } })
+  }
+
   private session(thread: string): SessionInfo {
     const node = this.node(thread)
     if (!node) return { session_id: thread, rev: 0, title: "", pinned: false, cwd: "", mode: "default", busy: false, waiting: false, attached_clients: 1 }
@@ -605,6 +664,9 @@ export class SdkServer implements LinkedServer {
     // A Panel node, or a plugin whose restart dropped its panels.
     const isPanel = (a: string) => a.includes("/panel/") || /\/plugin\/[^/]+$/.test(a)
     if (c.full || [...c.changed].some(isPanel) || [...c.removed].some(isPanel)) for (const fn of this.panelsFns) fn()
+    // A Mount or Accent node, or a plugin whose stop dropped them.
+    const isUi = (a: string) => /\/plugin\/[^/]+(\/(ui|accent)\/[^/]+)?$/.test(a)
+    if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()
     this.limitsChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {

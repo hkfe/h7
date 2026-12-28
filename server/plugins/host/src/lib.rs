@@ -17,4 +17,7 @@ pub mod pump;
 pub mod secrets;
 pub mod service;
 pub mod settings;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod ui;
 pub mod workspaces;

@@ -25,16 +25,19 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
 /// official-tier plugins manage plugins, and tiers are parked (G7: still
 /// so in 0.6.0); `logs:read` (all of server.log) and `server:stop`
-/// (`h7 stop`) are only for the owner's own window. Of the thread tools a
-/// plugin gets only what G4 approved: send and steer (`thread:send`),
-/// interrupt, model, mode, effort and backend (`thread:control`), rename
-/// and pin (`thread:edit`) and fork (`thread:fork`). Never
-/// `thread:approve` (one that sends to a thread could approve what it
-/// asked for), `thread:init`, `thread:spawn` or `thread:close`.
+/// (`h7 stop`) are only for the owner's own window, and `debug:tap`
+/// (every client link's envelopes) for the owner's `h7 debug`. Of the
+/// thread tools a plugin gets only what G4 approved: send and steer
+/// (`thread:send`), interrupt, model, mode, effort and backend
+/// (`thread:control`), rename and pin (`thread:edit`) and fork
+/// (`thread:fork`). Never `thread:approve` (one that sends to a thread
+/// could approve what it asked for), `thread:init`, `thread:spawn` or
+/// `thread:close`.
 pub const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
     "server:stop",
+    "debug:tap",
     "thread:approve",
     "thread:init",
     "thread:spawn",
@@ -185,8 +188,8 @@ pub fn tools_for<'a>(
 /// The grant tool (`net:<host>`, the name the net service checks) for a
 /// normalized `[services] net` `hosts` entry: a bare host or an origin's
 /// host (the net service checks the host, not the scheme or port). A
-/// wildcard (`*.example.com`) gives none: the net service has no tool
-/// for a whole domain.
+/// wildcard (`*.example.com`) gives `net:*.example.com`, which the net
+/// service matches for names under the domain only (as in 0.5).
 pub fn net_tool(entry: &str) -> Option<String> {
     let host = match entry.split_once("://") {
         Some((_, rest)) => {
@@ -199,7 +202,7 @@ pub fn net_tool(entry: &str) -> Option<String> {
         }
         None => entry.to_string(),
     };
-    (!host.is_empty() && !host.starts_with("*.")).then(|| format!("net:{host}"))
+    (!host.is_empty()).then(|| format!("net:{host}"))
 }
 
 /// The first [`FORCED_EAGER`] scope `key` declared, as (`name`, scope).

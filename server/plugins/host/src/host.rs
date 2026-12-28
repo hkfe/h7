@@ -108,6 +108,9 @@ pub struct PluginHostConfig {
     /// The node's workspace book: plugins read in the person's
     /// workspaces, and write with consent (G6).
     pub workspaces: Arc<dyn WorkspaceFinder>,
+    /// Where the plugins' UI mounts and accents go: the state tree's
+    /// ephemeral nodes (spec 9.6).
+    pub ui: Arc<dyn crate::ui::UiSink>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -393,6 +396,7 @@ impl PluginHost {
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
             workspaces: Arc::clone(&cfg.workspaces),
+            ui: Arc::clone(&cfg.ui),
             secrets_file: Some(cfg.home.join("secrets.toml")),
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
         });

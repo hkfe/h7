@@ -216,6 +216,8 @@ pub struct Fx {
     pub shared: Arc<Shared>,
     /// Every reply [`PROBE`] got: (cause, `pb::common::Reply` bytes).
     pub replies: Replies,
+    /// Every UI mount and accent write (spec 9.6).
+    pub ui: Arc<h7_plugins_host::testing::FakeUiSink>,
 }
 
 /// A client stand-in that reads plugin state through `plugin.invoke`.
@@ -306,6 +308,7 @@ pub fn start_opts(
         arch: "x86_64".into(),
         home: "/tmp/h7".into(),
     };
+    let ui = h7_plugins_host::testing::fake_ui_sink();
     let shared = Arc::new(Shared {
         owner: "you".into(),
         key,
@@ -321,6 +324,7 @@ pub fn start_opts(
         about,
         grant_lifetime,
         workspaces,
+        ui: ui.clone(),
         secrets_file: None,
         settings: Arc::default(),
     });
@@ -338,6 +342,7 @@ pub fn start_opts(
         notices,
         shared,
         replies,
+        ui,
     }
 }
 
@@ -636,6 +641,7 @@ pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: Restar
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
         workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
+        ui: Arc::new(h7_plugins_host::ui::NoUi),
     };
     let host = PluginHost::start(&kernel, cfg).await.unwrap();
     Host {

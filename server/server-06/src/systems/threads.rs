@@ -20,16 +20,19 @@ use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, ChainHead, Letter};
-use h7_services_host::ThreadEvents;
+use h7_services_api::pb::approvals::Rule;
 use h7_services_host::follow::Follower;
+use h7_services_host::{ThreadEvents, service_address};
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
+use h7_store::store::Store;
 use h7_threads::actor::ThreadDeps;
 use h7_threads::approval::kept::ApprovalsConfig;
+use h7_threads::approval::narrow::{ApprovalRules, RulesSource};
 use h7_threads::approve::WardenTools;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
-use h7_threads::host::{BackendHost, CliFactory, EngineFactory};
+use h7_threads::host::{BackendHost, CliFactory, EngineFactory, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
 use h7_threads::pool::{PoolConfig, ProcessPool};
@@ -69,8 +72,13 @@ impl Classify<Body> for ThreadClassify {
 
 /// One engine per CLI backend this build ships. The only place outside
 /// `backends/` that names an agent (spec 15, I4; decision 19). Builds the
-/// factories only: no CLI starts until a thread needs one.
-pub fn engines(vault: Arc<Vault>) -> Result<Vec<Arc<dyn EngineFactory>>, ServerError> {
+/// factories only: no CLI starts until a thread needs one. With a `home`,
+/// each start runs the program its `config.toml` names for the backend
+/// ([`crate::programs`]), read again at each start.
+pub fn engines(
+    vault: Arc<Vault>,
+    home: Option<&Path>,
+) -> Result<Vec<Arc<dyn EngineFactory>>, ServerError> {
     let claude = h7_backend_claude::ClaudeBackend::new()
         .map_err(|e| ServerError::start("the claude backend", e))?;
     let codex = h7_backend_codex::CodexBackend::new()
@@ -82,12 +90,24 @@ pub fn engines(vault: Arc<Vault>) -> Result<Vec<Arc<dyn EngineFactory>>, ServerE
         .map_err(|e| ServerError::start("the gemini backend", e))?;
     let opencode = h7_backend_acp::AcpBackend::opencode()
         .map_err(|e| ServerError::start("the opencode backend", e))?;
+    let program_for: Option<ProgramFor> = home.map(|home| {
+        let home = home.to_path_buf();
+        Arc::new(move |id: &str| crate::programs::program_for(&home, id)) as ProgramFor
+    });
+    let factory = |backend: Arc<dyn h7_backend_runtime::CliBackend>| {
+        let f = CliFactory::new(backend, vault.clone());
+        let f = match &program_for {
+            Some(p) => f.with_program_for(p.clone()),
+            None => f,
+        };
+        Arc::new(f) as Arc<dyn EngineFactory>
+    };
     Ok(vec![
-        Arc::new(CliFactory::new(Arc::new(claude), vault.clone())) as Arc<dyn EngineFactory>,
-        Arc::new(CliFactory::new(Arc::new(codex), vault.clone())),
-        Arc::new(CliFactory::new(Arc::new(acp), vault.clone())),
-        Arc::new(CliFactory::new(Arc::new(gemini), vault.clone())),
-        Arc::new(CliFactory::new(Arc::new(opencode), vault)),
+        factory(Arc::new(claude)),
+        factory(Arc::new(codex)),
+        factory(Arc::new(acp)),
+        factory(Arc::new(gemini)),
+        factory(Arc::new(opencode)),
     ])
 }
 
@@ -267,9 +287,14 @@ impl System for ThreadsSystem {
             );
             // Only the backends `config.toml` turns on (Claude Code always).
             let switches = Switches::read(&core.home);
-            for engine in engines(Arc::new(vault(&core.home)?))? {
-                if switches.enabled(&engine.manifest().backend.id) {
+            for engine in engines(Arc::new(vault(&core.home)?), Some(&core.home))? {
+                let id = engine.manifest().backend.id.clone();
+                if switches.enabled(&id) {
                     host = host.with_backend(engine);
+                } else {
+                    // A start on it says how to turn it on (as in 0.5).
+                    let why = Switches::off_reason(&id);
+                    host = host.with_off_backend(id, why);
                 }
             }
             // After every backend: the pool's starter holds those added so far.
@@ -291,6 +316,17 @@ impl System for ThreadsSystem {
             .with_budgets(self.budgets.clone())
             .with_isolation(self.isolation)
             .with_tools(Arc::new(WardenTools::new(core.warden.clone())));
+            // G8: the gate applies the approvals service's deny and ask rules.
+            let deps = match service_address(&core.node, "approvals") {
+                Ok(log) => deps.with_hooks(Arc::new(ApprovalRules::new(Arc::new(ServiceRules {
+                    store: core.store.clone(),
+                    log,
+                })))),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the gate reads no approvals rules");
+                    deps
+                }
+            };
             // The system's own grant (creates, keeper letters, placement
             // calls): a root grant for `system/threads`, renewed before it
             // expires.
@@ -349,6 +385,26 @@ impl System for ThreadsSystem {
             if let Some(pool) = pool {
                 pool.shutdown().await;
             }
+        })
+    }
+}
+
+/// The approvals service's rules, read from its log for the gate (G8).
+struct ServiceRules {
+    store: Arc<Store>,
+    log: Address,
+}
+
+impl RulesSource for ServiceRules {
+    fn rules_for(&self, folder: &Path) -> BoxFuture<'static, Option<Vec<Rule>>> {
+        let (store, log, folder) = (self.store.clone(), self.log.clone(), folder.to_path_buf());
+        Box::pin(async move {
+            h7_svc_approvals::rules_in(&store, &log, &folder)
+                .await
+                .inspect_err(|e| {
+                    tracing::warn!(code = %e.code, "the approvals rules could not be read: asking")
+                })
+                .ok()
         })
     }
 }
