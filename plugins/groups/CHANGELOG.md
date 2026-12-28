@@ -1,5 +1,9 @@
 # groups
 
+## 0.5.2
+
+- No longer a default plugin: H7 0.6's chat picker groups threads by folder itself. On H7 0.5 it still works when installed.
+
 ## 0.5.1
 
 - Takes in what 0.4 kept: the grouping chosen with `/group by` and each
