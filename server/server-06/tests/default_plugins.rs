@@ -25,22 +25,13 @@ const HELD: &[(&str, &str)] = &[
         "the threads list, plan and agent cards are the clients' own on 0.6",
     ),
     (
-        "autotitle",
-        "needs thread events, thread rename and helper completions",
-    ),
-    (
         "backend",
         "the provider is part of the catalog selection on 0.6",
-    ),
-    (
-        "chats",
-        "rename, pin, fork and recent chats are core thread actions on 0.6",
     ),
     (
         "dispatch",
         "needs a workspace for plugins, helper completions and thread actions",
     ),
-    ("fork", "fork is a core thread action on 0.6"),
     (
         "git",
         "needs a workspace for plugins; the branch segment is client-drawn",
