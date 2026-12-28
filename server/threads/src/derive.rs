@@ -22,11 +22,12 @@ use crate::msg::ThreadKind;
 /// 3: `thread.renamed` sets the title, `thread.pinned` sets `pinned`.
 /// 4: a Thread's context and cost (`context_tokens`, `context_window`,
 /// `cost_micro_usd`) from its turn ends.
-/// 5: a Thread's `mode` and `effort` (`thread.mode_changed`,
+/// 5: a Thread's `cwd` from `thread.created`.
+/// 6: a Thread's `mode` and `effort` (`thread.mode_changed`,
 /// `thread.effort_changed`, and the mode it was created with).
-/// 6: `thread.backend_swapped` sets a Thread's backend, model, mode and
+/// 7: `thread.backend_swapped` sets a Thread's backend, model, mode and
 /// effort.
-pub const RULES: u32 = 6;
+pub const RULES: u32 = 7;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
@@ -256,6 +257,9 @@ impl Deriver for ThreadDeriver {
                 tx.set(me, "status", "idle");
                 tx.set(me, "tier", "warm");
                 if is_thread {
+                    if !e.cwd.is_empty() {
+                        tx.set(me, "cwd", e.cwd);
+                    }
                     tx.set(me, "backend", e.backend);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }

@@ -3261,7 +3261,7 @@ end
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
 -- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
--- Status, Log, Notices and Reload. The other members (windows, sessions, mocks...) were
+-- Status, Log, Notices, Reload, SetSetting and Options. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
 
@@ -3686,7 +3686,10 @@ export type H7TestRefusal = { To: string, Action: string, Code: string }
 --- @since 2.0
 export type H7TestNotice = { Code: string, Detail: string }
 
---- A panel (spec 9.6) as clients see it.
+--- A panel (spec 9.6) as clients see it: the listed screen mount
+--- "panel.<id>". Each element is its node (see H7TestMount) with Id and
+--- Kind ("text", "list", "table", "progress", "form" or "button"); a
+--- button's words are its Label.
 --- @since 2.0
 export type H7TestPanel = { Title: string?, Elements: { { [string]: any } } }
 
@@ -3715,6 +3718,21 @@ export type H7TestAccent = {
 	Label: string,
 	Colors: { { Tone: string, Color: string } },
 	Words: { string },
+}
+
+--- One of the plugin's settings as clients list it: a catalog Option.
+--- Kind is "toggle", "number", "text" or "choice"; Value and Default are
+--- strings ("true", "15", the text or the choice).
+--- @since 2.0
+export type H7TestOption = {
+	Id: string,
+	Label: string,
+	Help: string,
+	Kind: string,
+	Choices: { { Value: string, Label: string, Help: string } },
+	Value: string?,
+	Default: string?,
+	Enabled: boolean,
 }
 
 declare extern type H7TestHarness with
@@ -3751,7 +3769,7 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	function Refused(self): { H7TestRefusal }
 	--- The properties of the plugin's state node, or of one below it
-	--- ("panel/usage"); nil when there is none.
+	--- ("ui/usage"); nil when there is none.
 	--- @since 2.0
 	function Node(self, path: string?): { [string]: any }?
 	--- A panel of the plugin's, or nil.
@@ -3775,6 +3793,14 @@ declare extern type H7TestHarness with
 	--- Reload the plugin, as /plugin reload does.
 	--- @since 2.0
 	function Reload(self): ()
+	--- Save a setting as the person does (nil removes it). Before Start it
+	--- is saved when the plugin starts; after, the plugin gets the new value
+	--- and Settings.Changed fires.
+	--- @since 2.0
+	function SetSetting(self, key: string, value: any): ()
+	--- The plugin's settings as clients list them, with their saved values.
+	--- @since 2.0
+	function Options(self): { H7TestOption }
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0

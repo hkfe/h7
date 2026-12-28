@@ -20,7 +20,7 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../model"
-import type { AccentView, Catalog, Command as CatalogCommand, MountView, PanelElementView, PanelView, UiEvent } from "@h7/client"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -175,12 +175,6 @@ export interface Server {
   onUpdate?(handler: (version: string | undefined) => void): void
   /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
   onClipboard?(handler: ClipboardHandler): void
-  /** The plugins' panels (spec 9.6), by plugin and then id; older or fake servers have none. */
-  panels?(): PanelView[]
-  /** A panel was set or removed. */
-  onPanels?(handler: () => void): void
-  /** Runs a panel button's command on the panel's own plugin; true when the plugin ran it. */
-  pressPanelButton?(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean>
   /** A thread's context and cost (its Thread node); older or fake servers may not have it. */
   threadUsage?(thread: string): ThreadUsage | undefined
   /** The plugins' UI mounts (spec 9.6), by order, plugin and id; older or fake servers have none. */
@@ -203,6 +197,8 @@ export interface Server {
   select?(thread: string, pick: CatalogPick): Promise<void>
   /** A setting from the catalog's settings list changed (`catalog.set`). */
   set?(id: string, value: string): Promise<void>
+  /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
+  localCommands?(): readonly CatalogCommand[]
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

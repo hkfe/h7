@@ -6,7 +6,8 @@
 //              once (show now), or when the person is idle (show idle).
 //  sidebar     a right column beside the chat in a wide window, a box per
 //              mount by order.
-//  status      a segment of the status line: the tree's first row.
+//  status      a segment of the status line: the tree's first row; with a
+//              target, only while that thread is on screen.
 //  toast       a box over the composer for a few seconds.
 //  decoration  rows under transcript entry `at` of thread `target`.
 //  card        a box in the thread after entry `at` (0: at the end).
@@ -176,10 +177,15 @@ export function sidebarRows(app: App, w: number, rows: number): Line[] {
   return out.slice(0, rows)
 }
 
-/** The status mounts as status line segments, each its tree's first row. */
+/**
+ * The status mounts as status line segments, each its tree's first row. A
+ * mount with a Target shows only while that thread is on screen.
+ */
 export function statusSegments(app: App): Line[] {
+  const thread = app.session?.session_id
   return app
     .uiMounts("status")
+    .filter((m) => !m.target || m.target === thread)
     .map((m) => oneLine(m.root, 48, lookOf(app, m)))
     .filter((l) => l.length > 0)
 }

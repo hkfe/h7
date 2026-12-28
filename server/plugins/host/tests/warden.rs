@@ -2,7 +2,9 @@
 //! thread is a tool of its grant, so a plugin that did not declare the
 //! service is refused at the gate, whatever its code asks for. G6: a
 //! plugin reads in the person's workspaces, and writes only with the
-//! consent recorded in its grant.
+//! consent recorded in its grant. With the person's consent at install
+//! it also runs commands and fetches from git remotes (`consent:exec`,
+//! `consent:git`), still in the workspace.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -15,7 +17,7 @@ use h7_kernel::{Address, Body, Envelope, Grant, Kind, MsgId};
 use h7_plugins_host::catalog;
 use h7_plugins_host::grant::{self, GRANT_LIFETIME};
 use h7_plugins_host::manifest::parse;
-use h7_plugins_host::workspaces::WorkspaceGrants;
+use h7_plugins_host::workspaces::{Consents, WorkspaceGrants};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_host::{admit_call, check_requires};
 use h7_warden::{
@@ -179,13 +181,13 @@ fn a_plugin_grant_acts_only_on_its_owners_threads() {
 }
 
 /// The grant the pump attaches to a call into `ws://you/laptop/proj` for
-/// a plugin with these `[services]` and this write consent (G6).
-fn workspace_grant(f: &Fx, services: &str, write: bool) -> (Grant, h7_identity::Limits) {
+/// a plugin with these `[services]` and these consents.
+fn workspace_grant(f: &Fx, services: &str, consents: Consents) -> (Grant, h7_identity::Limits) {
     let toml = format!(
         "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
     );
     let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap()).unwrap();
-    let grants = WorkspaceGrants::new(f.key.clone(), "you", uses, 3, GRANT_LIFETIME, write);
+    let grants = WorkspaceGrants::new(f.key.clone(), "you", uses, 3, GRANT_LIFETIME, consents);
     let grant = grants.grant(&PROJ.parse().unwrap(), NOW_SECS).unwrap();
     let Grant::Token(token) = &grant else {
         panic!("no token")
@@ -201,6 +203,22 @@ fn workspace_grant(f: &Fx, services: &str, write: bool) -> (Grant, h7_identity::
 const FILES: &str = "h7://you/laptop/svc/files";
 const FILES_TOML: &str =
     "files = { version = \"^1\" }\ngit = { version = \"^1\", scopes = [\"read\", \"write\"] }\n";
+
+const READS: Consents = Consents {
+    write: false,
+    exec: false,
+    git: false,
+};
+const WRITES: Consents = Consents {
+    write: true,
+    exec: false,
+    git: false,
+};
+const ALL: Consents = Consents {
+    write: true,
+    exec: true,
+    git: true,
+};
 
 fn read(f: &Fx, rel: &str) -> Paths {
     Paths::Listed(vec![PathAccess::read(f.home.path().join(rel))])
@@ -221,14 +239,14 @@ fn a_plugins_own_grant_has_no_workspace_so_file_calls_are_refused() {
 #[test]
 fn every_plugin_reads_in_the_workspace() {
     let f = fx();
-    let (g, _) = workspace_grant(&f, FILES_TOML, false);
+    let (g, _) = workspace_grant(&f, FILES_TOML, READS);
     assert!(call_paths(&f, &g, FILES, "files:read", read(&f, "proj/src/a.rs")).is_ok());
 }
 
 #[test]
 fn a_write_without_consent_is_refused() {
     let f = fx();
-    let (g, limits) = workspace_grant(&f, FILES_TOML, false);
+    let (g, limits) = workspace_grant(&f, FILES_TOML, READS);
     let refused = call_paths(&f, &g, FILES, "files:write", write(&f, "proj/src/a.rs")).unwrap_err();
     assert_eq!(refused.code(), "h7/read_only");
     // A write call that lists no path (git's) is refused by the service
@@ -241,7 +259,7 @@ fn a_write_without_consent_is_refused() {
 #[test]
 fn with_consent_a_plugin_writes_in_the_workspace_and_nowhere_else() {
     let f = fx();
-    let (g, limits) = workspace_grant(&f, FILES_TOML, true);
+    let (g, limits) = workspace_grant(&f, FILES_TOML, WRITES);
     assert!(call_paths(&f, &g, FILES, "files:write", write(&f, "proj/src/a.rs")).is_ok());
     let info = h7_services_api::registry::method("git", "delete_branch").unwrap();
     assert!(check_requires(&info.requires, &limits, Level::I1).is_ok());
@@ -249,15 +267,76 @@ fn with_consent_a_plugin_writes_in_the_workspace_and_nowhere_else() {
     assert_eq!(refused.code(), "h7/path_outside_workspace");
 }
 
+const EXEC_GIT_TOML: &str = "exec = { version = \"^1\", programs = [\"npm\"] }\n\
+    git = { version = \"^1\", scopes = [\"read\", \"write\"] }\n";
+
+/// What the service host says to `key.method` from the plugin, sent with
+/// `grant` (admit_call, the real Warden).
+fn admit(f: &Fx, grant: &Grant, key: &str, method: &str) -> Result<(), String> {
+    let letter = Envelope::new(
+        Kind::Call,
+        PLUGIN.parse().unwrap(),
+        format!("h7://you/laptop/svc/{key}").parse().unwrap(),
+        Body::wire(Vec::new()),
+    )
+    .with_grant(grant.clone());
+    admit_call(&f.warden, &letter, key, method, false, NOW_SECS * 1000 + 1)
+        .map(|_| ())
+        .map_err(|e| e.code)
+}
+
+const I0_CALLS: [(&str, &str); 3] = [("exec", "run"), ("git", "add_worktree"), ("git", "fetch")];
+
 #[test]
-fn consent_does_not_lift_a_calls_isolation_ceiling() {
-    // git.add_worktree and git.fetch (and exec.run) are for I0 callers;
-    // plugins run at I1.
+fn without_consent_a_plugin_is_denied_commands_and_git_remotes() {
     let f = fx();
-    let (_, limits) = workspace_grant(&f, FILES_TOML, true);
-    for (service, method) in [("git", "add_worktree"), ("git", "fetch")] {
-        let info = h7_services_api::registry::method(service, method).unwrap();
-        let refused = check_requires(&info.requires, &limits, Level::I1).unwrap_err();
-        assert_eq!(refused.code, "h7/denied", "{service}.{method}");
+    let (g, _) = workspace_grant(&f, EXEC_GIT_TOML, WRITES);
+    for (key, method) in I0_CALLS {
+        assert_eq!(
+            admit(&f, &g, key, method),
+            Err("h7/denied".to_string()),
+            "{key}.{method}"
+        );
     }
+}
+
+#[test]
+fn with_consent_a_plugin_runs_commands_and_git_remotes_at_i1() {
+    let f = fx();
+    let (g, limits) = workspace_grant(&f, EXEC_GIT_TOML, ALL);
+    for (key, method) in I0_CALLS {
+        assert_eq!(admit(&f, &g, key, method), Ok(()), "{key}.{method}");
+    }
+    assert!(limits.tools.allows("exec:npm"));
+}
+
+#[test]
+fn a_consented_command_still_runs_only_in_the_workspace() {
+    let f = fx();
+    let (g, _) = workspace_grant(&f, EXEC_GIT_TOML, ALL);
+    const EXEC: &str = "h7://you/laptop/svc/exec";
+    assert!(call_paths(&f, &g, EXEC, "exec:run", write(&f, "proj/src")).is_ok());
+    let refused = call_paths(&f, &g, EXEC, "exec:run", write(&f, "outside.txt")).unwrap_err();
+    assert_eq!(refused.code(), "h7/path_outside_workspace");
+}
+
+#[test]
+fn exec_consent_is_not_git_consent() {
+    let f = fx();
+    let consents = Consents {
+        write: true,
+        exec: true,
+        git: false,
+    };
+    let (g, _) = workspace_grant(&f, EXEC_GIT_TOML, consents);
+    assert_eq!(admit(&f, &g, "exec", "run"), Ok(()));
+    assert_eq!(admit(&f, &g, "git", "fetch"), Err("h7/denied".to_string()));
+}
+
+#[test]
+fn consent_does_not_lift_the_ceiling_for_a_plugins_own_grant() {
+    // The plugin's own grant (no workspace) never names a consent tool.
+    let f = fx();
+    let g = grant_for(&f, EXEC_GIT_TOML);
+    assert_eq!(admit(&f, &g, "exec", "run"), Err("h7/denied".to_string()));
 }

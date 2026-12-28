@@ -230,7 +230,9 @@ async fn read_capped<R: AsyncRead + Unpin>(
 /// `watch` never takes `index.lock` from under an agent's own git; and
 /// messages are in English, which the not-a-repository and not-found
 /// checks read. Calls that run filter drivers or credential helpers
-/// (`add_worktree`, `fetch`) are I0 in the schema; the host enforces it.
+/// (`add_worktree`, `fetch`) are I0 in the schema, and I1 only for a
+/// plugin the person consented for at install (`consent:git`); the host
+/// enforces it.
 ///
 /// At I1 the caller can write any file outside a `.git` folder
 /// (`files.write` refuses `.git` parts), so it cannot author a normal

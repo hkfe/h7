@@ -4,11 +4,19 @@ local Tasks = h7:GetService("Tasks")
 local Usage = h7:GetService("Usage")
 local History = h7:GetService("History")
 local Approvals = h7:GetService("Approvals")
+local Settings = h7:GetService("Settings")
 local Fmt = require("./fmt")
 
 local Count = h7.Root:Value(0)
 local Said = h7.Root:Value("")
 local Ticks = h7.Root:Value(0)
+local Changes = h7.Root:Value(0)
+local greeting = Settings:String("greeting")
+local loud = Settings:Bool("loud")
+
+Settings.Changed:Connect(function()
+	Changes:Set(Changes:Get() + 1)
+end)
 
 Input:Command("add", function(inv)
 	Count:Set(Count:Get() + (tonumber(inv.Args) or 1))
@@ -86,5 +94,14 @@ h7:GetService("Plugins"):Export({
 	end,
 	Now = function()
 		return Tasks:Now()
+	end,
+	Greeting = function()
+		return greeting:Get()
+	end,
+	Loud = function()
+		return loud:Get()
+	end,
+	Changes = function()
+		return Changes:Get()
 	end,
 })

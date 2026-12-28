@@ -18,7 +18,7 @@ pub mod tool_view;
 pub use agents::{AgentTree, SpawnRequest};
 pub use catalog::{
     CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel,
-    effort_option,
+    effort_option, mode_option, with_option,
 };
 pub use event::*;
 pub use lines::{Line, LineBuffer};

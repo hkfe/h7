@@ -1,7 +1,7 @@
 //! One tokio task per incarnation: drains the VM's outbox into envelopes.
-//! It never appends. Timers, panels and UI mounts and accents are
-//! incarnation timer letters (a panel's or a mount's goes at once; the
-//! actor appends or writes it, so a stale incarnation's never lands).
+//! It never appends. Timers and UI mounts (panels among them) and accents
+//! are incarnation timer letters (a mount's goes at once; the actor
+//! writes it, so a stale incarnation's never lands).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -84,8 +84,6 @@ pub(crate) struct PumpParts {
     pub name: String,
     /// The incarnation's stamp: wake letters carry it (design D4).
     pub inc: u64,
-    /// The last panel wake's `seq` (see `Wake::Panel`).
-    pub panels: u64,
     /// The node's workspaces and this plugin's grants for them (G6).
     pub workspaces: Arc<dyn WorkspaceFinder>,
     pub grants: Arc<WorkspaceGrants>,
@@ -169,7 +167,7 @@ pub(crate) fn code_of(e: &SendError) -> &'static str {
     }
 }
 
-fn call_body(method: &str, args: Vec<u8>) -> Body {
+pub(crate) fn call_body(method: &str, args: Vec<u8>) -> Body {
     Body::wire(
         Call {
             target: Some(Target::Method(method.into())),
@@ -276,7 +274,7 @@ impl PumpParts {
         if matches!(info.requires.workspace, rt::Workspace::None) {
             return Ok(None);
         }
-        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.write() {
+        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.consents().write {
             let r = Refusal::ReadOnly(format!("{service}.{method}"));
             return Err((
                 r.code(),
@@ -471,11 +469,6 @@ impl PumpParts {
             }
             Outgoing::Mount { id, mount } => self.ui_wake(UiChange::Mount { id, mount }),
             Outgoing::Accent { id, accent } => self.ui_wake(UiChange::Accent { id, accent }),
-            Outgoing::Panel { id, panel } => {
-                self.panels += 1;
-                let seq = self.panels;
-                self.wake(Wake::Panel { id, seq, panel }, Duration::ZERO);
-            }
             Outgoing::Answer { id, result } => {
                 let Some((from, cause)) = lock(&self.answers).remove(&id) else {
                     return;

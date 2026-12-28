@@ -41,7 +41,7 @@ Every reactive object lives on a `Scope`, and is cleaned up with it.
 | --- | --- |
 | `screen` | the whole window: in the plugin UI list, now over the chat (`Show = "now"`), or when the person is idle (`Show = "idle"`) |
 | `sidebar` | a section of the side area, ordered by `Order` |
-| `status` | a short segment of the status line |
+| `status` | a short segment of the status line; with `Target` (a thread, `h7://...`) only while that thread is on screen |
 | `toast` | a short note the client hides after a few seconds |
 | `decoration` | under a transcript entry: `Target` (the thread, `h7://...`) and `At` (the entry's seq) are needed |
 | `card` | a card in a thread after entry `At`, or at the end; `Target` is needed |
@@ -152,6 +152,8 @@ UI:Words("playful", { Label = "Playful", Words = { "Pondering", "Scheming" } })
 ## Panels
 
 `UI:SetPanel(id, { Title, Elements })` is the short form for a simple screen of text, lists, tables, progress, forms and command buttons, set whole on every change. Use a mount for anything live or interactive.
+
+A panel shows as a listed screen mount with the Id `panel.<id>`: a stack of the matching components, each keyed by its element Id. A button runs its command with its `Args` when pressed. Mount Ids that start with `panel.` are kept for panels.
 
 ## Limits
 

@@ -9,7 +9,9 @@
 //! interpreters' and runtimes' startup hooks, git's and cargo's). The list
 //! is a deny-list, so it cannot be complete, and a program's own arguments
 //! can still make it run other code (git's `-c core.sshCommand=...`, a
-//! cargo build script). That is why `run` is I0 only. An allow-list of
+//! cargo build script). That is why `run` is I0, and at I1 only for a
+//! plugin the person let run commands when they installed it
+//! (`consent:exec`). An allow-list of
 //! variables is the later, stricter policy.
 
 use std::ffi::OsStr;

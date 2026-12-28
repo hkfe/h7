@@ -185,7 +185,8 @@ export type FormProps = Common & {
 --- Where a mount shows.
 ---   screen      the whole window (see Show)
 ---   sidebar     a section of the side area, ordered by Order
----   status      a short segment of the status line
+---   status      a short segment of the status line (Target: only while
+---               that thread is on screen)
 ---   toast       a short note the client hides after a few seconds
 ---   decoration  under a transcript entry (Target, At)
 ---   card        a card in a thread after entry At, 0 for the end (Target, At)
@@ -199,9 +200,9 @@ export type Show = "listed" | "now" | "idle"
 
 --- @since 2.0
 export type MountSpec = {
-	--- One address segment: A-Z a-z 0-9 - _ . ~ (1 to 128 characters). A
-	--- second mount with the same Id replaces the first. A plugin has at
-	--- most 64 mounts.
+	--- One address segment: A-Z a-z 0-9 - _ . ~ (1 to 128 characters),
+	--- not starting with "panel." (kept for panels). A second mount with
+	--- the same Id replaces the first. A plugin has at most 64 mounts.
 	Id: string,
 	Slot: Slot,
 	--- At most 256 bytes.
@@ -210,7 +211,9 @@ export type MountSpec = {
 	Order: number?,
 	--- screen only.
 	Show: Show?,
-	--- decoration and card only, and needed there: the thread (h7://...).
+	--- The thread (h7://...): needed for decoration and card; optional for
+	--- status, which then shows only while that thread is on screen. Not
+	--- for the other slots.
 	Target: string?,
 	--- decoration (needed) and card only: the entry seq.
 	At: number?,
@@ -326,10 +329,11 @@ declare extern type UI with
 	--- @since 2.0
 	function RemoveAccent(self, id: string)
 
-	--- Shows panel `id` (one address segment) with this title and these
-	--- elements, replacing the last one set for `id`. Set the whole panel
-	--- again on every change: only a panel that differs from the last one
-	--- goes out. A plugin has at most 32 panels.
+	--- Shows panel `id` (one address segment, at most 122 characters)
+	--- with this title and these elements, replacing the last one set for
+	--- `id`. Set the whole panel again on every change: only a panel that
+	--- differs from the last one goes out. Clients show it as a listed
+	--- screen mount "panel.<id>". A plugin has at most 32 panels.
 	--- @since 2.0
 	function SetPanel(self, id: string, panel: PanelSpec)
 	--- Takes panel `id` down. An id with no panel does nothing.

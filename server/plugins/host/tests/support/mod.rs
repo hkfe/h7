@@ -297,7 +297,10 @@ pub fn start_opts(
                 manifest,
                 origin: Origin::Dev,
                 tier: "unverified",
-                write,
+                consents: h7_plugins_host::workspaces::Consents {
+                    write,
+                    ..Default::default()
+                },
             },
         );
     }
@@ -459,6 +462,48 @@ pub fn publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
                 Body::wire(ev.encode_to_vec()),
             );
         }
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
+
+/// Stands in for a service that gives up on its first subscriber of
+/// `event` (one `StreamClose` with `h7/svc_busy`, as a subscriber that fell
+/// behind gets) and answers the next subscription with one `Kind::Event`.
+pub fn busy_then_publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
+    let opens = Arc::new(Mutex::new(0u32));
+    let f: Handler = Arc::new(move |ctx, letter| {
+        let Body::Wire(b) = &letter.payload else {
+            return;
+        };
+        let Ok(call) = Call::decode(b.as_ref()) else {
+            return;
+        };
+        if letter.kind != Kind::StreamOpen
+            || call.target != Some(Target::Method("subscribe".into()))
+            || call.args != event.as_bytes()
+        {
+            return;
+        }
+        let first = {
+            let mut n = opens.lock().unwrap();
+            *n += 1;
+            *n == 1
+        };
+        let (kind, payload) = if first {
+            let busy = rt::ServiceError::new("h7/svc_busy", "fell behind", "subscribe again");
+            (
+                Kind::StreamClose,
+                rt::stream_close(Some(busy)).encode_to_vec(),
+            )
+        } else {
+            let ev = Event {
+                name: Some(event::Name::Event(event.into())),
+                body: body.clone(),
+            };
+            (Kind::Event, ev.encode_to_vec())
+        };
+        let _ = ctx.follow(letter.from.clone(), kind, letter.id, Body::wire(payload));
     });
     let at: Address = at.parse().unwrap();
     kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
