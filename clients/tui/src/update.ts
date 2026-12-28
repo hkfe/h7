@@ -167,7 +167,7 @@ class Gone extends Error {}
 export async function stopWhenIdle(
   home: string,
   version?: string,
-  deps: Pick<StopDeps, "env" | "listens"> & { connect?: (id: Identity) => Promise<IdleLink>; sleep?: (ms: number) => Promise<void>; say?: (text: string) => void } = {},
+  deps: Pick<StopDeps, "env" | "listens" | "pair"> & { connect?: (id: Identity) => Promise<IdleLink>; sleep?: (ms: number) => Promise<void>; say?: (text: string) => void } = {},
 ): Promise<{ code: number; text: string }> {
   const sdk = await import("./connection/sdk/identity")
   const linked = await linkToStop<IdleLink>(home, deps.connect ?? ((i) => sdk.connectSdk(i, { maxRedials: 0 })), deps)

@@ -19,6 +19,7 @@ use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
 
 pub mod commands;
+pub mod helpers;
 pub mod plugins;
 pub mod services;
 pub mod threads;
@@ -264,12 +265,17 @@ pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
 /// [`all`], and the services system in it (the server offers providers
 /// through its catalog).
 pub fn with_services(booted: &Booted) -> (Vec<Arc<dyn System>>, Arc<services::ServicesSystem>) {
-    let services = Arc::new(services::ServicesSystem::new());
+    let shared = services::Shared::new(booted.config.limits());
+    let services = Arc::new(services::ServicesSystem::with_shared(shared.clone()));
     let subs = services.subs();
     let all = vec![
         Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
         services.clone(),
-        Arc::new(threads::ThreadsSystem::new(booted, Some(services.clone()))),
+        Arc::new(threads::ThreadsSystem::new(
+            booted,
+            Some(services.clone()),
+            shared,
+        )),
         Arc::new(plugins::PluginsSystem::new(booted, subs).with_catalog(services.clone())),
     ];
     (all, services)

@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/usage.proto.
  */
 export const file_h7_svc_usage: GenFile = /*@__PURE__*/
-  fileDesc("ChJoNy9zdmMvdXNhZ2UucHJvdG8SDGg3LnN2Yy51c2FnZSLfAQoGQnVkZ2V0EhkKDHRva2VuX2J1ZGdldBgBIAEoBEgAiAEBEhgKC3Rva2Vuc191c2VkGAIgASgESAGIAQESGwoOd2FsbF9idWRnZXRfbXMYAyABKARIAogBARIYCgtjb25jdXJyZW5jeRgEIAEoDUgDiAEBEhIKCmV4cGlyZXNfYXQYBSABKAQSEQoJaXNvbGF0aW9uGAYgASgJQg8KDV90b2tlbl9idWRnZXRCDgoMX3Rva2Vuc191c2VkQhEKD193YWxsX2J1ZGdldF9tc0IOCgxfY29uY3VycmVuY3kiqwEKCERheVVzYWdlEgsKA2RheRgBIAEoCRINCgVtb2RlbBgCIAEoCRIUCgxpbnB1dF90b2tlbnMYAyABKAQSFQoNb3V0cHV0X3Rva2VucxgEIAEoBBIZChFjYWNoZV9yZWFkX3Rva2VucxgFIAEoBBIaChJjYWNoZV93cml0ZV90b2tlbnMYBiABKAQSEAoIY29zdF91c2QYByABKAESDQoFdHVybnMYCCABKA0iMQoJVXNhZ2VCb29rEiQKBHJvd3MYASADKAsyFi5oNy5zdmMudXNhZ2UuRGF5VXNhZ2UiDwoNQnVkZ2V0UmVxdWVzdCIzCgtCdWRnZXRSZXBseRIkCgZidWRnZXQYASABKAsyFC5oNy5zdmMudXNhZ2UuQnVkZ2V0IjMKC0RheXNSZXF1ZXN0EhYKCXNpbmNlX2RheRgBIAEoCUgAiAEBQgwKCl9zaW5jZV9kYXkiMQoJRGF5c1JlcGx5EiQKBHJvd3MYASADKAsyFi5oNy5zdmMudXNhZ2UuRGF5VXNhZ2UiIQoSVXNhZ2VGYWlsZWREZXRhaWxzEgsKA3doeRgBIAEoCTKFAQoFVXNhZ2USQAoGQnVkZ2V0EhsuaDcuc3ZjLnVzYWdlLkJ1ZGdldFJlcXVlc3QaGS5oNy5zdmMudXNhZ2UuQnVkZ2V0UmVwbHkSOgoERGF5cxIZLmg3LnN2Yy51c2FnZS5EYXlzUmVxdWVzdBoXLmg3LnN2Yy51c2FnZS5EYXlzUmVwbHliBnByb3RvMw");
+  fileDesc("ChJoNy9zdmMvdXNhZ2UucHJvdG8SDGg3LnN2Yy51c2FnZSLfAQoGQnVkZ2V0EhkKDHRva2VuX2J1ZGdldBgBIAEoBEgAiAEBEhgKC3Rva2Vuc191c2VkGAIgASgESAGIAQESGwoOd2FsbF9idWRnZXRfbXMYAyABKARIAogBARIYCgtjb25jdXJyZW5jeRgEIAEoDUgDiAEBEhIKCmV4cGlyZXNfYXQYBSABKAQSEQoJaXNvbGF0aW9uGAYgASgJQg8KDV90b2tlbl9idWRnZXRCDgoMX3Rva2Vuc191c2VkQhEKD193YWxsX2J1ZGdldF9tc0IOCgxfY29uY3VycmVuY3kiqwEKCERheVVzYWdlEgsKA2RheRgBIAEoCRINCgVtb2RlbBgCIAEoCRIUCgxpbnB1dF90b2tlbnMYAyABKAQSFQoNb3V0cHV0X3Rva2VucxgEIAEoBBIZChFjYWNoZV9yZWFkX3Rva2VucxgFIAEoBBIaChJjYWNoZV93cml0ZV90b2tlbnMYBiABKAQSEAoIY29zdF91c2QYByABKAESDQoFdHVybnMYCCABKA0iNQoKUGx1Z2luQm9vaxInCgRyb3dzGAEgAygLMhkuaDcuc3ZjLnVzYWdlLlBsdWdpblVzYWdlIocBCgtQbHVnaW5Vc2FnZRILCgNkYXkYASABKAkSDgoGcGx1Z2luGAIgASgJEg0KBW1vZGVsGAMgASgJEg0KBWNhbGxzGAQgASgNEhQKDGlucHV0X3Rva2VucxgFIAEoBBIVCg1vdXRwdXRfdG9rZW5zGAYgASgEEhAKCGNvc3RfdXNkGAcgASgBIjEKCVVzYWdlQm9vaxIkCgRyb3dzGAEgAygLMhYuaDcuc3ZjLnVzYWdlLkRheVVzYWdlIg8KDUJ1ZGdldFJlcXVlc3QiMwoLQnVkZ2V0UmVwbHkSJAoGYnVkZ2V0GAEgASgLMhQuaDcuc3ZjLnVzYWdlLkJ1ZGdldCIzCgtEYXlzUmVxdWVzdBIWCglzaW5jZV9kYXkYASABKAlIAIgBAUIMCgpfc2luY2VfZGF5IjEKCURheXNSZXBseRIkCgRyb3dzGAEgAygLMhYuaDcuc3ZjLnVzYWdlLkRheVVzYWdlIjYKDlBsdWdpbnNSZXF1ZXN0EhYKCXNpbmNlX2RheRgBIAEoCUgAiAEBQgwKCl9zaW5jZV9kYXkiNwoMUGx1Z2luc1JlcGx5EicKBHJvd3MYASADKAsyGS5oNy5zdmMudXNhZ2UuUGx1Z2luVXNhZ2UigwEKEVBsdWdpbkNhbGxlZEV2ZW50Eg4KBnBsdWdpbhgBIAEoCRINCgVtb2RlbBgCIAEoCRIUCgxpbnB1dF90b2tlbnMYAyABKAQSFQoNb3V0cHV0X3Rva2VucxgEIAEoBBIVCghjb3N0X3VzZBgFIAEoAUgAiAEBQgsKCV9jb3N0X3VzZCIhChJVc2FnZUZhaWxlZERldGFpbHMSCwoDd2h5GAEgASgJMsoBCgVVc2FnZRJACgZCdWRnZXQSGy5oNy5zdmMudXNhZ2UuQnVkZ2V0UmVxdWVzdBoZLmg3LnN2Yy51c2FnZS5CdWRnZXRSZXBseRI6CgREYXlzEhkuaDcuc3ZjLnVzYWdlLkRheXNSZXF1ZXN0GhcuaDcuc3ZjLnVzYWdlLkRheXNSZXBseRJDCgdQbHVnaW5zEhwuaDcuc3ZjLnVzYWdlLlBsdWdpbnNSZXF1ZXN0GhouaDcuc3ZjLnVzYWdlLlBsdWdpbnNSZXBseWIGcHJvdG8z");
 
 /**
  * The caller's grant: caps, and tokens used where the limits keeper knows.
@@ -114,6 +114,74 @@ export const DayUsageSchema: GenMessage<DayUsage> = /*@__PURE__*/
   messageDesc(file_h7_svc_usage, 1);
 
 /**
+ * The folded form of the plugin calls log (a derived redb value).
+ *
+ * @generated from message h7.svc.usage.PluginBook
+ */
+export type PluginBook = Message<"h7.svc.usage.PluginBook"> & {
+  /**
+   * @generated from field: repeated h7.svc.usage.PluginUsage rows = 1;
+   */
+  rows: PluginUsage[];
+};
+
+/**
+ * Describes the message h7.svc.usage.PluginBook.
+ * Use `create(PluginBookSchema)` to create a new message.
+ */
+export const PluginBookSchema: GenMessage<PluginBook> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 2);
+
+/**
+ * One plugin's helper calls to one model on one day (UTC).
+ *
+ * @generated from message h7.svc.usage.PluginUsage
+ */
+export type PluginUsage = Message<"h7.svc.usage.PluginUsage"> & {
+  /**
+   * @generated from field: string day = 1;
+   */
+  day: string;
+
+  /**
+   * @generated from field: string plugin = 2;
+   */
+  plugin: string;
+
+  /**
+   * @generated from field: string model = 3;
+   */
+  model: string;
+
+  /**
+   * @generated from field: uint32 calls = 4;
+   */
+  calls: number;
+
+  /**
+   * @generated from field: uint64 input_tokens = 5;
+   */
+  inputTokens: bigint;
+
+  /**
+   * @generated from field: uint64 output_tokens = 6;
+   */
+  outputTokens: bigint;
+
+  /**
+   * @generated from field: double cost_usd = 7;
+   */
+  costUsd: number;
+};
+
+/**
+ * Describes the message h7.svc.usage.PluginUsage.
+ * Use `create(PluginUsageSchema)` to create a new message.
+ */
+export const PluginUsageSchema: GenMessage<PluginUsage> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 3);
+
+/**
  * The stored form of the usage index (a derived redb value).
  *
  * @generated from message h7.svc.usage.UsageBook
@@ -130,7 +198,7 @@ export type UsageBook = Message<"h7.svc.usage.UsageBook"> & {
  * Use `create(UsageBookSchema)` to create a new message.
  */
 export const UsageBookSchema: GenMessage<UsageBook> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 2);
+  messageDesc(file_h7_svc_usage, 4);
 
 /**
  * Arguments of `budget`.
@@ -145,7 +213,7 @@ export type BudgetRequest = Message<"h7.svc.usage.BudgetRequest"> & {
  * Use `create(BudgetRequestSchema)` to create a new message.
  */
 export const BudgetRequestSchema: GenMessage<BudgetRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 3);
+  messageDesc(file_h7_svc_usage, 5);
 
 /**
  * Reply of `budget`.
@@ -164,7 +232,7 @@ export type BudgetReply = Message<"h7.svc.usage.BudgetReply"> & {
  * Use `create(BudgetReplySchema)` to create a new message.
  */
 export const BudgetReplySchema: GenMessage<BudgetReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 4);
+  messageDesc(file_h7_svc_usage, 6);
 
 /**
  * Arguments of `days`.
@@ -183,7 +251,7 @@ export type DaysRequest = Message<"h7.svc.usage.DaysRequest"> & {
  * Use `create(DaysRequestSchema)` to create a new message.
  */
 export const DaysRequestSchema: GenMessage<DaysRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 5);
+  messageDesc(file_h7_svc_usage, 7);
 
 /**
  * Reply of `days`.
@@ -202,7 +270,84 @@ export type DaysReply = Message<"h7.svc.usage.DaysReply"> & {
  * Use `create(DaysReplySchema)` to create a new message.
  */
 export const DaysReplySchema: GenMessage<DaysReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 6);
+  messageDesc(file_h7_svc_usage, 8);
+
+/**
+ * Arguments of `plugins`.
+ *
+ * @generated from message h7.svc.usage.PluginsRequest
+ */
+export type PluginsRequest = Message<"h7.svc.usage.PluginsRequest"> & {
+  /**
+   * @generated from field: optional string since_day = 1;
+   */
+  sinceDay?: string | undefined;
+};
+
+/**
+ * Describes the message h7.svc.usage.PluginsRequest.
+ * Use `create(PluginsRequestSchema)` to create a new message.
+ */
+export const PluginsRequestSchema: GenMessage<PluginsRequest> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 9);
+
+/**
+ * Reply of `plugins`.
+ *
+ * @generated from message h7.svc.usage.PluginsReply
+ */
+export type PluginsReply = Message<"h7.svc.usage.PluginsReply"> & {
+  /**
+   * @generated from field: repeated h7.svc.usage.PluginUsage rows = 1;
+   */
+  rows: PluginUsage[];
+};
+
+/**
+ * Describes the message h7.svc.usage.PluginsReply.
+ * Use `create(PluginsReplySchema)` to create a new message.
+ */
+export const PluginsReplySchema: GenMessage<PluginsReply> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 10);
+
+/**
+ * A plugin's helper call ran (backends.complete), with the tokens it used. model is empty when the backend did not say.
+ *
+ * @generated from message h7.svc.usage.PluginCalledEvent
+ */
+export type PluginCalledEvent = Message<"h7.svc.usage.PluginCalledEvent"> & {
+  /**
+   * @generated from field: string plugin = 1;
+   */
+  plugin: string;
+
+  /**
+   * @generated from field: string model = 2;
+   */
+  model: string;
+
+  /**
+   * @generated from field: uint64 input_tokens = 3;
+   */
+  inputTokens: bigint;
+
+  /**
+   * @generated from field: uint64 output_tokens = 4;
+   */
+  outputTokens: bigint;
+
+  /**
+   * @generated from field: optional double cost_usd = 5;
+   */
+  costUsd?: number | undefined;
+};
+
+/**
+ * Describes the message h7.svc.usage.PluginCalledEvent.
+ * Use `create(PluginCalledEventSchema)` to create a new message.
+ */
+export const PluginCalledEventSchema: GenMessage<PluginCalledEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_usage, 11);
 
 /**
  * Details of `h7/usage_failed`.
@@ -221,7 +366,7 @@ export type UsageFailedDetails = Message<"h7.svc.usage.UsageFailedDetails"> & {
  * Use `create(UsageFailedDetailsSchema)` to create a new message.
  */
 export const UsageFailedDetailsSchema: GenMessage<UsageFailedDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_usage, 7);
+  messageDesc(file_h7_svc_usage, 12);
 
 /**
  * Tokens used by day and model, and what the caller's budget allows.
@@ -248,6 +393,16 @@ export const Usage: GenService<{
     methodKind: "unary";
     input: typeof DaysRequestSchema;
     output: typeof DaysReplySchema;
+  },
+  /**
+   * Plugins' helper calls by day, plugin and model from since_day (YYYY-MM-DD) on, oldest first.
+   *
+   * @generated from rpc h7.svc.usage.Usage.Plugins
+   */
+  plugins: {
+    methodKind: "unary";
+    input: typeof PluginsRequestSchema;
+    output: typeof PluginsReplySchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_h7_svc_usage, 0);
