@@ -26,6 +26,7 @@ mod proto;
 mod remote;
 mod restart;
 mod runtime;
+mod stress_admission;
 mod stress_park;
 mod supervision;
 mod timer;
