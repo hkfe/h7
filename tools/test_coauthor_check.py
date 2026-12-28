@@ -1055,12 +1055,14 @@ class DocsTest(unittest.TestCase):
         self.assertIn("continue-on-error: true", text)
         # PRs into v2 (plan-outline.md) are checked too.
         self.assertIn("branches: [staging, master, v2]", text)
-        # A read-only job of its own, apart from labelling: it runs on fork
-        # PRs and when the Label step fails.
-        job = text[text.index("\n  co-author:"):]
+        # It runs on fork PRs (only the Label step is for same-repository
+        # ones) and when the Label step fails.
+        step = text[text.index("      - name: Co-author\n"):]
+        step = step[: step.index("\n      - ", 1)]
+        self.assertIn("if: ${{ !cancelled() }}", step)
+        self.assertNotIn("head.repo.full_name", step)
+        job = text[text.index("\n  hygiene:\n"):text.index("    steps:")]
         self.assertNotIn("head.repo.full_name", job)
-        self.assertNotIn("write", job)
-        self.assertNotIn("Co-author", text[: text.index("\n  co-author:")].split("jobs:")[1])
 
     def test_ci_runs_these_tests_when_the_docs_change(self):
         spec = importlib.util.spec_from_file_location("changes", ROOT / ".github" / "scripts" / "changes.py")

@@ -63,6 +63,7 @@ struct Built {
     hosted: Vec<Arc<dyn Hosted>>,
     followers: Vec<Arc<Follower>>,
     catalog: Arc<Catalog>,
+    book: Arc<WorkspaceBook>,
 }
 
 /// What `start` registered and spawned, for `stop` to undo.
@@ -124,6 +125,7 @@ pub struct ServicesSystem {
 /// and who. Every other schema service with calls is hosted here.
 pub const HOSTED_ELSEWHERE: &[(&str, &str)] = &[
     ("commands", "the commands system, at svc/commands"),
+    ("debug", "the debug system (h7 debug's tap), at svc/debug"),
     ("plugins", "the plugins system (Plan 10), at svc/plugins"),
     ("plugin", "each plugin actor, at plugin/<name>"),
     (
@@ -330,6 +332,12 @@ impl ServicesSystem {
             .unwrap_or_default()
     }
 
+    /// The workspace book, once `parts` opened it: plugins call into the
+    /// person's workspaces through it (G6).
+    pub fn workspaces(&self) -> Option<Arc<WorkspaceBook>> {
+        self.built.get().map(|b| b.book.clone())
+    }
+
     /// The catalog service, once `parts` built it: the server offers each
     /// backend's provider through it.
     pub fn catalog(&self) -> Option<Arc<Catalog>> {
@@ -381,7 +389,12 @@ impl ServicesSystem {
         );
         let threads = h7_svc_threads::Threads::new(store.clone())
             .map_err(|e| ServerError::start("the threads service", e))?;
-        let backends = h7_backend_services::catalog(&backend_manifests()?);
+        let mut backends = h7_backend_services::catalog(&backend_manifests()?);
+        // Each entry says whether config.toml turns it on (as in 0.5).
+        let switches = crate::backend_switch::Switches::read(at.home);
+        for info in &mut backends.0.0 {
+            switches.mark(info);
+        }
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
         let mut followers = vec![search_feed.clone(), usage_feed];
@@ -415,7 +428,7 @@ impl ServicesSystem {
             None => (Arc::new(h7_svc_usage::NoBudgets), None),
         };
         let hosted: Vec<Arc<dyn Hosted>> = vec![
-            Arc::new(h7_svc_workspace::Workspace::new(book)),
+            Arc::new(h7_svc_workspace::Workspace::new(book.clone())),
             Arc::new(h7_svc_files::Files),
             Arc::new(h7_svc_exec::Exec),
             Arc::new(h7_svc_git::Git),
@@ -451,6 +464,7 @@ impl ServicesSystem {
             hosted,
             followers,
             catalog,
+            book,
         })
     }
 }
@@ -460,6 +474,11 @@ impl ServicesSystem {
 /// spec 9.3): `visible`, the thought's first words, or `off`.
 pub const THINKING_SUMMARY: &str = "thinking.summary";
 
+/// The setting for reduced motion (0.5's `motion` plugin's `reduced`, now
+/// the clients' own, spec 9.6): `"true"` holds every animation, plugin UI
+/// motion presets included, on its still frame.
+pub const MOTION_REDUCED: &str = "motion.reduced";
+
 /// The settings H7 itself offers: the ones clients read for what they draw.
 fn builtin_settings() -> Vec<cat::Option> {
     let choice = |value: &str, label: &str, help: &str| cat::Choice {
@@ -467,7 +486,7 @@ fn builtin_settings() -> Vec<cat::Option> {
         label: label.to_owned(),
         help: help.to_owned(),
     };
-    vec![cat::Option {
+    let summary = cat::Option {
         id: THINKING_SUMMARY.to_owned(),
         label: "Thinking summary".to_owned(),
         help: "What follows \"thought for 7s\" in the chat: the thought's first words, or nothing."
@@ -490,7 +509,21 @@ fn builtin_settings() -> Vec<cat::Option> {
         enabled: true,
         reason: None,
         source: "builtin".to_owned(),
-    }]
+    };
+    let reduced = cat::Option {
+        id: MOTION_REDUCED.to_owned(),
+        label: "Reduced motion".to_owned(),
+        help: "Hold every animation on its still frame: no spinners turning, no pulses, no sweeps."
+            .to_owned(),
+        kind: cat::OptionKind::Toggle as i32,
+        choices: Vec::new(),
+        value: None,
+        default: Some("false".to_owned()),
+        enabled: true,
+        reason: None,
+        source: "builtin".to_owned(),
+    };
+    vec![summary, reduced]
 }
 
 /// What H7 itself offers the catalog: the built-in commands (spec 12), in

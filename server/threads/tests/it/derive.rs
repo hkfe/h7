@@ -103,6 +103,7 @@ fn a_created_thread_gets_its_node() {
     assert_eq!(get(&m, at, "title"), Some(&Value::from("fix")));
     assert_eq!(get(&m, at, "status"), Some(&Value::from("idle")));
     assert_eq!(get(&m, at, "backend"), Some(&Value::from("claude")));
+    assert_eq!(get(&m, at, "cwd"), Some(&Value::from("/w")));
     assert_eq!(get(&m, at, "model"), Some(&Value::from("opus")));
     assert_eq!(get(&m, at, "tier"), Some(&Value::from("warm")));
     assert_eq!(get(&m, at, "updated_ms"), Some(&Value::Time(77)));
@@ -129,6 +130,7 @@ fn a_created_workflow_has_a_name_and_no_model() {
         None,
         "backend is a Thread prop only"
     );
+    assert_eq!(get(&m, at, "cwd"), None, "cwd is a Thread prop only");
 }
 
 #[test]
@@ -170,6 +172,63 @@ fn an_agent_uses_name_and_turns_add_tokens() {
         None,
         "updated_ms is a Thread prop only"
     );
+}
+
+fn turn_ended(context_tokens: u64, context_window: u64, cost_usd: Option<f64>) -> Vec<u8> {
+    let ended = json!({"record": "event", "type": "turn_ended", "status": "completed",
+        "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0, "raw": null},
+        "context_tokens": context_tokens, "context_window": context_window, "cost_usd": cost_usd, "duration_ms": 1});
+    serde_json::to_vec(&ended).unwrap()
+}
+
+#[test]
+fn a_threads_turn_end_sets_its_context_and_adds_its_cost() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let at = "h7://you/laptop/thread/1";
+    let t = a(at);
+    // (context, window, cost) -> (context_tokens, context_window, cost added in micro-dollars)
+    let cases = [
+        (
+            (46_000, 200_000, Some(0.38)),
+            (Some(46_000), Some(200_000), Some(380_000)),
+        ),
+        // No window reported: the last one known stays; no cost adds none.
+        ((12_000, 0, None), (Some(12_000), None, None)),
+        // A cost that is not a real amount adds none.
+        ((1, 100, Some(f64::NAN)), (Some(1), Some(100), None)),
+        ((1, 100, Some(-1.0)), (Some(1), Some(100), None)),
+    ];
+    for ((used, window, cost), (want_used, want_window, want_cost)) in cases {
+        let m = run(&d, &t, backend::TURN_ENDED, turn_ended(used, window, cost));
+        let u64_of = |p: &str| match get(&m, at, p) {
+            Some(Value::U64(n)) => Some(*n),
+            _ => None,
+        };
+        let added = match get(&m, at, "cost_micro_usd") {
+            Some(Value::I64(n)) => Some(*n),
+            _ => None,
+        };
+        assert_eq!(
+            (u64_of("context_tokens"), u64_of("context_window"), added),
+            (want_used, want_window, want_cost),
+            "{used} {window} {cost:?}"
+        );
+    }
+}
+
+#[test]
+fn an_agents_turn_end_sets_no_context_or_cost() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let at = "h7://you/laptop/thread/1/agent/2";
+    let m = run(
+        &d,
+        &a(at),
+        backend::TURN_ENDED,
+        turn_ended(5, 10, Some(1.0)),
+    );
+    for prop in ["context_tokens", "context_window", "cost_micro_usd"] {
+        assert_eq!(get(&m, at, prop), None, "{prop} is a Thread prop only");
+    }
 }
 
 #[test]
@@ -344,6 +403,59 @@ fn a_rename_sets_the_title_and_a_pin_sets_pinned_on_a_thread_only() {
     );
     // tree.toml gives only a Thread node `pinned`.
     assert!(run(&d, &ag, thread::PINNED, pinned).is_empty());
+}
+
+#[test]
+fn a_queue_record_sets_the_whole_queue_on_a_thread_only() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let ag = a("h7://you/laptop/thread/1/agent/2");
+    let item = |id: &str, text: &str, images: usize| pb::thread::QueueItem {
+        id: id.into(),
+        rev: 2,
+        text: text.into(),
+        hashes: vec![vec![1; 32]; images],
+        media_types: vec!["image/png".into(); images],
+    };
+    // (items, paused) -> the shown list, paused
+    let cases = [
+        (
+            vec![item("q1", "one", 0), item("q3", "two", 2)],
+            Some(true),
+            true,
+        ),
+        (vec![], None, false),
+    ];
+    for (items, paused, shown_paused) in cases {
+        let ev = pb::thread::QueueEvent {
+            items: items.clone(),
+            paused,
+            next: Some(4),
+        }
+        .encode_to_vec();
+        let m = run(&d, &t, thread::QUEUE, ev.clone());
+        let want: Vec<Value> = items
+            .iter()
+            .map(|i| {
+                let shown = pb::tree::QueuedMessage {
+                    id: i.id.clone(),
+                    rev: i.rev,
+                    text: i.text.clone(),
+                    images: u32::try_from(i.hashes.len()).unwrap(),
+                };
+                Value::Bytes(shown.encode_to_vec().into())
+            })
+            .collect();
+        assert_eq!(
+            get(&m, "h7://you/laptop/thread/1", "queued"),
+            Some(&Value::List(want))
+        );
+        assert_eq!(
+            get(&m, "h7://you/laptop/thread/1", "queue_paused"),
+            Some(&Value::Bool(shown_paused))
+        );
+        assert!(run(&d, &ag, thread::QUEUE, ev).is_empty());
+    }
 }
 
 #[test]

@@ -2,8 +2,8 @@
 [service]
 name = "Commands"
 key = "commands"
-version = "1.2.0"
-doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log, and `stop` (h7 stop). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` `server:stop`."
+version = "1.3.0"
+doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log, and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` and `update_ready` `server:stop`."
 
 [enums.Action]
 doc = "What the client does after it shows the text."
@@ -42,6 +42,13 @@ args = { if_idle = { n = 1, type = "bool" } }
 returns = {}
 requires = { tool = "server:stop" }
 errors = ["h7/command_threads_busy", "h7/command_failed"]
+
+[calls.update_ready]
+doc = "Says an update is ready (h7 update): until it stops, the server shows version as update_ready on its node's server/main, so every window can say the update switches once the threads are idle. version is 1 to 64 characters, none of them control characters. Needs `server:stop`, as h7 update then stops the server."
+args = { version = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "server:stop" }
+errors = ["h7/command_usage", "h7/command_failed"]
 
 [errors.command_unknown]
 doc = "The line names no built-in command and no plugin command."

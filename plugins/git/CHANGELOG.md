@@ -1,5 +1,13 @@
 # git
 
+## 0.6.0
+
+- Runs on H7 0.6: each thread's branch is a status segment targeted at that thread, so a window shows the branch of the thread on screen. The folder comes from the thread's first log entry; Git's status is read every 2 s.
+- A detached head shows as `detached`: the 0.6 Git service gives no commit. An operation under way (rebasing, merging) is not shown: the 0.6 status has none.
+- `●N` adds staged, unstaged and untracked files: a partly staged file counts twice on 0.6.
+- The settings are the plugin's own: a repository's `.h7/config.toml` no longer changes them.
+- The PR follower (`follow_pr`, `auto_send`) is not in this version: it comes back when plugins may run `gh` on H7 0.6.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: the segment's parts and the follower's store are typed; StyLua formatting. No change in behaviour.

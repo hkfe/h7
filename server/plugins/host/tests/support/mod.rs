@@ -16,10 +16,11 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant,
-    Kernel, KernelConfig, Kind, Letter, MsgId,
+    Kernel, KernelConfig, Kind, Letter, MsgId, WorkspaceRef,
 };
 use h7_plugins_host::actor::{Origin, PluginFactory, PluginSpec, Shared};
 use h7_plugins_host::books::{Books, PluginNotices};
+use h7_plugins_host::workspaces::WorkspaceFinder;
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::common::{Call, Event, call::Target, event};
 use h7_services_api::{registry, rt};
@@ -150,10 +151,10 @@ impl Gate<Body> for ToolGate {
         if method == "subscribe" {
             return Ok(env);
         }
-        let service = if env.to.kind() == Some("plugin") {
-            "plugin".to_string()
-        } else {
-            env.to.id().unwrap_or_default().to_string()
+        // A thread serves the thread schema at its own address (G4).
+        let service = match env.to.kind() {
+            Some(kind @ ("plugin" | "thread")) => kind.to_string(),
+            _ => env.to.id().unwrap_or_default().to_string(),
         };
         let tool = registry::method(&service, &method)
             .map(|m| m.requires.tool)
@@ -215,6 +216,8 @@ pub struct Fx {
     pub shared: Arc<Shared>,
     /// Every reply [`PROBE`] got: (cause, `pb::common::Reply` bytes).
     pub replies: Replies,
+    /// Every UI mount and accent write (spec 9.6).
+    pub ui: Arc<h7_plugins_host::testing::FakeUiSink>,
 }
 
 /// A client stand-in that reads plugin state through `plugin.invoke`.
@@ -237,6 +240,33 @@ pub fn start(names: &[&str]) -> Fx {
 }
 
 pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx {
+    start_opts(
+        names,
+        check,
+        grant_lifetime,
+        Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
+        false,
+    )
+}
+
+/// One workspace, `ws://you/laptop/proj`, at the folder `.0` (G6).
+pub struct OneWorkspace(pub PathBuf);
+
+impl WorkspaceFinder for OneWorkspace {
+    fn find(&self, path: &Path) -> Option<WorkspaceRef> {
+        path.starts_with(&self.0)
+            .then(|| "ws://you/laptop/proj".parse().unwrap())
+    }
+}
+
+/// `start` with the node's workspaces and the plugins' write consent.
+pub fn start_opts(
+    names: &[&str],
+    check: Check,
+    grant_lifetime: Duration,
+    workspaces: Arc<dyn WorkspaceFinder>,
+    write: bool,
+) -> Fx {
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let gate: Arc<dyn Gate<Body>> = match check {
         Check::AllowAll => Arc::new(AllowAll),
@@ -267,6 +297,10 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
                 manifest,
                 origin: Origin::Dev,
                 tier: "unverified",
+                consents: h7_plugins_host::workspaces::Consents {
+                    write,
+                    ..Default::default()
+                },
             },
         );
     }
@@ -277,6 +311,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         arch: "x86_64".into(),
         home: "/tmp/h7".into(),
     };
+    let ui = h7_plugins_host::testing::fake_ui_sink();
     let shared = Arc::new(Shared {
         owner: "you".into(),
         key,
@@ -291,6 +326,8 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         life: Arc::new(|_, _, _| {}),
         about,
         grant_lifetime,
+        workspaces,
+        ui: ui.clone(),
         secrets_file: None,
         settings: Arc::default(),
     });
@@ -308,6 +345,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         notices,
         shared,
         replies,
+        ui,
     }
 }
 
@@ -361,6 +399,44 @@ pub fn record(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Arc<Mutex<Vec<Vec
     seen
 }
 
+/// Each call a stand-in got, with the grant it came under.
+pub type Seen = Arc<Mutex<Vec<(Vec<u8>, Grant)>>>;
+
+/// Like [`record`], keeping each call's grant too.
+pub fn record_grants(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Seen {
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |ctx, letter| {
+        if letter.kind != Kind::Call {
+            return;
+        }
+        if let Body::Wire(b) = &letter.payload {
+            log.lock().unwrap().push((b.to_vec(), letter.grant.clone()));
+        }
+        let _ = ctx.reply(
+            &letter,
+            Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
+        );
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
+}
+
+/// The limits a grant carries, verified under the node key.
+pub fn limits_of(fx: &Fx, grant: &Grant) -> h7_identity::Limits {
+    let Grant::Token(token) = grant else {
+        panic!("no grant")
+    };
+    let mut trusted = TrustedIssuers::new();
+    trusted.trust(fx.shared.key.public());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    verify(token, &trusted, now).unwrap().effective
+}
+
 /// Stands in for a service that publishes `event`: answers a subscription
 /// to it (decision 10) with one `Kind::Event` caused by the open.
 pub fn publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
@@ -386,6 +462,48 @@ pub fn publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
                 Body::wire(ev.encode_to_vec()),
             );
         }
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
+
+/// Stands in for a service that gives up on its first subscriber of
+/// `event` (one `StreamClose` with `h7/svc_busy`, as a subscriber that fell
+/// behind gets) and answers the next subscription with one `Kind::Event`.
+pub fn busy_then_publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
+    let opens = Arc::new(Mutex::new(0u32));
+    let f: Handler = Arc::new(move |ctx, letter| {
+        let Body::Wire(b) = &letter.payload else {
+            return;
+        };
+        let Ok(call) = Call::decode(b.as_ref()) else {
+            return;
+        };
+        if letter.kind != Kind::StreamOpen
+            || call.target != Some(Target::Method("subscribe".into()))
+            || call.args != event.as_bytes()
+        {
+            return;
+        }
+        let first = {
+            let mut n = opens.lock().unwrap();
+            *n += 1;
+            *n == 1
+        };
+        let (kind, payload) = if first {
+            let busy = rt::ServiceError::new("h7/svc_busy", "fell behind", "subscribe again");
+            (
+                Kind::StreamClose,
+                rt::stream_close(Some(busy)).encode_to_vec(),
+            )
+        } else {
+            let ev = Event {
+                name: Some(event::Name::Event(event.into())),
+                body: body.clone(),
+            };
+            (Kind::Event, ev.encode_to_vec())
+        };
+        let _ = ctx.follow(letter.from.clone(), kind, letter.id, Body::wire(payload));
     });
     let at: Address = at.parse().unwrap();
     kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
@@ -567,6 +685,8 @@ pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: Restar
         subs: subs.clone(),
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
+        workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
+        ui: Arc::new(h7_plugins_host::ui::NoUi),
     };
     let host = PluginHost::start(&kernel, cfg).await.unwrap();
     Host {

@@ -50,9 +50,12 @@ use crate::books::{Books, PluginNotices};
 use crate::catalog;
 use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest};
-use crate::packages::install::{InstallError, Installer};
+use crate::packages::install::{
+    EXEC, EXEC_RUN, GIT, GIT_REMOTE, InstallError, Installer, WORKSPACE, WRITE,
+};
 use crate::packages::keys::Keys;
 use crate::packages::{Source, lockfile};
+use crate::workspaces::{Consents, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
 pub const MANIFEST_INVALID: Code = Code::new("h7/manifest_invalid");
@@ -104,6 +107,12 @@ pub struct PluginHostConfig {
     pub policy: RestartPolicy,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// The node's workspace book: plugins read in the person's
+    /// workspaces, and write with consent (G6).
+    pub workspaces: Arc<dyn WorkspaceFinder>,
+    /// Where the plugins' UI mounts and accents go: the state tree's
+    /// ephemeral nodes (spec 9.6).
+    pub ui: Arc<dyn crate::ui::UiSink>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +397,8 @@ impl PluginHost {
             life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
+            workspaces: Arc::clone(&cfg.workspaces),
+            ui: Arc::clone(&cfg.ui),
             secrets_file: Some(cfg.home.join("secrets.toml")),
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
         });
@@ -488,9 +499,16 @@ impl PluginHost {
             .ok_or_else(|| HostError::Unknown(name.to_string()))?;
         let addr = s.plugin_addr(name)?;
         let kernel = s.kernel()?;
+        // The lock again: the person may have taken their consents back.
+        let consents = match origin {
+            Origin::Registry => tiers_of(&s.home)
+                .get(name)
+                .map_or_else(Consents::default, |(_, c)| *c),
+            _ => Consents::default(),
+        };
         let fresh = {
             let dir = dir.clone();
-            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier))
+            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, consents))
                 .await
                 .map_err(std::io::Error::other)?
         };
@@ -621,9 +639,14 @@ impl PluginHost {
                 continue;
             }
             let dir = s.home.join("plugins").join(name);
-            let tier = tiers.get(name).copied().unwrap_or(UNVERIFIED);
-            let fresh =
-                tokio::task::spawn_blocking(move || read_one(&dir, Origin::Registry, tier)).await;
+            let (tier, consents) = tiers
+                .get(name)
+                .copied()
+                .unwrap_or((UNVERIFIED, Consents::default()));
+            let fresh = tokio::task::spawn_blocking(move || {
+                read_one(&dir, Origin::Registry, tier, consents)
+            })
+            .await;
             let fresh = match fresh {
                 Ok(f) => f.and_then(|spec| renamed(name, spec)),
                 Err(e) => {
@@ -651,6 +674,22 @@ impl PluginHost {
                 tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
             }
         }
+    }
+
+    /// Takes back what the person let an installed plugin do: change
+    /// files in their workspaces (G6), run commands, fetch from git
+    /// remotes. It holds until a `reload`, which reads the lock again and
+    /// makes its next workspace grants read-only, with no consent tool.
+    pub(crate) async fn take_write(&self, name: &str) -> Result<(), InstallError> {
+        let (state, who) = (Arc::clone(&self.0), name.to_string());
+        tokio::task::spawn_blocking(move || state.installer.read_only(&who))
+            .await
+            .unwrap_or_else(|e| {
+                Err(InstallError::Failed {
+                    name: name.to_string(),
+                    why: e.to_string(),
+                })
+            })
     }
 
     /// Removes an installed plugin: out of the specs, parked, then its
@@ -861,7 +900,9 @@ struct Found {
 const UNVERIFIED: &str = "unverified";
 
 /// The tier of each installed plugin, from its lock entry.
-fn tiers_of(home: &Path) -> BTreeMap<String, &'static str> {
+/// Each installed plugin's tier, and whether the person let it change
+/// files in their workspaces (G6), from the lock.
+fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Consents)> {
     let lock = match lockfile::read(home) {
         Ok(lock) => lock,
         Err(e) => {
@@ -878,7 +919,14 @@ fn tiers_of(home: &Path) -> BTreeMap<String, &'static str> {
                 Some("community") => "community",
                 _ => UNVERIFIED,
             };
-            (name.clone(), tier)
+            let is =
+                |key: &str, value: &str| e.other.get(key).and_then(|v| v.as_str()) == Some(value);
+            let consents = Consents {
+                write: is(WORKSPACE, WRITE),
+                exec: is(EXEC, EXEC_RUN),
+                git: is(GIT, GIT_REMOTE),
+            };
+            (name.clone(), (tier, consents))
         })
         .collect()
 }
@@ -922,11 +970,25 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     };
     for dir in installed_dirs(home)? {
         let folder = folder_name(&dir);
-        let tier = tiers.get(&folder).copied().unwrap_or(UNVERIFIED);
-        put(read_one(&dir, Origin::Registry, tier));
+        let (tier, consents) = tiers
+            .get(&folder)
+            .copied()
+            .unwrap_or((UNVERIFIED, Consents::default()));
+        // Consent is the lock entry's, so it holds only for the plugin
+        // that entry names: a folder whose manifest names another plugin
+        // reads only.
+        put(
+            read_one(&dir, Origin::Registry, tier, consents).map(|mut spec| {
+                if spec.name != folder {
+                    spec.consents = Consents::default();
+                }
+                spec
+            }),
+        );
     }
+    // A dev plugin was never installed, so never consented to: it reads.
     for dir in dev {
-        put(read_one(dir, Origin::Dev, UNVERIFIED));
+        put(read_one(dir, Origin::Dev, UNVERIFIED, Consents::default()));
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
@@ -984,7 +1046,12 @@ fn folder_name(dir: &Path) -> String {
 
 /// One plugin folder: its spec, or why it is broken (boxed: a `Broken`
 /// is far larger than the usual error).
-fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec, Box<Broken>> {
+fn read_one(
+    dir: &Path,
+    origin: Origin,
+    tier: &'static str,
+    consents: Consents,
+) -> Result<PluginSpec, Box<Broken>> {
     let broken = |name: String, version: String, code: Code, message: String| {
         Box::new(Broken {
             name,
@@ -1031,6 +1098,7 @@ fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec
         manifest: m,
         origin,
         tier,
+        consents,
     };
     if let Err(e) = load_of(&spec) {
         return Err(broken(

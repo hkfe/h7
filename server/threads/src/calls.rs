@@ -1,8 +1,10 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
-//! at its own address over the wire: `send`, `steer`, `interrupt`,
-//! `approve`, `answer_question`, `rename`, `pin` and `fork`. The Warden has
-//! checked each call's tool (`thread:send`, `thread:control`, ...) before
-//! it gets here. Prompt replies keep their own path (`approve.rs`).
+//! at its own address over the wire: `init`, `send`, `steer`,
+//! `interrupt`, `approve`, `answer_question`, `close`, `rename`, `pin`,
+//! `fork` and the send queue's `queue_edit`, `queue_withdraw`,
+//! `queue_move` and `queue_send_now` (`queue.rs`). The Warden has checked
+//! each call's tool (`thread:init`, `thread:send`, `thread:control`, ...)
+//! before it gets here. Prompt replies keep their own path (`approve.rs`).
 
 use std::collections::BTreeMap;
 
@@ -16,25 +18,34 @@ use h7_services_api::{pb, rt};
 use prost::Message;
 
 use crate::ThreadError;
-use crate::actor::ThreadActor;
+use crate::actor::{Delivery, ThreadActor};
 use crate::approve::{ALLOW, DENY, Said};
 use crate::codes;
+use crate::grants::now_secs;
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
+use crate::queue::{Queue, QueueRefusal};
+use crate::signals::TierEvent;
 
 /// Most characters of a title; a longer one is cut.
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 8] = [
+const SERVED: [&str; 14] = [
+    "init",
     "send",
     "steer",
     "interrupt",
     "approve",
     "answer_question",
+    "close",
     "rename",
     "pin",
     "fork",
+    "queue_edit",
+    "queue_withdraw",
+    "queue_move",
+    "queue_send_now",
 ];
 
 /// The media type of an image a client sent, from its first bytes: the
@@ -159,6 +170,10 @@ impl ThreadActor {
         };
         let args = call.args.as_slice();
         match method.as_str() {
+            "init" => match pb::thread::InitRequest::decode(args) {
+                Ok(req) => self.init_call(ctx, letter, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
             "send" => match pb::thread::SendRequest::decode(args) {
                 Ok(req) => self.send_call(ctx, letter, req).await,
                 Err(e) => Ok(bad_request(e)),
@@ -167,7 +182,11 @@ impl ThreadActor {
                 Ok(req) => self.steer_call(ctx, letter, req.text).await,
                 Err(e) => Ok(bad_request(e)),
             },
-            "interrupt" => Ok(self.interrupt_call(letter).await),
+            "interrupt" => self.interrupt_call(ctx, letter).await,
+            "close" => match pb::thread::CloseRequest::decode(args) {
+                Ok(req) => self.close_call(ctx, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
             "approve" => match pb::thread::ApproveRequest::decode(args) {
                 Ok(req) => self.approve_call(ctx, letter, req).await,
                 Err(e) => Ok(bad_request(e)),
@@ -188,12 +207,129 @@ impl ThreadActor {
                 Ok(req) => Ok(self.fork(ctx, letter, req)),
                 Err(e) => Ok(bad_request(e)),
             },
+            "queue_edit" => match pb::thread::QueueEditRequest::decode(args) {
+                Ok(req) => {
+                    let mut rev = 0;
+                    let r = self
+                        .queue_change(ctx, &req.id, |q| {
+                            rev = q.edit(&req.id, req.rev, req.text)?;
+                            Ok(())
+                        })
+                        .await?;
+                    Ok(r.unwrap_or_else(|| ok(pb::thread::QueueEditReply { rev }.encode_to_vec())))
+                }
+                Err(e) => Ok(bad_request(e)),
+            },
+            "queue_withdraw" => match pb::thread::QueueWithdrawRequest::decode(args) {
+                Ok(req) => {
+                    let r = self
+                        .queue_change(ctx, &req.id, |q| q.withdraw(&req.id, req.rev).map(|_| ()))
+                        .await?;
+                    Ok(r.unwrap_or_else(|| ok(pb::thread::QueueWithdrawReply {}.encode_to_vec())))
+                }
+                Err(e) => Ok(bad_request(e)),
+            },
+            "queue_move" => match pb::thread::QueueMoveRequest::decode(args) {
+                Ok(req) => {
+                    let to = usize::try_from(req.to).unwrap_or(usize::MAX);
+                    let r = self
+                        .queue_change(ctx, &req.id, |q| q.move_to(&req.id, req.rev, to))
+                        .await?;
+                    Ok(r.unwrap_or_else(|| ok(pb::thread::QueueMoveReply {}.encode_to_vec())))
+                }
+                Err(e) => Ok(bad_request(e)),
+            },
+            "queue_send_now" => match pb::thread::QueueSendNowRequest::decode(args) {
+                Ok(req) => self.queue_send_now(ctx, letter, &req.id, req.rev).await,
+                Err(e) => Ok(bad_request(e)),
+            },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),
         }
     }
 
-    /// `thread.send`: logs the message, starts a turn or queues behind the
-    /// running one, and answers with the message's entry.
+    /// `thread.init`: creates the thread, for the threads service
+    /// (`threads.create`), which alone holds `thread:init` and names who
+    /// asked and that caller's verified limits. The thread's grant is no
+    /// looser than those limits (spec 8). A child or a fork is made with
+    /// `spawn_agent` and `fork`, not here.
+    async fn init_call(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        req: pb::thread::InitRequest,
+    ) -> Result<Option<Body>, ActorFault> {
+        let threads = self.me.node_address().child("svc", "threads");
+        if threads.ok().as_ref() != Some(&letter.from) {
+            return Ok(failed(coded(&ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what: "only the threads service creates a thread",
+            })));
+        }
+        if self.state.created.is_some() {
+            return Ok(failed(coded(&ThreadError::Exists {
+                addr: self.me.clone(),
+            })));
+        }
+        if ThreadKind::of(&self.me) != Some(ThreadKind::Thread) || self.me.depth() != 1 {
+            return Ok(bad_argument(
+                "init creates a top-level thread only",
+                "start a child with spawn_agent, or fork a thread",
+            ));
+        }
+        if req.parent.is_some() || req.forked_from.is_some() || req.from_seq.is_some() {
+            return Ok(bad_argument(
+                "init does not make a child or a fork",
+                "start a child with spawn_agent, or fork a thread",
+            ));
+        }
+        let Ok(mut limits) = serde_json::from_str::<h7_identity::Limits>(&req.creator_limits)
+        else {
+            return Ok(bad_argument(
+                "creator_limits are not the creator's limits",
+                "create the thread through threads.create",
+            ));
+        };
+        if limits.owner != self.me.owner() {
+            return Ok(failed(coded(&ThreadError::Wider {
+                addr: self.me.clone(),
+                why: "the creator's limits are another owner's",
+            })));
+        }
+        if req.backend.trim().is_empty() || req.cwd.trim().is_empty() {
+            return Ok(bad_argument(
+                "a thread needs a backend and a folder",
+                "name the backend and the folder",
+            ));
+        }
+        // The grant is minted again from the logged chain at every wake:
+        // it lives as long as a thread's own root grant, never wider.
+        limits.expires_at = crate::grants::root_expiry(now_secs());
+        let create = CreateThread {
+            kind: ThreadKind::Thread,
+            title: req.title.as_deref().map(clean_title).unwrap_or_default(),
+            backend: req.backend,
+            model: req.model.filter(|m| !m.trim().is_empty()),
+            mode: None,
+            cwd: std::path::PathBuf::from(req.cwd),
+            background: false,
+            mirrored: false,
+            chain: vec![limits],
+        };
+        Ok(match self.log_created(ctx, create, None, None).await? {
+            ThreadReply::Created { .. } => ok(pb::thread::InitReply {}.encode_to_vec()),
+            ThreadReply::Failed { code, message } => {
+                failed(rt::ServiceError::new(code, message, codes::next_step(code)))
+            }
+            _ => failed(coded(&ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what: "the create gave no answer",
+            })),
+        })
+    }
+
+    /// `thread.send`: starts a turn, or queues behind the running one (or
+    /// behind older queued messages). The reply names the message's entry
+    /// when it went at once, its queue item when it waits.
     async fn send_call(
         &mut self,
         ctx: &Ctx,
@@ -217,14 +353,18 @@ impl ThreadActor {
             text: req.text,
             images,
         };
-        Ok(match self.say_call(ctx, letter, say).await? {
-            Ok(seq) => ok(pb::thread::SendReply { seq }.encode_to_vec()),
-            Err(refused) => refused,
-        })
+        if let Some(refused) = self.check_message(&say) {
+            return Ok(refused);
+        }
+        let delivery = self.say(ctx, say, letter.id).await?;
+        Ok(self.delivered(delivery, |seq, queued| {
+            pb::thread::SendReply { seq, queued }.encode_to_vec()
+        }))
     }
 
-    /// `thread.steer`: a message without images. Backends read one sent
-    /// during a turn as soon as they can.
+    /// `thread.steer`: text for the running turn. It skips the queue and
+    /// goes to the session at once, as 0.5's steer did; with no turn
+    /// running it starts one.
     async fn steer_call(
         &mut self,
         ctx: &Ctx,
@@ -235,48 +375,101 @@ impl ThreadActor {
             text,
             images: Vec::new(),
         };
-        Ok(match self.say_call(ctx, letter, say).await? {
-            Ok(_) => ok(pb::thread::SteerReply {}.encode_to_vec()),
-            Err(refused) => refused,
-        })
+        if let Some(refused) = self.check_message(&say) {
+            return Ok(refused);
+        }
+        let delivery = match self.say_checks() {
+            Some(refused) => Delivery::Refused(refused),
+            None => match self.send_say(ctx, say, letter.id).await? {
+                reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
+                _ => Delivery::Sent { seq: self.sent_seq },
+            },
+        };
+        Ok(self.delivered(delivery, |_, _| pb::thread::SteerReply {}.encode_to_vec()))
     }
 
-    /// A person's message: its entry's seq, or the refusal to answer with.
-    async fn say_call(
+    /// An empty message is refused before anything is logged.
+    fn check_message(&self, say: &Say) -> Option<Option<Body>> {
+        if say.text.trim().is_empty() && say.images.is_empty() {
+            return Some(bad_argument("the message is empty", "write a message"));
+        }
+        None
+    }
+
+    /// The answer to a `send` or `steer` (`reply` builds the ok bytes from
+    /// the entry's seq and the queue item's id).
+    fn delivered(
+        &self,
+        delivery: Delivery,
+        reply: impl FnOnce(u64, Option<String>) -> Vec<u8>,
+    ) -> Option<Body> {
+        let bytes = match delivery {
+            Delivery::Sent { seq } => reply(seq, None),
+            Delivery::Queued { id } => reply(0, Some(id)),
+            Delivery::Refused(ThreadReply::Failed { code, message }) => {
+                return failed(rt::ServiceError::new(code, message, codes::next_step(code)));
+            }
+            Delivery::Refused(_) => reply(0, None),
+        };
+        self.deps.tiers.tier(TierEvent::Active {
+            thread: self.me.clone(),
+        });
+        ok(bytes)
+    }
+
+    /// `thread.interrupt`: pauses the queue and stops the running turn;
+    /// with no turn, nothing more.
+    async fn interrupt_call(
         &mut self,
         ctx: &Ctx,
         letter: &Letter,
-        say: Say,
-    ) -> Result<Result<u64, Option<Body>>, ActorFault> {
-        if say.text.trim().is_empty() && say.images.is_empty() {
-            return Ok(Err(bad_argument("the message is empty", "write a message")));
-        }
-        let (reply, seq) = self.on_person_say(ctx, say, letter.id).await?;
-        Ok(match reply {
-            ThreadReply::Failed { code, message } => Err(failed(rt::ServiceError::new(
-                code,
-                message,
-                codes::next_step(code),
-            ))),
-            _ => Ok(seq),
-        })
-    }
-
-    /// `thread.interrupt`: stops the running turn; with none, nothing.
-    async fn interrupt_call(&mut self, letter: &Letter) -> Option<Body> {
+    ) -> Result<Option<Body>, ActorFault> {
         if self.state.created.is_none() {
-            return self.not_created();
+            return Ok(self.not_created());
         }
+        self.pause_queue(ctx).await?;
         if let Some(hot) = &self.hot
             && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
         {
-            return failed(coded(&ThreadError::Session {
+            return Ok(failed(coded(&ThreadError::Session {
                 addr: self.me.clone(),
                 code: e.code(),
                 source: ThreadError::source_of(e),
-            }));
+            })));
         }
-        ok(pb::thread::InterruptReply {}.encode_to_vec())
+        Ok(ok(pb::thread::InterruptReply {}.encode_to_vec()))
+    }
+
+    /// `thread.close`: ends the thread's session as 0.5's `session.close`
+    /// did. The backend stops (its session is kept, warm), open asks are
+    /// withdrawn, the queue pauses and keeps its messages, and
+    /// `thread.closed` is logged. The thread stays listed with its log; a
+    /// later `send` continues it, as reopening a closed chat did in 0.5.
+    async fn close_call(
+        &mut self,
+        ctx: &Ctx,
+        req: pb::thread::CloseRequest,
+    ) -> Result<Option<Body>, ActorFault> {
+        let Some(created) = &self.state.created else {
+            return Ok(self.not_created());
+        };
+        if created.mirrored {
+            return Ok(failed(coded(&ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what: "a mirrored subagent ends with its parent's CLI",
+            })));
+        }
+        self.pause_queue(ctx).await?;
+        self.cool(ctx, "closed").await?;
+        let reason = req
+            .reason
+            .as_deref()
+            .map(clean_title)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "closed".to_owned());
+        let ev = pb::thread::ClosedEvent { reason };
+        self.append(ctx, tk::CLOSED, ev.encode_to_vec()).await?;
+        Ok(ok(pb::thread::CloseReply {}.encode_to_vec()))
     }
 
     fn no_request(request_id: String) -> Option<Body> {
@@ -403,6 +596,56 @@ impl ThreadActor {
             self.append(ctx, tk::RENAMED, ev.encode_to_vec()).await?;
         }
         Ok(ok(pb::thread::RenameReply {}.encode_to_vec()))
+    }
+
+    /// Applies one queue call and logs the queue: `None` when it was
+    /// done, else the refusal to answer with.
+    async fn queue_change(
+        &mut self,
+        ctx: &Ctx,
+        id: &str,
+        change: impl FnOnce(&mut Queue) -> Result<(), QueueRefusal>,
+    ) -> Result<Option<Option<Body>>, ActorFault> {
+        if self.state.created.is_none() {
+            return Ok(Some(self.not_created()));
+        }
+        let mut queue = self.state.queue.clone();
+        if change(&mut queue).is_err() {
+            return Ok(Some(self.queue_changed(id)));
+        }
+        self.log_queue(ctx, queue).await?;
+        Ok(None)
+    }
+
+    fn queue_changed(&self, id: &str) -> Option<Body> {
+        failed(rt::ServiceError::from(SvcError::ThreadQueueChanged {
+            thread: self.me.to_string(),
+            id: id.to_owned(),
+        }))
+    }
+
+    /// `thread.queue_send_now`: the message goes first and the queue goes
+    /// on; with no turn running it is sent at once.
+    async fn queue_send_now(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        id: &str,
+        rev: u64,
+    ) -> Result<Option<Body>, ActorFault> {
+        if let Some(refused) = self.queue_change(ctx, id, |q| q.send_now(id, rev)).await? {
+            return Ok(refused);
+        }
+        if !self.asked
+            && let ThreadReply::Failed { code, message } = self.send_next(ctx, letter.id).await?
+        {
+            return Ok(failed(rt::ServiceError::new(
+                code,
+                message,
+                codes::next_step(code),
+            )));
+        }
+        Ok(ok(pb::thread::QueueSendNowReply {}.encode_to_vec()))
     }
 
     /// `thread.pin`: logs `thread.pinned` when it changes.

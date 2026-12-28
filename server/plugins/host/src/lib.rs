@@ -5,6 +5,7 @@
 pub mod actor;
 pub mod books;
 pub mod catalog;
+pub mod clock;
 pub mod consent;
 pub mod derive;
 pub mod grant;
@@ -17,3 +18,7 @@ pub mod pump;
 pub mod secrets;
 pub mod service;
 pub mod settings;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod ui;
+pub mod workspaces;

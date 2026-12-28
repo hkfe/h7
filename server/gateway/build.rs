@@ -10,9 +10,9 @@ use h7_services_gen::model::Visibility;
 use h7_services_gen::types::{Scalar, TypeRef};
 
 /// Node types that are live session state, never logged (decision 5):
-/// presence, and plugin UI mounts and accents (spec 9.6), which the
-/// plugin host writes.
-const EPHEMERAL: [&str; 3] = ["Presence", "Mount", "Accent"];
+/// presence, plugin UI mounts and accents (spec 9.6), which the plugin
+/// host writes, and the server's ready update.
+const EPHEMERAL: [&str; 4] = ["Presence", "Mount", "Accent", "Server"];
 
 fn kind_of(ir: &Ir, ty: &TypeRef) -> &'static str {
     match ty {

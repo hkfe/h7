@@ -4,7 +4,10 @@
 
 local M = {}
 
---- What autotitle keeps per chat (store "titles", thread scope, version 1).
+--- One line of the chat: "user" (your message) or "text" (the agent's).
+export type Entry = { Type: string, Text: string }
+
+--- What autotitle knows of a chat.
 export type State = {
 	--- The title it gave; "" before the first.
 	title: string,
@@ -17,7 +20,7 @@ export type State = {
 	--- True once you named the chat yourself: it stops.
 	off: boolean,
 	--- The chat's first exchange as M.first wrote it; "" until the first
-	--- title. Kept because a long chat's transcript read drops it.
+	--- title. Kept because only the newest lines are kept.
 	first: string?,
 }
 

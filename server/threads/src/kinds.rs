@@ -12,7 +12,12 @@ pub mod thread {
     pub const IMAGES: &str = "thread.images";
     pub const RENAMED: &str = "thread.renamed";
     pub const PINNED: &str = "thread.pinned";
-    pub const ALL: [&str; 9] = [
+    pub const QUEUE: &str = "thread.queue";
+    /// `thread.close` (its session ended). Not in [`ALL`]: no deriver
+    /// reads it, and the state needs nothing from it (a later message
+    /// continues the thread).
+    pub const CLOSED: &str = "thread.closed";
+    pub const ALL: [&str; 10] = [
         CREATED,
         TITLED,
         TIER,
@@ -22,6 +27,7 @@ pub mod thread {
         IMAGES,
         RENAMED,
         PINNED,
+        QUEUE,
     ];
 }
 

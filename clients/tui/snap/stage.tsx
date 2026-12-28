@@ -13,6 +13,7 @@ import { FakeGateway } from "@h7/client/testing"
 import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 
+import { withView } from "../mock/view"
 import { SdkServer } from "../src/connection/sdk/server"
 import { char } from "../src/input/key"
 import { App } from "../src/state/app"
@@ -75,8 +76,9 @@ export async function play(scene: Scene): Promise<string> {
 export async function playFrames(scene: Scene): Promise<Frame[]> {
   const gw = await FakeGateway.create(Address.parse(NODE))
   const client = await fakeClient(gw)
-  const ports = { ...fakePorts([]), listChats: async () => CHATS }
-  const server = new SdkServer(client, ports, decoders)
+  const chats = scene.chats ?? CHATS
+  const ports = { ...fakePorts([]), listChats: async () => chats }
+  const server = new SdkServer(client, ports, decoders, { home: HOME })
   let clock = BASE
   const app = new App(server, { cwd: CWD, home: HOME, version: "0.0.0", now: () => clock, random: () => 0, clipboard: async () => undefined, clipboardText: async () => undefined })
   // The scene's size from the start, as a real window's.
@@ -107,7 +109,8 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
         app.changed()
       },
       say: (...events) => {
-        for (const e of events) say(gw, e, THREAD)
+        // As the server logs them: a tool call or an approval with its view (thread 1.1).
+        for (const e of events) say(gw, e.kind === "limits" ? e : withView(e, CWD), THREAD)
       },
       set: (node, type, prop, value) => gw.set(node, type, prop, value, node.startsWith(THREAD) ? THREAD : undefined),
       until,
@@ -121,7 +124,7 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
         taken.push({ suffix: `.${label}`, text: writeSnap(scene.name, await settle(setup!, app), scene.mask ?? []) })
       },
     }
-    await until(() => app.recent.length === CHATS.length, "the recent chats")
+    await until(() => app.recent.length > 0, "the recent chats")
     await scene.play(stage)
     return [{ suffix: "", text: writeSnap(scene.name, await settle(setup, app), scene.mask ?? []) }, ...taken]
   } finally {

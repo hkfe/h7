@@ -193,6 +193,8 @@ folder = 1
 folder = "string"
 
 [messages."h7.svc.backends.BackendInfo".live]
+enabled = 12
+experimental = 13
 fork = 4
 id = 1
 images = 7
@@ -204,10 +206,13 @@ name = 2
 resume = 5
 steer = 8
 subagents = 6
+why = 14
 
 [messages."h7.svc.backends.BackendInfo".retired]
 
 [messages."h7.svc.backends.BackendInfo".types]
+enabled = "bool?"
+experimental = "bool?"
 fork = "bool"
 id = "string"
 images = "bool"
@@ -219,6 +224,7 @@ name = "string"
 resume = "bool"
 steer = "bool"
 subagents = "string"
+why = "string?"
 
 [messages."h7.svc.backends.BackendsNoHelperDetails".live]
 why = 1
@@ -856,6 +862,18 @@ if_idle = 1
 [messages."h7.svc.commands.StopRequest".types]
 if_idle = "bool"
 
+[messages."h7.svc.commands.UpdateReadyReply".live]
+
+[messages."h7.svc.commands.UpdateReadyReply".retired]
+
+[messages."h7.svc.commands.UpdateReadyRequest".live]
+version = 1
+
+[messages."h7.svc.commands.UpdateReadyRequest".retired]
+
+[messages."h7.svc.commands.UpdateReadyRequest".types]
+version = "string"
+
 [messages."h7.svc.config.ConfigBadSettingsDetails".live]
 why = 1
 
@@ -918,6 +936,7 @@ log_files = 9
 log_size_mb = 8
 mailbox = 3
 plugin_agents = 6
+process_pool = 10
 sync_window_ms = 7
 warm_threads = 2
 
@@ -931,6 +950,7 @@ log_files = "u32"
 log_size_mb = "u32"
 mailbox = "u32"
 plugin_agents = "u32"
+process_pool = "u32?"
 sync_window_ms = "u32"
 warm_threads = "u32"
 
@@ -981,6 +1001,108 @@ values_toml = 2
 plugin = "string"
 rev = "string"
 values_toml = "string"
+
+[messages."h7.svc.debug.ClientsReply".live]
+clients = 1
+
+[messages."h7.svc.debug.ClientsReply".retired]
+
+[messages."h7.svc.debug.ClientsReply".types]
+clients = "list<LinkedClient>"
+
+[messages."h7.svc.debug.ClientsRequest".live]
+
+[messages."h7.svc.debug.ClientsRequest".retired]
+
+[messages."h7.svc.debug.LinkedClient".live]
+address = 1
+features = 4
+kind = 2
+link = 5
+since = 6
+version = 3
+
+[messages."h7.svc.debug.LinkedClient".retired]
+
+[messages."h7.svc.debug.LinkedClient".types]
+address = "address"
+features = "list<string>"
+kind = "string"
+link = "u64?"
+since = "time?"
+version = "u32"
+
+[messages."h7.svc.debug.Record".live]
+at = 1
+body = 5
+client = 3
+kind = 2
+link = 6
+name = 4
+thread = 7
+
+[messages."h7.svc.debug.Record".retired]
+
+[messages."h7.svc.debug.Record".types]
+at = "time"
+body = "string"
+client = "string"
+kind = "string"
+link = "u64?"
+name = "string"
+thread = "address?"
+
+[messages."h7.svc.debug.ServerInfo".live]
+home = 4
+node = 5
+pid = 2
+started = 3
+tappers = 6
+version = 1
+
+[messages."h7.svc.debug.ServerInfo".retired]
+
+[messages."h7.svc.debug.ServerInfo".types]
+home = "string"
+node = "address"
+pid = "u32"
+started = "time"
+tappers = "list<string>"
+version = "string"
+
+[messages."h7.svc.debug.StateReply".live]
+clients = 2
+server = 1
+
+[messages."h7.svc.debug.StateReply".retired]
+
+[messages."h7.svc.debug.StateReply".types]
+clients = "list<LinkedClient>"
+server = "ServerInfo"
+
+[messages."h7.svc.debug.StateRequest".live]
+
+[messages."h7.svc.debug.StateRequest".retired]
+
+[messages."h7.svc.debug.TapReply".live]
+record = 1
+
+[messages."h7.svc.debug.TapReply".retired]
+
+[messages."h7.svc.debug.TapReply".types]
+record = "Record"
+
+[messages."h7.svc.debug.TapRequest".live]
+include_self = 2
+kinds = 3
+logs = 1
+
+[messages."h7.svc.debug.TapRequest".retired]
+
+[messages."h7.svc.debug.TapRequest".types]
+include_self = "bool?"
+kinds = "list<string>"
+logs = "bool"
 
 [messages."h7.svc.exec.ExecNotAllowedDetails".live]
 program = 1
@@ -2019,6 +2141,7 @@ body = 3
 headers = 2
 status = 1
 truncated = 4
+url = 5
 
 [messages."h7.svc.net.RequestReply".retired]
 
@@ -2027,6 +2150,7 @@ body = "bytes"
 headers = "list<Header>"
 status = "u32"
 truncated = "bool"
+url = "string?"
 
 [messages."h7.svc.net.RequestRequest".live]
 body = 4
@@ -2410,6 +2534,7 @@ name = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2421,6 +2546,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2430,6 +2556,7 @@ title = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2441,6 +2568,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2632,6 +2760,18 @@ runs = "string"
 status = "string"
 version = "string"
 
+[messages."h7.svc.plugins.ReadOnlyReply".live]
+
+[messages."h7.svc.plugins.ReadOnlyReply".retired]
+
+[messages."h7.svc.plugins.ReadOnlyRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.ReadOnlyRequest".retired]
+
+[messages."h7.svc.plugins.ReadOnlyRequest".types]
+name = "string"
+
 [messages."h7.svc.plugins.ReloadReply".live]
 
 [messages."h7.svc.plugins.ReloadReply".retired]
@@ -2742,6 +2882,7 @@ key = 4
 label = 10
 language = 12
 legend = 26
+motion = 30
 multiline = 22
 on = 19
 options = 28
@@ -2775,6 +2916,7 @@ key = "string"
 label = "string"
 language = "string"
 legend = "list<UiItem>"
+motion = "UiMotion?"
 multiline = "bool"
 on = "bool"
 options = "list<string>"
@@ -3245,6 +3387,7 @@ input_json = 3
 request_id = 1
 tool = 2
 tool_use_id = 4
+view = 5
 
 [messages."h7.svc.thread.ApprovalNeededEvent".retired]
 
@@ -3253,6 +3396,7 @@ input_json = "string"
 request_id = "string"
 tool = "string"
 tool_use_id = "string?"
+view = "ToolView?"
 
 [messages."h7.svc.thread.ApproveReply".live]
 
@@ -3620,6 +3764,98 @@ label = 1
 description = "string"
 label = "string"
 
+[messages."h7.svc.thread.QueueEditReply".live]
+rev = 1
+
+[messages."h7.svc.thread.QueueEditReply".retired]
+
+[messages."h7.svc.thread.QueueEditReply".types]
+rev = "u64"
+
+[messages."h7.svc.thread.QueueEditRequest".live]
+id = 1
+rev = 2
+text = 3
+
+[messages."h7.svc.thread.QueueEditRequest".retired]
+
+[messages."h7.svc.thread.QueueEditRequest".types]
+id = "string"
+rev = "u64"
+text = "string"
+
+[messages."h7.svc.thread.QueueEvent".live]
+items = 1
+next = 3
+paused = 2
+
+[messages."h7.svc.thread.QueueEvent".retired]
+
+[messages."h7.svc.thread.QueueEvent".types]
+items = "list<QueueItem>"
+next = "u64?"
+paused = "bool?"
+
+[messages."h7.svc.thread.QueueItem".live]
+hashes = 4
+id = 1
+media_types = 5
+rev = 2
+text = 3
+
+[messages."h7.svc.thread.QueueItem".retired]
+
+[messages."h7.svc.thread.QueueItem".types]
+hashes = "list<bytes>"
+id = "string"
+media_types = "list<string>"
+rev = "u64"
+text = "string"
+
+[messages."h7.svc.thread.QueueMoveReply".live]
+
+[messages."h7.svc.thread.QueueMoveReply".retired]
+
+[messages."h7.svc.thread.QueueMoveRequest".live]
+id = 1
+rev = 2
+to = 3
+
+[messages."h7.svc.thread.QueueMoveRequest".retired]
+
+[messages."h7.svc.thread.QueueMoveRequest".types]
+id = "string"
+rev = "u64"
+to = "u32"
+
+[messages."h7.svc.thread.QueueSendNowReply".live]
+
+[messages."h7.svc.thread.QueueSendNowReply".retired]
+
+[messages."h7.svc.thread.QueueSendNowRequest".live]
+id = 1
+rev = 2
+
+[messages."h7.svc.thread.QueueSendNowRequest".retired]
+
+[messages."h7.svc.thread.QueueSendNowRequest".types]
+id = "string"
+rev = "u64"
+
+[messages."h7.svc.thread.QueueWithdrawReply".live]
+
+[messages."h7.svc.thread.QueueWithdrawReply".retired]
+
+[messages."h7.svc.thread.QueueWithdrawRequest".live]
+id = 1
+rev = 2
+
+[messages."h7.svc.thread.QueueWithdrawRequest".retired]
+
+[messages."h7.svc.thread.QueueWithdrawRequest".types]
+id = "string"
+rev = "u64"
+
 [messages."h7.svc.thread.RemoveContextReply".live]
 removed = 1
 
@@ -3667,11 +3903,13 @@ rule = "string"
 scope = "string"
 
 [messages."h7.svc.thread.SendReply".live]
+queued = 2
 seq = 1
 
 [messages."h7.svc.thread.SendReply".retired]
 
 [messages."h7.svc.thread.SendReply".types]
+queued = "string?"
 seq = "u64"
 
 [messages."h7.svc.thread.SendRequest".live]
@@ -3856,6 +4094,26 @@ request_id = 1
 [messages."h7.svc.thread.ThreadNoRequestDetails".types]
 request_id = "string"
 
+[messages."h7.svc.thread.ThreadQueueChangedDetails".live]
+id = 2
+thread = 1
+
+[messages."h7.svc.thread.ThreadQueueChangedDetails".retired]
+
+[messages."h7.svc.thread.ThreadQueueChangedDetails".types]
+id = "string"
+thread = "string"
+
+[messages."h7.svc.thread.ThreadQueueFullDetails".live]
+max = 2
+thread = 1
+
+[messages."h7.svc.thread.ThreadQueueFullDetails".retired]
+
+[messages."h7.svc.thread.ThreadQueueFullDetails".types]
+max = "u32"
+thread = "string"
+
 [messages."h7.svc.thread.TierEvent".live]
 reason = 2
 tier = 1
@@ -3878,6 +4136,7 @@ title = "string"
 id = 1
 input_json = 3
 name = 2
+view = 4
 
 [messages."h7.svc.thread.ToolCallEvent".retired]
 
@@ -3885,6 +4144,7 @@ name = 2
 id = "string"
 input_json = "string"
 name = "string"
+view = "ToolView?"
 
 [messages."h7.svc.thread.ToolResultEvent".live]
 id = 1
@@ -3897,6 +4157,20 @@ output = 2
 id = "string"
 is_error = "bool"
 output = "string"
+
+[messages."h7.svc.thread.ToolView".live]
+kind = 1
+summary = 4
+target = 3
+verb = 2
+
+[messages."h7.svc.thread.ToolView".retired]
+
+[messages."h7.svc.thread.ToolView".types]
+kind = "ToolKind"
+summary = "string"
+target = "string"
+verb = "string"
 
 [messages."h7.svc.thread.TurnEndedEvent".live]
 context_tokens = 3
@@ -4486,12 +4760,48 @@ deadline_ms = "time"
 question = "string"
 status = "string"
 
+[messages."h7.svc.tree.QueuedMessage".live]
+id = 1
+images = 4
+rev = 2
+text = 3
+
+[messages."h7.svc.tree.QueuedMessage".retired]
+
+[messages."h7.svc.tree.QueuedMessage".types]
+id = "string"
+images = "u32"
+rev = "u64"
+text = "string"
+
+[messages."h7.svc.tree.ServerNode".live]
+update_ready = 1
+
+[messages."h7.svc.tree.ServerNode".retired]
+
+[messages."h7.svc.tree.ServerNode".types]
+update_ready = "string?"
+
+[messages."h7.svc.tree.ServerView".live]
+update_ready = 1
+
+[messages."h7.svc.tree.ServerView".retired]
+
+[messages."h7.svc.tree.ServerView".types]
+update_ready = "string?"
+
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
+context_tokens = 12
+context_window = 13
+cost_micro_usd = 14
+cwd = 15
 model = 10
 phases_done = 4
 phases_total = 5
 pinned = 11
+queue_paused = 17
+queued = 16
 session_id = 8
 status = 2
 tier = 9
@@ -4503,10 +4813,16 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
+cwd = "string?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
+queue_paused = "bool?"
+queued = "list<QueuedMessage>"
 session_id = "string"
 status = "string"
 tier = "string?"
@@ -4516,10 +4832,16 @@ updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
 backend = 6
+context_tokens = 12
+context_window = 13
+cost_micro_usd = 14
+cwd = 15
 model = 10
 phases_done = 4
 phases_total = 5
 pinned = 11
+queue_paused = 17
+queued = 16
 status = 2
 tier = 9
 title = 1
@@ -4530,10 +4852,16 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
+cwd = "string?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
+queue_paused = "bool?"
+queued = "list<QueuedMessage>"
 status = "string"
 tier = "string?"
 title = "string"
@@ -4988,6 +5316,14 @@ tree = 11
 
 [enums."h7.svc.plugins.UiComponent".retired]
 
+[enums."h7.svc.plugins.UiMotion".live]
+pulse = 2
+spin = 1
+sweep = 3
+twinkle = 4
+
+[enums."h7.svc.plugins.UiMotion".retired]
+
 [enums."h7.svc.plugins.UiShow".live]
 idle = 3
 listed = 1
@@ -5028,6 +5364,19 @@ info = 1
 warn = 2
 
 [enums."h7.svc.thread.Level".retired]
+
+[enums."h7.svc.thread.ToolKind".live]
+agent = 6
+create = 4
+edit = 3
+look = 2
+mcp = 8
+other = 9
+plan = 7
+run = 1
+web = 5
+
+[enums."h7.svc.thread.ToolKind".retired]
 
 [enums."h7.svc.thread.TurnStatus".live]
 completed = 1

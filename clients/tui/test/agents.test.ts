@@ -468,12 +468,12 @@ test("/clear in a thread from another folder starts the new chat in the thread's
     const later = () => w!.server.received.slice(listed).filter((m) => m.type === "chats.list")
     await waitFor(() => later().length > 0, "the recent chats")
     expect(later()).toEqual([expect.objectContaining({ scope: "here", cwd: "/work/elsewhere" })])
-    // Ctrl+R ranks chats against the same folder, and labels its chats `here`.
+    // Ctrl+R ranks chats against the same folder, and heads its chats `(here)`.
     await w.app.openChatPicker()
     expect(later().at(-1)).toMatchObject({ scope: "all", cwd: "/work/elsewhere" })
     expect(w.app.here()).toBe("/work/elsewhere")
     const rows = shown(w, 100, 30)
-    expect(rows.some((r) => /\bhere\s+\S+( ago)?\s*│$/.test(r))).toBe(true)
+    expect(rows.some((r) => /│ \/work\/elsewhere \(here\)\s+│$/.test(r))).toBe(true)
   } finally {
     background.close()
   }

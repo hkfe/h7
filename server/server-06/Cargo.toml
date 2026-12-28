@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 blake3.workspace = true
 bytes.workspace = true
+futures-util.workspace = true
 h7-backend-acp = { path = "../backends/acp" }
 h7-backend-claude = { path = "../backends/claude" }
 h7-backend-codex = { path = "../backends/codex" }
@@ -60,15 +61,20 @@ h7-threads = { path = "../threads" }
 h7-trace = { path = "../trace" }
 h7-warden = { path = "../warden" }
 h7-wire = { path = "../wire" }
+heck.workspace = true
 hex.workspace = true
 mlua.workspace = true
 prost.workspace = true
+prost-reflect.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# `plugin test` makes a temporary home per fake H7.
+tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["process", "signal"] }
+# test-util: `plugin test` runs plugins on the paused clock.
+tokio = { workspace = true, features = ["process", "signal", "test-util"] }
 tokio-tungstenite.workspace = true
 toml.workspace = true
 tracing.workspace = true

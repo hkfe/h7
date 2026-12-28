@@ -20,17 +20,22 @@ use crate::msg::ThreadKind;
 /// The rules number of both derivers; bump it when what they derive changes.
 /// 2: the backend records as the server stores them (`thread.<record>`).
 /// 3: `thread.renamed` sets the title, `thread.pinned` sets `pinned`.
-pub const RULES: u32 = 3;
+/// 4: a Thread's context and cost (`context_tokens`, `context_window`,
+/// `cost_micro_usd`) from its turn ends.
+/// 5: a Thread's `cwd` from `thread.created`.
+/// 6: `thread.queue` sets a Thread's `queued` and `queue_paused`.
+pub const RULES: u32 = 6;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them.
-pub const THREAD_KINDS: [&str; 37] = [
+pub const THREAD_KINDS: [&str; 38] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
     thread::PINNED,
+    thread::QUEUE,
     thread::TIER,
     thread::RULE_ADDED,
     thread::CHILD_SPAWNED,
@@ -126,7 +131,13 @@ impl ThreadDeriver {
                 }
             }
             Fact::TurnStarted | Fact::Resumed => tx.set(me, "status", "running"),
-            Fact::TurnEnded { status, tokens, .. } => {
+            Fact::TurnEnded {
+                status,
+                tokens,
+                cost_usd,
+                context_tokens,
+                context_window,
+            } => {
                 let status = if status == TurnStatus::Failed {
                     "failed"
                 } else {
@@ -136,6 +147,9 @@ impl ThreadDeriver {
                 // Every kind shows tokens (spec 7.2 "live status, tokens and
                 // phase"); a workflow's turns are its agents' work.
                 tx.add(me, "tokens", i64::try_from(tokens).unwrap_or(i64::MAX));
+                if is_thread {
+                    ThreadDeriver::usage(me, cost_usd, context_tokens, context_window, tx);
+                }
             }
             Fact::Usage { .. } => {}
             Fact::Waiting => tx.set(me, "status", "waiting"),
@@ -174,6 +188,37 @@ impl ThreadDeriver {
     }
 }
 
+impl ThreadDeriver {
+    /// A thread's status line after a turn (0.5's status plugin): how full
+    /// its context is, of how much, and what the thread has cost so far, in
+    /// millionths of a dollar (an exact sum, added like `tokens`). A window
+    /// the backend did not report keeps the last one known; a turn with no
+    /// cost adds none.
+    fn usage(
+        me: &Address,
+        cost_usd: Option<f64>,
+        context_tokens: u64,
+        context_window: u64,
+        tx: &mut Tx<'_>,
+    ) {
+        tx.set(me, "context_tokens", Value::U64(context_tokens));
+        if context_window > 0 {
+            tx.set(me, "context_window", Value::U64(context_window));
+        }
+        if let Some(micro) = cost_usd.and_then(micro_usd) {
+            tx.add(me, "cost_micro_usd", micro);
+        }
+    }
+}
+
+/// A turn's cost in millionths of a dollar; none for a cost that is not a
+/// real positive amount.
+fn micro_usd(cost: f64) -> Option<i64> {
+    let micro = (cost * 1_000_000.0).round();
+    // `as` saturates; the bound keeps a huge cost from reading as i64::MAX.
+    (1.0..1e15).contains(&micro).then_some(micro as i64)
+}
+
 impl Deriver for ThreadDeriver {
     fn kinds(&self) -> &'static [&'static str] {
         &THREAD_KINDS
@@ -200,6 +245,9 @@ impl Deriver for ThreadDeriver {
                 tx.set(me, "status", "idle");
                 tx.set(me, "tier", "warm");
                 if is_thread {
+                    if !e.cwd.is_empty() {
+                        tx.set(me, "cwd", e.cwd);
+                    }
                     tx.set(me, "backend", e.backend);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
@@ -220,6 +268,27 @@ impl Deriver for ThreadDeriver {
                 // Only a Thread node has `pinned` (tree.toml).
                 if is_thread {
                     tx.set(me, "pinned", Value::Bool(e.pinned));
+                }
+            }
+            thread::QUEUE => {
+                let e = pb::thread::QueueEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has a queue (tree.toml).
+                if is_thread {
+                    let queued = e
+                        .items
+                        .iter()
+                        .map(|i| {
+                            let shown = pb::tree::QueuedMessage {
+                                id: i.id.clone(),
+                                rev: i.rev,
+                                text: i.text.clone(),
+                                images: u32::try_from(i.hashes.len()).unwrap_or(u32::MAX),
+                            };
+                            Value::Bytes(shown.encode_to_vec().into())
+                        })
+                        .collect();
+                    tx.set(me, "queued", Value::List(queued));
+                    tx.set(me, "queue_paused", Value::Bool(e.paused.unwrap_or(false)));
                 }
             }
             thread::TIER => {

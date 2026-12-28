@@ -647,6 +647,8 @@ class RepoTest(unittest.TestCase):
     def test_the_registry_lists_the_0_5_plugins(self):
         # Spec 16: the 20 kept plugins are Official; all but discord
         # (decision D1) are defaults. backend (/backend, #897) came after.
+        # thinking and groups are not defaults on 0.6: the TUI draws the
+        # words and groups the chat picker by folder.
         kept = {
             "agents", "approvals", "autotitle", "backend", "chats", "discord", "dispatch",
             "fork", "git", "groups", "manager", "models", "motion",
@@ -660,7 +662,7 @@ class RepoTest(unittest.TestCase):
         # None left: every kept plugin is on the plugin API v2.
         unported: set[str] = set()
         defaults = {name for name, entry in entries.items() if entry.get("default")}
-        self.assertEqual(defaults, kept - {"discord"} - unported)
+        self.assertEqual(defaults, kept - {"discord", "groups", "thinking"} - unported)
         for name in unported:
             manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))
             self.assertNotEqual(manifest.get("schema"), 3, f"make {name} a default and drop it from unported")
