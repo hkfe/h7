@@ -64,7 +64,8 @@ import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
 import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
 import { PanelBrowser, type PanelForm, type PanelStep } from "./panels"
-import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
+import { type AccentPicks, type AccentStore, accentKey } from "./accent_store"
+import { IDLE_SCREEN_MS, MountFocus, SLOT_NAMES, stopsOf, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
 import { Picker, chatPicker } from "./picker"
 import { type Pager, approvalPage, textPage, toolPage } from "./pager"
 import { chipPage } from "./chips"
@@ -244,6 +245,8 @@ export interface AppOptions {
   env?: Record<string, string>
   /** The text on the clipboard, for a plugin's read (tests give a fake). */
   clipboardText?: () => Promise<string | undefined>
+  /** Where the accents picked are kept across windows (client space); none: only for this window's life. */
+  accentStore?: AccentStore
 }
 
 /** What of a tool its page shows that may change while it is open: the page is made again when one does. */
@@ -322,8 +325,11 @@ export class App {
   idleScreen: string | undefined
   /** When each toast mount was first seen, by address. */
   private readonly toastsSeen = new Map<string, number>()
-  /** The accents the person picked (client space): a palette and words, by the Accent's address. */
-  accentPicks: { palette?: string; words?: string } = {}
+  /** The accents the person picked (client space): a palette and words, by `accentKey`. A pick whose accent is not there (yet) stays. */
+  accentPicks: AccentPicks = {}
+  private readonly accentStore: AccentStore | undefined
+  /** The sidebar, toast, card or decoration mount the keys go to (picked from the alt+l list), by address; esc gives them back. */
+  inlineMount: string | undefined
   /** The palette and words the server's scripts gave, under any accent picked. */
   private basePalette: Palette = FALLBACK
   private baseWords: { words: string[]; everyMs?: number; style?: Style } | undefined
@@ -606,6 +612,8 @@ export class App {
     this.clipboard = options.clipboard ?? clipboardImage
     this.env = options.env
     this.clipboardText = options.clipboardText ?? clipboardText
+    this.accentStore = options.accentStore
+    this.accentPicks = this.accentStore?.load() ?? {}
     this.transcript = this.newTranscript(this.cwd)
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
@@ -2642,16 +2650,47 @@ export class App {
     return shown === undefined ? undefined : this.uiMounts("screen").find((m) => m.address === shown)
   }
 
-  /** The browser's rows after the panels: listed screens, then palettes and words. */
+  /** The browser's rows after the panels: listed screens, then the mounts in view that take keys, then palettes and words. */
   browserEntries(): { address: string; title: string; right: string }[] {
     const screens = this.uiMounts("screen")
       .filter((m) => m.show === "listed")
       .map((m) => ({ address: m.address, title: m.title || m.id, right: m.pluginName }))
+    const inline = this.inlineMounts().map((m) => ({ address: m.address, title: `${SLOT_NAMES[m.slot]}: ${m.title || m.id}`, right: m.pluginName }))
     const accents = this.pluginAccents().map((a) => {
-      const on = this.accentPicks[a.kind] === a.address
+      const on = this.accentPicks[a.kind] === accentKey(a)
       return { address: a.address, title: `${a.kind === "palette" ? "Palette" : "Words"}: ${a.label || a.id}${on ? "  (on)" : ""}`, right: a.pluginName }
     })
-    return [...screens, ...accents]
+    return [...screens, ...inline, ...accents]
+  }
+
+  /**
+   * The mounts outside a screen that have an input and are in view: the
+   * sidebar's, the toasts showing, and the shown thread's cards and
+   * decorations. Each can take the keys from the alt+l list.
+   */
+  inlineMounts(): MountView[] {
+    const thread = this.session?.session_id
+    const toasts = new Set(this.toastsShown().map((t) => t.mount.address))
+    return this.uiMounts().filter((m) => {
+      if (stopsOf(m.root).length === 0) return false
+      switch (m.slot) {
+        case "sidebar":
+          return true
+        case "toast":
+          return toasts.has(m.address)
+        case "card":
+        case "decoration":
+          return thread !== undefined && m.target === thread
+        default:
+          return false
+      }
+    })
+  }
+
+  /** The mount outside a screen that has the keys, while it is still mounted. */
+  inlineFocused(): MountView | undefined {
+    const at = this.inlineMount
+    return at === undefined ? undefined : this.uiMounts().find((m) => m.address === at)
   }
 
   private browserOthers(): string[] {
@@ -2675,11 +2714,12 @@ export class App {
       const seen = this.toastsSeen.get(mount.address) ?? now
       this.toastsSeen.set(mount.address, seen)
       const until = seen + TOAST_SHOW_MS
-      return now < until ? [{ mount, until }] : []
+      // A toast with the keys stays until it gives them back.
+      return now < until || this.inlineMount === mount.address ? [{ mount, until }] : []
     })
   }
 
-  /** Mounts or accents changed: what is gone is forgotten, a picked accent that went is dropped. */
+  /** Mounts or accents changed: what is gone is forgotten; a picked accent that went stays picked, and applies when it comes back. */
   private mountsChanged() {
     const all = this.uiMounts()
     const live = new Set(all.map((m) => m.address))
@@ -2689,6 +2729,7 @@ export class App {
     const now = this.now()
     for (const m of all) if (m.slot === "toast" && !this.toastsSeen.has(m.address)) this.toastsSeen.set(m.address, now)
     if (this.idleScreen !== undefined && !live.has(this.idleScreen)) this.idleScreen = undefined
+    if (this.inlineMount !== undefined && !live.has(this.inlineMount)) this.inlineMount = undefined
     this.panelBrowser?.adopt(this.pluginPanels(), this.browserOthers())
     this.applyAccents()
     this.changed()
@@ -2696,7 +2737,12 @@ export class App {
 
   /** Picks `accent`, or unpicks it when it is the one picked: the built-in comes back. */
   pickAccent(accent: AccentView) {
-    this.accentPicks[accent.kind] = this.accentPicks[accent.kind] === accent.address ? undefined : accent.address
+    const key = accentKey(accent)
+    const picks: AccentPicks = { ...this.accentPicks }
+    if (picks[accent.kind] === key) delete picks[accent.kind]
+    else picks[accent.kind] = key
+    this.accentPicks = picks
+    this.accentStore?.save(picks)
     this.applyAccents()
     this.changed()
   }
@@ -2704,8 +2750,8 @@ export class App {
   /** The palette and words: the scripts' own, under the accents picked that are still there. */
   private applyAccents() {
     const accents = this.pluginAccents()
-    const palette = accents.find((a) => a.kind === "palette" && a.address === this.accentPicks.palette)
-    const words = accents.find((a) => a.kind === "words" && a.address === this.accentPicks.words)
+    const palette = accents.find((a) => a.kind === "palette" && accentKey(a) === this.accentPicks.palette)
+    const words = accents.find((a) => a.kind === "words" && accentKey(a) === this.accentPicks.words)
     this.palette = palette ? { ...this.basePalette, ...paletteOf(palette.colors) } : this.basePalette
     this.words = words && words.words.length > 0 ? { words: [...words.words], everyMs: WORDS_EVERY_MS } : this.baseWords
   }
@@ -2748,8 +2794,14 @@ export class App {
     if (step.kind === "close") this.panelBrowser = undefined
     else if (step.kind === "entry") {
       const accent = this.pluginAccents().find((a) => a.address === step.address)
+      const inline = this.inlineMounts().find((m) => m.address === step.address)
       if (accent) this.pickAccent(accent)
-      else {
+      else if (inline) {
+        // The list closes; the keys go to the mount where it shows.
+        this.panelBrowser = undefined
+        this.inlineMount = inline.address
+        this.mountFocus(inline.address).adopt(inline)
+      } else {
         browser.shown = step.address
         const mount = this.browserMount()
         if (mount) this.mountFocus(mount.address).adopt(mount)
@@ -3205,6 +3257,13 @@ export class App {
     if (nowScreen) {
       if (ctrlC) this.dismissed.add(nowScreen.address)
       else this.mountKey(nowScreen, key, () => this.dismissed.add(nowScreen.address))
+      return this.changed()
+    }
+    // A sidebar, toast, card or decoration mount picked from the list takes the keys until esc (or ctrl+c).
+    const inline = this.inlineFocused()
+    if (inline) {
+      if (ctrlC) this.inlineMount = undefined
+      else this.mountKey(inline, key, () => (this.inlineMount = undefined))
       return this.changed()
     }
     if (shown) {
