@@ -183,3 +183,29 @@ fn no_local_key_is_a_schema_service_with_calls_or_events() {
         );
     }
 }
+
+#[test]
+fn net_hosts_grant_the_net_tool_of_each_named_host() {
+    let m = manifest(
+        "net = { version = \"^1\", hosts = [\"API.Example.com\", \"*.cdn.example.com\", \"http://localhost:8080\"] }\n",
+    );
+    let uses = catalog::uses(&m).unwrap();
+    assert!(uses.tools.contains("net:request"), "{:?}", uses.tools);
+    assert!(
+        uses.tools.contains("net:api.example.com"),
+        "{:?}",
+        uses.tools
+    );
+    assert!(uses.tools.contains("net:localhost"), "{:?}", uses.tools);
+    // A wildcard names no one host: no tool.
+    assert!(
+        !uses.tools.iter().any(|t| t.contains('*')),
+        "{:?}",
+        uses.tools
+    );
+    assert_eq!(
+        catalog::net_tool("https://[::1]:8443").as_deref(),
+        Some("net:[::1]")
+    );
+    assert_eq!(catalog::net_tool("*.example.com"), None);
+}

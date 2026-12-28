@@ -454,7 +454,7 @@ These live in GitHub, not in files, so the workflows cannot set them.
 ## Plugin signing
 
 H7 installs a registry plugin only when its build and the index verify
-against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
+against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.1).
 `tools/sign_plugin.py` makes and uses them; its docstring has the details.
 
 - **The keys, once.** On the maintainer's PC, from a clone of `hkfe/h7`
@@ -507,7 +507,7 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   the same `staging` commit as that run: another packer (a change to
   `pack.rs` or to its compression crate) can give another hash, and
   `countersign` then names the hash it got. Then
-  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/h7-server/src/pkg/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
+  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/plugins/host/src/packages/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
   Open a pull request with `plugins/signatures.toml`; the next run
   publishes the builds. `tools/plugin-keys-setup.ps1 -Countersign
   -H7Server <path>` does all of this for the last good run (`-RunId` for

@@ -154,7 +154,9 @@ pub async fn paired_server_with(
         &Pairing::new("tui-1", &key.public().to_hex(), tools, None).unwrap(),
     )
     .unwrap();
-    let booted = boot(home.path(), false).unwrap();
+    let mut booted = boot(home.path(), false).unwrap();
+    // The tests' plugins are their own: no default plugins.
+    booted.default_plugins = &[];
     let server = Server::start(booted, vec![endpoint(home.path())])
         .await
         .unwrap();

@@ -6,6 +6,7 @@ name: Plugins publish
 # counter-signature can land), or by hand.
 #
 # Every plugins/<name>/ is packed with `h7-server plugin publish --dry-run`
+# (the 0.6 server's port of 0.5's packer: the same bytes)
 # (packing is reproducible, so an unchanged plugin packs to its published
 # build). tools/sign_plugin.py adds each version not published yet to the
 # last published index: community and verified builds are signed with the
@@ -17,9 +18,10 @@ name: Plugins publish
 #
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
-# variable; its public half must be in server/h7-server/src/pkg/keys.toml
+# variable; its public half must be in server/plugins/host/src/packages/keys.toml
 # of this commit and of the latest stable H7 (installed H7s trust only the
-# keys.toml they were built with), or the publish stops.
+# keys.toml they were built with; a 0.5 tag has it at
+# server/h7-server/src/pkg/keys.toml), or the publish stops.
 # Without them the run says so and publishes nothing.
 #
 # Three jobs, so the key never shares a job with third-party code: `key`
@@ -35,7 +37,7 @@ on:
     branches: [staging]
     paths:
       - "plugins/**"
-      - "server/h7-server/src/pkg/keys.toml"
+      - "server/plugins/host/src/packages/keys.toml"
       - "tools/sign_plugin.py"
       - ".github/workflows/plugins-publish.yml"
   # Runs on the default branch (staging). A tag pushed with GITHUB_TOKEN
@@ -156,10 +158,16 @@ jobs:
           if [ -n "$stable" ] && git cat-file -e "$stable:apis" 2>/dev/null; then
             git archive "$stable" apis | tar -x -C "$RUNNER_TEMP/stable"
           fi
-          keys=server/h7-server/src/pkg/keys.toml
-          if [ -n "$stable" ] && git cat-file -e "$stable:$keys" 2>/dev/null; then
-            git show "$stable:$keys" > "$RUNNER_TEMP/stable/keys.toml"
-          else
+          # 0.6 moved keys.toml into the plugin host; 0.5 tags have the old path.
+          found=""
+          for keys in server/plugins/host/src/packages/keys.toml server/h7-server/src/pkg/keys.toml; do
+            if [ -n "$stable" ] && git cat-file -e "$stable:$keys" 2>/dev/null; then
+              git show "$stable:$keys" > "$RUNNER_TEMP/stable/keys.toml"
+              found="$keys"
+              break
+            fi
+          done
+          if [ -z "$found" ]; then
             echo "::notice title=plugins publish::H7 ${stable:-(none)} has no keys.toml: the CI key is checked against this commit's only"
           fi
           for tag in $tags; do
@@ -196,14 +204,14 @@ jobs:
           python tools/sign_plugin.py publish \
             --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \
-            --keys server/h7-server/src/pkg/keys.toml \
+            --keys server/plugins/host/src/packages/keys.toml \
             --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \
             --stable-apis "$RUNNER_TEMP/stable/apis" \
             --next-version "$NEXT" --next-apis apis \
             --released "$RUNNER_TEMP/released" \
             --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
           python tools/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
-            --keys server/h7-server/src/pkg/keys.toml
+            --keys server/plugins/host/src/packages/keys.toml
       # The official builds waiting for counter-signing, for the maintainer.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

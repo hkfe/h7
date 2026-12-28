@@ -246,7 +246,7 @@ class Key:
 
 
 def parse_keys(text: str) -> dict[str, Key]:
-    """A ``keys.toml`` (server/h7-server/src/pkg/keys.toml), by key id."""
+    """A ``keys.toml`` (server/plugins/host/src/packages/keys.toml), by key id."""
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
