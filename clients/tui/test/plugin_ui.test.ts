@@ -18,7 +18,7 @@ import { char } from "../src/input/key"
 import { type AccentPicks, fileAccentStore } from "../src/state/accent_store"
 import { GUARD_MS } from "../src/state/app"
 import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS } from "../src/state/plugin_ui"
-import { mountScreen, sidebarRows } from "../src/ui/mounts"
+import { mountScreen, sidebarRows, statusSegments } from "../src/ui/mounts"
 import { drawUi } from "../src/ui/plugin_ui"
 import { Animator, FALLBACK_MOTION } from "../src/view/motion"
 import { FALLBACK } from "../src/view/palette"
@@ -459,4 +459,15 @@ test("a screen whose draw failed shows why", async () => {
   const m = w.app.uiMounts().find((x) => x.address === M)!
   const { hint } = mountScreen(w.app, m, undefined, 80, 24, "back")
   expect(hint.map(plain).join("\n")).toContain("could not draw: boom")
+})
+
+test("a status mount with a target shows only while that thread is on screen", async () => {
+  w = await sdkWorld()
+  const world = w
+  const badge = (text: string) => [node({ path: "", depth: 0, component: C.BADGE, text })]
+  await mount(world, `${PLUGIN}/ui/any`, UiSlot.STATUS, badge("everywhere"))
+  await mount(world, `${PLUGIN}/ui/here`, UiSlot.STATUS, badge("this thread"), { target: T1 })
+  await mount(world, `${PLUGIN}/ui/there`, UiSlot.STATUS, badge("other thread"), { target: "h7://you/laptop/thread/2" })
+  const shown = statusSegments(world.app).map((l) => plain(l).trim())
+  expect(shown).toEqual(["everywhere", "this thread"])
 })

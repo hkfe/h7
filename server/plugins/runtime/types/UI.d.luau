@@ -185,7 +185,8 @@ export type FormProps = Common & {
 --- Where a mount shows.
 ---   screen      the whole window (see Show)
 ---   sidebar     a section of the side area, ordered by Order
----   status      a short segment of the status line
+---   status      a short segment of the status line (Target: only while
+---               that thread is on screen)
 ---   toast       a short note the client hides after a few seconds
 ---   decoration  under a transcript entry (Target, At)
 ---   card        a card in a thread after entry At, 0 for the end (Target, At)
@@ -210,7 +211,9 @@ export type MountSpec = {
 	Order: number?,
 	--- screen only.
 	Show: Show?,
-	--- decoration and card only, and needed there: the thread (h7://...).
+	--- The thread (h7://...): needed for decoration and card; optional for
+	--- status, which then shows only while that thread is on screen. Not
+	--- for the other slots.
 	Target: string?,
 	--- decoration (needed) and card only: the entry seq.
 	At: number?,

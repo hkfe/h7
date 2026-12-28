@@ -350,8 +350,20 @@ fn header(spec: &Table) -> mlua::Result<Header> {
             )));
         }
         (false, None) => String::new(),
+        // A status segment may name the thread it is about: it shows only
+        // while that thread is on screen.
+        (false, Some(t)) if slot == UiSlot::Status => {
+            if !t.starts_with("h7://") || t.len() > MAX_TARGET {
+                return Err(refused(format!(
+                    "Target is a thread address (h7://..., at most {MAX_TARGET} bytes), got {t:?}"
+                )));
+            }
+            t
+        }
         (false, Some(_)) => {
-            return Err(refused("Target is for the decoration and card slots only"));
+            return Err(refused(
+                "Target is for the decoration, card and status slots only",
+            ));
         }
     };
     let at = match (slot, spec.raw_get::<Value>("At")?) {

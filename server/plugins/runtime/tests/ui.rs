@@ -634,6 +634,8 @@ fn a_mount_spec_that_does_not_fit_its_slot_is_a_bad_argument() {
         r#"{ Id = "x", Slot = "card", Target = "thread/1", Render = R }"#,
         r#"{ Id = "x", Slot = "decoration", Target = "h7://you/laptop/thread/1", Render = R }"#,
         r#"{ Id = "x", Slot = "status", At = 3, Render = R }"#,
+        r#"{ Id = "x", Slot = "status", Target = "thread/1", Render = R }"#,
+        r#"{ Id = "x", Slot = "sidebar", Target = "h7://you/laptop/thread/1", Render = R }"#,
         r#"{ Id = "x", Slot = "status", Place = "status", Render = R }"#,
         r#"{ Id = "x", Slot = "status", Order = 0/0, Render = R }"#,
     ] {
@@ -662,6 +664,27 @@ fn a_thread_mount_carries_its_target_and_entry() {
     );
     let s = got[1].1.as_ref().unwrap();
     assert_eq!((s.slot, s.show), (UiSlot::Screen, UiShow::Idle));
+}
+
+#[test]
+fn a_status_mount_may_name_its_thread() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        UI:Mount({ Id = "b", Slot = "status", Target = "h7://you/laptop/thread/1",
+            Render = function() return UI.Badge({ Text = "main" }) end })
+        UI:Mount({ Id = "all", Slot = "status",
+            Render = function() return UI.Badge({ Text = "any" }) end })
+    "#,
+    );
+    flush(&mut vm).unwrap();
+    let got = mounts(&mut rx);
+    let targets: Vec<(&str, &str)> = got
+        .iter()
+        .map(|(id, m)| (id.as_str(), m.as_ref().unwrap().target.as_str()))
+        .collect();
+    assert_eq!(targets, [("b", "h7://you/laptop/thread/1"), ("all", "")]);
 }
 
 #[test]

@@ -166,7 +166,7 @@ export interface MountView {
   readonly show: UiShow
   readonly title: string
   readonly order: number
-  /** decoration, card: the thread (h7://...). */
+  /** decoration, card (and status, optionally): the thread (h7://...); "" for none. */
   readonly target: string
   /** decoration: the entry seq it goes under; card: the entry it follows, 0 for the end. */
   readonly at: number
