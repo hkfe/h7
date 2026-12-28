@@ -12,7 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
-use crate::wire::gate::{self, HANDSHAKE, Verdict};
+use ed25519_dalek::{Signature, VerifyingKey};
+
+use crate::wire::gate::{self, HANDSHAKE, Seen, Verdict};
 use crate::wire::identity::Key;
 use crate::wire::launch::Pipe;
 use crate::wire::pb::{self, kind};
@@ -41,17 +43,24 @@ struct State {
     /// The handshake's first message of each side, as sent.
     hello: Option<Vec<u8>>,
     welcome: Option<Vec<u8>>,
+    /// The server's proof: its signature of the handshake.
+    proof: Option<Vec<u8>>,
     signed: bool,
     /// The handshake is over: the gate reads all that follows.
     linked: bool,
     /// Answers the core made to refused envelopes: the page's acks of them
     /// are not the server's business.
     ours: HashSet<Vec<u8>>,
+    /// What the gate keeps of the link.
+    seen: Seen,
     ended: bool,
 }
 
 struct Wire {
     node: String,
+    /// The node's own key, as the home's keyring knows it: the server must
+    /// prove it holds it before this app signs anything.
+    node_key: [u8; 32],
     key: Arc<Key>,
     out: mpsc::UnboundedSender<Out>,
     page: Box<dyn Page>,
@@ -63,16 +72,20 @@ impl Wire {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An envelope from the server: the welcome is kept for the transcript.
+    /// An envelope from the server: its welcome and proof are kept, to
+    /// check before the core signs.
     fn on_server(&self, bytes: &[u8]) -> bool {
         {
             let mut state = self.state();
             if !state.linked
-                && state.welcome.is_none()
                 && let Ok(env) = pb::envelope(bytes)
                 && env.to == HANDSHAKE
             {
-                state.welcome = Some(env.payload.to_vec());
+                if state.welcome.is_none() {
+                    state.welcome = Some(env.payload.to_vec());
+                } else if state.proof.is_none() {
+                    state.proof = Some(env.payload.to_vec());
+                }
             }
         }
         self.page.frame(bytes)
@@ -100,21 +113,26 @@ impl Wire {
         if env.kind == kind::ACK && state.ours.remove(env.cause) {
             return Ok(());
         }
-        match gate::check(&self.node, &env) {
+        let verdict = gate::check(&self.node, &env, &state.seen);
+        let (code, said) = match verdict {
             Verdict::Pass => {
+                if let Some(thread) = gate::follows(&self.node, &env) {
+                    state.seen.threads.insert(thread);
+                }
                 drop(state);
                 let _ = self.out.send(Out::Frame(bytes));
+                return Ok(());
             }
-            Verdict::Refuse(why) => {
-                let answers = refusal(&env, &why);
-                for (id, _) in answers.iter().skip(1) {
-                    state.ours.insert(id.to_vec());
-                }
-                drop(state);
-                for (_, answer) in answers {
-                    self.page.frame(&answer);
-                }
-            }
+            Verdict::Refuse(why) => ("h7/denied", format!("refused by the desktop app: {why}")),
+            Verdict::Fail(code, message) => (code, message),
+        };
+        let answers = refusal(&env, code, &said);
+        for (id, _) in answers.iter().skip(1) {
+            state.ours.insert(id.to_vec());
+        }
+        drop(state);
+        for (_, answer) in answers {
+            self.page.frame(&answer);
         }
         Ok(())
     }
@@ -128,11 +146,48 @@ impl Wire {
         let (Some(hello), Some(welcome)) = (&state.hello, &state.welcome) else {
             return Err("nothing to sign yet: the handshake has not begun".into());
         };
-        if msg != transcript(hello, welcome).as_slice() {
+        if msg != transcript(DIALER, hello, welcome).as_slice() {
             return Err("that is not this link's handshake".into());
         }
+        self.server_is_ours(hello, welcome, state.proof.as_deref())?;
         state.signed = true;
         Ok(self.key.sign(msg))
+    }
+
+    /// The server is this home's node: its welcome names the node and the
+    /// node's key from the keyring, and its proof is that key's signature of
+    /// the handshake. Another program that took the pipe's name first (on
+    /// Windows, another account can) gets nothing signed.
+    fn server_is_ours(
+        &self,
+        hello: &[u8],
+        welcome: &[u8],
+        proof: Option<&[u8]>,
+    ) -> Result<(), String> {
+        let not_ours = |why: &str| format!("the server is not this home's H7 node: {why}");
+        let (key, node) = match pb::handshake(welcome) {
+            Ok(pb::Handshake::Welcome { key, node }) => (key, node),
+            _ => return Err(not_ours("its welcome cannot be read")),
+        };
+        if node != self.node {
+            return Err(not_ours(&format!("it says it is {node}")));
+        }
+        if key != self.node_key.as_slice() {
+            return Err(not_ours(
+                "its key is not the node's key in identity/known.toml",
+            ));
+        }
+        let proof = match proof.map(pb::handshake) {
+            Some(Ok(pb::Handshake::Proof(proof))) => proof,
+            _ => return Err(not_ours("it sent no proof")),
+        };
+        let signature =
+            Signature::from_slice(proof).map_err(|_| not_ours("its proof is not a signature"))?;
+        let public = VerifyingKey::from_bytes(&self.node_key)
+            .map_err(|_| not_ours("the node's key is not a key"))?;
+        public
+            .verify_strict(&transcript(ACCEPTOR, hello, welcome), &signature)
+            .map_err(|_| not_ours("its proof does not verify"))
     }
 
     /// Ends the link once; true the first time.
@@ -147,11 +202,16 @@ impl Wire {
     }
 }
 
-/// The dialer's transcript (`transcript("/dialer", hello, welcome)`).
-pub fn transcript(hello: &[u8], welcome: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(CONTEXT.len() + 7 + 16 + hello.len() + welcome.len() + 32);
+/// The two sides of a handshake, as the transcript names them.
+pub const DIALER: &str = "/dialer";
+pub const ACCEPTOR: &str = "/acceptor";
+
+/// A side's transcript (handshake.ts `transcript(role, hello, welcome)`).
+pub fn transcript(role: &str, hello: &[u8], welcome: &[u8]) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(CONTEXT.len() + role.len() + 16 + hello.len() + welcome.len() + 32);
     out.extend_from_slice(CONTEXT);
-    out.extend_from_slice(b"/dialer");
+    out.extend_from_slice(role.as_bytes());
     out.extend_from_slice(&(hello.len() as u64).to_be_bytes());
     out.extend_from_slice(hello);
     out.extend_from_slice(&(welcome.len() as u64).to_be_bytes());
@@ -178,7 +238,7 @@ fn new_id() -> [u8; 16] {
 /// What the page is told of a refused envelope, as the server would tell
 /// it: an ack (so the page does not send it again), then for a call its
 /// failed reply, for a stream its failed close. Each with its id.
-fn refusal(env: &pb::Envelope<'_>, why: &str) -> Vec<([u8; 16], Vec<u8>)> {
+fn refusal(env: &pb::Envelope<'_>, code: &str, said: &str) -> Vec<([u8; 16], Vec<u8>)> {
     let answer = |kind: u64, payload: &[u8]| {
         let id = new_id();
         let bytes = pb::encode(&pb::Out {
@@ -193,12 +253,11 @@ fn refusal(env: &pb::Envelope<'_>, why: &str) -> Vec<([u8; 16], Vec<u8>)> {
         (id, bytes)
     };
     let mut out = vec![answer(kind::ACK, &[])];
-    let said = format!("refused by the desktop app: {why}");
     match env.kind {
-        kind::CALL => out.push(answer(kind::REPLY, &pb::reply_error("h7/denied", &said))),
+        kind::CALL => out.push(answer(kind::REPLY, &pb::reply_error(code, said))),
         kind::STREAM_OPEN => out.push(answer(
             kind::STREAM_CLOSE,
-            &pb::stream_close_error("h7/denied", &said),
+            &pb::stream_close_error(code, said),
         )),
         _ => {}
     }
@@ -235,6 +294,7 @@ impl Relay {
         self: &Arc<Self>,
         pipe: Pipe,
         node: String,
+        node_key: [u8; 32],
         key: Arc<Key>,
         page: impl Page,
     ) -> Opened {
@@ -243,6 +303,7 @@ impl Relay {
         let public = key.public_hex();
         let wire = Arc::new(Wire {
             node: node.clone(),
+            node_key,
             key,
             out,
             page: Box::new(page),
@@ -263,7 +324,15 @@ impl Relay {
     /// loses it.
     pub fn send(&self, link: u32, envelope: Vec<u8>) {
         let Some(wire) = self.get(link) else { return };
-        if let Err(why) = wire.on_page(envelope) {
+        let done = if envelope.len() as u64 > MAX_FRAME {
+            Err(format!(
+                "the page sent an envelope of {} bytes",
+                envelope.len()
+            ))
+        } else {
+            wire.on_page(envelope)
+        };
+        if let Err(why) = done {
             self.links().remove(&link);
             if wire.end() {
                 wire.page.closed(Some(why));
@@ -365,14 +434,16 @@ mod tests {
 
     use super::*;
     use crate::wire::identity::ensure_key;
+    use crate::wire::pb::put_bytes;
+    use ed25519_dalek::{Signer, SigningKey};
 
     #[derive(Default)]
-    struct Seen {
+    struct Heard {
         frames: Mutex<Vec<Vec<u8>>>,
         closed: Mutex<Vec<Option<String>>>,
     }
 
-    struct TestPage(Arc<Seen>);
+    struct TestPage(Arc<Heard>);
 
     impl Page for TestPage {
         fn frame(&self, envelope: &[u8]) -> bool {
@@ -398,11 +469,42 @@ mod tests {
         })
     }
 
-    fn wire(temp: &std::path::Path) -> (Wire, mpsc::UnboundedReceiver<Out>, Arc<Seen>) {
+    /// The node's key: the server's in these tests.
+    fn server() -> SigningKey {
+        SigningKey::from_bytes(&[3; 32])
+    }
+
+    /// A handshake message (`HandshakeMsg`) with field `n` set to `inner`.
+    fn msg(n: u64, inner: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_bytes(&mut out, n, inner);
+        out
+    }
+
+    /// The server's Welcome, with `key` and `node`.
+    fn welcome_of(key: &[u8], node: &str) -> Vec<u8> {
+        let mut w = Vec::new();
+        put_bytes(&mut w, 2, key);
+        put_bytes(&mut w, 6, node.as_bytes());
+        msg(2, &w)
+    }
+
+    fn welcome() -> Vec<u8> {
+        welcome_of(&server().verifying_key().to_bytes(), NODE)
+    }
+
+    /// The acceptor's Proof of `hello` and `welcome`, signed by `by`.
+    fn proof(by: &SigningKey, hello: &[u8], welcome: &[u8]) -> Vec<u8> {
+        let sig = by.sign(&transcript(ACCEPTOR, hello, welcome)).to_bytes();
+        msg(3, &msg(1, &sig))
+    }
+
+    fn wire(temp: &std::path::Path) -> (Wire, mpsc::UnboundedReceiver<Out>, Arc<Heard>) {
         let (out, rx) = mpsc::unbounded_channel();
-        let seen = Arc::new(Seen::default());
+        let seen = Arc::new(Heard::default());
         let wire = Wire {
             node: NODE.into(),
+            node_key: server().verifying_key().to_bytes(),
             key: Arc::new(ensure_key(temp).unwrap()),
             out,
             page: Box::new(TestPage(seen.clone())),
@@ -419,12 +521,15 @@ mod tests {
         n
     }
 
-    /// Hello out, welcome in, signed, proof out: the link is up.
+    /// Hello out, welcome and proof in, signed, proof out: the link is up.
     fn handshake(wire: &Wire) {
         wire.on_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
             .unwrap();
-        wire.on_server(&env(kind::CALL, 2, HANDSHAKE, &[], b"welcome"));
-        wire.sign(&transcript(b"hello", b"welcome")).unwrap();
+        let welcome = welcome();
+        wire.on_server(&env(kind::CALL, 2, HANDSHAKE, &[], &welcome));
+        let proof = proof(&server(), b"hello", &welcome);
+        wire.on_server(&env(kind::EVENT, 8, HANDSHAKE, &[], &proof));
+        wire.sign(&transcript(DIALER, b"hello", &welcome)).unwrap();
         wire.on_page(env(kind::EVENT, 3, HANDSHAKE, &[], b"proof"))
             .unwrap();
     }
@@ -436,11 +541,45 @@ mod tests {
         assert!(wire.sign(b"anything").is_err());
         wire.on_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
             .unwrap();
-        wire.on_server(&env(kind::CALL, 2, HANDSHAKE, &[], b"welcome"));
+        let welcome = welcome();
+        wire.on_server(&env(kind::CALL, 2, HANDSHAKE, &[], &welcome));
+        let proof = proof(&server(), b"hello", &welcome);
+        wire.on_server(&env(kind::EVENT, 8, HANDSHAKE, &[], &proof));
         assert!(wire.sign(b"anything").is_err());
-        assert!(wire.sign(&transcript(b"hello", b"other")).is_err());
-        assert!(wire.sign(&transcript(b"hello", b"welcome")).is_ok());
-        assert!(wire.sign(&transcript(b"hello", b"welcome")).is_err());
+        assert!(wire.sign(&transcript(DIALER, b"hello", b"other")).is_err());
+        assert!(wire.sign(&transcript(DIALER, b"hello", &welcome)).is_ok());
+        assert!(wire.sign(&transcript(DIALER, b"hello", &welcome)).is_err());
+    }
+
+    /// Signs after `welcome` and `proof` came, or says why not.
+    fn signed_after(welcome: &[u8], proof: Option<Vec<u8>>) -> Result<[u8; 64], String> {
+        let temp = tempfile::tempdir().unwrap();
+        let (wire, _rx, _) = wire(temp.path());
+        wire.on_page(env(kind::CALL, 1, HANDSHAKE, &[], b"hello"))
+            .unwrap();
+        wire.on_server(&env(kind::CALL, 2, HANDSHAKE, &[], welcome));
+        if let Some(proof) = proof {
+            wire.on_server(&env(kind::EVENT, 8, HANDSHAKE, &[], &proof));
+        }
+        wire.sign(&transcript(DIALER, b"hello", welcome))
+    }
+
+    #[test]
+    fn nothing_is_signed_for_a_server_that_is_not_this_homes_node() {
+        let ours = welcome();
+        assert!(signed_after(&ours, Some(proof(&server(), b"hello", &ours))).is_ok());
+        // No proof yet, or one by another key.
+        assert!(signed_after(&ours, None).is_err());
+        let stranger = SigningKey::from_bytes(&[4; 32]);
+        assert!(signed_after(&ours, Some(proof(&stranger, b"hello", &ours))).is_err());
+        // Another key, even one that proves itself.
+        let theirs = welcome_of(&stranger.verifying_key().to_bytes(), NODE);
+        let err = signed_after(&theirs, Some(proof(&stranger, b"hello", &theirs))).unwrap_err();
+        assert!(err.contains("known.toml"), "{err}");
+        // The node's key, but another node's name.
+        let elsewhere = welcome_of(&server().verifying_key().to_bytes(), "h7://ann/other");
+        let proved = proof(&server(), b"hello", &elsewhere);
+        assert!(signed_after(&elsewhere, Some(proved)).is_err());
     }
 
     #[test]

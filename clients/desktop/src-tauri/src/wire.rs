@@ -89,7 +89,12 @@ pub async fn open(relay: &Arc<Relay>, start: bool, page: impl Page) -> Result<Op
     let node = home
         .node()
         .map_err(|e| OpenError::failed(format!("cannot read the node's name: {e}")))?;
-    let opened = relay.add(pipe, node, key, page);
+    // The server must prove it is this node before the app signs: the
+    // node's key, as the home's keyring lists it.
+    let node_key = identity::node_key(&home.path, &node).map_err(|e| {
+        OpenError::failed(format!("cannot tell that the server is this home's: {e}"))
+    })?;
+    let opened = relay.add(pipe, node, node_key, key, page);
     Ok(Opened {
         link: opened.link,
         client: format!("{}/client/{}", opened.node, identity::NAME),

@@ -384,7 +384,11 @@ running and none to start takes the 0.5 link; the cutover renames the 0.6
 server to `h7-server`, and this fallback goes.
 The app is the client `desktop` of the node: its key is
 `identity/client/desktop.key` in the home, made on first use and paired
-with `h7-server pair`; the key never reaches the page. The page runs
+with `h7-server pair` when `clients.toml` (read as TOML, so an entry edited
+by hand is kept) does not list it; the key never reaches the page. The
+core signs nothing until the server has proved it is this home's node: its
+welcome names the node and the node's key in `identity/known.toml`, and its
+proof verifies with that key. The page runs
 `@h7/client` over `wire_open`, `wire_send`, `wire_sign` and `wire_close`:
 the core passes each ProtoWire envelope whole, signs only the link's own
 handshake transcript, and reads every envelope the page writes first
@@ -393,14 +397,15 @@ handshake passes. After it only these pass, on the link's own node:
 
 | To | Calls |
 | --- | --- |
-| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` and `presence` |
+| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (never a lasting answer: an `always:` rule or a plugin's install) and `presence` |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
-| `svc/commands` | `list`, `run` |
+| `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select`, never with the mode without approvals |
-| a thread | `send`, `steer`, `approve`, `answer_question`, `interrupt`, `remove_context` |
+| a thread | `send`, `steer`, `approve` (never `always:`), `answer_question`, `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
 
-Anything else is answered `h7/denied`, as the server would. The finer
+Anything else is answered `h7/denied`, as the server would. An envelope
+larger than 16 MiB ends the link. The finer
 rules of the table above (an ask open for a second, the system's dialog
 before what outlives the moment) are not on the 0.6 link yet.
 

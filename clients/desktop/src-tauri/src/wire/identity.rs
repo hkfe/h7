@@ -95,17 +95,66 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Whether `<home>/clients.toml` has a `[[client]]` with this name and
-/// this key: the server admits a key at its own name only.
+/// this key: the server admits a key at its own name only. Read as TOML,
+/// so an entry the user edited by hand (and narrowed) is found, and never
+/// paired again with the defaults.
 pub fn is_paired(home: &Path, key_hex: &str) -> bool {
     let text = fs::read_to_string(home.join("clients.toml")).unwrap_or_default();
-    let blocks = text.split("[[client]]").skip(1);
-    blocks
-        .map(|block| block.split("\n[").next().unwrap_or(block))
-        .any(|block| {
-            crate::wire::home::field(block, "name").as_deref() == Some(NAME)
-                && crate::wire::home::field(block, "key")
+    let Some(table) = crate::wire::home::parse(&text) else {
+        return false;
+    };
+    let Some(clients) = table.get("client").and_then(toml::Value::as_array) else {
+        return false;
+    };
+    clients
+        .iter()
+        .filter_map(toml::Value::as_table)
+        .any(|client| {
+            crate::wire::home::text_of(Some(client), "name").as_deref() == Some(NAME)
+                && crate::wire::home::text_of(Some(client), "key")
                     .is_some_and(|k| k.eq_ignore_ascii_case(key_hex))
         })
+}
+
+/// The node's own public key, as `<home>/identity/known.toml` lists it
+/// (`[[key]]` of kind `node` whose petname is the node's name): the key
+/// the server must prove it holds. `node` is `h7://<owner>/<node>`.
+pub fn node_key(home: &Path, node: &str) -> io::Result<[u8; 32]> {
+    let path = home.join("identity").join("known.toml");
+    let text = fs::read_to_string(&path)?;
+    let bad = |why: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {why}", path.display()),
+        )
+    };
+    let table = crate::wire::home::parse(&text).ok_or_else(|| bad("not TOML"))?;
+    let name = node.rsplit('/').next().unwrap_or_default();
+    let keys = table.get("key").and_then(toml::Value::as_array);
+    let entry = keys
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .find(|key| {
+            crate::wire::home::text_of(Some(key), "kind").as_deref() == Some("node")
+                && crate::wire::home::text_of(Some(key), "petname").as_deref() == Some(name)
+        })
+        .ok_or_else(|| bad(&format!("no node key named {name}")))?;
+    let hex = crate::wire::home::text_of(Some(entry), "public").unwrap_or_default();
+    unhex32(&hex).ok_or_else(|| bad("the node's public key is not 64 hex characters"))
+}
+
+fn unhex32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in bytes.chunks(2).enumerate() {
+        let pair = std::str::from_utf8(pair).ok()?;
+        out[i] = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
 }
 
 /// `<server> pair desktop <key> --home <home>`, hidden, at most 30 s.
@@ -219,5 +268,45 @@ mod tests {
         fs::write(temp.path().join("clients.toml"), both).unwrap();
         assert!(is_paired(temp.path(), &key));
         assert!(!is_paired(temp.path(), &"cd".repeat(32)));
+    }
+
+    #[test]
+    fn an_entry_edited_by_hand_is_still_paired() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = "ab".repeat(32);
+        for text in [
+            format!(
+                "[[client]]\nname = \"desktop\" # my mac\nkey = \"{key}\"\ntools = [\"threads:read\"]\n"
+            ),
+            format!("[[client]]\nname = 'desktop'\nkey = '{key}'\n"),
+            format!(
+                "[websocket]\nport = 1\n\n[[client]]\nkey = \"{key}\"\n  name   =   \"desktop\"\n"
+            ),
+        ] {
+            fs::write(temp.path().join("clients.toml"), &text).unwrap();
+            assert!(is_paired(temp.path(), &key), "{text}");
+        }
+        fs::write(temp.path().join("clients.toml"), "not [ toml").unwrap();
+        assert!(!is_paired(temp.path(), &key));
+    }
+
+    #[test]
+    fn the_node_key_is_the_keyrings_node_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            node_key(temp.path(), "h7://ann/box").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        let dir = temp.path().join("identity");
+        fs::create_dir_all(&dir).unwrap();
+        let text = format!(
+            "[[key]]\npetname = \"box\"\nkind = \"client\"\npublic = \"{}\"\n\n\
+             [[key]]\npetname = \"box\"\nkind = \"node\"\npublic = \"{}\"\n",
+            "01".repeat(32),
+            "0a".repeat(32)
+        );
+        fs::write(dir.join("known.toml"), text).unwrap();
+        assert_eq!(node_key(temp.path(), "h7://ann/box").unwrap(), [10; 32]);
+        assert!(node_key(temp.path(), "h7://ann/other").is_err());
     }
 }

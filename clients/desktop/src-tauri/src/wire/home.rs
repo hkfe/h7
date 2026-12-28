@@ -45,8 +45,9 @@ impl Home {
     pub fn node(&self) -> io::Result<String> {
         let path = self.path.join("node.toml");
         let text = std::fs::read_to_string(&path)?;
-        let owner = field(&text, "owner");
-        let node = field(&text, "node");
+        let table = parse(&text);
+        let owner = text_of(table.as_ref(), "owner");
+        let node = text_of(table.as_ref(), "node");
         match (owner, node) {
             (Some(owner), Some(node)) if name_ok(&owner) && name_ok(&node) => {
                 Ok(format!("h7://{owner}/{node}"))
@@ -70,18 +71,16 @@ fn endpoint_of(home: &Path, windows: bool) -> PathBuf {
     }
 }
 
-/// A `key = "value"` line's value, as the server writes node.toml and
-/// clients.toml.
-pub(crate) fn field(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let (k, v) = line.split_once('=')?;
-        if k.trim() != key {
-            return None;
-        }
-        let v = v.trim();
-        let v = v.strip_prefix('"')?.strip_suffix('"')?;
-        Some(v.to_string())
-    })
+/// A TOML file of the home, read as TOML (a hand-edited one may quote,
+/// comment and order its keys any way TOML allows); none when it does not
+/// parse.
+pub(crate) fn parse(text: &str) -> Option<toml::Table> {
+    text.parse::<toml::Table>().ok()
+}
+
+/// A string value of a table.
+pub(crate) fn text_of(table: Option<&toml::Table>, key: &str) -> Option<String> {
+    table?.get(key)?.as_str().map(str::to_string)
 }
 
 /// An address segment: what the server's sanitizer makes of a name.
@@ -138,6 +137,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(home.node().unwrap(), "h7://ann/box-1");
+        std::fs::write(
+            temp.path().join("node.toml"),
+            "# mine\nnode = 'box-2' # the laptop\nowner = \"ann\"\n",
+        )
+        .unwrap();
+        assert_eq!(home.node().unwrap(), "h7://ann/box-2");
         std::fs::write(
             temp.path().join("node.toml"),
             "owner = \"Ann/x\"\nnode = \"b\"\n",

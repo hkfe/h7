@@ -148,6 +148,54 @@ pub fn args(payload: &[u8]) -> Result<&[u8], Bad> {
     Ok(out)
 }
 
+/// The last length-delimited field `n` of a message (Protobuf's rule for
+/// a repeated scalar or a merged message); empty when absent.
+pub fn bytes_at(buf: &[u8], n: u64) -> Result<&[u8], Bad> {
+    let mut out: &[u8] = &[];
+    for (field, value) in fields(buf)? {
+        match (field, value) {
+            (f, Value::Bytes(b)) if f == n => out = b,
+            (f, _) if f == n => return Err(Bad("a field of the wrong type")),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// String field `n` of a message; empty when absent.
+pub fn text_at(buf: &[u8], n: u64) -> Result<&str, Bad> {
+    text(bytes_at(buf, n)?)
+}
+
+/// What a server's handshake message says of it: the Welcome's key and
+/// node (`HandshakeMsg.welcome` = 2; `Welcome.node_key` = 2, `node` = 6),
+/// or the acceptor's Proof (`HandshakeMsg.proof` = 3; `Proof.proof` = 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handshake<'a> {
+    Welcome { key: &'a [u8], node: &'a str },
+    Proof(&'a [u8]),
+    Other,
+}
+
+pub fn handshake(payload: &[u8]) -> Result<Handshake<'_>, Bad> {
+    let mut out = Handshake::Other;
+    for (field, value) in fields(payload)? {
+        match (field, value) {
+            (2, Value::Bytes(w)) => {
+                out = Handshake::Welcome {
+                    key: bytes_at(w, 2)?,
+                    node: text_at(w, 6)?,
+                }
+            }
+            (3, Value::Bytes(p)) => out = Handshake::Proof(bytes_at(p, 1)?),
+            (1..=4, Value::Bytes(_)) => out = Handshake::Other,
+            (1..=4, _) => return Err(Bad("a handshake message of the wrong type")),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// The values of `catalog.select`'s options map (options = 4; each entry
 /// has key = 1, value = 2).
 pub fn select_values(request: &[u8]) -> Result<Vec<&str>, Bad> {
@@ -184,7 +232,7 @@ fn put_uint(out: &mut Vec<u8>, field: u64, v: u64) {
     }
 }
 
-fn put_bytes(out: &mut Vec<u8>, field: u64, b: &[u8]) {
+pub(crate) fn put_bytes(out: &mut Vec<u8>, field: u64, b: &[u8]) {
     if !b.is_empty() {
         put_varint(out, (field << 3) | 2);
         put_varint(out, b.len() as u64);
@@ -363,5 +411,30 @@ mod tests {
             super::fields(&close).unwrap()[0],
             (1, Value::Bytes(_))
         ));
+    }
+
+    #[test]
+    fn a_welcome_and_a_proof_are_read() {
+        let mut welcome = Vec::new();
+        put_uint(&mut welcome, 1, 1);
+        put_bytes(&mut welcome, 2, &[9; 32]);
+        put_bytes(&mut welcome, 6, b"h7://o/n");
+        let mut msg = Vec::new();
+        put_bytes(&mut msg, 2, &welcome);
+        assert_eq!(
+            handshake(&msg).unwrap(),
+            Handshake::Welcome {
+                key: &[9; 32],
+                node: "h7://o/n"
+            }
+        );
+        let mut proof = Vec::new();
+        put_bytes(&mut proof, 1, &[5; 64]);
+        let mut msg = Vec::new();
+        put_bytes(&mut msg, 3, &proof);
+        assert_eq!(handshake(&msg).unwrap(), Handshake::Proof(&[5; 64]));
+        let mut refusal = Vec::new();
+        put_bytes(&mut refusal, 4, b"\x0a\x01x");
+        assert_eq!(handshake(&refusal).unwrap(), Handshake::Other);
     }
 }
