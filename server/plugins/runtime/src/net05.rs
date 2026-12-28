@@ -16,7 +16,7 @@ use crate::glue::check_json_size;
 pub const DEFAULT_TIMEOUT_MS: u32 = 30_000;
 pub const MOST_TIMEOUT_MS: u32 = 60_000;
 /// The largest body a response may have when the request gives no
-/// `MaxBytes`, and the most it may ask (the net service may cut lower).
+/// `MaxBytes`, and the most it may ask (the net service's own limits).
 pub const DEFAULT_MAX_BYTES: u64 = 8 << 20;
 pub const MOST_MAX_BYTES: u64 = 32 << 20;
 
