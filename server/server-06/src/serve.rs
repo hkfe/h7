@@ -567,7 +567,7 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result
     let served = runtime.block_on(async move {
         let vault = crate::systems::threads::vault(&home)?;
         let mut server = Server::start_with(booted, listen, public).await?;
-        match crate::systems::threads::engines(Arc::new(vault)) {
+        match crate::systems::threads::engines(Arc::new(vault), Some(&home)) {
             Ok(engines) => {
                 let switches = crate::backend_switch::Switches::read(&home);
                 server.offer_switched(engines, Some(switches));
