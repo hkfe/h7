@@ -13,6 +13,11 @@
 //! - Write, only with the person's consent at install: git's writes, files
 //!   writes, `exec.run`, and `threads.create` in a workspace (its schema
 //!   asks only for read, so the host refuses it here without consent).
+//! - The calls whose schema is I0 (owner decision, 28 Dec): `exec.run`
+//!   (`consent:exec`), `git.fetch` and `git.add_worktree` (`consent:git`),
+//!   only with the person's consent at install. The workspace grant then
+//!   names the consent tool, and the service host lets a plugin make them
+//!   at I1 (`h7_services_host::I1_WITH_CONSENT`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,10 +25,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_identity::{GrantError, Keypair, WorkspaceScope, mint};
+use h7_identity::{GrantError, Keypair, Tools, WorkspaceScope, mint};
 use h7_kernel::{Grant, WorkspaceRef};
 
 use h7_services_api::{registry, rt};
+use h7_services_host::I1_WITH_CONSENT;
 
 use crate::catalog::Uses;
 use crate::grant::limits;
@@ -85,6 +91,53 @@ pub fn writes(uses: &Uses) -> bool {
     })
 }
 
+/// What the person let a plugin do when they installed it, beyond reading
+/// their workspaces. The lock records each (`packages::install`), and
+/// `plugins.read_only` takes them all back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Consents {
+    /// Change files in their workspaces (G6).
+    pub write: bool,
+    /// Run the programs it declares (`consent:exec`).
+    pub exec: bool,
+    /// Fetch from git remotes and add worktrees (`consent:git`).
+    pub git: bool,
+}
+
+impl Consents {
+    /// What a plugin with these tools would be asked for at install: each
+    /// consent one of its tools needs.
+    pub fn asked(uses: &Uses) -> Consents {
+        let needs = |consent: &str| {
+            I1_WITH_CONSENT.iter().any(|(key, method, tool)| {
+                *tool == consent
+                    && registry::method(key, method)
+                        .is_some_and(|m| uses.tools.contains(m.requires.tool))
+            })
+        };
+        Consents {
+            write: writes(uses),
+            exec: needs(h7_identity::CONSENT_EXEC),
+            git: needs(h7_identity::CONSENT_GIT),
+        }
+    }
+
+    /// Whether it was asked anything.
+    pub fn any(self) -> bool {
+        self.write || self.exec || self.git
+    }
+
+    /// The consent tools a workspace grant names.
+    fn tools(self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.exec, h7_identity::CONSENT_EXEC),
+            (self.git, h7_identity::CONSENT_GIT),
+        ]
+        .into_iter()
+        .filter_map(|(on, tool)| on.then_some(tool))
+    }
+}
+
 /// The folder or file `request` (an encoded `<Call>Request`) names, for a
 /// call in [`FOLDER_ARGS`]; `None` for any other call, or when it names none.
 pub fn folder_arg(service: &str, method: &str, request: &[u8]) -> Option<String> {
@@ -144,20 +197,20 @@ pub struct WorkspaceGrants {
     uses: Uses,
     plugin_agents: u32,
     lifetime: Duration,
-    write: bool,
+    consents: Consents,
     minted: Mutex<HashMap<WorkspaceRef, (Grant, u64)>>,
 }
 
 impl WorkspaceGrants {
-    /// `write`: the person let the plugin change files in their
-    /// workspaces when they installed it.
+    /// `consents`: what the person let the plugin do when they installed
+    /// it.
     pub fn new(
         key: Arc<Keypair>,
         owner: &str,
         uses: Uses,
         plugin_agents: u32,
         lifetime: Duration,
-        write: bool,
+        consents: Consents,
     ) -> WorkspaceGrants {
         WorkspaceGrants {
             key,
@@ -165,18 +218,19 @@ impl WorkspaceGrants {
             uses,
             plugin_agents,
             lifetime,
-            write,
+            consents,
             minted: Mutex::default(),
         }
     }
 
-    /// Whether the plugin may write in workspaces.
-    pub fn write(&self) -> bool {
-        self.write
+    /// What the person let the plugin do.
+    pub fn consents(&self) -> Consents {
+        self.consents
     }
 
     /// The grant for calls into `handle` at `now_secs`: the plugin's own
-    /// limits plus the workspace, read-only without write consent.
+    /// limits plus the workspace, read-only without write consent, and the
+    /// consent tools of its other consents.
     pub fn grant(&self, handle: &WorkspaceRef, now_secs: u64) -> Result<Grant, GrantError> {
         let mut minted = self.minted.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((grant, at)) = minted.get(handle)
@@ -194,8 +248,11 @@ impl WorkspaceGrants {
         l.workspace = Some(WorkspaceScope {
             handle: handle.clone(),
             subdir: Vec::new(),
-            read_only: !self.write,
+            read_only: !self.consents.write,
         });
+        if let Tools::Only(tools) = &mut l.tools {
+            tools.extend(self.consents.tools().map(str::to_string));
+        }
         let token = mint(&self.key, &l)?;
         let grant = Grant::Token(Bytes::from(token.into_bytes()));
         minted.insert(handle.clone(), (grant.clone(), now_secs));

@@ -166,7 +166,7 @@ export interface MountView {
   readonly show: UiShow
   readonly title: string
   readonly order: number
-  /** decoration, card: the thread (h7://...). */
+  /** decoration, card (and status, optionally): the thread (h7://...); "" for none. */
   readonly target: string
   /** decoration: the entry seq it goes under; card: the entry it follows, 0 for the end. */
   readonly at: number
@@ -490,8 +490,8 @@ export interface UiEvent {
  * plugin only ever gets events for its own UI. True when the plugin
  * handled it. Errors are the server's H7Error, thrown
  * (`h7/plugin_ui_unknown` when the mount or the node's handler is gone).
- * As with a panel's button, the client must be connected with an
- * `addressOf` that sends a whole `h7://` address there.
+ * The client must be connected with an `addressOf` that sends a whole
+ * `h7://` address there.
  */
 export async function sendUiEvent(client: H7Client, mount: MountView, event: UiEvent, thread?: string): Promise<boolean> {
   const req = create(UiEventRequestSchema, { mount: mount.id, path: event.path, kind: event.kind, value: event.value ?? "", ...(thread ? { thread } : {}) })

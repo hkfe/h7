@@ -49,7 +49,6 @@ default = true
 
 [plugins.groups]
 tier = "official"
-default = true
 
 [plugins.manager]
 tier = "official"

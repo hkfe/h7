@@ -18,7 +18,7 @@ import { char } from "../src/input/key"
 import { type AccentPicks, fileAccentStore } from "../src/state/accent_store"
 import { GUARD_MS } from "../src/state/app"
 import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS } from "../src/state/plugin_ui"
-import { mountScreen, sidebarRows } from "../src/ui/mounts"
+import { mountScreen, sidebarRows, statusSegments } from "../src/ui/mounts"
 import { drawUi } from "../src/ui/plugin_ui"
 import { Animator, FALLBACK_MOTION } from "../src/view/motion"
 import { FALLBACK } from "../src/view/palette"
@@ -86,7 +86,7 @@ test("a listed screen is in the alt+l list; enter opens it on its first input, e
   expect(w.app.browserMount()?.address).toBe(M)
   expect(focus(w)).toBe("1")
   press(w.app, "escape")
-  expect(w.app.panelBrowser?.shown).toBeUndefined()
+  expect(w.app.uiBrowser?.shown).toBeUndefined()
   expect(w.app.browserMount()).toBeUndefined()
 })
 
@@ -268,7 +268,7 @@ test("a sidebar mount with an input is in the alt+l list; enter gives it the key
   await mount(w, SIDE, UiSlot.SIDEBAR, SIDE_NODES, { title: "Side" })
   const got = events(w)
   openListed(w)
-  expect(w.app.panelBrowser).toBeUndefined()
+  expect(w.app.uiBrowser).toBeUndefined()
   expect(w.app.inlineMount).toBe(SIDE)
   expect(focus(w, SIDE)).toBe("0")
   press(w.app, "enter")
@@ -432,6 +432,17 @@ test("every motion preset moves on the frame clock, and holds still under reduce
   }
 })
 
+test("the motion.reduced setting holds the window's animations still, and turning it off lets them move", async () => {
+  w = await sdkWorld()
+  const reduced = (value?: string) =>
+    toBinary(OptionSchema, create(OptionSchema, { id: "motion.reduced", label: "Reduced motion", kind: OptionKind.TOGGLE, enabled: true, default: "false", source: "builtin", ...(value ? { value } : {}) }))
+  expect(w.app.motion.reduced).toBe(false)
+  w.gw.set(CATALOG, "Catalog", "settings", [reduced("true")])
+  await changedUntil(w.app, () => w!.app.motion.reduced)
+  w.gw.set(CATALOG, "Catalog", "settings", [reduced()])
+  await changedUntil(w.app, () => !w!.app.motion.reduced)
+})
+
 test("a text with no motion is still", () => {
   const root = uiTree([fromBinary(UiNodeSchema, node({ path: "", depth: 0, component: C.TEXT, text: "plain" }))])!
   const animator = new Animator()
@@ -459,4 +470,15 @@ test("a screen whose draw failed shows why", async () => {
   const m = w.app.uiMounts().find((x) => x.address === M)!
   const { hint } = mountScreen(w.app, m, undefined, 80, 24, "back")
   expect(hint.map(plain).join("\n")).toContain("could not draw: boom")
+})
+
+test("a status mount with a target shows only while that thread is on screen", async () => {
+  w = await sdkWorld()
+  const world = w
+  const badge = (text: string) => [node({ path: "", depth: 0, component: C.BADGE, text })]
+  await mount(world, `${PLUGIN}/ui/any`, UiSlot.STATUS, badge("everywhere"))
+  await mount(world, `${PLUGIN}/ui/here`, UiSlot.STATUS, badge("this thread"), { target: T1 })
+  await mount(world, `${PLUGIN}/ui/there`, UiSlot.STATUS, badge("other thread"), { target: "h7://you/laptop/thread/2" })
+  const shown = statusSegments(world.app).map((l) => plain(l).trim())
+  expect(shown).toEqual(["everywhere", "this thread"])
 })

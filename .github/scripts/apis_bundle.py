@@ -58,7 +58,7 @@ TYPE_START = re.compile(r"^\s*declare\s+extern\s+type\b")
 TYPE_END = re.compile(r"^\s*end\s*(?:--.*)?$")
 EXPECT = re.compile(r"^-- expect: (\S.*)$", re.M)
 # The keys service.toml may hold (see apis.toml); the rest are refused.
-SERVICE_KEYS = {"name", "key", "version", "stability", "set", "sensitivity", "plain", "primitive", "scopes", "params", "depends"}
+SERVICE_KEYS = {"name", "key", "version", "stability", "set", "sensitivity", "plain", "primitive", "scopes", "params", "depends", "docs"}
 SCOPE_KEYS = {"plain", "sensitivity", "implies", "eager", "tiers"}
 PARAM_KEYS = {"type", "required", "values", "plain", "token_tiers"}
 # The tokens a `paths` parameter may start with.
@@ -536,6 +536,8 @@ def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
     for key in ("plain", "primitive"):
         if not isinstance(meta.get(key), str) or not meta.get(key, "").strip():
             problems.append(f"{at}: `{key}` must be a non-empty string")
+    if "docs" in meta and (not isinstance(meta["docs"], str) or not meta["docs"].endswith(".d.luau")):
+        problems.append(f"{at}: docs must be the path of a .d.luau file from the repo root")
     if "stability" in meta and (not isinstance(meta["stability"], str) or meta["stability"] not in STABILITY):
         problems.append(f"{at}: stability {meta['stability']!r} is not one of {sorted(STABILITY)}")
     depends = meta.get("depends", [])

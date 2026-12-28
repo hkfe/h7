@@ -51,7 +51,7 @@ describe("/usage", function()
 
 		expect(h:Command("usage", "7")):toBe(true)
 		expect(h:Calls("Usage")[1].Args.SinceDay):toBe("2025-12-25")
-		expect(h:Node("panel/usage")):toBeTruthy()
+		expect(h:Panel("usage")):toBeTruthy()
 	end)
 end)
 ```
@@ -69,14 +69,16 @@ end)
 | `h:Now()` | the clock, in Unix ms |
 | `h:Calls(service?)` | every call the fake services received, oldest first: `{ Service, Method, From, Args }` |
 | `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Code }` |
-| `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (`"panel/usage"`, a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
-| `h:Panel(id)` | a panel (spec 9.6): `{ Title, Elements }`, or `nil` |
+| `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
+| `h:Panel(id)` | a panel (spec 9.6), the screen mount `panel.<id>`: `{ Title, Elements }`, each element its node with `Id` and `Kind` (a button's words are its `Label`), or `nil` |
 | `h:Mount(id)` | a mount (spec 9.6) as clients see it: `{ Slot, Show, Title, Order, Target, At, Problem, Nodes }`, its nodes in pre-order (`Component`, `Text`, `Tone`, `Motion`, `Events`...), or `nil` |
 | `h:Accent(id)` | a palette or words accent: `{ Kind, Label, Colors, Words }`, each colour `{ Tone, Color }`, or `nil` |
 | `h:Status()` | your plugin as `/plugins` lists it: `Status` (`running`, `waiting`, `stopped`...), `Origin`, `Restarts`, `Code`, `Message` |
 | `h:Log()` | your plugin's log lines, such as `"warn: ..."` |
 | `h:Notices()` | the notices H7 raised about your plugin: `{ Code, Detail }` |
 | `h:Reload()` | reloads the plugin, as `/plugin reload` does |
+| `h:SetSetting(key, value)` | saves one of your settings as the person does (`nil` removes it). Before `h:Start()` your plugin reads it when it starts. After, your plugin gets the new value and `Settings.Changed` fires. A value your manifest's type does not allow keeps the default and logs a warning, as in H7 |
+| `h:Options()` | your settings as clients list them: `{ Id, Label, Help, Kind, Choices, Value, Default, Enabled }`. `Kind` is `toggle`, `number`, `text` or `choice`. `Value` is the saved value as a string, or `nil` |
 
 Every method returns only after the plugin and the fake services have finished all the work they can do at the current time. A spec therefore never waits or sleeps. When H7 refuses a harness method (for example, the plugin is not running), the method raises an `{ code, message, next }` error at the spec's line. Use `expect(function() ... end):toThrow("h7/...")` to test for it.
 

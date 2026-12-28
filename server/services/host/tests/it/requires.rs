@@ -1,7 +1,7 @@
 #![cfg(feature = "testing")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_identity::{Level, Limits};
+use h7_identity::{CONSENT_EXEC, CONSENT_GIT, Level, Limits, Tools};
 use h7_kernel::{Body, Envelope, Kind, Letter};
 use h7_services_api::{registry, rt};
 use h7_services_host::testing::TestEnv;
@@ -144,6 +144,107 @@ fn admit_call_holds_thread_actor_calls_to_the_schema() {
         .code,
         "h7/bad_request"
     );
+}
+
+fn letter_from(env: &TestEnv, from: &str, to: &str, limits: &Limits) -> Letter {
+    Envelope::new(
+        Kind::Call,
+        env.addr(from),
+        env.addr(to),
+        Body::wire(Vec::new()),
+    )
+    .with_grant(env.grant(limits))
+}
+
+fn admit_from(
+    env: &TestEnv,
+    from: &str,
+    tools: &[&str],
+    key: &str,
+    method: &str,
+) -> Result<(), String> {
+    let limits = env.limits(Level::I1, tools, false);
+    let to = format!("svc/{key}");
+    admit_call(
+        &env.warden,
+        &letter_from(env, from, &to, &limits),
+        key,
+        method,
+        false,
+        now_ms(),
+    )
+    .map(|_| ())
+    .map_err(|e| e.code)
+}
+
+#[test]
+fn a_plugin_with_exec_consent_runs_commands_at_i1() {
+    let env = TestEnv::new();
+    let tools = ["exec:run", CONSENT_EXEC];
+    assert_eq!(
+        admit_from(&env, "plugin/notes", &tools, "exec", "run"),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_plugin_without_exec_consent_is_denied_commands() {
+    let env = TestEnv::new();
+    assert_eq!(
+        admit_from(&env, "plugin/notes", &["exec:run"], "exec", "run"),
+        Err("h7/denied".to_string())
+    );
+}
+
+#[test]
+fn a_plugin_with_git_consent_fetches_and_adds_worktrees_at_i1() {
+    let env = TestEnv::new();
+    let tools = ["git:write", CONSENT_GIT];
+    assert_eq!(
+        admit_from(&env, "plugin/notes", &tools, "git", "fetch"),
+        Ok(())
+    );
+    assert_eq!(
+        admit_from(&env, "plugin/notes", &tools, "git", "add_worktree"),
+        Ok(())
+    );
+}
+
+#[test]
+fn git_consent_does_not_let_a_plugin_run_commands() {
+    let env = TestEnv::new();
+    let tools = ["exec:run", "git:write", CONSENT_GIT];
+    assert_eq!(
+        admit_from(&env, "plugin/notes", &tools, "exec", "run"),
+        Err("h7/denied".to_string())
+    );
+}
+
+#[test]
+fn a_user_thread_naming_a_consent_tool_keeps_the_i0_ceiling() {
+    let env = TestEnv::new();
+    let tools = ["exec:run", CONSENT_EXEC];
+    assert_eq!(
+        admit_from(&env, "thread/t1", &tools, "exec", "run"),
+        Err("h7/denied".to_string())
+    );
+}
+
+#[test]
+fn every_tool_leaves_out_the_consent_tools() {
+    assert!(!Tools::All.allows(CONSENT_EXEC));
+    assert!(!Tools::All.allows(CONSENT_GIT));
+}
+
+#[test]
+fn only_i0_calls_have_a_consent_tool() {
+    for (key, method, _) in h7_services_host::I1_WITH_CONSENT {
+        assert_eq!(
+            req(key, method).isolation,
+            rt::Isolation::I0,
+            "{key}.{method}"
+        );
+    }
 }
 
 #[test]

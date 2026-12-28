@@ -149,6 +149,17 @@ pub fn uses(m: &Manifest) -> Result<Uses, UseError> {
             .map(|i| i.requires.tool);
         out.tools
             .extend(tools_for(key, &decl.scopes, &vocab, calls));
+        // Exec runs a program only when the grant names it too
+        // (`exec:<program>`): the programs the manifest declares.
+        if key == "exec" {
+            out.tools.extend(
+                decl.params
+                    .get("programs")
+                    .into_iter()
+                    .flatten()
+                    .map(|p| format!("exec:{p}")),
+            );
+        }
         if key == "net" {
             out.tools.extend(
                 decl.params
