@@ -99,6 +99,7 @@ fn get(url: String, max_bytes: Option<u64>) -> n::RequestRequest {
         body: None,
         timeout_ms: Some(5000),
         max_bytes,
+        secret_headers: vec![],
     }
 }
 
@@ -402,4 +403,92 @@ async fn bodyless_statuses() {
     head.method = "HEAD".into();
     let r = call(&ctx, head).await.unwrap();
     assert_eq!((r.status, r.body.len(), r.truncated), (200, 0, false));
+}
+
+/// `<home>/secrets.toml` with plugin `w`'s `token` and plugin `x`'s.
+fn plugin_secrets(env: &TestEnv) -> std::path::PathBuf {
+    let file = env.home().join("secrets.toml");
+    std::fs::create_dir_all(env.home()).unwrap();
+    h7_store::atomic::write(
+        &file,
+        b"[secrets]\nVAULT = \"fake-vault-value\"\n[plugins.w]\ntoken = \"fake-w-token\"\n[plugins.x]\ntoken = \"fake-x-token\"\n",
+    )
+    .unwrap();
+    file
+}
+
+fn secret(name: &str, key: &str) -> n::SecretHeader {
+    n::SecretHeader {
+        name: name.into(),
+        key: key.into(),
+        before: "Bearer ".into(),
+        after: String::new(),
+    }
+}
+
+fn plugin_ctx(env: &TestEnv, plugin: &str) -> CallCtx {
+    env.ctx(
+        &format!("plugin/{plugin}"),
+        env.limits(Level::I1, &["net:request", "net:127.0.0.1"], false),
+    )
+}
+
+#[tokio::test]
+async fn a_plugin_sends_its_own_secret_as_a_header() {
+    let (port, mut seen) = serve_seen("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+    let env = TestEnv::new();
+    let net = Net::new().with_secrets(plugin_secrets(&env));
+    let mut req = get(format!("http://127.0.0.1:{port}/"), None);
+    req.secret_headers.push(secret("Authorization", "token"));
+    let r = unary(net.dispatch(&plugin_ctx(&env, "w"), "request", &req.encode_to_vec()))
+        .await
+        .unwrap();
+    assert_eq!(n::RequestReply::decode(r.as_slice()).unwrap().status, 200);
+    let asked = seen.recv().await.unwrap().to_ascii_lowercase();
+    assert!(
+        asked.contains("authorization: bearer fake-w-token"),
+        "{asked}"
+    );
+    assert!(!asked.contains("fake-x-token"), "{asked}");
+}
+
+#[tokio::test]
+async fn secret_headers_are_refused_unless_the_caller_owns_a_set_value() {
+    let env = TestEnv::new();
+    let net = Net::new().with_secrets(plugin_secrets(&env));
+    let send = |ctx: CallCtx, key: &str, name: &str| {
+        let mut req = get("http://127.0.0.1:9/".into(), None);
+        req.secret_headers.push(secret(name, key));
+        let net = &net;
+        async move {
+            unary(net.dispatch(&ctx, "request", &req.encode_to_vec()))
+                .await
+                .unwrap_err()
+        }
+    };
+    // Not a plugin: a thread cannot name a plugin's secret.
+    let thread = env.ctx(
+        "thread/t1",
+        env.limits(Level::I1, &["net:request", "net:127.0.0.1"], false),
+    );
+    let e = send(thread, "token", "Authorization").await;
+    assert_eq!(e.code, "h7/bad_argument");
+    // Another plugin's key is not its own: plugin y has none set.
+    let e = send(plugin_ctx(&env, "y"), "token", "Authorization").await;
+    assert_eq!(e.code, "h7/bad_argument");
+    assert!(e.message.contains("not set"), "{}", e.message);
+    // A vault name is not a plugin secret.
+    let e = send(plugin_ctx(&env, "w"), "VAULT", "Authorization").await;
+    assert_eq!(e.code, "h7/bad_argument");
+    // A header H7 owns.
+    let e = send(plugin_ctx(&env, "w"), "token", "Host").await;
+    assert_eq!(e.code, "h7/bad_argument");
+    // No service secrets file: refused.
+    let mut req = get("http://127.0.0.1:9/".into(), None);
+    req.secret_headers.push(secret("Authorization", "token"));
+    let e = unary(Net::new().dispatch(&plugin_ctx(&env, "w"), "request", &req.encode_to_vec()))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    assert!(!e.message.contains("fake-"), "{}", e.message);
 }
