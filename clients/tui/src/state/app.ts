@@ -3,7 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
-import { type ActionId, availableActions, type CapabilitySet, ChoiceList, isActionId, type PickRequest, pickTargetFor, type SelectionLabels } from "@h7/client"
+import { type ActionId, availableActions, type CapabilitySet, ChoiceList, type DecodedOption, isActionId, panelFormOptions, type PanelView, type PickRequest, pickTargetFor, type SelectionLabels } from "@h7/client"
 import type {
   CatalogCommand,
   CatalogPick,
@@ -42,6 +42,7 @@ import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
 import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
+import { PanelBrowser, type PanelForm, type PanelStep } from "./panels"
 import { Picker, chatPicker } from "./picker"
 import { type Pager, approvalPage, textPage, toolPage } from "./pager"
 import { chipPage } from "./chips"
@@ -249,6 +250,10 @@ export class App {
   picks: PromptPick[] = []
   /** The settings form (`ui.open_settings`), the whole window while open. */
   settings: SettingsForm | undefined
+  /** Which of the catalog's settings the form shows: a panel's form shows only its own (undefined: all). */
+  private settingsScope: ((all: DecodedOption[]) => DecodedOption[]) | undefined
+  /** The plugins' panels (`ui.open_panels`), the whole window while open; the settings form opens over it. */
+  panelBrowser: PanelBrowser | undefined
   /** The highlighted `/` menu entry. */
   menuSelected = 0
   /** A card or an approval's input hid the `/` menu when its highlight was placed (see `placeMenu`). */
@@ -529,6 +534,10 @@ export class App {
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
+    server.onPanels?.(() => {
+      this.panelBrowser?.adopt(this.pluginPanels())
+      this.changed()
+    })
     server.onChips?.((message) => this.chipsChanged(message))
     server.onUpdate?.((version) => {
       this.updateReady = version
@@ -647,6 +656,7 @@ export class App {
   private front(): string {
     if (this.pager) return "pager"
     if (this.settings) return "settings"
+    if (this.panelBrowser) return "panels"
     const screen = this.pluginViews.topScreen()
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
@@ -2446,6 +2456,8 @@ export class App {
     // The settings form is the whole window: a picker opened under it could not be seen.
     if (this.settings) return
     if (action === "ui.open_settings") this.openSettings()
+    else if (action === "ui.open_panels") this.panelBrowser = new PanelBrowser()
+    else if (this.panelBrowser) return
     else this.openOptionPicker(action)
     this.changed()
   }
@@ -2468,6 +2480,42 @@ export class App {
   private openSettings() {
     const catalog = this.server.catalog
     if (catalog) this.settings = new SettingsForm(catalog.settings())
+    this.settingsScope = undefined
+  }
+
+  /** The plugins' panels (spec 9.6), as the server has them now. */
+  pluginPanels(): PanelView[] {
+    return this.server.panels?.() ?? []
+  }
+
+  /** A panel's form: the settings form over the catalog's settings of the panel's own plugin that the form names. */
+  formOptions(panel: PanelView, form: PanelForm): DecodedOption[] {
+    return panelFormOptions(panel, form, this.server.catalog?.settings() ?? [])
+  }
+
+  /** What a key in the panels did: close them, press a button (its outcome shows under the panel), or open a form. */
+  private panelStep(step: PanelStep) {
+    const browser = this.panelBrowser
+    if (!browser) return
+    if (step.kind === "close") this.panelBrowser = undefined
+    else if (step.kind === "form") {
+      const { panel, form } = step
+      this.settingsScope = (all) => panelFormOptions(panel, form, all)
+      this.settings = new SettingsForm(this.formOptions(panel, form))
+    } else if (step.kind === "press") {
+      const press = this.server.pressPanelButton
+      if (!press) return
+      press
+        .call(this.server, step.panel, step.button)
+        .then((ran) => {
+          browser.note = ran ? undefined : { text: `${step.panel.pluginName} has no command ${step.button.command}`, error: true }
+          this.changed()
+        })
+        .catch((error: unknown) => {
+          browser.note = { text: error instanceof Error ? error.message : String(error), error: true }
+          this.changed()
+        })
+    }
   }
 
   /**
@@ -2483,7 +2531,10 @@ export class App {
    */
   private optionStep(step: OptionStep, where: OptionPicker | SettingsForm) {
     if (step.kind === "close") {
-      if (where instanceof SettingsForm) this.settings = undefined
+      if (where instanceof SettingsForm) {
+        this.settings = undefined
+        this.settingsScope = undefined
+      }
       else this.closePicker()
     } else if (step.kind === "pick" && where instanceof OptionPicker) {
       const call = where.pick.request(step.value)
@@ -2567,7 +2618,7 @@ export class App {
   private catalogChanged() {
     // The settings form takes the server's whole list again, keeping the edits it does not hold yet.
     const catalog = this.server.catalog
-    if (this.settings && catalog) this.settings.form.adopt(catalog.settings())
+    if (this.settings && catalog) this.settings.form.adopt(this.settingsScope ? this.settingsScope(catalog.settings()) : catalog.settings())
     // An open picker takes the new list; its option gone, it closes.
     if (this.picker?.kind === "option" && catalog && !this.picker.option.adopt(catalog)) this.closePicker()
     // The menu as last worked out for what is typed: undefined when it was
@@ -2875,6 +2926,12 @@ export class App {
       // With unsaved edits, ctrl+c asks first, as esc does.
       if (ctrlC) this.optionStep(this.settings.close(), this.settings)
       else this.settingsKey(key)
+      return
+    }
+    // The panels are the whole window too; ctrl+c closes them.
+    if (this.panelBrowser) {
+      if (ctrlC) this.panelBrowser = undefined
+      else this.panelStep(this.panelBrowser.key(key, this.pluginPanels()))
       return
     }
     if (shown) {
@@ -3400,7 +3457,7 @@ export class App {
       if (this.composer.isEmpty()) this.quit = true
     } else if (action === "ui.recent_chats") void this.openChatPicker()
     else if (action === "ui.next_waiting_thread") void this.nextNeedingYou()
-    else if (action === "ui.pick_model" || action === "ui.pick_effort" || action === "ui.pick_mode" || action === "ui.open_settings") this.runAction(action)
+    else if (action === "ui.pick_model" || action === "ui.pick_effort" || action === "ui.pick_mode" || action === "ui.open_settings" || action === "ui.open_panels") this.runAction(action)
     else if (action === "ui.newline" || c === "\n") this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
     // ctrl+enter steers (D10): into the running turn, or first in the queue.
