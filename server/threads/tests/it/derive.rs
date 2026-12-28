@@ -404,6 +404,59 @@ fn a_rename_sets_the_title_and_a_pin_sets_pinned_on_a_thread_only() {
 }
 
 #[test]
+fn a_queue_record_sets_the_whole_queue_on_a_thread_only() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let ag = a("h7://you/laptop/thread/1/agent/2");
+    let item = |id: &str, text: &str, images: usize| pb::thread::QueueItem {
+        id: id.into(),
+        rev: 2,
+        text: text.into(),
+        hashes: vec![vec![1; 32]; images],
+        media_types: vec!["image/png".into(); images],
+    };
+    // (items, paused) -> the shown list, paused
+    let cases = [
+        (
+            vec![item("q1", "one", 0), item("q3", "two", 2)],
+            Some(true),
+            true,
+        ),
+        (vec![], None, false),
+    ];
+    for (items, paused, shown_paused) in cases {
+        let ev = pb::thread::QueueEvent {
+            items: items.clone(),
+            paused,
+            next: Some(4),
+        }
+        .encode_to_vec();
+        let m = run(&d, &t, thread::QUEUE, ev.clone());
+        let want: Vec<Value> = items
+            .iter()
+            .map(|i| {
+                let shown = pb::tree::QueuedMessage {
+                    id: i.id.clone(),
+                    rev: i.rev,
+                    text: i.text.clone(),
+                    images: u32::try_from(i.hashes.len()).unwrap(),
+                };
+                Value::Bytes(shown.encode_to_vec().into())
+            })
+            .collect();
+        assert_eq!(
+            get(&m, "h7://you/laptop/thread/1", "queued"),
+            Some(&Value::List(want))
+        );
+        assert_eq!(
+            get(&m, "h7://you/laptop/thread/1", "queue_paused"),
+            Some(&Value::Bool(shown_paused))
+        );
+        assert!(run(&d, &ag, thread::QUEUE, ev).is_empty());
+    }
+}
+
+#[test]
 fn the_set_is_ordered_and_covers_every_kind_once() {
     let ds = derivers(Arc::new(JsonFacts));
     assert_eq!(ds.len(), 2);
