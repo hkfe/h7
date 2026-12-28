@@ -413,6 +413,7 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         tier: "community".into(),
         tools: vec!["plugins:read".into(), "threads:write".into()],
         dependencies: vec!["git 1.0.0".into()],
+        writes: Vec::new(),
     };
     assert_eq!(
         ask.question(),
@@ -426,4 +427,84 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         "Install manager 1.2.0 (community)? It uses no services."
     );
     assert_eq!(CHOICES, ["install", "cancel"]);
+}
+
+#[test]
+fn the_question_says_which_plugins_may_change_files_in_your_workspaces() {
+    let mut ask = Ask {
+        name: "dispatch".into(),
+        version: Version::new(1, 0, 0),
+        tier: "official".into(),
+        tools: vec!["threads:create".into()],
+        dependencies: Vec::new(),
+        writes: vec!["dispatch".into()],
+    };
+    assert_eq!(
+        ask.question(),
+        "Install dispatch 1.0.0 (official)? It may use: threads:create. \
+         It may change files in your workspaces."
+    );
+    ask.writes = vec!["dispatch".into(), "worktrees".into()];
+    assert!(
+        ask.question()
+            .ends_with(" These may change files in your workspaces: dispatch, worktrees."),
+        "{}",
+        ask.question()
+    );
+}
+
+fn with_services(name: &str, services: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "plugin.toml",
+            format!(
+                "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+            ),
+        ),
+        ("src/init.luau", String::new()),
+    ]
+}
+
+#[tokio::test]
+async fn consent_to_a_plugin_that_writes_is_recorded_in_the_lock_and_can_be_taken_back() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "writer",
+            "1.0.0",
+            &[],
+            &with_services("writer", "files = \"^1\"\n"),
+        )
+        .add(
+            "reader",
+            "1.0.0",
+            &[],
+            &with_services(
+                "reader",
+                "git = { version = \"^1\", scopes = [\"read\"] }\n",
+            ),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("writer", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    inst.install("reader", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    let writes: Vec<Vec<String>> = (asked.0.lock().unwrap().iter())
+        .map(|a| a.writes.clone())
+        .collect();
+    assert_eq!(writes, [vec!["writer".to_string()], Vec::new()]);
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["writer"].other["workspace"], "write");
+    assert!(!lock.plugins["reader"].other.contains_key("workspace"));
+
+    inst.read_only("writer").unwrap();
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["writer"].other["workspace"], "read");
+    let unknown = inst.read_only("nobody").unwrap_err();
+    assert_eq!(unknown.code(), "h7/plugin_unknown");
 }

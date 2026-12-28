@@ -154,7 +154,8 @@ fn workspace_grant(f: &Fx, services: &str, write: bool) -> (Grant, h7_identity::
 }
 
 const FILES: &str = "h7://you/laptop/svc/files";
-const FILES_TOML: &str = "files = { version = \"^1\" }\ngit = { version = \"^1\" }\n";
+const FILES_TOML: &str =
+    "files = { version = \"^1\" }\ngit = { version = \"^1\", scopes = [\"read\", \"write\"] }\n";
 
 fn read(f: &Fx, rel: &str) -> Paths {
     Paths::Listed(vec![PathAccess::read(f.home.path().join(rel))])
@@ -205,14 +206,11 @@ fn with_consent_a_plugin_writes_in_the_workspace_and_nowhere_else() {
 
 #[test]
 fn consent_does_not_lift_a_calls_isolation_ceiling() {
-    // exec.run and git.add_worktree are for I0 callers; plugins run at I1.
+    // git.add_worktree and git.fetch (and exec.run) are for I0 callers;
+    // plugins run at I1.
     let f = fx();
-    let (_, limits) = workspace_grant(
-        &f,
-        "exec = { version = \"^1\" }\ngit = { version = \"^1\" }\n",
-        true,
-    );
-    for (service, method) in [("exec", "run"), ("git", "add_worktree")] {
+    let (_, limits) = workspace_grant(&f, FILES_TOML, true);
+    for (service, method) in [("git", "add_worktree"), ("git", "fetch")] {
         let info = h7_services_api::registry::method(service, method).unwrap();
         let refused = check_requires(&info.requires, &limits, Level::I1).unwrap_err();
         assert_eq!(refused.code, "h7/denied", "{service}.{method}");

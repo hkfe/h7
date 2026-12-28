@@ -16,7 +16,7 @@ use h7_kernel::{Body, Envelope, Grant, Kind, Letter, WorkspaceRef};
 use h7_plugins_host::catalog::Uses;
 use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::workspaces::{FOLDER_ARGS, WorkspaceGrants, folder_arg};
-use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugin::{CommandRequest, InvokeReply, InvokeRequest};
 use h7_services_api::registry::METHODS;
 use h7_services_api::{pb, rt};
@@ -55,36 +55,49 @@ fn command(name: &str, args: &str) -> Letter {
     client_call("ws", "command", req.encode_to_vec())
 }
 
+/// What the plugin's `State()` export returns, read through
+/// `plugin.invoke` from a client.
+async fn state(fx: &support::Fx) -> Option<String> {
+    let req = InvokeRequest {
+        function: "State".into(),
+        args: "[]".into(),
+        depth: 0,
+    };
+    let mut letter = client_call("ws", "invoke", req.encode_to_vec());
+    letter.from = support::PROBE.parse().unwrap();
+    let id = letter.id;
+    fx.kernel.router().send(letter).ok()?;
+    for _ in 0..100 {
+        let got = fx
+            .replies
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(c, _)| *c == Some(id))
+            .map(|(_, b)| b.clone());
+        if let Some(b) = got {
+            let Some(reply::Result::Ok(ok)) = Reply::decode(b.as_slice()).ok()?.result else {
+                return None;
+            };
+            let json = InvokeReply::decode(ok.as_slice()).ok()?.result;
+            return serde_json::from_str::<String>(&json).ok();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    None
+}
+
+/// Polls the plugin's state until it is `want`.
 async fn state_is(fx: &support::Fx, want: &str) {
-    for _ in 0..200 {
-        let req = InvokeRequest {
-            function: "State".into(),
-            args: "[]".into(),
-            depth: 0,
-        };
-        let mut l = client_call("ws", "invoke", req.encode_to_vec());
-        l.from = support::PROBE.parse().unwrap();
-        let id = l.id;
-        fx.kernel.router().send(l).unwrap();
-        let got = until("the state", || {
-            fx.replies
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|(cause, _)| *cause == Some(id))
-                .map(|(_, b)| b.clone())
-        })
-        .await;
-        let reply = pb::common::Reply::decode(got.as_slice()).unwrap();
-        if let Some(pb::common::reply::Result::Ok(ok)) = reply.result {
-            let r = InvokeReply::decode(ok.as_slice()).unwrap();
-            if r.result == format!("{want:?}") {
-                return;
-            }
+    let mut last = None;
+    for _ in 0..100 {
+        last = state(fx).await;
+        if last.as_deref() == Some(want) {
+            return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the plugin never said {want}");
+    panic!("the plugin never said {want}; the last state was {last:?}");
 }
 
 fn start(write: bool) -> support::Fx {

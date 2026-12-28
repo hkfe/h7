@@ -2,7 +2,7 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.1.0"
+version = "1.2.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
@@ -79,6 +79,13 @@ errors = ["h7/plugin_unknown", "h7/plugin_install", "h7/plugin_declined"]
 
 [calls.remove]
 doc = "Stops and removes an installed plugin."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown"]
+
+[calls.read_only]
+doc = "Takes back an installed plugin's leave to change files in your workspaces (given at install) and restarts it: it reads them only. Installing it again asks again."
 args = { name = { n = 1, type = "string" } }
 returns = {}
 requires = { tool = "plugins:manage", isolation = "I1" }

@@ -89,6 +89,7 @@
 "call:plugins.install" = "gap: not triaged yet"
 "call:plugins.list" = "gap: not triaged yet"
 "call:plugins.log" = "gap: not triaged yet"
+"call:plugins.read_only" = "gap: not triaged yet"
 "call:plugins.reload" = "gap: not triaged yet"
 "call:plugins.remove" = "gap: not triaged yet"
 "call:plugins.reply" = "no: the gateway's prompt desk sends it; a client answers a prompt through the gateway"

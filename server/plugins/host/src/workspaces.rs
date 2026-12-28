@@ -23,6 +23,8 @@ use bytes::Bytes;
 use h7_identity::{GrantError, Keypair, WorkspaceScope, mint};
 use h7_kernel::{Grant, WorkspaceRef};
 
+use h7_services_api::{registry, rt};
+
 use crate::catalog::Uses;
 use crate::grant::limits;
 
@@ -71,6 +73,17 @@ pub const FOLDER_ARGS: &[(&str, &str, u32)] = &[
 /// Calls a plugin makes only with write consent though their schema asks
 /// for read: a new thread works in the folder (G6).
 pub const PLUGIN_WRITES: &[(&str, &str)] = &[("threads", "create")];
+
+/// Whether a plugin with these tools would change files in the person's
+/// workspaces: a tool of a call that writes there, or of a
+/// [`PLUGIN_WRITES`] call. Its install prompt says so.
+pub fn writes(uses: &Uses) -> bool {
+    registry::METHODS.iter().any(|m| {
+        let write = matches!(m.requires.workspace, rt::Workspace::Write)
+            || PLUGIN_WRITES.contains(&(m.service, m.method));
+        write && uses.tools.contains(m.requires.tool)
+    })
+}
 
 /// The folder or file `request` (an encoded `<Call>Request`) names, for a
 /// call in [`FOLDER_ARGS`]; `None` for any other call, or when it names none.

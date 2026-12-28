@@ -5,7 +5,7 @@ description = "test"
 [exports]
 version = "1.0.0"
 [services]
-git = { version = "^1" }
+git = { version = "^1", scopes = ["read"] }
 threads = { version = "^1" }
 [load]
 eager = true

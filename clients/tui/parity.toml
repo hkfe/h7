@@ -89,6 +89,7 @@
 "call:plugins.install" = "gap: no plugins view on 0.6"
 "call:plugins.list" = "gap: no plugins view on 0.6"
 "call:plugins.log" = "gap: no plugins view on 0.6"
+"call:plugins.read_only" = "gap: no plugins view on 0.6"
 "call:plugins.reload" = "gap: no plugins view on 0.6"
 "call:plugins.remove" = "gap: no plugins view on 0.6"
 "call:plugins.reply" = "no: the gateway's prompt desk sends it; the TUI answers with gateway.answer_prompt"
