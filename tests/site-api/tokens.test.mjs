@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { MAX_BODY, MAX_TOKENS, RATE_S, Refused, handlers, rateKey, upstashStore, validate } from "../../api/_lib/tokens.mjs"
+import { DEFAULT_BASELINE, MAX_BODY, MAX_TOKENS, RATE_S, Refused, baselineOf, handlers, rateKey, upstashStore, validate } from "../../api/_lib/tokens.mjs"
 
 const ID = "0123456789abcdef0123456789abcdef"
 const good = (over = {}) => JSON.stringify({ schema: 1, install_id: ID, tokens: 50, version: "0.6.0", ...over })
@@ -76,14 +76,14 @@ function fakeStore() {
 const post = (body, headers = { "content-type": JSON_TYPE }) =>
   new Request("https://h7.adam.lol/api/tokens", { method: "POST", headers, body })
 
-test("a send adds its tokens to the total, and GET shows it", async () => {
+test("GET's total is the baseline plus what installs sent, and shows both", async () => {
   const store = fakeStore()
-  const h = handlers(() => store, () => Date.UTC(2026, 11, 28))
+  const h = handlers(() => store, () => Date.UTC(2026, 11, 28), () => 1000)
   const res = await h.post(post(good({ tokens: 1234 })))
   assert.equal(res.status, 200)
   const got = await h.get(new Request("https://h7.adam.lol/api/tokens"))
   assert.equal(got.status, 200)
-  assert.deepEqual(await got.json(), { total: 1234, updated_at: "2026-12-28T00:00:00.000Z" })
+  assert.deepEqual(await got.json(), { total: 2234, counted: 1234, baseline: 1000, updated_at: "2026-12-28T00:00:00.000Z" })
   assert.match(got.headers.get("cache-control"), /max-age=60/)
 })
 
@@ -109,11 +109,21 @@ test("a refused send changes nothing", async () => {
   assert.equal(store.claimed.size, 0)
 })
 
-test("with no store, a send is 503 and GET reads zero", async () => {
+test("with no store, a send is 503 and GET reads the baseline alone", async () => {
   const h = handlers(() => null)
   assert.equal((await h.post(post(good()))).status, 503)
   const got = await h.get(new Request("https://h7.adam.lol/api/tokens"))
-  assert.deepEqual(await got.json(), { total: 0, updated_at: null })
+  assert.deepEqual(await got.json(), { total: DEFAULT_BASELINE, counted: 0, baseline: DEFAULT_BASELINE, updated_at: null })
+})
+
+test("the baseline is H7_TOKENS_BASELINE when it is a whole number, else the default", () => {
+  assert.equal(DEFAULT_BASELINE, 5_773_489 + 8_041_573)
+  assert.equal(baselineOf({}), DEFAULT_BASELINE)
+  assert.equal(baselineOf({ H7_TOKENS_BASELINE: "42" }), 42)
+  assert.equal(baselineOf({ H7_TOKENS_BASELINE: " 0 " }), 0)
+  for (const bad of ["", "-5", "1.5", "lots", "99999999999999999"]) {
+    assert.equal(baselineOf({ H7_TOKENS_BASELINE: bad }), DEFAULT_BASELINE, bad)
+  }
 })
 
 test("a store that fails is a 503, so the plugin retries later", async () => {
@@ -137,6 +147,6 @@ test("the Upstash store sends the right commands with the token", async () => {
   await s.add(50, 1000)
   assert.deepEqual(await s.read(), { total: 7, updatedMs: 7 })
   assert.deepEqual(seen[0], { url: "https://x.upstash.io/pipeline", auth: "Bearer t", commands: [["SET", "k", "1", "NX", "EX", "600"]] })
-  assert.deepEqual(seen[1].commands, [["INCRBY", "h7:tokens:total", "50"], ["SET", "h7:tokens:updated_at", "1000"]])
+  assert.deepEqual(seen[1].commands, [["INCRBY", "h7:tokens:counted", "50"], ["SET", "h7:tokens:updated_at", "1000"]])
   assert.equal(seen[1].url, "https://x.upstash.io/multi-exec")
 })

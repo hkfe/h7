@@ -14,10 +14,13 @@ The "tokens processed using H7" counter. The `telemetry` plugin
   `Content-Type: application/json`, at most 512 bytes. Anything else is
   refused (400, 413, 415 or 422). One send per install id every ten minutes
   (429 and `Retry-After`). 200 adds the tokens to the total.
-- `GET` answers `{"total": <number>, "updated_at": "<ISO time>" | null}`,
-  cached for 60 seconds.
+- `GET` answers `{"total", "counted", "baseline", "updated_at"}`, cached
+  for 60 seconds. `total` is `baseline` plus `counted`: `counted` is what
+  installs sent; `baseline` is H7's own code as tokens (the text files of
+  origin/staging and origin/core-0.6 at 4 bytes per token, 13,815,062 on
+  28 Dec 2026; `python tools/count_code_tokens.py` measures it again).
 
-It keeps only the total (`h7:tokens:total`), the time it last changed
+It keeps only the count installs sent (`h7:tokens:counted`), the time it last changed
 (`h7:tokens:updated_at`) and, for ten minutes, a SHA-256 of each install id
 (`h7:tokens:rate:<hash>`). It stores no install id, IP or version, and logs
 nothing about a request.
@@ -32,7 +35,10 @@ nothing about a request.
    database made at upstash.com instead works too: set
    `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (they win over
    the `KV_` names).
-3. Redeploy. Until the variables exist, `POST` answers 503 (the plugin
-   retries later) and `GET` answers a total of 0.
+3. Optional: `H7_TOKENS_BASELINE`, a whole number, replaces the baseline
+   in code (`DEFAULT_BASELINE` in `_lib/tokens.mjs`) without a deploy of new
+   code.
+4. Redeploy. Until the store variables exist, `POST` answers 503 (the
+   plugin retries later) and `GET` answers the baseline alone.
 
 Tests: `node --test tests/site-api/tokens.test.mjs`.
