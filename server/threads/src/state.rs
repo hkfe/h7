@@ -242,6 +242,8 @@ impl ThreadState {
             mode: None,
             effort: None,
             handoff: false,
+            chips: Vec::new(),
+            chip_seq: 0,
         }
     }
 

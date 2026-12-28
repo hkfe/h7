@@ -353,6 +353,8 @@ NO_JOB = [
     "*.md",
     "site/*",
     "vercel.json",
+    # The site's Vercel Functions (/api/tokens): Vercel deploys them with the site.
+    "api/*",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
     ".oss-scanner/*",
