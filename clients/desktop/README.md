@@ -374,6 +374,41 @@ To turn a request on, in the change whose page code sends it:
 3. Add it to `src-tauri/tests/server.rs`, against the real server, and move
    it in the lists above.
 
+### On H7 0.6
+
+The core also links the page to an H7 0.6 server (`src-tauri/src/wire/`).
+It finds `H7_SERVER_06`, else `h7-server-06` (the same places as above),
+and starts it as `serve --home <home>` when nothing listens on the home's
+pipe. While `h7-server` is the 0.5 server, a window with no 0.6 server
+running and none to start takes the 0.5 link; the cutover renames the 0.6
+server to `h7-server`, and this fallback goes.
+The app is the client `desktop` of the node: its key is
+`identity/client/desktop.key` in the home, made on first use and paired
+with `h7-server pair` when `clients.toml` (read as TOML, so an entry edited
+by hand is kept) does not list it; the key never reaches the page. The
+core signs nothing until the server has proved it is this home's node: its
+welcome names the node and the node's key in `identity/known.toml`, and its
+proof verifies with that key. The page runs
+`@h7/client` over `wire_open`, `wire_send`, `wire_sign` and `wire_close`:
+the core passes each ProtoWire envelope whole, signs only the link's own
+handshake transcript, and reads every envelope the page writes first
+(`src-tauri/src/wire/gate.rs`). Before the handshake is over only the
+handshake passes. After it only these pass, on the link's own node:
+
+| To | Calls |
+| --- | --- |
+| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (never a lasting answer: an `always:` rule or a plugin's install) and `presence` |
+| `svc/threads` | `create`, `get`, `list`, `transcript` |
+| `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
+| `svc/backends` | `list` |
+| `svc/catalog` | `select`, never with the mode without approvals |
+| a thread | `send`, `steer`, `approve` (never `always:`), `answer_question`, `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
+
+Anything else is answered `h7/denied`, as the server would. An envelope
+larger than 16 MiB ends the link. The finer
+rules of the table above (an ask open for a second, the system's dialog
+before what outlives the moment) are not on the 0.6 link yet.
+
 ## Install
 
 Rust and Node.js as in [CONTRIBUTING.md](../../CONTRIBUTING.md#setup), and

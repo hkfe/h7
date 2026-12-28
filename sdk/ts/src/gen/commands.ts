@@ -26,7 +26,7 @@ export class CommandsClient {
     return fromBinary(pb.LogReplySchema, reply);
   }
 
-  /** Runs one built-in command line, for example `/plugin reload manager`. A line that names no built-in command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`). Needs `commands:run`. Errors: h7/command_unknown, h7/command_usage, h7/command_log_unreadable, h7/command_failed. */
+  /** Runs one command line, for example `/plugin reload manager`. A name that is not built in but that the catalog lists with the source plugin:<name> runs as that plugin's plugin.command (args: the rest of the line; thread: this call's thread) with the caller's grant, so the caller needs `plugin:command` too; it shows no text, and the plugin's own errors come back as they are. A line that names no built-in or plugin command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`). Needs `commands:run`. Errors: h7/command_unknown, h7/command_usage, h7/command_log_unreadable, h7/command_failed. */
   async run(request: MessageInitShape<typeof pb.RunRequestSchema>): Promise<pb.RunReply> {
     const reply = await this.transport.call(SERVICE, "run", toBinary(pb.RunRequestSchema, create(pb.RunRequestSchema, request)));
     return fromBinary(pb.RunReplySchema, reply);
