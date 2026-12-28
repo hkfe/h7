@@ -103,6 +103,22 @@ button.key:disabled {
   background: var(--color-t4);
 }
 
+/* What stands before it is cut first; a name from the user's config may be long. */
+.backend {
+  flex: none;
+  max-width: 96px;
+  padding: 0 5px;
+  overflow: hidden;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .button-row {
   display: flex;
   align-items: center;
@@ -262,13 +278,6 @@ button.key:disabled {
   text-overflow: ellipsis;
 }
 
-.path {
-  overflow: hidden;
-  color: var(--color-t2);
-  font: var(--text-xs) / 1.5 var(--font-mono);
-  text-overflow: ellipsis;
-}
-
 .topbar[data-inside] {
   gap: 10px;
   padding-left: 18px;
@@ -405,9 +414,6 @@ button.key:disabled {
     padding: 0 16px;
   }
 
-  .topbar .path {
-    display: none;
-  }
 }
 
 /* Foot */
@@ -417,12 +423,24 @@ button.key:disabled {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 8px;
+  --foot-gap: 8px;
+  gap: var(--foot-gap);
   width: 100%;
   max-width: calc(768px + 2 * (24px + var(--beside)));
   min-height: 0;
   margin: auto auto 0;
   padding: 8px calc(24px + var(--beside)) 14px;
+}
+
+/* Not taken out: the box keeps its words, and where one was in them. */
+.foot[data-covered] > .composer,
+.foot[data-covered] > .under,
+.foot[data-covered]:not([data-offline]) > .meta {
+  display: none;
+}
+
+.foot[data-covered]:not([data-offline]):not(:has(> .card, > .foot-problem, > .say)) {
+  padding-block: 0;
 }
 
 .foot-problem {
@@ -509,10 +527,52 @@ button.key:disabled {
   flex: 0 1 auto;
 }
 
-.meta .segments[data-bar="status"],
-.own {
-  justify-content: flex-end;
+/* Under the box: where the work is done, and what it took. */
+.under {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 10px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.under-end {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   margin-left: auto;
+}
+
+.under .segments {
+  flex: 0 1 auto;
+}
+
+.under .segments[data-bar="top"] {
+  flex: none;
+  max-width: 50%;
+}
+
+/* A name from the user's config may be long. */
+.under-agent {
+  flex: 0 1 auto;
+  min-width: 40px;
+  max-width: 112px;
+  margin-left: 8px;
+  overflow: hidden;
+  color: var(--color-t1);
+  text-overflow: ellipsis;
+}
+
+.branch-mark {
+  flex: none;
+  margin-left: 8px;
 }
 
 .mode {
@@ -546,7 +606,7 @@ button.key:disabled {
 /* A low window: the chat keeps the room. */
 @media (max-height: 520px) {
   .foot {
-    gap: 6px;
+    --foot-gap: 6px;
     padding-bottom: 8px;
   }
 

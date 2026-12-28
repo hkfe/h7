@@ -1,18 +1,17 @@
 // No thread shown: the mark, why the last open failed or the thread went
 // (`app.session.problem`), and the latest chats of `app.threads.recent()`,
 // which alt+1-4 (cmd on a Mac) open too. The composer under it (./foot.tsx)
-// starts a new thread with its first message, in the folder said here
+// starts a new thread with its first message, in the folder said under it
 // (./folders.tsx).
 
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 
 import type { App } from "../state/app"
-import { chatTitle } from "../state/threads"
+import { backendName, chatTitle } from "../state/threads"
 import { oneLine, straight } from "../view/unseen"
 import { ago, base } from "../view/words"
-import { FolderChoice } from "./folders"
 import { recentAt, recentName } from "./keys"
-import { Key, Logo } from "./marks"
+import { Backend, Key, Logo } from "./marks"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
@@ -62,7 +61,6 @@ export function Home(props: { app: App; pickChat: () => void }) {
           </p>
         )}
       </For>
-      <FolderChoice app={props.app} />
       <Show when={recent().chats.length > 0}>
         <div class="recent">
           <header>
@@ -76,6 +74,7 @@ export function Home(props: { app: App; pickChat: () => void }) {
               <button type="button" class="button-row" title={oneLine(chat.cwd)} onClick={() => open(at())}>
                 <span class="recent-n">{at() + 1}</span>
                 <span class="recent-title">{chatTitle(chat)}</span>
+                <Backend name={backendName(chat)} />
                 <Show when={chat.pinned}>
                   <span class="recent-pin">pinned</span>
                 </Show>
