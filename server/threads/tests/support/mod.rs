@@ -166,6 +166,7 @@ pub struct Seen {
     pub approval_heads: Mutex<Vec<u64>>,
     pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
     pub stops: AtomicUsize,
+    pub interrupts: AtomicUsize,
     /// Live settings a running session took: `model:<m>`, `mode:<m>`,
     /// `effort:<e>`.
     pub settings: Mutex<Vec<String>>,
@@ -178,7 +179,8 @@ pub struct Seen {
 /// asks a question (request id `q1`); `exit` makes the process exit;
 /// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
 /// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
-/// then exits; `sub` opens the mirrored subagent `agent/x` (Plan 6B
+/// then exits; `wait` starts a turn that runs until interrupted (an
+/// interrupt ends it); `sub` opens the mirrored subagent `agent/x` (Plan 6B
 /// `Children::opened`) and ends the turn.
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
@@ -306,12 +308,24 @@ impl HotSession for FakeSession {
     fn send(&self, input: Input, _cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             match input {
-                Input::User { text, .. } => {
+                Input::User { text, images } => {
                     self.seen.inputs.lock().unwrap().push(text.clone());
                     if text == "gone" {
                         // The write to the CLI fails: no turn starts.
                         return Err(EngineError::Gone);
                     }
+                    // As Plan 6B's session does: the message is logged
+                    // before the CLI reads it.
+                    let said = h7_services_api::pb::thread::UserMessageEvent {
+                        text: text.clone(),
+                        images: u32::try_from(images.len()).unwrap(),
+                    };
+                    let e = NewEntry::new(
+                        self.thread.clone(),
+                        "thread.user_message",
+                        Bytes::from(prost::Message::encode_to_vec(&said)),
+                    );
+                    self.store.append(&self.thread, &e).await.unwrap();
                     if text == "exit" {
                         let _ = self
                             .tap
@@ -384,6 +398,9 @@ impl HotSession for FakeSession {
                         }
                         return Ok(());
                     }
+                    if text == "wait" {
+                        return Ok(());
+                    }
                     if text == "question" {
                         self.record(
                             "question",
@@ -442,6 +459,10 @@ impl HotSession for FakeSession {
                         .lock()
                         .unwrap()
                         .push((request_id, answers));
+                    self.end_turn().await;
+                }
+                Input::Interrupt => {
+                    self.seen.interrupts.fetch_add(1, Ordering::SeqCst);
                     self.end_turn().await;
                 }
                 _ => {}
@@ -562,6 +583,11 @@ pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
     // The gateway's prompt desk sends `prompt.reply` from here (Plan 8).
     kernel.register(
         "h7://you/laptop/gateway/*".parse::<AddrPattern>().unwrap(),
+        inbox.clone(),
+    );
+    // The threads service calls `init` from here (`threads.create`).
+    kernel.register(
+        "h7://you/laptop/svc/*".parse::<AddrPattern>().unwrap(),
         inbox,
     );
     Rig {

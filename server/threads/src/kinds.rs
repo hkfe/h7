@@ -13,6 +13,10 @@ pub mod thread {
     pub const RENAMED: &str = "thread.renamed";
     pub const PINNED: &str = "thread.pinned";
     pub const QUEUE: &str = "thread.queue";
+    /// `thread.close` (its session ended). Not in [`ALL`]: no deriver
+    /// reads it, and the state needs nothing from it (a later message
+    /// continues the thread).
+    pub const CLOSED: &str = "thread.closed";
     /// The reasoning effort a thread runs with (`set_effort`); no backend
     /// reports it, so only the thread actor writes it.
     pub const EFFORT_CHANGED: &str = "thread.effort_changed";

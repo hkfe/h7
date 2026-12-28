@@ -35,10 +35,11 @@ use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
+use h7_threads::msg::ThreadKind;
 use h7_threads::pool::{PoolConfig, ProcessPool};
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
-use h7_warden::{Action, Classify, Vault};
+use h7_warden::{Action, Classify, Paths, Vault};
 
 use super::services::{ServicesSystem, Shared};
 use super::{System, SystemCtx, Tee, unknown};
@@ -54,8 +55,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const SECRETS_FILE: &str = "secrets.toml";
 
 /// Thread letters (`ThreadMsg`) and placement calls (`PlacementMsg`), read
-/// from local bodies only: a client's envelope arrives as wire bytes and
-/// is never judged here, so it falls through as [`unknown()`].
+/// from local bodies only, and the thread service's calls to a thread's
+/// address, which need their schema tool (`thread:send`, ...). Anything
+/// else falls through as [`unknown()`].
 pub struct ThreadClassify;
 
 impl Classify<Body> for ThreadClassify {
@@ -66,8 +68,42 @@ impl Classify<Body> for ThreadClassify {
         if env.payload.get::<h7_placement::PlacementMsg>().is_some() {
             return Action::Call;
         }
-        unknown()
+        thread_call(env).unwrap_or_else(unknown)
     }
+}
+
+/// The tool a thread service call needs, when `env` is one: the schema's
+/// `requires.tool` of the `thread` service (thread.toml), with no paths.
+/// `init` only from this node's threads service (`threads.create`), and
+/// `spawn_agent` not at all (the thread does not serve it yet): both stay
+/// [`unknown()`] otherwise, so the Warden refuses them.
+fn thread_call(env: &Letter) -> Option<Action> {
+    use h7_services_api::pb::common::{Call, call::Target};
+    use prost::Message;
+
+    ThreadKind::of(&env.to)?;
+    let call = match env.payload.as_wire() {
+        Some(bytes) => Call::decode(bytes.as_ref()).ok()?,
+        None => env.payload.get::<Call>()?.clone(),
+    };
+    let Some(Target::Method(method)) = call.target else {
+        return None;
+    };
+    let info = h7_services_api::registry::method("thread", &method)?;
+    if info.requires.spawns {
+        return None;
+    }
+    if method == "init" {
+        let threads = service_address(&env.to.node_address(), "threads").ok()?;
+        if env.from != threads {
+            return None;
+        }
+    }
+    Some(Action::Tool {
+        name: info.requires.tool.to_owned(),
+        paths: Paths::None,
+        web: false,
+    })
 }
 
 /// One engine per CLI backend this build ships. The only place outside
@@ -196,6 +232,8 @@ pub struct ThreadsSystem {
     system: Mutex<Option<ThreadSystem>>,
     /// The process pool, once `start` made it; `stop` stops what it holds.
     pool: Mutex<Option<Arc<ProcessPool>>>,
+    /// `Booted::engines`: backends in place of the build's (tests).
+    engines: Option<Vec<Arc<dyn EngineFactory>>>,
 }
 
 impl ThreadsSystem {
@@ -215,6 +253,7 @@ impl ThreadsSystem {
             services,
             system: Mutex::new(None),
             pool: Mutex::new(None),
+            engines: booted.engines.clone(),
         }
     }
 
@@ -287,7 +326,11 @@ impl System for ThreadsSystem {
             );
             // Only the backends `config.toml` turns on (Claude Code always).
             let switches = Switches::read(&core.home);
-            for engine in engines(Arc::new(vault(&core.home)?), Some(&core.home))? {
+            let built = match &self.engines {
+                Some(fakes) => fakes.clone(),
+                None => engines(Arc::new(vault(&core.home)?), Some(&core.home))?,
+            };
+            for engine in built {
                 let id = engine.manifest().backend.id.clone();
                 if switches.enabled(&id) {
                     host = host.with_backend(engine);
