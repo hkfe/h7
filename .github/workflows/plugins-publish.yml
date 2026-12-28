@@ -145,8 +145,11 @@ jobs:
           path: ${{ runner.temp }}/packed
       # The apis/ of the latest stable release (vX.Y.Z, no pre-release) and
       # of this commit: which service versions are out, and which are next.
-      # Every stable release's apis/ too, under released/<version>/, so a
-      # build's h7 range starts at the oldest H7 that offers its services.
+      # From 0.6 a tag's services are its server/services/schema/ (kept as
+      # schema/ beside apis/; sign_plugin.py reads it in place of apis/).
+      # Every stable release's apis/ and schema/ too, under
+      # released/<version>/, so a build's h7 range starts at the oldest H7
+      # that offers its services.
       # And the stable H7's keys.toml: the CI key must be trusted there.
       - name: The stable and next H7
         id: h7
@@ -155,8 +158,18 @@ jobs:
           tags="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
           stable="$(printf '%s\n' "$tags" | head -n 1)"
           mkdir -p "$RUNNER_TEMP/stable" "$RUNNER_TEMP/released"
+          # A tag's schema/ (0.6 and later): server/services/schema/*.toml.
+          schema_of() {
+            if git cat-file -e "$1:server/services/schema" 2>/dev/null; then
+              mkdir -p "$2/schema"
+              git archive "$1" server/services/schema | tar -x --strip-components=3 -C "$2/schema"
+            fi
+          }
           if [ -n "$stable" ] && git cat-file -e "$stable:apis" 2>/dev/null; then
             git archive "$stable" apis | tar -x -C "$RUNNER_TEMP/stable"
+          fi
+          if [ -n "$stable" ]; then
+            schema_of "$stable" "$RUNNER_TEMP/stable"
           fi
           # 0.6 moved keys.toml into the plugin host; 0.5 tags have the old path.
           found=""
@@ -175,6 +188,7 @@ jobs:
               mkdir -p "$RUNNER_TEMP/released/${tag#v}"
               git archive "$tag" apis | tar -x -C "$RUNNER_TEMP/released/${tag#v}"
             fi
+            schema_of "$tag" "$RUNNER_TEMP/released/${tag#v}"
           done
           next="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           echo "stable=${stable#v}" >> "$GITHUB_OUTPUT"
@@ -201,13 +215,14 @@ jobs:
           [ -d "$RUNNER_TEMP/previous" ] && args+=(--previous "$RUNNER_TEMP/previous")
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
           [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
+          [ -d "$RUNNER_TEMP/stable/schema" ] && args+=(--stable-schema "$RUNNER_TEMP/stable/schema")
           python tools/sign_plugin.py publish \
             --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \
             --keys server/plugins/host/src/packages/keys.toml \
             --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \
             --stable-apis "$RUNNER_TEMP/stable/apis" \
-            --next-version "$NEXT" --next-apis apis \
+            --next-version "$NEXT" --next-apis apis --next-schema server/services/schema \
             --released "$RUNNER_TEMP/released" \
             --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
           python tools/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
