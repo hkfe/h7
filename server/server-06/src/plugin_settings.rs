@@ -47,27 +47,35 @@ pub struct Merged {
     pub kept: usize,
 }
 
+/// Why [`merge_into`] wrote nothing. Never quotes the file: settings can
+/// hold tokens.
+#[derive(Debug, thiserror::Error)]
+pub enum MergeError {
+    #[error("{name:?} is not a plugin name")]
+    BadName { name: String },
+    #[error("{} is not TOML; fix it by hand", file.display())]
+    NotToml { file: PathBuf },
+    #[error("the settings could not be written as TOML: {0}")]
+    Encode(#[from] toml::ser::Error),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
+
 /// Adds each of `values` that `plugin`'s `settings.toml` lacks, and writes
 /// the file (made if missing) when one was added. A file that cannot be
-/// read as TOML is an error and is not changed. The error never quotes the
-/// file.
-pub fn merge_into(home: &Path, plugin: &str, values: &toml::Table) -> std::io::Result<Merged> {
+/// read as TOML is an error and is not changed.
+pub fn merge_into(home: &Path, plugin: &str, values: &toml::Table) -> Result<Merged, MergeError> {
     if !valid_plugin(plugin) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{plugin:?} is not a plugin name"),
-        ));
+        return Err(MergeError::BadName {
+            name: plugin.to_string(),
+        });
     }
     let file = file_of(home, plugin);
     let mut current = match std::fs::read_to_string(&file) {
-        Ok(text) => toml::from_str::<toml::Table>(&text).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{} is not TOML; fix it by hand", file.display()),
-            )
-        })?,
+        Ok(text) => toml::from_str::<toml::Table>(&text)
+            .map_err(|_| MergeError::NotToml { file: file.clone() })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
     let mut merged = Merged::default();
     for (key, value) in values {
@@ -82,7 +90,7 @@ pub fn merge_into(home: &Path, plugin: &str, values: &toml::Table) -> std::io::R
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = toml::to_string(&current).map_err(std::io::Error::other)?;
+        let text = toml::to_string(&current)?;
         h7_store::atomic::write(&file, text.as_bytes())?;
     }
     Ok(merged)
