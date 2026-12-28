@@ -327,16 +327,57 @@ export class Composer {
     // Not a word more is waited for with any other text: what is opened next would be overtaken.
     const { text } = messageOf(draft)
     if (text.startsWith("/") && (await this.commandAtHome(draft, text, cwd))) return false
-    // It fails with the reason in `session.problem`, or was overtaken.
-    if (!(await app.session.startNew(cwd))) return false
-    // What was written goes with it: it is that thread's now. Read again: a picture may have come into it since.
-    const now = this.own(HOME)
-    this.drafts.delete(HOME)
-    this.put(isEmpty(now) ? draft : now)
+    if (!(await this.startIn(cwd, draft))) return false
     // By the user's own config.toml, and the home screen could not know: nothing runs before they saw it.
     if (app.session.info?.mode === "bypassPermissions") {
       this.say("New threads run everything here without asking you (bypass permissions). Enter again sends your message", "warn")
       return false
+    }
+    return true
+  }
+
+  /** Starts a thread in `cwd` and takes there what is written: `draft`, or what it became since. False if none came: the reason is in `session.problem`, or it was overtaken. */
+  private async startIn(cwd: string, draft: Draft): Promise<boolean> {
+    const from = this.key
+    if (!(await this.app.session.startNew(cwd))) return false
+    // Read again: a picture may have come into it since.
+    const now = this.own(from)
+    this.drafts.delete(from)
+    this.put(isEmpty(now) ? draft : now)
+    return true
+  }
+
+  /**
+   * Starts the home screen's thread before its first message, for what only
+   * a thread has (its models); or one in `cwd` in place of the thread shown,
+   * in which nothing was said, with the model and the effort chosen there.
+   * False if none came.
+   */
+  async startEarly(cwd = this.app.folders.current()): Promise<boolean> {
+    const { app } = this
+    const { info } = app.session
+    if (this.busy || (info && !app.session.unsaid)) return false
+    const why = app.status === "connected" ? undefined : "H7 is not connected"
+    if (why !== undefined || cwd === undefined) {
+      this.say(why ?? "Choose a folder first", "warn")
+      return false
+    }
+    this.beginning = true
+    this.watch.changed()
+    const begun = await this.startIn(cwd, this.own())
+    this.beginning = false
+    this.watch.changed()
+    const now = app.session.info
+    // The thread that stays is still in its own folder.
+    if (!begun && info && now === info) app.folders.choose(info.cwd)
+    if (!begun || !now) return false
+    if (info && (info.model !== now.model || info.effort !== now.effort)) {
+      const args = [info.model || "default", info.effort].filter(Boolean).join(" ")
+      try {
+        await app.link.request({ type: "command.run", session_id: now.session_id, cwd: now.cwd, name: "model", args })
+      } catch (error) {
+        app.tells.tell(`Could not keep the model: ${(error as Error).message}`, "warn")
+      }
     }
     return true
   }

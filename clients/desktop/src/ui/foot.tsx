@@ -1,8 +1,9 @@
 // Under the transcript: the card of what Claude waits on, first of
 // `session.cards`, or a quiet line (what the turn does). Then the composer
-// (./composer.tsx), and as its foot, that the link is down, or the mode and
-// the plugins' segments, as in the TUI: the status plugin says the model,
-// the context and the cost, and the window says them itself without it.
+// (./composer.tsx), and as its foot, that the link is down, or the model and
+// the mode; under the box, the folder and the plugins' segments: the status
+// plugin says the model, the context and the cost, and the window says them
+// itself without it, and the git plugin the branch; last, the coding agent.
 // The `status` bar is there on every screen: the smoke run waits for it
 // with no thread shown.
 
@@ -11,11 +12,14 @@ import { createMemo, Show } from "solid-js"
 import { activityOf } from "../state/activity"
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
+import { agentName } from "../state/threads"
 import { clock, shortModel, tokens } from "../view/words"
 import { AskCard } from "./ask"
 import { Composer, SendButton, StopButton } from "./composer"
+import { Folder } from "./folders"
 import { Key } from "./marks"
 import { ModeButton } from "./mode"
+import { ModelButton } from "./model"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
 import { Segments } from "./segments"
 import { TrustCard } from "./trust"
@@ -108,7 +112,10 @@ export function Foot(props: { app: App; start: Start }) {
   const problem = read(session.watch, () => session.problem)
   const started = read(session.watch, () => session.turn.started)
   const views = tick(app.viewsWatch)
+  const branch = () => (views(), app.views.segments("top").some(({ view }) => view.startsWith("git/")))
   const bare = () => (views(), app.views.segments("status").length === 0)
+  /** A plugin's screen has the thread's place: nothing can be written, and only what waits for an answer shows under it, as in the TUI. */
+  const covered = read(app.viewsWatch, () => app.surfaces.top?.surface.kind === "screen")
   const inChat = () => info() !== undefined && viewing() === undefined
   /** That the link is down stands in the composer's foot, where there is one: the box over it still takes words. */
   const offline = createMemo((): Say | undefined => {
@@ -126,7 +133,7 @@ export function Foot(props: { app: App; start: Start }) {
   /** When the turn began, if its work is what the line says. */
   const working = () => (say() === undefined && link() === undefined && inChat() && cards().length === 0 && pick() === undefined ? started() : undefined)
   return (
-    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined}>
+    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined} data-covered={covered() ? "" : undefined}>
       {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
       <p class="said" role="status">
         {waitSays(cards(), folder())}
@@ -173,6 +180,9 @@ export function Foot(props: { app: App; start: Start }) {
             </span>
           )}
         </Show>
+        <Show when={viewing() === undefined}>
+          <ModelButton app={app} />
+        </Show>
         <Show when={info()}>
           {(session) => (
             <Show when={agent()} fallback={<ModeButton app={app} mode={session().mode} />}>
@@ -189,13 +199,31 @@ export function Foot(props: { app: App; start: Start }) {
         </Show>
         <Segments app={app} bar="composer.left" />
         <Segments app={app} bar="composer.right" />
-        <Segments app={app} bar="status" />
-        <Show when={info() && bare()}>
-          <Own app={app} />
-        </Show>
         <Show when={viewing() === undefined}>
           <SendButton app={app} />
         </Show>
+      </div>
+      <div class="under">
+        <Folder app={app} />
+        <span class="under-end">
+          <Segments app={app} bar="status" />
+          <Show when={info() && bare()}>
+            <Own app={app} />
+          </Show>
+          <Show when={branch()}>
+            <svg class="branch-mark" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true">
+              <path d="M3 4v4M9 4.5C9 6.5 3 5.5 3 8M4.3 2.7a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 0 1 2.6 0zM4.3 9.3a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 0 1 2.6 0zM10.3 3.2a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 0 1 2.6 0z" />
+            </svg>
+          </Show>
+          <Segments app={app} bar="top" />
+          <Show when={info() && agentName(info()!)}>
+            {(name) => (
+              <span class="under-agent" title={`Coding agent: ${name()}`}>
+                {name()}
+              </span>
+            )}
+          </Show>
+        </span>
       </div>
     </footer>
   )

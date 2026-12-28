@@ -4,7 +4,7 @@
 
 import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/client"
 import type { Link } from "../connection/link"
-import type { Agent, AgentState, Chat, SessionInfo } from "../protocol"
+import type { Agent, AgentState, BackendTag, Chat, SessionInfo } from "../protocol"
 import { oneLine, revealed } from "../view/unseen"
 import type { Target } from "./session"
 import { Watch } from "./watch"
@@ -17,6 +17,13 @@ export function label(session: SessionInfo): string {
 /** The title a chat shows: its H7 name, else its title. */
 export const chatTitle = (chat: Chat) => oneLine(chat.name || chat.title) || "(untitled)"
 
+/** What a chat or thread says of the coding agent it runs on; nothing for Claude Code. */
+export const backendName = ({ backend }: { backend?: BackendTag }) => oneLine(backend?.name ?? "")
+
+/** The coding agent a thread runs on, Claude Code too; nothing where that is not sure: H7 0.5.0 says it of no thread, and another agent's model gives it away. */
+export const agentName = (info: { backend?: BackendTag; model?: string | null }) =>
+  backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : "Claude Code")
+
 /** What the mark before a thread's row says; a subagent's row uses the same. */
 export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "dormant"
 
@@ -27,6 +34,8 @@ export interface ThreadRow {
   title: string
   /** What it does or asks, under the title; empty for none. */
   note: string
+  /** Its coding agent (`backendName`). */
+  backend: string
   /** Since when it is as it is, Unix ms; the row says how long ago. */
   since?: number
   /** What a click opens. */
@@ -108,6 +117,7 @@ function rowOf(info: SessionInfo): ThreadRow {
     mark,
     title,
     note: noteOf(info, mark),
+    backend: backendName(info),
     since: info.since_ms,
     target: { session_id: info.session_id, ...(info.chat_id ? { chat_id: info.chat_id } : {}), cwd: info.cwd, title },
   }
@@ -119,6 +129,7 @@ const chatRow = (chat: Chat): ThreadRow => ({
   mark: "dormant",
   title: chatTitle(chat),
   note: "",
+  backend: backendName(chat),
   since: chat.updated_at,
   target: chatTarget(chat),
 })
@@ -277,12 +288,12 @@ export function nextTick(lines: readonly Line[], now: number): number {
   return young ? 1000 : 15_000
 }
 
-/** The chats whose title or folder has `filter` in it, or whose id starts with it. */
+/** The chats whose title, folder or agent has `filter` in it, or whose id starts with it. */
 export function matching(chats: readonly Chat[], filter: string): readonly Chat[] {
   const wanted = filter.trim().toLowerCase()
   if (!wanted) return chats
   return chats.filter(
-    (chat) => chatTitle(chat).toLowerCase().includes(wanted) || chat.cwd.toLowerCase().includes(wanted) || chat.id.startsWith(wanted),
+    (chat) => [chatTitle(chat), chat.cwd, backendName(chat)].some((text) => text.toLowerCase().includes(wanted)) || chat.id.startsWith(wanted),
   )
 }
 
@@ -334,6 +345,7 @@ export class Threads {
     if (drop !== this.drops) return
     for (const info of sessions) this.keep(info)
     this.listed = true
+    this.retag()
     this.watch.changed()
   }
 
@@ -361,6 +373,7 @@ export class Threads {
       const { chats } = await this.link.request({ type: "chats.list", cwd: "/", scope: "all" })
       if (drop !== this.drops) return
       this.chats = byPin(chats.map((chat) => this.changedChats.get(chat.id) ?? chat))
+      this.retag()
       this.chatsListed = true
       this.chatsProblem = undefined
     } catch (error) {
@@ -399,6 +412,7 @@ export class Threads {
       this.held.delete(id)
       this.gone.add(id)
     }
+    this.retag()
     this.watch.changed()
   }
 
@@ -408,7 +422,10 @@ export class Threads {
     if (this.loading) this.changedChats.set(chat.id, chat)
     // Not listed yet: the list brings it.
     if (!this.chats) return
-    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id), chat])
+    // One row for a thread that changed agent: the chat it had before goes.
+    const held = this.sessions.find((info) => info.chat_id === chat.id)
+    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id && !(held && has(held, known))), chat])
+    this.retag()
     this.watch.changed()
   }
 
@@ -419,6 +436,17 @@ export class Threads {
     this.chatsListed = false
     this.loading = undefined
     this.watch.changed()
+  }
+
+  /** A chat a thread has is on the agent its record names: another may have taken over since the chats were listed. */
+  private retag() {
+    const sessions = this.sessions
+    const chats = this.chats?.map((chat) => {
+      const held = sessions.find((info) => has(info, chat))
+      return !held || held.backend?.id === chat.backend?.id ? chat : { ...chat, backend: held.backend }
+    })
+    // The same list while nothing changed: what is drawn from it stays.
+    if (chats?.some((chat, i) => chat !== this.chats![i])) this.chats = chats
   }
 
   /** Keeps `info` if it is newer than what is held. */
