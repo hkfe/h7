@@ -3558,6 +3558,14 @@ parent = "address?"
 title = "string?"
 workspace = "string?"
 
+[messages."h7.svc.thread.EffortChangedEvent".live]
+effort = 1
+
+[messages."h7.svc.thread.EffortChangedEvent".retired]
+
+[messages."h7.svc.thread.EffortChangedEvent".types]
+effort = "string"
+
 [messages."h7.svc.thread.FileDiffEvent".live]
 after = 3
 before = 2
@@ -4667,6 +4675,8 @@ backend = 6
 context_tokens = 12
 context_window = 13
 cost_micro_usd = 14
+effort = 16
+mode = 15
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4685,6 +4695,8 @@ backend = "string"
 context_tokens = "u64?"
 context_window = "u64?"
 cost_micro_usd = "u64?"
+effort = "string?"
+mode = "string?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
@@ -4701,6 +4713,8 @@ backend = 6
 context_tokens = 12
 context_window = 13
 cost_micro_usd = 14
+effort = 16
+mode = 15
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4718,6 +4732,8 @@ backend = "string"
 context_tokens = "u64?"
 context_window = "u64?"
 cost_micro_usd = "u64?"
+effort = "string?"
+mode = "string?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
