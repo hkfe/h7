@@ -121,6 +121,7 @@ if [ "$utf8" = 1 ] && [ "$tty" = 1 ]; then
     m_ok='✓' m_fail='✗' m_warn='▲' m_skip='–' spin='⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏'
 else
     g_h='-' g_v='|' g_tl='+' g_tr='+' g_bl='+' g_br='+'
+    # shellcheck disable=SC1003 # a backslash, the last frame
     m_ok='+' m_fail='x' m_warn='!' m_skip='-' spin='| / - \'
 fi
 spin_n=0
