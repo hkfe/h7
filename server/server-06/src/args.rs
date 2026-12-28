@@ -36,6 +36,11 @@ pub enum Command {
     SelfTest {
         dir: PathBuf,
     },
+    /// `import-0.5 <backup folder>`: imports a 0.5 home's backup again.
+    Import05 {
+        home: Option<PathBuf>,
+        backup: PathBuf,
+    },
     /// `wire dump`: frames from a capture file or stdin to JSON lines.
     WireDump {
         opts: crate::wiredump::DumpOptions,
@@ -58,6 +63,9 @@ usage:
                                          * leaves out logs:read (/log): add it, *,logs:read
   h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
+  h7-server import-0.5 <backup folder> [--home <dir>]
+                                         import the H7 0.5 data of a backup-0.5-<time> folder
+                                         again (the server must be stopped)
   h7-server wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
                                          ProtoWire frames (file or stdin) as JSON lines
   h7-server bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>]
@@ -105,6 +113,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
                 name: name.clone(),
             }),
             None => Err(usage("unpair takes a client name")),
+        },
+        "import-0.5" => match rest.split_first() {
+            Some((backup, flags)) if !backup.starts_with("--") => Ok(Command::Import05 {
+                home: home_only(flags)?,
+                backup: PathBuf::from(backup),
+            }),
+            _ => Err(usage("import-0.5 takes a backup-0.5-<time> folder")),
         },
         "bug" => Ok(Command::Bug(crate::bug::parse(rest)?)),
         "wire" => match rest.split_first() {

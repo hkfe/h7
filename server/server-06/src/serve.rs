@@ -32,6 +32,7 @@ use tokio::task::JoinHandle;
 use crate::boot::{Booted, boot, resolve_home};
 use crate::clients::{ClientForward, RouterLink, ToClients, ToGateway, system_clock};
 use crate::error::ServerError;
+use crate::import05;
 use crate::node::Core;
 use crate::systems::{self, ChainClassify, System, SystemCtx};
 
@@ -128,6 +129,61 @@ async fn spine(
     })
 }
 
+/// Runs the 0.5 import of every backup no run has finished (spec 13),
+/// logging each run's result; the caller raises their notices once the
+/// notice sinks run. A failure is in a report, never an error: the server
+/// starts with what was imported.
+async fn import_pending(core: &Core, booted: &Booted) -> Vec<import05::Report> {
+    let now = import05::now_ms();
+    let limits = match h7_threads::grants::root_limits(
+        &core.name.owner,
+        None,
+        booted.config.isolation(),
+        now / 1000,
+    ) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!(
+                code = import05::codes::PARTIAL,
+                "the 0.5 import did not run: {e}"
+            );
+            return Vec::new();
+        }
+    };
+    let claude = import05::claude_dir();
+    let target = import05::Target {
+        home: &core.home,
+        store: &core.store,
+        node: &core.node,
+        limits: &limits,
+        claude_dir: claude.as_deref(),
+        now_ms: now,
+    };
+    let reports = match import05::run_pending(&target).await {
+        Ok(r) => r,
+        Err(e) => {
+            let report = import05::Report {
+                failed: vec![import05::Failed {
+                    item: "the home folder's 0.5 backups".into(),
+                    code: import05::codes::PARTIAL.into(),
+                    why: e.to_string(),
+                }],
+                ..import05::Report::default()
+            };
+            vec![report]
+        }
+    };
+    for r in &reports {
+        let n = r.notice(&core.node);
+        if r.failed.is_empty() {
+            tracing::info!(code = n.code, "{}", n.detail);
+        } else {
+            tracing::warn!(code = n.code, "{}", n.detail);
+        }
+    }
+    reports
+}
+
 /// A running server. [`Server::stop`] ends it and frees the home.
 pub struct Server {
     pub node: Address,
@@ -173,6 +229,9 @@ impl Server {
             systems.iter().try_for_each(|s| s.parts(at, parts))
         })?;
         let mailbox = usize::try_from(booted.config.limits().mailbox).unwrap_or(usize::MAX);
+        // The 0.5 import writes its logs before the state tree and the
+        // kernel open, so both fold them like any other log.
+        let imported = import_pending(&core, &booted).await;
         let spine = match spine(&core, &systems, mailbox).await {
             Ok(s) => s,
             Err(e) => {
@@ -210,6 +269,11 @@ impl Server {
             store: spine.store.clone(),
         };
         let linked = server.link(&ctx, listen, public).await;
+        if linked.is_ok() {
+            for report in &imported {
+                ctx.notices.notice(report.notice(&server.node));
+            }
+        }
         drop(ctx);
         drop(spine.kernel);
         drop(spine.replicator);
