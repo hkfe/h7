@@ -144,53 +144,60 @@ local function catchUp(address: string)
 		return
 	end
 	reading[address] = true
-	Tasks:Spawn(function()
-		if chats[address] == nil then
-			local c = Chat.new()
-			local stored = Storage:Get(storeKey(address)):Await()
-			if stored then
-				Chat.decode(c, buffer.tostring(stored))
+	-- At most 32 tasks at once (h7/too_many): the thread stays behind, and
+	-- its next entry tries again.
+	local ok = pcall(function()
+		Tasks:Spawn(function()
+			if chats[address] == nil then
+				local c = Chat.new()
+				local stored = Storage:Get(storeKey(address)):Await()
+				if stored then
+					Chat.decode(c, buffer.tostring(stored))
+				end
+				chats[address] = c
 			end
-			chats[address] = c
-		end
-		local due = false
-		while behind[address] do
-			behind[address] = false
-			while true do
-				local at = cursor[address] or { seq = 0, hash = nil }
-				local stream = Threads:Transcript(address, at.seq, at.hash, 0)
-				local count, failed = 0, false
+			local due = false
+			while behind[address] do
+				behind[address] = false
 				while true do
-					local entry, err = stream:Next()
-					if err then
-						print("autotitle: threads.transcript " .. address .. ": " .. err.message)
-						failed = true
+					local at = cursor[address] or { seq = 0, hash = nil }
+					local stream = Threads:Transcript(address, at.seq, at.hash, 0)
+					local count, failed = 0, false
+					while true do
+						local entry, err = stream:Next()
+						if err then
+							print("autotitle: threads.transcript " .. address .. ": " .. err.message)
+							failed = true
+							break
+						end
+						if entry == nil then
+							break
+						end
+						count += 1
+						cursor[address] = { seq = entry.Seq, hash = entry.Hash }
+						local data = if entry.Json ~= "" then Json.decode(entry.Json) else nil
+						Chat.apply(chats[address], entry.Kind, if type(data) == "table" then data else {})
+						if entry.Kind == "thread.turn_ended" and entry.Seq >= (liveFrom[address] or math.huge) then
+							due = true
+						end
+					end
+					if count == 0 or failed then
 						break
 					end
-					if entry == nil then
-						break
-					end
-					count += 1
-					cursor[address] = { seq = entry.Seq, hash = entry.Hash }
-					local data = if entry.Json ~= "" then Json.decode(entry.Json) else nil
-					Chat.apply(chats[address], entry.Kind, if type(data) == "table" then data else {})
-					if entry.Kind == "thread.turn_ended" and entry.Seq >= (liveFrom[address] or math.huge) then
-						due = true
-					end
-				end
-				if count == 0 or failed then
-					break
 				end
 			end
-		end
-		reading[address] = false
-		local c = chats[address]
-		if c and c.closed then
-			chats[address], cursor[address], liveFrom[address], retrying[address] = nil, nil, nil, nil
-		elseif due then
-			retitle(address)
-		end
+			reading[address] = false
+			local c = chats[address]
+			if c and c.closed then
+				chats[address], cursor[address], liveFrom[address], retrying[address] = nil, nil, nil, nil
+			elseif due then
+				retitle(address)
+			end
+		end)
 	end)
+	if not ok then
+		reading[address] = false
+	end
 end
 
 Threads.Appended:Connect(function(address: string, seq: number, kind: string)
