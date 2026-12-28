@@ -27,6 +27,7 @@ mod remote;
 mod restart;
 mod runtime;
 mod stress_admission;
+mod stress_cycles;
 mod stress_latency;
 mod stress_park;
 mod stress_supervision;
