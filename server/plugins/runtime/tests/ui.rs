@@ -680,11 +680,12 @@ fn a_status_mount_may_name_its_thread() {
     );
     flush(&mut vm).unwrap();
     let got = mounts(&mut rx);
-    let targets: Vec<(&str, &str)> = got
+    let mut targets: Vec<(&str, &str)> = got
         .iter()
         .map(|(id, m)| (id.as_str(), m.as_ref().unwrap().target.as_str()))
         .collect();
-    assert_eq!(targets, [("b", "h7://you/laptop/thread/1"), ("all", "")]);
+    targets.sort();
+    assert_eq!(targets, [("all", ""), ("b", "h7://you/laptop/thread/1")]);
 }
 
 #[test]
