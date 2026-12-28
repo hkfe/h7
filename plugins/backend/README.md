@@ -1,5 +1,7 @@
 # backend
 
+> Not a default on H7 0.6: the TUI swaps a thread's backend itself, from the catalog. This plugin is for H7 0.5.
+
 `/backend [id] [--new]`: carry on in this thread with another coding
 agent, or in a new thread on it.
 

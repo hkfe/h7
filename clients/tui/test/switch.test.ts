@@ -4,8 +4,9 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { type Attached, Client, type EventMessage, type SessionsChangedMessage, type UiMessage } from "../src/connection/client"
-import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/protocol"
+import type { MockClient as Client } from "../mock/client"
+import type { Attached, EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
+import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/model"
 import { App, GUARD_MS, type Server } from "../src/state/app"
 import { homeScreen } from "../src/ui/home"
 import { plain } from "../src/view/text"
@@ -33,7 +34,7 @@ async function until(done: () => boolean, what: string) {
 
 /** Another window, on its own new session; its id. */
 async function otherWindow(w: World): Promise<{ client: Client; id: string }> {
-  const client = await Client.connect(w.address)
+  const client = await w.server.connect()
   others.push(client)
   const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
   return { client, id: session.session_id }

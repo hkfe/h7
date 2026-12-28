@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[cfg(loom)]
+#[cfg(h7_loom)]
 use loom::sync::Mutex;
-#[cfg(not(loom))]
+#[cfg(not(h7_loom))]
 use std::sync::Mutex;
 
 /// When a file was last changed and how long it was.
@@ -67,7 +67,7 @@ impl<V: Clone> StampCache<V> {
     }
 }
 
-#[cfg(all(test, not(loom)))]
+#[cfg(all(test, not(h7_loom)))]
 mod tests {
     use super::*;
     use std::time::Duration;
@@ -133,8 +133,10 @@ mod tests {
 
     // Many threads on one cache: each gets a value no older than the
     // stamp it asked with, and the last stamp ends up served or missed,
-    // never answered with an older read.
+    // never answered with an older read. Thread stress: nightly; the loom
+    // models below check every interleaving (nightly, `--cfg h7_loom`).
     #[test]
+    #[ignore = "nightly"]
     fn concurrent_readers_never_get_a_value_older_than_their_stamp() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -172,8 +174,8 @@ mod tests {
 
 /// Model tests: every interleaving of a writer growing a file and
 /// readers listing it. Run with
-/// `RUSTFLAGS="--cfg loom" cargo test -p h7-backend-claude --release --lib loom`.
-#[cfg(all(test, loom))]
+/// `RUSTFLAGS="--cfg h7_loom" cargo test -p h7-backend-claude --release --lib loom`.
+#[cfg(all(test, h7_loom))]
 mod loom_tests {
     use super::*;
     use loom::sync::Arc;

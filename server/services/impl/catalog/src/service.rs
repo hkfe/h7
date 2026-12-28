@@ -1,0 +1,818 @@
+//! The catalog service's calls and the server's own inputs (providers).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use h7_kernel::{Address, MsgId};
+use h7_services_api::catalog::{self, CatalogService};
+use h7_services_api::catalog_rules::{
+    OptionFault, Place, model_segment, partition_options, resolve_selection,
+};
+use h7_services_api::errors::CatalogError;
+use h7_services_api::pb::catalog as c;
+use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
+use h7_services_api::pb::thread as t;
+use h7_services_api::rt::{self, ServiceError};
+use h7_services_host::own_log::{append_event, folded};
+use h7_services_host::{CallCtx, Hosted, bad_argument, denied, internal};
+use h7_store::store::Store;
+use prost::Message;
+use tokio::sync::Mutex;
+
+use crate::book::{Book, apply, merged_commands, merged_settings};
+use crate::settings::{PluginSettings, valid_plugin};
+
+/// The catalog's id: its log and node are at `<node>/catalog/main`.
+pub const LOG_ID: &str = "main";
+/// Where `own_log::folded` keeps the folded book in redb.
+const BOOK_KEY: &str = "svc/catalog/book";
+
+/// Called after each append to the catalog log, so the replicator catches
+/// up (Plan 8: `Replicator::appended`).
+pub type AppendHook = Arc<dyn Fn(&Address) + Send + Sync>;
+
+/// What H7 itself offers: its own commands and settings. Sources are set
+/// to `builtin` whatever they say.
+#[derive(Clone, Debug, Default)]
+pub struct Builtins {
+    pub commands: Vec<c::Command>,
+    pub settings: Vec<CatOption>,
+}
+
+/// What one plugin's manifest offers (spec 9.5): its commands and its
+/// settings as Options. The catalog sets each one's source to
+/// `plugin:<name>` and fills the values from the plugin's settings file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginOffer {
+    pub commands: Vec<c::Command>,
+    pub options: Vec<CatOption>,
+}
+
+pub struct Catalog {
+    store: Arc<Store>,
+    log: Address,
+    /// The actor that writes the server's own entries: `<node>/svc/catalog`.
+    actor: Address,
+    commands: Vec<c::Command>,
+    settings: Vec<CatOption>,
+    files: Arc<dyn PluginSettings>,
+    hook: Option<AppendHook>,
+    /// One write at a time, from reading the book to its last entry, so two
+    /// changes never merge against the same old book.
+    write: Mutex<()>,
+    /// What the plugin host offered last ([`Catalog::offer_plugins`]);
+    /// `None` until its first offer. Changed only under `write`.
+    offered: std::sync::Mutex<Option<BTreeMap<String, PluginOffer>>>,
+}
+
+/// Who a write is for: the call's cause, taint and caller, or the server.
+struct Origin {
+    actor: Address,
+    cause: Option<MsgId>,
+    taint: u32,
+}
+
+impl Origin {
+    fn call(ctx: &CallCtx) -> Origin {
+        Origin {
+            actor: ctx.caller().clone(),
+            cause: Some(ctx.msg_id()),
+            taint: ctx.taint().bits(),
+        }
+    }
+}
+
+fn other(e: ServiceError) -> CatalogError {
+    CatalogError::Other(e)
+}
+
+/// The tool a pick needs besides `catalog:select`: it changes the
+/// thread's settings through the thread's own calls, which need it.
+pub const THREAD_CONTROL: &str = "thread:control";
+/// The option ids the thread applies itself (`set_effort`, `set_mode`).
+const EFFORT: &str = "effort";
+const MODE: &str = "mode";
+
+/// One call to the thread a pick is for, with the catalog's own grant.
+async fn thread_call(
+    ctx: &CallCtx,
+    thread: &Address,
+    method: &str,
+    args: Vec<u8>,
+) -> Result<Vec<u8>, CatalogError> {
+    ctx.call(thread.clone(), method, args).await.map_err(other)
+}
+
+/// Makes `next` the thread's settings (spec 9.5: a pick changes what the
+/// thread runs on, not only what clients show): a new provider moves the
+/// thread to that backend (`swap_backend`, which also takes the model),
+/// a new model is `set_model`, and the `effort` and `mode` options are
+/// `set_effort` and `set_mode`. A cleared effort is `default`; a cleared
+/// mode goes back to the model's default mode, if it names one. Other
+/// options are only recorded. The first call the thread refuses stops the
+/// pick, with the thread's error; what it took before stays.
+async fn apply_pick(
+    ctx: &CallCtx,
+    thread: &Address,
+    current: Option<&c::SelectedEvent>,
+    next: &c::SelectedEvent,
+    options: &[CatOption],
+) -> Result<(), CatalogError> {
+    if !ctx.allows(THREAD_CONTROL) {
+        return Err(other(denied(format!(
+            "a pick changes {thread}'s settings, which needs {THREAD_CONTROL}"
+        ))));
+    }
+    // With no earlier pick the thread's backend is not known here: the
+    // thread answers `swapped: false` when it is already on it.
+    let mut swapped = false;
+    if current.is_none_or(|s| s.provider != next.provider) {
+        let args = t::SwapBackendRequest {
+            backend: next.provider.clone(),
+            model: Some(next.model.clone()),
+        };
+        let reply = thread_call(ctx, thread, "swap_backend", args.encode_to_vec()).await?;
+        swapped = t::SwapBackendReply::decode(reply.as_slice()).is_ok_and(|r| r.swapped);
+    }
+    let same_model = current.is_some_and(|s| s.provider == next.provider && s.model == next.model);
+    if !swapped && !same_model {
+        let args = t::SetModelRequest {
+            model: next.model.clone(),
+        };
+        thread_call(ctx, thread, "set_model", args.encode_to_vec()).await?;
+    }
+    let empty = BTreeMap::new();
+    let before = match current {
+        Some(s) if !swapped => &s.options,
+        _ => &empty,
+    };
+    for id in [EFFORT, MODE] {
+        let now = next.options.get(id);
+        if now == before.get(id) {
+            continue;
+        }
+        let (method, args) = if id == EFFORT {
+            let effort = now.cloned().unwrap_or_else(|| "default".to_owned());
+            ("set_effort", t::SetEffortRequest { effort }.encode_to_vec())
+        } else {
+            let fallback = options
+                .iter()
+                .find(|o| o.id == MODE)
+                .and_then(|o| o.default.clone());
+            let Some(mode) = now.cloned().or(fallback) else {
+                continue;
+            };
+            ("set_mode", t::SetModeRequest { mode }.encode_to_vec())
+        };
+        thread_call(ctx, thread, method, args).await?;
+    }
+    Ok(())
+}
+
+/// A command name without its leading `/`.
+fn bare(mut cmd: c::Command) -> c::Command {
+    if let Some(name) = cmd.name.strip_prefix('/') {
+        cmd.name = name.to_owned();
+    }
+    cmd
+}
+
+/// `offer` as plugin `name`'s contribution: sources set, values cleared,
+/// and what may not be published left out with a warning.
+fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
+    let source = format!("plugin:{name}");
+    let mut names = BTreeSet::new();
+    let commands = offer
+        .commands
+        .into_iter()
+        .map(bare)
+        .filter(|cmd| {
+            let ok = !cmd.name.trim().is_empty() && names.insert(cmd.name.clone());
+            if !ok {
+                tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "command {:?} is left out: its name is empty or repeated", cmd.name);
+            }
+            ok
+        })
+        .map(|mut cmd| {
+            cmd.source = source.clone();
+            cmd
+        })
+        .collect();
+    let options = offer
+        .options
+        .into_iter()
+        .map(|mut o| {
+            o.source = source.clone();
+            o.value = None;
+            o
+        })
+        .collect();
+    let (options, faults) = partition_options(options, Place::Settings);
+    for f in faults {
+        tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "a setting is left out: {f}");
+    }
+    PluginOffer { commands, options }
+}
+
+/// A publishing fault as the call error the schema names.
+fn fault_error(f: &OptionFault) -> CatalogError {
+    let (id, value) = match f {
+        OptionFault::EmptyId { .. } => (String::new(), String::new()),
+        OptionFault::BadValue { id, value, .. } => (id.clone(), value.clone()),
+        OptionFault::DuplicateChoice { id, value } => (id.clone(), value.clone()),
+        OptionFault::EmptyLabel { id }
+        | OptionFault::BadSource { id, .. }
+        | OptionFault::DisabledWithoutReason { id }
+        | OptionFault::ReasonWhileEnabled { id }
+        | OptionFault::UnknownKind { id }
+        | OptionFault::NoChoices { id }
+        | OptionFault::ChoicesOnOtherKind { id }
+        | OptionFault::ValueOnModel { id }
+        | OptionFault::DuplicateId { id } => (id.clone(), String::new()),
+    };
+    CatalogError::CatalogBadValue { id, value }.with_cause(f.to_string())
+}
+
+impl Catalog {
+    /// The catalog of `node`, with its log in `store`. `files` holds the
+    /// plugins' setting values; `hook` hears every append.
+    pub fn new(
+        node: &Address,
+        store: Arc<Store>,
+        builtins: Builtins,
+        files: Arc<dyn PluginSettings>,
+        hook: Option<AppendHook>,
+    ) -> Result<Catalog, ServiceError> {
+        let log = node
+            .child("catalog", LOG_ID)
+            .map_err(|e| internal(format!("the catalog address: {e}")))?;
+        let actor = node
+            .child("svc", "catalog")
+            .map_err(|e| internal(format!("the catalog service address: {e}")))?;
+        let commands = builtins
+            .commands
+            .into_iter()
+            .map(|cmd| {
+                let mut cmd = bare(cmd);
+                cmd.source = "builtin".into();
+                cmd
+            })
+            .filter(|cmd| !cmd.name.trim().is_empty())
+            .collect();
+        let settings = builtins
+            .settings
+            .into_iter()
+            .map(|mut o| {
+                o.source = "builtin".into();
+                o.value = None;
+                o
+            })
+            .collect();
+        let (settings, faults) = partition_options(settings, Place::Settings);
+        for f in faults {
+            tracing::warn!(
+                code = "h7/catalog_bad_value",
+                "a builtin setting is left out: {f}"
+            );
+        }
+        Ok(Catalog {
+            store,
+            log,
+            actor,
+            commands,
+            settings,
+            files,
+            hook,
+            write: Mutex::new(()),
+            offered: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// `<node>/catalog/main`: the log to follow and the node it shapes.
+    pub fn log(&self) -> &Address {
+        &self.log
+    }
+
+    fn server(&self) -> Origin {
+        Origin {
+            actor: self.actor.clone(),
+            cause: None,
+            taint: 0,
+        }
+    }
+
+    async fn book(&self) -> Result<Book, ServiceError> {
+        folded(&self.store, &self.log, BOOK_KEY, apply).await
+    }
+
+    async fn append<M: Message>(
+        &self,
+        event: &str,
+        msg: &M,
+        origin: &Origin,
+    ) -> Result<(), ServiceError> {
+        append_event(
+            &self.store,
+            &self.log,
+            &origin.actor,
+            &format!("catalog.{event}"),
+            msg,
+            origin.cause,
+            origin.taint,
+        )
+        .await?;
+        if let Some(hook) = &self.hook {
+            hook(&self.log);
+        }
+        Ok(())
+    }
+
+    /// Each plugin's stored setting values; an unreadable file gives none.
+    async fn plugin_values(
+        &self,
+        book: &Book,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>, ServiceError> {
+        let names: Vec<String> = book.plugin_options.keys().cloned().collect();
+        let files = Arc::clone(&self.files);
+        tokio::task::spawn_blocking(move || {
+            names
+                .into_iter()
+                .map(|name| {
+                    let values = files.load(&name).unwrap_or_else(|e| {
+                        tracing::warn!(code = %e.code, plugin = %name, "{}", e.message);
+                        BTreeMap::new()
+                    });
+                    (name, values)
+                })
+                .collect::<BTreeMap<_, _>>()
+        })
+        .await
+        .map_err(|e| internal(format!("reading plugin settings: {e}")))
+    }
+
+    async fn settings_of(&self, book: &Book) -> Result<Vec<CatOption>, ServiceError> {
+        let values = self.plugin_values(book).await?;
+        Ok(merged_settings(&self.settings, book, &values))
+    }
+
+    /// Writes the merged lists again where they changed. Every change ends
+    /// here, and so does `publish`, so a change cut short is caught up.
+    async fn republish(&self, origin: &Origin) -> Result<(), ServiceError> {
+        let book = self.book().await?;
+        let commands = merged_commands(&self.commands, &book);
+        if commands != book.commands {
+            self.append("commands_set", &c::CommandsSetEvent { commands }, origin)
+                .await?;
+        }
+        let settings = self.settings_of(&book).await?;
+        if settings != book.settings {
+            self.append("settings_set", &c::SettingsSetEvent { settings }, origin)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Writes the merged lists if they differ from the last ones written:
+    /// call it when the server starts (the builtins may have changed).
+    pub async fn publish(&self) -> Result<(), ServiceError> {
+        let _one = self.write.lock().await;
+        self.republish(&self.server()).await
+    }
+
+    /// A backend's whole report for one provider: its state, models and
+    /// commands. A model's node ends in its id encoded by
+    /// `catalog_rules::model_segment` (so `opus[1m]` is kept). Models with
+    /// an empty id, an id too long once encoded, repeated models and
+    /// malformed options are left out with a warning; commands get the
+    /// source `skill:<id>`, options `provider:<id>`.
+    pub async fn offer_provider(&self, mut p: c::ProviderSetEvent) -> Result<(), ServiceError> {
+        if self.log.child("provider", &p.id).is_err() {
+            return Err(bad_argument(format!(
+                "{:?} is not a provider id: use 1 to 128 of A-Z a-z 0-9 - _ . ~",
+                p.id
+            )));
+        }
+        if p.enabled {
+            p.reason = None;
+        } else if p.reason.as_deref().is_none_or(str::is_empty) {
+            return Err(bad_argument(format!(
+                "provider {} is disabled without a reason",
+                p.id
+            )));
+        }
+        let mut ids = BTreeSet::new();
+        let mut has_default = false;
+        let mut models = Vec::with_capacity(p.models.len());
+        for mut m in std::mem::take(&mut p.models) {
+            let fits = !m.id.is_empty() && self.log.child("model", &model_segment(&m.id)).is_ok();
+            if !fits || !ids.insert(m.id.clone()) {
+                tracing::warn!(
+                    code = "h7/catalog_bad_value",
+                    provider = %p.id,
+                    "model {:?} is left out: its id is empty, repeated or too long for an address",
+                    m.id
+                );
+                continue;
+            }
+            if m.label.trim().is_empty() {
+                m.label = m.id.clone();
+            }
+            m.default = m.default && !has_default;
+            has_default |= m.default;
+            let source = format!("provider:{}", p.id);
+            let options = std::mem::take(&mut m.options)
+                .into_iter()
+                .map(|mut o| {
+                    o.source = source.clone();
+                    o.value = None;
+                    o
+                })
+                .collect();
+            let (options, faults) = partition_options(options, Place::Model);
+            for f in faults {
+                tracing::warn!(code = "h7/catalog_bad_value", provider = %p.id, model = %m.id, "an option is left out: {f}");
+            }
+            m.options = options;
+            models.push(m);
+        }
+        p.models = models;
+        let mut names = BTreeSet::new();
+        let skill = format!("skill:{}", p.id);
+        p.commands = std::mem::take(&mut p.commands)
+            .into_iter()
+            .map(bare)
+            .filter(|cmd| !cmd.name.trim().is_empty() && names.insert(cmd.name.clone()))
+            .map(|mut cmd| {
+                cmd.source = skill.clone();
+                cmd
+            })
+            .collect();
+        let _one = self.write.lock().await;
+        let book = self.book().await?;
+        let origin = self.server();
+        if book.provider(&p.id) != Some(&p) {
+            self.append("provider_set", &p, &origin).await?;
+        }
+        self.republish(&origin).await
+    }
+
+    /// A provider is gone (its backend is no longer installed).
+    pub async fn remove_provider(&self, id: &str) -> Result<(), ServiceError> {
+        let _one = self.write.lock().await;
+        let book = self.book().await?;
+        let origin = self.server();
+        if book.provider(id).is_some() {
+            self.append(
+                "provider_removed",
+                &c::ProviderRemovedEvent { id: id.to_owned() },
+                &origin,
+            )
+            .await?;
+        }
+        self.republish(&origin).await
+    }
+
+    /// The plugin host's offers: every plugin it can start, by name, with
+    /// what its manifest offers. The server's own entry point (spec 9.5),
+    /// so the name is the host's, not a caller's. A command with no name
+    /// or a name already listed, and a malformed Option, are left out with
+    /// a warning; a name that is not a plugin name is left out whole.
+    ///
+    /// The first offer replaces every plugin contribution in the log: a
+    /// plugin no longer offered is taken out. Later offers write only the
+    /// plugins whose offer changed since the last one, so a plugin's own
+    /// `set_plugin_commands` or `set_plugin_options` stays until its
+    /// manifest offer changes. The merged lists are written again once,
+    /// when they changed.
+    pub async fn offer_plugins(
+        &self,
+        offers: BTreeMap<String, PluginOffer>,
+    ) -> Result<(), ServiceError> {
+        let offers: BTreeMap<String, PluginOffer> = offers
+            .into_iter()
+            .filter(|(name, _)| {
+                let ok = valid_plugin(name);
+                if !ok {
+                    tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "not a plugin name: its commands and settings are left out");
+                }
+                ok
+            })
+            .map(|(name, offer)| {
+                let offer = cleaned(&name, offer);
+                (name, offer)
+            })
+            .collect();
+        let _one = self.write.lock().await;
+        let before = self
+            .offered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let book = self.book().await?;
+        let mut names: BTreeSet<String> = offers.keys().cloned().collect();
+        match &before {
+            Some(b) => names.extend(b.keys().cloned()),
+            None => {
+                names.extend(book.plugin_commands.keys().cloned());
+                names.extend(book.plugin_options.keys().cloned());
+            }
+        }
+        let origin = self.server();
+        let none = PluginOffer::default();
+        for name in names {
+            let want = offers.get(&name).unwrap_or(&none);
+            let last = before.as_ref().map(|b| b.get(&name).unwrap_or(&none));
+            if last == Some(want) {
+                continue;
+            }
+            let has_commands = book
+                .plugin_commands
+                .get(&name)
+                .map_or(&[][..], |p| p.commands.as_slice());
+            if has_commands != want.commands.as_slice() {
+                let ev = c::PluginCommandsSetEvent {
+                    plugin: name.clone(),
+                    commands: want.commands.clone(),
+                };
+                self.append("plugin_commands_set", &ev, &origin).await?;
+            }
+            let has_options = book
+                .plugin_options
+                .get(&name)
+                .map_or(&[][..], |p| p.options.as_slice());
+            if has_options != want.options.as_slice() {
+                let ev = c::PluginOptionsSetEvent {
+                    plugin: name.clone(),
+                    options: want.options.clone(),
+                };
+                self.append("plugin_options_set", &ev, &origin).await?;
+            }
+        }
+        *self
+            .offered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(offers);
+        self.republish(&origin).await
+    }
+
+    /// Who offers the command `name` in the merged commands list (a leading
+    /// `/` is ignored): `builtin`, `plugin:<name>` or `skill:<provider>`.
+    pub async fn command_source(&self, name: &str) -> Result<Option<String>, ServiceError> {
+        let name = name.strip_prefix('/').unwrap_or(name);
+        let book = self.book().await?;
+        Ok(book
+            .commands
+            .iter()
+            .find(|cmd| cmd.name == name)
+            .map(|cmd| cmd.source.clone()))
+    }
+
+    /// The caller's plugin name; anyone else is refused.
+    fn plugin_of(ctx: &CallCtx, call: &str) -> Result<String, CatalogError> {
+        ctx.plugin_name().map(str::to_owned).ok_or_else(|| {
+            other(denied(format!(
+                "catalog.{call} is for plugins; {} is not one",
+                ctx.caller()
+            )))
+        })
+    }
+
+    async fn select_now(&self, ctx: &CallCtx, req: c::SelectRequest) -> Result<(), CatalogError> {
+        let thread: Address = req.thread.parse().map_err(|e| {
+            other(bad_argument(format!(
+                "{:?} is not a thread address: {e}",
+                req.thread
+            )))
+        })?;
+        let key = thread.to_string();
+        let _one = self.write.lock().await;
+        let book = self.book().await.map_err(other)?;
+        let current = book.selections.get(&key);
+        let provider_id = req
+            .provider
+            .clone()
+            .or_else(|| current.map(|s| s.provider.clone()))
+            .unwrap_or_default();
+        let provider =
+            book.provider(&provider_id)
+                .ok_or_else(|| CatalogError::CatalogBadValue {
+                    id: "provider".into(),
+                    value: provider_id.clone(),
+                })?;
+        if !provider.enabled {
+            return Err(CatalogError::CatalogDisabled {
+                id: "provider".into(),
+                reason: provider.reason.clone().unwrap_or_default(),
+            });
+        }
+        let same_provider = current.is_some_and(|s| s.provider == provider.id);
+        let model_id = match (&req.model, current) {
+            (Some(m), _) => m.clone(),
+            (None, Some(s)) if same_provider => s.model.clone(),
+            // A new provider and no model named: its default, else its first.
+            (None, _) => provider
+                .models
+                .iter()
+                .find(|m| m.default)
+                .or_else(|| provider.models.first())
+                .map(|m| m.id.clone())
+                .unwrap_or_default(),
+        };
+        let model = provider
+            .models
+            .iter()
+            .find(|m| m.id == model_id)
+            .ok_or_else(|| CatalogError::CatalogBadValue {
+                id: "model".into(),
+                value: model_id.clone(),
+            })?;
+        let empty = BTreeMap::new();
+        let kept = current.map_or(&empty, |s| &s.options);
+        let options = resolve_selection(&model.options, kept, &req.options)?;
+        let next = c::SelectedEvent {
+            thread: key,
+            provider: provider.id.clone(),
+            model: model.id.clone(),
+            options,
+        };
+        if current != Some(&next) {
+            apply_pick(ctx, &thread, current, &next, &model.options).await?;
+            self.append("selected", &next, &Origin::call(ctx))
+                .await
+                .map_err(other)?;
+        }
+        Ok(())
+    }
+
+    async fn set_now(&self, ctx: &CallCtx, req: c::SetRequest) -> Result<(), CatalogError> {
+        let _one = self.write.lock().await;
+        let book = self.book().await.map_err(other)?;
+        let settings = self.settings_of(&book).await.map_err(other)?;
+        let option = settings
+            .iter()
+            .find(|o| o.id == req.id)
+            .ok_or_else(|| CatalogError::CatalogUnknownOption { id: req.id.clone() })?;
+        // A secret's value never goes through the catalog (it would be
+        // logged with the call): a client stores it with secrets.set_plugin.
+        if option.secret == Some(true) {
+            return Err(CatalogError::CatalogDisabled {
+                id: req.id,
+                reason: "a secret is stored with secrets.set_plugin, never through the catalog"
+                    .into(),
+            });
+        }
+        let asked = BTreeMap::from([(req.id.clone(), req.value.clone())]);
+        resolve_selection(std::slice::from_ref(option), &BTreeMap::new(), &asked)?;
+        let origin = Origin::call(ctx);
+        match option.source.strip_prefix("plugin:") {
+            Some(plugin) => {
+                let (files, plugin, id, value) = (
+                    Arc::clone(&self.files),
+                    plugin.to_owned(),
+                    req.id.clone(),
+                    req.value.clone(),
+                );
+                let kind = OptionKind::try_from(option.kind).unwrap_or(OptionKind::Text);
+                let list = option.list == Some(true);
+                tokio::task::spawn_blocking(move || files.save(&plugin, &id, &value, kind, list))
+                    .await
+                    .map_err(|e| other(internal(format!("saving a plugin setting: {e}"))))?
+                    .map_err(other)?;
+            }
+            None => {
+                let ev = c::SettingChangedEvent {
+                    id: req.id,
+                    value: req.value,
+                };
+                self.append("setting_changed", &ev, &origin)
+                    .await
+                    .map_err(other)?;
+            }
+        }
+        self.republish(&origin).await.map_err(other)
+    }
+
+    async fn set_commands_now(
+        &self,
+        ctx: &CallCtx,
+        req: c::SetPluginCommandsRequest,
+    ) -> Result<(), CatalogError> {
+        let plugin = Self::plugin_of(ctx, "set_plugin_commands")?;
+        let mut names = BTreeSet::new();
+        let mut commands = Vec::with_capacity(req.commands.len());
+        for cmd in req.commands {
+            let mut cmd = bare(cmd);
+            if cmd.name.trim().is_empty() || !names.insert(cmd.name.clone()) {
+                return Err(CatalogError::CatalogBadValue {
+                    id: "name".into(),
+                    value: cmd.name,
+                });
+            }
+            cmd.source = format!("plugin:{plugin}");
+            commands.push(cmd);
+        }
+        let _one = self.write.lock().await;
+        let origin = Origin::call(ctx);
+        let ev = c::PluginCommandsSetEvent { plugin, commands };
+        self.append("plugin_commands_set", &ev, &origin)
+            .await
+            .map_err(other)?;
+        self.republish(&origin).await.map_err(other)
+    }
+
+    async fn set_options_now(
+        &self,
+        ctx: &CallCtx,
+        req: c::SetPluginOptionsRequest,
+    ) -> Result<(), CatalogError> {
+        let plugin = Self::plugin_of(ctx, "set_plugin_options")?;
+        if !valid_plugin(&plugin) {
+            return Err(other(bad_argument(format!(
+                "{plugin:?} is not a plugin name"
+            ))));
+        }
+        let source = format!("plugin:{plugin}");
+        let options = req
+            .options
+            .into_iter()
+            .map(|mut o| {
+                o.source = source.clone();
+                // The value comes from the plugin's settings file.
+                o.value = None;
+                o
+            })
+            .collect();
+        let (options, faults) = partition_options(options, Place::Settings);
+        if let Some(f) = faults.first() {
+            return Err(fault_error(f));
+        }
+        let _one = self.write.lock().await;
+        let origin = Origin::call(ctx);
+        let ev = c::PluginOptionsSetEvent { plugin, options };
+        self.append("plugin_options_set", &ev, &origin)
+            .await
+            .map_err(other)?;
+        self.republish(&origin).await.map_err(other)
+    }
+}
+
+impl CatalogService<CallCtx> for Catalog {
+    fn select<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: c::SelectRequest,
+    ) -> rt::BoxFuture<'a, Result<c::SelectReply, CatalogError>> {
+        Box::pin(async move {
+            self.select_now(ctx, req).await?;
+            Ok(c::SelectReply {})
+        })
+    }
+
+    fn set<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: c::SetRequest,
+    ) -> rt::BoxFuture<'a, Result<c::SetReply, CatalogError>> {
+        Box::pin(async move {
+            self.set_now(ctx, req).await?;
+            Ok(c::SetReply {})
+        })
+    }
+
+    fn set_plugin_commands<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: c::SetPluginCommandsRequest,
+    ) -> rt::BoxFuture<'a, Result<c::SetPluginCommandsReply, CatalogError>> {
+        Box::pin(async move {
+            self.set_commands_now(ctx, req).await?;
+            Ok(c::SetPluginCommandsReply {})
+        })
+    }
+
+    fn set_plugin_options<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: c::SetPluginOptionsRequest,
+    ) -> rt::BoxFuture<'a, Result<c::SetPluginOptionsReply, CatalogError>> {
+        Box::pin(async move {
+            self.set_options_now(ctx, req).await?;
+            Ok(c::SetPluginOptionsReply {})
+        })
+    }
+}
+
+impl Hosted for Catalog {
+    fn key(&self) -> &'static str {
+        "catalog"
+    }
+
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        method: &str,
+        args: &[u8],
+    ) -> Result<rt::Dispatched<'a>, ServiceError> {
+        catalog::dispatch(self, ctx, method, args)
+    }
+}

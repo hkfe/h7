@@ -1,7 +1,7 @@
 // What Claude waits on: an approval or questions, shown in turn over the
 // composer until answered. Which answers each takes; `ui/cards` draws them.
 
-import type { ApproveScope, ToolView } from "../protocol"
+import type { ApproveScope, ToolView } from "../model"
 import type { Questions } from "./questions"
 
 /** `at` is when the card came. */

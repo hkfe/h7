@@ -7,15 +7,14 @@
 import { expect, test } from "bun:test"
 
 import { MockServer } from "../mock/server"
-import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
-import type { ViewNode } from "../src/protocol"
+import { Link } from "../mock/link"
+import type { ViewNode } from "../src/model"
 import { App } from "../src/state/app"
 import { barSegments, statusLine, topLine } from "../src/ui/chrome"
 import { inputBox } from "../src/ui/composer"
 import { screen } from "../src/ui/screen"
 import { plain } from "../src/view/text"
-import { demo, freshAddress, waitFor, world } from "./helpers"
+import { demo, waitFor, world } from "./helpers"
 
 const text = (s: string): ViewNode => ({ t: "Text", p: { text: s } })
 
@@ -91,10 +90,9 @@ test("a narrow bar drops the highest order first, and cuts the last one left", a
 })
 
 test("a reconnect drops the old connection's views; the new one mounts its own", async () => {
-  const address = freshAddress()
   const server = new MockServer(demo)
-  await server.listen(address)
-  const connect = () => Client.connect(address)
+  await server.listen()
+  const connect = () => server.connect()
   const link = new Link(await connect(), { connect })
   const app = new App(link, { cwd: "/work/demo", version: "0.1.0", clipboard: async () => undefined })
   link.onLost(() => app.lost())
@@ -104,8 +102,8 @@ test("a reconnect drops the old connection's views; the new one mounts its own",
     server.segment("git/branch", { bar: "top", order: 0, tree: text("main") })
     await waitFor(() => app.views.size === 1, "the mount")
     const first = app.views.segments("top")[0]!.view
-    // The next hello takes a moment, so the window is seen reconnecting.
-    server.slow.set("hello", 100)
+    // The next connection takes a moment, so the window is seen reconnecting.
+    server.connectDelay = 100
     server.drop()
     await waitFor(() => app.reconnecting, "the drop")
     expect(app.views.size).toBe(0)

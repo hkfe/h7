@@ -1,6 +1,6 @@
 # Made by .github/scripts/packages.py for each release: do not edit by hand.
 class H7 < Formula
-  desc "Terminal UI and server for Claude Code"
+  desc "Terminal UI and server for the coding agents you already use"
   homepage "https://github.com/hkfe/h7"
   version "0.5.0"
   license "MIT"
@@ -36,8 +36,10 @@ class H7 < Formula
 
   def caveats
     <<~EOS
-      h7 needs Claude Code (claude) on your PATH, and Python 3.9 or newer
-      to install plugins. Update it with: brew upgrade h7
+      h7 runs the agent CLI you already use: Claude Code (claude) by
+      default, or Codex, Gemini CLI or OpenCode once turned on in
+      config.toml. It needs at least one installed and signed in, and
+      Python 3.9 or newer to install plugins. Update it with: brew upgrade h7
     EOS
   end
 

@@ -12,6 +12,9 @@
         Rewrite `[workspace.package] version` in the root Cargo.toml, and the
         version in clients/tui/package.json and clients/tui/package-lock.json. (The TUI's
         build reads Cargo.toml; the package files are kept equal to it.)
+        The desktop app's too: its package files, and its Cargo.toml and
+        Cargo.lock in clients/desktop/src-tauri, a workspace of its own
+        that `cargo update --workspace` at the root does not reach.
     release.py changelog V DATE PRS_JSON [--last-tag TAG]
         Prepend a `## [V] - DATE` section to CHANGELOG.md. Text under
         `## [Unreleased]` moves into the new section. With TAG, the PRs
@@ -72,6 +75,10 @@ CARGO_TOML = ROOT / "Cargo.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 TUI_PACKAGE = ROOT / "clients" / "tui" / "package.json"
 TUI_LOCK = ROOT / "clients" / "tui" / "package-lock.json"
+DESKTOP = ROOT / "clients" / "desktop"
+# The crates in the desktop's Cargo.lock that carry H7's version: its own,
+# and the ones it uses by path.
+DESKTOP_CRATES = ("h7-desktop", "h7-client", "h7-protocol")
 
 
 def _load_coauthor_check():
@@ -156,7 +163,47 @@ def set_version(version: str) -> None:
     CARGO_TOML.write_text("".join(lines), encoding="utf-8")
     set_npm_version(TUI_PACKAGE, version, ["version"])
     set_npm_version(TUI_LOCK, version, ["version"], ["packages", "", "version"])
+    set_desktop_version(version)
     bump_default_plugins()
+
+
+def set_desktop_version(version: str) -> None:
+    """The desktop app's package files, Cargo.toml and Cargo.lock. A branch
+    from before the app (a hotfix) has none of them."""
+    set_npm_version(DESKTOP / "package.json", version, ["version"])
+    set_npm_version(DESKTOP / "package-lock.json", version, ["version"], ["packages", "", "version"])
+    manifest = DESKTOP / "src-tauri" / "Cargo.toml"
+    if manifest.exists():
+        set_toml_versions(manifest, "[package]", ["h7-desktop"], version)
+    lock = DESKTOP / "src-tauri" / "Cargo.lock"
+    if lock.exists():
+        set_toml_versions(lock, "[[package]]", DESKTOP_CRATES, version)
+
+
+def set_toml_versions(path: Path, header: str, names, version: str) -> None:
+    """Sets `version` in each `header` table of a Cargo file whose `name` is
+    one of `names`, as text, so nothing else in the file changes. Each name
+    must be there once, and in a lock file must be a path crate (no
+    `source`): a registry crate of the same name is not ours."""
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.startswith("[")] + [len(lines)]
+    done = []
+    for start, end in zip(starts, starts[1:]):
+        if lines[start].strip() != header:
+            continue
+        keys = {}
+        for index in range(start + 1, end):
+            match = re.match(r'(name|version|source)\s*=\s*"([^"]*)"', lines[index])
+            if match:
+                keys[match.group(1)] = (index, match.group(2))
+        if "name" not in keys or keys["name"][1] not in names or "source" in keys or "version" not in keys:
+            continue
+        index = keys["version"][0]
+        lines[index] = re.sub(r'"[^"]*"', f'"{version}"', lines[index], count=1)
+        done.append(keys["name"][1])
+    if sorted(done) != sorted(names):
+        fail(f"could not set the version of {', '.join(names)} in {path.relative_to(ROOT)}")
+    path.write_text("".join(lines), encoding="utf-8")
 
 
 def bump_default_plugins() -> None:

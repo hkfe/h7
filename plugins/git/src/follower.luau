@@ -1,26 +1,22 @@
 --!strict
 -- The PR follower (off by default: `follow_pr = true` turns it on). Every
--- 2 minutes, for each idle thread in a folder that has it on, it asks gh
--- about the branch's open PR. A newly failing check, a new merge conflict
--- or a new comment becomes a context chip on the thread (with the failing
--- job's log tail) and a notification. With `auto_send = true` it also sends
--- a message, so the agent takes it up between turns. It stops following a
--- PR once it is merged or closed, and looks again now and then in case it
--- is reopened or a new PR is opened from the branch. What each thread has
--- seen is kept in the `followed` store.
+-- 2 minutes, for each thread, it asks gh about the open PR of the branch
+-- in the thread's folder. A newly failing check, a new merge conflict or a
+-- new comment becomes a context chip on the thread (with the failing job's
+-- log tail) and a notification. With `auto_send = true` it also sends a
+-- message, so the agent takes it up. It stops following a PR once it is
+-- merged or closed, and looks again now and then in case it is reopened or
+-- a new PR is opened from the branch. What each thread has seen is kept in
+-- the plugin's store.
 --
 -- A thread has at most one chip from it. A report that comes while the
 -- last one is still unsent goes on the same chip with what the last one
 -- said that still holds: a new comment never drops a failing check.
+--
+-- The follower talks to H7 through `Deps`, so the specs drive it with
+-- fakes. A call H7 refuses or does not serve yet is logged once and the
+-- follower goes on: no chip still notifies, no notification still chips.
 
-local Sessions = h7:GetService("Sessions")
-local Settings = h7:GetService("Settings")
-local Git = h7:GetService("Git")
-local Exec = h7:GetService("Exec")
-local Prompt = h7:GetService("Prompt")
-local Notify = h7:GetService("Notify")
-local Storage = h7:GetService("Storage")
-local Tasks = h7:GetService("Tasks")
 local Follow = require("./follow")
 
 local M = {}
@@ -30,141 +26,168 @@ M.EVERY_MS = 120000
 
 -- Lines of a failing job's log on the chip.
 local LOG_LINES = 40
--- The longest chip body (Prompt takes 64 KiB).
+-- The longest chip body.
 local MAX_BODY = 60000
 
-local followed: Record<Follow.Seen> = Storage:GetRecord<<Follow.Seen>>("followed")
+--- What the follower needs from H7. Each call answers its value, or nil
+--- and why it failed.
+export type Deps = {
+	--- Runs gh in folder: its output, nil when gh exits non-zero (no PR
+	--- for the branch, say), or nil and why H7 would not run it.
+	gh: (folder: string, args: { string }) -> (string?, string?),
+	--- Puts a chip on the thread: its id.
+	attach: (thread: string, title: string, kind: string, body: string) -> (string?, string?),
+	--- Takes a chip off: true when it was still there (not sent).
+	remove: (thread: string, id: string) -> (boolean?, string?),
+	--- Sends a message on the thread.
+	send: (thread: string, text: string) -> string?,
+	--- Shows a notification.
+	notify: (title: string, body: string, tag: string) -> string?,
+	--- The thread's stored text, and storing it.
+	load: (thread: string) -> string?,
+	save: (thread: string, text: string) -> (),
+	autoSend: () -> boolean,
+	log: (text: string) -> (),
+}
 
--- An unsent chip: what it reports, and the log tails it holds by check key.
-type Held = { Chip: Chip, Report: Follow.Report, Logs: { [string]: string } }
+-- An unsent chip: its id, what it reports, and the log tails it holds by
+-- check key.
+type Held = { Id: string, Report: Follow.Report, Logs: { [string]: string } }
 
--- Threads with a look under way, each thread's unsent chip, and the polls
--- a thread done with its PR has skipped, by session id.
-local looking: { [string]: boolean } = {}
-local chips: { [string]: Held } = {}
-local skipped: { [string]: number } = {}
+export type Follower = {
+	--- One look at the PR of the branch in the thread's folder.
+	look: (thread: string, folder: string) -> (),
+	--- Forgets a closed thread.
+	forget: (thread: string) -> (),
+}
 
-local function gh(session: Session, args: { string }): RunResult?
-	local result = Exec:Run({ Program = "gh", Args = args, Session = session, TimeoutMs = 30000 }):Await()
-	if result and result.Code == 0 then
-		return result
+function M.new(deps: Deps): Follower
+	-- Each thread's unsent chip, and the polls a thread done with its PR
+	-- has skipped, by thread.
+	local chips: { [string]: Held } = {}
+	local skipped: { [string]: number } = {}
+	local seenOf: { [string]: Follow.Seen } = {}
+	-- What failed, so the log has each failure once.
+	local failed: { [string]: boolean } = {}
+
+	local function once(what: string, why: string)
+		local key = what .. ": " .. why
+		if not failed[key] then
+			failed[key] = true
+			deps.log("git: " .. key)
+		end
 	end
-	return nil
-end
 
--- The failing jobs' log tails, by check key (GitHub Actions jobs only).
--- The ones in `have` are not read again.
-local function logs(session: Session, report: Follow.Report, have: { [string]: string }): { [string]: string }
-	local out: { [string]: string } = {}
-	for _, f in report.Failing do
-		if have[f.Key] then
-			out[f.Key] = have[f.Key]
-		elseif f.Run and f.Job then
-			local result = gh(session, { "run", "view", f.Run, "--job", f.Job, "--log-failed" })
-			if result then
-				out[f.Key] = Follow.tail(result.Stdout, LOG_LINES)
+	-- The failing jobs' log tails, by check key (GitHub Actions jobs only).
+	-- The ones in `have` are not read again.
+	local function logs(folder: string, report: Follow.Report, have: { [string]: string }): { [string]: string }
+		local out: { [string]: string } = {}
+		for _, f in report.Failing do
+			if have[f.Key] then
+				out[f.Key] = have[f.Key]
+			elseif f.Run and f.Job then
+				local text = deps.gh(folder, { "run", "view", f.Run, "--job", f.Job, "--log-failed" })
+				if text then
+					out[f.Key] = Follow.tail(text, LOG_LINES)
+				end
 			end
 		end
+		return out
 	end
-	return out
-end
 
-local function tell(session: Session, report: Follow.Report, now: Follow.Seen)
-	-- The last chip is still unsent: this one says what it said too.
-	local old = chips[session.Id]
-	if old then
-		report = Follow.merge(old.Report, report, now)
-	end
-	local tails = logs(session, report, if old then old.Logs else {})
-	local body = Follow.cut(Follow.body(report, tails), MAX_BODY)
-	local kind: "text" | "log" = if #report.Failing > 0 then "log" else "text"
-	local chip = Prompt:Attach(session, { Title = Follow.title(report), Body = body, Kind = kind })
-	-- The new chip takes the old one's place (kept if it could not attach).
-	if old and chip then
-		old.Chip:Remove()
-		if chips[session.Id] == old then
-			chips[session.Id] = nil
-		end
-	end
-	if chip then
-		local held: Held = { Chip = chip, Report = report, Logs = tails }
-		chips[session.Id] = held
-		local function gone()
-			if chips[session.Id] == held then
-				chips[session.Id] = nil
+	-- Tells the thread; true when a chip or a notification went out.
+	local function tell(thread: string, folder: string, report: Follow.Report, now: Follow.Seen): boolean
+		-- The last chip is still unsent: the new one takes its place and
+		-- says what it said too.
+		local old = chips[thread]
+		local tails: { [string]: string } = {}
+		if old then
+			chips[thread] = nil
+			local removed, why = deps.remove(thread, old.Id)
+			if why then
+				once("removing a chip", why)
+			elseif removed then
+				report = Follow.merge(old.Report, report, now)
+				tails = old.Logs
 			end
 		end
-		chip.Sent:Connect(gone)
-		chip.Dismissed:Connect(gone)
+		tails = logs(folder, report, tails)
+		local body = Follow.cut(Follow.body(report, tails), MAX_BODY)
+		local kind = if #report.Failing > 0 then "log" else "text"
+		local id, why = deps.attach(thread, Follow.title(report), kind, body)
+		if id then
+			chips[thread] = { Id = id, Report = report, Logs = tails }
+		elseif why then
+			once("adding a chip", why)
+		end
+		local unshown = deps.notify("PR #" .. report.Pr, Follow.summary(report), "git-pr-" .. thread)
+		if unshown then
+			once("notifying", unshown)
+		end
+		if id and deps.autoSend() then
+			local unsent = deps.send(
+				thread,
+				"PR #" .. report.Pr .. ": " .. Follow.summary(report) .. ". The details are attached."
+			)
+			if unsent then
+				once("sending", unsent)
+			end
+		end
+		return id ~= nil or unshown == nil
 	end
-	Notify:Send({
-		Title = "PR #" .. report.Pr,
-		Body = Follow.summary(report),
-		Tag = "git-pr-" .. session.Id,
-		Session = session,
-	})
-	if chip and Settings:For(session):Bool("auto_send"):Get() then
-		session:Send("PR #" .. report.Pr .. ": " .. Follow.summary(report) .. ". The details are attached.")
-	end
-end
 
--- One look at the thread's PR.
-local function look(session: Session)
-	local status = Git:Status(session.Cwd):Await()
-	local branch = status and status.Branch
-	if not branch then
-		return
+	local function seenFor(thread: string): Follow.Seen?
+		local seen = seenOf[thread]
+		if seen == nil then
+			local text = deps.load(thread)
+			seen = if text then Follow.decode(text) else nil
+			if seen then
+				seenOf[thread] = seen
+			end
+		end
+		return seen
 	end
-	local was = followed:Get(session)
-	local seen: Follow.Seen = if was and was.branch == branch then was else Follow.fresh(branch)
-	if seen.done then
-		-- Merged or closed: look now and then, in case it is reopened or
-		-- a new PR is opened from the branch.
-		local n = (skipped[session.Id] or 0) + 1
-		if n < Follow.DONE_EVERY then
-			skipped[session.Id] = n
+
+	local function look(thread: string, folder: string)
+		local was = seenFor(thread)
+		if was and was.done then
+			-- Merged or closed: look now and then, in case it is reopened
+			-- or a new PR is opened from the branch.
+			local n = (skipped[thread] or 0) + 1
+			if n < Follow.DONE_EVERY then
+				skipped[thread] = n
+				return
+			end
+		end
+		skipped[thread] = nil
+		local text, why = deps.gh(folder, { "pr", "view", "--json", Follow.FIELDS, "--jq", Follow.JQ })
+		if why then
+			once("gh", why)
 			return
 		end
-	end
-	skipped[session.Id] = nil
-	local result = gh(session, { "pr", "view", "--json", Follow.FIELDS, "--jq", Follow.JQ })
-	if not result then
-		-- No PR for this branch (yet), or gh is not set up.
-		return
-	end
-	local pr = Follow.parse(result.Stdout)
-	if not pr then
-		return
-	end
-	local report, now = Follow.check(pr, seen)
-	-- Seen only once it is told: a look that fails tells it again.
-	if report then
-		tell(session, report, now)
-	end
-	followed:Set(session, now)
-end
-
---- Looks at every idle thread that has the follower on.
-function M.poll()
-	for _, session in Sessions.All:Get() do
-		if looking[session.Id] or session.State:Get() ~= "idle" then
-			continue
+		-- No PR for this branch (yet), or gh is not signed in.
+		local pr = if text then Follow.parse(text) else nil
+		if not pr then
+			return
 		end
-		if not Settings:For(session):Bool("follow_pr"):Get() then
-			continue
+		local branch = if type(pr.headRefName) == "string" then pr.headRefName else ""
+		local seen = if was and was.branch == branch then was else Follow.fresh(branch)
+		local report, now = Follow.check(pr, seen)
+		-- Seen only once it is told: a look that tells nobody tells it again.
+		if report and not tell(thread, folder, report, now) then
+			return
 		end
-		looking[session.Id] = true
-		Tasks:Spawn(function()
-			-- A look that fails (gh's output changed, say) is tried again
-			-- at the next poll.
-			pcall(look, session)
-			looking[session.Id] = nil
-		end)
+		seenOf[thread] = now
+		deps.save(thread, Follow.encode(now))
 	end
-end
 
-function M.start()
-	Tasks:Every(M.EVERY_MS, M.poll)
+	local function forget(thread: string)
+		chips[thread] = nil
+		skipped[thread] = nil
+		seenOf[thread] = nil
+	end
+
+	return { look = look, forget = forget }
 end
 
 return M

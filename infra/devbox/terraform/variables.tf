@@ -34,7 +34,7 @@ variable "os_disk_size_gb" {
 }
 
 variable "data_disk_size_gb" {
-  description = "Persistent Premium SSD data disk, mounted at /srv/devbox. 512 GB (P20): eight busy slots filled 128 GB to 180 GB, and there are 16. Growing it is an in-place update and NixOS grows the file system at the next boot; shrinking means replacing the disk (its contents are lost)."
+  description = "Persistent Standard SSD data disk, mounted at /srv/devbox. 512 GB (E20): eight busy slots filled 128 GB to 180 GB, and there are 16. Growing it is an in-place update and NixOS grows the file system at the next boot; shrinking means replacing the disk (its contents are lost)."
   type        = number
   default     = 512
 }

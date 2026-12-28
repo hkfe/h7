@@ -1,5 +1,11 @@
 # discord
 
+## 0.6.0
+
+- Runs on H7 0.6: it hears the threads' log entries (`threads.appended`), reads the ones that change the card with `threads.transcript`, and sends the card through the Activity service.
+- The card no longer shows an idle thread that a window shows ("Idle"): H7 0.6 does not tell plugins what clients show. With nothing working or waiting, the card is cleared.
+- A card Discord could not take is tried again on the next change, not every 30 s.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: the card's activity is typed as Presence's `Activity`, and the specs read it through one helper. No change in behaviour.

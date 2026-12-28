@@ -1,0 +1,1050 @@
+// The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
+// and logs through @h7/client, other requests through the service ports.
+
+import {
+  type AnswerResult,
+  answerPrompt,
+  Catalog,
+  type Changes,
+  type ClientWarning,
+  H7Error,
+  type H7Client,
+  type LinkStatus,
+  type LogSub,
+  type AccentView,
+  accents,
+  type MountView,
+  mounts,
+  noticeIdOf,
+  sendUiEvent,
+  type UiEvent,
+  type ReplicaNode,
+  serverText,
+  type TreeSub,
+} from "@h7/client"
+
+import type { Agent, Chat, CommandRunResult, Event, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
+import { entrySeqs } from "../../view/transcript"
+import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
+import { ServerError } from "../port"
+import { homedir } from "node:os"
+
+import { AgentsLists, type ThreadInfo } from "./agents"
+import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
+import { toServerError } from "./errors"
+import { isTopThread } from "./ports"
+import { agentInfo, chipOf, limitsWaiting, noticePiece, promptPiece, queuedOf, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
+import type { CommandRan, Decoders, Ports } from "./types"
+
+/** The code thread.queue_* refuses a sent, withdrawn or changed message with (thread.toml). */
+export const QUEUE_CHANGED = "h7/thread_queue_changed"
+
+/** An H7 error's code: a raw H7Error's, or the one a ServerError keeps in its details. */
+const codeOf = (e: unknown): unknown => (e as { details?: { code?: unknown } } | null)?.details?.code ?? (e as { code?: unknown } | null)?.code
+
+/** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
+/**
+ * `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words;
+ * `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first);
+ * `server/*` the server's own node (`update_ready`: the version `h7 update` waits to switch to);
+ * and `svc/notices/**` the notices service's notices, the ones notices.clear clears.
+ */
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"]
+/** The ui id prefix of what a built-in command said (`commandRan`). */
+export const COMMAND_UI = "h7:command:"
+
+/** `/name`s this window runs as thread calls (thread.toml rename, pin, fork), not as server commands. */
+export const THREAD_COMMANDS: ReadonlySet<string> = new Set(["rename", "pin", "unpin", "fork"])
+/**
+ * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
+ * `selection/current` from one replica, so it takes the node's whole tree.
+ */
+export const CATALOG_PATTERN = "**"
+export const OPEN_TIMEOUT_MS = 10_000
+export const WAITING_UI = "h7:waiting"
+const TYPING_MS = 2_000
+
+/**
+ * Requests that only inform the server: nothing in 0.6.0 needs them yet.
+ * 0.6.0 has no plugin views (the parity design draws the catalog
+ * instead), so `view.size` and `view.resync` have nothing to change.
+ */
+const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
+
+/**
+ * What the App may use: presence reports (`window.state`, `view`), tool
+ * output as appended text (`output.delta`, what ports.onDelta gives) and
+ * `session.seen` (`approvals.seen`).
+ */
+const CAPS = ["window.state", "view", "output.delta", "approvals.seen"]
+
+/** A thread's log this window follows. */
+interface Open {
+  log: LogSub
+  seq: number
+  /** The open answered (the log went live). */
+  answered: boolean
+  /** Another `session.open` of the thread while this one waits: the same answer. */
+  join: (attached?: Attached) => Promise<SessionResult>
+  /** Closes the log; an open still waiting fails with `why`. */
+  stop: (why: string) => void
+}
+
+export interface SdkServerOptions {
+  /** How long `session.open` waits for the thread's log to go live (default OPEN_TIMEOUT_MS). */
+  openTimeoutMs?: number
+  /** The home folder, shown as `~` in the threads list's folder headings (default the user's). */
+  home?: string
+}
+
+export class SdkServer implements LinkedServer {
+  readonly caps: string[] = [...CAPS]
+  /** This window's id: views mount in window 0. */
+  readonly conn = 0
+  private readonly trees: TreeSub[]
+  private readonly catalogTree: TreeSub
+  /** The server's lists (models, options, commands, settings) and the threads' selections. */
+  readonly catalog: Catalog
+  private readonly events = new Set<(m: EventMessage) => void>()
+  private readonly uis = new Set<(m: UiMessage) => void>()
+  private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
+  private readonly chipsFns = new Set<(m: ChipsMessage) => void>()
+  private readonly mountsFns = new Set<() => void>()
+  private readonly limitsFns = new Set<(waits: number) => void>()
+  private readonly updateFns = new Set<(version: string | undefined) => void>()
+  private readonly lostFns = new Set<(stopped: boolean) => void>()
+  private readonly backFns = new Set<() => void>()
+  private readonly goneFns = new Set<(e: Error) => void>()
+  private readonly open = new Map<string, Open>()
+  /** The thread whose open answered last: the one this window shows. */
+  private shown: string | undefined
+  /** close() was called. */
+  private closed = false
+  /** Counts `session.detach` and `session.close`; closedAt keeps the count at each thread's last one. */
+  private closes = 0
+  private readonly closedAt = new Map<string, number>()
+  /** Subscriptions whose refusal was told once already. */
+  private readonly treeFailed = new Set<string>()
+  /** The catalog and plugin UI warnings shown, by notice id: each once. */
+  private readonly catalogWarnings = new Set<string>()
+  private readonly openTimeoutMs: number
+  private readonly revs = new Map<string, number>()
+  private readonly prompts = new Set<string>()
+  /** Free-text prompts shown as a question card, by address (each is its own request id). */
+  private readonly textPrompts = new Set<string>()
+  private readonly notices = new Set<string>()
+  /** How many built-in commands said something: each its own ui id. */
+  private commands = 0
+  /** Forks this window made, for each fork notice's own id. */
+  private forks = 0
+  /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
+  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number; todo?: string }>()
+  /** Each followed thread's todos, as its last TodoWrite call left them. */
+  private readonly todos = new Map<string, Todo[]>()
+  /** The threads list (ctrl+b) and the plan (ctrl+t): 0.5's agents plugin, built in. */
+  private readonly agentsLists: AgentsLists
+  private readonly stops: (() => void)[] = []
+  /** connect() resolved, so the link is up when this is made. */
+  private status: LinkStatus = "up"
+  private wasDown = false
+  /** This window asked `server.stop`: the next loss is a stop. */
+  private stopping = false
+  /** The waiting count last shown; 0 when none is. */
+  private waitingShown = 0
+  /** What waits on the server's limits, as last sent to the App. */
+  private serverWaits = 0
+  /** The ready update, as last sent to the App. */
+  private updateShown: string | undefined
+  /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
+  private focused = true
+  /** The TUI's own `/` commands (/model, /backend, /clear...), run before commands.run. */
+  private readonly builtins: BuiltinCommands
+
+  constructor(
+    private readonly client: H7Client,
+    private readonly ports: Ports,
+    private readonly decoders: Decoders,
+    options: SdkServerOptions = {},
+  ) {
+    this.openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS
+    this.trees = TREE_PATTERNS.map((p) => client.tree(p))
+    this.catalogTree = client.tree(CATALOG_PATTERN)
+    // The catalog warns, in its tree's Warnings, of an Option kind, a choice
+    // or a node this client does not know (design section 4): each shows once.
+    this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.agentsLists = new AgentsLists(options.home ?? homedir(), {
+      threads: () => this.threadInfos(),
+      agents: (thread) =>
+        this.ofType("Agent")
+          .filter((n) => threadOf(n.address) === thread)
+          .map((n) => this.agentOf(n))
+          .sort((a, b) => a.n - b.n),
+      todos: (thread) => this.todos.get(thread) ?? [],
+      shown: () => this.shown,
+      backends: () => this.ports.backends(),
+      ui: (m) => this.ui(m),
+    })
+    this.builtins = new BuiltinCommands({
+      catalog: this.catalog,
+      ports,
+      thread: (address) => this.node(address),
+      ui: (m) => this.ui(m),
+    })
+    for (const t of this.trees) {
+      this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
+      this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
+      // Plugin UI this window cannot draw (a component or slot from a newer server, a node it cannot read): each shows once.
+      if (t.pattern === "plugin/**") this.stops.push(t.warnings.connect((w) => this.pluginWarned(w)))
+    }
+    // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
+    this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
+    this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
+    this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
+    this.stops.push(
+      ports.onDelta((d) => {
+        const event: Event =
+          d.kind === "tool_output" ? { kind: "tool_output", id: d.id ?? "", text: d.text } : { kind: d.kind === "text" ? "text_delta" : "thinking_delta", text: d.text }
+        this.emit({ type: "event", session_id: d.thread, seq: this.open.get(d.thread)?.seq ?? 0, event })
+      }),
+    )
+    this.stops.push(client.status.connect((s) => this.statusChanged(s)))
+    this.stops.push(
+      client.gone.connect((e) => {
+        for (const fn of this.goneFns) fn(e)
+      }),
+    )
+  }
+
+  /** The commands this window runs itself (/model, /backend, /clear...), for the `/` menu and /help. */
+  localCommands(): readonly CatalogCommand[] {
+    return TUI_COMMANDS
+  }
+
+  /** catalog.select: a pick from the catalog's lists for `thread`. */
+  select(thread: string, pick: CatalogPick): Promise<void> {
+    return this.ports.select({ thread, ...pick })
+  }
+
+  /** catalog.set: a setting's value. */
+  set(id: string, value: string): Promise<void> {
+    return this.ports.set(id, value)
+  }
+
+  /** secrets.set_plugin: a plugin's secret setting, write-only. */
+  setSecret(plugin: string, key: string, value: string): Promise<void> {
+    return this.ports.setSecret(plugin, key, value)
+  }
+
+  /** Resolves once the threads' tree has its first copy (or its subscription failed). */
+  ready(): Promise<void> {
+    return this.threadTree.ready.then(
+      () => {},
+      () => {},
+    )
+  }
+
+  get up(): boolean {
+    return this.status === "up"
+  }
+
+  get serverVersion(): string {
+    return this.client.info.serverVersion
+  }
+
+  onEvent(handler: (message: EventMessage) => void): void {
+    this.events.add(handler)
+  }
+
+  /** A thread's context chips, from its Context nodes (`thread.attach_context`), whenever they change. */
+  onChips(handler: (message: ChipsMessage) => void): void {
+    this.chipsFns.add(handler)
+  }
+
+  onUi(handler: (message: UiMessage) => void): void {
+    this.uis.add(handler)
+  }
+
+  onSessions(handler: (message: SessionsChangedMessage) => void): void {
+    this.sessionsFns.add(handler)
+  }
+
+  /**
+   * Asks the server to stop (`h7 stop`); with `ifIdle` only when no thread
+   * runs a turn or waits for an answer (`h7 stop --when-idle`), else it
+   * fails h7/command_threads_busy and the server keeps running.
+   */
+  async stopServer(ifIdle: boolean): Promise<void> {
+    this.stopping = true
+    try {
+      await this.ports.stop(ifIdle)
+    } catch (e) {
+      // Not stopped: the next loss is not one this window asked for.
+      this.stopping = false
+      throw e
+    }
+  }
+
+  /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
+  stopIfIdle(): Promise<void> {
+    return this.stopServer(true)
+  }
+
+  threadUsage(thread: string): ThreadUsage | undefined {
+    const node = this.node(thread)
+    return node?.type === "Thread" ? threadUsage(node) : undefined
+  }
+
+  /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
+  mounts(): MountView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? mounts(t.replica, t.warnings) : []))
+  }
+
+  accents(): AccentView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica) : []))
+  }
+
+  onMounts(handler: () => void): void {
+    this.mountsFns.add(handler)
+  }
+
+  sendUiEvent(mount: MountView, event: UiEvent): Promise<boolean> {
+    return sendUiEvent(this.client, mount, event, this.shown)
+  }
+
+  backends(): Promise<BackendState[]> {
+    return this.ports.backends()
+  }
+
+  onLimits(handler: (waits: number) => void): void {
+    this.limitsFns.add(handler)
+  }
+
+  /** The version `h7 update` waits to switch to (the Server node's `update_ready`); undefined when none waits. */
+  onUpdate(handler: (version: string | undefined) => void): void {
+    this.updateFns.add(handler)
+  }
+
+  onLost(handler: (stopped: boolean) => void): void {
+    this.lostFns.add(handler)
+  }
+
+  onBack(handler: () => void): void {
+    this.backFns.add(handler)
+  }
+
+  onGone(handler: (error: Error) => void): void {
+    this.goneFns.add(handler)
+  }
+
+  close(): void {
+    this.closed = true
+    for (const s of this.stops.splice(0)) s()
+    for (const o of this.open.values()) o.stop("the window closed")
+    this.open.clear()
+    this.shown = undefined
+    for (const t of this.trees) t.close()
+    this.catalog.dispose()
+    this.catalogTree.close()
+    void this.client.close()
+  }
+
+  async request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
+    try {
+      return (await this.handle(request, attached)) as Results[R["type"]]
+    } catch (e) {
+      throw toServerError(e)
+    }
+  }
+
+  private async handle(r: Request, attached?: Attached): Promise<unknown> {
+    const p = this.ports
+    switch (r.type) {
+      case "chats.list":
+        return { chats: (await p.listChats(r.cwd, r.scope)).map((c) => this.withNode(c)) }
+      case "session.open":
+        return this.openSession(r, attached)
+      case "session.detach":
+      case "session.close": {
+        // An open of the thread still on its way fails (see openSession).
+        this.closedAt.set(r.session_id, ++this.closes)
+        this.drop(r.session_id, `${r.session_id} was closed while it opened`)
+        await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
+        return {}
+      }
+      case "session.send":
+        return p.send({ thread: r.session_id, text: r.text, attachments: r.attachments ?? [], ...(r.send_id ? { sendId: r.send_id } : {}), ...(r.steer ? { steer: true } : {}) })
+      case "session.chip_remove":
+        return p.chipRemove(r.session_id, r.chip).then(() => ({}))
+      case "session.approve":
+        // A free-text prompt's card dismissed: it stays open for the other windows until it times out.
+        if (this.textPrompts.has(r.request_id)) return {}
+        return p
+          .approve({
+            thread: r.session_id,
+            requestId: r.request_id,
+            decision: r.decision,
+            ...(r.input === undefined ? {} : { input: r.input }),
+            ...(r.reason ? { reason: r.reason } : {}),
+            ...(r.scope ? { scope: r.scope } : {}),
+          })
+          .then(() => ({}))
+      case "session.seen":
+        return p.seen(r.session_id, r.request_id).then(() => ({}))
+      case "session.answer":
+        if (this.textPrompts.has(r.request_id)) return this.answerText(r.request_id, Object.values(r.answers)[0] ?? "")
+        return p.answer(r.session_id, r.request_id, r.answers).then(() => ({}))
+      case "session.interrupt":
+        return p.interrupt(r.session_id).then(() => ({}))
+      case "session.queue":
+        return this.queue(r.session_id, r.item, r.rev, r.op)
+      case "session.agent": {
+        const address = `${r.session_id}/agent/${r.agent_id}`
+        const node = this.node(address)
+        if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
+        const events = await this.agentLog(address)
+        return { agent: this.agentOf(node), events, more: false, next: events.length }
+      }
+      case "ui.key":
+        this.agentsLists.key(r.key, r.view, r.row)
+        return {}
+      case "sessions.list":
+        return { sessions: this.sessions() }
+      case "command.run": {
+        if (THREAD_COMMANDS.has(r.name)) return this.threadCommand(r.name, r.args, r.session_id)
+        if (await this.builtins.run(r.name, r.args, r.session_id, r.cwd)) return { handled: true }
+        const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+        if (ran.handled) this.commandRan(ran, r.session_id)
+        return { handled: ran.handled }
+      }
+      case "notice.clear":
+        return { cleared: await this.clearNewestNotice() }
+      case "ui.reply": {
+        if (await this.builtins.reply(r.ui_id, r.value)) return {}
+        if (r.value === null) return {}
+        return this.replyPrompt(r.ui_id, r.value)
+      }
+      case "server.stop":
+        await this.stopServer(false)
+        return {}
+      case "server.update_ready":
+        await p.updateReady(r.version)
+        return {}
+      case "view.event":
+        return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
+      case "window.state": {
+        this.focused = r.focused ?? this.focused
+        const focus = this.focused ? this.focus() : undefined
+        const typing = this.focused && r.idle_ms !== undefined && r.idle_ms < TYPING_MS
+        this.client.presence({ typing, name: this.client.address.id ?? "", ...(focus ? { focus } : {}) })
+        return {}
+      }
+      default:
+        if (INFORMS.has(r.type)) return {}
+        throw new ServerError("unavailable", `${r.type} is not in H7 0.6.0`)
+    }
+  }
+
+  /** A chat with the title and pin its Thread node has now (rename and pin change the node, not the first entry). */
+  private withNode(chat: Chat): Chat {
+    const props = this.node(chat.id)?.props
+    if (!props) return chat
+    const title = props.get("title")
+    return { ...chat, ...(typeof title === "string" && title !== "" ? { title } : {}), pinned: props.get("pinned") === true }
+  }
+
+  /**
+   * `/rename <title>`, `/pin`, `/unpin` and `/fork [title]` (and the
+   * ui.rename_thread, ui.pin_thread and ui.fork_thread keys, which send
+   * them): thread calls, not server commands. The server checks and words
+   * any refusal.
+   */
+  private async threadCommand(name: string, args: string, thread: string | undefined): Promise<CommandRunResult> {
+    if (!thread) throw new ServerError("not_found", `/${name} needs an open thread`)
+    const p = this.ports
+    if (name === "rename") await p.rename(thread, args)
+    else if (name === "pin" || name === "unpin") await p.pin(thread, name === "pin")
+    else {
+      await p.fork(thread, args.trim() || undefined)
+      this.ui({ type: "ui", ui_id: `fork:${thread}:${++this.forks}`, session_id: thread, piece: { kind: "notice", text: "Forked into a new thread: it is in recent chats", level: "info" } })
+    }
+    return { handled: true }
+  }
+
+  /** notices.clear for the newest notice this window shows that the notices service raised. */
+  private async clearNewestNotice(): Promise<boolean> {
+    for (const address of [...this.notices].reverse()) {
+      if (noticeIdOf(address) !== undefined) return this.ports.clearNotice(address)
+    }
+    return false
+  }
+
+  /** The thread this window shows: the one whose open answered last. */
+  private focus(): string | undefined {
+    return this.shown
+  }
+
+  /** Stops following a thread's log; an open of it still waiting fails with `why`. */
+  private drop(thread: string, why: string): void {
+    this.open.get(thread)?.stop(why)
+    this.open.delete(thread)
+    if (this.shown === thread) this.shown = undefined
+  }
+
+  /**
+   * `full` is not needed: every answer carries the whole transcript, as
+   * the log comes again from #1 on each open.
+   */
+  private async openSession(r: Extract<Request, { type: "session.open" }>, attached?: Attached): Promise<SessionResult> {
+    const start = this.closes
+    const { thread } = await this.ports.open({
+      cwd: r.cwd,
+      ...(r.session_id ? { thread: r.session_id } : {}),
+      ...(r.chat_id ? { chatId: r.chat_id } : {}),
+      ...(r.env ? { env: r.env } : {}),
+    })
+    // Closed while the open was on its way: nothing is followed.
+    if (this.closed) throw new ServerError("unavailable", "the window closed")
+    if ((this.closedAt.get(thread) ?? 0) > start) throw new ServerError("unavailable", `${thread} was closed while it opened`)
+    const before = this.open.get(thread)
+    // The same thread asked for again before it answered: one log, one answer for both.
+    if (before && !before.answered) return before.join(attached)
+    // Opened again after it answered: the log comes again from #1 for the new transcript.
+    before?.stop(`the open of ${thread} was replaced`)
+    this.open.delete(thread)
+    return this.follow(thread, attached)
+  }
+
+  /**
+   * Opens the thread's log and answers once it is live and the thread's
+   * node is known (or its subscription failed: session() then falls back).
+   * Only `thread/**` is waited for: the other subscriptions are told
+   * through treeRefused and never block an open.
+   */
+  private follow(thread: string, attached?: Attached): Promise<SessionResult> {
+    const log = this.client.log(thread)
+    const waiters: { resolve: (r: SessionResult) => void; reject: (e: Error) => void; attached?: Attached }[] = []
+    const entry: Open = {
+      log,
+      seq: 0,
+      answered: false,
+      join: (a) => new Promise<SessionResult>((resolve, reject) => waiters.push({ resolve, reject, ...(a ? { attached: a } : {}) })),
+      stop: () => {},
+    }
+    this.open.set(thread, entry)
+    const transcript: Event[] = []
+    let live = false
+    let treeReady = false
+    let settled = false
+    const fail = (e: ServerError) => {
+      if (settled) return
+      settled = true
+      for (const w of waiters.splice(0)) w.reject(e)
+    }
+    const answer = () => {
+      if (settled || !live || !treeReady) return
+      settled = true
+      entry.answered = true
+      clearTimeout(timer)
+      // One log per window, as a 0.5 connection was on one thread: the
+      // one whose open answered last. Opens still waiting go on; the
+      // last to answer wins, as the App expects.
+      for (const [t, o] of this.open) {
+        if (t !== thread && o.answered) {
+          o.stop(`the open of ${t} was replaced`)
+          this.open.delete(t)
+        }
+      }
+      this.shown = thread
+      // ctrl+b and ctrl+t: the threads list and the plan.
+      this.ui(this.agentsLists.keysPiece())
+      const session = this.session(thread)
+      // The thread's agents as the tree has them now: the replay draws them.
+      const agents = this.ofType("Agent")
+        .filter((n) => threadOf(n.address) === thread)
+        .map((n): Event => ({ kind: "agent", agent: this.agentOf(n) }))
+      for (const w of waiters.splice(0)) {
+        const res: SessionResult = { session, transcript: [...transcript, ...agents], more: false, seq: entry.seq }
+        w.attached?.(res)
+        w.resolve(res)
+      }
+    }
+    const timer = setTimeout(() => {
+      fail(new ServerError("deadline_exceeded", `the log of ${thread} did not catch up in ${this.openTimeoutMs / 1000} s`))
+      if (this.open.get(thread) === entry) this.drop(thread, "")
+      else entry.stop("")
+    }, this.openTimeoutMs)
+    this.threadTree.ready.then(
+      () => {
+        treeReady = true
+        answer()
+      },
+      () => {
+        treeReady = true
+        answer()
+      },
+    )
+    const stop = log.batches.connect((b) => {
+      // A reset after the answer is not handled: the 0.6.0 gateway sends
+      // none (its log subscriptions only resume). Before it, the transcript starts again.
+      if (b.reset && !entry.answered) transcript.length = 0
+      for (const e of b.entries) {
+        entry.seq = Number(e.seq)
+        const events = this.decoders.decode(toRecord(thread, e))
+        for (const event of events) {
+          entrySeqs.set(event, entry.seq)
+          const todos = todosOf(event)
+          if (todos) this.todosChanged(thread, todos)
+        }
+        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
+        else transcript.push(...events)
+      }
+      if (b.live) {
+        live = true
+        answer()
+      }
+    })
+    entry.stop = (why) => {
+      clearTimeout(timer)
+      stop()
+      log.close()
+      fail(new ServerError("unavailable", why))
+    }
+    return entry.join(attached)
+  }
+
+  /**
+   * Answers a prompt this window drew; the first answer wins (spec 9.3) and
+   * the server decides. The words are the server's: a lost answer or an error
+   * shows them once, in this window whatever thread it shows, as the answer
+   * was this window's. A prompt that is no longer open, or whose node or
+   * choice is gone, closes with no words, as the server sent none.
+   */
+  private async replyPrompt(address: string, value: number): Promise<object> {
+    const replica = this.trees.find((t) => t.replica.node(address))?.replica
+    const choices = replica?.node(address)?.props.get("choices")
+    const answer = Array.isArray(choices) ? choices[value] : undefined
+    let out: AnswerResult = { kind: "not_open", status: "" }
+    if (replica && typeof answer === "string") {
+      try {
+        out = await answerPrompt(this.client, replica, address, answer)
+      } catch (e) {
+        if (!(e instanceof H7Error)) throw e
+        this.say(address, serverText(e), "error")
+        return {}
+      }
+    }
+    if (out.kind === "answered") return {}
+    if (out.kind === "lost") this.say(address, serverText(out), "warn")
+    // Lost or no longer open: the prompt is closed for every client.
+    this.prompts.delete(address)
+    const thread = threadOf(address)
+    this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
+    return {}
+  }
+
+  /**
+   * What a built-in command said, in the window that ran it: `/quit` quits,
+   * `/help` shows the window's help, anything else its text as a notice in
+   * the thread it ran in (nothing when it said nothing).
+   */
+  private commandRan(ran: CommandRan, thread?: string): void {
+    const ui_id = `${COMMAND_UI}${++this.commands}`
+    if (ran.action === "quit" || ran.action === "help") {
+      this.ui({ type: "ui", ui_id, piece: { kind: "action", name: ran.action }, ...(thread ? { session_id: thread } : {}) })
+      return
+    }
+    if (ran.text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: ran.text, level: "info" }, ...(thread ? { session_id: thread } : {}) })
+  }
+
+  /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
+  private say(ui_id: string, text: string, level: "warn" | "error"): void {
+    if (text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level } })
+  }
+
+  private get threadTree(): TreeSub {
+    // TREE_PATTERNS[0] is thread/**.
+    return this.trees[0] as TreeSub
+  }
+
+  /** A subscription the gateway refused: told once per window, never failing an open. */
+  private treeRefused(pattern: string, e: { code: string; message: string }): void {
+    if (this.treeFailed.has(pattern)) return
+    this.treeFailed.add(pattern)
+    const ui_id = `h7:tree:${pattern}`
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `cannot follow ${pattern}: ${e.message} [${e.code}]`, level: "warn" } })
+  }
+
+  /**
+   * Something in the catalog this client does not know (design section 4):
+   * an Option kind, a choice, a node type the schema this client was built
+   * with does not have (a newer server), or an entry it cannot read. A
+   * notice, once per warning for the window's life.
+   */
+  private catalogWarned(w: ClientWarning): void {
+    const ui_id = `h7:catalog:${w.kind}:${w.address ?? ""}:${w.detail}`
+    // A full resync raises the same warnings again: the window still shows each once.
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : w.kind === "unknown_node" ? "a node type" : "an entry"
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the server sent ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
+  }
+
+  /**
+   * Plugin UI this window does not know (spec 9.6): a component it draws
+   * as its fallback, a slot whose mount it leaves out, or a node it cannot
+   * read. A notice, once per warning for the window's life.
+   */
+  private pluginWarned(w: ClientWarning): void {
+    const at = w.address ? ` at ${w.address}` : ""
+    const text =
+      w.kind === "unknown_ui_component"
+        ? `a plugin sent a UI component this window does not know (${w.detail})${at}: it shows the plugin's fallback`
+        : w.kind === "unknown_ui_slot"
+          ? `a plugin sent a UI slot this window does not know (${w.detail})${at}: that mount does not show`
+          : w.kind === "bad_value"
+            ? `a plugin sent a UI node this window cannot read${at}: it is left out`
+            : undefined
+    if (!text) return
+    const ui_id = `h7:plugin-ui:${w.kind}:${w.address ?? ""}:${w.detail}`
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level: "warn" } })
+  }
+
+  /**
+   * A change to a thread's send queue. `get` reads the message from the
+   * Thread node. The server refuses a sent, withdrawn or changed message
+   * with one code (h7/thread_queue_changed): still queued, it changed in
+   * another window (bad_request); else it went (not_found).
+   */
+  private async queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>> {
+    const now = () => {
+      const node = this.node(thread)
+      return node ? queuedOf(node).find((q) => q.id === item) : undefined
+    }
+    if (op.kind === "get") {
+      const q = now()
+      if (!q) throw new ServerError("not_found", `${item} is no longer queued`)
+      return { rev: q.rev, text: q.text }
+    }
+    try {
+      return await this.ports.queue(thread, item, rev, op)
+    } catch (e) {
+      if (codeOf(e) !== QUEUE_CHANGED) throw e
+      const message = e instanceof Error ? e.message : String(e)
+      throw new ServerError(now() ? "bad_request" : "not_found", message, false, undefined, { code: QUEUE_CHANGED })
+    }
+  }
+
+  private session(thread: string): SessionInfo {
+    const node = this.node(thread)
+    if (!node) return { session_id: thread, rev: 0, title: "", pinned: false, cwd: "", mode: "default", busy: false, waiting: false, attached_clients: 1 }
+    return sessionInfo(node, this.revs.get(thread) ?? 0, this.attachedTo(thread))
+  }
+
+  /** A node from whichever subscription holds it. */
+  private node(address: string): ReplicaNode | undefined {
+    for (const t of this.trees) {
+      const n = t.replica.node(address)
+      if (n) return n
+    }
+    return undefined
+  }
+
+  private ofType(type: string): ReplicaNode[] {
+    return this.trees.flatMap((t) => t.replica.ofType(type))
+  }
+
+  /** Other clients focused on the thread (their Presence nodes at client/{id}), plus this window when it shows it. */
+  private attachedTo(thread: string): number {
+    const me = this.client.address.toString()
+    const others = this.ofType("Presence").filter((n) => n.address !== me && n.props.get("focus") === thread).length
+    return others + (this.shown === thread ? 1 : 0)
+  }
+
+  private sessions(): SessionInfo[] {
+    return this.ofType("Thread").map((n) => sessionInfo(n, this.revs.get(n.address) ?? 0, this.attachedTo(n.address)))
+  }
+
+  private treeChanged(c: Changes): void {
+    const changedSessions: SessionInfo[] = []
+    const removed: string[] = []
+    for (const address of c.changed) {
+      const node = this.node(address)
+      if (!node) continue
+      if (node.type === "Thread") {
+        const rev = (this.revs.get(address) ?? 0) + 1
+        this.revs.set(address, rev)
+        changedSessions.push(sessionInfo(node, rev, this.attachedTo(address)))
+      } else if (node.type === "Agent") this.agentChanged(node)
+      else if (node.type === "Prompt") this.promptChanged(node)
+      else if (node.type === "Notice") this.noticeChanged(node)
+    }
+    for (const address of c.removed) {
+      if (this.revs.delete(address)) removed.push(address)
+      if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
+      if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+      // A notice the server removed (cleared, or its cause gone) shows as resolved.
+      if (this.notices.delete(address)) {
+        const thread = threadOf(address)
+        this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
+      }
+    }
+    // A Mount or Accent node, or a plugin whose stop dropped them.
+    const isUi = (a: string) => /\/plugin\/[^/]+(\/(ui|accent)\/[^/]+)?$/.test(a)
+    if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()
+    this.chipsChanged(c)
+    this.limitsChanged()
+    this.updateChanged()
+    this.agentsLists.changed()
+    if (changedSessions.length > 0 || removed.length > 0 || c.full) {
+      const msg: SessionsChangedMessage = {
+        type: "sessions_changed",
+        sessions: c.full ? this.sessions() : changedSessions,
+        ...(removed.length ? { removed } : {}),
+        ...(c.full ? { full: true } : {}),
+      }
+      for (const fn of this.sessionsFns) fn(msg)
+    }
+  }
+
+  /** The chips of each thread whose Context nodes changed (every thread on a full change), oldest first. */
+  private chipsChanged(c: Changes): void {
+    if (this.chipsFns.size === 0) return
+    const isChip = (a: string) => /\/context\/[^/]+$/.test(a)
+    const threads = new Set<string>()
+    if (c.full) for (const n of this.ofType("Thread")) threads.add(n.address)
+    for (const a of [...c.changed, ...c.removed]) {
+      const t = isChip(a) ? threadOf(a) : undefined
+      if (t) threads.add(t)
+    }
+    for (const thread of threads) {
+      const chips = this.ofType("Context")
+        .filter((n) => n.address.startsWith(`${thread}/context/`))
+        .map((n) => chipOf(n))
+        .sort((x, y) => x.id - y.id)
+      const msg: ChipsMessage = { type: "chips", session_id: thread, chips }
+      for (const fn of this.chipsFns) fn(msg)
+    }
+  }
+
+  /**
+   * An Agent node as the App's agent record: numbered in its thread in the
+   * order this window saw them, its id the path below `<thread>/agent/`
+   * (what `session.agent` reads), its times when this window saw it start
+   * and end (the node has none).
+   */
+  private agentOf(node: ReplicaNode): Agent {
+    const thread = threadOf(node.address) ?? ""
+    let seen = this.agentsSeen.get(node.address)
+    if (!seen) {
+      const n = [...this.agentsSeen.keys()].filter((a) => threadOf(a) === thread).length + 1
+      // The todo it took: the one in progress when this window first saw it.
+      const todo = this.todos.get(thread)?.find((t) => t.status === "in_progress")?.content
+      seen = { n, started: Date.now(), ...(todo ? { todo } : {}) }
+      this.agentsSeen.set(node.address, seen)
+    }
+    const agent = agentInfo(node, seen.n)
+    agent.id = node.address.slice(`${thread}/agent/`.length)
+    // The server's start time (tree 1.5), else when this window first saw it.
+    if (agent.started_at === 0) agent.started_at = seen.started
+    const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
+    if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
+    if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()
+    if (seen.todo) agent.todo = seen.todo
+    return agent
+  }
+
+  /** Every top-level Thread node as the threads list reads it. */
+  private threadInfos(): ThreadInfo[] {
+    return this.ofType("Thread")
+      .filter((n) => isTopThread(n.address))
+      .map((n) => {
+        const p = n.props
+        const str = (k: string) => {
+          const v = p.get(k)
+          return typeof v === "string" ? v : ""
+        }
+        const since = p.get("updated_ms")
+        return {
+          address: n.address,
+          title: str("title"),
+          status: str("status"),
+          backend: str("backend"),
+          cwd: str("cwd"),
+          sinceMs: typeof since === "number" ? since : typeof since === "bigint" ? Number(since) : 0,
+          windows: this.attachedTo(n.address),
+        }
+      })
+  }
+
+  /** A thread's todos changed (a TodoWrite call): an open plan shows them. */
+  private todosChanged(thread: string, todos: Todo[]): void {
+    this.todos.set(thread, todos)
+    this.agentsLists.changed()
+  }
+
+  /**
+   * A subagent's own log, decoded, as far as it goes now: read until it is
+   * live (or the open timeout), then closed. Its live events are not
+   * followed: the window fetches it again when it opens it again.
+   */
+  private agentLog(address: string): Promise<Event[]> {
+    const log = this.client.log(address)
+    const events: Event[] = []
+    return new Promise<Event[]>((resolve) => {
+      let stop = () => {}
+      const done = () => {
+        clearTimeout(timer)
+        stop()
+        log.close()
+        resolve(events)
+      }
+      const timer = setTimeout(done, this.openTimeoutMs)
+      stop = log.batches.connect((b) => {
+        if (b.reset) events.length = 0
+        for (const e of b.entries) events.push(...this.decoders.decode(toRecord(address, e)))
+        if (b.live) done()
+      })
+    })
+  }
+
+  /** An Agent node changed: the App's agent record, live, for its thread. */
+  private agentChanged(node: ReplicaNode): void {
+    const thread = threadOf(node.address)
+    if (!thread) return
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "agent", agent: this.agentOf(node) } })
+  }
+
+  /**
+   * A prompt shows once, when it is open and has its choices: the App
+   * takes a second pick with the same ui_id as a replay, so a pick shown
+   * before its choices came would stay empty.
+   */
+  private promptChanged(node: ReplicaNode): void {
+    const piece = promptPiece(node)
+    const thread = threadOf(node.address)
+    // Open, and the server wrote no choices (an empty list, not one still to come): the prompt takes free text.
+    const choices = node.props.get("choices")
+    if (piece && thread && node.props.get("status") === "open" && Array.isArray(choices) && choices.length === 0) {
+      if (this.textPrompts.has(node.address)) return
+      this.textPrompts.add(node.address)
+      const question = { question: piece.title, header: "", multi_select: false, options: [] }
+      this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "question", request_id: node.address, questions: [question] } })
+      return
+    }
+    if (!piece && this.textPrompts.delete(node.address)) return this.textPromptClosed(node.address)
+    if (piece) {
+      if (this.prompts.has(node.address) || piece.options.length === 0) return
+      this.prompts.add(node.address)
+      this.ui({ type: "ui", ui_id: node.address, piece, ...(thread ? { session_id: thread } : {}) })
+    } else if (this.prompts.delete(node.address)) {
+      this.ui({ type: "ui", ui_id: node.address, piece: { kind: "answered", ui_id: node.address }, ...(thread ? { session_id: thread } : {}) })
+    }
+  }
+
+  /** A free-text prompt closed (answered anywhere, timed out, removed): its card goes. */
+  private textPromptClosed(address: string): void {
+    const thread = threadOf(address)
+    if (!thread) return
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "approval_resolved", request_id: address } })
+  }
+
+  /**
+   * Answers a free-text prompt with the text typed into its card; the
+   * server decides, as for a pick (replyPrompt). A lost answer or an error
+   * shows the server's words once; the card goes either way.
+   */
+  private async answerText(address: string, text: string): Promise<object> {
+    const replica = this.trees.find((t) => t.replica.node(address))?.replica
+    let out: AnswerResult = { kind: "not_open", status: "" }
+    if (replica) {
+      try {
+        out = await answerPrompt(this.client, replica, address, text)
+      } catch (e) {
+        if (!(e instanceof H7Error)) throw e
+        this.say(address, serverText(e), "error")
+        return {}
+      }
+    }
+    if (out.kind === "answered") return {}
+    if (out.kind === "lost") this.say(address, serverText(out), "warn")
+    if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+    return {}
+  }
+
+  /** A notice shows once, on the first change that has its message: the App keeps notices in the transcript. */
+  private noticeChanged(node: ReplicaNode): void {
+    if (this.notices.has(node.address) || !node.props.get("message")) return
+    this.notices.add(node.address)
+    const thread = threadOf(node.address)
+    this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node), ...(thread ? { session_id: thread } : {}) })
+  }
+
+  /**
+   * Spec 10.1 "3 waiting". The App adds each notice to the transcript, so
+   * a notice goes only when the count rises past the one shown (never on a
+   * fall), and an `answered` piece closes it at 0.
+   */
+  private waitingChanged(n: number): void {
+    if (n > this.waitingShown) {
+      this.waitingShown = n
+      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "notice", text: `${n} waiting (a rate limit or a busy server; nothing was refused)`, level: "info" } })
+    } else if (n === 0 && this.waitingShown > 0) {
+      this.waitingShown = 0
+      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "answered", ui_id: WAITING_UI } })
+    }
+  }
+
+  /** The Limits nodes' waits, summed over every node this window follows: sent when the sum changes. */
+  private limitsChanged(): void {
+    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
+    if (count === this.serverWaits) return
+    this.serverWaits = count
+    for (const fn of this.limitsFns) fn(count)
+  }
+
+  private updateChanged(): void {
+    const ready = this.ofType("Server")
+      .map((n) => n.props.get("update_ready"))
+      .find((v): v is string => typeof v === "string" && v !== "")
+    if (ready === this.updateShown) return
+    this.updateShown = ready
+    for (const fn of this.updateFns) fn(ready)
+  }
+
+  /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */
+  private statusChanged(s: LinkStatus): void {
+    const was = this.status
+    this.status = s
+    if (was === "up" && (s === "down" || s === "connecting")) {
+      this.wasDown = true
+      for (const fn of this.lostFns) fn(this.stopping)
+    } else if (s === "up" && this.wasDown) {
+      this.wasDown = false
+      // A server that came back is a new run, whatever this window asked before.
+      this.stopping = false
+      for (const fn of this.backFns) fn()
+    }
+  }
+
+  private emit(m: EventMessage): void {
+    for (const fn of this.events) fn(m)
+  }
+
+  private ui(m: UiMessage): void {
+    for (const fn of this.uis) fn(m)
+  }
+}
+
+/** The todos a TodoWrite call sets (Claude's `{ todos: [{ content, status, activeForm }] }`); none for any other event. */
+export function todosOf(event: Event): Todo[] | undefined {
+  if (event.kind !== "tool_call" || event.name !== "TodoWrite") return undefined
+  const list = (event.input as { todos?: unknown } | null)?.todos
+  if (!Array.isArray(list)) return undefined
+  return list.flatMap((t): Todo[] => {
+    const o = t as { content?: unknown; status?: unknown; activeForm?: unknown }
+    if (typeof o?.content !== "string") return []
+    return [{ content: o.content, status: typeof o.status === "string" ? o.status : "pending", ...(typeof o.activeForm === "string" ? { active_form: o.activeForm } : {}) }]
+  })
+}
