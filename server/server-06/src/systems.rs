@@ -20,6 +20,7 @@ use crate::node::{Core, Parts, PartsCtx};
 
 pub mod commands;
 pub mod debug;
+pub mod helpers;
 pub mod plugins;
 pub mod services;
 pub mod threads;
@@ -272,7 +273,8 @@ pub fn with_services(
     Arc<services::ServicesSystem>,
     Arc<debug::DebugHub>,
 ) {
-    let services = Arc::new(services::ServicesSystem::new());
+    let shared = services::Shared::new(booted.config.limits());
+    let services = Arc::new(services::ServicesSystem::with_shared(shared.clone()));
     let subs = services.subs();
     let debug = debug::DebugSystem::new(booted);
     let hub = debug.hub();
@@ -280,7 +282,11 @@ pub fn with_services(
         Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
         Arc::new(debug),
         services.clone(),
-        Arc::new(threads::ThreadsSystem::new(booted, Some(services.clone()))),
+        Arc::new(threads::ThreadsSystem::new(
+            booted,
+            Some(services.clone()),
+            shared,
+        )),
         Arc::new(plugins::PluginsSystem::new(booted, subs).with_catalog(services.clone())),
     ];
     (all, services, hub)

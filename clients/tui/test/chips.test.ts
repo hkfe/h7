@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { MockClient as Client } from "../mock/client"
 import { char } from "../src/input/key"
-import type { Chip } from "../src/protocol"
+import type { Chip } from "../src/model"
 import { App } from "../src/state/app"
 import { chipsBox } from "../src/ui/chips"
 import { plain } from "../src/view/text"

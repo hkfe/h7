@@ -30,6 +30,18 @@ export const REDIALS = 60
  */
 const NOT_PAIRED: ReadonlySet<string> = new Set(["h7/wire_not_admitted", "h7/sdk_refused", "h7/client_unpaired"])
 
+/** Whether `error` (or its cause) is a server's refusal of a key it has not paired. */
+export function refusedUnpaired(error: unknown): boolean {
+  let e = error
+  // A few causes deep: openSdk keeps the refusal as its error's cause.
+  for (let depth = 0; e && depth < 4; depth++) {
+    const code = (e as { code?: unknown }).code
+    if (typeof code === "string" && NOT_PAIRED.has(code)) return true
+    e = (e as { cause?: unknown }).cause
+  }
+  return false
+}
+
 export interface Identity {
   home: string
   node: Address
@@ -55,6 +67,21 @@ export function clientsFile(home: string): string {
 
 export function clientName(env: NodeJS.ProcessEnv = process.env): string {
   return env.H7_CLIENT_NAME || "tui-1"
+}
+
+/**
+ * The client the command line (`h7 stop`, `h7 plugin`) links as:
+ * `tui-1-cli` for the window `tui-1`. The wire keeps one link per client,
+ * so a command that linked as the window would push the window's link off
+ * (and the window's redial would push the command's off).
+ */
+export function cliName(window: string): string {
+  return `${window}-cli`
+}
+
+/** `env` with the command line's client name in H7_CLIENT_NAME. */
+export function cliEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...env, H7_CLIENT_NAME: cliName(clientName(env)) }
 }
 
 export function endpointFor(home: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -113,25 +140,64 @@ export async function loadIdentity(home: string, env: NodeJS.ProcessEnv = proces
   return { home, node, client: node.child("client", name), name, endpoint: endpointFor(home, env), signer, server }
 }
 
-/**
- * Whether clients.toml has a `[[client]]` with this name and this key: the
- * server admits a key at its name's address only, so the key alone (or in
- * a comment) is not enough. A missing file pairs nothing.
- */
-export async function isPaired(home: string, name: string, keyHex: string): Promise<boolean> {
-  const text = await readFile(clientsFile(home), "utf8").catch(() => "")
-  const key = keyHex.toLowerCase()
-  return text
-    .split(/^\s*\[\[client\]\]\s*$/m)
-    .slice(1)
-    .some((block) => field(block, "name") === name && field(block, "key")?.toLowerCase() === key)
+/** A `tools = [...]` line's names (`tools = "*"` is the one name `*`); none when there is no such line. */
+function toolsOf(block: string): string[] {
+  const one = field(block, "tools")
+  if (one !== undefined) return [one]
+  const list = /^\s*tools\s*=\s*\[([^\]]*)\]/m.exec(block)?.[1] ?? ""
+  return Array.from(list.matchAll(/"([^"]*)"/g), (m) => m[1] as string)
 }
 
-/** Makes the window's key when missing, and pairs it when clients.toml does not list it. */
-export async function prepareClient(home: string, name: string, pair: Pair): Promise<{ signer: Signer; created: boolean; paired: boolean }> {
+/**
+ * The tools of the `[[client]]` with this name and this key, or undefined
+ * when there is none: the server admits a key at its name's address only,
+ * so the key alone (or in a comment) is not enough. A missing file pairs
+ * nothing.
+ */
+export async function pairedTools(home: string, name: string, keyHex: string): Promise<string[] | undefined> {
+  const text = await readFile(clientsFile(home), "utf8").catch(() => "")
+  const key = keyHex.toLowerCase()
+  const block = text
+    .split(/^\s*\[\[client\]\]\s*$/m)
+    .slice(1)
+    .find((b) => field(b, "name") === name && field(b, "key")?.toLowerCase() === key)
+  return block === undefined ? undefined : toolsOf(block)
+}
+
+/** Whether clients.toml has a `[[client]]` with this name and this key. */
+export async function isPaired(home: string, name: string, keyHex: string): Promise<boolean> {
+  return (await pairedTools(home, name, keyHex)) !== undefined
+}
+
+/**
+ * Whether a pairing with `has` lacks a tool of `wanted` (a comma list such
+ * as LOCAL_TOOLS) that `*` does not cover. Only a pairing that has `*`
+ * counts: one narrowed by hand is the owner's choice and stays.
+ */
+export function lacksNamed(has: readonly string[], wanted: string): boolean {
+  if (!has.includes("*")) return false
+  return wanted
+    .split(",")
+    .map((t) => t.trim())
+    .some((t) => t !== "" && t !== "*" && !has.includes(t))
+}
+
+/**
+ * Makes the client's key when missing, and pairs it when clients.toml does
+ * not list it. A pairing with `*` that lacks one of `tools`' named-only
+ * tools (a window paired before `server:stop` existed) is paired again,
+ * with `tools`: the server reads clients.toml again at the next link.
+ */
+export async function prepareClient(
+  home: string,
+  name: string,
+  pair: Pair,
+  tools: string = LOCAL_TOOLS,
+): Promise<{ signer: Signer; created: boolean; paired: boolean }> {
   const { signer, created } = await ensureClientKey(home, name)
   const key = hex(signer.publicKey)
-  if (await isPaired(home, name, key)) return { signer, created, paired: false }
+  const has = await pairedTools(home, name, key)
+  if (has !== undefined && !lacksNamed(has, tools)) return { signer, created, paired: false }
   await pair(name, key)
   return { signer, created, paired: true }
 }
@@ -281,7 +347,7 @@ export async function openSdk(
     const code = (root as { code?: unknown }).code
     if (fresh.paired && typeof code === "string" && NOT_PAIRED.has(code)) {
       throw new Error(
-        "this window's key was just paired, but the running h7-server read its clients.toml before that: run h7 stop, then open the window again",
+        "this window's key was just paired, but the running h7-server reads its clients.toml only at start (a server from before 0.6.0): run h7 stop, then open the window again",
         { cause: root },
       )
     }

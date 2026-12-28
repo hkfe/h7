@@ -2,7 +2,7 @@
 // and the selection, which is the window's. It moves locally and is kept
 // by row id across redraws. `ui/list` draws it.
 
-import type { Row, UiPiece } from "../protocol"
+import type { Row, UiPiece } from "../model"
 
 export type ListPiece = Extract<UiPiece, { kind: "list" }>
 

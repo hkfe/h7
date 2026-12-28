@@ -1,13 +1,10 @@
-// The H7 protocol: the messages between the TUI and h7-server.
-//
-// Generated from the h7-protocol crate; do not edit. To regenerate:
-// H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
-
-export const PROTOCOL = 8
-export const MIN_PROTOCOL = 6
+// The TUI's model: the requests the App makes of its Server port
+// (src/connection/port.ts), what comes back, and the shapes it draws
+// (events, sessions, pieces, views). It began as a copy of the 0.5 wire
+// protocol; it is now the TUI's own and is on no wire: SdkServer maps H7
+// 0.6 (the state tree and the service calls) onto it.
 
 export type ClientMessage =
-  | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string, min_protocol?: number, declaration?: ClientDeclaration }
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
   | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, env?: Record<string, string>, full?: boolean }
   | { "type": "session.detach", id: number, session_id: string }
@@ -32,9 +29,6 @@ export type ClientMessage =
   | { "type": "server.stop", id: number }
   | { "type": "server.update_ready", id: number, version: string }
   | { "type": "backends.list", id: number }
-  | { "type": "debug.tap", id: number, filter?: TapFilter }
-  | { "type": "debug.untap", id: number }
-  | { "type": "debug.state", id: number }
   | { "type": "view.event", id: number, view: string, node: Array<number>, event: ViewEventKind, value?: unknown, rev: number }
   | { "type": "view.resync", id: number, view: string }
   | { "type": "view.size", id: number, window: number, columns: number, rows: number }
@@ -42,7 +36,6 @@ export type ClientMessage =
   | { "type": "window.state", id: number, window: number, focused?: boolean, idle_ms?: number }
 
 export type ServerMessage =
-  | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
   | { "type": "ok", id: number, result: unknown }
   | { "type": "error", id?: number, code: ErrorCode, message: string, retry?: boolean, after_ms?: number, details?: unknown }
   | { "type": "event", session_id: string, seq: number, event: Event }
@@ -52,7 +45,6 @@ export type ServerMessage =
   | { "type": "server_stopping" }
   | { "type": "update_ready", version?: string }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
-  | { "type": "tap", record: TapRecord }
   | { "type": "chips", session_id: string, chips: Array<Chip> }
   | { "type": "view.mount", view: string, window: number, surface: ViewSurface, rev: number, tree: ViewNode }
   | { "type": "view.patch", view: string, rev: number, ops: Array<ViewOp>, surface?: ViewSurface }
@@ -439,35 +431,6 @@ export type UiKeyResult = {
   handled: boolean,
 };
 
-export type ClientDeclaration = {
-  kind: ClientKind,
-  name: string,
-  version: string,
-  platform: Platform,
-  caps: Array<string>,
-  instance: string,
-  pid?: number,
-  label?: string,
-  view?: ViewCaps,
-};
-
-export type ClientKind = "tui" | "web" | "desktop" | "mobile" | "qa" | "debug" | "cli" | "other";
-
-export type Platform = {
-  os: string,
-  arch: string,
-  runtime?: string,
-  terminal?: string,
-};
-
-export type Limits = {
-  max_line: number,
-  backlog: number,
-  max_backlog: number,
-  in_flight?: number,
-  in_flight_bytes?: number,
-};
-
 export type Chip = {
   id: number,
   plugin: string,
@@ -488,28 +451,6 @@ export type BackendEntry = {
   experimental: boolean,
   why?: string,
 };
-
-export type TapFilter = {
-  kinds: Array<TapKind>,
-  conns: Array<number>,
-  client_kinds: Array<ClientKind>,
-  sessions: Array<string>,
-  types: Array<string>,
-  include_self: boolean,
-};
-
-export type TapRecord = {
-  ts_us: number,
-  kind: TapKind,
-  conn?: number,
-  client_kind?: ClientKind,
-  session?: string,
-  bytes?: number,
-  sensitive: boolean,
-  body: unknown,
-};
-
-export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "claude_in" | "claude_out" | "claude_err" | "plugin" | "lock" | "other";
 
 export type ViewNode = {
   t: string,
@@ -534,14 +475,6 @@ export type ViewSurface =
   | { "kind": "screen", title?: string, keys?: Array<string> }
 
 export type ViewEventKind = "activate" | "select" | "toggle" | "submit" | "change" | "key";
-
-export type ViewCaps = {
-  components: Array<string>,
-  surfaces: Array<string>,
-  anim: boolean,
-  color: ViewColor,
-  min_columns?: number,
-};
 
 export type ViewColor = "none" | "16" | "256" | "truecolor";
 
