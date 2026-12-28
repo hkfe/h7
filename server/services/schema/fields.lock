@@ -4230,6 +4230,9 @@ status = "string"
 
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
+context_tokens = 11
+context_window = 12
+cost_micro_usd = 13
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4244,6 +4247,9 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
@@ -4256,6 +4262,9 @@ updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
 backend = 6
+context_tokens = 11
+context_window = 12
+cost_micro_usd = 13
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4269,6 +4278,9 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
