@@ -14,8 +14,8 @@ step of `release.yml`):
 The .debs can be installed straight from the release:
 
 ```sh
-curl -fsSLO https://github.com/hkfe/h7/releases/download/v0.4.0/h7_0.4.0_amd64.deb
-sudo apt install ./h7_0.4.0_amd64.deb
+curl -fsSLO https://github.com/hkfe/h7/releases/download/v0.5.0/h7_0.5.0_amd64.deb
+sudo apt install ./h7_0.5.0_amd64.deb
 ```
 
 Each install made this way writes a `packaged-by` file next to `h7`
@@ -31,7 +31,7 @@ Where each one lives (all in this repository, except winget's copy):
 |---|---|---|
 | Homebrew | [`HomebrewFormula/h7.rb`](../HomebrewFormula/h7.rb): hkfe/h7 is its own tap | `brew tap hkfe/h7 https://github.com/hkfe/h7`, then `brew install hkfe/h7/h7` |
 | Scoop | [`packaging/scoop/h7.json`](../packaging/scoop/h7.json), installed by URL | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
-| winget | [`packaging/winget/`](../packaging/winget/) here; published as `manifests/h/hkfe/H7/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (0.4.0: [PR #511578](https://github.com/microsoft/winget-pkgs/pull/511578)) | `winget install hkfe.H7` |
+| winget | [`packaging/winget/`](../packaging/winget/) here; to be published as `manifests/h/hkfe/H7/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (first submission: [PR #511578](https://github.com/microsoft/winget-pkgs/pull/511578)) | `winget install hkfe.H7`, once Microsoft has merged it |
 | .deb | the release assets only | `sudo apt install ./h7_<version>_amd64.deb` |
 | Docker | `ghcr.io/hkfe/h7-server` (public), pushed by `docker.yml` | `docker pull ghcr.io/hkfe/h7-server` |
 
@@ -94,8 +94,7 @@ The first submission, 0.4.0, is
 it waits on Microsoft's CLA, which the owner signs once by following the
 CLA bot's link on that pull request. Microsoft only installs from
 winget-pkgs, so that copy has to stay there; `packaging/winget/` keeps
-the latest release's three files here (for 0.4.0, the ones submitted in
-#511578).
+the latest release's three files here.
 
 Each release (one version per pull request, manifest files only):
 
@@ -109,10 +108,9 @@ Then push the three files to a branch of the fork and open the pull
 request "New version: hkfe.H7 version X.Y.Z" with winget-pkgs' template
 (or `wingetcreate submit manifests/h/hkfe/H7/X.Y.Z --token <a classic
 token with public_repo>`). winget-pkgs asks for its newest manifest
-schema, 1.28.0: releases after 0.4.0 write it (#679); the 0.4.0 files
-were moved from 1.10.0 by hand.
+schema, 1.28.0, which the release's files use.
 
-Users then run `winget install hkfe.H7`. Two things to know:
+Once Microsoft has merged it, users run `winget install hkfe.H7`. Two things to know:
 
 - The zip is installed as a *portable* package: winget links `h7` and
   `h7-server` into its Links folder. `h7 update` sees the winget folder

@@ -23,12 +23,12 @@ turns/
   tests/turns.spec.luau  at least one spec
   README.md              what it does, its commands, keys and settings
   CHANGELOG.md           an entry per version
-  assets/                screenshots (a plugin with UI needs one to publish)
+  assets/                screenshots: a plugin with UI needs one (a placeholder for now)
   .luaurc  .vscode/      editor settings, never packaged
-  .gitignore             leaves out out/, where builds go
+  .gitignore             keeps an out/ folder of builds out of git
 ```
 
-The scaffold is a small working plugin that says hello. This guide replaces `plugin.toml`, `src/init.luau` and `tests/turns.spec.luau` with the files below, and nothing uses `src/greet.luau` after that, so delete it.
+The scaffold is a small working plugin that says hello. This guide replaces `plugin.toml`, `src/init.luau` and `tests/turns.spec.luau` with the files below, and nothing uses `src/greet.luau` after that, so delete it. `/turns` is already in the README; take the scaffold's key and setting out of it.
 
 ## The manifest
 
@@ -176,6 +176,10 @@ h7 plugin play           a sandboxed H7 with this plugin and a fake Claude
 h7 plugin dev .          loads it into your own H7, reloading on save
 ```
 
-`h7 plugin check` is strict: every file starts with `--!strict` and must have no type errors. It uses the Luau tools in `~/.h7/tools` and installs them there the first time (pinned versions, checked against the hashes H7 ships). On a machine without network, `h7 plugin tools --offline <dir>` installs them from their release archives; until then the check fails its type, style and lint stages and says so. `h7 plugin check --no-fetch` downloads nothing and skips those stages with a warning. Set up your editor with [Editors](editors.md) to see the same errors as you type.
+`h7 plugin check` is strict: every file starts with `--!strict` and must have no type errors. It uses the Luau tools in `~/.h7/tools`, so run `h7 plugin tools` once first to install them: without them the check skips its type, style and lint stages with a warning. On a machine without network, `h7 plugin tools --offline <dir>` installs them from their release archives.
+
+The check can also install the tools itself the first time, and then fails, rather than skips, when it cannot; `--no-fetch` turns that off. In the nightly builds; not in 0.5.0.
+
+Set up your editor with [Editors](editors.md) to see the same errors as you type.
 
 When it works, [Publishing](publishing.md) puts it in the library.

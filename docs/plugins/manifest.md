@@ -1,295 +1,364 @@
 # Plugin manifest (`plugin.toml`)
 
 Every plugin folder has a `plugin.toml`. H7 reads it before any of the
-plugin's code runs. Schema 2 declares everything about a plugin; schema 1,
-the older form, is still read.
+plugin's code runs: it says who the plugin is, which services it uses,
+what loads it, and which commands, keys and settings it has.
 
-Check a plugin before you publish or install it:
+This page describes schema 3, the only one H7 0.5 runs. Schemas 1 and 2
+belong to plugin API v1; see [Migrating from v1](guide/migrating.md).
 
-```commands
-h7 plugin check [--fix] [folder...]  every problem, with file, line and column (default: the current folder)
-```
-
-It reads the manifest, the folder's name and a lazy plugin's `init.luau`,
-and never runs the plugin's code. It prints `ok <folder>` for a clean one
-and exits 1 if any folder has an error.
-
-For a schema-3 plugin it also checks the fixed layout, the H7 lints,
-strict mode (every `src/*.luau` and `tests/*.spec.luau` starts with
-`--!strict`, none turns it off, and a `.luaurc` sets no other
-`languageMode`) and the docs (the README names every command, action and
-setting; the CHANGELOG has a heading for the version), then runs the Luau tools from
-`<home>/tools`: types (`luau-lsp analyze` with H7's type bundle), style
-(StyLua) and lint (selene). A tool that is not installed is skipped with
-a warning. `--fix` formats the code with StyLua first.
-
-`h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
-schema-3 plugin that passes the check: a command, a key action and a
-setting, plus a status bar segment, a tool the agent can call, or a
-store.
-
-The same checker is `h7-manifest` (`server/h7-manifest`), for the registry
-scripts:
-
-```commands
-h7-manifest check <folder>  the same problems
-h7-manifest json <folder>  the manifest as canonical JSON
-```
-
-The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).
-The names shared with the plugin API and approvals are decided in
-[`contract.md`](contract.md).
-
-## Schema 2
-
-Every key, in one file. The strings are `discord`'s own where it has the
-key; the other tables show their shape.
+## Example
 
 ```toml
-schema = 2
-# a-z, 0-9 and -, at most 40
-name = "discord"
-# semver, no +build
-version = "0.3.0"
-description = "Discord Rich Presence: what you do in H7 on your Discord profile"
-authors = ["h7"]
-# optional
+schema = 3
+name = "weather"
+version = "0.2.0"
+description = "The weather where you are, in the status line"
+authors = ["you"]
 license = "MIT"
-repository = "https://github.com/hkfe/h7"
-keywords = ["presence", "discord"]
-changelog = "CHANGELOG.md"
-# H7 ships and seeds it
-default = false
+repository = "https://github.com/you/weather"
+keywords = ["forecast"]
+categories = ["status"]
 
 [h7]
-# required: plugin API range
-api = "^1.0"
-# optional: the oldest H7
-min = "0.3.0"
+min = "0.5.0"
 
-[dependencies]
-motion = "^0.3"
-
-[dependencies.sparkle]
-version = "^0.3"
-optional = true
-
-[conflicts.other-presence]
-version = "*"
-reason = "both set presence"
-
-# the reason when asking,
-# or true
-[permissions]
-presence = "shows what you do in H7 on your Discord profile"
-
-[permissions.run]
-programs = ["gh", "git"]
-why = "reads the branch"
+[services]
+ui = "^2.0"
+input = "^2.0"
+settings = "^2.0"
+tasks = "^2.0"
+net = { version = "^2.0", hosts = ["api.example.com"], why = "asks for the forecast" }
+secrets = { version = "^2.0", why = "your key for the forecast" }
 
 [load]
-lazy = false
-# event kinds that load it;
-# "*" is refused
-events = []
-# globs at a folder's root,
-# on session.open
-files = []
+eager = true
 
-[commands.celebrate]
-description = "a small popup that sparkles"
+[commands.weather]
+description = "The forecast for today"
 
-[keys."ctrl+b"]
-description = "the threads list"
+[keys.refresh]
+description = "Ask for the weather again"
+keys = ["<leader>w"]
 
-[settings.client_id]
+[settings.city]
+type = "string"
+default = "London"
+title = "City"
+help = "Where to look up the weather."
+
+[settings.api_key]
 type = "string"
 optional = true
-pattern = "^[0-9]{0,20}$"
-title = "Discord application id"
-help = "Your own Discord app instead of h7.dev's. Leave empty for H7's."
+secret = true
+hosts = ["api.example.com"]
+title = "API key"
 
-[errors.no_client]
+[errors.no_city]
 level = "warn"
-message = "Discord is not running, so H7 is not on your profile."
-help = "Open Discord; H7 connects when it starts."
+message = "No city is called {city}."
+help = "Change plugins.weather.city in config.toml."
 ```
 
-Unknown keys are errors, except tables and keys starting with `x-`, which
-are free for tools. `[exports]`, `[storage]` and `[events.<name>]` follow
-[`contract.md`](contract.md).
+An unknown key is an error, except one that starts with `x-`, which is
+free for your own tools. The file is at most 256 KiB.
 
-When the plugins load, H7 checks each runtime's plugins together. Each
-plugin's `[h7] api` must match the plugin API (`h7.about().api`) and its
-`[h7] min` must be at most this H7. Its dependencies must be there, at
-versions that match, and it must not conflict with another (of two that
-conflict, the one whose name sorts later is blocked). A schema-2 plugin
-that fails a check does not load, and neither does any plugin that needs
-it. Each failure is a notice (`h7/api_mismatch`, `h7/h7_too_old`,
-`h7/dep_missing`, `h7/dep_version`, `h7/dep_blocked`, `h7/conflict`,
-`h7/dep_cycle`). The rest load each after what it needs. A plugin with an
-old manifest loads as it always has.
+## Name and version
 
-Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
-`1.x` from `1.2.0`, `~1.2` allows `1.2.x`, and ranges combine with commas
-(`>=1.0, <2.0`).
+| Key | Value |
+|---|---|
+| `schema` | `3`; required |
+| `name` | lower case letters, digits and `-`, starting with a letter, at most 40 characters; required, and the same as the folder's name |
+| `version` | a semantic version without `+build`; required |
+| `description` | one line; required |
+| `authors`, `keywords`, `categories` | lists of text |
+| `license`, `repository`, `changelog` | text |
+| `default` | `true` only for the plugins H7 ships and installs |
+| `[h7] min` | the oldest H7 the plugin runs on; an install on an older one is refused |
 
-### Permissions
+These names are taken: `allowed`, `builtin`, `channel`, `claude`, `core`,
+`dev`, `disabled`, `h7`, `lock`, `manager-core`, `plugins`, `registry` and
+`settings`. A plugin in the library also cannot have the name of a page
+under `/docs/plugins`.
 
-`model`, `presence`, `agents`, `bypass`, `sessions`, `manage` and the hook
-permission `guard` each take the reason as text, or `true` for none (the
-prompt then says "no reason given"). `run` lists `programs` and `network`
-lists `hosts`, each with an optional `why`. A plugin with `guard` loads
-eagerly.
+## Services
 
-A schema-2 plugin's permissions are its `[permissions]`. Its `--!
-permissions:` and `--! run:` lines no longer count: when they disagree with
-the manifest, H7 says `h7/header_mismatch` and the manifest wins. When H7
-asks the user, the question ends with `(why: <reason>)` (its first line,
-at most 80 characters), or `(no reason given)`; a question about two
-permissions names each.
+`[services]` lists what the plugin uses. `h7:GetService` refuses anything
+else with `h7/service_undeclared`. H7 shows the list before it installs the
+plugin, and asks again when an update adds to it.
 
-`manage` is never asked for in the app. A project folder's plugin never
-gets it (H7 says so and drops it). A plugin in the user's folder gets it
-only from a shell, with `h7-server plugin allow <name> manage`.
+Each entry is a version range, or a table:
 
-### Settings
+```toml
+[services]
+ui = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "counts each thread's turns" }
+exec = { version = "^2.0", programs = ["gh"], why = "reads your pull requests" }
+```
+
+`why` is your reason, at most 200 characters, shown in the prompt. Some
+services do little without a scope:
+
+| Service | Scopes |
+|---|---|
+| `agents` | `read`, `start` |
+| `approvals` | `observe`, `narrow` |
+| `backends` | `hooks` |
+| `chat` | `read`, `write` |
+| `clipboard` | `read` |
+| `git` | `read`, `write` |
+| `history` | `usage`, `read` |
+| `plugins` | `manage`, for official plugins only |
+| `sessions` | `read`, `drive`, `swap`, `bypass` |
+| `theme` | `define` |
+| `windows` | `drive` |
+
+The `swap` scope of `sessions` is in the nightly builds; not in 0.5.0.
+
+Some take a parameter that narrows them:
+
+| Service | Parameter |
+|---|---|
+| `exec` | `programs`: the names of the programs it may run; required |
+| `net` | `hosts`: the hosts it may reach; required |
+| `presence` | `providers = ["discord"]`; required |
+| `fs` | `read` and `write`: paths under `$workspace`, `$data` or `$home` |
+
+`$workspace` is every folder a thread runs in, and `$data` the plugin's own
+folder. `$home` is refused for a community plugin.
+
+The [API reference](api/index.md) has a page per service, with what each
+scope and parameter allows.
+
+### Hosts
+
+Each entry of `hosts` is one of:
+
+- a host, `api.github.com`: `https` on port 443 only;
+- a wildcard, `*.example.com`: any subdomain, but not `example.com` itself;
+- an origin, `http://localhost:8080` or `https://10.0.0.5:8443`: that
+  scheme, host and port only. An address on this computer or a private
+  network, or a bare IP address, needs this form.
+
+`"*"`, an empty list, a path, and a scheme other than `http` or `https` are
+refused.
+
+## Loading
+
+A plugin is lazy unless it says otherwise: H7 loads it the first time one of
+its triggers happens.
+
+```toml
+[load]
+on = ["command:weather", "key:weather.refresh"]
+```
+
+| Trigger | Loads the plugin when |
+|---|---|
+| `command:<name>`, `command:*` | someone runs that command, or any of the plugin's |
+| `key:<plugin>.<action>` | someone presses that action's key |
+| `event:Sessions.<Signal>` | that signal of Sessions fires, such as `event:Sessions.TurnEnded` |
+| `file:<name>` | a thread opens in a folder with that file at its top, such as `file:Cargo.toml` or `file:*.csproj` |
+| `folder:<path>` | a thread opens in a folder that matches |
+| `tool:<name>` | the agent calls that tool of the plugin |
+
+`event:` triggers for other services, and `row:` triggers, are accepted but
+never fire yet; `server.log` says so.
+
+- `eager = true` loads the plugin when H7 starts. Use it for anything always
+  on screen, such as a status segment. A plugin with the `narrow` scope of
+  `approvals` is always eager.
+- With neither `eager` nor `on`, the plugin is a library: it loads when a
+  plugin that depends on it does.
+- `memory` is the most the plugin may use, such as `"128MB"`: from 4 MB to
+  256 MB, and 64 MB if you leave it out.
+
+A lazy plugin cannot set what lasts. `Theme:Register`, `Theme:Use`,
+`Theme:SetMotion`, `UI:SetWorkingWords`, `Input:Idle`, and `UI:Segment` in
+the status or top bar fail with `h7/lazy_lasting` while a trigger loads it.
+
+## Commands and keys
+
+`[commands.<name>]` needs a `description`. `/` lists the command before the
+plugin has loaded, and `Input:Command` gives it its code. A command with the
+name of one of H7's own is refused.
+
+`[keys.<action>]` declares an action, and `Input:Map` gives it its code:
+
+| Key | Value |
+|---|---|
+| `description` | what it does, shown in the key help; required |
+| `keys` | the default keys, such as `["ctrl+b"]` or `["<leader>g s"]`; required, and `[]` binds none |
+| `mode` | `global` (the default) or `surface`, while one of the plugin's floats, screens or splits has the focus |
+
+`composer` and `transcript` are reserved modes: they act as `global` for
+now, with a warning from `h7 plugin check`.
+
+Some keys are H7's own, such as `ctrl+c` and `ctrl+w`, and no action gets
+them; `h7 plugin check` warns about one. Users change the rest in
+`config.toml`, by the action's id:
+
+```toml
+[keys]
+"weather.refresh" = "<leader>f"
+```
+
+A command or key the code adds without declaring it fails with
+`h7/lazy_undeclared`.
+
+## Tools
+
+In the nightly builds; not in 0.5.0. 0.5.0 refuses a manifest with
+`[tools]` or the `tools` service.
+
+`[tools.<name>]` declares a tool the agent can call, and `Tools:Register`
+gives it its code. It needs the `tools` service.
+
+```toml
+[tools.forecast]
+description = "The forecast for a city"
+read_only = true
+input = { type = "object", properties = { city = { type = "string" } }, required = ["city"] }
+```
+
+`input` is a JSON Schema for an object. `timeout_ms` is 30000 unless you set
+it, and at most 600000. A plugin has at most 32 tools. The agent sees
+`mcp__h7__<plugin>_<tool>`, at most 64 characters. Only Claude Code threads
+get plugin tools.
+
+## Settings
 
 Each `[settings.<key>]` has a `type`:
 
-| type | value | parameters |
+| Type | Value | Parameters |
 |---|---|---|
 | `bool` | true or false | |
 | `int` | a whole number | `min`, `max` |
-| `float` | a number; a whole number is accepted | `min`, `max` |
-| `string` | text; a whole number is accepted, as its digits | `pattern`, `min_len`, `max_len` |
+| `float` | a number | `min`, `max` |
+| `string` | text | `pattern`, `min_len`, `max_len` |
 | `enum` | one of `values` | `values`, `labels` |
-| `list` | a list of `item`; one value is accepted as a list of it | `item`, `min_items`, `max_items`, `unique` |
+| `list` | a list of `item` | `item`, `min_items`, `max_items`, `unique` |
 | `path` | a path | `dir`, `must_exist` |
 | `model` | a model alias or id | |
 
-And for every type: `default` (required unless `optional = true`),
-`optional`, `title`, `help`, `group`, `advanced`, `secret`, `reload`,
-`deprecated` and `renamed_from`. An optional `string`, `path` or `model`
-set to `""` reads as unset.
+Every type also takes:
 
-The values live in `config.toml` under `[plugins.<name>]`. H7 reads, in
-order: that table's key, its `renamed_from` key, the old `[<name>]` table
-(until 0.5, with the note `h7/legacy_setting`), then the default. A value
-that does not check is replaced by the default, with `h7/setting_invalid`;
-a key the plugin does not declare gives `h7/setting_unknown`.
+- `default`, required unless `optional = true`;
+- `title`, `help`, `group` and `advanced`, for the settings form;
+- `folder = true`: a repository's `.h7/config.toml` may set it;
+- `renamed_from`: the key it had before, which is still read;
+- `deprecated` and `reload`;
+- `secret` and `hosts`, below.
 
-`/plugin settings <name>` opens the plugin's settings as a form in the
-window: each setting with its title, help, value and default, the
-advanced ones on `a`. `ctrl+s` saves the values changed: H7 checks each
-one first and writes nothing while one is wrong (the error shows on its
-field), refuses a save when `config.toml` changed since the form opened
-(`h7/stale_form`; the form shows the file as it is now), and removes a
-value equal to the default, with its `renamed_from` key and the old
-table's key. `r` resets a field. A window that cannot draw forms says to
-edit `config.toml` instead. A secret shows masked: its value goes in
-`secrets.toml` (below), never through the form.
+Values are in `config.toml`:
 
-`secret = true` masks a value in the UI and logs, and its value is never
-read from `config.toml`: it lives in `<home>/secrets.toml`, under the same
-`[plugins.<name>]` table:
+```toml
+[plugins.weather]
+city = "Lisbon"
+```
+
+H7 takes the value there, then the one under `renamed_from`, then the
+default. A value that does not check counts as the default. Read a setting
+with the [Settings](api/settings.md) service: `Settings:String("city")` is a
+live value, so the plugin follows an edit without a restart. An optional
+setting with no default needs a `Maybe` getter, such as
+`Settings:MaybeString`.
+
+`/plugins` edits the settings in a form: `enter` on the plugin, then `s`. In
+the nightly builds; not in 0.5.0, where you edit `config.toml`.
+
+### Secrets
+
+`secret = true` keeps a value out of `config.toml`, the screen and the logs.
+It needs the `secrets` service. The user puts the value in
+`~/.h7/secrets.toml`:
 
 ```toml
 [plugins.weather]
 api_key = "..."
 ```
 
-The plugin never sees the value. `h7.settings.api_key` is a `Secret`
-handle (nil while unset, and always for a project folder's plugin):
-`tostring` gives `<secret api_key>`, it cannot be stored, encoded or
-emitted, and only `h7.http` accepts it, as a header value, for the hosts
-the setting lists in `hosts = [...]`. `secret:format("Bearer {}")` wraps
-the value. A secret setting without `hosts` is never sent anywhere.
-`h7.fs.read` does not read `secrets.toml`. Like `config.toml`, the file is
-yours: H7 reads it, it does not encrypt it. The value is a string (a
-`renamed_from` key is read too); H7 reads the file each time, so read
-`h7.settings.<key>` when you need it rather than once at load. A secret's
-`pattern` and length checks are not applied to it.
+The plugin never sees the text. `Secrets:Get("api_key")` gives a handle, or
+nil while it is not set. `handle:Format("Bearer {}")` wraps it, and only Net
+takes it, as a header value, for the hosts in the setting's `hosts`. Each of
+those must also be in `net`'s `hosts`. Without `hosts` it is sent nowhere.
+H7 does not encrypt `secrets.toml`, and Fs never reads it.
 
-### Errors
+## Errors
 
-A plugin declares its error codes under `[errors.<code>]` (`<code>`:
-lowercase letters, digits and `_`), shown as `<plugin>/<code>`. H7's own
-codes are `h7/<code>`, listed in `server/h7-manifest/src/core_errors.toml`.
+A plugin declares the problems it can report under `[errors.<code>]`, with
+the code in lower case letters, digits and `_`. Users see it as
+`<plugin>/<code>`; H7's own codes start with `h7/`.
 
-Each has a `level` (`info`, `warn` or `error`), a `message` and a `help`.
-`{name}` in the message or help is filled from the call's `vars`.
+- `message` is required, `help` says what to do, and `level` is `info`,
+  `warn` or `error`, which is the default.
+- `{name}` in the message or help is filled in from the call.
 
-- `ctx.problem(code, vars?)` shows the problem (`<plugin>/<code>: message
-  help`) at its level, records it, and returns it as an error value.
-- `h7.fail(code, vars?)` does the same, then raises that value, so
-  `pcall` gets `err.code`.
-- `vars.message` replaces the catalog's message for that one call.
+`Log:Problem("no_city", { city = "Atlantis" })` shows it, and `Log:Fail`
+shows it and stops the handler. At most 5 problems per plugin show every 10
+seconds; the last 50 are kept, and `/plugins` shows them with the plugin's
+log.
 
-A code that is not declared still shows, as a warning with `vars.message`
-or the code. In a development build, or for a project folder's plugin,
-H7 also says `h7/undeclared_code` once per code. Each plugin shows at most
-5 problems every 10 s; the rest are only recorded. The last 50 are kept,
-across reloads, for its health page.
+## Dependencies and exports
 
-### Health
+```toml
+[dependencies]
+motion = "^0.5"
 
-`/plugin info <name>` ends with the plugin's health. H7's own checks come
-first: its `plugin.toml`, whether it loaded (and why not), its settings,
-its permissions, whether the programs it runs are on `PATH`, how long it
-takes to load, its errors and overruns, and its last problems. Then come
-the plugin's own checks: a module that has `health(check)` calls
-`check.ok`, `check.info`, `check.warn` or `check.error`, each with
-`(text, code?)`. That function runs under the call budget, and an error
-or an overrun shows as a failed check. Health never loads a plugin.
+[dependencies.places]
+version = "^1.0"
+optional = true
 
-### Lazy loading
+[exports]
+version = "1.0.0"
+```
 
-A plugin loads when H7 starts, unless `[load] lazy = true`. A lazy plugin
-waits for its first use:
+An install brings the dependencies along, and they load first.
+`Plugins:Get("motion")` returns what the other plugin exports. It fails with
+`h7/dep_missing` or `h7/dep_version` for a required one, and is nil for an
+optional one that is not there.
 
-- a command in `[commands]`: `/` lists it before it loads;
-- a key in `[keys]`: the window binds it before it loads;
-- an event kind in `load.events`: one H7 sends plugins, such as
-  `thinking` or `turn_ended` (not a bus event or `settings_changed`);
-- a session opening in a folder where one of `load.files` matches, such
-  as `Cargo.toml` or `src/*.rs` (`*` and `?` within one part of the path);
-- another plugin's `h7.require`.
+`[exports]` is for a plugin others use: `version` is the version of what it
+exports, and `src/exports.luau` declares it as `export type Exports`. See
+[Plugins](api/plugins.md).
 
-It then loads into the running runtime, under its own load budget, and the
-command, key or event goes on to it. A lazy plugin with no trigger is a
-library. Once it has loaded it loads at start, until H7 restarts or
-`plugins.disabled` changes. A command or key another plugin already has
-does not load it. `load.files` patterns match names case-sensitively.
+`[conflicts.<plugin>]` takes a `version` and a `reason`. It is recorded, but
+H7 0.5 does not stop two such plugins from running together.
 
-As it loads, a lazy plugin cannot set what lasts (`h7.theme`, `h7.motion`,
-`h7.working_words`, `h7.key("idle", ...)`): H7 ignores the call and says
-`h7/lazy_lasting`. A command or key declared in `plugin.toml` that the
-plugin does not add is `h7/lazy_undeclared`. A plugin with a hook
-permission loads at start.
+Ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows `1.x` from
+`1.2.0`, `~1.2` allows `1.2.x`, and commas combine them (`>=1.0, <2.0`).
 
-## Schema 1
+## Storage
 
-No `schema` key. Only `name` is required; `version`, `description`,
-`author`, `requires`, `min_h7`, `permissions`, `run` and `default` are
-read, and a wrong value is a warning, not an error. The permissions are
-the `--! permissions:` and `--! run:` header lines of every `.luau` file
-in the folder. A folder without `plugin.toml` is read the same way, named
-after the folder.
+`[storage] quota` is how much the plugin may keep: 1 MB unless you set it,
+and at most 64 MB. Each `[storage.stores.<name>]` is one store:
 
-The names on a header line are separated by commas and ASCII whitespace
-(spaces, tabs). A name H7 does not take is left out, with a warning from
-`h7 plugin check` and a notice when the plugin loads: a permission the
-service registry does not back (`index`, or `network`, which needs a
-schema-2 `plugin.toml` with its hosts), and a `--! run:` name that is not
-a bare program name (it must start with a letter, digit or `_`, so
-`-helper` or `.tool` is left out). Earlier versions ran a program whose
-name starts with `-`; see the [contract](contract.md#program-names).
+```toml
+[storage]
+quota = "4MB"
 
-## Together
+[storage.stores.seen]
+scope = "global"
+version = 1
+record = true
+schema = { city = "string", at = "number" }
+```
 
-The plugins of one runtime are checked together: each needs the plugin
-API it names, its H7 floor, and its required dependencies in range. A
-cycle blocks every plugin in it; a plugin whose dependency cannot load
-cannot load either. Of two conflicting plugins, the one whose name sorts
-later is not loaded. The rest load each after what it needs.
+`scope` is `global`, `folder` or `thread`. [Storage](api/storage.md) has
+every key. Sizes are `B`, `KB`, `MB` or `GB`, in steps of 1024.
+
+## Checking it
+
+```commands
+h7 plugin check [folder...]  check plugins without running them (default: the current folder)
+h7 plugin check --fix  format the code first
+h7 plugin new <name> [--with ui,storage]  a new plugin that passes the check
+```
+
+`h7 plugin check` reads the manifest and the folder's layout, then checks
+types, style and lint, and that the README and changelog cover what the
+manifest declares. It exits 1 if a folder has an error. `--with tools` is in
+the nightly builds; not in 0.5.0.
+
+The cases every manifest reader must agree on are in
+[`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).

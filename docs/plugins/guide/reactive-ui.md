@@ -124,9 +124,8 @@ A `Color` or `Bg` prop is a token such as `accent`, `t2`, `warn` or `err`, never
 
 ## Budgets
 
-- A render function and each recompute run under the event budget, 200 ms
-  of CPU time: waiting for a turn on a busy computer is not counted. On the
-  clock an entry ends after ten times its budget, 5 s at most.
+- A render function and each recompute run under a budget of 200 ms. Three overruns turn the plugin off.
+- In the nightly builds the budget counts CPU time only, so waiting for a turn on a busy computer does not use it up; on the clock an entry ends after 2 seconds. In 0.5.0 it is 200 ms on the clock.
 - A plugin can recompute at most 120 times a second. Above that, changes wait for the next 33 ms frame.
 - A mounted tree larger than 256 KiB is refused with `h7/view_too_large`.
 

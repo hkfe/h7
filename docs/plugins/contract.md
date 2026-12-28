@@ -1,4 +1,10 @@
-# Plugin API contract
+# Plugin API v1 contract
+
+**This is the contract of plugin API v1, for H7 0.4.** H7 0.5 does not load
+v1 plugins. For the current system see the [manifest](manifest.md) and the
+[API reference](api/index.md). This page stays because the code that reads
+schema 1 and 2 manifests, `h7 plugin migrate` and their tests still follow
+it. It is not on the site.
 
 The plugin API additions (storage, network, exports, the event bus, hooks
 into Claude), the plugin manifest v2 and the approvals layer are built in

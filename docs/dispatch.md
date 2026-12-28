@@ -1,7 +1,11 @@
 # /dispatch
 
 `/dispatch <what went wrong>` reports a problem with H7 and has it fixed.
-It is a registry plugin, not a default: `h7 plugin install dispatch`.
+It is one of the default plugins, for people who work on H7: it needs a
+clone of `hkfe/h7`.
+
+H7 0.5.0 ships version 0.5.2 of the plugin, whose command fails with
+`h7/not_async`. The nightly builds ship 0.5.3, which fixes it.
 
 ## What it does
 
@@ -49,7 +53,7 @@ it stays running until the next try.
    Enter on the one-line ask (its title and repo; there is no preview of
    the body), so only send what may be public; the scrubbing above still
    applies. To file your own text instead, send `/dispatch edit`, the
-   title, a blank line, then the body; it gets the same ask.
+   title on its own line, then the body; it gets the same ask.
 4. Starts a Claude session of yours in the background, in a fresh git
    worktree `<clone>.worktrees/dispatch/<n>` beside your clone, on branch
    `dispatch/<n>`
@@ -80,8 +84,8 @@ it stays running until the next try.
    left out. The agent adds its own test results under `### Tests`.
 
 Each chat files one dispatch at a time ("A dispatch from this chat is
-still being filed"), from the command until the ask is answered and the
-issue filed. The toasts go to the chat that sent it; a chat that
+still being filed"). A question you have not answered gives way to a newer
+`/dispatch`. The toasts go to the chat that sent it; a chat that
 went dormant keeps its dispatch, and closing the chat lets it go.
 
 The agent runs in `bypassPermissions` mode: it edits files and runs
@@ -89,9 +93,12 @@ commands without asking, so a dispatch finishes while you are away. It
 works in its own worktree, but nothing stops a command from reaching
 outside it. Set `agent_mode = "acceptEdits"` to approve its commands.
 
-When you install it, H7 asks whether the plugin may use the model, run
+It comes with H7, so there is no install prompt. It may use the model, run
 `gh` and `git`, add and remove worktrees, and start threads (in
-`bypassPermissions` mode, which needs the Sessions `bypass` scope).
+`bypassPermissions` mode, which needs the Sessions `bypass` scope). It does
+nothing on GitHub until you send `/dispatch` and answer its question. To
+leave it off, add it to `[plugins] disabled` in `config.toml`:
+`disabled = ["dispatch"]`.
 
 ## What you need
 
@@ -136,7 +143,7 @@ what it removed and what it kept, and why ("Dispatch cleanup: removed
 #21; kept #22 (pull request open), #23 (uncommitted changes)"). It also
 runs once when the plugin loads, in the background and without a word.
 
-For each worktree on a `dispatch/<n>` branch of the clones of the repo
+For each worktree at `<clone>.worktrees/dispatch/<n>` of the clones of the repo
 (the `clone` setting and the open folders whose `origin` is the repo):
 
 - `gh pr list --repo <repo> --head dispatch/<n> --state all` finds its
@@ -163,7 +170,7 @@ In `config.toml` (or `/plugins`):
 ```toml
 [plugins.dispatch]
 repo = "hkfe/h7"      # where issues and pull requests go
-base = "master"       # the branch to fix; default: see "The base branch"
+base = "staging"      # the branch to fix; default: see "The base branch"
 clone = "D:/src/h7"   # a clone of the repo for the worktrees
 model = "haiku"       # writes the summary
 agent_model = "opus"  # the agent's model; default: yours

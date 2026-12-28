@@ -12,9 +12,9 @@ one of these holds:
   bypass.
 - **Ownership** of a process or a file format: `claude`'s stdin,
   `threads.json`, `chats.json`, `config.toml`, the server lock file.
-- **Native capability** a Luau sandbox cannot have, offered as a narrow,
-  permissioned verb: OS notifications, reading every Claude Code chat,
-  Discord IPC.
+- **Native capability** a Luau sandbox cannot have, offered as a service the
+  plugin has to declare: OS notifications, reading the chats stored on the
+  computer, the connection to Discord.
 - **Hot-path cost**: parsing `claude`'s JSON lines.
 - **Protocol semantics** every client relies on.
 
@@ -27,15 +27,15 @@ Everything else is a plugin.
 | The `claude` process, stream-json parsing, the hub, thread ids, `threads.json` | core |
 | Approval verbs, the pending map, plan-mode exit, typed rule derivation and matching (`rules.rs`) | core: the upper bound |
 | Rule storage: session rules (`threads.json`), folder and global rules, home-config allow lists | core |
-| Approval **policy**: deny lists, ask lists, offer shaping, secret guards, folder policies | plugins (`approvals` by default) |
-| Plugin runtime, budgets, consent, permissions, trust, seeding | core |
-| `h7.complete`, `h7.run`, `h7.agents.start` | core |
-| Reading Claude Code's chats (`h7-history`), scans and token usage | core |
-| Chat extras and per-plugin chat meta | core |
-| OS notifications | core capability; plugins decide when |
+| Approval **policy**: deny lists, ask lists, which offers show | plugins (`approvals` by default) |
+| The plugin runtime, budgets, consent, and installing the default plugins | core |
+| Asking a model, running a program, starting a background thread | core, as the services Model, Exec and Agents |
+| Reading Claude Code's chats (`h7-history`), scans and token usage | core, as the service History |
+| What a plugin keeps per thread | core, as the service Storage |
+| OS notifications | core, as the service Notify; plugins decide when |
 | Forking a thread (the `--fork-session` launch and identity handling) | core verb; the `/fork` command is a plugin |
-| Notifications, usage, groups, worktrees, fan-out | plugins |
-| Discord IPC | core capability behind a default-on cargo feature |
+| When to notify, usage, groups, worktrees | plugins |
+| The connection to Discord | core, as the service Presence; the `discord` plugin decides what it shows |
 
 ## The approval gate guarantee
 
@@ -45,14 +45,17 @@ their home `config.toml` `[approvals] allow`.
 
 It must also hold that:
 
-- every approvals hook that ran returned pass;
-- every hook answered in time;
-- no approvals hook is lost to faults.
+- every narrower that ran passed the request on: a narrower is a function
+  a plugin gives `Approvals:Narrow`;
+- every narrower answered in time;
+- no narrower is lost to faults.
 
 **A plugin can turn any request into Ask or Deny. It can never turn
 anything into Allow.**
 
-Plugin tools (`mcp__h7__<plugin>_<tool>`) pass through the same gate.
+Plugin tools (`mcp__h7__<plugin>_<tool>`) pass through the same gate. In the
+nightly builds; not in 0.5.0, which has no plugin tools.
+
 When the user accepts "Allow without asking" for a plugin's read-only
 tools at install, H7 writes ordinary user rules into `[approvals] allow`,
 tagged with the plugin:
@@ -62,7 +65,7 @@ tagged with the plugin:
 allow = [{ rule = "mcp__h7__git_status", by = "install:git" }]
 ```
 
-Approvals hooks still apply to these tools. A tagged rule counts only
+Narrowers still apply to these tools. A tagged rule counts only
 while its plugin is installed and still declares the tool
 `read_only = true`; a plugin removed from a shell, or updated so the tool
 writes, gets none. H7 takes such rules out of the file at start and around
@@ -78,11 +81,11 @@ before H7 and is never lowered by H7.
 
 What follows from this:
 
-- A hook that errors, overruns its budget or misses the deadline counts as
-  Ask.
-- While a plugin that registered an approvals hook is turned off because of
+- A narrower that errors, overruns its budget or misses the deadline of
+  250 ms counts as Ask.
+- While a plugin that registered a narrower is turned off because of
   faults, nothing is auto-allowed. Disabling or removing that plugin
   explicitly clears this.
 - A plugin may remove the "don't ask again" offer, or limit the scopes it
   offers. It cannot add a scope core did not offer.
-- A folder's `.h7/` never adds allows. Folder plugins may only narrow.
+- A folder's `.h7/` never adds allows, and holds no plugins of its own.

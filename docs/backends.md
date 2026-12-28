@@ -1,6 +1,6 @@
 # Backends
 
-A backend is the agent CLI a thread runs on. Claude Code is the default and always on: with no settings, every thread runs on Claude. You can opt in to an experimental backend for new interactive threads with [`default_backend`](#default_backend), or change the backend of a thread with [`/backend`](#switch-backends); everything else (plugin sessions, background agents, forks, stored Claude chats) stays on Claude.
+A backend is the agent CLI a thread runs on. Claude Code is the default and always on: with no settings, every thread runs on Claude. You can opt in to an experimental backend for new interactive threads with [`default_backend`](#default_backend), or pick one with [`/backend`](#switch-backends); everything else (plugin sessions, background agents, forks, stored Claude chats) stays on Claude.
 
 | id | CLI | How H7 talks to it | Status |
 |---|---|---|---|
@@ -10,7 +10,7 @@ A backend is the agent CLI a thread runs on. Claude Code is the default and alwa
 | `opencode` | OpenCode | Agent Client Protocol (`opencode acp`) | Experimental, off |
 | any name | Any ACP agent | Agent Client Protocol | Experimental, off |
 
-The experimental drivers are tested only against fixtures written from each CLI's documentation or schema, never against the real CLI. Treat them as unproven until a release says otherwise. `default_backend` accepts any enabled backend; Codex has the most work behind it, and its [limitations](#codex-limitations) are listed below.
+The experimental drivers are tested only against fixtures written from each CLI's documentation or schema, never against the real CLI. Treat them as unproven until a release says otherwise. The short version of this page is [Agents](guide/agents.md). `default_backend` accepts any enabled backend; Codex has the most work behind it, and its [limitations](#codex-limitations) are listed below.
 
 ## default_backend
 
@@ -26,8 +26,8 @@ enabled = true
 - Unset, or `default_backend = "claude"`, means Claude Code. Claude is the default and stays the default.
 - Another backend is used only if its table says `enabled = true` as well.
 - A value H7 cannot use (a typo, an unknown id, a disabled or misconfigured backend, or a value that is not a string) leaves new threads on Claude Code. Each new thread shows a warning that names the setting to fix, and `server.log` says the same once.
-- It applies to new threads only. An existing thread keeps its backend, including across restarts, until you change it with `/backend`. Remove the key, or set it to `"claude"`, to go back.
-- Plugin sessions, background agents (`agents.start`), forks of Claude threads and reopened Claude chats always run on Claude, whatever this says.
+- It applies to new threads only. An existing thread keeps its backend, including across restarts, unless you [change it in place](#in-this-thread). Remove the key, or set it to `"claude"`, to go back.
+- Plugin sessions, background agents (`Agents:Start`), forks of Claude threads and reopened Claude chats always run on Claude, whatever this says.
 
 ## Configure
 
@@ -37,7 +37,7 @@ In `~/.h7/config.toml`:
 # A built-in backend takes only these two keys.
 [backends.codex]
 enabled = true
-# program = 'C:\tools\codex.cmd'   # optional: a full path; leave it out to search PATH
+# program = 'C:\tools\codex.cmd'   # optional; left out, H7 searches the PATH
 
 # Any other ACP agent.
 [backends.my-agent]
@@ -48,7 +48,7 @@ env = { MY_AGENT_LOG = "1" }
 enabled = true
 ```
 
-- Leave `program` out to find the CLI on your `PATH` (on Windows that finds npm's `codex.cmd`). Give it only as a full path: a bare name such as `"codex"` is used as it is and is not looked up as `codex.cmd`.
+- Leave `program` out to find the CLI on your `PATH`. On Windows that finds npm's `codex.cmd` too. Give a full path to use another one. A bare name, such as `"codex"`, is looked up on the `PATH` in the same way.
 - `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. H7 uses that `program`, else the top-level `claude = ...`, else `claude` on the `PATH`, and every Claude session (new, reopened, restored, forked, a plugin's) runs it. `[backends.claude]` is read again at each session open; the top-level `claude` only when the server starts.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
@@ -62,16 +62,24 @@ enabled = true
 
 ## Switch backends
 
+`/backend` lists the backends: the current one is marked, and one that is off says why. Choose one there, or name it, as in `/backend codex`.
+
+In 0.5.0, both open a new, empty thread on that backend in the same folder: see [In a new thread](#in-a-new-thread).
+
+In the nightly builds; not in 0.5.0, `/backend` can also change the thread you are in:
+
 | Command | What it does |
 |---|---|
 | `/backend codex` | Codex takes over this thread, with its conversation. `/backend claude` goes back. |
 | `/backend codex --new` | Opens a new, empty thread on Codex in the same folder. `--new` may also come first. |
-| `/backend` | Lists the backends. The current one is marked, each other one says what choosing it does, and one that is off says why. |
+| `/backend` | Lists the backends, and says what choosing each one does. |
 | `/backend --new` | The same list, for a new thread. |
 
 Only Claude Code and Codex can take over a thread from each other. For any other agent, or a thread that is on one, `/backend <id>` changes nothing and points to `--new`. In the list, choosing such an agent opens a new, empty thread, and the list says so.
 
 ### In this thread
+
+In the nightly builds; not in 0.5.0.
 
 **Your earlier conversation goes to the other provider.** After `/backend codex`, your next message sends OpenAI the conversation you had with Claude in this thread, and after `/backend claude` Anthropic gets what was said with Codex: your messages, the agent's answers, and its tool calls with a short part of their results, which can quote your files. Nothing is sent before that message. If the other provider must not see the conversation, use `--new`.
 
@@ -91,9 +99,11 @@ A plugin that is not one of H7's own can do the same only if you approved its [`
 - **A thread that changed its agent cannot be forked**, also when it is back on Claude: Claude's own chat has only a part of the conversation.
 - **H7 keeps the history** of such a thread in a `transcript-*.json` file in the H7 home, as it does for Codex threads. Treat it as conversation data.
 
-**Going back to an older H7.** H7 0.4.0 and older do not know these threads, so they are not in its threads list. H7 leaves their files alone, and the threads are back after you update again. Until then, the part of the conversation that was held with Claude is an ordinary Claude chat in `/resume`, without what was said with Codex. If you go on in that chat in the older H7, it may be a thread of its own after the update. A build of `staging` from after Codex support and before this feature does list them, but it can lose what H7 kept: for a thread that is on Claude, the part held with Codex.
+**Going back to an older H7.** H7 0.4.1 and older do not know these threads, so they are not in its threads list. H7 leaves their files alone, and the threads are back after you update again. Until then, the part of the conversation that was held with Claude is an ordinary Claude chat in `/resume`, without what was said with Codex. If you go on in that chat in the older H7, it may be a thread of its own after the update. H7 0.5.0 does list these threads, but it can lose what H7 kept: for a thread that is on Claude, the part held with Codex.
 
 ### At a usage limit
+
+In the nightly builds; not in 0.5.0.
 
 When the agent of a thread has used 90% of its plan's 5-hour or weekly limit, and again when it reaches a limit, H7 offers to change the thread to the other one: Codex for a thread on Claude Code, Claude Code for one on Codex. The offer says which limit it is, how much the other agent has left if that is known, and to whom the conversation goes. Nothing changes unless you choose it; then it is the same as `/backend <id>`, and the conversation goes to the other provider with your next message.
 
@@ -101,7 +111,7 @@ When the agent of a thread has used 90% of its plan's 5-hour or weekly limit, an
 - **At most one offer when a limit is near and one when it is reached**, until it resets. The limit is your account's, so this counts for all threads together: the first one asks, and the others stay quiet, whatever you answered. Use `/backend <id>` to change those too. H7 remembers it across restarts. If H7 does not know the reset time, which it never does while a limit is only near, the offer counts for as long as the window lasts: five hours, or seven days for the weekly limit.
 - **No offer** if the other agent is off or used up as well. If it cannot say how much is left (signed out, an old version, no answer within ten seconds), the offer comes without a figure.
 - **If H7 refuses the change** you chose, it says why; Codex, for one, starts only in a folder you trust.
-- To know what Codex has left, H7 starts its program for that one question, only if Codex is enabled. Claude Code cannot be asked: H7 goes by what it last said in any thread.
+- To know what the other agent has left, H7 starts its program for that one question, and only if that agent is on. No message is sent to a model, so it costs nothing.
 - **If you stay**, a thread that a limit stopped still waits for the reset and then continues by itself, as before. Changing the agent ends that wait.
 - **No real limit has been recorded yet, from either CLI.** H7 reads the fields that both document: `rate_limit_event` in the Claude Agent SDK's documentation, and `account/rateLimits/*` and `usageLimitExceeded` in Codex's app-server schema. All of it is tested with fake agents only, so a real limit may look different or bring no offer.
 
@@ -109,15 +119,15 @@ To turn the offer off, turn off the `backend` plugin (`[plugins] disabled = ["ba
 
 ### In a new thread
 
-`--new` opens a new, empty thread on that backend in the same folder and shows it in the window. Between Claude Code and Codex it keeps the thread's permission mode (plan mode included, bypass not); Gemini, OpenCode and other ACP agents name their own modes, so a switch to or from one starts in that agent's default mode. It does not keep the model or effort, and it carries no transcript over. The previous thread is kept: it stays in the threads list (`ctrl+b`), and if it was working it goes on in the background.
+This is what `/backend codex` does in 0.5.0, and `/backend codex --new` in the nightly builds. It opens a new, empty thread on that backend in the same folder and shows it in the window. Between Claude Code and Codex it keeps the thread's permission mode (plan mode included, bypass not); Gemini, OpenCode and other ACP agents name their own modes, so a switch to or from one starts in that agent's default mode. It does not keep the model or effort, and it carries no transcript over. The previous thread is kept: it stays in the threads list (`ctrl+b`), and if it was working it goes on in the background.
 
-A thread keeps its backend until you change it, including after H7 restarts. `default_backend` in `config.toml` picks the backend for new chats.
+A thread keeps its backend after H7 restarts. `default_backend` in `config.toml` picks the backend for new chats.
 
 `/resume` lists Claude Code's own sessions only. Find a Codex, Gemini, OpenCode or other ACP thread in the threads list instead.
 
 ## What a window sees
 
-A protocol-7 window asks `backends.list` and gets every backend with `id`, `name`, `enabled`, `experimental` and `why` (the reason it is off). Claude Code comes first.
+For people who write a client: a window that speaks protocol 7 or later asks `backends.list` and gets every backend with `id`, `name`, `enabled`, `experimental` and `why` (the reason it is off). Claude Code comes first.
 
 ## Safety
 
@@ -132,7 +142,9 @@ A protocol-7 window asks `backends.list` and gets every backend with `id`, `name
 
 Codex support is **experimental**. The Codex driver was built against Codex CLI 0.178.0 and tested only against fixtures written from its app-server schema, not recordings of a real run; the `codex app-server` protocol is itself marked experimental by OpenAI and can change between releases. Expect rough edges, and keep Claude as the default for anything important.
 
-What works: streaming text and reasoning summaries, commands, file changes, MCP and web-search tools, approvals and questions, interrupt, images, per-turn model and mode changes, context fullness, and resuming a thread after sleep or a restart.
+Gemini, OpenCode and other ACP threads continue after a restart only if the agent says it can load a session. If it cannot, H7 says that a new chat was started.
+
+What works with Codex: streaming text and reasoning summaries, commands, file changes, MCP and web-search tools, approvals and questions, interrupt, images, per-turn model and mode changes, context fullness, and resuming a thread after sleep or a restart.
 
 What differs from Claude, and may never match:
 
@@ -148,11 +160,12 @@ What differs from Claude, and may never match:
 | Model list | `/model` lists the models the Codex CLI itself reports. H7 learns them when a Codex chat starts, for every Codex thread, and does not save them: after H7's server restarts, `/model` says Codex lists none until the first chat has started (`/model <name>` still sets one). A Codex CLI too old to report its models lists none. `default` in a new thread is the model your Codex config names, else Codex's own; in a thread that has started it is the one Codex marks as its default. |
 | Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults, and a Codex thread takes only Codex's effort levels: `none` to `xhigh`, and any other its models report. |
 | Slash commands, skills, `/goal`, hooks | Claude-only. Claude's hooks never fire for a Codex thread. |
-| Fork | Codex threads cannot be forked, nor can a thread that [changed its agent](#in-this-thread). |
+| Fork | Codex threads cannot be forked, nor can a thread that [changed its agent](#in-this-thread) (nightly builds). |
 | Background agents | Run on Claude. |
-| Plugin model calls | Refused when made from an event or command of a thread that is not on Claude, Gemini, OpenCode and other ACP threads included, so there are no automatic titles. After a change from Codex to Claude they are refused until Claude has answered your next message. A plugin you allowed to use the model can still send text it saved from such a thread later, from a timer. |
+| Plugin model calls | Codex cannot answer them, so they run on Claude Code, with your Claude account. The same goes for Gemini, OpenCode and other ACP threads. So a plugin that asks a model about such a thread sends Anthropic what it read there. |
+| Automatic titles | None: H7 does not give plugins the stored transcript of a thread that is not on Claude. |
 | History search | Claude's history search does not index Codex transcripts. |
 | Folder trust | Codex starts only in a folder you trust in H7, and Codex keeps its own trust list in `~/.codex/config.toml`: both apply. |
-| Storage | H7 keeps a Codex thread's backend in `backend-threads.json` and its displayed transcript in `transcript-*.json` in the H7 home. Older H7 versions ignore these, so after a downgrade those threads do not reopen. Treat the transcript files as conversation data. If a thread list is damaged, H7 keeps a copy of it (`<list>.bad`), and if one is damaged or missing, every transcript it may have named. `transcripts.bad` lists the ones kept so; delete that file to let H7 clean them up. |
+| Storage | H7 keeps a Codex thread's backend in `backend-threads.json` and its displayed transcript in `transcript-*.json` in the H7 home. H7 0.4.1 and older ignore these, so after a downgrade those threads do not reopen. Treat the transcript files as conversation data. If a thread list is damaged, H7 keeps a copy of it (`<list>.bad`), and if one is damaged or missing, every transcript it may have named. `transcripts.bad` lists the ones kept so; delete that file to let H7 clean them up. |
 
 Setup and troubleshooting are in the guide: [Install](guide/install.md#codex-experimental) and [Troubleshooting](guide/troubleshooting.md#codex).

@@ -12,10 +12,16 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | --- | --- |
 | `config.toml` | your settings (below) |
 | `chats.json` | chat names and pins |
-| `threads.json` | the threads to hold again after a restart |
+| `threads.json` | the Claude threads to hold again after a restart |
+| `backend-threads.json`, `transcript-*.json` | the threads on other agents, and their conversations |
+| `rules.json` | the approvals you said not to ask about again |
+| `trusted.json` | the folders you trust |
+| `consent.toml` | what you allowed each plugin |
+| `secrets.toml` | plugin settings that are secret, such as a bot's token |
+| `scripts/` | the plugins |
+| `plugin-data/` | what plugins keep |
 | `server.lock` | held by the running server |
 | `server.log` | the server's log |
-| `scripts/` | your scripts and plugins |
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
@@ -26,6 +32,8 @@ export H7_HOME=~/.h7-test            in bash
 
 ## config.toml
 
+Every setting is optional. The ones without a table header go first, before any `[table]`.
+
 ```toml
 # default: claude on the PATH; [backends.claude] program wins
 claude = 'C:\path\to\claude.exe'
@@ -35,24 +43,16 @@ model = "sonnet"
 permission_mode = "default"
 # low, medium, high, xhigh or max
 effort = "high"
+# the agent for new threads (below)
+default_backend = "claude"
+
+[approvals]
+# tool calls that never ask
+allow = ["Bash(cargo test)", "Edit(src)", "WebFetch(docs.rs)"]
 
 [plugins]
 # plugins to leave off
 disabled = ["saver"]
-
-[motion]
-# no movement
-reduced = true
-
-[thinking]
-# or model (Haiku writes it), off
-summary = "visible"
-
-[autotitle]
-# turns between topic checks
-every = 6
-# the model that names chats
-model = "haiku"
 
 [hooks]
 # passes Claude's hooks to plugins (below)
@@ -64,7 +64,60 @@ coauthor = true
 coauthor_trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
 ```
 
-A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin that uses the Model service says so in its install prompt, as with every service ([Plugins](plugins.md#services-and-scopes)).
+`claude`, `model`, `permission_mode` and `effort` are read when H7's server starts: run `h7 stop`, then `h7`, after changing them. Plugin settings, `[approvals]`, `[hooks]` and `[backends]` need no restart; the last two apply to agents started afterwards.
+
+If you save a mistake in `config.toml` while H7 runs, H7 keeps the last good settings until you fix it. H7 does not start with a `config.toml` it cannot read.
+
+## Plugin settings
+
+Each plugin has its own table, `[plugins.<name>]`:
+
+```toml
+[plugins.motion]
+# no movement
+reduced = true
+
+[plugins.themes]
+# for a light terminal; the default is ember
+palette = "ash"
+
+[plugins.thinking]
+# or model (a small model writes it), off
+summary = "visible"
+
+[plugins.autotitle]
+# prompts and minutes between new titles
+every_prompts = 6
+every_minutes = 30
+# the model that names chats
+model = "haiku"
+```
+
+`/plugin settings <name>` shows the same settings as a form. Before 0.5.0 some of these tables had no `plugins.` in front, such as `[autotitle]`. H7 no longer reads those, apart from `reduced` under `[motion]`.
+
+A plugin that asks a model (`autotitle`, or `thinking` with `summary = "model"`) runs your own `claude` in the background, with no tools. A call may take 60 seconds, or up to 10 minutes if the plugin asks for more. H7 sets no limit on its cost; `/usage` shows what each plugin spent, under Plugins. A plugin that uses the Model service says so in its install prompt ([Plugins](plugins.md#services-and-scopes)).
+
+## Settings for one folder
+
+A folder can have its own `.h7/config.toml`. It takes only a few settings:
+
+```toml
+[git]
+# no co-author line on commits made here
+coauthor = false
+
+[plugins]
+# the agent gets no tools from these plugins here
+disabled = ["my-plugin"]
+
+[plugins.git]
+# a plugin's settings, where it allows them per folder
+follow_pr = true
+```
+
+Of the default plugins, only `git` has settings a folder may change: `show_counts`, `show_ahead_behind`, `follow_pr` and `auto_send`. In a git repository, put the file at its root.
+
+## Claude's hooks
 
 With `[hooks] enabled = true`, each `claude` H7 starts afterwards registers
 Claude's hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
@@ -76,17 +129,22 @@ sent). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.
 
+## The co-author line
+
 Commits made in an H7 thread get the `[git] coauthor_trailer` line, once
-(amends and rebases never add it twice). H7 points the thread's git at its
+(amends and rebases never add it twice). To turn it off everywhere, set
+`coauthor = false` under `[git]`. A folder turns it off in its own
+`.h7/config.toml`, and a shell with `H7_COAUTHOR=0`. Merge commits and
+`fixup!`, `squash!` and `amend!` commits get none.
+
+H7 points the thread's git at its
 own hooks in `<home>/git-hooks` through `GIT_CONFIG_*` variables (git 2.31
 or later); nothing is written to your repositories or your git config, and
 commits from your own terminal are untouched. Each of those hooks first runs
 your repository's own hook of the same name (from its `core.hooksPath`, or
 `.git/hooks`), so husky, lefthook and pre-commit keep working. The trailer is
 added in `prepare-commit-msg`, which `git commit --no-verify` still runs.
-Merge commits and `fixup!`/`squash!` commits get none. A folder turns it off
-with `coauthor = false` under `[git]` in its `.h7/config.toml`, and a shell
-with `H7_COAUTHOR=0`. Commits made through a git library that skips hooks
+Commits made through a git library that skips hooks
 (libgit2, JGit) get no trailer, and a repository hook that itself sets
 `core.hooksPath` is not supported. Your repository's `reference-transaction`,
 `post-index-change` and `push-to-checkout` hooks do not run in a thread: git
@@ -103,111 +161,83 @@ writes it again; threads already running keep it, so restart them.
 
 ## Keys
 
-Plugins bind keys to actions. `[keys]` moves or removes them:
+Plugins bind keys to actions. `[keys]` in your H7 home's `config.toml` moves or removes them:
 
 ```toml
 [keys]
-leader = "ctrl+g"                   # default: ctrl+space
-"agents.threads" = "<leader>t"      # one key or chord
-"git.status" = ["ctrl+b", "<leader>g s"]  # several keys
-"agents.plan" = []                  # unbind
+leader = "ctrl+g"                             # default: ctrl+space
+"agents.threads" = ["ctrl+b", "<leader>t"]    # several keys
+"agents.plan" = []                            # unbind
 ```
 
-An action id is the plugin's name, a dot, and the key's description in
-lower case with each run of spaces or punctuation turned into `-`. A key
-described "Open the list" in plugin `agents` is `agents.open-the-list`. When
-two keys of one plugin get the same name, the second gets `-2`, the third `-3`.
+An action id is the plugin's name, a dot, and the action's name. The default
+plugins have two: `agents.threads` (the threads list, `ctrl+b`) and
+`agents.plan` (the plan, `ctrl+t`). Another plugin's actions are the
+`[keys.<action>]` tables in its `plugin.toml`.
 An id that names no action is ignored, so copy it with care. Quotes around
 an id are optional: `agents.threads = "<leader>t"` and a `[keys.agents]`
 table with `threads = "<leader>t"` mean the same.
 
-A chord is keys split by spaces; `<leader>` stands for the leader. A
-folder's `.h7/config.toml` `[keys]` may only unbind (`[]`); it cannot set the
-leader.
+A chord is keys split by spaces; `<leader>` stands for the leader.
 
 Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
 `ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`,
 `ctrl+down`, `ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
-Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
+Enter (also with Shift, Alt or Ctrl), Esc, Tab, Shift+Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
 Delete are taken too. Esc cancels a chord and H7 acts on Ctrl+C first, so a
 chord with Esc or Ctrl+C after its first key is never bound.
 
-On the home screen, `alt+1` to `alt+9` open a recent chat, unless an action
+On the home screen, `alt+1` to `alt+4` open a recent chat, unless an action
 is bound to that key.
 
 Idle keys, such as the screensaver's, are not actions: `[keys]` cannot move
 or unbind them. To turn the screensaver off, leave its plugin off with
 `[plugins] disabled = ["saver"]`.
+
 ## Experimental Codex sessions
 
-Codex support is experimental, and Claude Code remains the default. To use
-the installed, signed-in Codex CLI for new interactive threads, put this in
-your H7 home's `config.toml`. The top-level setting belongs before any table
-headers.
+Claude Code is the default agent. H7 can also run threads on Codex, which is
+experimental and off until you turn it on. [Agents](agents.md) explains what
+that means and which other agents there are. Install and sign in to Codex
+first: see [Install](install.md#codex-experimental).
 
 ```toml
+# new threads use Codex; leave this out to pick it per thread
 default_backend = "codex"
 
 [backends.codex]
 enabled = true
 ```
 
-With no `program`, H7 finds `codex` on your `PATH` (`codex.cmd` on Windows).
-To use another one, give its full path, on Windows as a literal TOML string
-such as `program = 'C:\tools\codex.cmd'`. A bare name is run as written,
-which on Windows misses npm's `codex.cmd`, so leave `program` out rather
-than writing `program = "codex"`.
-Install and sign in to Codex separately: see [Install](install.md#codex-experimental).
-A missing executable produces an error identifying the program and the
-configuration setting to check.
+H7 finds `codex` on your `PATH`. To use another one, add its full path under
+`[backends.codex]`, on Windows in single quotes, such as
+`program = 'C:\tools\codex.cmd'`.
 
-If `default_backend` names a backend H7 cannot use (a typo, an unknown id,
-a backend that is not enabled, a `[backends.*]` table H7 cannot read, or a
+If `default_backend` names an agent H7 cannot use (a typo, an unknown id,
+one that is not enabled, a `[backends.*]` table H7 cannot read, or a
 value that is not a string), new threads open on Claude Code instead. Each
 new thread shows a warning that names the setting to fix, and
 `server.log` records it once.
 
-To try Codex without changing the default, enable it and type
-`/backend codex --new`: H7 opens a Codex thread in the same folder and keeps
-the previous one in the threads list. `/backend codex` without `--new` lets
-Codex take over the thread you are in: your next message then sends the
-conversation so far to OpenAI. See
-[Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md#switch-backends).
+A change applies to threads you open afterwards. Existing threads keep
+their agent, also after H7 restarts. Set `default_backend = "claude"`
+(or remove it) to make new threads use Claude again. If you turn Codex off,
+you can still read its saved threads but not continue them.
 
-Open a new thread after saving the configuration. Existing threads keep
-their backend, including after H7 restarts, until you change it with `/backend`. Set `default_backend = "claude"`
-(or remove it) to make new threads use Claude again. Disabling Codex leaves
-saved Codex threads readable, but prevents starting their next process.
+- The top-level `model` and `effort` apply to Claude only. Codex uses its own defaults, and `/model` lists its models once a Codex chat has started.
+- Codex threads get no automatic title, and searching past chats does not find them.
+- A plugin that asks a model uses Claude, also in a Codex thread.
+- H7 keeps the conversation of a Codex thread itself, in a `transcript-*.json` file in the H7 home. Treat those files as private.
 
-Codex uses its own model and effort defaults. The top-level `model` and
-`effort` settings apply to Claude. `/model` lists the models Codex itself
-reports, once a Codex chat has started. H7 stores backend identity in `backend-threads.json` and the displayed
-transcript in a separate `transcript-*.json` file per thread. Claude metadata
-continues to use `threads.json`. Older versions never read the other backend
-records, so downgrading cannot resume their IDs through Claude. Treat the
-transcript files as conversation data. H7 resumes Codex using its saved thread ID.
-
-The existing approval interface works with Codex, but its modes and
-remembered rules differ from Claude's: a file-change approval can be
-remembered only for the thread or the folder holding the changed files
-(never everywhere, and not at all for `.git`, `.claude` or `.h7`), and a
-permissions escalation is never remembered. Forking Codex threads is not
-supported. Plugin-created background agents still use Claude. Plugin model calls
-made from an event or command of a Codex thread are refused, so it gets no
-automatic title. Claude history search does not index Codex transcripts.
 The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations).
 
-`default_backend` also accepts enabled Gemini, OpenCode, and custom ACP
-backend IDs from the backend registry. Existing sessions retain the executable
-they were created with. Enable checks run before sending through the server.
+## Environment variables
 
-While H7 is running, malformed or unreadable configuration edits retain the
-last valid backend settings and produce a server-log warning. Explicit changes
-in a valid configuration still apply. An invalid configuration at initial
-startup remains an error.
+Set these before H7's server starts, except `H7_COAUTHOR`:
 
-Threads whose backend is unavailable, or whose saved transcript cannot be
-read, are retained for recovery on a later restart. Their notices explain the
-failure. Newer metadata fields are preserved. Transcript snapshots are written
-before their metadata pointers, outside the session hub lock; obsolete snapshots
-are removed only after metadata is successfully saved.
+| Variable | What it does |
+| --- | --- |
+| `H7_HOME` | the H7 home to use instead of `~/.h7` |
+| `H7_COAUTHOR=0` | in a shell: no co-author line on commits made there |
+| `H7_CLAUDE_INITIALIZE=0` | H7 does not ask Claude Code for its models, so `/model` shows H7's own list |
+| `H7_PLUGIN_INDEX` | another plugin library, as a URL or a folder. In the nightly builds; not in 0.5.0. |

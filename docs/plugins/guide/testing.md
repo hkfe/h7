@@ -89,7 +89,7 @@ expect(win:Front()):toContain("screensaver")
 
 Nothing in a test reaches the network, the disk outside a temporary home, or a real program.
 
-`h:Deny(item)` declines what a user can decline at install: a service (`"net"`) or a parameter (`"fs.write"`) leaves the service out, so `GetService` fails with `h7/service_undeclared`. A scope (`"history.read"`) keeps the service, and what needs that scope fails with `h7/scope_denied` as in H7, unless another granted scope implies it. `h:Grant(item)` undoes it. History's mock is the one that checks scopes so far.
+`h:Deny(item)` declines what a user can decline at install: a service (`"net"`) or a parameter (`"fs.write"`) leaves the service out, so `GetService` fails with `h7/service_undeclared`. A scope (`"history.read"`) keeps the service, and what needs that scope fails with `h7/scope_denied` as in H7, unless another granted scope implies it. `h:Grant(item)` undoes it. Only History's scopes can be declined this way so far; for any other service, decline the whole service.
 
 ## Persistence
 
