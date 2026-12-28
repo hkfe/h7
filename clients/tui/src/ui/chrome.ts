@@ -153,6 +153,36 @@ export function fitParts(segments: Line[], room: number): Line {
   return [...clip(parts[parts.length - 1]!.part, room - 1), span("…", T3)]
 }
 
+const ERR: Style = { fg: "err" }
+
+/** `14:05`, local time. */
+function timeOfDay(ms: number): string {
+  const d = new Date(ms)
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+}
+
+/** A window's share used: dim below 80%, plain to 95%, then red. */
+function share(label: string, used: number): Span[] {
+  const pct = Math.round(Math.min(1, Math.max(0, used)) * 100)
+  return [span(`${label} `, T3), span(`${pct}%`, used >= 0.95 ? ERR : used >= 0.8 ? T2 : T3)]
+}
+
+/**
+ * The account's usage limits, as the thread's backend reports them:
+ * `5h 42% · week 18%`, or `limited · resets 14:05` while the backend
+ * refuses turns. Nothing before the backend reported any.
+ */
+export function usageSegment(app: App): Line | undefined {
+  const l = app.usageLimits
+  if (!l) return undefined
+  if (l.limited) return [span("limited", ERR), ...(l.resetsAtMs ? [span(" · resets ", T3), span(timeOfDay(l.resetsAtMs), T2)] : [])]
+  const parts: Span[][] = []
+  if (l.session !== undefined) parts.push(share("5h", l.session))
+  if (l.weekly !== undefined) parts.push(share("week", l.weekly))
+  if (parts.length === 0) return undefined
+  return parts.flatMap((p, i) => (i > 0 ? [span(PART_GAP, T4), ...p] : p))
+}
+
 /** The mode option the status line names: the one `ui.pick_mode` opens. */
 const MODE_OPTION = PICK_OPTIONS["ui.pick_mode"] ?? ""
 
@@ -162,7 +192,9 @@ const MODE_OPTION = PICK_OPTIONS["ui.pick_mode"] ?? ""
  * views (by order), then the scripts' segments, in order
  * of their keys, joined by `│`, then `update 0.5.1 ready, switches when
  * idle` while `h7 update` waits, then `◆ 2 need you ctrl+n` while threads
- * no window shows wait for an answer, then H7's own (keys from `~`, such
+ * no window shows wait for an answer, then `3 waiting on limits` while
+ * calls wait on the server's limits, then the account's usage windows
+ * (`5h 42% · week 18%`), then H7's own (keys from `~`, such
  * as `~h7.health`). When room is short the views go first, then the
  * scripts', then the count, and H7's own last.
  * Its key is H7's ctrl+n, which opens the one that has waited longest.
@@ -181,6 +213,10 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const waiting = app.needYou()
   if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])
+  // The server's limits: what waits on them (spec 10.1), then the account's usage windows.
+  if (app.serverWaits > 0) segments.push([span(`${app.serverWaits} waiting`, T2), span(" on limits", T3)])
+  const usage = usageSegment(app)
+  if (usage) segments.push(usage)
   segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
   const room = Math.max(0, columns - width(plain(left)) - 4)
   const pieces = fitParts(segments, room)
