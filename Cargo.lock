@@ -1857,6 +1857,7 @@ dependencies = [
  "h7-errors",
  "h7-identity",
  "h7-kernel",
+ "h7-plugins-host",
  "h7-plugins-runtime",
  "h7-services-api",
  "h7-services-gen",
