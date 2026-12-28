@@ -317,8 +317,9 @@ impl ThreadActor {
         })
     }
 
-    /// Sends the queue's next message, if it is not paused. One that
-    /// cannot go is put back first, and the queue pauses.
+    /// Sends the queue's next message, if it is not paused: the log says
+    /// it left the queue before the CLI gets it. One that cannot go is put
+    /// back first, and the queue pauses.
     pub(crate) async fn send_next(
         &mut self,
         ctx: &Ctx,
@@ -328,15 +329,22 @@ impl ThreadActor {
         let Some(item) = queue.take_next() else {
             return Ok(ThreadReply::Accepted);
         };
-        let reply = match self.unqueue(&item) {
-            Ok(say) => self.send_say(ctx, say, cause).await?,
-            Err(e) => ThreadReply::failed(&e),
+        let say = match self.unqueue(&item) {
+            Ok(say) => say,
+            Err(e) => {
+                self.notice(e.code(), e.to_string());
+                queue.put_back(item);
+                self.log_queue(ctx, queue).await?;
+                return Ok(ThreadReply::failed(&e));
+            }
         };
+        self.log_queue(ctx, queue.clone()).await?;
+        let reply = self.send_say(ctx, say, cause).await?;
         if let ThreadReply::Failed { code, message } = &reply {
             self.notice(*code, message.clone());
             queue.put_back(item);
+            self.log_queue(ctx, queue).await?;
         }
-        self.log_queue(ctx, queue).await?;
         Ok(reply)
     }
 
