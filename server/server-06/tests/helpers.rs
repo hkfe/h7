@@ -217,7 +217,7 @@ async fn a_backend_that_answers_no_helper_calls_says_so() {
 async fn a_failed_call_is_coded_and_what_it_used_is_still_charged() {
     let w = world(fake_asker(Says::Fail(used(3, 0))), queue());
     let err = complete(&w, &ask(None, None)).await.unwrap_err();
-    assert_eq!(err.code, "h7/helper_failed");
+    assert_eq!(err.code, "h7/backend_helper_failed");
     assert!(err.message.contains("overloaded"), "{}", err.message);
     assert!(!err.next.is_empty(), "a next step from the registry");
     assert_eq!(tokens_used(&w).await, Some(3));
