@@ -222,8 +222,18 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     interrupt: async (address) => {
       await thread(address).interrupt({})
     },
-    // 0.6 queues sends on the server and has no edit or move.
-    queue: unbound("editing the send queue"),
+    // thread.queue_*: each names the rev this window saw. A whole message
+    // is in the tree (Thread.queued), so SdkServer answers `get` itself.
+    queue: async (address, item, rev, op) => {
+      const th = thread(address)
+      const at = { id: item, rev: BigInt(rev) }
+      if (op.kind === "edit") await th.queueEdit({ ...at, text: op.text })
+      else if (op.kind === "withdraw") await th.queueWithdraw(at)
+      else if (op.kind === "move") await th.queueMove({ ...at, to: op.to })
+      else if (op.kind === "send_now") await th.queueSendNow(at)
+      else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
+      return {}
+    },
     control: async (address, what, value) => {
       const th = thread(address)
       if (what === "model") await th.setModel({ model: value })

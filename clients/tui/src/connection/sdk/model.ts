@@ -2,9 +2,11 @@
 // 12's contract with Plan 9) as the TUI's model types. A property a node
 // does not have yet reads as empty.
 
+import { fromBinary } from "@bufbuild/protobuf"
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
+import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
-import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../model"
+import type { Agent, AgentState, Level, Queued, SessionInfo, UiPiece } from "../../model"
 import type { ThreadUsage } from "../port"
 import type { LogRecord } from "./types"
 
@@ -41,7 +43,35 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number): S
   const since = num(p.get("updated_ms"))
   if (since) info.since_ms = since
   if (status === "idle" || status === "dormant") info.dormant = status === "dormant"
+  const queued = queuedOf(node)
+  if (queued.length > 0) info.queued = queued
   return info
+}
+
+/**
+ * A Thread's send queue (tree 1.2 `queued`, first first). While the queue
+ * is paused (`queue_paused`: after an interrupt, a failed turn or a
+ * restart) every message waits for a send now. An item that cannot be
+ * read is left out.
+ */
+export function queuedOf(node: ReplicaNode): Queued[] {
+  const list = node.props.get("queued")
+  if (!Array.isArray(list)) return []
+  const waits = node.props.get("queue_paused") === true
+  const out: Queued[] = []
+  for (const raw of list as readonly Prop[]) {
+    if (!(raw instanceof Uint8Array)) continue
+    try {
+      const m = fromBinary(QueuedMessageSchema, raw)
+      const q: Queued = { id: m.id, rev: Number(m.rev), text: m.text }
+      if (m.images > 0) q.images = m.images
+      if (waits) q.waits = true
+      out.push(q)
+    } catch {
+      // Not a QueuedMessage: a newer server's shape this window cannot read.
+    }
+  }
+  return out
 }
 
 /** A u64 property as a number; none when unset. */

@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
+import { create, toBinary } from "@bufbuild/protobuf"
 import { H7Error } from "@h7/client"
+import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
@@ -469,4 +471,39 @@ test("notice.clear with no notice the server can clear clears nothing", async ()
   await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
   expect(await server.request({ type: "notice.clear" })).toEqual({ cleared: false })
   expect(calls).toEqual([])
+
+const queuedMessage = (id: string, rev: bigint, text: string, images = 0) => toBinary(QueuedMessageSchema, create(QueuedMessageSchema, { id, rev, text, images }))
+
+test("Thread.queued is the session's queue; a refused change says whether the message went", async () => {
+  let refuse = false
+  const { gw, server, sessions } = await setup({
+    ports: (p) => {
+      p.queue = async () => {
+        if (refuse) throw new H7Error("h7/thread_queue_changed", "queued message was sent, withdrawn or changed since")
+        return {}
+      }
+    },
+  })
+  gw.set(T1, "Thread", "queue_paused", true, T1)
+  gw.set(T1, "Thread", "queued", [queuedMessage("q1", 2n, "first", 1), queuedMessage("q3", 1n, "second"), new Uint8Array([0xff])], T1)
+  await waitFor(() => (sessions.at(-1)?.sessions[0]?.queued?.length ?? 0) === 2, "the queue")
+  // Paused: each waits for a send now. Bytes that are no QueuedMessage are left out.
+  expect(sessions.at(-1)!.sessions[0]!.queued).toEqual([
+    { id: "q1", rev: 2, text: "first", images: 1, waits: true },
+    { id: "q3", rev: 1, text: "second", waits: true },
+  ])
+  expect(await server.request({ type: "session.queue", session_id: T1, item: "q1", rev: 2, op: { kind: "get" } })).toEqual({ rev: 2, text: "first" })
+  expect(await server.request({ type: "session.queue", session_id: T1, item: "q1", rev: 2, op: { kind: "withdraw" } })).toEqual({})
+  refuse = true
+  // (item, still queued?) -> the App's code
+  const cases = [
+    ["q1", "bad_request"],
+    ["q9", "not_found"],
+  ] as const
+  for (const [item, code] of cases) {
+    const e = await server.request({ type: "session.queue", session_id: T1, item, rev: 1, op: { kind: "edit", text: "x" } }).catch((x) => x)
+    expect((e as ServerError).code).toBe(code)
+  }
+  const gone = await server.request({ type: "session.queue", session_id: T1, item: "q9", rev: 1, op: { kind: "get" } }).catch((x) => x)
+  expect((gone as ServerError).code).toBe("not_found")
 })
