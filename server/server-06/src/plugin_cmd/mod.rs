@@ -1,10 +1,12 @@
 //! `h7-server plugin ...`: the plugin author's commands on this H7's plugin
 //! host (spec 12), with no server running.
 //!
-//!     h7-server plugin check [--json] [--strict] [dir...]
-//!     h7-server plugin pack [dir] [--out <dir>] [--json]
-//!     h7-server plugin publish [dir] --dry-run [--out <dir>]
-//!     h7-server plugin new <name> [--dir <parent>]
+//! ```text
+//! h7-server plugin check [--json] [--strict] [dir...]
+//! h7-server plugin pack [dir] [--out <dir>] [--json]
+//! h7-server plugin publish [dir] --dry-run [--out <dir>]
+//! h7-server plugin new <name> [--dir <parent>]
+//! ```
 //!
 //! `check` is the manifest, layout, lint and docs check of
 //! `h7_plugins_host::manifest::check_dir`, plus whether this H7 can start
