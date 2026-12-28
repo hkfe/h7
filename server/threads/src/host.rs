@@ -163,6 +163,7 @@ impl EngineFactory for CliFactory {
         let detected = self.detected.clone();
         let start = start.clone();
         Box::pin(async move {
+            let start = backend.prepare(start).await;
             detected
                 .get_or_try_init(|| detect(backend.as_ref(), &start))
                 .await
