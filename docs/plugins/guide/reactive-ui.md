@@ -144,6 +144,8 @@ UI:Words("playful", { Label = "Playful", Words = { "Pondering", "Scheming" } })
 
 `UI:SetPanel(id, { Title, Elements })` is the short form for a simple screen of text, lists, tables, progress, forms and command buttons, set whole on every change. Use a mount for anything live or interactive.
 
+A panel shows as a listed screen mount with the Id `panel.<id>`: a stack of the matching components, each keyed by its element Id. A button runs its command with its `Args` when pressed. Mount Ids that start with `panel.` are kept for panels.
+
 ## Limits
 
 - A plugin has at most 64 mounts, 16 accents and 32 panels.

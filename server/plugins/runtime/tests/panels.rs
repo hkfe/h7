@@ -1,14 +1,16 @@
 //! Plugin panels (spec 9.6): `UI:SetPanel` and `UI:RemovePanel` in the VM.
+//! A panel goes out as a listed screen mount `panel.<id>`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
 
 use h7_plugins_runtime::bridge;
-use h7_plugins_runtime::outbox::{Outbox, Outgoing, PanelOut};
+use h7_plugins_runtime::future;
+use h7_plugins_runtime::outbox::{MountOut, Outbox, Outgoing};
 use h7_plugins_runtime::rt::{Budgets, Entry, Vm, VmConfig};
-use h7_plugins_runtime::{future, ui};
-use h7_services_api::pb::plugins::{PanelElement, PanelElementKind, PanelItem, PanelRow};
+use h7_plugins_runtime::ui::{self, Acted};
+use h7_services_api::pb::plugins::{UiComponent, UiItem, UiNode, UiRow, UiShow, UiSlot};
 
 fn vm() -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
     let locals: Vec<(&'static str, bridge::LocalFn)> = vec![
@@ -24,12 +26,12 @@ fn vm() -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
         future::install(lua)
     })
     .unwrap();
-    // Every test's plugin has the command `sync`.
+    // Every test's plugin has the command `sync`; it keeps what it got.
     load(
         &mut vm,
         r#"
         UI = h7:GetService("UI")
-        h7:GetService("Input"):Command("sync", function() end)
+        h7:GetService("Input"):Command("sync", function(inv) Got = inv end)
     "#,
     );
     (vm, rx)
@@ -39,15 +41,21 @@ fn load(vm: &mut Vm, src: &str) {
     vm.run(Entry::Load, |lua| lua.load(src).exec()).unwrap();
 }
 
-/// Every panel item posted so far: (id, panel).
-fn panels(rx: &mut tokio::sync::mpsc::Receiver<Outgoing>) -> Vec<(String, Option<PanelOut>)> {
+/// Every panel posted so far, as its mount: (panel id, mount).
+fn panels(rx: &mut tokio::sync::mpsc::Receiver<Outgoing>) -> Vec<(String, Option<MountOut>)> {
     let mut out = Vec::new();
     while let Ok(o) = rx.try_recv() {
-        if let Outgoing::Panel { id, panel } = o {
-            out.push((id, panel.map(|p| *p)));
+        if let Outgoing::Mount { id, mount } = o {
+            let id = id.strip_prefix(ui::PANEL_PREFIX).expect("a panel's mount");
+            out.push((id.to_string(), mount.map(|m| *m)));
         }
     }
     out
+}
+
+/// The element nodes of a panel's mount (the root's children).
+fn elements(m: &MountOut) -> &[UiNode] {
+    &m.nodes[1..]
 }
 
 /// One element of every kind, each with all its fields set.
@@ -62,66 +70,159 @@ const EVERY_KIND: &str = r#"
     } })
 "#;
 
-fn element(id: &str, kind: PanelElementKind) -> PanelElement {
-    PanelElement {
-        id: id.into(),
-        kind: kind as i32,
-        ..PanelElement::default()
+/// Element node `i` of a panel's mount.
+fn node(i: usize, key: &str, component: UiComponent) -> UiNode {
+    UiNode {
+        path: i.to_string(),
+        depth: 1,
+        component: component as i32,
+        key: key.into(),
+        ..UiNode::default()
     }
 }
 
 #[test]
-fn set_panel_sends_the_panel_with_every_kind_built() {
+fn set_panel_sends_a_listed_screen_mount_with_every_kind_built() {
     let (mut vm, mut rx) = vm();
     load(&mut vm, EVERY_KIND);
     let got = panels(&mut rx);
-    let want = PanelOut {
+    let item = |id: &str, label: &str, detail: &str| UiItem {
+        id: id.into(),
+        label: label.into(),
+        detail: detail.into(),
+        ..UiItem::default()
+    };
+    let want = MountOut {
+        slot: UiSlot::Screen,
+        show: UiShow::Listed,
         title: "Sync".into(),
-        elements: vec![
-            PanelElement {
+        order: 0.0,
+        target: String::new(),
+        at: 0,
+        nodes: vec![
+            UiNode {
+                component: UiComponent::Stack as i32,
+                ..UiNode::default()
+            },
+            UiNode {
                 text: "up to date".into(),
                 tone: "ok".into(),
-                ..element("t", PanelElementKind::Text)
+                ..node(0, "t", UiComponent::Text)
             },
-            PanelElement {
-                items: vec![
-                    PanelItem {
-                        label: "a".into(),
-                        detail: "1".into(),
-                    },
-                    PanelItem {
-                        label: "b".into(),
-                        detail: String::new(),
-                    },
-                ],
-                ..element("l", PanelElementKind::List)
+            UiNode {
+                items: vec![item("1", "a", "1"), item("2", "b", "")],
+                ..node(1, "l", UiComponent::List)
             },
-            PanelElement {
+            UiNode {
                 columns: vec!["file".into(), "state".into()],
-                rows: vec![PanelRow {
+                rows: vec![UiRow {
                     cells: vec!["x.rs".into(), "new".into()],
                 }],
-                ..element("g", PanelElementKind::Table)
+                ..node(2, "g", UiComponent::Table)
             },
-            PanelElement {
+            UiNode {
                 label: "copy".into(),
                 value: 0.5,
                 detail: "3 of 6".into(),
-                ..element("p", PanelElementKind::Progress)
+                ..node(3, "p", UiComponent::Progress)
             },
-            PanelElement {
+            UiNode {
                 options: vec!["sync.interval".into()],
-                ..element("f", PanelElementKind::Form)
+                ..node(4, "f", UiComponent::Form)
             },
-            PanelElement {
-                label: "Sync now".into(),
-                command: "sync".into(),
-                args: "--all".into(),
-                ..element("b", PanelElementKind::Button)
+            UiNode {
+                text: "Sync now".into(),
+                events: vec!["press".into()],
+                ..node(5, "b", UiComponent::Button)
             },
         ],
     };
     assert_eq!(got, vec![("status".to_string(), Some(want))]);
+}
+
+/// Presses `path` of panel `id`'s mount from thread `thread`.
+fn press(vm: &mut Vm, id: &str, path: &str, kind: &str) -> Acted {
+    let mount = format!("{}{id}", ui::PANEL_PREFIX);
+    let (path, kind) = (path.to_string(), kind.to_string());
+    vm.run(Entry::Event, move |lua| {
+        ui::act(lua, &mount, &path, &kind, "", Some("h7://local/t1"))
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_press_on_a_panel_button_runs_its_command_with_its_args_and_thread() {
+    let (mut vm, mut rx) = vm();
+    load(&mut vm, EVERY_KIND);
+    panels(&mut rx);
+    assert_eq!(press(&mut vm, "status", "5", "press"), Acted::Ran);
+    let got: (String, String) = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return Got.Args, Got.Thread").eval()
+        })
+        .unwrap();
+    assert_eq!(got, ("--all".to_string(), "h7://local/t1".to_string()));
+}
+
+#[test]
+fn a_panel_answers_only_a_press_on_a_button() {
+    let (mut vm, mut rx) = vm();
+    load(&mut vm, EVERY_KIND);
+    panels(&mut rx);
+    for (id, path, kind) in [
+        ("status", "0", "press"),
+        ("status", "4", "submit"),
+        ("status", "5", "toggle"),
+        ("status", "6", "press"),
+        ("status", "05", "press"),
+        ("status", "", "press"),
+        ("other", "5", "press"),
+    ] {
+        assert_eq!(
+            press(&mut vm, id, path, kind),
+            Acted::Unknown,
+            "{id} {path} {kind}"
+        );
+    }
+}
+
+#[test]
+fn a_panel_button_whose_command_went_is_unknown() {
+    let (mut vm, mut rx) = vm();
+    load(&mut vm, EVERY_KIND);
+    panels(&mut rx);
+    vm.run(Entry::Event, |lua| Ok(ui::clear(lua))).unwrap();
+    assert_eq!(press(&mut vm, "status", "5", "press"), Acted::Unknown);
+}
+
+#[test]
+fn a_mount_id_that_starts_like_a_panel_is_refused() {
+    let (mut vm, _rx) = vm();
+    let err = vm
+        .run(Entry::Load, |lua| {
+            lua.load(
+                r#"UI:Mount({ Id = "panel.x", Slot = "sidebar", Render = function() return UI.Text({ Text = "x" }) end })"#,
+            )
+            .exec()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+}
+
+#[test]
+fn a_panel_id_too_long_for_its_mount_id_is_refused() {
+    let (mut vm, mut rx) = vm();
+    let id = "x".repeat(ui::MAX_PANEL_ID + 1);
+    let err = vm
+        .run(Entry::Load, move |lua| {
+            lua.load(format!(
+                r#"UI:SetPanel("{id}", {{ Title = "P", Elements = {{}} }})"#
+            ))
+            .exec()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    assert!(panels(&mut rx).is_empty());
 }
 
 #[test]
@@ -133,7 +234,7 @@ fn a_text_element_without_a_tone_is_normal() {
     );
     let got = panels(&mut rx);
     let panel = got[0].1.as_ref().unwrap();
-    assert_eq!(panel.elements[0].tone, "normal");
+    assert_eq!(elements(panel)[0].tone, "normal");
 }
 
 #[test]
@@ -158,8 +259,8 @@ fn a_changed_panel_is_sent_whole() {
     load(&mut vm, &set("two"));
     let got = panels(&mut rx);
     let panel = got[0].1.as_ref().unwrap();
-    assert_eq!(panel.elements.len(), 2);
-    assert_eq!(panel.elements[1].text, "two");
+    assert_eq!(elements(panel).len(), 2);
+    assert_eq!(elements(panel)[1].text, "two");
 }
 
 #[test]

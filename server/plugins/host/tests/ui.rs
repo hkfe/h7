@@ -1,6 +1,6 @@
 //! Plugin UI in the state tree (spec 9.6): the write limit and the
 //! plugin's own address ([`UiWriter`]), and a plugin actor's mounts,
-//! accents and `plugin.ui_event` over a fake sink.
+//! accents, panels and `plugin.ui_event` over a fake sink.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -290,4 +290,60 @@ async fn a_parked_plugin_removes_its_mounts_and_accents() {
             .until(|w| w.contains(&UiWrite::Remove(gone.clone())).then_some(()))
             .await;
     }
+}
+
+/// The props of the latest write of the `panel` plugin's panel `status`.
+fn status_panel(writes: &[UiWrite]) -> Option<Vec<(&'static str, Value)>> {
+    let at = addr("panel").child("ui", "panel.status").unwrap();
+    writes.iter().rev().find_map(|w| match w {
+        UiWrite::Set(a, props) if *a == at => Some(props.clone()),
+        _ => None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panel_lands_as_a_listed_screen_mount() {
+    let fx = start(&["panel"]);
+    fx.kernel.ensure(&addr("panel")).await.unwrap();
+    let props = fx.ui.until(status_panel).await;
+    let prop = |name: &str| {
+        props
+            .iter()
+            .find(|(p, _)| *p == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(prop("slot"), Some(Value::I64(UiSlot::Screen as i64)));
+    assert_eq!(prop("show"), Some(Value::I64(UiShow::Listed as i64)));
+    assert_eq!(prop("title"), Some(Value::Str("Sync".into())));
+    let Some(Value::List(nodes)) = prop("nodes") else {
+        panic!("{props:?}")
+    };
+    let keys: Vec<String> = nodes
+        .iter()
+        .map(|n| match n {
+            Value::Bytes(b) => UiNode::decode(b.as_ref()).unwrap().key,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(keys, ["", "state", "now"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_on_a_panel_button_runs_its_command() {
+    let fx = start(&["panel"]);
+    fx.kernel.ensure(&addr("panel")).await.unwrap();
+    fx.ui.until(status_panel).await;
+    let reply = support::call(
+        &fx.kernel,
+        addr("panel").to_string().as_str(),
+        ui_event("panel.status", "1", "press"),
+    )
+    .await;
+    let Some(reply::Result::Ok(ok)) = reply.result else {
+        panic!("{reply:?}")
+    };
+    assert!(UiEventReply::decode(ok.as_slice()).unwrap().handled);
+    // The button's command `hide` removes the panel.
+    let gone = UiWrite::Remove(addr("panel").child("ui", "panel.status").unwrap());
+    fx.ui.until(|w| w.contains(&gone).then_some(())).await;
 }

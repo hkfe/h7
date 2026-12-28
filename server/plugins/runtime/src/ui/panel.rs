@@ -3,22 +3,170 @@
 //!
 //! A panel is a title and a list of elements of six fixed kinds. The
 //! plugin sets the whole panel again on every change; the differ here
-//! keeps the last panel sent for each id and posts
-//! [`Outgoing::Panel`] only when the new one differs. Every check runs in
-//! Rust, before anything is posted, and a refused panel is an
-//! `h7/bad_argument` that names the element and field at fault.
+//! keeps the last panel sent for each id and posts it only when the new
+//! one differs. Every check runs in Rust, before anything is posted, and
+//! a refused panel is an `h7/bad_argument` that names the element and
+//! field at fault.
+//!
+//! A panel goes out as a listed screen mount ([`Outgoing::Mount`]) with
+//! the id [`PANEL_PREFIX`]`<id>`, so clients draw it as they draw any
+//! mount: a Stack whose children are the elements, in order, each keyed
+//! by its element Id. A button answers `press` by running its command
+//! with its Args ([`press`]); a form opens the settings it names.
 //!
 //! Fields are read raw (no metamethods): no Lua runs while a panel is
 //! checked, so no borrow of the UI state can be held across Lua.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use h7_services_api::pb::plugins::{PanelElement, PanelElementKind, PanelItem, PanelRow};
+use h7_services_api::pb::plugins::{
+    PanelElement, PanelElementKind, PanelItem, PanelRow, UiComponent, UiItem, UiNode, UiRow,
+    UiShow, UiSlot,
+};
 use mlua::{Lua, Table, Value};
 
-use super::{MAX_NAME, MAX_TITLE, Ui, ensure, valid_id};
+use super::{Acted, MAX_NAME, MAX_TITLE, Ui, Which, ensure, invoke, state, valid_id};
 use crate::error::bad_argument;
-use crate::outbox::{Outbox, Outgoing, PanelOut};
+use crate::outbox::{MountOut, Outbox, Outgoing};
+
+/// What a panel's mount id starts with: panel `x` is the mount
+/// `panel.x`. `UI:Mount` refuses ids that start with it.
+pub const PANEL_PREFIX: &str = "panel.";
+
+/// The longest panel id, in bytes: its mount id is one address segment
+/// of at most 128 bytes.
+pub const MAX_PANEL_ID: usize = 128 - PANEL_PREFIX.len();
+
+/// A panel as `UI:SetPanel` set it: its title and its elements, checked
+/// and built into the schema's `PanelElement`s.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct PanelOut {
+    pub title: String,
+    pub elements: Vec<PanelElement>,
+}
+
+/// The mount id of panel `id`.
+fn mount_id(id: &str) -> String {
+    format!("{PANEL_PREFIX}{id}")
+}
+
+/// Panel `p` as a listed screen mount: a Stack whose children are its
+/// elements, in order.
+fn mount_of(p: &PanelOut) -> MountOut {
+    let mut nodes = Vec::with_capacity(p.elements.len() + 1);
+    nodes.push(UiNode {
+        component: UiComponent::Stack as i32,
+        ..UiNode::default()
+    });
+    for (i, e) in p.elements.iter().enumerate() {
+        let mut n = UiNode {
+            path: i.to_string(),
+            depth: 1,
+            key: e.id.clone(),
+            ..UiNode::default()
+        };
+        let component = match PanelElementKind::try_from(e.kind) {
+            Ok(PanelElementKind::Text) => {
+                n.text = e.text.clone();
+                n.tone = e.tone.clone();
+                UiComponent::Text
+            }
+            Ok(PanelElementKind::List) => {
+                n.items = e
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(j, item)| UiItem {
+                        id: (j + 1).to_string(),
+                        label: item.label.clone(),
+                        detail: item.detail.clone(),
+                        ..UiItem::default()
+                    })
+                    .collect();
+                UiComponent::List
+            }
+            Ok(PanelElementKind::Table) => {
+                n.columns = e.columns.clone();
+                n.rows = e
+                    .rows
+                    .iter()
+                    .map(|r| UiRow {
+                        cells: r.cells.clone(),
+                    })
+                    .collect();
+                UiComponent::Table
+            }
+            Ok(PanelElementKind::Progress) => {
+                n.value = e.value;
+                n.label = e.label.clone();
+                n.detail = e.detail.clone();
+                UiComponent::Progress
+            }
+            Ok(PanelElementKind::Form) => {
+                n.options = e.options.clone();
+                UiComponent::Form
+            }
+            Ok(PanelElementKind::Button) => {
+                n.text = e.label.clone();
+                n.events = vec!["press".into()];
+                UiComponent::Button
+            }
+            // Never built: `Build::element` makes only the kinds above.
+            Ok(PanelElementKind::Unspecified) | Err(_) => UiComponent::Text,
+        };
+        n.component = component as i32;
+        nodes.push(n);
+    }
+    MountOut {
+        slot: UiSlot::Screen,
+        show: UiShow::Listed,
+        title: p.title.clone(),
+        order: 0.0,
+        target: String::new(),
+        at: 0,
+        nodes,
+    }
+}
+
+/// A client's event on panel `id`'s mount (`plugin.ui_event`): a press
+/// on a button (its path is its element's index) runs the button's
+/// command with its Args and `thread`. Anything else is unknown.
+pub(super) fn press(
+    lua: &Lua,
+    id: &str,
+    path: &str,
+    kind: &str,
+    thread: Option<&str>,
+) -> mlua::Result<Acted> {
+    let Some(ui) = state(lua) else {
+        return Ok(Acted::Unknown);
+    };
+    let button = {
+        let panels = ui.panels.borrow();
+        let element = path
+            .parse::<usize>()
+            .ok()
+            .filter(|i| i.to_string() == path)
+            .and_then(|i| panels.get(id)?.elements.get(i));
+        match element {
+            Some(e) if kind == "press" && e.kind == PanelElementKind::Button as i32 => {
+                Some((e.command.clone(), e.args.clone()))
+            }
+            _ => None,
+        }
+    };
+    let Some((command, args)) = button else {
+        return Ok(Acted::Unknown);
+    };
+    // No borrow is held while the handler runs.
+    Ok(
+        if invoke(lua, Which::Commands, &command, Some(&args), thread)? {
+            Acted::Ran
+        } else {
+            Acted::Unknown
+        },
+    )
+}
 
 /// How many panels one VM may show at once (a replaced id counts once).
 pub const MAX_PANELS: usize = 32;
@@ -89,8 +237,8 @@ fn refused(message: impl std::fmt::Display) -> mlua::Error {
     bad_argument(format!("UI:SetPanel: {message}"))
 }
 
-/// A panel id: one address segment, as the panel becomes
-/// `plugin/<name>/panel/<id>`.
+/// A panel id: one address segment of at most [`MAX_PANEL_ID`] bytes,
+/// as the panel becomes the mount `plugin/<name>/ui/panel.<id>`.
 fn panel_id(id: Value, method: &str) -> mlua::Result<String> {
     let id = match id {
         Value::String(s) => s.to_str()?.to_string(),
@@ -101,9 +249,9 @@ fn panel_id(id: Value, method: &str) -> mlua::Result<String> {
             )));
         }
     };
-    if !valid_id(&id) || id == "." || id == ".." {
+    if !valid_id(&id) || id == "." || id == ".." || id.len() > MAX_PANEL_ID {
         return Err(bad_argument(format!(
-            "UI:{method}: the id is one address segment (A-Z a-z 0-9 - _ . ~), got {id:?}"
+            "UI:{method}: the id is one address segment (A-Z a-z 0-9 - _ . ~) of at most {MAX_PANEL_ID} bytes, got {id:?}"
         )));
     }
     Ok(id)
@@ -132,9 +280,9 @@ pub(super) fn set(lua: &Lua, id: Value, panel: Value) -> mlua::Result<()> {
     }
     Outbox::post(
         lua,
-        Outgoing::Panel {
-            id: id.clone(),
-            panel: Some(Box::new(panel.clone())),
+        Outgoing::Mount {
+            id: mount_id(&id),
+            mount: Some(Box::new(mount_of(&panel))),
         },
     )?;
     ui.panels.borrow_mut().insert(id, panel);
@@ -151,9 +299,9 @@ pub(super) fn remove(lua: &Lua, id: Value) -> mlua::Result<()> {
     }
     Outbox::post(
         lua,
-        Outgoing::Panel {
-            id: id.clone(),
-            panel: None,
+        Outgoing::Mount {
+            id: mount_id(&id),
+            mount: None,
         },
     )?;
     ui.panels.borrow_mut().remove(&id);

@@ -18,7 +18,7 @@ use h7_kernel::{
 };
 use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
 use h7_plugins_runtime::faults::{Level, Stopped, Verdict};
-use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox, PanelOut};
+use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox};
 use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
 };
@@ -28,7 +28,7 @@ use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
     UiEventReply, UiEventRequest,
 };
-use h7_services_api::pb::plugins::{PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
 
@@ -111,20 +111,10 @@ pub enum Wake {
     Renew,
     /// The host changed some `Settings` values: fire `Settings.Changed`.
     Settings,
-    /// The plugin set (`panel` Some) or removed (None) its panel `id`
-    /// (spec 9.6): the actor writes `plugins.panel_set` or
-    /// `plugins.panel_removed` to the plugin's own log. `seq` numbers the
-    /// pump's panel wakes in the order the VM sent them: wake letters
-    /// are separate timers and may arrive out of order, so one older than
-    /// the last written for its id is dropped.
-    Panel {
-        id: String,
-        seq: u64,
-        panel: Option<Box<PanelOut>>,
-    },
-    /// A mount or accent changed (spec 9.6). `seq` numbers the pump's UI
-    /// wakes as `Panel`'s does; the incarnation's `UiWriter` drops an
-    /// older one.
+    /// A mount (a panel's among them) or an accent changed (spec 9.6).
+    /// `seq` numbers the pump's UI wakes in the order the VM sent them:
+    /// wake letters are separate timers and may arrive out of order, so
+    /// the incarnation's `UiWriter` drops an older one.
     Ui { seq: u64, change: UiChange },
     /// Writes that waited for the plugin's UI write limit may go now.
     UiFlush,
@@ -185,8 +175,6 @@ struct Live {
     answers: Answers,
     uses: Uses,
     frame_armed: bool,
-    /// The `seq` of the last panel wake written, by panel id.
-    panels: BTreeMap<String, u64>,
     /// The incarnation's mounts and accents in the state tree.
     ui: UiWriter,
     /// A `UiFlush` wake is set.
@@ -444,7 +432,6 @@ impl PluginActor {
             books: self.shared.books.clone(),
             name: self.name.clone(),
             inc: self.inc,
-            panels: 0,
             ui: 0,
         });
         self.live = Some(Live {
@@ -455,7 +442,6 @@ impl PluginActor {
             answers,
             uses,
             frame_armed: false,
-            panels: BTreeMap::new(),
             ui: UiWriter::new(ctx.addr().clone(), Arc::clone(&self.shared.ui)),
             ui_armed: false,
         });
@@ -541,7 +527,6 @@ impl PluginActor {
                     })
                     .await;
                 }
-                Wake::Panel { id, seq, panel } => self.panel(ctx, id, seq, panel).await?,
                 Wake::Ui { seq, change } => {
                     if let Some(l) = self.live.as_mut() {
                         l.ui.offer(seq, change);
@@ -664,50 +649,6 @@ impl PluginActor {
         }
     }
 
-    /// Writes a panel change to the plugin's own log, where the plugin
-    /// deriver makes it the `Panel` node at `plugin/<name>/panel/<id>`.
-    ///
-    /// Warden scoping by construction (spec 9.6): the entry goes to this
-    /// actor's own log, and the deriver only shapes nodes under the log's
-    /// own plugin address, so a plugin can only ever write its own
-    /// `plugin/<name>/panel/**`. The VM never names the plugin: `name` is
-    /// the actor's.
-    async fn panel(
-        &mut self,
-        ctx: &Ctx,
-        id: String,
-        seq: u64,
-        panel: Option<Box<PanelOut>>,
-    ) -> Result<(), ActorFault> {
-        let Some(live) = self.live.as_mut() else {
-            return Ok(());
-        };
-        if live.panels.get(&id).is_some_and(|last| *last >= seq) {
-            return Ok(());
-        }
-        live.panels.insert(id.clone(), seq);
-        let e = match panel {
-            Some(p) => {
-                let PanelOut { title, elements } = *p;
-                let ev = PanelSetEvent {
-                    name: self.name.clone(),
-                    id,
-                    title,
-                    elements,
-                };
-                self.entry(ctx, "plugins.panel_set", ev.encode_to_vec())
-            }
-            None => {
-                let ev = PanelRemovedEvent {
-                    name: self.name.clone(),
-                    id,
-                };
-                self.entry(ctx, "plugins.panel_removed", ev.encode_to_vec())
-            }
-        };
-        self.append(ctx, e).await
-    }
-
     /// Writes the plugin's waiting UI changes as far as its write limit
     /// allows, and sets a `UiFlush` wake for the rest.
     fn write_ui(&mut self, ctx: &Ctx) {
@@ -733,9 +674,10 @@ impl PluginActor {
     ///
     /// `command` runs a handler of this plugin's VM only: a caller
     /// addresses `plugin/<name>`, so a panel's button (spec 9.6), which
-    /// clients send as this same call to the panel owner's address, can
-    /// only ever run the owner's own commands. `UI:SetPanel` already
-    /// refuses a button whose command the VM has not registered.
+    /// clients press as a `ui_event` on the panel's mount at the panel
+    /// owner's address, can only ever run the owner's own commands.
+    /// `UI:SetPanel` already refuses a button whose command the VM has
+    /// not registered.
     async fn serve_call(&mut self, ctx: &Ctx, letter: Letter, faults: &mut Vec<Fault>) {
         let call = bytes_of::<Call>(&letter.payload).and_then(|b| Call::decode(b.as_slice()).ok());
         let Some(Call {
@@ -797,7 +739,14 @@ impl PluginActor {
                     let (mount, path, kind) = (r.mount.clone(), r.path.clone(), r.kind.clone());
                     let acted = self
                         .job(faults, Entry::Key, move |lua| {
-                            ui::act(lua, &r.mount, &r.path, &r.kind, &r.value)
+                            ui::act(
+                                lua,
+                                &r.mount,
+                                &r.path,
+                                &r.kind,
+                                &r.value,
+                                r.thread.as_deref(),
+                            )
                         })
                         .await;
                     match (handler_failed(faults), acted) {
