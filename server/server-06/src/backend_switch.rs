@@ -8,6 +8,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use h7_services_api::pb::backends as b;
+
 /// The backend that is always on.
 pub const ALWAYS_ON: &str = "claude";
 
@@ -57,5 +59,14 @@ impl Switches {
     /// Why `id` is off, for the person: 0.5's words.
     pub fn off_reason(id: &str) -> String {
         format!("experimental: set enabled = true under [backends.{id}] in config.toml")
+    }
+
+    /// Fills in a `backends.list` entry's `enabled`, `experimental` and
+    /// `why`, as 0.5's backend list did.
+    pub fn mark(&self, info: &mut b::BackendInfo) {
+        let on = self.enabled(&info.id);
+        info.enabled = Some(on);
+        info.experimental = Some(info.id != ALWAYS_ON);
+        info.why = (!on).then(|| Switches::off_reason(&info.id));
     }
 }
