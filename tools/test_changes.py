@@ -27,16 +27,19 @@ def pushed(files, ref="refs/heads/staging"):
     return runs(files, event="push", ref=ref, diffed=True)
 
 
-def legs(files, event="pull_request", labels=(), base="", head="", ref="", diffed=False):
-    """The legs the plan runs (windows, macos, python_windows)."""
-    result = changes.plan(event, files, labels, ref, (), (), base, head, diffed=diffed)
+def legs(files, event="pull_request", labels=(), base="", head="", ref="", diffed=False, patch="", unpatched=(),
+         root=None):
+    """The legs the plan runs (windows, macos, python_windows), with the
+    platform reasons worked out as the `plan` command does."""
+    platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
+    result = changes.plan(event, files, labels, ref, (), (), base, head, diffed=diffed, platform=platform)
     return {key for key in changes.LEGS if result[key]}
 
 
 def hint(files, labels=(), patch="", unpatched=(), root=None, event="pull_request"):
-    """The plan's platform notice, worked out as the `plan` command does."""
+    """The plan's macOS notice, worked out as the `plan` command does."""
     platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
-    result = changes.plan(event, files, labels, "", (), ())
+    result = changes.plan(event, files, labels, "", (), (), platform=platform)
     return changes.platform_hint(result, event, platform)
 
 
@@ -473,14 +476,23 @@ class LegsTest(unittest.TestCase):
     def test_a_pull_request_runs_rust_on_linux_only(self):
         for files in [
             ["server/threads/src/rules.rs"],
-            ["server/wire/src/transport/windows/pipe.rs"],
-            ["rust-toolchain.toml", ".cargo/config.toml", "server/server-06/build.rs"],
             ["Cargo.lock"],
             [".github/workflows/ci.yml"],
         ]:
             with self.subTest(files=files):
                 self.assertIn("rust", runs(files))
                 self.assertEqual(legs(files) - {"python_windows"}, set())
+
+    def test_platform_changes_run_windows_but_not_macos(self):
+        for files, patch in [
+            (["server/wire/src/transport/windows/pipe.rs"], ""),
+            (["server/threads/src/home.rs"], "@@ -1 +1 @@\n+#[cfg(windows)]\n"),
+            (["rust-toolchain.toml"], ""),
+            (["server/server-06/build.rs"], ""),
+            (["server/kernel/src/paths.rs"], ""),
+        ]:
+            with self.subTest(files=files):
+                self.assertEqual(legs(files, patch=patch) - {"python_windows"}, {"windows"})
 
     def test_labels_run_the_other_systems_on_a_pull_request(self):
         path = ["server/threads/src/rules.rs"]
@@ -522,6 +534,33 @@ class LegsTest(unittest.TestCase):
                      "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
             with self.subTest(path=path):
                 self.assertIn("python_windows", legs([path]))
+
+
+class DraftTest(unittest.TestCase):
+    """A draft pull request runs the lints only."""
+
+    def test_a_draft_plans_only_the_lints(self):
+        files = ["server/threads/src/lib.rs", ".github/workflows/ci.yml", "apis/ui/UI.d.luau"]
+        result = changes.plan("pull_request", files, [], draft=True)
+        self.assertTrue(result["draft"])
+        planned = {key for key in changes.KEYS if key not in changes.FLAGS and result[key]}
+        self.assertEqual(planned, {"actionlint", "apis"})
+        self.assertFalse(changes.plan("pull_request", files, [])["draft"])
+        self.assertTrue(changes.plan("pull_request", files, [])["rust"])
+
+    def test_draft_counts_on_pull_requests_only(self):
+        result = changes.plan("push", ["server/threads/src/lib.rs"], [], "refs/heads/staging", diffed=True, draft=True)
+        self.assertFalse(result["draft"])
+        self.assertTrue(result["rust"])
+
+    def test_a_draft_passes_the_gate(self):
+        self.assertEqual(changes.gate(needs({"draft": "true", "rust": "false"}, rust="skipped")), [])
+
+    def test_ready_for_review_starts_the_full_run(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("types: [opened, synchronize, reopened, ready_for_review]", ci)
+        self.assertIn("--jq '.draft'", ci)
+        self.assertIn("flags+=(--draft)", ci)
 
 
 class SyncTest(unittest.TestCase):
@@ -583,8 +622,8 @@ class PlatformHintTest(unittest.TestCase):
         ]:
             with self.subTest(line=line):
                 notice = hint(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n")
-                self.assertIn("ci:windows", notice)
                 self.assertIn("ci:macos", notice)
+                self.assertIn("windows", legs(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"))
 
     def test_a_file_without_a_diff_is_read_whole(self):
         with tempfile.TemporaryDirectory() as d:
@@ -603,6 +642,11 @@ class PlatformHintTest(unittest.TestCase):
             "server/kernel/src/sys.rs",
             "server/threads/src/platform.rs",
             "devtools/fake-claude/src/macos.rs",
+            "server/server-06/src/ipc/pipe.rs",
+            "server/h7-claude/src/process.rs",
+            "devtools/fake-claude/src/spawn.rs",
+            "server/kernel/src/paths.rs",
+            "server/store/src/fs/atomic.rs",
         ]:
             with self.subTest(path=path):
                 self.assertNotEqual(hint([path]), "")
@@ -610,9 +654,9 @@ class PlatformHintTest(unittest.TestCase):
         for path in [
             "server/store/src/lock.rs",
             "server/threads/src/plugins_lock.rs",
-            "devtools/fake-claude/src/spawn.rs",
-            "server/h7-claude/src/process.rs",
-            "server/server-06/src/ipc/pipe.rs",
+            "server/kernel/src/spawner.rs",
+            "server/kernel/src/process_table.rs",
+            "server/kernel/src/xpath.rs",
             "server/kernel/src/cosmos.rs",
             "server/kernel/src/unix_time.rs",
         ]:
@@ -631,7 +675,7 @@ class PlatformHintTest(unittest.TestCase):
 
     def test_no_notice_when_the_legs_run_or_rust_does_not(self):
         path = ["server/wire/src/unix.rs"]
-        self.assertEqual(hint(path, labels=["ci:windows", "ci:macos"]), "")
+        self.assertEqual(hint(path, labels=["ci:macos"]), "")
         self.assertEqual(hint(path, labels=["ci:full"]), "")
         self.assertEqual(hint(path, event="push"), "")
         self.assertEqual(hint(["packaging/systemd/h7-server.service"]), "")
