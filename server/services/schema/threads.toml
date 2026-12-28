@@ -45,12 +45,14 @@ errors = ["h7/threads_not_found", "h7/threads_bad_position"]
 [events.appended]
 doc = """
 A thread's log got an entry: its seq and kind (thread.turn_ended,
-thread.titled...), never its content. Read the entry with threads.transcript
-(threads:read). Sent live to subscribers only, so a subscriber misses the
+thread.titled...), never its content. from_seq and from_hash are a position
+before it on the same log (seq - 1, unless appends raced):
+threads.transcript(thread, from_seq, from_hash, seq - from_seq) reads up to
+and including it, and its last entry is this one (threads:read). Sent live to subscribers only, so a subscriber misses the
 entries written while it was not subscribed. A subscriber that falls behind
 is closed with h7/svc_busy and may subscribe again."""
 visibility = "server-only"
-fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" } }
+fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" }, from_seq = { n = 4, type = "u64" }, from_hash = { n = 5, type = "bytes" } }
 
 [errors.threads_not_found]
 doc = "No thread has this address."

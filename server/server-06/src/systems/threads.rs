@@ -11,7 +11,7 @@ use h7_errors::{Coded, H7Error};
 use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
-use h7_kernel::{Address, Body, Letter};
+use h7_kernel::{Address, Body, ChainHead, Letter};
 use h7_services_host::ThreadEvents;
 use h7_services_host::follow::Follower;
 use h7_statetree::derive::Derivers;
@@ -89,9 +89,13 @@ impl AppendHook for Hooks {
         }
     }
 
-    fn entry(&self, thread: &Address, seq: u64, kind: &str) {
+    fn wants_entry(&self, log: &Address) -> bool {
+        self.events.as_ref().is_some_and(|e| e.wants(log))
+    }
+
+    fn entry(&self, thread: &Address, from: ChainHead, at: ChainHead, kind: &str) {
         if let Some(events) = &self.events {
-            events.appended(thread, seq, kind);
+            events.appended(thread, from, at.seq, kind);
         }
     }
 }

@@ -12,8 +12,8 @@ use std::time::Duration;
 use h7_identity::Level;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{
-    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Grant, Kernel, KernelConfig,
-    Kind, Letter, MsgId, SendError,
+    ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Grant, Hash,
+    Kernel, KernelConfig, Kind, Letter, MsgId, SendError,
 };
 use h7_services_api::{pb, rt};
 use h7_services_host::own_log::{append_and_publish, read_all};
@@ -291,7 +291,7 @@ async fn a_new_open_from_the_same_subscriber_replaces_the_old_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_threads_subscriber_hears_each_thread_entry_by_thread_seq_and_kind() {
+async fn a_threads_subscriber_hears_each_thread_entry_by_thread_seq_kind_and_position() {
     let mut w = world_of("threads");
     let open = w
         .open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
@@ -299,7 +299,11 @@ async fn a_threads_subscriber_hears_each_thread_entry_by_thread_seq_and_kind() {
     w.until_count_of(thread_events::APPENDED, 1).await;
     let events = ThreadEvents::new(&w.env.node, w.cfg.subs.clone()).unwrap();
     let thread = w.env.addr("thread/t1");
-    assert_eq!(events.appended(&thread, 7, "thread.turn_ended"), 1);
+    let from = ChainHead {
+        seq: 6,
+        hash: Hash([6; 32]),
+    };
+    assert_eq!(events.appended(&thread, from, 7, "thread.turn_ended"), 1);
     let l = w.next().await;
     assert_eq!(l.kind, Kind::Event);
     assert_eq!(l.cause, Some(open));
@@ -311,7 +315,7 @@ async fn a_threads_subscriber_hears_each_thread_entry_by_thread_seq_and_kind() {
             thread_events::APPENDED.into()
         ))
     );
-    // The thread, seq and kind, and nothing else: no entry content.
+    // The thread, seq, kind and the position before it: no entry content.
     let got = pb::threads::AppendedEvent::decode(ev.body.as_slice()).unwrap();
     assert_eq!(
         got,
@@ -319,6 +323,8 @@ async fn a_threads_subscriber_hears_each_thread_entry_by_thread_seq_and_kind() {
             thread: thread.to_string(),
             seq: 7,
             kind: "thread.turn_ended".into(),
+            from_seq: 6,
+            from_hash: vec![6; 32],
         }
     );
 }
@@ -332,14 +338,24 @@ async fn only_thread_logs_of_this_node_make_threads_events() {
     let events = ThreadEvents::new(&w.env.node, w.cfg.subs.clone()).unwrap();
     let other: Address = "h7://someone/elsewhere/thread/t1".parse().unwrap();
     for log in [w.svc.clone(), w.env.addr("plugin/notes"), other] {
-        assert_eq!(
-            events.appended(&log, 1, "x.y"),
-            0,
-            "{log} is not a thread here"
-        );
+        assert!(!events.wants(&log), "{log} is not a thread here");
+        assert_eq!(events.appended(&log, ChainHead::genesis(&log), 1, "x.y"), 0);
     }
-    assert_eq!(
-        events.appended(&w.env.addr("thread/t1/agent/2"), 1, "x.y"),
-        1
-    );
+    let sub = w.env.addr("thread/t1/agent/2");
+    assert!(events.wants(&sub));
+    assert_eq!(events.appended(&sub, ChainHead::genesis(&sub), 1, "x.y"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_the_transcript_never_shows_makes_no_threads_event() {
+    let w = world_of("threads");
+    w.open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
+        .unwrap();
+    w.until_count_of(thread_events::APPENDED, 1).await;
+    let events = ThreadEvents::new(&w.env.node, w.cfg.subs.clone()).unwrap();
+    let thread = w.env.addr("thread/t1");
+    let from = ChainHead::genesis(&thread);
+    // thread.hook is a server-only event: threads.transcript skips it.
+    assert_eq!(events.appended(&thread, from, 1, "thread.hook"), 0);
+    assert_eq!(events.appended(&thread, from, 1, "thread.text"), 1);
 }
