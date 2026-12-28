@@ -172,6 +172,7 @@
 "event:thread.approval" = "supported"
 "event:thread.approval_cancelled" = "supported"
 "event:thread.approval_needed" = "supported"
+"event:thread.backend_swapped" = "no: the backend shown is read from the tree.Thread node"
 "event:thread.child_done" = "no: the TUI draws agents from tree.Agent nodes as they change, not from the log"
 "event:thread.child_spawned" = "no: the TUI draws agents from tree.Agent nodes as they change, not from the log"
 "event:thread.closed" = "supported"

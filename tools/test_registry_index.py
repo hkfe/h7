@@ -648,12 +648,13 @@ class RepoTest(unittest.TestCase):
         # Spec 16: the 20 kept plugins are Official; all but discord
         # (decision D1) are defaults. backend (/backend, #897) came after.
         # thinking and groups are not defaults on 0.6: the TUI draws the
-        # words and groups the chat picker by folder.
+        # words and groups the chat picker by folder. telemetry (the opt-in
+        # token count, owner decision 28 Dec) is new on 0.6, and a default.
         kept = {
             "agents", "approvals", "autotitle", "backend", "chats", "discord", "dispatch",
             "fork", "git", "groups", "manager", "models", "motion",
             "notifications", "saver", "status", "themes", "thinking", "usage",
-            "working", "worktrees",
+            "working", "worktrees", "telemetry",
         }
         data = tomllib.loads((ROOT / "plugins" / "registry.toml").read_text(encoding="utf-8"))
         entries = {name: entry for name, entry in data["plugins"].items() if "removed" not in entry}

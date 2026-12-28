@@ -5,6 +5,7 @@
 //! (devtools/test-rules/check.py fails on one).
 
 mod coded;
+mod handoff;
 mod hot;
 mod launch;
 mod mirror;

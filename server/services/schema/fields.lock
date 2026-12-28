@@ -3452,6 +3452,20 @@ body = "string"
 kind = "string"
 title = "string"
 
+[messages."h7.svc.thread.BackendSwappedEvent".live]
+backend = 1
+from = 2
+mode = 4
+model = 3
+
+[messages."h7.svc.thread.BackendSwappedEvent".retired]
+
+[messages."h7.svc.thread.BackendSwappedEvent".types]
+backend = "string"
+from = "string"
+mode = "string?"
+model = "string?"
+
 [messages."h7.svc.thread.ChildDoneEvent".live]
 child = 1
 status = 2

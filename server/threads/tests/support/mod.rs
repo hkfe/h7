@@ -29,7 +29,7 @@ use h7_threads::ThreadError;
 use h7_threads::actor::{ThreadDeps, ThreadFactory, thread_pattern};
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::msg::{CreateThread, ThreadKind, ThreadMsg, ThreadReply};
-use h7_threads::session::{HeatRequest, HotSession, SessionHost};
+use h7_threads::session::{BackendState, HeatRequest, HotSession, SessionHost};
 use h7_threads::signals::{TierEvent, TierSink};
 use tokio::sync::mpsc;
 
@@ -229,6 +229,18 @@ impl SessionHost for FakeHost {
             backend,
             &format!("{live}\neffort = \"{effort}\""),
         ))
+    }
+
+    /// `offbackend` is off (with the 0.5 hint), `missing` is not here.
+    fn backend_state(&self, backend: &str) -> BackendState {
+        match backend {
+            "offbackend" => BackendState::Off(
+                "experimental: set enabled = true under [backends.offbackend] in config.toml"
+                    .into(),
+            ),
+            "missing" => BackendState::Missing,
+            _ => BackendState::On,
+        }
     }
 
     fn heat(

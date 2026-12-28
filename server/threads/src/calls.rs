@@ -1,8 +1,8 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
 //! at its own address over the wire: `rename`, `pin`, `fork`, the send
 //! queue's `queue_edit`, `queue_withdraw`, `queue_move` and
-//! `queue_send_now` (`queue.rs`), and the settings `set_model`, `set_mode`
-//! and `set_effort` (`settings.rs`). The Warden has checked each call's
+//! `queue_send_now` (`queue.rs`), and the settings `set_model`, `set_mode`,
+//! `set_effort` and `swap_backend` (`settings.rs`). The Warden has checked each call's
 //! tool (`thread:edit`, `thread:fork`, `thread:send`, `thread:control`)
 //! before it gets here. Prompt replies keep their own path (`approve.rs`).
 
@@ -22,7 +22,7 @@ use crate::queue::{Queue, QueueRefusal};
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 10] = [
+const SERVED: [&str; 11] = [
     "rename",
     "pin",
     "fork",
@@ -33,6 +33,7 @@ const SERVED: [&str; 10] = [
     "set_model",
     "set_mode",
     "set_effort",
+    "swap_backend",
 ];
 
 /// A fork waiting for the new thread's answer.
@@ -185,6 +186,10 @@ impl ThreadActor {
             },
             "set_effort" => match pb::thread::SetEffortRequest::decode(args) {
                 Ok(req) => self.set_effort(ctx, letter.id, &req.effort).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
+                Ok(req) => self.swap_backend(ctx, letter.id, req).await,
                 Err(e) => Ok(bad_request(e)),
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),

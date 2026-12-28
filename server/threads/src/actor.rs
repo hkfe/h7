@@ -491,6 +491,15 @@ impl ThreadActor {
         {
             self.warm = None;
         }
+        // A warm state of the backend the thread moved from (a snapshot
+        // older than the swap) is not resumed on the new one.
+        if self
+            .warm
+            .as_ref()
+            .is_some_and(|w| w.start.backend != created.backend)
+        {
+            self.warm = None;
+        }
         let (mut start, fresh) = match (&self.warm, &self.state.session_id) {
             (Some(w), _) => (w.resume_start(), false),
             (None, Some(id)) => {
@@ -764,6 +773,15 @@ impl ThreadActor {
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
         self.relaunch_now(ctx).await?;
+        // The first message to a backend the thread moved to carries the
+        // conversation so far.
+        let mut say = say;
+        if self.state.handoff
+            && self.state.session_id.is_none()
+            && let Some(handoff) = self.handoff_text().await?
+        {
+            say.text = format!("{handoff}{}", say.text);
+        }
         if let Err(e) = self.heat(ctx).await {
             return Ok(ThreadReply::failed(&e));
         }
@@ -814,6 +832,60 @@ impl ThreadActor {
         }
         self.relaunch = false;
         self.cool(ctx, "setting").await
+    }
+
+    /// The swap handoff (`handoff.rs`) from this thread's log: the
+    /// person's messages and the agent's texts, in turns.
+    async fn handoff_text(&self) -> Result<Option<String>, ActorFault> {
+        use crate::handoff::Turn;
+        use crate::kinds::backend::stored;
+        let mut turns: Vec<Turn> = Vec::new();
+        let (mut seq, mut hash) = (0, h7_kernel::genesis_hash(&self.me));
+        loop {
+            let got = self
+                .deps
+                .store
+                .logs()
+                .catch_up(&self.me, seq, hash, 512)
+                .await
+                .map_err(|e| fault(codes::THREAD_STATE, e))?;
+            let CatchUp::Entries { entries, more } = got else {
+                return Ok(None);
+            };
+            for item in &entries {
+                let payload = item.entry.payload.as_ref();
+                match item.entry.kind.as_str() {
+                    stored::USER_MESSAGE => {
+                        if let Ok(e) = pb::thread::UserMessageEvent::decode(payload) {
+                            turns.push(Turn {
+                                user: Some(e.text),
+                                replies: Vec::new(),
+                            });
+                        }
+                    }
+                    stored::TEXT => {
+                        if let Ok(e) = pb::thread::TextEvent::decode(payload)
+                            && !e.text.is_empty()
+                        {
+                            if turns.is_empty() {
+                                turns.push(Turn::default());
+                            }
+                            if let Some(t) = turns.last_mut() {
+                                t.replies.push(e.text);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(last) = entries.last() {
+                (seq, hash) = (last.entry.seq, last.hash);
+            }
+            if !more || entries.is_empty() {
+                break;
+            }
+        }
+        Ok(crate::handoff::build(&turns))
     }
 
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to
