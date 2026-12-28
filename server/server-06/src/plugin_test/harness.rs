@@ -389,7 +389,7 @@ fn tree_value(lua: &Lua, v: &Sv) -> mlua::Result<Lv> {
 /// `panel/usage` below the plugin's node; "" is the plugin's node itself.
 fn node_at(plugin: &Address, path: &str) -> mlua::Result<Address> {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.len() % 2 != 0 {
+    if !parts.len().is_multiple_of(2) {
         return Err(bad(format!(
             "{path:?} is not a node path: kind/id pairs, such as panel/usage"
         )));
