@@ -11,8 +11,13 @@ import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, thread
 import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
-/** `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words. */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**"]
+/**
+ * `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words;
+ * and `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first).
+ */
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*"]
+/** The ui id prefix of what a built-in command said (`commandRan`). */
+export const COMMAND_UI = "h7:command:"
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
@@ -457,7 +462,7 @@ export class SdkServer implements LinkedServer {
    * the thread it ran in (nothing when it said nothing).
    */
   private commandRan(ran: CommandRan, thread?: string): void {
-    const ui_id = `h7:command:${++this.commands}`
+    const ui_id = `${COMMAND_UI}${++this.commands}`
     if (ran.action === "quit" || ran.action === "help") {
       this.ui({ type: "ui", ui_id, piece: { kind: "action", name: ran.action }, ...(thread ? { session_id: thread } : {}) })
       return
