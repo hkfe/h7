@@ -29,6 +29,7 @@ import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"
 import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
+import { THINKING_SUMMARY } from "../view/thought"
 import { type Tool, toolView } from "../view/tools"
 import { folds, type Item, markKind, type Target, Transcript } from "../view/transcript"
 import { type View, Views } from "../view/store"
@@ -224,6 +225,12 @@ type Unsent = { session: SessionInfo; draft: Draft; sendId?: string }
  * (across a restart too) and lists it.
  */
 type Unconfirmed = Unsent & { sendId: string; state: "pending" | "sending"; started?: boolean; ended?: boolean; movedOn?: boolean }
+
+/** The `thinking.summary` setting says to show a thought's words: anything but `off`. */
+export function thoughtWordsOn(settings: readonly { id: string; value?: string; default?: string }[] | undefined): boolean {
+  const o = settings?.find((s) => s.id === THINKING_SUMMARY)
+  return (o?.value ?? o?.default) !== "off"
+}
 
 export class App {
   readonly cwd: string
@@ -1066,7 +1073,7 @@ export class App {
       const state = this.agents.get(id)?.state
       return state === "running" || state === "waiting"
     }
-    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false, working)
+    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false, working, () => this.thoughtWords)
   }
 
   /** Subagent `id`'s own transcript. */
@@ -2455,6 +2462,12 @@ export class App {
 
   // Input.
 
+  /**
+   * Whether a finished thought's line ends in its first words: the
+   * server's `thinking.summary` setting, on until the catalog says `off`.
+   */
+  thoughtWords = true
+
   /** The thread shown, as the catalog names it. */
   private thread(): string | undefined {
     return this.session?.session_id
@@ -2641,6 +2654,7 @@ export class App {
    * what is typed: Enter would put a longer name in place of it.
    */
   private catalogChanged() {
+    this.thoughtWords = thoughtWordsOn(this.server.catalog?.settings())
     // The settings form takes the server's whole list again, keeping the edits it does not hold yet.
     const catalog = this.server.catalog
     if (this.settings && catalog) this.settings.form.adopt(this.settingsScope ? this.settingsScope(catalog.settings()) : catalog.settings())
