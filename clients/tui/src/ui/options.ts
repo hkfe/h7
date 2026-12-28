@@ -21,6 +21,7 @@
 
 import { type ChoiceList, type FormOption, knownOptionKind, OptionKind, optionEditable, type Refusal } from "@h7/client"
 
+import type { BackendState } from "../connection/port"
 import type { OptionPicker, SettingsForm } from "../state/options"
 import { type Line, type Style, clip, cutTo, fill, span, width, wrap } from "../view/text"
 import { box } from "./box"
@@ -48,6 +49,7 @@ function listBox(
   columns: number,
   rows: number,
   refusal?: Refusal,
+  off: readonly BackendState[] = [],
 ): Line[] {
   const inner = Math.max(8, columns - 4)
   const visible = list.choices
@@ -67,6 +69,13 @@ function listBox(
     if (head.current !== undefined && choice.value === head.current) line.push(span(" ✓", { fg: "ok" }))
     lines.push(line)
   }
+  // Backends that are off: not pickable, dimmed, with how to turn each on.
+  for (const b of off) {
+    const label = cutTo(b.name || b.id, 24)
+    const line: Line = [span("  "), span(label, T3)]
+    if (b.why) line.push(span(" ".repeat(Math.max(0, labels - width(label)) + 2)), span(b.why, T3))
+    lines.push(line)
+  }
   lines.push(...refusalLines(refusal, inner))
   return box(
     lines.map((l) => clip(l, inner)),
@@ -79,8 +88,12 @@ function listBox(
   )
 }
 
-/** A picker's box, `columns` wide, showing at most `rows` choices, with the picker's last refusal under them. */
-export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS): Line[] {
+/**
+ * A picker's box, `columns` wide, showing at most `rows` choices, with the
+ * picker's last refusal under them; `off`, the backends that are off, under
+ * the models.
+ */
+export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS, off: readonly BackendState[] = []): Line[] {
   const pick = picker.pick
   return listBox(
     pick.list,
@@ -88,6 +101,7 @@ export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_R
     columns,
     rows,
     picker.refusal,
+    off,
   )
 }
 

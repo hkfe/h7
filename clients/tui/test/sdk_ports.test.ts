@@ -151,6 +151,24 @@ describe("thread calls go to the thread's own address", () => {
     expect(lists).toBe(1)
   })
 
+  test("the backends say which are on, and a new thread starts on the first that is", async () => {
+    const { gw, ports } = await world()
+    const off = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
+    let created = ""
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [off, { id: "claude", name: "Claude Code", enabled: true, experimental: false }, { id: "old", name: "Old" }] }))
+    gw.handle("threads", "create", (a) => ((created = fromBinary(ths.CreateRequestSchema, a).backend), bin(ths.CreateReplySchema, { thread: T1 })))
+    expect(await ports.backends()).toEqual([off, { id: "claude", name: "Claude Code", enabled: true, experimental: false }, { id: "old", name: "Old" }])
+    await ports.open({ cwd: "/a" })
+    expect(created).toBe("claude")
+  })
+
+  test("with every backend off, a new thread is refused", async () => {
+    const { gw, ports } = await world()
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [{ id: "codex", name: "Codex", enabled: false }] }))
+    const e = await ports.open({ cwd: "/a" }).catch((x: ServerError) => x)
+    expect((e as ServerError).code).toBe("unavailable")
+  })
+
   test("a client built without tuiAddressOf fails at construction, not on the first thread call", async () => {
     const gw = await FakeGateway.create(NODE)
     const client = await H7Client.connect({ endpoint: "mem:", client: NODE.child("client", "tui-1"), signer: await signerFromSeed(newSeed()), dial: gw.dial })
@@ -503,6 +521,16 @@ describe("log decoders", () => {
       { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" }, tool_use_id: "tu1" },
     ])
     expect(ev("approval_cancelled", th.ApprovalCancelledEventSchema, { requestId: "r1" })).toEqual([{ kind: "approval_cancelled", request_id: "r1" }])
+  })
+
+  test("a tool call and an approval carry the server's view of the tool, its kind by name", () => {
+    const view = (kind: th.ToolKind, verb: string, target: string) => ({ kind, verb, target, summary: `${verb} ${target}` })
+    expect(ev("tool_call", th.ToolCallEventSchema, { id: "t1", name: "Grep", inputJson: '{"pattern":"x"}', view: view(th.ToolKind.LOOK, "Search", "'x' in src") })).toEqual([
+      { kind: "tool_call", id: "t1", name: "Grep", input: { pattern: "x" }, view: { kind: "look", verb: "Search", target: "'x' in src", summary: "Search 'x' in src" } },
+    ])
+    expect(ev("approval_needed", th.ApprovalNeededEventSchema, { requestId: "r1", tool: "Edit", inputJson: "{}", view: view(th.ToolKind.EDIT, "Edit", "foo.rs") })).toEqual([
+      { kind: "approval_needed", request_id: "r1", tool: "Edit", input: {}, view: { kind: "edit", verb: "Edit", target: "foo.rs", summary: "Edit foo.rs" } },
+    ])
   })
 
   test("the account's usage limits: the windows reported, and the reset while limited", () => {
