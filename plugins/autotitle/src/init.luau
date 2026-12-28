@@ -9,7 +9,7 @@
 -- model (backends.complete) and renames the thread at its own address.
 
 local Threads = h7:GetService("Threads")
-local Thread: any = h7:GetService("Thread")
+local Thread = h7:GetService("Thread")
 local Backends = h7:GetService("Backends")
 local Settings = h7:GetService("Settings")
 local Storage = h7:GetService("Storage")

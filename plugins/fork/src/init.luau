@@ -8,8 +8,7 @@
 local Input = h7:GetService("Input")
 local UI = h7:GetService("UI")
 local Tasks = h7:GetService("Tasks")
--- Typed as any: the generated types do not know Thread:At yet.
-local Thread = h7:GetService("Thread") :: any
+local Thread = h7:GetService("Thread")
 
 local Title = require("./title")
 
