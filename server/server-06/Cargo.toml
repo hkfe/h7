@@ -67,6 +67,8 @@ h7-test-support = { workspace = true, features = ["proptest"] }
 h7-wire = { path = "../wire", features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
+# The paused clock of #[tokio::test(start_paused = true)] (tests/offers.rs).
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

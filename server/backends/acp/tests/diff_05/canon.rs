@@ -146,6 +146,12 @@ pub const KNOWN_DIVERGENCES: &[Divergence] = &[
     },
 ];
 
+/// A `config_option_update` without its option list: 0.5 dropped it,
+/// 0.6 warns with a bad line (`CATALOG`).
+pub fn options_missing(update: &Value) -> bool {
+    update["sessionUpdate"] == "config_option_update" && !update["configOptions"].is_array()
+}
+
 pub fn known(id: &str) -> bool {
     KNOWN_DIVERGENCES.iter().any(|d| d.id == id)
 }

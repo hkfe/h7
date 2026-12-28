@@ -143,7 +143,10 @@ impl Pair {
                 canon::explain(&old, &new_canon)
             ));
         }
-        let (old_replies, new_replies) = (self.old.take_replies(), self.new.take_replies());
+        let (mut old_replies, new_replies) = (self.old.take_replies(), self.new.take_replies());
+        for _ in 0..canon::reply_ids_05(line, &mut old_replies) {
+            self.canon.fold("control_reply_id");
+        }
         if old_replies != new_replies {
             return Err(format!(
                 "replies differ on line {}:\n 0.5: {old_replies:?}\n 0.6: {new_replies:?}",
@@ -257,7 +260,11 @@ pub fn stream(
             RefLine::Text(text) => {
                 let events = guarded("0.5", &text, || old.line(&text))?;
                 expected.extend(events.iter().map(|e| canon.old(e)));
-                old_replies.extend(old.take_replies());
+                let mut replies = old.take_replies();
+                for _ in 0..canon::reply_ids_05(&text, &mut replies) {
+                    canon.fold("control_reply_id");
+                }
+                old_replies.extend(replies);
             }
             RefLine::TooLong => expected.push(canon::oversized()),
         }
