@@ -2,7 +2,7 @@
 // every component, and small mounts for the other slots.
 
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
-import { AccentKind, UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
+import { AccentKind, UiComponent as C, UiMotion, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 import type { Prop } from "@h7/client"
 import { OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 
@@ -61,7 +61,7 @@ export function setGallery(set: (node: string, type: string, prop: string, value
 
 export const DEMO = "h7://you/laptop/plugin/demo"
 
-/** A sidebar, a status segment, a toast, a decoration under entry 1 and a card at the end of `thread`. */
+/** A sidebar (one moving, one whose last draw failed), a status segment, a toast, a decoration under entry 1 and a card at the end of `thread`. */
 export function setSlots(set: (node: string, type: string, prop: string, value: Prop) => void, thread: string) {
   const mount = (id: string, slot: UiSlot, title: string, nodes: Uint8Array[], extra: Record<string, Prop> = {}) => {
     const at = `${DEMO}/ui/${id}`
@@ -74,13 +74,13 @@ export function setSlots(set: (node: string, type: string, prop: string, value: 
     n({ path: "", depth: 0, component: C.STACK }),
     n({ path: "0", depth: 1, component: C.ROW }),
     n({ path: "0.0", depth: 2, component: C.BADGE, text: "passing", tone: "ok" }),
-    n({ path: "0.1", depth: 2, component: C.TEXT, text: "main · 4m 12s", tone: "dim" }),
+    n({ path: "0.1", depth: 2, component: C.TEXT, text: "main · 4m 12s", tone: "dim", motion: UiMotion.SPIN }),
     n({ path: "1", depth: 1, component: C.PROGRESS, label: "e2e", value: 0.64 }),
     n({ path: "2", depth: 1, component: C.CHART, chart: "sparkline", series: [{ label: "runs", values: [4, 6, 3, 8, 5, 9, 7, 6, 8, 10] }] }),
   ], { order: 1 })
   mount("todo", UiSlot.SIDEBAR, "Tasks", [
     n({ path: "", depth: 0, component: C.LIST, items: [{ id: "1", label: "Fix expiry check", tone: "ok", detail: "done" }, { id: "2", label: "Add a test at exp", tone: "accent" }, { id: "3", label: "Release note", tone: "dim" }], selected: "2" }),
-  ], { order: 2 })
+  ], { order: 2, problem: "src/init.luau:41: attempt to index nil with 'label'" })
   mount("branch", UiSlot.STATUS, "", [n({ path: "", depth: 0, component: C.BADGE, text: "deploy ok", tone: "ok" })])
   mount("saved", UiSlot.TOAST, "demo", [n({ path: "", depth: 0, component: C.TEXT, text: "Staging deploy finished in 2m 03s.", tone: "ok" })])
   mount("cost", UiSlot.DECORATION, "", [n({ path: "", depth: 0, component: C.TEXT, text: "plugin note: this ask touches src/auth", tone: "dim" })], { target: thread, at: 1n })
