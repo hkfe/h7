@@ -419,7 +419,9 @@ impl ServicesSystem {
             Arc::new(h7_svc_files::Files),
             Arc::new(h7_svc_exec::Exec),
             Arc::new(h7_svc_git::Git),
-            Arc::new(h7_svc_net::Net::new()),
+            Arc::new(
+                h7_svc_net::Net::new().with_secrets(at.home.join(super::threads::SECRETS_FILE)),
+            ),
             Arc::new(h7_svc_search::Search::new(
                 store.clone(),
                 search_feed.clone(),
