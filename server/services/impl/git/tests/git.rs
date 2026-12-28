@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use h7_identity::Level;
 use h7_services_api::pb::git as g;
 use h7_services_host::Hosted;
 use h7_services_host::testing::{TestEnv, collect, unary};
@@ -196,6 +197,140 @@ async fn worktrees_outside_a_repository_is_not_a_repo() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "h7/git_not_repo");
+}
+
+/// A workspace that is a subfolder of another repository: the folder
+/// above the workspace is a repository with branch `outer`.
+fn outer_repo(env: &TestEnv) {
+    let outer = env.dir.path();
+    git_here(outer, &["init", "-q", "-b", "main"]);
+    git_here(outer, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git_here(outer, &["branch", "outer"]);
+}
+
+fn outer_branches(env: &TestEnv) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(env.dir.path())
+        .args(["branch", "--list", "outer"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A call from plugin `notes` at I1, granted `subdir` of the workspace.
+fn plugin(env: &TestEnv, tools: &[&str], subdir: &str) -> h7_services_host::CallCtx {
+    let mut limits = env.limits(Level::I1, tools, false);
+    if let Some(ws) = limits.workspace.as_mut() {
+        ws.subdir = subdir
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+    }
+    env.ctx("plugin/notes", limits)
+}
+
+async fn branch_at(ctx: &h7_services_host::CallCtx, folder: &str) -> Option<String> {
+    let r: g::StatusReply = call(
+        &Git,
+        ctx,
+        "status",
+        g::StatusRequest {
+            folder: folder.into(),
+        },
+    )
+    .await
+    .unwrap();
+    r.status.and_then(|s| s.branch)
+}
+
+#[tokio::test]
+async fn a_user_thread_in_a_repository_subfolder_sees_the_repository() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = env.i1(&["git:read"]);
+    assert_eq!(branch_at(&ctx, ".").await.as_deref(), Some("main"));
+}
+
+#[tokio::test]
+async fn a_plugin_does_not_see_a_repository_above_its_workspace() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = plugin(&env, &["git:read"], "");
+    assert_eq!(branch_at(&ctx, ".").await, None);
+}
+
+#[tokio::test]
+async fn a_plugin_granted_a_subfolder_does_not_see_the_workspace_repository() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    repo(&env, false);
+    std::fs::create_dir_all(env.root().join("sub")).unwrap();
+    let ctx = plugin(&env, &["git:read"], "sub");
+    assert_eq!(branch_at(&ctx, ".").await, None);
+}
+
+#[tokio::test]
+async fn a_plugin_finds_a_repository_inside_its_workspace_from_a_subfolder() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    repo(&env, false);
+    std::fs::create_dir_all(env.root().join("sub")).unwrap();
+    let ctx = plugin(&env, &["git:read"], "");
+    assert_eq!(branch_at(&ctx, "sub").await.as_deref(), Some("main"));
+}
+
+#[tokio::test]
+async fn worktrees_above_a_plugin_workspace_are_not_a_repo() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = plugin(&env, &["git:read"], "");
+    let err = call::<g::WorktreesReply>(
+        &Git,
+        &ctx,
+        "worktrees",
+        g::WorktreesRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "h7/git_not_repo");
+}
+
+#[tokio::test]
+async fn a_plugin_delete_branch_leaves_a_repository_above_its_workspace_alone() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = plugin(&env, &["git:write"], "");
+    let _ = call::<g::DeleteBranchReply>(
+        &Git,
+        &ctx,
+        "delete_branch",
+        g::DeleteBranchRequest {
+            folder: ".".into(),
+            branch: "outer".into(),
+            force: true,
+        },
+    )
+    .await;
+    assert!(outer_branches(&env).contains("outer"));
 }
 
 #[tokio::test]

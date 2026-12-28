@@ -7,6 +7,7 @@ mod coded;
 pub mod codes;
 pub mod helper;
 pub mod hot;
+pub mod io_tap;
 pub mod launch;
 pub mod mirror;
 pub mod process;

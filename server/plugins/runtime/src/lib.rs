@@ -3,6 +3,7 @@
 //! answers by posting jobs to the VM (`rt::VmHandle::post`).
 
 pub mod bridge;
+pub mod entry_tap;
 pub mod error;
 pub mod exports;
 pub mod fault;
@@ -10,6 +11,7 @@ pub mod faults;
 pub mod future;
 pub mod glue;
 pub mod loader;
+pub mod net05;
 pub mod outbox;
 pub mod rt;
 pub mod scrub;
