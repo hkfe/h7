@@ -26,12 +26,16 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
+import type { Agent, Event, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, BackendState, CatalogCommand, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
+import { homedir } from "node:os"
+
+import { AgentsLists, type ThreadInfo } from "./agents"
 import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
 import { toServerError } from "./errors"
+import { isTopThread } from "./ports"
 import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
 
@@ -82,6 +86,8 @@ interface Open {
 export interface SdkServerOptions {
   /** How long `session.open` waits for the thread's log to go live (default OPEN_TIMEOUT_MS). */
   openTimeoutMs?: number
+  /** The home folder, shown as `~` in the threads list's folder headings (default the user's). */
+  home?: string
 }
 
 export class SdkServer implements LinkedServer {
@@ -123,7 +129,11 @@ export class SdkServer implements LinkedServer {
   /** How many built-in commands said something: each its own ui id. */
   private commands = 0
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
-  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
+  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number; todo?: string }>()
+  /** Each followed thread's todos, as its last TodoWrite call left them. */
+  private readonly todos = new Map<string, Todo[]>()
+  /** The threads list (ctrl+b) and the plan (ctrl+t): 0.5's agents plugin, built in. */
+  private readonly agentsLists: AgentsLists
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
   private status: LinkStatus = "up"
@@ -153,6 +163,18 @@ export class SdkServer implements LinkedServer {
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.agentsLists = new AgentsLists(options.home ?? homedir(), {
+      threads: () => this.threadInfos(),
+      agents: (thread) =>
+        this.ofType("Agent")
+          .filter((n) => threadOf(n.address) === thread)
+          .map((n) => this.agentOf(n))
+          .sort((a, b) => a.n - b.n),
+      todos: (thread) => this.todos.get(thread) ?? [],
+      shown: () => this.shown,
+      backends: () => this.ports.backends(),
+      ui: (m) => this.ui(m),
+    })
     this.builtins = new BuiltinCommands({
       catalog: this.catalog,
       ports,
@@ -370,10 +392,15 @@ export class SdkServer implements LinkedServer {
       case "session.queue":
         return p.queue(r.session_id, r.item, r.rev, r.op)
       case "session.agent": {
-        const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
+        const address = `${r.session_id}/agent/${r.agent_id}`
+        const node = this.node(address)
         if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
-        return { agent: this.agentOf(node), events: [], more: false, next: 0 }
+        const events = await this.agentLog(address)
+        return { agent: this.agentOf(node), events, more: false, next: events.length }
       }
+      case "ui.key":
+        this.agentsLists.key(r.key, r.view, r.row)
+        return {}
       case "sessions.list":
         return { sessions: this.sessions() }
       case "command.run": {
@@ -485,6 +512,8 @@ export class SdkServer implements LinkedServer {
         }
       }
       this.shown = thread
+      // ctrl+b and ctrl+t: the threads list and the plan.
+      this.ui(this.agentsLists.keysPiece())
       const session = this.session(thread)
       // The thread's agents as the tree has them now: the replay draws them.
       const agents = this.ofType("Agent")
@@ -518,7 +547,11 @@ export class SdkServer implements LinkedServer {
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = this.decoders.decode(toRecord(thread, e))
-        for (const event of events) entrySeqs.set(event, entry.seq)
+        for (const event of events) {
+          entrySeqs.set(event, entry.seq)
+          const todos = todosOf(event)
+          if (todos) this.todosChanged(thread, todos)
+        }
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
         else transcript.push(...events)
       }
@@ -697,6 +730,7 @@ export class SdkServer implements LinkedServer {
     if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()
     this.limitsChanged()
     this.updateChanged()
+    this.agentsLists.changed()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -719,7 +753,9 @@ export class SdkServer implements LinkedServer {
     let seen = this.agentsSeen.get(node.address)
     if (!seen) {
       const n = [...this.agentsSeen.keys()].filter((a) => threadOf(a) === thread).length + 1
-      seen = { n, started: Date.now() }
+      // The todo it took: the one in progress when this window first saw it.
+      const todo = this.todos.get(thread)?.find((t) => t.status === "in_progress")?.content
+      seen = { n, started: Date.now(), ...(todo ? { todo } : {}) }
       this.agentsSeen.set(node.address, seen)
     }
     const agent = agentInfo(node, seen.n)
@@ -728,7 +764,62 @@ export class SdkServer implements LinkedServer {
     const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
     if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
     if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()
+    if (seen.todo) agent.todo = seen.todo
     return agent
+  }
+
+  /** Every top-level Thread node as the threads list reads it. */
+  private threadInfos(): ThreadInfo[] {
+    return this.ofType("Thread")
+      .filter((n) => isTopThread(n.address))
+      .map((n) => {
+        const p = n.props
+        const str = (k: string) => {
+          const v = p.get(k)
+          return typeof v === "string" ? v : ""
+        }
+        const since = p.get("updated_ms")
+        return {
+          address: n.address,
+          title: str("title"),
+          status: str("status"),
+          backend: str("backend"),
+          cwd: str("cwd"),
+          sinceMs: typeof since === "number" ? since : typeof since === "bigint" ? Number(since) : 0,
+          windows: this.attachedTo(n.address),
+        }
+      })
+  }
+
+  /** A thread's todos changed (a TodoWrite call): an open plan shows them. */
+  private todosChanged(thread: string, todos: Todo[]): void {
+    this.todos.set(thread, todos)
+    this.agentsLists.changed()
+  }
+
+  /**
+   * A subagent's own log, decoded, as far as it goes now: read until it is
+   * live (or the open timeout), then closed. Its live events are not
+   * followed: the window fetches it again when it opens it again.
+   */
+  private agentLog(address: string): Promise<Event[]> {
+    const log = this.client.log(address)
+    const events: Event[] = []
+    return new Promise<Event[]>((resolve) => {
+      let stop = () => {}
+      const done = () => {
+        clearTimeout(timer)
+        stop()
+        log.close()
+        resolve(events)
+      }
+      const timer = setTimeout(done, this.openTimeoutMs)
+      stop = log.batches.connect((b) => {
+        if (b.reset) events.length = 0
+        for (const e of b.entries) events.push(...this.decoders.decode(toRecord(address, e)))
+        if (b.live) done()
+      })
+    })
   }
 
   /** An Agent node changed: the App's agent record, live, for its thread. */
@@ -857,4 +948,16 @@ export class SdkServer implements LinkedServer {
   private ui(m: UiMessage): void {
     for (const fn of this.uis) fn(m)
   }
+}
+
+/** The todos a TodoWrite call sets (Claude's `{ todos: [{ content, status, activeForm }] }`); none for any other event. */
+export function todosOf(event: Event): Todo[] | undefined {
+  if (event.kind !== "tool_call" || event.name !== "TodoWrite") return undefined
+  const list = (event.input as { todos?: unknown } | null)?.todos
+  if (!Array.isArray(list)) return undefined
+  return list.flatMap((t): Todo[] => {
+    const o = t as { content?: unknown; status?: unknown; activeForm?: unknown }
+    if (typeof o?.content !== "string") return []
+    return [{ content: o.content, status: typeof o.status === "string" ? o.status : "pending", ...(typeof o.activeForm === "string" ? { active_form: o.activeForm } : {}) }]
+  })
 }
