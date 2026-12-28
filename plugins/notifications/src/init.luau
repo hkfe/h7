@@ -122,43 +122,50 @@ local function catchUp(address: string)
 		return
 	end
 	reading[address] = true
-	Tasks:Spawn(function()
-		while behind[address] do
-			behind[address] = false
-			while true do
-				local at = cursor[address] or { seq = 0, hash = nil }
-				local stream = Threads:Transcript(address, at.seq, at.hash, 0)
-				local count, failed = 0, false
+	-- At most 32 tasks at once (h7/too_many): the thread stays behind, and
+	-- its next entry tries again.
+	local ok = pcall(function()
+		Tasks:Spawn(function()
+			while behind[address] do
+				behind[address] = false
 				while true do
-					local entry, err = stream:Next()
-					if err then
-						print("threads.transcript " .. address .. ": " .. err.message)
-						if err.code == "h7/threads_bad_position" and at.seq > 0 then
-							-- The log is not where it was: read it again, as history up
-							-- to the last entry heard.
-							cursor[address] = nil
-							liveFrom[address] = lastHeard[address] or math.huge
-							behind[address] = true
+					local at = cursor[address] or { seq = 0, hash = nil }
+					local stream = Threads:Transcript(address, at.seq, at.hash, 0)
+					local count, failed = 0, false
+					while true do
+						local entry, err = stream:Next()
+						if err then
+							print("threads.transcript " .. address .. ": " .. err.message)
+							if err.code == "h7/threads_bad_position" and at.seq > 0 then
+								-- The log is not where it was: read it again, as history up
+								-- to the last entry heard.
+								cursor[address] = nil
+								liveFrom[address] = lastHeard[address] or math.huge
+								behind[address] = true
+							end
+							failed = true
+							break
 						end
-						failed = true
+						if entry == nil then
+							break
+						end
+						count += 1
+						cursor[address] = { seq = entry.Seq, hash = entry.Hash }
+						local data = if entry.Json ~= "" then Json.decode(entry.Json) else nil
+						local live = entry.Seq >= (liveFrom[address] or math.huge)
+						act(address, Watch.apply(state, address, entry.Kind, data, entry.TimeMs, live, options()))
+					end
+					if count == 0 or failed then
 						break
 					end
-					if entry == nil then
-						break
-					end
-					count += 1
-					cursor[address] = { seq = entry.Seq, hash = entry.Hash }
-					local data = if entry.Json ~= "" then Json.decode(entry.Json) else nil
-					local live = entry.Seq >= (liveFrom[address] or math.huge)
-					act(address, Watch.apply(state, address, entry.Kind, data, entry.TimeMs, live, options()))
-				end
-				if count == 0 or failed then
-					break
 				end
 			end
-		end
-		reading[address] = false
+			reading[address] = false
+		end)
 	end)
+	if not ok then
+		reading[address] = false
+	end
 end
 
 Threads.Appended:Connect(function(address: string, seq: number, kind: string)
