@@ -12,13 +12,15 @@ use std::time::Duration;
 use h7_identity::Level;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{
-    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Grant, Kernel, KernelConfig,
-    Kind, Letter, MsgId, SendError,
+    ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Grant, Hash,
+    Kernel, KernelConfig, Kind, Letter, MsgId, SendError,
 };
 use h7_services_api::{pb, rt};
 use h7_services_host::own_log::{append_and_publish, read_all};
 use h7_services_host::testing::TestEnv;
-use h7_services_host::{CallCtx, HostClassify, HostConfig, Hosted, codes, register};
+use h7_services_host::{
+    CallCtx, HostClassify, HostConfig, Hosted, ThreadEvents, codes, register, thread_events,
+};
 use h7_store::store::Store;
 use h7_warden::WardenGate;
 use prost::Message;
@@ -28,10 +30,10 @@ use tokio::sync::mpsc;
 const EVENT: &str = "plugin_settings_saved";
 
 /// Answers nothing itself: only subscriptions reach it here.
-struct FakeConfig;
-impl Hosted for FakeConfig {
+struct FakeService(&'static str);
+impl Hosted for FakeService {
     fn key(&self) -> &'static str {
-        "config"
+        self.0
     }
     fn dispatch<'a>(
         &'a self,
@@ -39,7 +41,7 @@ impl Hosted for FakeConfig {
         method: &str,
         _: &[u8],
     ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
-        Err(rt::ServiceError::unknown_method("config", method))
+        Err(rt::ServiceError::unknown_method(self.0, method))
     }
 }
 
@@ -70,9 +72,14 @@ struct World {
 }
 
 fn world() -> World {
+    world_of("config")
+}
+
+/// A world whose one service is a fake `key`.
+fn world_of(key: &'static str) -> World {
     let env = TestEnv::new();
     let store = env.store();
-    let config: Arc<dyn Hosted> = Arc::new(FakeConfig);
+    let config: Arc<dyn Hosted> = Arc::new(FakeService(key));
     let classify = Arc::new(HostClassify::new().with(Arc::clone(&config)));
     let gate = WardenGate::<Body>::new(env.warden.clone(), classify);
     let kernel = Kernel::start(KernelConfig::new(
@@ -123,8 +130,12 @@ impl World {
     }
 
     async fn until_count(&self, want: usize) {
+        self.until_count_of(EVENT, want).await;
+    }
+
+    async fn until_count_of(&self, event: &str, want: usize) {
         tokio::time::timeout(Duration::from_secs(10), async {
-            while self.cfg.subs.count(&self.svc, EVENT) != want {
+            while self.cfg.subs.count(&self.svc, event) != want {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -277,4 +288,74 @@ async fn a_new_open_from_the_same_subscriber_replaces_the_old_one() {
     .await
     .unwrap();
     assert_eq!(w.cfg.subs.count(&w.svc, EVENT), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_threads_subscriber_hears_each_thread_entry_by_thread_seq_kind_and_position() {
+    let mut w = world_of("threads");
+    let open = w
+        .open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
+        .unwrap();
+    w.until_count_of(thread_events::APPENDED, 1).await;
+    let events = ThreadEvents::new(&w.env.node, &w.cfg.subs).unwrap();
+    let thread = w.env.addr("thread/t1");
+    let from = ChainHead {
+        seq: 6,
+        hash: Hash([6; 32]),
+    };
+    assert_eq!(events.appended(&thread, from, 7, "thread.turn_ended"), 1);
+    let l = w.next().await;
+    assert_eq!(l.kind, Kind::Event);
+    assert_eq!(l.cause, Some(open));
+    assert_eq!(l.from, w.svc);
+    let ev = event_of(&l);
+    assert_eq!(
+        ev.name,
+        Some(pb::common::event::Name::Event(
+            thread_events::APPENDED.into()
+        ))
+    );
+    // The thread, seq, kind and the position before it: no entry content.
+    let got = pb::threads::AppendedEvent::decode(ev.body.as_slice()).unwrap();
+    assert_eq!(
+        got,
+        pb::threads::AppendedEvent {
+            thread: thread.to_string(),
+            seq: 7,
+            kind: "thread.turn_ended".into(),
+            from_seq: 6,
+            from_hash: vec![6; 32],
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_thread_logs_of_this_node_make_threads_events() {
+    let w = world_of("threads");
+    w.open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
+        .unwrap();
+    w.until_count_of(thread_events::APPENDED, 1).await;
+    let events = ThreadEvents::new(&w.env.node, &w.cfg.subs).unwrap();
+    let other: Address = "h7://someone/elsewhere/thread/t1".parse().unwrap();
+    for log in [w.svc.clone(), w.env.addr("plugin/notes"), other] {
+        assert!(!events.wants(&log), "{log} is not a thread here");
+        assert_eq!(events.appended(&log, ChainHead::genesis(&log), 1, "x.y"), 0);
+    }
+    let sub = w.env.addr("thread/t1/agent/2");
+    assert!(events.wants(&sub));
+    assert_eq!(events.appended(&sub, ChainHead::genesis(&sub), 1, "x.y"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_the_transcript_never_shows_makes_no_threads_event() {
+    let w = world_of("threads");
+    w.open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
+        .unwrap();
+    w.until_count_of(thread_events::APPENDED, 1).await;
+    let events = ThreadEvents::new(&w.env.node, &w.cfg.subs).unwrap();
+    let thread = w.env.addr("thread/t1");
+    let from = ChainHead::genesis(&thread);
+    // thread.hook is a server-only event: threads.transcript skips it.
+    assert_eq!(events.appended(&thread, from, 1, "thread.hook"), 0);
+    assert_eq!(events.appended(&thread, from, 1, "thread.text"), 1);
 }

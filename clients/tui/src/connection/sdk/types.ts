@@ -17,7 +17,7 @@ import type {
   SendResult,
   ViewEventKind,
   ViewEventResult,
-} from "../../protocol"
+} from "../../model"
 
 /** Live output that is not logged (the thread service's unreliable `delta` remote). */
 export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }
@@ -53,7 +53,8 @@ export interface Ports {
   set(id: string, value: string): Promise<void>
   /** commands.run; a handled command brings what to show (`text`) and what the window does (`action`). */
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRan>
-  stop(): Promise<void>
+  /** commands.stop; with ifIdle the server stops only when no thread is busy (else h7/command_threads_busy). */
+  stop(ifIdle?: boolean): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void

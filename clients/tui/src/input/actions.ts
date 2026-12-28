@@ -48,6 +48,7 @@ export const DEFAULT_KEYS: Record<KeyMode, Partial<Record<ActionId, string[]>>> 
     "ui.pick_effort": ["alt+e"],
     "ui.pick_mode": ["alt+p"],
     "ui.open_settings": ["alt+s"],
+    "ui.open_panels": ["alt+l"],
     ...GLOBAL,
   },
   card: {

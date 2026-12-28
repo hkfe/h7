@@ -32,7 +32,7 @@ export class HistoryClient {
     return fromBinary(pb.ScanReplySchema, reply);
   }
 
-  /** Tokens by day and model since since_ms, from the CLI's own files. Needs `history:read`. Errors: h7/history_unknown_backend, h7/history_failed. */
+  /** Tokens by day and model since since_ms, from the CLI's own files: counts only, no chat text, so it has its own tool (0.5's usage scope). Needs `history:usage`. Errors: h7/history_unknown_backend, h7/history_failed. */
   async usage(request: MessageInitShape<typeof pb.UsageRequestSchema>): Promise<pb.UsageReply> {
     const reply = await this.transport.call(SERVICE, "usage", toBinary(pb.UsageRequestSchema, create(pb.UsageRequestSchema, request)));
     return fromBinary(pb.UsageReplySchema, reply);
