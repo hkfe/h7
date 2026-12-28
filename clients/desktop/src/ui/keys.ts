@@ -246,6 +246,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+n"], what: "the next thread that waits for you" },
   { keys: ["ctrl+b"], what: "to the threads and back", cmd: true },
   { keys: ["up", "down", "enter"], what: "in the threads: move, open", by: "sidebar.tsx" },
+  { keys: ["left", "right"], what: "in the agents: close, open a swarm", by: "swarm.tsx" },
   { keys: ["ctrl+1-9"], what: "a thread by its place in the sidebar", cmd: true },
   { keys: ["ctrl+tab", "ctrl+pgdn"], what: "the next thread" },
   { keys: ["ctrl+shift+tab", "ctrl+pgup"], what: "the previous thread" },
@@ -277,6 +278,12 @@ export const reloads = (e: Pressed) => e.key === "F5" || (character(e) === "r" &
 export function beside<T extends { id: string }>(list: readonly T[], current: string, step: 1 | -1): T | undefined {
   const at = list.findIndex((one) => one.id === current)
   return at < 0 ? undefined : list[at + step]
+}
+
+/** In the agents' sidebar: whether `e` opens a swarm (true) or closes it (false). */
+export function foldKey(e: Pressed): boolean | undefined {
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return undefined
+  return e.key === "ArrowRight" ? true : e.key === "ArrowLeft" ? false : undefined
 }
 
 /** The row a key in the menu goes to, of `count` from `at` (-1: none), around the ends; none for another key. */

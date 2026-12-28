@@ -87,7 +87,7 @@ test.skipIf(!Bun.which("cargo") && !process.env.CI)("everything in the installer
     const all = parts(target)
     expect(all.filter(({ texts }) => texts.length === 0 || texts.some((text) => text.length < 200)).map(({ name }) => name)).toEqual([])
     const names = all.map(({ name }) => name.split(" ")[0])
-    expect(names).toEqual(expect.arrayContaining(["tauri", "tokio", "luau0-src", "solid-js", "@tauri-apps/api", "Geist", "JetBrains"]))
+    expect(names).toEqual(expect.arrayContaining(["tauri", "tokio", "solid-js", "@tauri-apps/api", "Geist", "JetBrains"]))
     expect(all.map(({ name }) => name)).toContain("The Rust standard library")
     // Tools of the build are not in it.
     for (const tool of ["cc", "syn", "tauri-build", "vite", "typescript"]) expect(names).not.toContain(tool)

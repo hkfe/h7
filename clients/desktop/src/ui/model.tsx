@@ -1,4 +1,4 @@
-// The model's button in the top bar, and the list it opens: the models
+// The model's button in the box where the user writes, and the list it opens: the models
 // plugin's float (state/models.ts), drawn over the thread, never over the
 // foot, where a card waits.
 
@@ -18,29 +18,38 @@ import { read, tick } from "./watch"
 /** How long the keys wait for the next list after one closed: the effort's follows the model's. */
 const NEXT_MS = 200
 
-/** `opus 5.5 high`: the thread's model and effort. */
+/** `opus 5.5 high`: the thread's model and effort. Only a thread has a list of models: on the home screen it is started first. */
 export function ModelButton(props: { app: App }) {
-  const { session } = props.app
+  const { app } = props
+  const { composer, models, session } = app
   const info = read(session.watch, () => session.info)
+  const busy = read(composer.watch, () => composer.busy)
+  const connected = read(app.watch, () => app.status === "connected")
+  const model = () => oneLine(shortModel(info()?.model))
+  const effort = () => oneLine(info()?.effort ?? "")
+  const press = async () => {
+    if (models.float) return models.close()
+    if (session.info || (await composer.startEarly())) await pickModel(app)
+  }
   return (
-    <Show when={info()}>
-      {(shown) => {
-        const says = () => [shortModel(shown().model), shown().effort].filter(Boolean).join(" ")
-        return (
-          <button
-            type="button"
-            class="model"
-            aria-haspopup="dialog"
-            aria-label={says() ? `Model: ${oneLine(says())}` : undefined}
-            // Enter still held from the list would open it again.
-            onKeyDown={(e) => e.repeat && e.preventDefault()}
-            onClick={() => (props.app.models.float ? props.app.models.close() : void pickModel(props.app))}
-          >
-            {oneLine(says()) || "Model"}
-          </button>
-        )
-      }}
-    </Show>
+    <button
+      type="button"
+      class="model"
+      aria-haspopup="dialog"
+      aria-label={model() || effort() ? `Model: ${[model(), effort()].filter(Boolean).join(" ")}` : undefined}
+      disabled={!info() && (busy() || !connected())}
+      // Enter still held from the list would open it again.
+      onKeyDown={(e) => e.repeat && e.preventDefault()}
+      onClick={() => void press()}
+    >
+      <span class="model-name">{model() || "Model"}</span>
+      <Show when={effort()}>
+        <span class="model-effort">{effort()}</span>
+      </Show>
+      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+        <path d="M2 3.5 5 6.5l3-3" />
+      </svg>
+    </button>
   )
 }
 
@@ -107,7 +116,7 @@ function List(props: { app: App; view: () => FloatView }) {
     e.stopPropagation()
   }
   return (
-    <div class="float-room" ref={room}>
+    <div class="float-room model-room" ref={room}>
       <div class="float" role="dialog" aria-label={title() === "effort" ? "Choose the effort" : "Choose the model"} onKeyDown={onKey}>
         <div class="float-view" style={{ width: floatWidth(props.view()) }}>
           <View

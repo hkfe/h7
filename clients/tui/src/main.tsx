@@ -181,7 +181,7 @@ async function play(argv: string[]) {
   )
   endPlay = end
   endOnSignals(end, (signal, handler) => void process.on(signal, handler), (code) => process.exit(code))
-  // h7-server-06 needs its command: with none it says so and exits.
+  // h7-server needs its command: with none it says so and exits.
   const start = (path: string) => (started = startDetached(path, ["serve"]))
   return run({ kind: "run", pick: false, continueNewest: false }, { after: end, start, crashHome })
 }

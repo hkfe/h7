@@ -1900,10 +1900,9 @@ class CiPlanTest(unittest.TestCase):
     def test_the_plan_follows_changes_py(self):
         self.assertEqual(self.names(["README.md"]), ["deps", "test-rules", "client-parity"])
         self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "test-rules", "client-parity", "python"])
-        # A server change runs luau too: the server seeds the default plugins.
-        self.assertEqual(self.names(["server/h7-core/src/lib.rs"]),
-                         ["deps", "test-rules", "client-parity", "rust-lint", "rust-test", "e2e", "qa", "snap", "luau"])
-        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "test-rules", "client-parity", "tui", "e2e", "snap"])
+        self.assertEqual(self.names(["server/threads/src/lib.rs"]),
+                         ["deps", "test-rules", "client-parity", "rust-lint", "rust-test"])
+        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "test-rules", "client-parity", "tui"])
         self.assertEqual(self.names(["clients/desktop/src/main.tsx"]), ["deps", "test-rules", "client-parity", "desktop"])
         self.assertEqual(self.names([".github/workflows/ci.yml"]),
                          [n for n in ci.JOB_NAMES])
@@ -1930,7 +1929,7 @@ class CiScriptTest(unittest.TestCase):
         self.assertIn('export RUST="true"', script)
         self.assertIn('export JOBVAR="1"', script)
         self.assertNotIn("ln -s \"$CARGO_TARGET_DIR\" target", script)
-        self.assertIn("ln -s \"$CARGO_TARGET_DIR\" target", ci.job_script(ci.BY_NAME["e2e"]))
+        self.assertIn("ln -s \"$CARGO_TARGET_DIR\" target", ci.job_script(ci.BY_NAME["desktop"]))
         for job in ci.JOBS:
             script = ci.job_script(job)
             for step in job.steps:

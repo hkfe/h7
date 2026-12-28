@@ -149,7 +149,7 @@ export function debugName(window: string): string {
 }
 
 /**
- * `h7-server-06 pair <name> <key hex> --tools *,logs:read` on this home,
+ * `h7-server pair <name> <key hex> --tools *,logs:read` on this home,
  * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
  * is killed and named).
  */
@@ -179,7 +179,7 @@ export function pairLocal(
     }
     const timer = setTimeout(() => {
       child.kill()
-      finish(new Error(`${server} pair ${name} did not finish in ${Math.round(timeoutMs / 1000)} s (is another h7-server-06 holding ${home}?)`))
+      finish(new Error(`${server} pair ${name} did not finish in ${Math.round(timeoutMs / 1000)} s (is another h7-server holding ${home}?)`))
     }, timeoutMs)
     child.stderr?.on("data", (b: Buffer) => {
       said += b.toString()
@@ -257,7 +257,7 @@ export async function openSdk(
     const code = (root as { code?: unknown }).code
     if (fresh.paired && typeof code === "string" && NOT_PAIRED.has(code)) {
       throw new Error(
-        "this window's key was just paired, but the running h7-server-06 read its clients.toml before that: run h7 stop, then open the window again",
+        "this window's key was just paired, but the running h7-server read its clients.toml before that: run h7 stop, then open the window again",
         { cause: root },
       )
     }
