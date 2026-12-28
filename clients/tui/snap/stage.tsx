@@ -76,8 +76,9 @@ export async function play(scene: Scene): Promise<string> {
 export async function playFrames(scene: Scene): Promise<Frame[]> {
   const gw = await FakeGateway.create(Address.parse(NODE))
   const client = await fakeClient(gw)
-  const ports = { ...fakePorts([]), listChats: async () => CHATS }
-  const server = new SdkServer(client, ports, decoders)
+  const chats = scene.chats ?? CHATS
+  const ports = { ...fakePorts([]), listChats: async () => chats }
+  const server = new SdkServer(client, ports, decoders, { home: HOME })
   let clock = BASE
   const app = new App(server, { cwd: CWD, home: HOME, version: "0.0.0", now: () => clock, random: () => 0, clipboard: async () => undefined, clipboardText: async () => undefined })
   // The scene's size from the start, as a real window's.
@@ -123,7 +124,7 @@ export async function playFrames(scene: Scene): Promise<Frame[]> {
         taken.push({ suffix: `.${label}`, text: writeSnap(scene.name, await settle(setup!, app), scene.mask ?? []) })
       },
     }
-    await until(() => app.recent.length === CHATS.length, "the recent chats")
+    await until(() => app.recent.length > 0, "the recent chats")
     await scene.play(stage)
     return [{ suffix: "", text: writeSnap(scene.name, await settle(setup, app), scene.mask ?? []) }, ...taken]
   } finally {

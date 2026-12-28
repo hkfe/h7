@@ -330,7 +330,7 @@ impl ThreadActor {
             .children
             .values()
             .any(|c| c.mirrored && c.done.is_none());
-        if self.state.turn_open || subagents || !self.asks.is_empty() {
+        if self.state.turn_open || self.asked || subagents || !self.asks.is_empty() {
             return Ok(bad_argument(
                 "the thread is working",
                 "change the backend when its turn and its agents end",

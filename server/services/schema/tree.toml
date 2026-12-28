@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.4.0"
+version = "1.5.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -25,6 +25,10 @@ addr = { n = 7, type = "address?" }
 time = { n = 8, type = "time?" }
 items = { n = 9, type = "ValueList?" }
 dict = { n = 10, type = "ValueMap?" }
+
+[types.QueuedMessage]
+doc = "A message waiting in a thread's queue (thread.queue): sent at a turn's end, one per turn, first first. rev starts at 1 and each edit raises it; a change names the rev it saw."
+fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, images = { n = 4, type = "u32" } }
 
 [types.ValueList]
 doc = "A list value."
@@ -86,10 +90,15 @@ cost_micro_usd = { n = 14, type = "u64?", visibility = "replicated", coalesce = 
 # The folder the thread works in (thread.created's cwd), so a client can
 # group its threads by folder. Unset before tree 1.2.
 cwd = { n = 15, type = "string?", visibility = "replicated" }
+# The messages waiting to be sent, first first (thread.queue); empty when
+# none wait. queue_paused: a turn's end sends none until queue_send_now or
+# a new message (set after an interrupt, a failed turn or a restart).
+queued = { n = 16, type = "list<QueuedMessage>", visibility = "replicated" }
+queue_paused = { n = 17, type = "bool?", visibility = "replicated" }
 # The mode and the reasoning effort the thread runs with (thread.mode_changed,
 # thread.effort_changed). Unset effort means the backend's default.
-mode = { n = 16, type = "string?", visibility = "replicated" }
-effort = { n = 17, type = "string?", visibility = "replicated" }
+mode = { n = 18, type = "string?", visibility = "replicated" }
+effort = { n = 19, type = "string?", visibility = "replicated" }
 
 [nodes.Context]
 doc = "A context chip the thread's next message takes (thread.attach_context)."

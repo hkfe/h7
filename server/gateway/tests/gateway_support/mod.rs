@@ -26,9 +26,7 @@ use h7_warden::{Origin, Warden};
 use h7_wire::inbox::{Deliver, Refused};
 use h7_wire::{NodeConfig, Peer, PeerKind, Transport, WireError, WireNode};
 
-#[path = "../warden_support/mod.rs"]
-mod warden_support;
-pub use warden_support::*;
+pub use crate::warden_support::*;
 
 pub const NODE: &str = "h7://you/desk";
 pub const GW: &str = "h7://you/desk/gateway/main";

@@ -526,7 +526,7 @@ test("the chat picker is a box over the composer, whose filter is typed in the c
   let rows = frameText(s)
   const chats = titled(rows, "chats")
   expect(chats[0]).toMatch(/^ ╭─ chats ─+ 2 ─╮$/)
-  expect(chats.join("\n")).toMatch(/❯ Earlier question\s+here\s+\S+( ago)?\s+│/)
+  expect(chats.join("\n")).toMatch(/│ \/work\/demo \(here\)\s+│\n │ ❯ Earlier question\s+\S+( ago)?\s+│/)
   expect(chats[chats.length - 1]).toContain("↑↓ select · enter open · esc cancel")
   // The cursor sits in the composer, which holds the filter.
   expect(rows[s.cursor![1]]).toContain("❯ type to filter chats")

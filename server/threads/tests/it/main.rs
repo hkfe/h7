@@ -24,6 +24,7 @@ mod keeper_router;
 mod limits;
 mod narrow;
 mod pool;
+mod queue;
 mod rules_props;
 mod schema_facts;
 mod settings;
