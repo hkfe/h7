@@ -520,7 +520,9 @@ help = 3
 id = 1
 kind = 4
 label = 2
+list = 11
 reason = 9
+secret = 12
 source = 10
 value = 6
 
@@ -534,7 +536,9 @@ help = "string"
 id = "string"
 kind = "OptionKind"
 label = "string"
+list = "bool?"
 reason = "string?"
+secret = "bool?"
 source = "string"
 value = "string?"
 
