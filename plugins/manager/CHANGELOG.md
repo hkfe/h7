@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2
+
+- The keys that act on the selected row work again in H7: `enter` opens its details, and `d`, `u`, `x`, `r`, `i`, `l`,
+  `s` and `c` no longer fail with an error.
+
 ## 0.6.1
 
 - Works on H7 0.5.0: the Profile tab no longer fails and turns the manager off. H7 0.5.0's `Plugins:Costs` does not

@@ -17,7 +17,7 @@ name: Nightly tests
 # `nightly` and `nightly:<suite>`). The next green run of the same suite,
 # or of the same target, closes it; a skipped run never does
 # (nightly_issue.py). Only the default branch's and core-0.6's runs touch
-# issues. An open `nightly` issue blocks the next release.
+# issues, and a cancelled run touches none. An open `nightly` issue blocks the next release.
 #
 # A crashing input never reaches a log or an issue: the fuzzer's output
 # goes to a file kept with the input as a 14-day artifact of the run
@@ -369,9 +369,13 @@ jobs:
           path: ${{ runner.temp }}/fuzz-result/${{ matrix.target }}
           retention-days: 3
 
+  # A cancelled run (a human, or a newer push to the same pull request)
+  # reports nothing: its suites were stopped, not red. A suite or fuzz
+  # target that runs out of its own slice does not cancel the run, so it
+  # still reports.
   report:
     needs: [plan, ignores, deep, fuzz]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

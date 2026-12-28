@@ -66,4 +66,44 @@ pub mod backend {
         AGENT_USAGE,
         USER_MESSAGE,
     ];
+
+    /// The same records as the server stores them: the schema codec
+    /// (`h7_backend_services::SchemaCodec`) writes kind `thread.<record>`
+    /// with the `pb::thread::<Record>Event` payload. Same order as [`ALL`].
+    pub mod stored {
+        pub const SESSION_STARTED: &str = "thread.session_started";
+        pub const TURN_STARTED: &str = "thread.turn_started";
+        pub const TURN_ENDED: &str = "thread.turn_ended";
+        pub const USAGE: &str = "thread.usage";
+        pub const APPROVAL_NEEDED: &str = "thread.approval_needed";
+        pub const QUESTION: &str = "thread.question";
+        pub const APPROVAL_CANCELLED: &str = "thread.approval_cancelled";
+        pub const APPROVAL: &str = "thread.approval";
+        pub const ANSWER: &str = "thread.answer";
+        pub const MODEL_CHANGED: &str = "thread.model_changed";
+        pub const AGENT_STARTED: &str = "thread.agent_started";
+        pub const AGENT_REOPENED: &str = "thread.agent_reopened";
+        pub const AGENT_ENDED: &str = "thread.agent_ended";
+        pub const AGENT_PROGRESS: &str = "thread.agent_progress";
+        pub const AGENT_USAGE: &str = "thread.agent_usage";
+        pub const USER_MESSAGE: &str = "thread.user_message";
+        pub const ALL: [&str; 16] = [
+            SESSION_STARTED,
+            TURN_STARTED,
+            TURN_ENDED,
+            USAGE,
+            APPROVAL_NEEDED,
+            QUESTION,
+            APPROVAL_CANCELLED,
+            APPROVAL,
+            ANSWER,
+            MODEL_CHANGED,
+            AGENT_STARTED,
+            AGENT_REOPENED,
+            AGENT_ENDED,
+            AGENT_PROGRESS,
+            AGENT_USAGE,
+            USER_MESSAGE,
+        ];
+    }
 }

@@ -5,7 +5,7 @@
    queue       .queue[data-picked](-head -waits -keys -list) .queue-row[data-current][data-editing](-n -text -more -acts)
    menus       .complete > .complete-box > .complete-list(-group -row[data-current] -name[data-file] -folder -base -does -source) .complete-note .complete-foot(-count)
    attachments .attach(-drop -add) .chips .chip[data-kind=image|text](-name -words) .pictures .user[data-sending]
-   folder      .folder .folder-is .folder-mark .folder-says .folder-starts .folder-name .folder-menu .folder-base .folder-path .folder-other .folder-problem */
+   folder      .folder .folder-is .folder-says .folder-starts .folder-name .folder-menu .folder-base .folder-path .folder-other .folder-problem */
 
 /* The text box and the row under it look like one box. */
 .composer {
@@ -19,7 +19,7 @@
 /* A server's words may be long: the box under them stays in the window. */
 .composer-said {
   max-height: 96px;
-  padding: 0 14px 6px;
+  padding: 0 14px 4px;
   overflow: hidden auto;
   color: var(--color-t2);
   font-size: var(--text-xs);
@@ -38,12 +38,12 @@
 .composer-text {
   display: block;
   width: 100%;
-  min-height: 45px;
+  min-height: 37px;
   max-height: 40vh;
-  padding: 14px 16px 8px;
+  padding: 10px 14px 4px;
   border: 1px solid var(--color-t4);
   border-bottom: 0;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   background: var(--color-raised);
   color: var(--color-t0);
   font: inherit;
@@ -61,12 +61,16 @@
 }
 
 .foot[data-writes] > .card {
-  min-height: 168px;
+  min-height: 140px;
+}
+
+.foot[data-writes] > .card[data-kind="trust"] {
+  min-height: 120px;
 }
 
 /* What is asked and its answers both give way then, and both stay in sight. */
 .foot[data-writes] > .card .card-asked {
-  min-height: 48px;
+  min-height: 20px;
 }
 
 .foot[data-writes] > .card .card-asked + .answers {
@@ -78,8 +82,22 @@
   max-height: 20vh;
 }
 
+/* Only a low window comes to these: in a high one a short command would have a gap under it. */
+@media (max-height: 640px) {
+  .foot[data-writes] > .card:not([data-kind="trust"]) {
+    min-height: 168px;
+  }
+
+  .foot[data-writes] > .card .card-asked {
+    min-height: 48px;
+  }
+}
+
 .composer-text::placeholder {
+  overflow: hidden;
   color: var(--color-t2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   opacity: 1;
 }
 
@@ -100,12 +118,12 @@
 }
 
 .foot[data-writes] .meta {
-  min-height: 45px;
+  min-height: 36px;
   margin-top: calc(-1 * var(--foot-gap));
-  padding: 0 8px 4px 46px;
+  padding: 0 6px 4px 38px;
   border: 1px solid var(--color-t4);
   border-top: 0;
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   background: var(--color-raised);
 }
 
@@ -134,7 +152,7 @@
 }
 
 .offline .button {
-  height: 26px;
+  height: 24px;
 }
 
 /* On one line. The reason gives way before what is wrong; the button stays. */
@@ -145,7 +163,7 @@
   white-space: nowrap;
 }
 
-.foot[data-offline] :is(.mode, .model, .own > :first-child) {
+.foot[data-offline] :is(.mode, .model, .own > .meter) {
   display: none;
 }
 
@@ -153,10 +171,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   background: var(--color-accent);
   color: var(--color-on-accent);
 }
@@ -186,23 +204,15 @@
 /* The queue */
 
 .queue {
-  margin-bottom: 8px;
-  padding: 7px;
-  border: 1px solid var(--color-t4);
-  border-radius: var(--radius-md);
-  background: var(--color-panel);
-}
-
-.queue[data-picked] {
-  border-color: var(--color-accent);
+  margin-bottom: 4px;
 }
 
 .queue-head {
   display: flex;
   align-items: center;
   gap: 16px;
-  min-height: 24px;
-  padding: 0 4px 4px 8px;
+  min-height: 22px;
+  padding: 0 14px;
   color: var(--color-t2);
   font-size: var(--text-xs);
 }
@@ -231,7 +241,7 @@
 
 /* Four rows; the rest scroll. */
 .queue-list {
-  max-height: 120px;
+  max-height: 104px;
   padding: 0;
   overflow: hidden auto;
   list-style: none;
@@ -241,8 +251,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 30px;
-  padding: 0 4px 0 8px;
+  height: 26px;
+  padding: 0 6px 0 14px;
   border-radius: var(--radius-sm);
   color: var(--color-t2);
 }
@@ -325,11 +335,11 @@
 /* A low window: the chat keeps the room. */
 @media (max-height: 520px) {
   .queue-list {
-    max-height: 60px;
+    max-height: 52px;
   }
 
   .foot[data-writes] > .card ~ .composer .composer-text {
-    max-height: 45px;
+    max-height: 37px;
   }
 
   .composer-text {
@@ -338,7 +348,7 @@
 
   /* One row: the card is what the user must see. */
   .foot[data-writes] > .card ~ .composer .queue-list {
-    max-height: 30px;
+    max-height: 26px;
   }
 }
 
@@ -357,10 +367,6 @@
 
 .folder-is {
   gap: 6px;
-}
-
-.folder-mark {
-  flex: none;
 }
 
 .folder-says {
@@ -418,25 +424,30 @@
   width: 400px;
   max-width: calc(100vw - 48px);
   max-height: min(300px, calc(100vh - 120px));
-  padding: 7px;
+  padding: 4px;
   overflow: hidden auto;
   border: 1px solid var(--color-t4);
   border-radius: var(--radius-md);
   background: var(--color-raised);
-  box-shadow: 0 8px 32px var(--color-bg);
   color: var(--color-t1);
   font-size: var(--text-sm);
 }
 
 .folder-menu .button-row {
   gap: 16px;
-  height: 32px;
+  height: 28px;
   padding: 0 10px;
   white-space: nowrap;
 }
 
-.folder-menu [aria-checked="true"] {
+/* The row with the keys; the line is drawn in high contrast, which takes the background away. */
+.folder-menu .button-row:focus {
   background: var(--color-selected);
+  color: var(--color-t0);
+  outline-color: transparent;
+}
+
+.folder-menu [aria-checked="true"] {
   color: var(--color-t0);
   font-weight: 600;
 }
@@ -448,8 +459,7 @@
 }
 
 .folder-base {
-  flex: 1 0 auto;
-  max-width: 60%;
+  flex: 0 0 40%;
 }
 
 .folder-path {
@@ -473,8 +483,8 @@
 /* Attachments: the chips over the text box, the button at the box's foot, and a message's pictures */
 
 .attach-drop {
-  margin-bottom: 8px;
-  padding: 10px 16px;
+  margin-bottom: 6px;
+  padding: 6px 14px;
   border: 1px dashed var(--color-accent-dim);
   border-radius: var(--radius-md);
   background: var(--color-band);
@@ -486,13 +496,13 @@
   display: flex;
   position: absolute;
   z-index: 1;
-  bottom: -35px;
-  left: 9px;
+  bottom: -29px;
+  left: 7px;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
   color: var(--color-t2);
 }
 
@@ -511,7 +521,7 @@
   gap: 6px;
   max-height: 132px;
   margin: 0;
-  padding: 0 0 8px;
+  padding: 0 0 6px;
   overflow: hidden auto;
   list-style: none;
 }
@@ -521,8 +531,8 @@
   align-items: center;
   gap: 8px;
   max-width: 100%;
-  height: 40px;
-  padding: 0 4px 0 12px;
+  height: 32px;
+  padding: 0 2px 0 10px;
   border: 1px solid var(--color-t4);
   border-radius: var(--radius-sm);
   background: var(--color-raised);
@@ -530,13 +540,13 @@
 }
 
 .chip[data-kind="image"] {
-  padding-left: 4px;
+  padding-left: 3px;
 }
 
 .chip img {
   flex: none;
-  width: 44px;
-  height: 30px;
+  width: 36px;
+  height: 24px;
   border-radius: 2px;
   background: var(--color-faint);
   object-fit: cover;
@@ -592,7 +602,7 @@
 
 /* On its way: dim until the transcript has it. */
 .user[data-sending] {
-  margin-top: 14px;
+  margin-top: 20px;
   opacity: 0.6;
 }
 
@@ -608,9 +618,9 @@
 .complete-box {
   position: absolute;
   right: 0;
-  bottom: 8px;
+  bottom: 6px;
   left: 0;
-  padding: 0 7px 8px;
+  padding: 0 4px 4px;
   border: 1px solid var(--color-t4);
   border-radius: var(--radius-md);
   background: var(--color-raised);
@@ -621,13 +631,13 @@
 /* As high as `listHeight` says. No scroll bar: WebKit lays the rows out under one that comes, and the foot says that there is more. */
 .complete-list {
   position: relative;
-  padding-top: 7px;
+  padding-top: 4px;
   overflow: hidden auto;
   scrollbar-width: none;
 }
 
 .complete-group {
-  padding: 8px 12px 6px;
+  padding: 6px 10px 2px;
   color: var(--color-t2);
   font-size: var(--text-xs);
   font-weight: 500;
@@ -638,8 +648,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 32px;
-  padding: 0 12px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--radius-sm);
   color: var(--color-t2);
   font-size: var(--text-sm);
@@ -702,7 +712,7 @@
 }
 
 .complete-note {
-  padding: 12px 12px 4px;
+  padding: 8px 10px 4px;
   color: var(--color-t2);
   font-size: var(--text-xs);
   line-height: 16px;
@@ -714,8 +724,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
-  padding: 10px 12px 2px;
+  margin-top: 4px;
+  padding: 6px 10px 2px;
   border-top: 1px solid var(--color-hair);
   color: var(--color-t2);
   font-size: var(--text-xs);

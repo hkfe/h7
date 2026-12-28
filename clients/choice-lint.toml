@@ -49,5 +49,5 @@ reason = "0.5 desktop code from staging; not yet moved to catalog modes"
 [[allow]]
 file = "clients/desktop/src/view/words.ts"
 category = "mode"
-values = ["acceptEdits", "plan", "auto", "bypassPermissions"]
+values = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]
 reason = "0.5 desktop code from staging; not yet moved to catalog modes"

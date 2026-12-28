@@ -224,17 +224,20 @@ describe("commands", () => {
       runs.push(r)
       if (r.line.startsWith("/nope")) throw Object.assign(new Error("no such command"), { code: "h7/command_unknown" })
       if (r.line.startsWith("/bad")) throw Object.assign(new Error("usage"), { code: "h7/command_usage" })
-      return bin(cmd.RunReplySchema, { text: "0.6.0" })
+      if (r.line === "/quit") return bin(cmd.RunReplySchema, { action: cmd.Action.QUIT })
+      return bin(cmd.RunReplySchema, { text: "0.6.0", action: cmd.Action.SHOW })
     })
 
-    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true })
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true })
+    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
+    expect(await ports.runCommand({ cwd: "/w", name: "quit", args: "" })).toEqual({ handled: true, text: "", action: "quit" })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
     const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
     expect((bad as { code: string }).code).toBe("h7/command_usage")
     expect(runs.map((r) => [r.line, r.thread ?? null])).toEqual([
       ["/version", null],
       ["/log tail 5", T1],
+      ["/quit", null],
       ["/nope", null],
       ["/bad", null],
     ])

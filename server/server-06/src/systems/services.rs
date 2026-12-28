@@ -3,17 +3,27 @@
 //!
 //! The services are built once in `parts`, after the store is open, and the
 //! classifier and `start` use those same instances: the Warden's I1 jail
-//! sees the paths of every hosted call. `plugins` and `tools` are not hosted
-//! here (Plan 11b decision 15; Plan 10 wires them).
+//! sees the paths of every hosted call. Every schema service with calls is
+//! hosted here except those in [`HOSTED_ELSEWHERE`]; a test holds that, so
+//! a new schema service cannot be left unhosted.
+//!
+//! Ports with no implementation yet take Plan 7's null forms: `tools` runs
+//! no tool ([`NoRunner`]), `usage` reads no budgets (`NoBudgets`) and
+//! `backends` has no helper queue (`h7/backends_no_helper`).
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use bytes::Bytes;
+use h7_backend_contract::{Backend, BackendManifest};
 use h7_identity::{Level, Limits, Tools, mint};
+use h7_kernel::Address;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Body, Grant, Kernel, Letter};
 use h7_services_api::pb::catalog as cat;
+use h7_services_api::pb::tools as tl;
+use h7_services_api::rt;
 use h7_services_host::follow::Follower;
 use h7_services_host::{
     HostClassify, HostConfig, Hosted, Subscriptions, now_ms, register, service_address,
@@ -65,6 +75,74 @@ pub struct ServicesSystem {
     /// The replicator, once the spine made it: the catalog's append hook
     /// tells it of each catalog entry.
     replicator: Arc<OnceLock<Replicator>>,
+}
+
+/// Schema services with calls that another part of the server answers,
+/// and who. Every other schema service with calls is hosted here.
+pub const HOSTED_ELSEWHERE: &[(&str, &str)] = &[
+    ("commands", "the commands system, at svc/commands"),
+    ("debug", "the debug system (h7 debug's tap), at svc/debug"),
+    ("plugins", "the plugins system (Plan 10), at svc/plugins"),
+    ("plugin", "each plugin actor, at plugin/<name>"),
+    (
+        "thread",
+        "each thread actor, at thread/<id> (the threads system)",
+    ),
+    ("gateway", "the gateway, at gateway/main"),
+    (
+        "prompt",
+        "the actor that asked the prompt; the gateway's prompt desk sends it the reply",
+    ),
+];
+
+/// The `tools` service's runner until Plan 10 runs plugin tools: tools can
+/// be listed and registered, and `invoke` fails with `h7/tools_failed`.
+pub struct NoRunner;
+
+/// Why [`NoRunner`] fails, the first line an agent sees.
+pub const NO_RUNNER: &str = "this server cannot run plugin tools yet";
+
+impl h7_svc_tools::ToolRunner for NoRunner {
+    fn invoke<'a>(
+        &'a self,
+        _tool: &'a tl::ToolInfo,
+        _input_json: &'a str,
+        _thread: Option<&'a Address>,
+        _by: &'a Address,
+    ) -> rt::BoxFuture<'a, Result<(String, bool), rt::ServiceError>> {
+        Box::pin(async {
+            Err::<(String, bool), _>(rt::ServiceError::new(
+                "h7/tools_failed",
+                NO_RUNNER,
+                "update H7; plugin tools run in a later 0.6 release",
+            ))
+        })
+    }
+}
+
+/// The manifests of the backends this build ships, for the `backends`
+/// catalog. The binary names the agents (spec 15, I4).
+pub fn backend_manifests() -> Result<Vec<BackendManifest>, ServerError> {
+    let claude = h7_backend_claude::ClaudeBackend::new()
+        .map_err(|e| ServerError::start("the claude backend", e))?;
+    let codex = h7_backend_codex::CodexBackend::new()
+        .map_err(|e| ServerError::start("the codex backend", e))?;
+    let acp =
+        h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
+    Ok(vec![
+        claude.manifest().clone(),
+        codex.manifest().clone(),
+        acp.manifest().clone(),
+    ])
+}
+
+/// Claude Code's folder, for the history service: `CLAUDE_CONFIG_DIR`, else
+/// `~/.claude`. Read only, and only when a client calls `history`.
+fn claude_dir() -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::home_dir().unwrap_or_default().join(".claude"),
+    }
 }
 
 /// The tools a service calls other actors with; every service not named calls out with none.
@@ -145,8 +223,8 @@ impl ServicesSystem {
         self.subs.clone()
     }
 
-    /// The log followers (search and usage, once those services land);
-    /// Task 14 chains them into Plan 9's append hook.
+    /// The log followers of search and usage; the threads system chains
+    /// them into Plan 9's append hook.
     pub fn followers(&self) -> Vec<Arc<Follower>> {
         self.built
             .get()
@@ -160,8 +238,8 @@ impl ServicesSystem {
         self.built.get().map(|b| b.catalog.clone())
     }
 
-    /// The services merged on core-0.6. Each service still to come adds its
-    /// constructor here (and its follower, for search and usage).
+    /// Every service this system hosts (a new schema service adds its
+    /// constructor here, and a follower if it reads thread logs).
     fn build(
         at: &PartsCtx<'_>,
         book: Arc<WorkspaceBook>,
@@ -184,24 +262,59 @@ impl ServicesSystem {
             .map_err(|e| ServerError::start("the catalog", e))?,
         );
         let config = Arc::new(at.booted.config.clone());
+        let search_feed = Follower::new(
+            at.node.clone(),
+            store.clone(),
+            h7_svc_search::SearchSink::new(store.clone()),
+        );
+        let usage_feed = Follower::new(
+            at.node.clone(),
+            store.clone(),
+            h7_svc_usage::UsageSink::new(store.clone()),
+        );
+        let threads = h7_svc_threads::Threads::new(store.clone())
+            .map_err(|e| ServerError::start("the threads service", e))?;
+        let backends = h7_backend_services::catalog(&backend_manifests()?);
+        let history: Arc<dyn h7_svc_history::HistorySource> =
+            Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
         let hosted: Vec<Arc<dyn Hosted>> = vec![
             Arc::new(h7_svc_workspace::Workspace::new(book)),
+            Arc::new(h7_svc_files::Files),
             Arc::new(h7_svc_exec::Exec),
             Arc::new(h7_svc_git::Git),
             Arc::new(h7_svc_net::Net::new()),
+            Arc::new(h7_svc_search::Search::new(
+                store.clone(),
+                search_feed.clone(),
+            )),
+            Arc::new(threads),
+            Arc::new(h7_svc_approvals::Approvals::new(store.clone())),
             Arc::new(h7_svc_notices::Notices::new(store.clone())),
             Arc::new(h7_svc_config::Configuration::new(
                 config,
                 at.home.to_path_buf(),
-                store,
+                store.clone(),
             )),
-            // No history source yet: the backend adapters come with Plan 7 Task 26.
-            Arc::new(h7_svc_history::History::new(Vec::new())),
+            Arc::new(h7_svc_tools::Tools::new(store.clone(), Arc::new(NoRunner))),
+            Arc::new(h7_svc_secrets::Secrets::new(
+                at.home.join(super::threads::SECRETS_FILE),
+            )),
+            Arc::new(h7_svc_notify::Notify::from_env()),
+            Arc::new(h7_svc_activity::ActivityService::new(Arc::new(
+                h7_svc_activity::DiscordSink::start_h7(),
+            ))),
+            Arc::new(h7_svc_storage::Storage::new(store.clone())),
+            Arc::new(h7_svc_history::History::new(vec![history])),
+            Arc::new(h7_svc_usage::Usage::new(
+                store,
+                Arc::new(h7_svc_usage::NoBudgets),
+            )),
+            Arc::new(h7_svc_backends::Backends::new(Arc::new(backends), None)),
             catalog.clone(),
         ];
         Ok(Built {
             hosted,
-            followers: Vec::new(),
+            followers: vec![search_feed, usage_feed],
             catalog,
         })
     }

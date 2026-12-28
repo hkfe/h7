@@ -1,14 +1,18 @@
 //! Facts the thread system needs from backend records (Plan 6B), read
 //! through one seam so the record encoding can change (Decision 4).
 //! `JsonFacts` reads the JSON shape of Plan 6B's `JsonCodec`
-//! (`RecordBody` tagged `record`, `EventBody` tagged `type`); Plan 7 brings
-//! the reader for its schema codec.
+//! (`RecordBody` tagged `record`, `EventBody` tagged `type`). `SchemaFacts`
+//! reads what the server stores: the schema codec's `thread.<record>` kinds
+//! with `pb::thread` payloads (and the JSON kinds too, so either log reads).
 
 use h7_backend_contract::{SubagentStatus, TurnStatus};
 use h7_kernel::Address;
+use h7_services_api::pb::thread as t;
+use prost::Message;
 use serde_json::Value;
 
 use crate::kinds::backend;
+use crate::kinds::backend::stored;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fact {
@@ -118,6 +122,134 @@ impl RecordFacts for JsonFacts {
                 total_tokens: num("total_tokens")?,
             }),
             _ => None,
+        }
+    }
+}
+
+/// Reads the records the server stores: kind `thread.<record>` with the
+/// schema's `pb::thread::<Record>Event` payload (`h7_backend_services::
+/// SchemaCodec`). Any other kind is read as [`JsonFacts`] reads it, so a
+/// log written with the test codec still folds.
+pub struct SchemaFacts;
+
+fn turn_status(n: i32) -> Option<TurnStatus> {
+    [
+        (t::TurnStatus::Completed, TurnStatus::Completed),
+        (t::TurnStatus::Failed, TurnStatus::Failed),
+        (t::TurnStatus::Interrupted, TurnStatus::Interrupted),
+    ]
+    .into_iter()
+    .find(|(pb, _)| *pb as i32 == n)
+    .map(|(_, s)| s)
+}
+
+fn agent_status(n: i32) -> Option<SubagentStatus> {
+    [
+        (t::AgentStatus::Completed, SubagentStatus::Completed),
+        (t::AgentStatus::Failed, SubagentStatus::Failed),
+        (t::AgentStatus::Stopped, SubagentStatus::Stopped),
+        (t::AgentStatus::Interrupted, SubagentStatus::Interrupted),
+    ]
+    .into_iter()
+    .find(|(pb, _)| *pb as i32 == n)
+    .map(|(_, s)| s)
+}
+
+fn decode<M: Message + Default>(payload: &[u8]) -> Option<M> {
+    M::decode(payload).ok()
+}
+
+impl RecordFacts for SchemaFacts {
+    fn facts(&self, kind: &str, payload: &[u8]) -> Option<Fact> {
+        match kind {
+            stored::SESSION_STARTED => {
+                let e: t::SessionStartedEvent = decode(payload)?;
+                Some(Fact::SessionStarted {
+                    session_id: e.session_id,
+                    model: e.model,
+                })
+            }
+            stored::TURN_STARTED => {
+                decode::<t::TurnStartedEvent>(payload)?;
+                Some(Fact::TurnStarted)
+            }
+            stored::TURN_ENDED => {
+                let e: t::TurnEndedEvent = decode(payload)?;
+                let (input, output) = e
+                    .usage
+                    .as_ref()
+                    .map_or((0, 0), |u| (u.input_tokens, u.output_tokens));
+                Some(Fact::TurnEnded {
+                    status: turn_status(e.status)?,
+                    tokens: input.saturating_add(output),
+                    cost_usd: e.cost_usd,
+                })
+            }
+            stored::USAGE => {
+                let e: t::UsageEvent = decode(payload)?;
+                Some(Fact::Usage {
+                    output_tokens: e.output_tokens,
+                })
+            }
+            stored::APPROVAL_NEEDED => {
+                decode::<t::ApprovalNeededEvent>(payload)?;
+                Some(Fact::Waiting)
+            }
+            stored::QUESTION => {
+                decode::<t::QuestionEvent>(payload)?;
+                Some(Fact::Waiting)
+            }
+            stored::APPROVAL => {
+                decode::<t::ApprovalEvent>(payload)?;
+                Some(Fact::Resumed)
+            }
+            stored::ANSWER => {
+                decode::<t::AnswerEvent>(payload)?;
+                Some(Fact::Resumed)
+            }
+            stored::APPROVAL_CANCELLED => {
+                decode::<t::ApprovalCancelledEvent>(payload)?;
+                Some(Fact::Resumed)
+            }
+            stored::MODEL_CHANGED => {
+                let e: t::ModelChangedEvent = decode(payload)?;
+                Some(Fact::ModelChanged { model: e.model })
+            }
+            stored::AGENT_STARTED => {
+                let e: t::AgentStartedEvent = decode(payload)?;
+                Some(Fact::AgentStarted {
+                    child: e.child.parse().ok()?,
+                    parent: e.parent.parse().ok()?,
+                    description: e.description,
+                    workflow: e.kind == t::AgentKind::Workflow as i32,
+                    opaque: e.opaque,
+                })
+            }
+            stored::AGENT_REOPENED => {
+                let e: t::AgentReopenedEvent = decode(payload)?;
+                Some(Fact::AgentReopened {
+                    child: e.child.parse().ok()?,
+                })
+            }
+            stored::AGENT_ENDED => {
+                let e: t::AgentEndedEvent = decode(payload)?;
+                Some(Fact::AgentEnded {
+                    child: e.child.parse().ok()?,
+                    status: agent_status(e.status)?,
+                })
+            }
+            stored::AGENT_PROGRESS => {
+                let e: t::AgentProgressEvent = decode(payload)?;
+                Some(Fact::AgentProgress { summary: e.summary })
+            }
+            stored::AGENT_USAGE => {
+                let e: t::AgentUsageEvent = decode(payload)?;
+                Some(Fact::AgentUsage {
+                    total_tokens: e.total_tokens,
+                })
+            }
+            stored::USER_MESSAGE => None,
+            other => JsonFacts.facts(other, payload),
         }
     }
 }
