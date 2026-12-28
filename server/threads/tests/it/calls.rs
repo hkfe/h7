@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The thread service's calls a thread serves over the wire: send, steer,
-//! interrupt, approve, answer_question, rename, pin and fork (thread.toml).
+//! interrupt, approve, answer_question, init, close, rename, pin and fork
+//! (thread.toml).
 
 use crate::support;
 
@@ -259,8 +260,16 @@ async fn waiting(r: &mut Rig, id: &str, text: &str) -> Address {
     panic!("nothing was asked")
 }
 
+fn sent(bytes: &[u8]) -> pb::thread::SendReply {
+    pb::thread::SendReply::decode(bytes).unwrap()
+}
+
+fn inputs(r: &Rig) -> Vec<String> {
+    r.host.seen.inputs.lock().unwrap().clone()
+}
+
 #[tokio::test]
-async fn send_logs_the_message_first_and_answers_with_its_entry() {
+async fn send_answers_with_the_entry_the_session_logged() {
     let mut r = rig().await;
     let t = a("h7://you/laptop/thread/s1");
     let early = ask(&mut r, &t, "send", message("hi")).await.unwrap_err();
@@ -269,18 +278,168 @@ async fn send_logs_the_message_first_and_answers_with_its_entry() {
     let empty = ask(&mut r, &t, "send", message(" ")).await.unwrap_err();
     assert_eq!(empty.code, "h7/bad_argument");
 
-    let got = ask(&mut r, &t, "send", message("hi")).await.unwrap();
-    let seq = pb::thread::SendReply::decode(got.as_slice()).unwrap().seq;
-    let steer = pb::thread::SteerRequest {
-        text: "more".into(),
-    };
-    ask(&mut r, &t, "steer", steer).await.unwrap();
-    assert_eq!(*r.host.seen.inputs.lock().unwrap(), ["hi", "more"]);
+    let got = sent(&ask(&mut r, &t, "send", message("hi")).await.unwrap());
+    assert_eq!(got.queued, None);
+    assert_eq!(inputs(&r), ["hi"]);
     let kinds = r.kinds(&t).await;
-    let at = usize::try_from(seq).unwrap() - 1;
+    let at = usize::try_from(got.seq).unwrap() - 1;
     assert_eq!(kinds[at], "thread.user_message", "{kinds:?}");
-    let turn = kinds.iter().position(|k| k == "turn_started").unwrap();
-    assert!(at < turn, "the message comes before its turn: {kinds:?}");
+    let logged = kinds.iter().filter(|k| *k == "thread.user_message").count();
+    assert_eq!(logged, 1, "one entry per message: {kinds:?}");
+}
+
+#[tokio::test]
+async fn a_send_during_a_turn_is_queued_and_a_steer_is_not() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s8");
+    r.call(&t, create("x")).await;
+    ask(&mut r, &t, "send", message("wait")).await.unwrap();
+    let later = sent(&ask(&mut r, &t, "send", message("later")).await.unwrap());
+    assert_eq!((later.seq, later.queued.as_deref()), (0, Some("q1")));
+    let steer = pb::thread::SteerRequest { text: "now".into() };
+    ask(&mut r, &t, "steer", steer).await.unwrap();
+    assert_eq!(inputs(&r), ["wait", "now"]);
+    let queued: Vec<String> = state(&r, &t)
+        .await
+        .queue
+        .items()
+        .iter()
+        .map(|i| i.text.clone())
+        .collect();
+    assert_eq!(queued, ["later"]);
+}
+
+#[tokio::test]
+async fn interrupt_stops_the_turn_and_pauses_the_queue() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s7");
+    let none = pb::thread::InterruptRequest {};
+    let e = ask(&mut r, &t, "interrupt", none).await.unwrap_err();
+    assert_eq!(e.code, h7_threads::codes::THREAD_NOT_CREATED);
+    r.call(&t, create("x")).await;
+    // No turn: nothing to stop.
+    ask(&mut r, &t, "interrupt", none).await.unwrap();
+    ask(&mut r, &t, "send", message("wait")).await.unwrap();
+    ask(&mut r, &t, "send", message("later")).await.unwrap();
+    ask(&mut r, &t, "interrupt", none).await.unwrap();
+    let seen = r.host.seen.clone();
+    r.until("the interrupt", || {
+        seen.interrupts.load(std::sync::atomic::Ordering::SeqCst) == 1
+    })
+    .await;
+    assert!(state(&r, &t).await.queue.is_paused());
+    // The turn the interrupt ended does not send the paused queue.
+    r.call(&t, ThreadMsg::Status).await;
+    assert_eq!(inputs(&r), ["wait"]);
+}
+
+/// The threads service, which alone calls `init`.
+fn threads_service() -> Address {
+    a("h7://you/laptop/svc/threads")
+}
+
+fn init(limits: &h7_identity::Limits) -> pb::thread::InitRequest {
+    pb::thread::InitRequest {
+        title: Some("fix\nthe bug".into()),
+        backend: "fake".into(),
+        cwd: "/w".into(),
+        creator: Rig::client().to_string(),
+        creator_limits: serde_json::to_string(limits).unwrap(),
+        ..Default::default()
+    }
+}
+
+async fn init_from(
+    r: &mut Rig,
+    from: &Address,
+    t: &Address,
+    req: &pb::thread::InitRequest,
+) -> Result<Vec<u8>, pb::common::ServiceError> {
+    let grant = r.grant.clone();
+    let body = call("init", req.encode_to_vec());
+    result(r.call_body_from(from, t, body, grant).await)
+}
+
+fn creator_limits() -> h7_identity::Limits {
+    h7_threads::grants::root_limits("you", None, &support::iso(), support::now_secs()).unwrap()
+}
+
+#[tokio::test]
+async fn init_creates_the_thread_with_the_creators_limits() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/i1");
+    let limits = creator_limits();
+    init_from(&mut r, &threads_service(), &t, &init(&limits))
+        .await
+        .unwrap();
+    let s = state(&r, &t).await;
+    let created = s.created.expect("created");
+    assert_eq!(s.title, "fix the bug");
+    assert_eq!(created.backend, "fake");
+    assert_eq!(created.chain.len(), 1);
+    let mut kept = created.chain[0].clone();
+    kept.expires_at = limits.expires_at;
+    assert_eq!(kept, limits, "the creator's limits, renewed");
+    // The new thread takes messages.
+    ask(&mut r, &t, "send", message("hi")).await.unwrap();
+    assert_eq!(inputs(&r), ["hi"]);
+}
+
+#[tokio::test]
+async fn init_is_refused_with_a_coded_reason() {
+    let mut r = rig().await;
+    let limits = creator_limits();
+    let made = a("h7://you/laptop/thread/i2");
+    init_from(&mut r, &threads_service(), &made, &init(&limits))
+        .await
+        .unwrap();
+    let mut other = limits.clone();
+    other.owner = "someone".into();
+    let mut child = init(&limits);
+    child.parent = Some(made.to_string());
+    let mut bad = init(&limits);
+    bad.creator_limits = "not json".into();
+    let mut no_backend = init(&limits);
+    no_backend.backend = String::new();
+    let fresh = a("h7://you/laptop/thread/i3");
+    let cases = [
+        (
+            Rig::client(),
+            &fresh,
+            init(&limits),
+            "h7/thread_bad_message",
+        ),
+        (threads_service(), &made, init(&limits), "h7/thread_exists"),
+        (threads_service(), &fresh, init(&other), "h7/grant_wider"),
+        (threads_service(), &fresh, child, "h7/bad_argument"),
+        (threads_service(), &fresh, bad, "h7/bad_argument"),
+        (threads_service(), &fresh, no_backend, "h7/bad_argument"),
+    ];
+    for (from, t, req, code) in cases {
+        let e = init_from(&mut r, &from, t, &req).await.unwrap_err();
+        assert_eq!(e.code, code, "{from} to {t}: {}", e.message);
+    }
+    assert!(state(&r, &fresh).await.created.is_none());
+}
+
+#[tokio::test]
+async fn close_ends_the_session_and_a_later_send_continues_the_thread() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/c1");
+    let req = pb::thread::CloseRequest { reason: None };
+    let e = ask(&mut r, &t, "close", req.clone()).await.unwrap_err();
+    assert_eq!(e.code, h7_threads::codes::THREAD_NOT_CREATED);
+    r.call(&t, create("x")).await;
+    ask(&mut r, &t, "send", message("hi")).await.unwrap();
+    ask(&mut r, &t, "close", req).await.unwrap();
+    assert_eq!(
+        r.host.seen.stops.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the backend stopped"
+    );
+    assert!(r.kinds(&t).await.contains(&tk::CLOSED.to_string()));
+    ask(&mut r, &t, "send", message("again")).await.unwrap();
+    assert_eq!(inputs(&r), ["hi", "again"]);
 }
 
 #[tokio::test]
@@ -377,15 +536,4 @@ async fn a_question_takes_answers_to_what_was_asked() {
     let got = r.host.seen.answers.lock().unwrap().clone();
     assert_eq!(got[0].0, "q1");
     assert_eq!(got[0].1[&question], "yes");
-}
-
-#[tokio::test]
-async fn interrupt_needs_a_thread_and_no_turn() {
-    let mut r = rig().await;
-    let t = a("h7://you/laptop/thread/s7");
-    let none = pb::thread::InterruptRequest {};
-    let e = ask(&mut r, &t, "interrupt", none).await.unwrap_err();
-    assert_eq!(e.code, h7_threads::codes::THREAD_NOT_CREATED);
-    r.call(&t, create("x")).await;
-    ask(&mut r, &t, "interrupt", none).await.unwrap();
 }
