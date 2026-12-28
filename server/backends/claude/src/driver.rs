@@ -15,6 +15,7 @@ use h7_backend_runtime::{
 };
 use serde_json::{Value, json};
 
+use crate::cost::TurnCosts;
 use crate::keyed::AgentKeys;
 use crate::{ClaudeBackend, Parser, wire};
 
@@ -44,7 +45,7 @@ pub struct ClaudeDriver {
     bypass: Vec<String>,
     /// The manifest's backend id, for `UnknownMode`.
     backend: String,
-    lines: Lines<AgentKeys<Parser>>,
+    lines: Lines<TurnCosts<AgentKeys<Parser>>>,
     /// Approvals and questions the CLI is waiting on: request id to tool input.
     asks: BTreeMap<String, Value>,
     next_control: u64,
@@ -82,7 +83,9 @@ impl ClaudeDriver {
                 .collect(),
             modes,
             backend,
-            lines: Lines::new(AgentKeys::new(Parser::with_options(&options))),
+            lines: Lines::new(TurnCosts::new(AgentKeys::new(Parser::with_options(
+                &options,
+            )))),
             asks: BTreeMap::new(),
             next_control: 0,
         })

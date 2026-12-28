@@ -21,10 +21,10 @@ import {
 } from "@h7/client"
 
 import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
-import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
+import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -210,6 +210,11 @@ export class SdkServer implements LinkedServer {
 
   pressPanelButton(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean> {
     return pressPanelButton(this.client, panel, button, this.shown)
+  }
+
+  threadUsage(thread: string): ThreadUsage | undefined {
+    const node = this.node(thread)
+    return node?.type === "Thread" ? threadUsage(node) : undefined
   }
 
   onLimits(handler: (waits: number) => void): void {

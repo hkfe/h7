@@ -19,7 +19,9 @@ use crate::msg::ThreadKind;
 
 /// The rules number of both derivers; bump it when what they derive changes.
 /// 2: the backend records as the server stores them (`thread.<record>`).
-pub const RULES: u32 = 2;
+/// 3: a Thread's context and cost (`context_tokens`, `context_window`,
+/// `cost_micro_usd`) from its turn ends.
+pub const RULES: u32 = 3;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
@@ -123,7 +125,13 @@ impl ThreadDeriver {
                 }
             }
             Fact::TurnStarted | Fact::Resumed => tx.set(me, "status", "running"),
-            Fact::TurnEnded { status, tokens, .. } => {
+            Fact::TurnEnded {
+                status,
+                tokens,
+                cost_usd,
+                context_tokens,
+                context_window,
+            } => {
                 let status = if status == TurnStatus::Failed {
                     "failed"
                 } else {
@@ -133,6 +141,9 @@ impl ThreadDeriver {
                 // Every kind shows tokens (spec 7.2 "live status, tokens and
                 // phase"); a workflow's turns are its agents' work.
                 tx.add(me, "tokens", i64::try_from(tokens).unwrap_or(i64::MAX));
+                if is_thread {
+                    ThreadDeriver::usage(me, cost_usd, context_tokens, context_window, tx);
+                }
             }
             Fact::Usage { .. } => {}
             Fact::Waiting => tx.set(me, "status", "waiting"),
@@ -169,6 +180,37 @@ impl ThreadDeriver {
             }
         }
     }
+}
+
+impl ThreadDeriver {
+    /// A thread's status line after a turn (0.5's status plugin): how full
+    /// its context is, of how much, and what the thread has cost so far, in
+    /// millionths of a dollar (an exact sum, added like `tokens`). A window
+    /// the backend did not report keeps the last one known; a turn with no
+    /// cost adds none.
+    fn usage(
+        me: &Address,
+        cost_usd: Option<f64>,
+        context_tokens: u64,
+        context_window: u64,
+        tx: &mut Tx<'_>,
+    ) {
+        tx.set(me, "context_tokens", Value::U64(context_tokens));
+        if context_window > 0 {
+            tx.set(me, "context_window", Value::U64(context_window));
+        }
+        if let Some(micro) = cost_usd.and_then(micro_usd) {
+            tx.add(me, "cost_micro_usd", micro);
+        }
+    }
+}
+
+/// A turn's cost in millionths of a dollar; none for a cost that is not a
+/// real positive amount.
+fn micro_usd(cost: f64) -> Option<i64> {
+    let micro = (cost * 1_000_000.0).round();
+    // `as` saturates; the bound keeps a huge cost from reading as i64::MAX.
+    (micro.is_finite() && micro >= 1.0 && micro < 1e15).then_some(micro as i64)
 }
 
 impl Deriver for ThreadDeriver {

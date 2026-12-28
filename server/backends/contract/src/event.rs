@@ -83,7 +83,9 @@ pub enum EventBody {
         usage: Usage,
         context_tokens: u64,
         context_window: u64,
-        /// `None` when the backend reports no cost: show "n/a", never $0.00.
+        /// What this turn cost (not a running total: a backend that reports
+        /// one, as Claude Code does, sends each turn's share). `None` when
+        /// the backend reports no cost: show "n/a", never $0.00.
         cost_usd: Option<f64>,
         duration_ms: u64,
     },

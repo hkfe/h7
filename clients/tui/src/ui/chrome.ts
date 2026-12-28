@@ -186,10 +186,60 @@ export function usageSegment(app: App): Line | undefined {
 /** The mode option the status line names: the one `ui.pick_mode` opens. */
 const MODE_OPTION = PICK_OPTIONS["ui.pick_mode"] ?? ""
 
+/** The effort option named after the model: the one `ui.pick_effort` opens. */
+const EFFORT_OPTION = PICK_OPTIONS["ui.pick_effort"] ?? ""
+
+/** The context meter's cells. */
+const METER = 6
+
+/** Cells of a `cells`-wide meter that are on at `pct`: at least one above 0, all at 100. */
+export function meterOn(pct: number, cells = METER): number {
+  const on = Math.floor((pct / 100) * cells + 0.5)
+  return Math.min(pct > 0 ? Math.max(on, 1) : on, cells)
+}
+
+/** How full the context is, 0 to 100; none when the window is not known. */
+export function contextPercent(used: number | undefined, window: number | undefined): number | undefined {
+  if (!window || window <= 0) return undefined
+  return Math.floor((Math.min(used ?? 0, window) * 100) / window + 0.5)
+}
+
+/** `950`, `12k`. */
+function roundTokens(n: number): string {
+  return n >= 1000 ? `${Math.floor(n / 1000 + 0.5)}k` : String(Math.floor(n))
+}
+
+/**
+ * The thread's own part of the status line, as 0.5's status plugin drew
+ * it: `opus 5.5 high · ────── 21% · $1.84`. The model as the catalog
+ * labels it (else the Thread node's model id) and its effort; how full the
+ * context is (or `12k context` while the window is not known); what the
+ * thread has cost. Parts with nothing to say are left out.
+ */
+export function threadSegment(app: App): Line | undefined {
+  const parts: Span[][] = []
+  const labels = app.selectionLabels()
+  const model = labels.model ?? app.session?.model
+  if (model) {
+    const effort = labels.options[EFFORT_OPTION]
+    parts.push([span(model, T2), ...(effort ? [span(` ${effort}`, T3)] : [])])
+  }
+  const usage = app.threadUsage()
+  const pct = contextPercent(usage?.contextTokens, usage?.contextWindow)
+  if (pct !== undefined) {
+    const on = meterOn(pct)
+    parts.push([span("─".repeat(on), { fg: "meter_on" }), span("─".repeat(METER - on), { fg: "meter_off" }), span(` ${pct}%`, T2)])
+  } else if ((usage?.contextTokens ?? 0) > 0) parts.push([span(`${roundTokens(usage!.contextTokens!)} context`, T2)])
+  if ((usage?.costUsd ?? 0) > 0) parts.push([span(`$${usage!.costUsd!.toFixed(2)}`, T2)])
+  if (parts.length === 0) return undefined
+  return parts.flatMap((p, i) => (i > 0 ? [span(PART_GAP, T4), ...p] : p))
+}
+
 /**
  * The status line: the thread's mode as the server labels it (or a toast, or that the window
  * reconnects) on the left; on the right the plugins' `status` segment
- * views (by order), then the scripts' segments, in order
+ * views (by order), then the thread's model, context and cost
+ * (`threadSegment`), then the scripts' segments, in order
  * of their keys, joined by `│`, then `update 0.5.1 ready, switches when
  * idle` while `h7 update` waits, then `◆ 2 need you ctrl+n` while threads
  * no window shows wait for an answer, then `3 waiting on limits` while
@@ -210,6 +260,9 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
         : [span("  "), ...(own ?? [span(app.selectionLabels().options[MODE_OPTION] ?? "", ACCB)])]
   const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
+  // The thread's model, context and cost first: the first to go when room is short.
+  const thread = threadSegment(app)
+  if (thread) segments.unshift(thread)
   const waiting = app.needYou()
   if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])

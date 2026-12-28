@@ -44,7 +44,9 @@ fn turn_records_become_facts() {
         Some(Fact::TurnEnded {
             status: TurnStatus::Completed,
             tokens: 120,
-            cost_usd: Some(0.5)
+            cost_usd: Some(0.5),
+            context_tokens: 120,
+            context_window: 1000,
         })
     );
     let started = json!({"record": "event", "type": "started", "session_id": "s1", "model": "m",

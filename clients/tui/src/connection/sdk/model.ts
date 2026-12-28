@@ -5,6 +5,7 @@
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
 
 import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../protocol"
+import type { ThreadUsage } from "../port"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
@@ -41,6 +42,22 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number): S
   if (since) info.since_ms = since
   if (status === "idle" || status === "dormant") info.dormant = status === "dormant"
   return info
+}
+
+/** A u64 property as a number; none when unset. */
+const count = (p: Prop | undefined): number | undefined => (typeof p === "number" ? p : typeof p === "bigint" ? Number(p) : undefined)
+
+/** A Thread node's context and cost (tree 1.1); the cost is kept in millionths of a dollar. */
+export function threadUsage(node: ReplicaNode): ThreadUsage {
+  const p = node.props
+  const usage: ThreadUsage = {}
+  const used = count(p.get("context_tokens"))
+  if (used !== undefined) usage.contextTokens = used
+  const window = count(p.get("context_window"))
+  if (window !== undefined) usage.contextWindow = window
+  const micro = count(p.get("cost_micro_usd"))
+  if (micro !== undefined) usage.costUsd = micro / 1_000_000
+  return usage
 }
 
 function agentState(status: string): AgentState {
