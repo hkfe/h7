@@ -7,9 +7,11 @@ name: Plugins
 # jobs.
 #
 # gates: devtools/registry/gates.py (tests exist, docs, screenshots,
-#   semver, changelog, CODEOWNERS), then `h7 plugin check` (with the Luau
-#   tools `h7 plugin tools` installs) and
-#   `h7 plugin test` (h7-server plugin-check and plugin-test, 120 s each).
+#   semver, changelog, CODEOWNERS), then `h7-server plugin check` (the
+#   0.6 plugin host's manifest, layout, lint and docs check; a plugin this
+#   H7 cannot start is a warning, since the registry also serves 0.5 H7s).
+#   H7 0.6 has no plugin test harness yet (the 0.5 one went with the 0.5
+#   server), so the specs are listed but not run.
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
 #   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
@@ -102,38 +104,27 @@ jobs:
       - name: Build h7-server
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         run: cargo build --locked -p h7-server
-      # With the real Luau tools (pinned and checked): without them the
-      # types, style and lint stages are skipped with only a warning.
-      - name: h7 plugin check
+      # The Luau tool stages (luau-analyze, StyLua, selene) are not in H7 0.6.
+      - name: h7-server plugin check
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         env:
           DIRS: ${{ steps.present.outputs.dirs }}
           H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
-          target/debug/h7-server plugin tools
           # shellcheck disable=SC2086 # one word per folder
-          target/debug/h7-server plugin-check $DIRS
-      - name: h7 plugin test
+          target/debug/h7-server plugin check $DIRS
+      - name: Plugin specs (not run in H7 0.6)
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         env:
           DIRS: ${{ steps.present.outputs.dirs }}
-          H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
-          failed=0
           for dir in $DIRS; do
-            if ! compgen -G "$dir/tests/*.spec.luau" > /dev/null; then
-              continue # the gates step reports it
+            if compgen -G "$dir/tests/*.spec.luau" > /dev/null; then
+              echo "::notice title=plugin test::$dir has specs; H7 0.6 has no plugin test harness yet, so they did not run"
             fi
-            echo "::group::$dir"
-            if ! timeout 120 target/debug/h7-server plugin-test "$dir"; then
-              echo "::error title=plugin test::$dir failed or took over 120 s"
-              failed=1
-            fi
-            echo "::endgroup::"
           done
-          exit "$failed"
 
   review:
     needs: gates
