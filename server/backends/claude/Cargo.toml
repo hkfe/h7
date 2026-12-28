@@ -27,8 +27,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sy
 h7-claude = { path = "../../h7-claude" }
 h7-backend = { path = "../../h7-backend" }
 
-# Model tests only: RUSTFLAGS="--cfg loom" (see src/history/cache.rs).
-[target.'cfg(loom)'.dependencies]
+# Model tests only: RUSTFLAGS="--cfg h7_loom" (see src/history/cache.rs and
+# build.rs: not `--cfg loom`, which tokio reads too).
+[target.'cfg(h7_loom)'.dependencies]
 loom = "0.7"
 
 [lints]
