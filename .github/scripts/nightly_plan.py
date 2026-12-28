@@ -17,7 +17,10 @@ slice comes round again:
   Cargo.toml members), never the same crate on the same night when there
   are two or more.
 - `loom` and `shuttle`: every crate whose Cargo.toml has a
-  `cfg(loom)` / `cfg(shuttle)` target dependency (all of them, nightly).
+  `cfg(h7_loom)` / `cfg(shuttle)` target dependency (all of them,
+  nightly). `model_cfgs` maps each model to the cfg its run passes to
+  rustc. Loom's is `h7_loom`, not `loom`: RUSTFLAGS reach every crate,
+  and tokio built with `--cfg loom` has no `tokio::process`.
 
 `deep` does not rotate: it runs every test every night, split in
 `deep_shards` partitions (nextest `--partition hash:k/n`), one job each,
@@ -44,6 +47,8 @@ DEEP_SHARDS = 6
 FUZZ_PER_NIGHT = 6
 FUZZ_SECONDS = 900
 SMOKE_SECONDS = 120
+# The rustc cfg each concurrency model's crates gate their model on.
+MODEL_CFGS = {"loom": "h7_loom", "shuttle": "shuttle"}
 
 # The 0.6 crates (spec section 15), as root Cargo.toml member paths; a
 # trailing `/*` takes every member under that folder.
@@ -162,11 +167,11 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
     offset = len(crates) // 2 if len(crates) > 1 else 0
     mut = pick(crates, mutants, "mutants") if mutants else crates[(night + offset) % len(crates)]
 
-    def models(cfg, override):
-        found = cfg_crates(root, cfg)
+    def models(model, override):
+        found = cfg_crates(root, MODEL_CFGS[model])
         if not override:
             return found
-        return [pick(found, name, cfg) for name in split(override)]
+        return [pick(found, name, model) for name in split(override)]
 
     return {
         "date": date.isoformat(),
@@ -180,6 +185,7 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
         "mutants": mut,
         "loom": models("loom", loom),
         "shuttle": models("shuttle", shuttle),
+        "model_cfgs": MODEL_CFGS,
     }
 
 

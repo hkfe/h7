@@ -31,6 +31,7 @@ export const SHOWN: ReadonlySet<string> = new Set([
   "question",
   "approval_cancelled",
   "usage",
+  "limits",
   "goal",
   "notice",
   "user_message",

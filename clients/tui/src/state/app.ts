@@ -11,6 +11,7 @@ import type {
   ClipboardAnswer,
   ClipboardRequest,
   EventMessage,
+  LimitsEvent,
   Request,
   Server,
   SessionsChangedMessage,
@@ -73,6 +74,17 @@ export const GUARD_MS = 1000
 
 /** How long after ctrl+w a `q` still closes the split that had the focus. */
 export const CHORD_MS = 1000
+
+/** The account's usage limits (`thread.limits`): each window's share used, 0 to 1, when the backend reported it. */
+export interface UsageLimits {
+  /** The 5-hour window. */
+  session?: number
+  weekly?: number
+  /** When the limit that was hit resets, Unix ms; set while `limited`. */
+  resetsAtMs?: number
+  /** The backend refuses turns until the reset. */
+  limited: boolean
+}
 
 /** The chat text the mouse selected, as the window has it. */
 export interface Selection {
@@ -284,6 +296,10 @@ export class App {
   context = { used: 0, window: 0 }
   /** The chat's cost so far, in US dollars, as the CLI counts it. */
   cost = 0
+  /** The account's usage limits as the shown thread's backend last reported them. */
+  usageLimits: UsageLimits | undefined
+  /** What waits on the server's limits (rate buckets, spawns, helpers), from its Limits nodes. */
+  serverWaits = 0
   /** The chat area's scroll position. */
   scroll = new Scroll()
   /** Unfolded tools and thinking, by item index. */
@@ -529,6 +545,10 @@ export class App {
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
+    server.onLimits?.((waits) => {
+      this.serverWaits = waits
+      this.changed()
+    })
     server.onChips?.((message) => this.chipsChanged(message))
     server.onUpdate?.((version) => {
       this.updateReady = version
@@ -1678,6 +1698,7 @@ export class App {
     this.scroll.reset()
     this.cost = 0
     this.context = { used: 0, window: 0 }
+    this.usageLimits = undefined
     this.agents.clear()
     this.agentTranscripts.clear()
     this.viewing = undefined
@@ -2026,7 +2047,11 @@ export class App {
     if (live && this.editing === id) this.endEdit()
   }
 
-  private follow(event: Event, live = true) {
+  private follow(event: Event | LimitsEvent, live = true) {
+    if (event.kind === "limits") {
+      this.usageLimits = { session: event.session, weekly: event.weekly, resetsAtMs: event.resets_at_ms, limited: event.limited }
+      return
+    }
     const session = this.session
     switch (event.kind) {
       case "approval_needed":

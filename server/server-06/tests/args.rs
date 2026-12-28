@@ -28,7 +28,7 @@ fn bad_arguments_are_coded_with_the_usage() {
     assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
     assert!(err.to_string().contains("frob"));
     assert!(p(&["check", "--home"]).is_err());
-    assert!(USAGE.contains("h7-server-06 check"));
+    assert!(USAGE.contains("h7-server check"));
 }
 
 #[test]
@@ -40,7 +40,8 @@ fn short_aliases_and_extra_arguments() {
         p(&[]),
         Ok(Command::Serve {
             home: None,
-            listen: Vec::new()
+            listen: Vec::new(),
+            public: false,
         })
     );
     let err = parse(["check", "--home", "d", "extra"].map(String::from)).unwrap_err();
@@ -53,6 +54,7 @@ fn serve_takes_a_home_and_any_number_of_endpoints() {
     let want = Command::Serve {
         home: Some(PathBuf::from("/h")),
         listen: vec!["pipe:/h/s.sock".into(), "ws:127.0.0.1:0".into()],
+        public: false,
     };
     let words = [
         "--home",
@@ -70,6 +72,21 @@ fn serve_takes_a_home_and_any_number_of_endpoints() {
     assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
     assert!(p(&["serve", "--port", "1"]).is_err());
     assert!(USAGE.contains("--listen"));
+}
+
+#[test]
+fn public_is_a_flag_without_a_value() {
+    let want = Command::Serve {
+        home: None,
+        listen: vec!["ws:0.0.0.0:7457".into()],
+        public: true,
+    };
+    assert_eq!(
+        p(&["serve", "--listen", "ws:0.0.0.0:7457", "--public"]),
+        Ok(want.clone())
+    );
+    assert_eq!(p(&["--public", "--listen", "ws:0.0.0.0:7457"]), Ok(want));
+    assert!(USAGE.contains("--public"));
 }
 
 #[test]

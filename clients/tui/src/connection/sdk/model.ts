@@ -50,6 +50,12 @@ function agentState(status: string): AgentState {
   return "running"
 }
 
+/** What waits on one Limits node (spec 10.1 "3 waiting"): its rate buckets, spawns and helpers. */
+export function limitsWaiting(node: ReplicaNode): number {
+  const p = node.props
+  return num(p.get("rate_waiting")) + num(p.get("spawns_waiting")) + num(p.get("helpers_waiting"))
+}
+
 export function agentInfo(node: ReplicaNode, n: number): Agent {
   const p = node.props
   return {

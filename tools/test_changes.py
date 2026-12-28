@@ -17,8 +17,8 @@ changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(changes)
 
 
-def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), legacy=True, diffed=False):
-    result = changes.plan(event, files, labels, ref, defaults, read_by_rust, legacy=legacy, diffed=diffed)
+def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), diffed=False):
+    result = changes.plan(event, files, labels, ref, defaults, read_by_rust, diffed=diffed)
     return {key for key in changes.KEYS if key not in changes.LEGS and result[key]}
 
 
@@ -36,90 +36,83 @@ def legs(files, event="pull_request", labels=(), base="", head="", patch="", unp
     return {key for key in changes.LEGS if result[key]}
 
 
-APP = {"rust", "e2e", "qa", "snap"}
 FED_BY_APIS = {"python", "luau", "apis", "rust", "tui", "index"}
 
 # One row per path rule in GROUPS: a path and every job it plans on a pull
-# request (a change that reaches the 0.5 app, the default).
+# request.
 PATHS = [
-    # h7-qa parses the scenarios; the protocol's conformance runs on the server.
-    ("qa/scenarios/smoke/open-send.toml", APP),
-    ("protocol/conformance/hello-v6.toml", APP | {"luau", "desktop"}),
-    # The golden captures: h7-qa checks them, the TUI's tests read the frames.
-    ("qa/golden/v1/transcript/text.jsonl", APP | {"tui"}),
-    ("qa/golden/v1/chats/fork.snap", APP | {"tui"}),
-    ("qa/golden/v1/transcript/tool-kinds.snap", APP | {"tui"}),
-    # The TUI's golden test reads h7-qa's spawn.rs.
-    ("devtools/h7-qa/src/spawn.rs", APP | {"tui"}),
+    
+    ("protocol/conformance/hello-v6.toml", {"desktop", "rust"}),
+    # The golden captures: the TUI's tests read the frames.
+    ("qa/golden/v1/transcript/text.jsonl", {"tui"}),
+    ("qa/golden/v1/chats/fork.snap", {"tui"}),
+    ("qa/golden/v1/transcript/tool-kinds.snap", {"tui"}),
     # Read by Rust tests from the TUI's folder.
-    ("clients/tui/snap/v05/declare.ts", {"tui", "e2e", "snap", "rust"}),
-    ("clients/tui/src/connection/env.ts", {"tui", "e2e", "snap", "rust"}),
-    ("clients/tui/src/model.ts", {"tui", "e2e", "snap"}),
-    ("clients/tui/src/view/app.tsx", {"tui", "e2e", "snap"}),
-    ("clients/tui/snap/golden/chats/fork.scene.ts", {"tui", "e2e", "snap"}),
-    ("clients/tui/src/view/palette.ts", {"tui", "e2e", "snap", "python"}),
+    ("clients/tui/snap/v05/declare.ts", {"tui"}),
+    ("clients/tui/src/connection/env.ts", {"tui"}),
+    ("clients/tui/src/model.ts", {"tui"}),
+    ("clients/tui/src/view/app.tsx", {"tui"}),
+    ("clients/tui/snap/golden/chats/fork.scene.ts", {"tui"}),
+    ("clients/tui/src/view/palette.ts", {"python", "tui"}),
     # Crates.
-    ("server/h7-core/src/lib.rs", APP | {"luau"}),
-    ("protocol/rust/src/message.rs", APP | {"tui", "luau", "desktop"}),
-    ("devtools/fake-claude/src/main.rs", APP),
-    ("devtools/h7-fuzz-targets/src/lib.rs", APP),
-    ("devtools/fuzz/regressions/rules/case", APP),
+    ("server/threads/src/lib.rs", {"rust"}),
+    ("protocol/rust/src/message.rs", {"desktop", "rust", "tui"}),
+    ("devtools/fake-claude/src/main.rs", {"rust"}),
+    ("devtools/h7-fuzz-targets/src/lib.rs", {"rust"}),
+    ("devtools/fuzz/regressions/rules/case", {"rust"}),
     ("devtools/fuzz/fuzz_targets/rules.rs", set()),
-    ("devtools/h7-snap/src/diff.rs", APP),
-    ("devtools/h7-snap/fonts/OFL.txt", APP),
-    ("devtools/h7-snap/publish.py", APP | {"python"}),
-    ("devtools/h7-snap/tests/corpus/wide.snap", APP | {"tui"}),
-    ("server/h7-manifest/src/parse/v3.rs", APP | {"index", "luau"}),
-    ("server/h7-manifest/src/parse/names.rs", APP | {"index", "luau", "python"}),
-    ("server/h7-manifest/src/services.rs", APP | {"index", "luau", "python"}),
-    ("server/h7-lua/src/api_version.rs", APP | {"index", "luau"}),
-    ("server/h7-lua/src/settings_form.rs", APP | {"python", "luau"}),
-    ("server/h7-lua/types/h7.d.luau", APP | {"python", "luau"}),
-    ("server/h7-claude/tests/fixtures/text.jsonl", APP | {"python", "luau"}),
+    ("devtools/h7-snap/src/diff.rs", {"rust"}),
+    ("devtools/h7-snap/fonts/OFL.txt", {"rust"}),
+    ("devtools/h7-snap/publish.py", {"python", "rust"}),
+    ("devtools/h7-snap/tests/corpus/wide.snap", {"rust", "tui"}),
+    ("server/h7-manifest/src/parse/v3.rs", {"index", "luau", "rust"}),
+    ("server/h7-manifest/src/parse/names.rs", {"index", "luau", "python", "rust"}),
+    ("server/h7-manifest/src/services.rs", {"index", "luau", "python", "rust"}),
+    ("server/h7-claude/tests/fixtures/text.jsonl", {"python", "rust"}),
     # Legacy layout (branches from before layout C).
-    ("crates/x/src/lib.rs", APP | {"luau"}),
-    ("tui/src/main.tsx", {"tui", "e2e"}),
+    ("crates/x/src/lib.rs", {"rust"}),
+    ("tui/src/main.tsx", {"tui"}),
     # Plugins and the registry.
-    ("plugins/motion/init.luau", {"plugins", "index"}),
+    ("plugins/motion/init.luau", {"index", "plugins"}),
     ("plugin-registry/index.json", {"index"}),
-    ("devtools/registry/build_index.py", {"python", "index"}),
-    ("devtools/registry/gates.py", {"python", "index", "plugins"}),
+    ("devtools/registry/build_index.py", {"index", "python"}),
+    ("devtools/registry/gates.py", {"index", "plugins", "python"}),
     (".github/workflows/plugins.yml", {"actionlint", "plugins"}),
-    ("devtools/registry/fixture/plugins/hello/init.luau", {"plugins", "index", "python"}),
+    ("devtools/registry/fixture/plugins/hello/init.luau", {"index", "plugins", "python"}),
     # The plugin API v2 and apigen.
-    ("apis/log/Log.d.luau", FED_BY_APIS),
-    ("apis/tasks/CHANGELOG.md", FED_BY_APIS),
-    (".github/scripts/apis_bundle.py", {"python", "luau"}),
-    ("devtools/apigen/gen.py", {"python", "apis"}),
-    ("server/h7-api/src/gen/registry.rs", APP | {"apis", "luau", "python"}),
-    ("clients/tui/src/view/components.ts", {"tui", "e2e", "snap", "apis", "python"}),
-    ("docs/plugins/api/tasks.md", {"python", "apis"}),
+    ("apis/log/Log.d.luau", {"apis", "index", "luau", "python", "rust", "tui"}),
+    ("apis/tasks/CHANGELOG.md", {"apis", "index", "luau", "python", "rust", "tui"}),
+    (".github/scripts/apis_bundle.py", {"luau", "python"}),
+    ("devtools/apigen/gen.py", {"apis", "python"}),
+    ("server/h7-api/src/gen/registry.rs", {"apis", "python", "rust"}),
+    ("clients/tui/src/view/components.ts", {"apis", "python", "tui"}),
+    ("docs/plugins/api/tasks.md", {"apis", "python"}),
     ("docs/plugins/api.md", {"python"}),
     # Python tools and what their tests read.
     ("tools/h7up/core.py", {"python"}),
     ("install.py", {"python"}),
-    ("tools/h7pkg/core.py", {"python", "index", "rust"}),
-    ("tools/plugin-toolchain.toml", {"python", "rust"}),
+    ("tools/h7pkg/core.py", {"index", "python", "rust"}),
+    ("tools/plugin-toolchain.toml", {"luau", "python"}),
     (".gitattributes", {"rust"}),
     ("qa/fixtures/manifest/api-errors.toml", {"python", "rust"}),
-    ("qa/parity/ledger.toml", {"python"}),
+    ("qa/parity/ledger.toml", set()),
     ("devtools/drift/drift.py", {"python"}),
-    ("devtools/drift/reads.toml", APP | {"python"}),
+    ("devtools/drift/reads.toml", {"python", "rust"}),
     ("CONTRIBUTING.md", {"python"}),
     ("infra/devbox/bench/bench.py", {"python"}),
     ("tools/devbox/remote.py", {"python"}),
     # Workflows.
     (".github/workflows/site.yml", {"actionlint"}),
-    (".github/workflows/parity.yml", {"actionlint", "python"}),
+    (".github/workflows/parity.yml", {"actionlint"}),
     (".github/workflows/nightly.yml", {"actionlint", "python"}),
     (".github/workflows/release.yml", {"actionlint", "build"}),
     # Build inputs.
     ("scripts/build", {"build"}),
-    ("clients/tui/package.json", {"tui", "e2e", "snap", "build"}),
-    (".github/scripts/release.py", {"python", "build"}),
-    ("server/h7-server/build.rs", APP | {"luau", "build"}),
+    ("clients/tui/package.json", {"build", "tui"}),
+    (".github/scripts/release.py", {"build", "python"}),
+    ("server/server-06/build.rs", {"build", "rust"}),
     ("scripts/build.cmd", {"build"}),
-    ("clients/tui/scripts/build.ts", {"tui", "e2e", "snap", "build"}),
+    ("clients/tui/scripts/build.ts", {"build", "tui"}),
     # Gated elsewhere: the devbox infra (devbox.yml).
     ("infra/devbox/terraform/vm.tf", set()),
     # The TS SDK; its generated half also runs sdk_ts_fresh (rust). The TUI
@@ -128,20 +121,20 @@ PATHS = [
     ("sdk/ts/package.json", {"sdk", "tui"}),
     ("sdk/ts/scripts/gen.sh", {"sdk", "tui"}),
     ("sdk/ts/test/conn.test.ts", {"sdk", "tui"}),
-    ("sdk/ts/src/gen/index.ts", {"sdk", "tui", "rust"}),
+    ("sdk/ts/src/gen/index.ts", {"rust", "sdk", "tui"}),
     # What the SDK generates from (and the generator), and the golden vectors
     # golden_contract.test.ts reads (a Rust re-bless runs it too).
-    ("server/kernel/proto/envelope.proto", APP | {"luau", "sdk"}),
-    ("server/wire/proto/h7/wire/v1/link.proto", APP | {"luau", "sdk"}),
-    ("server/services/schema/thread.toml", APP | {"luau", "sdk"}),
-    ("server/services/gen/src/lib.rs", APP | {"luau", "sdk"}),
-    ("server/kernel/tests/golden/protowire/envelope.json", APP | {"luau", "sdk"}),
-    ("server/wire/tests/golden/link/hello.json", APP | {"luau", "sdk"}),
+    ("server/kernel/proto/envelope.proto", {"rust", "sdk"}),
+    ("server/wire/proto/h7/wire/v1/link.proto", {"rust", "sdk"}),
+    ("server/services/schema/thread.toml", {"rust", "sdk"}),
+    ("server/services/gen/src/lib.rs", {"rust", "sdk"}),
+    ("server/kernel/tests/golden/protowire/envelope.json", {"rust", "sdk"}),
+    ("server/wire/tests/golden/link/hello.json", {"rust", "sdk"}),
     # Cross-crate test crates other than the release layer.
-    ("tests/support/src/lib.rs", APP),
-    # The workspace manifest and lock (a change that reaches the 0.5 app).
-    ("Cargo.toml", APP | {"luau", "desktop"}),
-    ("Cargo.lock", APP | {"luau", "build", "desktop"}),
+    ("tests/support/src/lib.rs", {"rust"}),
+    # The workspace manifest and lock.
+    ("Cargo.toml", {"desktop", "rust"}),
+    ("Cargo.lock", {"build", "desktop", "rust"}),
     # Nightly bench baselines, and the criterion benches (a standalone
     # workspace the nightly job runs).
     ("bench/baselines/h7-warden.json", set()),
@@ -163,41 +156,19 @@ class PlanTest(unittest.TestCase):
     def test_no_files_runs_nothing(self):
         self.assertEqual(runs([]), set())
 
-    def test_a_06_crate_plans_rust_only(self):
-        # Its manifest too: the crate's folder is the zone.
+    def test_a_crate_plans_rust_only(self):
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml"]
         # The manifest also runs desktop: its installers name the licence
         # of every server crate.
-        self.assertEqual(runs(files[:1], legacy=False), {"rust"})
-        self.assertEqual(runs(files, legacy=False), {"rust", "desktop"})
+        self.assertEqual(runs(files[:1]), {"rust"})
+        self.assertEqual(runs(files), {"rust", "desktop"})
         self.assertEqual(legs(files), set())
 
-    def test_a_05_crate_plans_rust_e2e_qa_snap_and_luau(self):
-        self.assertEqual(runs(["server/h7-core/src/lib.rs"], legacy=True), APP | {"luau"})
-
-    def test_the_05_apps_other_inputs_plan_it_without_legacy(self):
-        # The TUI, qa/, the toolchain, CI itself.
-        self.assertEqual(
-            runs(["server/kernel/src/lib.rs", "clients/tui/src/view/app.tsx"], legacy=False), {"rust", "tui", "e2e", "snap"}
-        )
-        self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"], legacy=False), APP)
-        self.assertLessEqual(APP | {"luau"}, runs(["rust-toolchain.toml"], legacy=False))
-        self.assertLessEqual(APP | {"luau"}, runs([".github/workflows/ci.yml"], legacy=False))
-
-    def test_a_new_06_crate_with_its_manifest_and_lock_lines_follows_legacy(self):
-        # The common 0.6 pull request: a crate, its members line and its
-        # lock entries. affected.py --touches --base decides `legacy`.
+    def test_a_new_crate_with_its_manifest_and_lock_lines(self):
+        # A crate, its members line and its lock entries.
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml", "Cargo.toml", "Cargo.lock"]
         # The root Cargo.toml runs desktop: its Rust core inherits from it.
-        self.assertEqual(runs(files, legacy=False), {"rust", "build", "desktop"})
-        self.assertEqual(runs(files, legacy=True), APP | {"luau", "build", "desktop"})
-
-    def test_full_runs_reach_the_05_app(self):
-        result = changes.plan("push", [], [], "refs/heads/staging", legacy=False)
-        self.assertTrue(result["legacy"])
-        self.assertTrue(result["e2e"])
-        self.assertTrue(changes.plan("pull_request", ["server/kernel/src/lib.rs"], ["ci:full"], legacy=False)["legacy"])
-        self.assertFalse(changes.plan("pull_request", ["server/kernel/src/lib.rs"], [], legacy=False)["legacy"])
+        self.assertEqual(runs(files), {"rust", "build", "desktop"})
 
     def test_the_lockfile_plans_rust_but_not_macos(self):
         # affected.py tests every package for it (ALL).
@@ -227,13 +198,11 @@ class PlanTest(unittest.TestCase):
         # Cargo.toml; cargo's settings apply to every folder below the root.
         for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
             self.assertIn("desktop", runs([path]), path)
-        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
+        for path in ("server/threads/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
             self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
         # Its installers name the licence of every crate in them.
-        for path in ("Cargo.lock", "server/h7-core/Cargo.toml"):
+        for path in ("Cargo.lock", "server/threads/Cargo.toml"):
             self.assertIn("desktop", runs([path], defaults=["status"]), path)
-        # Its tests wait for the status plugin's segment.
-        self.assertIn("desktop", runs(["plugins/status/init.luau"], defaults=["status"]))
 
     def test_the_release_layer_plans_nothing(self):
         paths = ["tests/e2e-06/Cargo.toml", "tests/e2e-06/tests/record_reopen.rs", "tests/e2e-06/build.rs"]
@@ -249,26 +218,25 @@ class PlanTest(unittest.TestCase):
         self.assertFalse(changes.plan("pull_request", paths, [])["build"])
         for path in paths:
             self.assertTrue(changes.matches(path, changes.NO_JOB), path)
-        self.assertIn("rust", runs(paths + ["server/h7-core/src/lib.rs"]))
+        self.assertIn("rust", runs(paths + ["server/threads/src/lib.rs"]))
 
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "sdk", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
+            {"rust", "tui", "sdk", "desktop", "python", "index", "luau", "apis", "actionlint"},
         )
 
-    def test_the_sdk_plans_without_the_05_app(self):
-        # A 0.6 proto change runs the SDK's job and rust, nothing of 0.5.
+    def test_a_proto_or_schema_change_plans_the_sdk(self):
         for path in ["server/kernel/proto/envelope.proto", "server/services/schema/thread.toml"]:
-            self.assertEqual(runs([path], legacy=False), {"rust", "sdk"}, path)
-        self.assertNotIn("sdk", runs(["server/kernel/src/lib.rs"], legacy=False))
+            self.assertEqual(runs([path]), {"rust", "sdk"}, path)
+        self.assertNotIn("sdk", runs(["server/kernel/src/lib.rs"]))
         self.assertNotIn("sdk", runs(["clients/tui/src/view/app.tsx"]))
         self.assertFalse(changes.matches("sdk/ts/src/address.ts", changes.NO_JOB))
 
     def test_an_sdk_change_runs_the_tuis_job(self):
         # The TUI imports @h7/sdk (file:../../sdk/ts): an SDK change that
         # breaks the TUI must fail its typecheck and tests in the same PR.
-        self.assertEqual(runs(["sdk/ts/src/wire/dialer.ts"], legacy=False), {"sdk", "tui"})
+        self.assertEqual(runs(["sdk/ts/src/wire/dialer.ts"]), {"sdk", "tui"})
 
     def test_the_bench_workspace_plans_no_job(self):
         for path in ["devtools/bench/Cargo.toml", "devtools/bench/compare.py"]:
@@ -293,7 +261,7 @@ class PlanTest(unittest.TestCase):
 
     def test_staging_and_v2_pushes_build_only_for_build_inputs(self):
         for ref in ("refs/heads/staging", "refs/heads/v2"):
-            self.assertNotIn("build", runs(["server/h7-core/src/lib.rs"], event="push", ref=ref), ref)
+            self.assertNotIn("build", runs(["server/threads/src/lib.rs"], event="push", ref=ref), ref)
             self.assertIn("build", runs(["Cargo.lock"], event="push", ref=ref), ref)
             self.assertIn("rust", runs([], event="push", ref=ref), ref)
         self.assertIn("build", runs([], event="push", ref="refs/heads/master"))
@@ -312,15 +280,14 @@ class PlanTest(unittest.TestCase):
             old = os.environ.pop("GITHUB_STEP_SUMMARY", None)
             try:
                 with contextlib.redirect_stdout(out):
-                    code = changes.main(["plan", "--event", "pull_request", "--files", str(files), "--legacy", "false"])
+                    code = changes.main(["plan", "--event", "pull_request", "--files", str(files)])
             finally:
                 if old is not None:
                     os.environ["GITHUB_STEP_SUMMARY"] = old
         self.assertEqual(code, 0)
         lines = dict(line.split("=") for line in out.getvalue().split())
         self.assertEqual(lines["rust"], "true")
-        self.assertEqual(lines["e2e"], "false")
-        self.assertEqual(lines["legacy"], "false")
+        self.assertEqual(lines["tui"], "false")
         self.assertEqual(lines["full"], "false")
 
 
@@ -331,12 +298,12 @@ class PluginsTest(unittest.TestCase):
         self.assertEqual(only, {"plugins", "index"})
 
     def test_a_plugin_and_server_change_runs_both(self):
-        both = runs(["plugins/discord/init.luau", "server/h7-core/src/lib.rs"])
-        self.assertLessEqual({"plugins", "index", "rust", "e2e", "luau"}, both)
+        both = runs(["plugins/discord/init.luau", "server/threads/src/lib.rs"])
+        self.assertLessEqual({"plugins", "index", "rust"}, both)
 
-    def test_what_the_server_embeds_runs_the_registry_test_snap_qa_and_e2e(self):
+    def test_a_default_plugin_runs_rust(self):
         for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
-            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e", "desktop"}, path)
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust"}, path)
         self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
 
     def test_a_plugin_rust_tests_read_runs_rust(self):
@@ -344,7 +311,7 @@ class PluginsTest(unittest.TestCase):
         self.assertNotIn("rust", runs(["plugins/celebrate/init.luau"], read_by_rust=["discord"]))
 
     def test_the_gates_run_only_on_plugin_paths(self):
-        for path in ("server/h7-core/src/lib.rs", "devtools/registry/build_index.py", "plugin-registry/index.json"):
+        for path in ("server/threads/src/lib.rs", "devtools/registry/build_index.py", "plugin-registry/index.json"):
             self.assertNotIn("plugins", runs([path]), path)
         # A full run has no changed plugin to gate.
         self.assertNotIn("plugins", runs([], event="push", ref="refs/heads/staging"))
@@ -421,7 +388,7 @@ class RepoLintTest(unittest.TestCase):
         text = (ROOT / "tools" / "test_apis_bundle.py").read_text(encoding="utf-8")
         paths = {"/".join(re.findall(r'"([^"]+)"', chain)) for chain in re.findall(r'ROOT((?:\s*/\s*"[^"]+")+)', text)}
         paths = {p for p in paths if not p.startswith("apis")}
-        self.assertIn("server/h7-lua/src/settings_form.rs", paths)
+        self.assertIn("server/h7-claude/src/complete.rs", paths)
         for path in sorted(paths):
             self.assertIn("python", runs([path]), path)
 
@@ -430,16 +397,16 @@ class PushTest(unittest.TestCase):
     """A push to staging or v2 that ci.yml could diff (from staging)."""
 
     def test_coverage_follows_rust_on_a_diffed_staging_push(self):
-        self.assertIn("coverage", pushed(["server/h7-core/src/lib.rs"]))
-        self.assertIn("coverage", pushed(["qa/scenarios/a.toml"]))
+        self.assertIn("coverage", pushed(["server/threads/src/lib.rs"]))
+        self.assertIn("coverage", pushed(["devtools/fake-claude/src/main.rs"]))
         self.assertNotIn("coverage", pushed(["clients/tui/src/main.tsx"]))
         self.assertNotIn("coverage", pushed(["docs/a.md"]))
-        self.assertNotIn("coverage", pushed(["server/h7-core/src/lib.rs"], ref="refs/heads/v2"))
+        self.assertNotIn("coverage", pushed(["server/threads/src/lib.rs"], ref="refs/heads/v2"))
 
     def test_a_diffed_staging_or_v2_push_runs_only_what_it_changed(self):
         for ref in ["refs/heads/staging", "refs/heads/v2"]:
             self.assertEqual(pushed(["docs/a.md"], ref=ref), set(), ref)
-            self.assertEqual(pushed(["clients/tui/src/main.tsx"], ref=ref), {"tui", "e2e", "snap"}, ref)
+            self.assertEqual(pushed(["clients/tui/src/main.tsx"], ref=ref), {"tui"}, ref)
             self.assertEqual(pushed(["tools/h7up/cli.py"], ref=ref), {"python"}, ref)
             self.assertFalse(changes.plan("push", ["docs/a.md"], [], ref, diffed=True)["full"], ref)
         # The pull request's own rules: CI itself runs every test job.
@@ -501,7 +468,7 @@ class PushTest(unittest.TestCase):
 
 class LegsTest(unittest.TestCase):
     def test_server_code_without_platform_code_skips_macos(self):
-        self.assertEqual(legs(["server/h7-core/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), set())
+        self.assertEqual(legs(["server/threads/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), set())
         self.assertEqual(legs(["clients/tui/src/view/app.tsx"]), set())
 
     def test_a_diff_that_branches_on_the_platform_runs_macos(self):
@@ -516,7 +483,7 @@ class LegsTest(unittest.TestCase):
             "+if sys.platform == \"win32\":",
         ]:
             with self.subTest(line=line):
-                self.assertIn("macos", legs(["server/h7-core/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"))
+                self.assertIn("macos", legs(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"))
 
     def test_a_file_without_a_diff_is_read_whole(self):
         with tempfile.TemporaryDirectory() as d:
@@ -533,18 +500,18 @@ class LegsTest(unittest.TestCase):
             "server/store/src/os/mod.rs",
             "server/wire/src/transport/windows/pipe.rs",
             "server/kernel/src/sys.rs",
-            "clients/tui/src/platform.ts",
-            "devtools/h7-qa/src/macos.rs",
+            "server/threads/src/platform.rs",
+            "devtools/fake-claude/src/macos.rs",
         ]:
             with self.subTest(path=path):
                 self.assertIn("macos", legs([path]))
         # Words that merely sound platform-specific do not.
         for path in [
             "server/store/src/lock.rs",
-            "server/h7-core/src/plugins_lock.rs",
-            "devtools/h7-qa/src/spawn.rs",
+            "server/threads/src/plugins_lock.rs",
+            "devtools/fake-claude/src/spawn.rs",
             "server/h7-claude/src/process.rs",
-            "server/h7-server/src/ipc/pipe.rs",
+            "server/server-06/src/ipc/pipe.rs",
             "server/kernel/src/cosmos.rs",
             "server/kernel/src/unix_time.rs",
         ]:
@@ -552,7 +519,7 @@ class LegsTest(unittest.TestCase):
                 self.assertEqual(legs([path]), set())
 
     def test_build_and_toolchain_inputs_run_macos(self):
-        for path in ["rust-toolchain.toml", ".cargo/config.toml", "server/h7-server/build.rs"]:
+        for path in ["rust-toolchain.toml", ".cargo/config.toml", "server/server-06/build.rs"]:
             with self.subTest(path=path):
                 self.assertIn("macos", legs([path]))
         # Manifests, the lock, nextest's config and CI's own files do not.
@@ -562,7 +529,7 @@ class LegsTest(unittest.TestCase):
                 self.assertNotIn("macos", legs([path]))
 
     def test_master_release_branches_and_labels_run_macos(self):
-        path = ["server/h7-core/src/rules.rs"]
+        path = ["server/threads/src/rules.rs"]
         self.assertIn("macos", legs(path, base="master"))
         self.assertIn("macos", legs(path, base="staging", head="release/v0.5.1"))
         self.assertIn("macos", legs(path, labels=["ci:macos"]))
@@ -580,9 +547,9 @@ class LegsTest(unittest.TestCase):
 
     def test_a_diffed_push_runs_every_leg_of_the_jobs_it_runs(self):
         staging = {"event": "push", "ref": "refs/heads/staging", "diffed": True}
-        self.assertEqual(legs(["server/h7-core/src/rules.rs"], **staging), {"macos"})
+        self.assertEqual(legs(["server/threads/src/rules.rs"], **staging), {"macos"})
         self.assertEqual(legs(["apis/ui/UI.d.luau"], **staging), {"macos", "python_windows"})
-        self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **staging), {"macos"})
+        self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **staging), set())
         self.assertEqual(legs(["docs/a.md"], **staging), set())
 
     def test_python_windows_runs_for_python_code_only(self):
@@ -663,7 +630,7 @@ def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=
     a job-level `env:` holding `job_env`, if any), and a `ci` job that needs
     `gate`. The rust job has a macOS leg, the python job a Windows leg."""
     gate = sorted(changes.JOB_KEYS) if gate is None else gate
-    outputs = changes.KEYS + ["full", "legacy"] if outputs is None else outputs
+    outputs = changes.KEYS + ["full"] if outputs is None else outputs
     matrix = "needs.changes.outputs.macos == 'true' && " if macos_reads_plan else ""
     windows = "needs.changes.outputs.python_windows == 'true' && " if windows_reads_plan else ""
     others = "".join(
@@ -702,13 +669,13 @@ class CheckWorkflowTest(unittest.TestCase):
         self.assertEqual(changes.check_workflow(workflow()), [])
 
     def test_a_gated_job_missing_from_ci_needs_fails(self):
-        gate = [job for job in sorted(changes.JOB_KEYS) if job != "e2e"]
+        gate = [job for job in sorted(changes.JOB_KEYS) if job != "desktop"]
         problems = changes.check_workflow(workflow(gate=gate))
         self.assertEqual(len(problems), 1)
-        self.assertIn("e2e", problems[0])
+        self.assertIn("desktop", problems[0])
 
     def test_a_plan_key_that_is_not_an_output_fails(self):
-        keys = changes.KEYS + ["full", "legacy"]
+        keys = changes.KEYS + ["full"]
         for missing in keys:
             with self.subTest(missing=missing):
                 problems = changes.check_workflow(workflow(outputs=[key for key in keys if key != missing]))
@@ -716,9 +683,9 @@ class CheckWorkflowTest(unittest.TestCase):
 
     def test_outputs_end_where_the_outputs_block_ends(self):
         # A job-level env key named like the missing output is not an output.
-        outputs = [key for key in changes.KEYS + ["full", "legacy"] if key != "legacy"]
-        problems = changes.check_workflow(workflow(outputs=outputs, job_env="legacy"))
-        self.assertEqual(problems, ["changes: plan key `legacy` is not a job output"])
+        outputs = [key for key in changes.KEYS + ["full"] if key != "full"]
+        problems = changes.check_workflow(workflow(outputs=outputs, job_env="full"))
+        self.assertEqual(problems, ["changes: plan key `full` is not a job output"])
 
     def test_a_python_windows_leg_that_ignores_the_plan_fails(self):
         problems = changes.check_workflow(workflow(windows_reads_plan=False))

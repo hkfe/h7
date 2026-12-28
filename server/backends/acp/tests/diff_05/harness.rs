@@ -225,10 +225,12 @@ pub fn mapper_diff(lines: &[String]) -> Result<(), String> {
             continue;
         };
         let (a, b) = if value["method"] == "session/update" {
-            (
-                canon05(m05.update(&value["params"]["update"])),
-                canon06(m06.update(&value["params"]["update"])),
-            )
+            let update = &value["params"]["update"];
+            let mut a = canon05(m05.update(update));
+            if canon::options_missing(update) {
+                a.insert(0, canon::out05(&Out::BadLine));
+            }
+            (a, canon06(m06.update(update)))
         } else if let Some(reason) = value["result"]["stopReason"].as_str() {
             (canon05(m05.end_turn(reason)), canon06(m06.end_turn(reason)))
         } else {

@@ -1,4 +1,4 @@
-//! `h7-server-06`: see the crate docs (`h7_server_06`).
+//! `h7-server`: see the crate docs (`h7_server_06`).
 
 use std::process::ExitCode;
 
