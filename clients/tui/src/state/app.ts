@@ -274,6 +274,15 @@ export function thoughtWordsOn(settings: readonly { id: string; value?: string; 
   return (o?.value ?? o?.default) !== "off"
 }
 
+/** The setting H7 offers for reduced motion (spec 9.6). */
+export const MOTION_REDUCED = "motion.reduced"
+
+/** The `motion.reduced` setting asks for still frames: `true`; undefined when the catalog does not have it. */
+export function motionReducedOn(settings: readonly { id: string; value?: string; default?: string }[] | undefined): boolean | undefined {
+  const o = settings?.find((s) => s.id === MOTION_REDUCED)
+  return o === undefined ? undefined : (o.value || o.default) === "true"
+}
+
 export class App {
   readonly cwd: string
   readonly version: string
@@ -2472,7 +2481,7 @@ export class App {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
       // A reply after a switch is ranked for the folder left.
       if (stale()) return
-      this.showPicker({ kind: "chats", picker: chatPicker(chats) })
+      this.showPicker({ kind: "chats", picker: chatPicker(chats, this.here()) })
     } catch (error) {
       // A failure after a switch is the chat left's: the one shown gets no notice.
       if (stale()) return
@@ -2523,6 +2532,36 @@ export class App {
     this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
   }
 
+  /**
+   * The thread and notice actions (no default key yet: a new reserved key
+   * would take it from plugins; the server's `action` piece runs them, and
+   * `/rename`, `/pin`, `/unpin` and `/fork` are typed). Rename puts `/rename <title>` in an empty
+   * input to edit and send; pin, unpin and fork send their `/name` at once
+   * (the server port runs them as thread calls); clear clears the newest
+   * notice the server can clear.
+   */
+  private threadAction(action: "ui.rename_thread" | "ui.pin_thread" | "ui.fork_thread" | "ui.clear_notice") {
+    if (action === "ui.clear_notice") {
+      this.server
+        .request({ type: "notice.clear" })
+        .then(({ cleared }) => cleared || this.showToast("No notice here can be cleared"))
+        .catch((error) => this.fail("could not clear the notice", error))
+      return
+    }
+    const session = this.session
+    if (!session) return this.showToast("Open a thread first")
+    if (action === "ui.rename_thread") {
+      if (!this.composer.isEmpty()) return this.showToast("Empty the input first: the new title goes there")
+      this.composer.insert(`/rename ${this.title()}`)
+      this.changed()
+      return
+    }
+    const name = action === "ui.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
+    this.server
+      .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
+      .catch((error) => this.fail(`could not ${name} the thread`, error))
+  }
+
   // Input.
 
   /**
@@ -2560,6 +2599,7 @@ export class App {
    */
   runAction(action: ActionId) {
     if (!availableActions(this.actionCaps()).includes(action)) return
+    if (action === "ui.rename_thread" || action === "ui.pin_thread" || action === "ui.fork_thread" || action === "ui.clear_notice") return this.threadAction(action)
     // The settings form is the whole window: a picker opened under it could not be seen.
     if (this.settings) return
     if (action === "ui.open_settings") this.openSettings()
@@ -2899,6 +2939,9 @@ export class App {
    */
   private catalogChanged() {
     this.thoughtWords = thoughtWordsOn(this.server.catalog?.settings())
+    // Reduced motion: every animation, plugin UI motion presets included, holds its still frame.
+    const reduced = motionReducedOn(this.server.catalog?.settings())
+    if (reduced !== undefined && reduced !== this.motion.reduced) this.motion = { ...this.motion, reduced }
     // The settings form takes the server's whole list again, keeping the edits it does not hold yet.
     const catalog = this.server.catalog
     if (this.settings && catalog) this.settings.form.adopt(this.settingsScope ? this.settingsScope(catalog.settings()) : catalog.settings())

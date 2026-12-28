@@ -360,6 +360,31 @@ test("limits waits: the window keeps what waits on the server's Limits nodes", a
   await waitFor(() => w!.app.serverWaits === 0, "none waiting")
 })
 
+test("rename: the action puts /rename and the title in the input, and Enter is thread.rename", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.rename_thread")
+  expect(w.app.composer.text()).toStartWith("/rename ")
+  w.app.composer.clear()
+  type(w.app, "/rename the new name")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes(`rename ${T1} the new name`), "the rename")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("pin and fork: the actions are thread.pin and thread.fork on the open thread", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.pin_thread")
+  await waitFor(() => w!.calls.includes(`pin ${T1} true`), "the pin")
+  w.app.runAction("ui.fork_thread")
+  await waitFor(() => w!.calls.includes(`fork ${T1}`), "the fork")
+})
+
+test("clear notice: with nothing the server can clear, the action says so", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.clear_notice")
+  await waitFor(() => w!.app.toast?.text.includes("No notice") === true, "the toast")
+})
+
 test("update: the server node's update_ready is the status line's ready update, and h7 update sets it", async () => {
   w = await sdkWorld()
   const node = "h7://you/laptop/server/main"
