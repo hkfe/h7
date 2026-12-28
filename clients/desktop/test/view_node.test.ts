@@ -44,7 +44,7 @@ test("Text: control and bidi characters are dropped, line breaks kept", () => {
 
 test("Text: styles by theme token; anything else is ignored", () => {
   expect(textStyle({ color: "accent", bg: "head_bg", bold: true, italic: true, underline: true })).toEqual({
-    color: "var(--h7-accent, #ff8f40)",
+    color: "var(--h7-accent, #ff6a1f)",
     "background-color": "var(--h7-head_bg, #3a2214)",
     "font-weight": "bold",
     "font-style": "italic",
