@@ -11,6 +11,7 @@ mod args;
 mod boot;
 mod catalog_e2e;
 mod clients;
+mod helpers;
 mod import05;
 mod node;
 mod offers;
