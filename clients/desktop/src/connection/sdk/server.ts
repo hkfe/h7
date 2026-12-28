@@ -7,7 +7,6 @@
 import {
   type AnswerResult,
   answerPrompt,
-  Catalog,
   type Changes,
   type ClientWarning,
   H7Error,
@@ -24,6 +23,7 @@ import type { Command, Event, SessionInfo, SessionResult, Source } from "../../p
 import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../client"
 import { ServerError } from "../client"
 import type { ServerLink } from "../link"
+import { PageCatalog } from "./catalog"
 import { toServerError } from "./errors"
 import { agentInfo, type Known, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
 import type { CatalogPick, Decoders, Ports } from "./types"
@@ -105,7 +105,7 @@ export class SdkServer implements ServerLink {
   private readonly trees: TreeSub[]
   private readonly catalogTree: TreeSub
   /** The server's lists (models, options, commands, settings) and the threads' selections. */
-  readonly catalog: Catalog
+  readonly catalog: PageCatalog
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
@@ -159,7 +159,7 @@ export class SdkServer implements ServerLink {
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
-    this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.catalog = new PageCatalog(this.catalogTree.replica, this.catalogTree.warnings)
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
@@ -192,7 +192,7 @@ export class SdkServer implements ServerLink {
 
   /** catalog.select: a pick from the catalog's lists for `thread`. */
   select(thread: string, pick: CatalogPick): Promise<void> {
-    return this.ports.select({ thread, ...pick })
+    return this.ports.select({ thread, ...this.catalog.named(thread, pick) })
   }
 
   /** catalog.set: a setting's value. */
