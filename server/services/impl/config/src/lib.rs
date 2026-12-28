@@ -6,7 +6,8 @@
 //! plugin's settings are `<home>/plugins/<name>/settings.toml`, a file the
 //! user owns. A save writes it atomically only when the caller's `rev` is
 //! still the file's, then appends `config.plugin_settings_saved` to the
-//! service's own log, so watchers (Plan 10's plugin host) learn of it.
+//! service's own log and sends it to its subscribers, so watchers (Plan
+//! 10's plugin host) learn of it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,8 +18,8 @@ use h7_services_api::config::{self, ConfigService};
 use h7_services_api::errors::ConfigError;
 use h7_services_api::pb::config as c;
 use h7_services_api::rt;
-use h7_services_host::own_log::append_event;
-use h7_services_host::{CallCtx, Hosted, denied, internal};
+use h7_services_host::own_log::{append_and_publish, append_event};
+use h7_services_host::{CallCtx, Hosted, Subscriptions, denied, internal};
 use h7_store::store::Store;
 use tokio::sync::Mutex;
 
@@ -148,6 +149,7 @@ struct Save {
     actor: Address,
     cause: MsgId,
     taint: u32,
+    subs: Option<Arc<Subscriptions>>,
 }
 
 impl Save {
@@ -162,6 +164,7 @@ impl Save {
             actor,
             cause,
             taint,
+            subs,
         } = self;
         // Stale is checked first, as in 0.5, on the raw bytes: a file that
         // is not UTF-8 can still be saved over with its rev.
@@ -186,16 +189,13 @@ impl Save {
             plugin,
             rev: rev.clone(),
         };
-        append_event(
-            &store,
-            &log,
-            &actor,
-            "config.plugin_settings_saved",
-            &ev,
-            Some(cause),
-            taint,
-        )
-        .await
+        let kind = "config.plugin_settings_saved";
+        match &subs {
+            Some(subs) => {
+                append_and_publish(&store, subs, &log, &actor, kind, &ev, Some(cause), taint).await
+            }
+            None => append_event(&store, &log, &actor, kind, &ev, Some(cause), taint).await,
+        }
         .map_err(ConfigError::Other)?;
         Ok(c::SavePluginSettingsReply { rev })
     }
@@ -211,6 +211,8 @@ pub struct Configuration {
     /// save's own task, so an aborted call still holds it until its write
     /// and event are done. Saves are rare and human-paced.
     write: Arc<Mutex<()>>,
+    /// Where `plugin_settings_saved` is sent; `None` only logs it.
+    subs: Option<Arc<Subscriptions>>,
 }
 
 impl Configuration {
@@ -220,7 +222,15 @@ impl Configuration {
             home,
             store,
             write: Arc::new(Mutex::new(())),
+            subs: None,
         }
+    }
+
+    /// Also sends each `plugin_settings_saved` to the node's subscribers.
+    #[must_use]
+    pub fn with_subs(mut self, subs: Arc<Subscriptions>) -> Configuration {
+        self.subs = Some(subs);
+        self
     }
 
     fn settings_file(&self, plugin: &str) -> Result<Spot, ConfigError> {
@@ -327,6 +337,7 @@ impl ConfigService<CallCtx> for Configuration {
                 actor: ctx.caller().clone(),
                 cause: ctx.msg_id(),
                 taint: ctx.taint().bits(),
+                subs: self.subs.clone(),
             };
             // Dropping a JoinHandle does not abort its task: the check,
             // write and event happen together or not at all.
