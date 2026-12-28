@@ -24,11 +24,11 @@ import {
 
 import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
 import { entrySeqs } from "../../view/transcript"
-import type { Attached, BackendState, CatalogCommand, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
+import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
 import { toServerError } from "./errors"
-import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
+import { agentInfo, chipOf, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -91,6 +91,7 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
+  private readonly chipsFns = new Set<(m: ChipsMessage) => void>()
   private readonly mountsFns = new Set<() => void>()
   private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly updateFns = new Set<(version: string | undefined) => void>()
@@ -212,6 +213,11 @@ export class SdkServer implements LinkedServer {
 
   onEvent(handler: (message: EventMessage) => void): void {
     this.events.add(handler)
+  }
+
+  /** A thread's context chips, from its Context nodes (`thread.attach_context`), whenever they change. */
+  onChips(handler: (message: ChipsMessage) => void): void {
+    this.chipsFns.add(handler)
   }
 
   onUi(handler: (message: UiMessage) => void): void {
@@ -674,6 +680,7 @@ export class SdkServer implements LinkedServer {
     // A Mount or Accent node, or a plugin whose stop dropped them.
     const isUi = (a: string) => /\/plugin\/[^/]+(\/(ui|accent)\/[^/]+)?$/.test(a)
     if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()
+    this.chipsChanged(c)
     this.limitsChanged()
     this.updateChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
@@ -684,6 +691,26 @@ export class SdkServer implements LinkedServer {
         ...(c.full ? { full: true } : {}),
       }
       for (const fn of this.sessionsFns) fn(msg)
+    }
+  }
+
+  /** The chips of each thread whose Context nodes changed (every thread on a full change), oldest first. */
+  private chipsChanged(c: Changes): void {
+    if (this.chipsFns.size === 0) return
+    const isChip = (a: string) => /\/context\/[^/]+$/.test(a)
+    const threads = new Set<string>()
+    if (c.full) for (const n of this.ofType("Thread")) threads.add(n.address)
+    for (const a of [...c.changed, ...c.removed]) {
+      const t = isChip(a) ? threadOf(a) : undefined
+      if (t) threads.add(t)
+    }
+    for (const thread of threads) {
+      const chips = this.ofType("Context")
+        .filter((n) => n.address.startsWith(`${thread}/context/`))
+        .map((n) => chipOf(n))
+        .sort((x, y) => x.id - y.id)
+      const msg: ChipsMessage = { type: "chips", session_id: thread, chips }
+      for (const fn of this.chipsFns) fn(msg)
     }
   }
 
