@@ -23,6 +23,7 @@ const H7S: ReadonlySet<string> = new Set([
   "notifications",
   "saver",
   "status",
+  "telemetry",
   "themes",
   "thinking",
   "usage",
