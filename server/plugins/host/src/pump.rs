@@ -134,7 +134,11 @@ pub(crate) fn call_addr(
     let addr: Address = at
         .parse()
         .map_err(|e| bad(format!("{at:?} is not an address: {e}")))?;
-    let fits = addr.pairs().next().is_some_and(|(kind, _)| kind == service);
+    // A thread or a thread under it (a subagent), never another actor
+    // inside one (its prompts): the first and the last kind are the service.
+    let first = addr.pairs().next().is_some_and(|(kind, _)| kind == service);
+    let last = addr.pairs().last().is_some_and(|(kind, _)| kind == service);
+    let fits = first && last;
     if fits {
         Ok(addr)
     } else {
