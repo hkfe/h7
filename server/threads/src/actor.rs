@@ -36,13 +36,13 @@ use crate::codes;
 use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::kinds::thread as tk;
-use crate::msg::{CreateThread, Say, ThreadKind, ThreadMsg, ThreadReply};
+use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 use crate::session::{
     GrantTools, HeatRequest, HotSession, SessionHost, TAP_CAPACITY, TAP_TICK, ToolCheck,
 };
 use crate::signals::{NullTier, TierEvent, TierSink};
 use crate::spawnq::SpawnQueue;
-use crate::state::{ThreadState, encode_created};
+use crate::state::{ThreadState, encode_created, encode_fork};
 
 pub struct ThreadDeps {
     pub store: Arc<Store>,
@@ -262,6 +262,10 @@ pub struct ThreadActor {
     pub(crate) reported: bool,
     /// The main agent's turn ended in this drain; report after the fold.
     pub(crate) turn_done: Option<TurnStatus>,
+    /// Forks waiting for the new thread's answer, by the id of the
+    /// `Fork` letter sent to it (memory only: a restart drops them and
+    /// the caller's call times out).
+    pub(crate) forks: BTreeMap<MsgId, crate::calls::PendingFork>,
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
@@ -313,6 +317,7 @@ impl ThreadActor {
             spawns,
             reported: false,
             turn_done: None,
+            forks: BTreeMap::new(),
         }
     }
 
@@ -485,6 +490,15 @@ impl ThreadActor {
                 s.mode = created.mode.clone();
                 (s, false)
             }
+            // A fork's first heat forks the session it was made from.
+            (None, None) if created.fork_session.is_some() => {
+                let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
+                s.resume = created.fork_session.clone();
+                s.fork = true;
+                s.model = created.model.clone();
+                s.mode = created.mode.clone();
+                (s, false)
+            }
             (None, None) => {
                 let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
                 s.model = created.model.clone();
@@ -647,6 +661,7 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         c: CreateThread,
+        fork: Option<ForkOf>,
         from: &Address,
         grant: &Grant,
     ) -> Result<ThreadReply, ActorFault> {
@@ -672,7 +687,17 @@ impl ThreadActor {
         } else {
             None
         };
-        let payload = match encode_created(&c, &self.me, parent.as_ref()) {
+        if fork.is_some() && (parent.is_some() || c.mirrored) {
+            return Ok(ThreadReply::failed(&ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what: "only a top-level thread can be a fork",
+            }));
+        }
+        let payload = match &fork {
+            Some(of) => encode_fork(&c, &self.me, of),
+            None => encode_created(&c, &self.me, parent.as_ref()),
+        };
+        let payload = match payload {
             Ok(p) => p,
             Err(e) => return Ok(ThreadReply::failed(&e)),
         };
@@ -858,13 +883,17 @@ impl ThreadActor {
         self.children_msg(ctx, msg, from).await
     }
 
-    /// Bodies that are not thread messages: prompt replies.
+    /// Bodies that are not thread messages: the thread service's calls
+    /// served here (`calls.rs`), else prompt replies.
     pub(crate) async fn on_other(
         &mut self,
         ctx: &Ctx,
         letter: &Letter,
         body: Body,
     ) -> Result<Option<Body>, ActorFault> {
+        if let Some(call) = crate::calls::served(&body) {
+            return self.service_call(ctx, letter, call).await;
+        }
         self.prompt_reply(ctx, letter, body).await
     }
 
@@ -876,7 +905,14 @@ impl ThreadActor {
         letter: &Letter,
     ) -> Result<ThreadReply, ActorFault> {
         Ok(match msg {
-            ThreadMsg::Create(c) => self.on_create(ctx, c, &letter.from, &letter.grant).await?,
+            ThreadMsg::Create(c) => {
+                self.on_create(ctx, c, None, &letter.from, &letter.grant)
+                    .await?
+            }
+            ThreadMsg::Fork { create, of } => {
+                self.on_create(ctx, create, Some(of), &letter.from, &letter.grant)
+                    .await?
+            }
             ThreadMsg::Say(s) => self.on_say(ctx, s, letter.id).await?,
             ThreadMsg::Interrupt | ThreadMsg::Cool if self.state.created.is_none() => {
                 ThreadReply::failed(&ThreadError::NotCreated {
@@ -944,6 +980,10 @@ impl Behaviour for ThreadActor {
             // Answers to this thread's own sends (a child's `Create` and
             // `Say`, a parent's `ChildDone`): only a child's failure acts.
             if letter.kind == Kind::Reply {
+                if let Some(pending) = letter.cause.and_then(|c| self.forks.remove(&c)) {
+                    self.fork_answered(ctx, pending, &letter.from, body);
+                    return Ok(());
+                }
                 return self.child_reply(ctx, &letter.from, body).await;
             }
             let reply = match body.take::<ThreadMsg>() {
@@ -952,7 +992,10 @@ impl Behaviour for ThreadActor {
                     // keep a thread at the head of the LRU (spec 7.3).
                     let used = matches!(
                         msg,
-                        ThreadMsg::Say(_) | ThreadMsg::Create(_) | ThreadMsg::Interrupt
+                        ThreadMsg::Say(_)
+                            | ThreadMsg::Create(_)
+                            | ThreadMsg::Fork { .. }
+                            | ThreadMsg::Interrupt
                     );
                     match self.on_msg(ctx, msg, &letter).await {
                         Ok(r) => {
