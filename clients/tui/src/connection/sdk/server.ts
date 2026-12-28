@@ -1,7 +1,24 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
 // and logs through @h7/client, other requests through the service ports.
 
-import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
+import {
+  type AnswerResult,
+  answerPrompt,
+  Catalog,
+  type Changes,
+  type ClientWarning,
+  H7Error,
+  type H7Client,
+  type LinkStatus,
+  type LogSub,
+  type PanelElementView,
+  type PanelView,
+  panels,
+  pressPanelButton,
+  type ReplicaNode,
+  serverText,
+  type TreeSub,
+} from "@h7/client"
 
 import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
@@ -69,6 +86,7 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
+  private readonly panelsFns = new Set<() => void>()
   private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
@@ -200,6 +218,19 @@ export class SdkServer implements LinkedServer {
   /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
   stopIfIdle(): Promise<void> {
     return this.stopServer(true)
+  }
+
+  /** The plugins' panels, from the plugins' tree. */
+  panels(): PanelView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? panels(t.replica) : []))
+  }
+
+  onPanels(handler: () => void): void {
+    this.panelsFns.add(handler)
+  }
+
+  pressPanelButton(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean> {
+    return pressPanelButton(this.client, panel, button, this.shown)
   }
 
   onLimits(handler: (waits: number) => void): void {
@@ -571,6 +602,9 @@ export class SdkServer implements LinkedServer {
         this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
       }
     }
+    // A Panel node, or a plugin whose restart dropped its panels.
+    const isPanel = (a: string) => a.includes("/panel/") || /\/plugin\/[^/]+$/.test(a)
+    if (c.full || [...c.changed].some(isPanel) || [...c.removed].some(isPanel)) for (const fn of this.panelsFns) fn()
     this.limitsChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
