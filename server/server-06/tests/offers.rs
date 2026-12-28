@@ -153,6 +153,15 @@ async fn offers_become_the_catalogs_provider_entries() {
     let effort = &claude.models[0].options[0];
     assert_eq!(effort.id, "effort");
     assert_eq!(effort.source, "provider:claude");
+    // Claude reports no modes: the manifest's go in, without bypass.
+    let mode = &claude.models[0].options[1];
+    let modes: Vec<&str> = mode.choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(mode.id, "mode");
+    assert!(
+        modes.contains(&"plan") && !modes.contains(&"bypassPermissions"),
+        "{modes:?}"
+    );
+    assert_eq!(mode.default.as_deref(), Some("default"));
     assert_eq!(claude.commands[0].source, "skill:claude");
     assert_eq!((acp.id.as_str(), acp.order), ("acp", 2));
     assert!(!acp.enabled && acp.models.is_empty());

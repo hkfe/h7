@@ -2,7 +2,7 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.4.0"
+version = "1.4.1"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
@@ -156,7 +156,7 @@ requires = { tool = "plugins:manage", isolation = "I1" }
 errors = ["h7/plugin_unknown"]
 
 [calls.read_only]
-doc = "Takes back an installed plugin's leave to change files in your workspaces (given at install) and restarts it: it reads them only. Installing it again asks again."
+doc = "Takes back what an installed plugin was let do at install (change files in your workspaces, run commands, fetch from git remotes and add worktrees) and restarts it: it reads your workspaces only. Installing it again asks again."
 args = { name = { n = 1, type = "string" } }
 returns = {}
 requires = { tool = "plugins:manage", isolation = "I1" }
@@ -244,7 +244,7 @@ slot = { n = 1, type = "UiSlot", visibility = "replicated" }
 show = { n = 2, type = "UiShow", visibility = "replicated" }
 title = { n = 3, type = "string", visibility = "replicated" }
 order = { n = 4, type = "f64", visibility = "replicated" }
-target = { n = 5, type = "string", visibility = "replicated", doc = "decoration, card: the thread (h7://...)." }
+target = { n = 5, type = "string", visibility = "replicated", doc = "decoration, card (needed) and status (optional): the thread (h7://...). A status mount with one shows only while that thread is on screen." }
 at = { n = 6, type = "u64", visibility = "replicated", doc = "decoration: the entry seq it goes under; card: the entry it follows, 0 for the end." }
 nodes = { n = 7, type = "list<UiNode>", visibility = "replicated", coalesce = true }
 problem = { n = 8, type = "string?", visibility = "replicated", doc = "Why the plugin's latest draw of this mount failed (a refused tree, h7/bad_argument, or an error in its Render), in the error's words; nodes still hold the last good tree, if any. Empty when the tree shown is the latest." }

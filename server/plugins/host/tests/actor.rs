@@ -372,6 +372,32 @@ async fn a_subscribed_event_arrives_as_an_envelope_and_fires_the_signal() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_a_service_gave_up_on_as_busy_is_opened_again() {
+    // A plugin whose subscriber fell behind would go deaf until reloaded.
+    let fx = start(&["listen"]);
+    let started = StartedEvent {
+        name: "git".into(),
+        version: "1.0.0".into(),
+        runs: "home".into(),
+    }
+    .encode_to_vec();
+    support::busy_then_publish(
+        &fx.kernel,
+        "h7://you/laptop/svc/plugins",
+        "started",
+        started,
+    );
+    fx.kernel.ensure(&addr("listen")).await.unwrap();
+    state_is(
+        &fx,
+        "listen",
+        "the event after the second subscription",
+        |t| t == "git",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_service_stops_with_its_own_code() {
     let fx = start(&["hello"]);
     {

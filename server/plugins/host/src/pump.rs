@@ -167,7 +167,7 @@ pub(crate) fn code_of(e: &SendError) -> &'static str {
     }
 }
 
-fn call_body(method: &str, args: Vec<u8>) -> Body {
+pub(crate) fn call_body(method: &str, args: Vec<u8>) -> Body {
     Body::wire(
         Call {
             target: Some(Target::Method(method.into())),
@@ -274,7 +274,7 @@ impl PumpParts {
         if matches!(info.requires.workspace, rt::Workspace::None) {
             return Ok(None);
         }
-        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.write() {
+        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.consents().write {
             let r = Refusal::ReadOnly(format!("{service}.{method}"));
             return Err((
                 r.code(),
