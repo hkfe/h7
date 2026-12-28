@@ -388,3 +388,117 @@ fn prompts_queue_while_one_runs_and_the_parser_ends_the_turn() {
         json!([{"type": "text", "text": "two"}])
     );
 }
+
+/// An agent's config options: a model and a mode, as ACP's
+/// `session/new` answer carries them.
+fn config_options() -> Value {
+    json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m1",
+         "options": [{"value": "m1", "name": "One"}, {"value": "m2", "name": "Two"}]},
+        {"id": "agent-mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "ask",
+         "options": [{"value": "ask", "name": "Ask"}, {"value": "code", "name": "Code"}]}
+    ])
+}
+
+/// A session whose agent answered `session/new` with config options;
+/// the lines it sent after.
+fn ready_with_options(d: &mut AcpDriver, rpc: &mut RpcOutbox) -> (Vec<EventBody>, Vec<Value>) {
+    let init = parse(&d.hello(rpc)[0]);
+    let (_, sent) = from_agent(
+        d,
+        rpc,
+        json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}),
+    );
+    from_agent(
+        d,
+        rpc,
+        json!({"jsonrpc": "2.0", "id": sent[0]["id"], "result": {"sessionId": "s-1", "configOptions": config_options()}}),
+    )
+}
+
+#[test]
+fn an_agent_with_config_options_starts_with_their_current_model_and_mode() {
+    let mut d = driver(&start());
+    let mut rpc = RpcOutbox::new(true);
+    let (events, _) = ready_with_options(&mut d, &mut rpc);
+    assert!(
+        matches!(&events[0], EventBody::Started { model, mode, .. } if model == "m1" && mode == "ask"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn model_and_mode_go_through_the_agents_config_options_when_it_has_them() {
+    let mut s = start();
+    s.model = Some("m2".into());
+    s.mode = Some("code".into());
+    let mut d = driver(&s);
+    let mut rpc = RpcOutbox::new(true);
+    let (_, after) = ready_with_options(&mut d, &mut rpc);
+    let methods: Vec<&Value> = after.iter().map(|l| &l["method"]).collect();
+    assert_eq!(
+        methods,
+        ["session/set_config_option", "session/set_config_option"]
+    );
+    assert_eq!(
+        after[0]["params"],
+        json!({"sessionId": "s-1", "configId": "model", "value": "m2"})
+    );
+    assert_eq!(
+        after[1]["params"],
+        json!({"sessionId": "s-1", "configId": "agent-mode", "value": "code"})
+    );
+    // The answer carries every option again: the catalog follows it,
+    // under H7's own name for the mode.
+    let mut options = config_options();
+    options[1]["currentValue"] = json!("code");
+    let (events, _) = from_agent(
+        &mut d,
+        &mut rpc,
+        json!({"jsonrpc": "2.0", "id": after[1]["id"], "result": {"configOptions": options}}),
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EventBody::SelectionReported { options, .. }
+            if options.get("mode").map(String::as_str) == Some("code"))),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EventBody::ModeChanged { mode } if mode == "code")),
+        "{events:?}"
+    );
+    // Live, too.
+    let set = d
+        .input(Input::SetModel { model: "m1".into() }, &mut rpc)
+        .unwrap();
+    let line = parse(&set.lines[0]);
+    assert_eq!(line["method"], "session/set_config_option");
+    assert_eq!(
+        line["params"],
+        json!({"sessionId": "s-1", "configId": "model", "value": "m1"})
+    );
+}
+
+#[test]
+fn an_agent_without_config_options_keeps_the_older_calls() {
+    let mut d = driver(&start());
+    let mut rpc = RpcOutbox::new(true);
+    ready(&mut d, &mut rpc);
+    let set = d
+        .input(
+            Input::SetMode {
+                mode: "plan".into(),
+            },
+            &mut rpc,
+        )
+        .unwrap();
+    let line = parse(&set.lines[0]);
+    assert_eq!(line["method"], "session/set_mode");
+    assert_eq!(
+        line["params"],
+        json!({"sessionId": "s-1", "modeId": "plan"})
+    );
+}
