@@ -3764,6 +3764,98 @@ label = 1
 description = "string"
 label = "string"
 
+[messages."h7.svc.thread.QueueEditReply".live]
+rev = 1
+
+[messages."h7.svc.thread.QueueEditReply".retired]
+
+[messages."h7.svc.thread.QueueEditReply".types]
+rev = "u64"
+
+[messages."h7.svc.thread.QueueEditRequest".live]
+id = 1
+rev = 2
+text = 3
+
+[messages."h7.svc.thread.QueueEditRequest".retired]
+
+[messages."h7.svc.thread.QueueEditRequest".types]
+id = "string"
+rev = "u64"
+text = "string"
+
+[messages."h7.svc.thread.QueueEvent".live]
+items = 1
+next = 3
+paused = 2
+
+[messages."h7.svc.thread.QueueEvent".retired]
+
+[messages."h7.svc.thread.QueueEvent".types]
+items = "list<QueueItem>"
+next = "u64?"
+paused = "bool?"
+
+[messages."h7.svc.thread.QueueItem".live]
+hashes = 4
+id = 1
+media_types = 5
+rev = 2
+text = 3
+
+[messages."h7.svc.thread.QueueItem".retired]
+
+[messages."h7.svc.thread.QueueItem".types]
+hashes = "list<bytes>"
+id = "string"
+media_types = "list<string>"
+rev = "u64"
+text = "string"
+
+[messages."h7.svc.thread.QueueMoveReply".live]
+
+[messages."h7.svc.thread.QueueMoveReply".retired]
+
+[messages."h7.svc.thread.QueueMoveRequest".live]
+id = 1
+rev = 2
+to = 3
+
+[messages."h7.svc.thread.QueueMoveRequest".retired]
+
+[messages."h7.svc.thread.QueueMoveRequest".types]
+id = "string"
+rev = "u64"
+to = "u32"
+
+[messages."h7.svc.thread.QueueSendNowReply".live]
+
+[messages."h7.svc.thread.QueueSendNowReply".retired]
+
+[messages."h7.svc.thread.QueueSendNowRequest".live]
+id = 1
+rev = 2
+
+[messages."h7.svc.thread.QueueSendNowRequest".retired]
+
+[messages."h7.svc.thread.QueueSendNowRequest".types]
+id = "string"
+rev = "u64"
+
+[messages."h7.svc.thread.QueueWithdrawReply".live]
+
+[messages."h7.svc.thread.QueueWithdrawReply".retired]
+
+[messages."h7.svc.thread.QueueWithdrawRequest".live]
+id = 1
+rev = 2
+
+[messages."h7.svc.thread.QueueWithdrawRequest".retired]
+
+[messages."h7.svc.thread.QueueWithdrawRequest".types]
+id = "string"
+rev = "u64"
+
 [messages."h7.svc.thread.RemoveContextReply".live]
 removed = 1
 
@@ -3811,11 +3903,13 @@ rule = "string"
 scope = "string"
 
 [messages."h7.svc.thread.SendReply".live]
+queued = 2
 seq = 1
 
 [messages."h7.svc.thread.SendReply".retired]
 
 [messages."h7.svc.thread.SendReply".types]
+queued = "string?"
 seq = "u64"
 
 [messages."h7.svc.thread.SendRequest".live]
@@ -3999,6 +4093,26 @@ request_id = 1
 
 [messages."h7.svc.thread.ThreadNoRequestDetails".types]
 request_id = "string"
+
+[messages."h7.svc.thread.ThreadQueueChangedDetails".live]
+id = 2
+thread = 1
+
+[messages."h7.svc.thread.ThreadQueueChangedDetails".retired]
+
+[messages."h7.svc.thread.ThreadQueueChangedDetails".types]
+id = "string"
+thread = "string"
+
+[messages."h7.svc.thread.ThreadQueueFullDetails".live]
+max = 2
+thread = 1
+
+[messages."h7.svc.thread.ThreadQueueFullDetails".retired]
+
+[messages."h7.svc.thread.ThreadQueueFullDetails".types]
+max = "u32"
+thread = "string"
 
 [messages."h7.svc.thread.TierEvent".live]
 reason = 2
@@ -4646,6 +4760,20 @@ deadline_ms = "time"
 question = "string"
 status = "string"
 
+[messages."h7.svc.tree.QueuedMessage".live]
+id = 1
+images = 4
+rev = 2
+text = 3
+
+[messages."h7.svc.tree.QueuedMessage".retired]
+
+[messages."h7.svc.tree.QueuedMessage".types]
+id = "string"
+images = "u32"
+rev = "u64"
+text = "string"
+
 [messages."h7.svc.tree.ServerNode".live]
 update_ready = 1
 
@@ -4672,6 +4800,8 @@ model = 10
 phases_done = 4
 phases_total = 5
 pinned = 11
+queue_paused = 17
+queued = 16
 session_id = 8
 status = 2
 tier = 9
@@ -4691,6 +4821,8 @@ model = "string?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
+queue_paused = "bool?"
+queued = "list<QueuedMessage>"
 session_id = "string"
 status = "string"
 tier = "string?"
@@ -4708,6 +4840,8 @@ model = 10
 phases_done = 4
 phases_total = 5
 pinned = 11
+queue_paused = 17
+queued = 16
 status = 2
 tier = 9
 title = 1
@@ -4726,6 +4860,8 @@ model = "string?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
+queue_paused = "bool?"
+queued = "list<QueuedMessage>"
 status = "string"
 tier = "string?"
 title = "string"
