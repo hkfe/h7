@@ -387,16 +387,18 @@ class Output:
         spin = self.sym.spin[self.frame % len(self.sym.spin)]
         segments: list = [("  ", None), (spin, self.orange), (" ", None), (s.title, None)]
         if s.got or s.total:
-            elapsed = self.clock() - s.start
+            info = transfer(s.got, s.total, self.clock() - s.start)
             if s.total:
-                cells = 24
-                full = min(cells, int(cells * s.got / s.total)) if s.total else 0
+                # As wide as the line has room for, 10 to 30 cells.
+                used = sum(len(text) for text, _ in segments) + 4 + len(info)
+                cells = max(10, min(30, self.width() - 1 - used))
+                full = min(cells, int(cells * s.got / s.total))
                 segments += [
                     ("  ", None),
                     (self.sym.full * full, self.orange),
                     (self.sym.empty * (cells - full), self.grey),
                 ]
-            segments += [("  ", None), (transfer(s.got, s.total, elapsed), self.grey)]
+            segments += [("  ", None), (info, self.grey)]
         elif s.live or s.detail:
             segments += [("  ", None), (s.live or s.detail, self.grey)]
         self._write(CLEAR_LINE + self._fit(segments))
