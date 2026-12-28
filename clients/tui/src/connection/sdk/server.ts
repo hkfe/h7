@@ -30,9 +30,10 @@ import type { CommandRan, Decoders, Ports } from "./types"
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
 /**
  * `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words;
- * and `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first).
+ * `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first);
+ * and `server/*` the server's own node (`update_ready`: the version `h7 update` waits to switch to).
  */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*"]
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/*"]
 /** The ui id prefix of what a built-in command said (`commandRan`). */
 export const COMMAND_UI = "h7:command:"
 /**
@@ -88,6 +89,7 @@ export class SdkServer implements LinkedServer {
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
   private readonly panelsFns = new Set<() => void>()
   private readonly limitsFns = new Set<(waits: number) => void>()
+  private readonly updateFns = new Set<(version: string | undefined) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
@@ -123,6 +125,8 @@ export class SdkServer implements LinkedServer {
   private waitingShown = 0
   /** What waits on the server's limits, as last sent to the App. */
   private serverWaits = 0
+  /** The ready update, as last sent to the App. */
+  private updateShown: string | undefined
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
 
@@ -237,6 +241,11 @@ export class SdkServer implements LinkedServer {
     this.limitsFns.add(handler)
   }
 
+  /** The version `h7 update` waits to switch to (the Server node's `update_ready`); undefined when none waits. */
+  onUpdate(handler: (version: string | undefined) => void): void {
+    this.updateFns.add(handler)
+  }
+
   onLost(handler: (stopped: boolean) => void): void {
     this.lostFns.add(handler)
   }
@@ -328,6 +337,9 @@ export class SdkServer implements LinkedServer {
       }
       case "server.stop":
         await this.stopServer(false)
+        return {}
+      case "server.update_ready":
+        await p.updateReady(r.version)
         return {}
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
@@ -606,6 +618,7 @@ export class SdkServer implements LinkedServer {
     const isPanel = (a: string) => a.includes("/panel/") || /\/plugin\/[^/]+$/.test(a)
     if (c.full || [...c.changed].some(isPanel) || [...c.removed].some(isPanel)) for (const fn of this.panelsFns) fn()
     this.limitsChanged()
+    this.updateChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -733,6 +746,15 @@ export class SdkServer implements LinkedServer {
     if (count === this.serverWaits) return
     this.serverWaits = count
     for (const fn of this.limitsFns) fn(count)
+  }
+
+  private updateChanged(): void {
+    const ready = this.ofType("Server")
+      .map((n) => n.props.get("update_ready"))
+      .find((v): v is string => typeof v === "string" && v !== "")
+    if (ready === this.updateShown) return
+    this.updateShown = ready
+    for (const fn of this.updateFns) fn(ready)
   }
 
   /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */

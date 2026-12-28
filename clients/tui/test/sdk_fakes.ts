@@ -54,6 +54,7 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
     runCommand: async () => ({ handled: true }),
     stop: async () => void calls.push("stop"),
+    updateReady: async (version) => void calls.push(`update_ready ${version}`),
     viewEvent: async () => ({}),
     onDelta: (fn) => {
       deltaFn = fn

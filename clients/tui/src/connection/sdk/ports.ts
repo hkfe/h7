@@ -235,6 +235,10 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     stop: async (ifIdle = false) => {
       await commands.stop({ ifIdle })
     },
+    // h7 update: every window's status line says the version is ready. Needs server:stop too.
+    updateReady: async (version) => {
+      await commands.updateReady({ version })
+    },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.

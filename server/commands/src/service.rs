@@ -7,6 +7,7 @@ use h7_services_api::commands::CommandsService;
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::commands::{
     ListReply, ListRequest, LogReply, LogRequest, RunReply, RunRequest, StopReply, StopRequest,
+    UpdateReadyReply, UpdateReadyRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
 
@@ -50,7 +51,14 @@ pub trait Stopper: Send + Sync {
     /// Asks the server to stop. It must not stop before this call returns,
     /// so the reply can still go out.
     fn stop(&self);
+
+    /// Shows every client that `version` is ready to switch to (`h7
+    /// update`), until the server stops.
+    fn update_ready(&self, version: &str);
 }
+
+/// The most characters `update_ready` takes as a version.
+pub const VERSION_MAX: usize = 64;
 
 /// The commands service.
 pub struct Commands {
@@ -94,6 +102,30 @@ impl Commands {
         }
         stopper.stop();
         Ok(StopReply {})
+    }
+
+    /// `update_ready`: `version` (trimmed) must be 1 to [`VERSION_MAX`]
+    /// characters with no control character.
+    pub fn show_update_ready(
+        &self,
+        req: &UpdateReadyRequest,
+    ) -> Result<UpdateReadyReply, CommandsError> {
+        let Some(stopper) = &self.stopper else {
+            return Err(CommandsError::CommandFailed {
+                what: "the server's update notice".to_string(),
+            });
+        };
+        let version = req.version.trim();
+        let count = version.chars().count();
+        if count == 0 || count > VERSION_MAX || version.chars().any(char::is_control) {
+            return Err(CommandsError::CommandUsage {
+                usage: format!(
+                    "update_ready takes the version: 1 to {VERSION_MAX} characters, no control characters"
+                ),
+            });
+        }
+        stopper.update_ready(version);
+        Ok(UpdateReadyReply {})
     }
 
     pub fn about(&self) -> &About {
@@ -160,5 +192,14 @@ impl<C: Caller + ?Sized> CommandsService<C> for Commands {
         req: StopRequest,
     ) -> BoxFuture<'a, Result<StopReply, CommandsError>> {
         Box::pin(async move { self.stop_server(&req) })
+    }
+
+    /// Shows the update as ready; the Warden has already checked `server:stop`.
+    fn update_ready<'a>(
+        &'a self,
+        _ctx: &'a C,
+        req: UpdateReadyRequest,
+    ) -> BoxFuture<'a, Result<UpdateReadyReply, CommandsError>> {
+        Box::pin(async move { self.show_update_ready(&req) })
     }
 }
