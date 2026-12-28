@@ -679,4 +679,48 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_subagents_ask_is_answered_on_its_thread_only() {
+        let t0 = Instant::now();
+        let thread = format!("{NODE}/thread/7");
+        let mut seen = Seen::default();
+        let asks = [("thread.approval_needed", "r1")];
+        hear(
+            &mut seen.asks,
+            &log(&format!("{thread}/agent/a1/agent/b2"), &asks, false),
+            t0,
+        );
+        let args = strings(&[(1, "r1"), (2, "allow")]);
+        let at =
+            |to: &str, seen: &Seen, now| call_at(kind::CALL, to, 1, "approve", &args, seen, now);
+        let later = t0 + Duration::from_secs(1);
+        assert!(matches!(
+            at(&thread, &seen, t0),
+            Verdict::Refuse(why) if why.contains("less than a second")
+        ));
+        assert_eq!(at(&thread, &seen, later), Verdict::Pass);
+        // Another thread, one whose id only starts the same, and a subagent beside it.
+        for other in ["thread/8", "thread/77", "thread/7/agent/a2"] {
+            let verdict = at(&format!("{NODE}/{other}"), &seen, later);
+            assert!(
+                matches!(verdict, Verdict::Refuse(why) if why.contains("nothing waits")),
+                "{other}"
+            );
+        }
+        // Answered in some window: its log says so.
+        hear(
+            &mut seen.asks,
+            &log(
+                &format!("{thread}/agent/a1/agent/b2"),
+                &[("thread.approval", "r1")],
+                false,
+            ),
+            later,
+        );
+        assert!(matches!(
+            at(&thread, &seen, later),
+            Verdict::Refuse(why) if why.contains("nothing waits")
+        ));
+    }
 }

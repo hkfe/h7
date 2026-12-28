@@ -280,14 +280,20 @@ impl Asks {
             .or_insert_with(prompt)
     }
 
-    /// Ask `request` of `thread`, if it may be answered now.
+    /// Ask `request` of `thread`, if it may be answered now. A subagent's
+    /// ask is in its own log (`<thread>/agent/<id>`), but the thread takes
+    /// the answer.
     pub fn ask(&self, thread: &str, request: &str, now: Instant) -> Result<&Asked, &'static str> {
-        let thread = self.threads.get(thread);
-        let open = thread.is_some_and(|t| t.open.iter().any(|id| id == request));
-        match thread.and_then(|t| t.heard.get(request)) {
-            Some(asked) if open => guard(asked.shown, now).map(|()| asked),
-            _ => Err(GONE),
-        }
+        let within = |log: &str| {
+            log.strip_prefix(thread)
+                .is_some_and(|below| below.is_empty() || below.starts_with("/agent/"))
+        };
+        let asked = (self.threads.iter())
+            .filter(|(log, t)| within(log) && t.open.iter().any(|id| id == request))
+            .filter_map(|(_, t)| t.heard.get(request))
+            .max_by_key(|asked| asked.shown)
+            .ok_or(GONE)?;
+        guard(asked.shown, now).map(|()| asked)
     }
 
     /// The prompt at `address`, if it may be answered now.
