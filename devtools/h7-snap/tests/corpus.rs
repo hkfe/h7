@@ -88,6 +88,19 @@ fn check_and_report_find_the_change() {
     let (code, text) = h7_snap(&["check", "--baseline", &s(&base), "--current", &s(&head)]);
     assert_eq!(code, 0, "{text}");
 
+    // A frame taken on the way is `<scene>.<label>.snap` and holds its scene.
+    let wide = fs::read_to_string(base.join("wide.snap")).unwrap();
+    fs::write(base.join("wide.early.snap"), &wide).unwrap();
+    fs::write(head.join("wide.early.snap"), &wide).unwrap();
+    let (code, text) = h7_snap(&["check", "--baseline", &s(&base), "--current", &s(&head)]);
+    assert_eq!(code, 0, "{text}");
+    fs::write(head.join("wide.early_one.snap"), &wide).unwrap();
+    let (code, _) = h7_snap(&["check", "--baseline", &s(&base), "--current", &s(&head)]);
+    assert_ne!(code, 0, "a label is a scene name too");
+    fs::remove_file(head.join("wide.early_one.snap")).unwrap();
+    fs::remove_file(base.join("wide.early.snap")).unwrap();
+    fs::remove_file(head.join("wide.early.snap")).unwrap();
+
     // "ready" becomes "READY"; "basic" is gone from one side, a new scene added.
     let basic = fs::read_to_string(base.join("basic.snap")).unwrap();
     fs::write(
