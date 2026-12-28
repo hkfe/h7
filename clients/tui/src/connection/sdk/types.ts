@@ -17,7 +17,7 @@ import type {
   SendResult,
   ViewEventKind,
   ViewEventResult,
-} from "../../protocol"
+} from "../../model"
 
 /** Live output that is not logged (the thread service's unreliable `delta` remote). */
 export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }

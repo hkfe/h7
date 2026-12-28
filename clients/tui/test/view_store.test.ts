@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test"
 
-import type { ViewNode } from "../src/protocol"
+import type { ViewNode } from "../src/model"
 import { Views, applyOp, segmentKey } from "../src/view/store"
 
 const text = (s: string, k?: string): ViewNode => ({ t: "Text", ...(k ? { k } : {}), p: { text: s } })

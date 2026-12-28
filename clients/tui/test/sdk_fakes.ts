@@ -14,7 +14,7 @@ import { tuiAddressOf } from "../src/connection/sdk/ports"
 import type { LimitsEvent } from "../src/connection/port"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 
 export const NODE = Address.parse("h7://you/laptop")
