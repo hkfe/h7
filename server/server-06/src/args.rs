@@ -46,6 +46,8 @@ pub enum Command {
         opts: crate::wiredump::DumpOptions,
         input: Option<PathBuf>,
     },
+    /// `plugin ...`: the plugin author's commands (`plugin_cmd`).
+    Plugin(crate::plugin_cmd::PluginCommand),
     /// `bug`: a scrubbed bug report written on this machine (`h7 bug`).
     Bug(crate::bug::BugOptions),
 }
@@ -60,7 +62,8 @@ usage:
   h7-server check [--home <dir>]         check the home and config.toml, then exit
   h7-server pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
                                          let a client key link as client/<name>;
-                                         * leaves out logs:read (/log): add it, *,logs:read
+                                         * leaves out logs:read (/log) and server:stop (h7 stop):
+                                         add them, *,logs:read,server:stop
   h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
   h7-server import-0.5 <backup folder> [--home <dir>]
@@ -114,6 +117,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
             }),
             None => Err(usage("unpair takes a client name")),
         },
+        "plugin" => Ok(Command::Plugin(crate::plugin_cmd::parse(rest)?)),
+        // The 0.5 server's commands: say what replaced them.
+        old @ ("plugin-check" | "plugin-test" | "plugin-migrate" | "seed") => Err(usage(format!(
+            "{old} was an H7 0.5 command: {}",
+            crate::plugin_cmd::gone(old)
+        ))),
         "import-0.5" => match rest.split_first() {
             Some((backup, flags)) if !backup.starts_with("--") => Ok(Command::Import05 {
                 home: home_only(flags)?,

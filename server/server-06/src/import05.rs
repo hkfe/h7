@@ -125,7 +125,8 @@ pub struct Report {
     pub entries: u64,
     /// Session rules 0.6 does not keep, left out.
     pub rules_dropped: u64,
-    /// Settings carried: `threads/rules.json`, `config.toml`.
+    /// Settings carried: `threads/rules.json`, `config.toml`, plugin
+    /// `settings.toml` files.
     pub carried: Vec<String>,
     /// What stays only in the backup, and why (lines for the person).
     pub left: Vec<String>,
@@ -311,6 +312,24 @@ pub async fn import(target: &Target<'_>, backup: &Path) -> Report {
             .left
             .push("config.toml: the 0.6 config.toml was kept".into()),
         Ok(Carried::Nothing) => {}
+        Err(u) => report.failed.push(unreadable(u)),
+    }
+    match settings::carry_plugin_settings(backup, target.home) {
+        Ok(p) => {
+            if !p.written.is_empty() {
+                report.carried.push(format!(
+                    "plugin settings into plugins/<name>/settings.toml: {}",
+                    p.written.join(", ")
+                ));
+            }
+            if !p.kept.is_empty() {
+                report.left.push(format!(
+                    "plugin settings already set in 0.6 were kept: {}",
+                    p.kept.join(", ")
+                ));
+            }
+            report.failed.extend(p.failed.into_iter().map(unreadable));
+        }
         Err(u) => report.failed.push(unreadable(u)),
     }
     if report.rules_dropped > 0 {

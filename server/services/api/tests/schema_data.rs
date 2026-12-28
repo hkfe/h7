@@ -16,7 +16,7 @@ fn data_calls_need_their_tool_grant() {
         ("history", "list", "history:read"),
         ("history", "read", "history:read"),
         ("history", "scan", "history:read"),
-        ("history", "usage", "history:read"),
+        ("history", "usage", "history:usage"),
         ("backends", "complete", "backends:complete"),
         ("backends", "list", "backends:read"),
         ("approvals", "rules_for", "approvals:read"),
