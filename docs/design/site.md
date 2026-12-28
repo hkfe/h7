@@ -9,12 +9,15 @@ what. The base stylesheet (`site/style.css`) implements the tokens below.
 The homepage is for anyone who has heard of coding agents; the docs are for
 people who use H7. Both are bold where they open and calm where you read.
 
-- **The homepage** is flat ember and black with a pixel face, hard edges and
-  buttons like keycaps. It opens with the headline and the mark drawn in
-  squares, then the app at work, the agents, the house rules, the default
-  plugins and the install command on paper. No gradients, no glow.
+- **The homepage** has one idea: the mark is a block of keys, so whatever you
+  can press is a key with the same sides and goes down when pressed. Nothing
+  else is boxed. The colours are those of the key: the ember field, the ink
+  top, and its shaded sides (`--under`, `--side`). It opens with the
+  headline and the mark, then the app at work, the agents, the house rules, the
+  default plugins as a keyboard and the install command. No numbered markers,
+  no capitals for labels, no small headings above headings.
 - **The docs** and the plugin library keep the header, the buttons and the
-  pixel page title. Everything under them is quiet: no movement, no colour but
+  large page title. Everything under them is quiet: no movement, no colour but
   links and the current page.
 - **Real pictures only.** The product is shown by its own interface. No
   drawn illustrations and no decoration.
@@ -33,15 +36,15 @@ latest release with "In the nightly builds; not in <version>."
   the desktop app on its mock server, one per step, each holding only what
   changed (`site/img/home/film`, listed in `film.json`). It pauses off
   screen and has a Pause button.
-- The mark draws itself once; the cursors blink; a square passes between
+- The mark is a block of keys: they rise once, go down under the pointer, and
+  a click sends a wave through them. A dot passes between
   Claude and Codex.
 - Without JavaScript, or with reduced motion, the page is complete and still.
 
 ### Type
 
-Departure Mono (`--pixel`) for the homepage's headings, page titles, labels
-and buttons; Instrument Sans for text and the docs' section headings;
-JetBrains Mono for code in the docs. All are our own copies in `site/fonts`
+Instrument Sans for everything you read, in sentence case;
+JetBrains Mono for code and commands. All are our own copies in `site/fonts`
 (SIL Open Font License), with system fonts behind them; the CSP stays
 `font-src 'self'`. Prose is at most `--measure` (68ch) wide.
 
@@ -78,7 +81,6 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 `--ember` (`#ff8f40`) is also a ground: the header on every page and the
 homepage's opening, with `--bg` text on it (8.6:1). In running text the accent
 stays a signal: no orange headings or code in the docs, no glows.
-The homepage's light section is `--paper` (`#f6efe6`, in `landing.css`).
 Inline code is `--t1` on `--faint`, no border (only `kbd` has one), and
 short code never wraps, so a flag like `--no-path` or `/usage` stays whole.
 Code over 24 characters gets `.long` from the docs build: it wraps at its

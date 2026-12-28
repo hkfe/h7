@@ -57,3 +57,51 @@ if (!calm.matches && "IntersectionObserver" in window && figure) {
   const start = () => play(figure).catch(() => {});
   if (document.readyState === "complete") start(); else addEventListener("load", start, { once: true });
 }
+
+// The mark is a block of keys: they rise one after another, go down under the pointer, and a click sends a wave.
+const mark = document.querySelector(".big-mark");
+if (mark && !calm.matches) {
+  const DEPTH = 0.42;
+  const keys = [...mark.querySelectorAll("g")].map((g) => {
+    const [side, under, top] = g.children;
+    const x = +top.getAttribute("x"), y = +top.getAttribute("y");
+    return { side, under, top, x, y, down: 0.9, shown: -1 };
+  });
+  let pointer = null, frame = 0;
+  let waves = [{ x: 0, y: 0, from: performance.now(), rise: true }];
+  const draw = (key) => {
+    const a = key.down * DEPTH, x = key.x + a, y = key.y + a, X = key.x + DEPTH, Y = key.y + DEPTH;
+    key.side.setAttribute("points", `${x + 1},${y} ${X + 1},${Y} ${X + 1},${Y + 1} ${x + 1},${y + 1}`);
+    key.under.setAttribute("points", `${x},${y + 1} ${x + 1},${y + 1} ${X + 1},${Y + 1} ${X},${Y + 1}`);
+    key.top.setAttribute("x", x);
+    key.top.setAttribute("y", y);
+    key.shown = key.down;
+  };
+  const step = (now) => {
+    frame = 0;
+    waves = waves.filter((wave) => now - wave.from < 1600);
+    let busy = waves.length > 0;
+    for (const key of keys) {
+      const away = (p) => Math.hypot(key.x + 0.5 - p.x, key.y + 0.5 - p.y);
+      let goal = pointer ? Math.max(0, 1 - away(pointer) / 2.6) : 0;
+      for (const wave of waves) {
+        const behind = (now - wave.from) / 60 - away(wave);
+        if (wave.rise ? behind < 0 : behind > 0 && behind < 2.5) goal = Math.max(goal, 0.9);
+      }
+      key.down += (goal - key.down) * (goal > key.down ? 0.45 : 0.16);
+      if (Math.abs(goal - key.down) < 0.004) key.down = goal; else busy = true;
+      if (key.down !== key.shown) draw(key);
+    }
+    if (busy) ask();
+  };
+  const ask = () => { frame ||= requestAnimationFrame(step); };
+  const at = (event) => {
+    const box = mark.getBoundingClientRect(), view = mark.viewBox.baseVal;
+    return { x: (event.clientX - box.left) / box.width * view.width, y: (event.clientY - box.top) / box.height * view.height };
+  };
+  mark.addEventListener("pointermove", (event) => { if (event.pointerType === "mouse") { pointer = at(event); ask(); } });
+  mark.addEventListener("pointerleave", () => { pointer = null; ask(); });
+  mark.addEventListener("click", (event) => { waves.push({ ...at(event), from: performance.now() }); ask(); });
+  keys.forEach(draw);
+  ask();
+}

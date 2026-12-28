@@ -27,7 +27,7 @@
 .doc { --text: var(--measure); }
 .doc > *, .docs .prose > :not(.shot) { max-width: var(--text); }
 .doc > .prose { max-width: none; }
-.doc-head h1 { margin-top: var(--s3); font: 400 clamp(2.25rem, 1.7rem + 2.4vw, 3.75rem)/1.05 var(--pixel); letter-spacing: -0.03em; }
+.doc-head h1 { margin-top: var(--s3); font: 600 clamp(2.25rem, 1.7rem + 2.4vw, 3.75rem)/1.05 var(--sans); letter-spacing: -0.04em; }
 .doc-head .lede { margin-top: var(--s3); color: var(--t1); }
 
 .prose { margin-top: var(--s6); }
@@ -181,7 +181,7 @@
 .side { font-size: var(--fs-sm); margin-top: var(--s8); padding-top: var(--s6); border-top: 1px solid var(--hair); }
 .side ul, .toc ul { list-style: none; margin: 0; padding: 0; }
 .side-sec {
-  font-family: var(--mono); font-size: var(--fs-xs); font-weight: 400; letter-spacing: 0.02em;
+  font-family: var(--sans); font-size: var(--fs-xs); font-weight: 400; letter-spacing: 0.02em;
   color: var(--t2); margin: var(--s5) 0 var(--s2);
 }
 .side-home { margin-top: var(--s5); }

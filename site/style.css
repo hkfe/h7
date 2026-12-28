@@ -4,9 +4,7 @@
    docs/design/site.md explains each choice. Keep it small: a rule used by
    one page belongs in that page's stylesheet. */
 
-/* Departure Mono (titles, labels, buttons), Instrument Sans (text) and JetBrains
-   Mono (code): SIL Open Font License, our own copies in site/fonts. */
-@font-face { font-family: "Departure Mono"; font-weight: 400; font-display: swap; src: url(/fonts/departure-mono-400.woff2) format("woff2"); }
+/* Instrument Sans (text) and JetBrains Mono (code): SIL Open Font License, our own copies in site/fonts. */
 @font-face { font-family: "Instrument Sans"; font-weight: 400 700; font-display: swap; src: url(/fonts/instrument-sans-wght.woff2) format("woff2"); }
 @font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url(/fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2"); }
 
@@ -26,6 +24,7 @@
   --ember: #ff8f40;       /* the header and the homepage's opening: a ground, with --bg text on it */
   --ember-hi: #ffa765;
   --ink: #0c0c0c; --ink2: #161616; --line: #2c2c2c;
+  --side: #8f3d12; --under: #bb5520;  /* the two shaded sides of a key */
   --on-ember-2: #4a2a12;  /* secondary text on ember */
   --night-2: #b3aca3;     /* secondary text on black, homepage and footer */
   --accent-deep: #5a3018; /* text selection */
@@ -33,7 +32,6 @@
   --err: #ef7a68;
 
   /* --- Type --- */
-  --pixel: "Departure Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
   --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
   --display: var(--sans);
   --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
@@ -69,9 +67,7 @@
   --measure: 68ch;   /* the longest line of prose */
   --gutter: var(--s5);
   --edge: var(--s5); /* page padding; 32px from 720px up */
-  --radius: 0;
-  /* Corners with a pixel cut out */
-  --notch: polygon(0 4px, 4px 4px, 4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px));
+  --radius: 10px;
 }
 
 @media (min-width: 720px) {
@@ -206,7 +202,7 @@ button { font: inherit; color: inherit; }
 .lede { font-size: var(--fs-md); line-height: 1.45; color: var(--t1); max-width: 34em; }
 
 /* A small mono line over a heading or under a picture: what it is, in fact. */
-.label { font-family: var(--pixel); font-size: var(--fs-xs); color: var(--t2); letter-spacing: 0.02em; }
+.label { font-family: var(--sans); font-size: var(--fs-xs); color: var(--t2); letter-spacing: 0.02em; }
 
 .muted { color: var(--t2); }
 
@@ -230,10 +226,10 @@ button { font: inherit; color: inherit; }
 .brand { display: block; padding: var(--s2) 0; }
 /* The mark is ember on black; on the ember header it is black. */
 .brand img { width: 52px; height: 32px; filter: brightness(0); }
-.site-header nav { display: flex; align-items: center; gap: var(--s6); font: 400 15px/1 var(--pixel); text-transform: uppercase; }
+.site-header nav { display: flex; align-items: center; gap: var(--s6); font: 500 16px/1 var(--sans); }
 .site-header nav a:not(.key) { color: var(--ink); text-decoration: none; padding-block: var(--s2); }
 .site-header nav a:not(.key):is(:hover, [aria-current="page"]) { text-decoration: underline; text-decoration-color: currentColor; text-decoration-thickness: 2px; text-underline-offset: 4px; }
-.site-header .key { min-height: 40px; padding: 0 var(--s4); font-size: 14px; }
+.site-header .key { min-height: 40px; padding: 0 var(--s4); font-size: 15px; }
 @media (max-width: 599px) {
   .site-header-row { height: 64px; }
   .site-header nav { gap: var(--s4); font-size: 13px; }
@@ -241,7 +237,7 @@ button { font: inherit; color: inherit; }
 }
 
 .site-footer { margin-top: var(--s9); border-top: 1px solid var(--hair); background: var(--ink); color: var(--night-2); }
-.site-footer-row { display: flex; justify-content: space-between; gap: var(--s5); padding-block: var(--s7); font: 400 14px/20px var(--pixel); text-transform: uppercase; }
+.site-footer-row { display: flex; justify-content: space-between; gap: var(--s5); padding-block: var(--s7); font: 500 16px/20px var(--sans); }
 .site-footer nav { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); }
 .site-footer nav a { color: var(--accent); text-decoration: none; }
 .site-footer nav a:hover { text-decoration: underline; }
@@ -249,20 +245,14 @@ button { font: inherit; color: inherit; }
 
 /* --- Keys -------------------------------------------------------------------- */
 
-/* Keys: buttons with notched pixel corners */
-.key { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-height: 48px; padding: 0 var(--s5); border: 0; clip-path: var(--notch); font: 400 16px/1 var(--pixel); text-transform: uppercase; text-decoration: none; cursor: pointer; transition: transform .12s steps(2), background .12s, color .12s; }
-.key:hover { transform: translateY(-2px); }
-.key:active { transform: translateY(1px); }
-.key:focus-visible { outline: none; text-decoration: underline; text-decoration-thickness: 2px; }
-.key-ink { background: var(--ink); color: var(--ember); }
-.key-ink:hover { background: #2a1a0e; }
-.key-ink:focus-visible { box-shadow: inset 0 0 0 3px var(--ember); }
-.key-line { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
-.key-line:hover { background: var(--ink); color: var(--ember); }
-.key-line:focus-visible { box-shadow: inset 0 0 0 4px var(--ink); }
-.key-ember { background: var(--ember); color: var(--ink); }
-.key-ember:hover { background: var(--ember-hi); }
-.key-ember:focus-visible { box-shadow: inset 0 0 0 3px var(--ink); }
+/* A button is a key: it stands out from the page and goes down when pressed.
+   Its side falls to the lower right, as on the mark. */
+.key { --edge-c: var(--side); display: inline-flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 var(--s5); border: 0; border-radius: 8px; font: 600 17px/1 var(--sans); letter-spacing: -.01em; text-decoration: none; cursor: pointer; box-shadow: 1px 1px var(--edge-c), 2px 2px var(--edge-c), 3px 3px var(--edge-c), 4px 4px var(--edge-c), 5px 5px var(--edge-c), 6px 6px var(--edge-c); transition: transform .09s ease-out, box-shadow .09s ease-out; }
+.key:hover { transform: translate(2px, 2px); box-shadow: 1px 1px var(--edge-c), 2px 2px var(--edge-c), 3px 3px var(--edge-c), 4px 4px var(--edge-c); }
+.key:active { transform: translate(5px, 5px); box-shadow: 1px 1px var(--edge-c); }
+.key-ink, .key-ink:hover { background: var(--ink); color: #fff; }
+.key-line, .key-line:hover { --edge-c: var(--under); background: #ffc194; color: var(--ink); }
+.key-ember, .key-ember:hover { background: var(--ember); color: var(--ink); }
 
 /* --- Shared parts ------------------------------------------------------------ */
 
