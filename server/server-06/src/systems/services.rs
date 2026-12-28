@@ -189,8 +189,9 @@ impl PluginSettings for SavedSettings {
         id: &str,
         value: &str,
         kind: cat::OptionKind,
+        list: bool,
     ) -> Result<(), rt::ServiceError> {
-        self.files.save(plugin, id, value, kind)?;
+        self.files.save(plugin, id, value, kind, list)?;
         let file = self.home.join("plugins").join(plugin).join("settings.toml");
         let rev = std::fs::read(file)
             .map(|b| h7_svc_config::rev_of(&b))
@@ -509,6 +510,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         enabled: true,
         reason: None,
         source: "builtin".to_owned(),
+        list: None,
+        secret: None,
     };
     let reduced = cat::Option {
         id: MOTION_REDUCED.to_owned(),
@@ -522,6 +525,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         enabled: true,
         reason: None,
         source: "builtin".to_owned(),
+        list: None,
+        secret: None,
     };
     vec![summary, reduced]
 }

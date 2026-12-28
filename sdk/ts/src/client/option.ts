@@ -76,7 +76,9 @@ function badValue(warnings: Warnings | undefined, address: string | undefined, d
  */
 export function checkChoice(o: DecodedOption, warnings?: Warnings, address?: string): void {
   if (o.kind !== OptionKind.CHOICE || o.value === undefined || o.value === "") return
-  if (o.choices.some((c) => c.value === o.value)) return
+  // A list's items are each a choice.
+  const items = o.list ? o.value.split("\n") : [o.value]
+  if (items.every((v) => o.choices.some((c) => c.value === v))) return
   warnings?.warn({ kind: "unknown_choice", ...(address === undefined ? {} : { address }), detail: `${o.id}=${o.value}` })
 }
 
@@ -100,6 +102,8 @@ export function decodeOption(item: Prop, warnings?: Warnings, address?: string):
     const value = optStr(item, "value")
     const dflt = optStr(item, "default")
     const reason = optStr(item, "reason")
+    const isList = field(item, "list")
+    const secret = field(item, "secret")
     base = create(OptionSchema, {
       id: str(field(item, "id")),
       label: str(field(item, "label")),
@@ -110,6 +114,8 @@ export function decodeOption(item: Prop, warnings?: Warnings, address?: string):
       ...(value === undefined ? {} : { value }),
       ...(dflt === undefined ? {} : { default: dflt }),
       ...(reason === undefined ? {} : { reason }),
+      ...(typeof isList === "boolean" ? { list: isList } : {}),
+      ...(typeof secret === "boolean" ? { secret } : {}),
     })
   } else {
     return badValue(warnings, address, "Option")

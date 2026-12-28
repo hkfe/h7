@@ -579,7 +579,8 @@ impl Catalog {
                     req.value.clone(),
                 );
                 let kind = OptionKind::try_from(option.kind).unwrap_or(OptionKind::Text);
-                tokio::task::spawn_blocking(move || files.save(&plugin, &id, &value, kind))
+                let list = option.list == Some(true);
+                tokio::task::spawn_blocking(move || files.save(&plugin, &id, &value, kind, list))
                     .await
                     .map_err(|e| other(internal(format!("saving a plugin setting: {e}"))))?
                     .map_err(other)?;

@@ -19,13 +19,15 @@ pub const MAX_SETTINGS: u64 = 1 << 20;
 pub trait PluginSettings: Send + Sync + 'static {
     /// The values by option id; a plugin with no file has none.
     fn load(&self, plugin: &str) -> Result<BTreeMap<String, String>, ServiceError>;
-    /// Stores `value` for `id` (typed by `kind`); an empty value removes it.
+    /// Stores `value` for `id` (typed by `kind`; with `list`, one item per
+    /// line, stored as an array); an empty value removes it.
     fn save(
         &self,
         plugin: &str,
         id: &str,
         value: &str,
         kind: OptionKind,
+        list: bool,
     ) -> Result<(), ServiceError>;
 }
 
@@ -85,9 +87,18 @@ impl TomlSettings {
     }
 }
 
-/// A TOML value as an Option value string; tables and arrays have none.
+/// A TOML value as an Option value string: an array of plain values is
+/// one item per line; tables, and arrays of anything else, have none.
 fn text_of(v: &toml::Value) -> Option<String> {
     match v {
+        toml::Value::Array(items) => items
+            .iter()
+            .map(|i| match i {
+                toml::Value::Array(_) | toml::Value::Table(_) => None,
+                i => text_of(i),
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|items| items.join("\n")),
         toml::Value::String(s) => Some(s.clone()),
         toml::Value::Integer(i) => Some(i.to_string()),
         toml::Value::Float(f) => Some(f.to_string()),
@@ -126,6 +137,7 @@ impl PluginSettings for TomlSettings {
         id: &str,
         value: &str,
         kind: OptionKind,
+        list: bool,
     ) -> Result<(), ServiceError> {
         let dir = self.dir(plugin)?;
         let file = dir.join("settings.toml");
@@ -133,7 +145,12 @@ impl PluginSettings for TomlSettings {
         if value.is_empty() {
             table.remove(id);
         } else {
-            table.insert(id.to_owned(), toml_of(value, kind));
+            let stored = if list {
+                toml::Value::Array(value.split('\n').map(|item| toml_of(item, kind)).collect())
+            } else {
+                toml_of(value, kind)
+            };
+            table.insert(id.to_owned(), stored);
         }
         let text =
             toml::to_string(&table).map_err(|e| internal(format!("{}: {e}", file.display())))?;
