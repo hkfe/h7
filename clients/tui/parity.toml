@@ -160,7 +160,7 @@
 "event:plugins.started" = "gap: no plugins view on 0.6"
 "event:plugins.stopped" = "gap: no plugins view on 0.6; the h7/plugin_error notice shows as a tree.Notice"
 "event:thread.agent_ended" = "no: the TUI draws agents from tree.Agent nodes as they change, not from the log"
-"event:thread.agent_progress" = "gap: the log decoder drops it and tree.Agent has no summary, so a subagent's progress text is not drawn"
+"event:thread.agent_progress" = "gap: the log decoder drops it and tree.Agent has no summary, so a subagent's card and list rows show its tokens but not what it is doing or its tool count"
 "event:thread.agent_reopened" = "no: the TUI draws agents from tree.Agent nodes as they change, not from the log"
 "event:thread.agent_started" = "no: the TUI draws agents from tree.Agent nodes as they change, not from the log"
 "event:thread.agent_usage" = "no: a subagent's tokens are read from its tree.Agent node"

@@ -2481,7 +2481,7 @@ export class App {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
       // A reply after a switch is ranked for the folder left.
       if (stale()) return
-      this.showPicker({ kind: "chats", picker: chatPicker(chats) })
+      this.showPicker({ kind: "chats", picker: chatPicker(chats, this.here()) })
     } catch (error) {
       // A failure after a switch is the chat left's: the one shown gets no notice.
       if (stale()) return
