@@ -64,9 +64,5 @@ pub fn rust(
     println!("cargo:rerun-if-changed={}", lock_path.display());
     let ir = load_checked(schema_dir, lock_path)?;
     let src = rust::emit(&ir, opts)?;
-    let path = out_dir.join("services.rs");
-    std::fs::write(&path, src).map_err(|source| GenError::Io {
-        path: path.display().to_string(),
-        source,
-    })
+    crate::generate::write(&out_dir.join("services.rs"), &src)
 }

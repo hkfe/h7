@@ -57,6 +57,8 @@ pub mod defaults {
     pub const SYNC_WINDOW_MS: u32 = 50;
     pub const LOG_SIZE_MB: u32 = 10;
     pub const LOG_FILES: u32 = 5;
+    /// Off: 0.5 started no CLI before a thread needed it.
+    pub const PROCESS_POOL: u32 = 0;
 }
 
 /// The inclusive bounds of one number in `[limits]`.
@@ -111,6 +113,15 @@ pub const LOG_FILES: Range = Range {
     max: 100,
 };
 
+/// CLI processes the pool keeps started ahead of a thread (spec 7.3), at
+/// most one per backend and folder that had a fresh start; 0 turns the
+/// pool off.
+pub const PROCESS_POOL: Range = Range {
+    key: "process_pool",
+    min: 0,
+    max: 16,
+};
+
 /// `[limits]`, resolved. Serializable for `/log`-style views; live queue
 /// depths ("3 waiting") come from Plan 9's limits keeper, not from here.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -127,6 +138,7 @@ pub struct Limits {
     pub sync_window_ms: u32,
     pub log_size_mb: u32,
     pub log_files: u32,
+    pub process_pool: u32,
     #[serde(skip)]
     pub(crate) rate: RateLimits,
 }

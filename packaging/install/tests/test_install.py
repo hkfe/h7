@@ -55,7 +55,7 @@ NIGHTLY = "0.10.0-nightly.202612190341"
 
 def stand_in(name: str, version: str) -> bytes:
     """h7 or h7-server. Outside Windows a script that answers --version;
-    on Windows only a file with the name (h7up's seed step then warns)."""
+    on Windows only a file with the name."""
     if name == "h7":
         return f'#!/bin/sh\n[ "$1" = --version ] && echo "h7 {version}"\nexit 0\n'.encode()
     return b"#!/bin/sh\nexit 0\n"

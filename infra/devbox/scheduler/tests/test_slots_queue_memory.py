@@ -24,6 +24,36 @@ class SlotsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             Slots(2).release(1)
 
+    def test_a_cleaning_slot_is_never_given_out(self):
+        s = Slots(2)
+        s.begin_cleaning(0)
+        self.assertEqual(s.state(0), "cleaning")
+        self.assertEqual(s.free_count(), 1)
+        self.assertEqual(s.acquire(), 1)
+        self.assertIsNone(s.acquire())
+        self.assertEqual(s.cleaning(), {0})
+        s.end_cleaning(0)
+        self.assertEqual(s.state(0), "idle")
+        self.assertEqual(s.acquire(), 0)
+
+    def test_a_busy_slot_cannot_start_cleaning(self):
+        s = Slots(1)
+        s.acquire()
+        with self.assertRaises(ValueError):
+            s.begin_cleaning(0)
+
+    def test_a_pending_clean_is_shown_and_taken_once(self):
+        s = Slots(2)
+        s.acquire()
+        s.mark_pending(0, "requested")
+        s.mark_pending(0, "size cap")  # the first reason stays
+        self.assertEqual([s.state(0), s.state(1)], ["clean-pending", "idle"])
+        self.assertEqual(s.pending_reason(0), "requested")
+        s.release(0)
+        self.assertEqual(s.take_pending(0), "requested")
+        self.assertIsNone(s.take_pending(0))
+        self.assertEqual(s.state(0), "idle")
+
 
 class QueueTest(unittest.TestCase):
     def test_first_in_first_out_with_positions(self):

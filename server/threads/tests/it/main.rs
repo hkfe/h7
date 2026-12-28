@@ -1,0 +1,35 @@
+//! The integration tests of h7-threads, linked as one test binary: each
+//! module is a former `tests/<name>.rs` file (one link per crate, not
+//! one per file). nextest still runs every test in its own process.
+//! Add a new test file here as a module, never as a new tests/*.rs
+//! (devtools/test-rules/check.py fails on one).
+
+#[path = "../support/mod.rs"]
+mod support;
+
+mod actor;
+mod approval;
+mod approve;
+mod budgets;
+mod calls;
+mod children;
+mod codes;
+mod context;
+mod derive;
+mod grants;
+mod handoff;
+mod host;
+mod keeper;
+mod keeper_router;
+mod limits;
+mod narrow;
+mod pool;
+mod queue;
+mod rules_props;
+mod schema_facts;
+mod settings;
+mod spawnq;
+mod state;
+mod system;
+mod tier;
+mod vocabulary;

@@ -1119,6 +1119,32 @@ class DashboardTest(CliCase):
         self.assertEqual(state["stream"]["samples"], 2)
         self.assertEqual(state["stream"]["age"], 0)
 
+    def test_slot_cleanings_reach_the_timeline_and_outlive_the_box_list(self):
+        c = self.collector()
+        t = int(self.T0)
+        cleaning = dict(self.STATUS, slots=[
+            {"slot": 0, "job": None, "state": "cleaning", "clean_reason": "size cap",
+             "cleaning_since": t - 5, "freeing_bytes": 103 * 2 ** 30},
+            {"slot": 1, "job": None, "state": "idle"}],
+            cleanings=[{"slot": 1, "start": t - 60, "end": t - 59, "reason": "low disk",
+                        "bytes": 2 ** 30, "freed_bytes": 2 * 2 ** 30}])
+        self.feed(c, self.sample(cleaning))
+        items = [i for i in c.snapshot()["analytics"]["timeline"] if i.get("kind") == "cleaning"]
+        self.assertEqual([(i["slot"], i["end"], i["command"]) for i in items],
+                         [(1, t - 59, "clean target (low disk, 2.0 GB)"),
+                          (0, None, "clean target (size cap, 103.0 GB)")])
+        # The box forgot both; the dashboard still shows them, the open one closed.
+        self.feed(c, self.sample(dict(self.STATUS, cleanings=[]), t=self.T0 + 2))
+        items = [i for i in c.snapshot()["analytics"]["timeline"] if i.get("kind") == "cleaning"]
+        self.assertEqual([(i["slot"], i["end"]) for i in items], [(1, t - 59), (0, t - 5)])
+
+    def test_cleaning_items_skip_bad_entries_and_other_ranges(self):
+        items = dashboard.cleaning_items([{"slot": 0, "start": 10, "end": 20, "reason": "requested"},
+                                          {"slot": 1, "start": 5000, "end": 5001},
+                                          {"start": 10}, "junk"], 0, 100)
+        self.assertEqual([(i["id"], i["outcome"], i["command"]) for i in items],
+                         [("clean-0-10", "cleaning", "clean target (requested)")])
+
     def test_the_stream_skips_noise_and_survives_a_bad_sample(self):
         c = self.collector()
         bad = self.sample(self.STATUS).replace("sample %.6f" % self.T0, "sample oops")
@@ -1801,8 +1827,19 @@ class CiDriftTest(unittest.TestCase):
         self.assertEqual(ci.check_drift(text), ["ci.yml python step 'python -m newcheck' is neither run nor skipped by devbox ci"])
 
     def test_a_new_job_is_drift(self):
-        text = CI_YML.replace("\n  luau:\n", "\n  lint:\n    steps:\n      - run: make lint\n\n  luau:\n", 1)
-        self.assertEqual(ci.check_drift(text), ["ci.yml job 'lint' is unknown to devbox ci (add it to JOBS, or to NOT_RUN_JOBS)"])
+        text = CI_YML.replace("\n  index:\n", "\n  extra:\n    steps:\n      - run: make extra\n\n  index:\n", 1)
+        self.assertEqual(ci.check_drift(text), ["ci.yml job 'extra' is unknown to devbox ci (add it to JOBS, or to NOT_RUN_JOBS)"])
+
+    def test_what_makes_ci_build_the_installers_is_there(self):
+        # A path that was renamed would silently stop them from being built.
+        step = next(s for s in ci.run_steps(CI_YML)["desktop"] if s.startswith('if [ "$WANT" != true ]'))
+        paths = [line.strip(" \\'\")") for line in step.split("HEAD^1 --", 1)[1].split("if [", 1)[0].splitlines()]
+        paths = [path for path in paths if path]
+        # start.rs finds the server beside the app: only an installed app has one.
+        for path in ("packaging", "scripts", "src-tauri/src", "src-tauri/capabilities", "src/connection", "test/socket.ts"):
+            self.assertIn(f"clients/desktop/{path}", paths)
+        for path in paths:
+            self.assertTrue(list(REPO.glob(path)), path)
 
     def test_every_replaced_command_says_why(self):
         for job in ci.JOBS:
@@ -1861,12 +1898,12 @@ class CiPlanTest(unittest.TestCase):
         return [job.name for job in ci.plan(self.changes, files, **kw)[0]]
 
     def test_the_plan_follows_changes_py(self):
-        self.assertEqual(self.names(["README.md"]), ["deps"])
-        self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "python"])
-        # A server change runs luau too: the server seeds the default plugins.
-        self.assertEqual(self.names(["server/h7-core/src/lib.rs"]),
-                         ["deps", "rust-lint", "rust-test", "e2e", "qa", "snap", "luau"])
-        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "tui", "e2e", "snap"])
+        self.assertEqual(self.names(["README.md"]), ["deps", "test-rules", "client-parity"])
+        self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "test-rules", "client-parity", "python"])
+        self.assertEqual(self.names(["server/threads/src/lib.rs"]),
+                         ["deps", "test-rules", "client-parity", "rust-lint", "rust-test"])
+        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "test-rules", "client-parity", "tui"])
+        self.assertEqual(self.names(["clients/desktop/src/main.tsx"]), ["deps", "test-rules", "client-parity", "desktop"])
         self.assertEqual(self.names([".github/workflows/ci.yml"]),
                          [n for n in ci.JOB_NAMES])
         self.assertEqual(self.names([], run_all=True), ci.JOB_NAMES)
@@ -1892,7 +1929,7 @@ class CiScriptTest(unittest.TestCase):
         self.assertIn('export RUST="true"', script)
         self.assertIn('export JOBVAR="1"', script)
         self.assertNotIn("ln -s \"$CARGO_TARGET_DIR\" target", script)
-        self.assertIn("ln -s \"$CARGO_TARGET_DIR\" target", ci.job_script(ci.BY_NAME["e2e"]))
+        self.assertIn("ln -s \"$CARGO_TARGET_DIR\" target", ci.job_script(ci.BY_NAME["desktop"]))
         for job in ci.JOBS:
             script = ci.job_script(job)
             for step in job.steps:
@@ -1955,7 +1992,7 @@ class CiRunTest(RepoCase):
         self.assertEqual(self.run_cli("ci", "--plan", cwd=self.work), 0)
         self.assertEqual(self.ssh.runs, [])
         err = self.err.getvalue()
-        self.assertIn("jobs: deps, python", err)
+        self.assertIn("jobs: deps, test-rules, client-parity, python", err)
         self.assertIn("1 changed file(s) since origin/master", err)
         self.assertIn("build: release archives", err)
 
@@ -1968,7 +2005,7 @@ class CiRunTest(RepoCase):
         })
         code = self.run_cli("ci", cwd=self.work)
         self.assertEqual(code, 1)
-        self.assertEqual(sorted(name for name, _, _ in self.ssh.runs), ["deps", "python"])
+        self.assertEqual(sorted(name for name, _, _ in self.ssh.runs), ["client-parity", "deps", "python", "test-rules"])
         script = [s for name, s, _ in self.ssh.runs if name == "python"][0]
         self.assertIn("tools/x.py\nDEVBOX_CI_FILES", script)
         self.assertIn("python -m unittest discover -s tools -v", script)
@@ -1982,7 +2019,7 @@ class CiRunTest(RepoCase):
         table = self.out.getvalue().decode()
         self.assertRegex(table, r"deps\s+pass")
         self.assertRegex(table, r"python\s+FAIL\s+\S+\s+\S+\s+tools \(exit 1\)")
-        self.assertIn("1 of 2 job(s) failed", table)
+        self.assertIn("1 of 4 job(s) failed", table)
 
     def test_every_job_passing_exits_zero(self):
         self.ssh = CiSsh({})

@@ -35,7 +35,7 @@ const result = await Bun.build({
     autoloadPackageJson: false,
   },
   external: missing,
-  // CLIENT_VERSION in src/connection/client.ts.
+  // CLIENT_VERSION in src/version.ts.
   define: { "process.env.H7_BUILD_VERSION": JSON.stringify(version) },
   minify: true,
 })
