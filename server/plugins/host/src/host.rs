@@ -937,8 +937,8 @@ fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Leaves)> {
             // first time it needs a consent, unless it said no before.
             let default = e.source == lockfile::FROM_DEFAULTS;
             let ask_first = AskFirst {
-                exec: default && e.other.get(EXEC).is_none(),
-                git: default && e.other.get(GIT).is_none(),
+                exec: default && !e.other.contains_key(EXEC),
+                git: default && !e.other.contains_key(GIT),
             };
             (
                 name.clone(),
