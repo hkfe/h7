@@ -26,13 +26,15 @@ use crate::msg::ThreadKind;
 /// 6: `thread.queue` sets a Thread's `queued` and `queue_paused`.
 /// 7: a Thread's `mode` and `effort` (`thread.mode_changed`,
 /// `thread.effort_changed`, and the mode it was created with).
-pub const RULES: u32 = 7;
+/// 8: an Agent's `action` (progress and tool calls), `tools` and
+/// `started_ms`.
+pub const RULES: u32 = 8;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them.
-pub const THREAD_KINDS: [&str; 41] = [
+pub const THREAD_KINDS: [&str; 43] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -59,6 +61,7 @@ pub const THREAD_KINDS: [&str; 41] = [
     backend::AGENT_PROGRESS,
     backend::AGENT_USAGE,
     backend::MODE_CHANGED,
+    backend::TOOL_CALL,
     stored::SESSION_STARTED,
     stored::TURN_STARTED,
     stored::TURN_ENDED,
@@ -74,6 +77,7 @@ pub const THREAD_KINDS: [&str; 41] = [
     stored::AGENT_PROGRESS,
     stored::AGENT_USAGE,
     stored::MODE_CHANGED,
+    stored::TOOL_CALL,
 ];
 
 const LIMITS_KINDS: [&str; 1] = [limits::CHANGED];
@@ -123,6 +127,16 @@ impl ThreadDeriver {
     }
 
     fn fact(me: &Address, is_thread: bool, entry: &LogEntry, fact: Fact, tx: &mut Tx<'_>) {
+        // Only an Agent shows its tool calls: what it does, and how many.
+        if let Fact::ToolCalled { words } = fact {
+            if ThreadKind::of(me) == Some(ThreadKind::Agent) {
+                tx.add(me, "tools", 1);
+                if !words.is_empty() {
+                    tx.set(me, "action", words);
+                }
+            }
+            return;
+        }
         if is_thread {
             tx.set(me, "updated_ms", Value::Time(entry.time_ms));
         }
@@ -175,26 +189,34 @@ impl ThreadDeriver {
                 description,
                 ..
             } => {
+                let started = Value::Time(entry.time_ms);
                 if child == *me {
                     tx.set(me, "status", "running");
                     tx.set(me, name_prop(me), description);
+                    if ThreadKind::of(me) == Some(ThreadKind::Agent) {
+                        tx.set(me, "started_ms", started);
+                    }
                 } else if parent == *me {
                     tx.set(&child, name_prop(&child), description);
                     tx.set(&child, "status", "running");
+                    if ThreadKind::of(&child) == Some(ThreadKind::Agent) {
+                        tx.set(&child, "started_ms", started);
+                    }
                 }
             }
             Fact::AgentReopened { child } => tx.set(&child, "status", "running"),
             Fact::AgentEnded { child, status } => tx.set(&child, "status", agent_status(status)),
-            Fact::AgentProgress { summary } => {
-                if ThreadKind::of(me) == Some(ThreadKind::Workflow) {
-                    tx.set(me, "phase", summary);
-                }
-            }
+            Fact::AgentProgress { summary } => match ThreadKind::of(me) {
+                Some(ThreadKind::Workflow) => tx.set(me, "phase", summary),
+                Some(ThreadKind::Agent) if !summary.is_empty() => tx.set(me, "action", summary),
+                _ => {}
+            },
             Fact::AgentUsage { total_tokens } => {
                 // A mirrored child's total is the CLI's running count for the
                 // whole child, its agents included, so it replaces the sum.
                 tx.set(me, "tokens", Value::U64(total_tokens));
             }
+            Fact::ToolCalled { .. } => {}
         }
     }
 }

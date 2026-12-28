@@ -59,6 +59,8 @@ pub mod backend {
     pub const AGENT_USAGE: &str = "agent_usage";
     pub const USER_MESSAGE: &str = "user_message";
     pub const MODE_CHANGED: &str = "mode_changed";
+    /// Not in [`ALL`]: only the agent node counts it.
+    pub const TOOL_CALL: &str = "tool_call";
     pub const ALL: [&str; 17] = [
         SESSION_STARTED,
         TURN_STARTED,
@@ -100,6 +102,8 @@ pub mod backend {
         pub const AGENT_USAGE: &str = "thread.agent_usage";
         pub const USER_MESSAGE: &str = "thread.user_message";
         pub const MODE_CHANGED: &str = "thread.mode_changed";
+        /// Not in [`ALL`]: only the agent node counts it.
+        pub const TOOL_CALL: &str = "thread.tool_call";
         pub const ALL: [&str; 17] = [
             SESSION_STARTED,
             TURN_STARTED,

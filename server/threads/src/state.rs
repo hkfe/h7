@@ -486,6 +486,7 @@ impl ThreadState {
             }
             Fact::AgentProgress { summary } => self.progress = Some(summary),
             Fact::AgentUsage { total_tokens } => self.tokens = self.tokens.max(total_tokens),
+            Fact::ToolCalled { .. } => {}
         }
     }
 
