@@ -16,8 +16,8 @@ doc = "A mode a backend offers."
 fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, description = { n = 3, type = "string" }, bypass = { n = 4, type = "bool" } }
 
 [types.BackendInfo]
-doc = "A backend: kind is cli or api; subagents is none, opaque or mirrored."
-fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, kind = { n = 3, type = "string" }, fork = { n = 4, type = "bool" }, resume = { n = 5, type = "bool" }, subagents = { n = 6, type = "string" }, images = { n = 7, type = "bool" }, steer = { n = 8, type = "bool" }, models = { n = 9, type = "list<ModelInfo>" }, modes = { n = 10, type = "list<ModeInfo>" }, install_hint = { n = 11, type = "string" } }
+doc = "A backend: kind is cli or api; subagents is none, opaque or mirrored. enabled says whether threads may run on it, experimental whether config.toml must turn it on, and why how to turn it on when it is off."
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, kind = { n = 3, type = "string" }, fork = { n = 4, type = "bool" }, resume = { n = 5, type = "bool" }, subagents = { n = 6, type = "string" }, images = { n = 7, type = "bool" }, steer = { n = 8, type = "bool" }, models = { n = 9, type = "list<ModelInfo>" }, modes = { n = 10, type = "list<ModeInfo>" }, install_hint = { n = 11, type = "string" }, enabled = { n = 12, type = "bool?" }, experimental = { n = 13, type = "bool?" }, why = { n = 14, type = "string?" } }
 
 [calls.list]
 doc = "Every backend."

@@ -39,6 +39,7 @@ use h7_warden::{Action, Classify, Vault};
 
 use super::services::{ServicesSystem, Shared};
 use super::{System, SystemCtx, Tee, unknown};
+use crate::backend_switch::Switches;
 use crate::boot::Booted;
 use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
@@ -264,8 +265,17 @@ impl System for ThreadsSystem {
                 ctx.store.clone(),
                 Arc::new(h7_backend_services::SchemaCodec::new()),
             );
+            // Only the backends `config.toml` turns on (Claude Code always).
+            let switches = Switches::read(&core.home);
             for engine in engines(Arc::new(vault(&core.home)?))? {
-                host = host.with_backend(engine);
+                let id = engine.manifest().backend.id.clone();
+                if switches.enabled(&id) {
+                    host = host.with_backend(engine);
+                } else {
+                    // A start on it says how to turn it on (as in 0.5).
+                    let why = Switches::off_reason(&id);
+                    host = host.with_off_backend(id, why);
+                }
             }
             // After every backend: the pool's starter holds those added so far.
             let pool = pool_config(&self.limits)

@@ -137,6 +137,37 @@ test("a log subscription streams entries, and reopens from its head after a drop
   expect(sub.head?.seq).toBe(2n)
 })
 
+test("several clients attach to one gateway at once: the same nodes and logs, each its own streams", async () => {
+  const { gw, c } = await setup()
+  const { c: other } = await setup({ client: NODE.child("client", "tui-2") }, gw)
+  expect(gw.attaches).toBe(2)
+  const subs = [c.tree("thread/**"), other.tree("thread/**")]
+  await Promise.all(subs.map((sub) => sub.ready))
+  const changed = subs.map((sub) => sub.replica.changed.next())
+  gw.set(T1, "Thread", "title", "shared", T1)
+  await Promise.all(changed)
+  expect(subs.map((sub) => sub.replica.node(T1)?.props.get("title"))).toEqual(["shared", "shared"])
+  const kinds: string[][] = [[], []]
+  ;[c, other].forEach((client, i) => client.log(T1).batches.connect((b) => kinds[i]!.push(...b.entries.map((e) => e.kind))))
+  gw.append(T1, "thread.text", Uint8Array.of(1))
+  await settle()
+  expect(kinds).toEqual([["thread.text"], ["thread.text"]])
+})
+
+test("a client that leaves takes only its own streams along", async () => {
+  const { gw, c } = await setup()
+  const { c: other } = await setup({ client: NODE.child("client", "tui-2") }, gw)
+  const sub = other.tree("thread/**")
+  await sub.ready
+  await c.close()
+  await settle()
+  const changed = sub.replica.changed.next()
+  gw.set(T1, "Thread", "title", "still heard", T1)
+  await changed
+  expect(sub.replica.node(T1)?.props.get("title")).toBe("still heard")
+  expect(gw.peer.connections).toBe(1)
+})
+
 test("a summary subscription reports counts", async () => {
   const { gw, c } = await setup()
   gw.set(T1, "Thread", "status", "running", T1)

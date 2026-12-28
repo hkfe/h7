@@ -44,7 +44,7 @@ The `trace_*` targets (`trace_tree_root`, `trace_cause_spans`,
 `regressions/trace_*/`:
 
 ```
-cargo test -p h7-trace --test fuzz_props
+cargo test -p h7-trace --test it fuzz_props::
 cargo +nightly fuzz run trace_cause_spans --fuzz-dir devtools/fuzz
 ```
 
@@ -97,7 +97,7 @@ is nightly only. The ignored tests in
 write a seed corpus for each target to `seeds/kernel_<name>/`:
 
 ```
-cargo test -p h7-fuzz-targets --test seeds_kernel -- --ignored
+cargo test -p h7-fuzz-targets --test it seeds_kernel:: -- --ignored
 cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-dir devtools/fuzz
 ```
 
@@ -119,7 +119,7 @@ The ignored tests in
 write a seed corpus for each target to `seeds/wire_<name>/`:
 
 ```
-cargo test -p h7-fuzz-targets --test seeds_wire -- --ignored
+cargo test -p h7-fuzz-targets --test it seeds_wire:: -- --ignored
 cargo +nightly fuzz run wire_<name> devtools/fuzz/seeds/wire_<name> --fuzz-dir devtools/fuzz
 ```
 
@@ -137,7 +137,7 @@ seeds from the sample schema, its `fields.lock` and a few grammar
 strings:
 
 ```
-cargo test -p h7-fuzz-targets --test seeds_services_gen -- --ignored
+cargo test -p h7-fuzz-targets --test it seeds_services_gen:: -- --ignored
 cargo +nightly fuzz run services_gen_schema devtools/fuzz/seeds/services_gen_schema --fuzz-dir devtools/fuzz
 ```
 

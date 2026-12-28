@@ -42,7 +42,7 @@
 "call:approvals.rules_for" = "gap: not triaged yet"
 "call:backends.complete" = "gap: not triaged yet"
 "call:backends.get" = "gap: not triaged yet"
-"call:backends.list" = "gap: not triaged yet"
+"call:backends.list" = "gap: the desktop should list the backends with enabled, experimental and why (how to turn an off one on), as 0.5 did"
 "call:backends.model_label" = "gap: not triaged yet"
 "call:catalog.select" = "gap: not triaged yet"
 "call:catalog.set" = "gap: not triaged yet"

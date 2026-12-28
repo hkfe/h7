@@ -193,6 +193,8 @@ folder = 1
 folder = "string"
 
 [messages."h7.svc.backends.BackendInfo".live]
+enabled = 12
+experimental = 13
 fork = 4
 id = 1
 images = 7
@@ -204,10 +206,13 @@ name = 2
 resume = 5
 steer = 8
 subagents = 6
+why = 14
 
 [messages."h7.svc.backends.BackendInfo".retired]
 
 [messages."h7.svc.backends.BackendInfo".types]
+enabled = "bool?"
+experimental = "bool?"
 fork = "bool"
 id = "string"
 images = "bool"
@@ -219,6 +224,7 @@ name = "string"
 resume = "bool"
 steer = "bool"
 subagents = "string"
+why = "string?"
 
 [messages."h7.svc.backends.BackendsNoHelperDetails".live]
 why = 1
@@ -930,6 +936,7 @@ log_files = 9
 log_size_mb = 8
 mailbox = 3
 plugin_agents = 6
+process_pool = 10
 sync_window_ms = 7
 warm_threads = 2
 
@@ -943,6 +950,7 @@ log_files = "u32"
 log_size_mb = "u32"
 mailbox = "u32"
 plugin_agents = "u32"
+process_pool = "u32?"
 sync_window_ms = "u32"
 warm_threads = "u32"
 
@@ -2045,6 +2053,7 @@ body = 4
 headers = 3
 max_bytes = 6
 method = 1
+secret_headers = 7
 timeout_ms = 5
 url = 2
 
@@ -2055,8 +2064,23 @@ body = "bytes?"
 headers = "list<Header>"
 max_bytes = "u64?"
 method = "string"
+secret_headers = "list<SecretHeader>"
 timeout_ms = "u32?"
 url = "string"
+
+[messages."h7.svc.net.SecretHeader".live]
+after = 4
+before = 3
+key = 2
+name = 1
+
+[messages."h7.svc.net.SecretHeader".retired]
+
+[messages."h7.svc.net.SecretHeader".types]
+after = "string"
+before = "string"
+key = "string"
+name = "string"
 
 [messages."h7.svc.notices.ClearReply".live]
 cleared = 1

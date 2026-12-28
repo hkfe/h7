@@ -1,0 +1,293 @@
+//! Plugin UI in the state tree (spec 9.6): the write limit and the
+//! plugin's own address ([`UiWriter`]), and a plugin actor's mounts,
+//! accents and `plugin.ui_event` over a fake sink.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod registry;
+mod support;
+
+use std::time::{Duration, Instant};
+
+use h7_kernel::Address;
+use h7_plugins_host::testing::{UiWrite, fake_ui_sink};
+use h7_plugins_host::ui::{UiChange, UiWriter, WRITES_PER_SECOND};
+use h7_plugins_runtime::outbox::{AccentOut, MountOut};
+use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
+use h7_services_api::pb::plugin::{UiEventReply, UiEventRequest};
+use h7_services_api::pb::plugins::{AccentKind, UiNode, UiShow, UiSlot};
+use h7_statetree::Value;
+use prost::Message;
+use support::{addr, start};
+
+fn plugin() -> Address {
+    addr("git")
+}
+
+fn at(path: &str) -> Address {
+    format!("h7://you/laptop/plugin/git/{path}")
+        .parse()
+        .unwrap()
+}
+
+fn mount(text: &str) -> Option<Box<MountOut>> {
+    Some(Box::new(MountOut {
+        slot: UiSlot::Status,
+        show: UiShow::Unspecified,
+        title: "Git".into(),
+        order: 1.0,
+        target: String::new(),
+        at: 0,
+        nodes: vec![UiNode {
+            text: text.into(),
+            ..UiNode::default()
+        }],
+    }))
+}
+
+fn change(id: &str, text: &str) -> UiChange {
+    UiChange::Mount {
+        id: id.into(),
+        mount: mount(text),
+    }
+}
+
+/// The text of the one node of a mount write.
+fn text_of(props: &[(&'static str, Value)]) -> String {
+    let Some((_, Value::List(nodes))) = props.iter().find(|(p, _)| *p == "nodes") else {
+        panic!("no nodes: {props:?}")
+    };
+    let Value::Bytes(b) = &nodes[0] else {
+        panic!("{nodes:?}")
+    };
+    UiNode::decode(b.as_ref()).unwrap().text
+}
+
+#[test]
+fn writes_go_under_the_plugins_own_address() {
+    let sink = fake_ui_sink();
+    let mut w = UiWriter::new(plugin(), sink.clone());
+    w.offer(1, change("branch", "main"));
+    w.offer(
+        2,
+        UiChange::Accent {
+            id: "dusk".into(),
+            accent: Some(Box::new(AccentOut {
+                kind: AccentKind::Palette,
+                label: "Dusk".into(),
+                colors: Vec::new(),
+                words: Vec::new(),
+            })),
+        },
+    );
+    assert_eq!(w.flush(Instant::now()), None);
+    let writes = sink.writes();
+    let addrs: Vec<&Address> = writes.iter().map(UiWrite::addr).collect();
+    assert_eq!(addrs, [&at("ui/branch"), &at("accent/dusk")]);
+    let UiWrite::Set(_, props) = &writes[0] else {
+        panic!("{writes:?}")
+    };
+    assert_eq!(text_of(props), "main");
+    assert!(props.contains(&("slot", Value::I64(UiSlot::Status as i64))));
+    assert!(props.contains(&("title", Value::Str("Git".into()))));
+}
+
+#[test]
+fn at_most_ten_writes_go_out_a_second_and_the_rest_wait() {
+    let sink = fake_ui_sink();
+    let mut w = UiWriter::new(plugin(), sink.clone());
+    let t0 = Instant::now();
+    for i in 0..WRITES_PER_SECOND + 2 {
+        w.offer(i as u64 + 1, change(&format!("m{i:02}"), "x"));
+    }
+    assert_eq!(w.flush(t0), Some(t0 + Duration::from_secs(1)));
+    assert_eq!(sink.writes().len(), WRITES_PER_SECOND);
+    assert_eq!(
+        w.flush(t0 + Duration::from_millis(999)),
+        Some(t0 + Duration::from_secs(1)),
+        "still within the second"
+    );
+    assert_eq!(sink.writes().len(), WRITES_PER_SECOND);
+    assert_eq!(w.flush(t0 + Duration::from_secs(1)), None);
+    assert_eq!(sink.writes().len(), WRITES_PER_SECOND + 2);
+}
+
+#[test]
+fn the_latest_change_of_a_mount_wins_and_an_older_one_is_dropped() {
+    let sink = fake_ui_sink();
+    let mut w = UiWriter::new(plugin(), sink.clone());
+    w.offer(1, change("m", "one"));
+    w.offer(3, change("m", "three"));
+    // A wake letter that arrived late.
+    w.offer(2, change("m", "two"));
+    w.flush(Instant::now());
+    let writes = sink.writes();
+    assert_eq!(writes.len(), 1, "coalesced: {writes:?}");
+    let UiWrite::Set(_, props) = &writes[0] else {
+        panic!("{writes:?}")
+    };
+    assert_eq!(text_of(props), "three");
+}
+
+#[test]
+fn a_removal_removes_only_what_was_written() {
+    let sink = fake_ui_sink();
+    let mut w = UiWriter::new(plugin(), sink.clone());
+    w.offer(
+        1,
+        UiChange::Mount {
+            id: "never".into(),
+            mount: None,
+        },
+    );
+    w.offer(2, change("m", "x"));
+    w.flush(Instant::now());
+    w.offer(
+        3,
+        UiChange::Mount {
+            id: "m".into(),
+            mount: None,
+        },
+    );
+    w.flush(Instant::now());
+    let writes = sink.writes();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(writes[1], UiWrite::Remove(at("ui/m")));
+}
+
+#[test]
+fn clear_removes_every_mount_and_accent_written() {
+    let sink = fake_ui_sink();
+    let mut w = UiWriter::new(plugin(), sink.clone());
+    w.offer(1, change("a", "x"));
+    w.offer(
+        2,
+        UiChange::Accent {
+            id: "calm".into(),
+            accent: Some(Box::new(AccentOut {
+                kind: AccentKind::Words,
+                label: "Calm".into(),
+                colors: Vec::new(),
+                words: vec!["pondering".into()],
+            })),
+        },
+    );
+    w.flush(Instant::now());
+    // Waiting, never written: nothing to remove.
+    for i in 0..WRITES_PER_SECOND {
+        w.offer(10 + i as u64, change(&format!("w{i}"), "x"));
+    }
+    w.clear();
+    let removed: Vec<UiWrite> = sink
+        .writes()
+        .into_iter()
+        .filter(|w| matches!(w, UiWrite::Remove(_)))
+        .collect();
+    assert_eq!(removed.len(), 2, "{removed:?}");
+    assert!(removed.contains(&UiWrite::Remove(at("ui/a"))));
+    assert!(removed.contains(&UiWrite::Remove(at("accent/calm"))));
+}
+
+fn ui_event(mount: &str, path: &str, kind: &str) -> Call {
+    Call {
+        target: Some(Target::Method("ui_event".into())),
+        args: UiEventRequest {
+            mount: mount.into(),
+            path: path.into(),
+            kind: kind.into(),
+            value: String::new(),
+            thread: None,
+        }
+        .encode_to_vec(),
+    }
+}
+
+/// The button text of the latest write of mounts' `count` mount.
+fn count_text(writes: &[UiWrite]) -> Option<String> {
+    writes.iter().rev().find_map(|w| match w {
+        UiWrite::Set(a, props) if *a == addr("mounts").child("ui", "count").unwrap() => {
+            Some(text_of(props))
+        }
+        _ => None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugins_mounts_and_accents_land_under_its_own_address() {
+    let fx = start(&["mounts"]);
+    fx.kernel.ensure(&addr("mounts")).await.unwrap();
+    let text = fx.ui.until(count_text).await;
+    assert_eq!(text, "clicked 0");
+    let dusk = addr("mounts").child("accent", "dusk").unwrap();
+    fx.ui
+        .until(|w| w.iter().any(|w| *w.addr() == dusk).then_some(()))
+        .await;
+    assert!(
+        fx.ui
+            .writes()
+            .iter()
+            .all(|w| w.addr().is_within(&addr("mounts"))),
+        "{:?}",
+        fx.ui.writes()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ui_event_runs_the_handler_and_the_new_tree_is_written() {
+    let fx = start(&["mounts"]);
+    fx.kernel.ensure(&addr("mounts")).await.unwrap();
+    fx.ui.until(count_text).await;
+    let reply = support::call(
+        &fx.kernel,
+        addr("mounts").to_string().as_str(),
+        ui_event("count", "", "press"),
+    )
+    .await;
+    let Some(reply::Result::Ok(ok)) = reply.result else {
+        panic!("{reply:?}")
+    };
+    assert!(UiEventReply::decode(ok.as_slice()).unwrap().handled);
+    fx.ui
+        .until(|w| count_text(w).filter(|t| t == "clicked 1"))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_for_a_mount_or_handler_the_plugin_has_not_is_refused() {
+    let fx = start(&["mounts"]);
+    fx.kernel.ensure(&addr("mounts")).await.unwrap();
+    fx.ui.until(count_text).await;
+    for call in [
+        ui_event("nope", "", "press"),
+        ui_event("count", "3", "press"),
+        ui_event("count", "", "submit"),
+    ] {
+        let reply: Reply =
+            support::call(&fx.kernel, addr("mounts").to_string().as_str(), call).await;
+        let Some(reply::Result::Error(e)) = reply.result else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(e.code, "h7/plugin_ui_unknown", "{e:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_plugin_removes_its_mounts_and_accents() {
+    let fx = start(&["mounts"]);
+    fx.kernel.ensure(&addr("mounts")).await.unwrap();
+    let dusk = addr("mounts").child("accent", "dusk").unwrap();
+    let count = addr("mounts").child("ui", "count").unwrap();
+    // Both written first: the accent goes out at load, the mount at the
+    // first flush, as separate wakes.
+    for made in [&count, &dusk] {
+        fx.ui
+            .until(|w| w.iter().any(|w| w.addr() == made).then_some(()))
+            .await;
+    }
+    fx.kernel.park(&addr("mounts")).await.unwrap();
+    for gone in [count, dusk] {
+        fx.ui
+            .until(|w| w.contains(&UiWrite::Remove(gone.clone())).then_some(()))
+            .await;
+    }
+}

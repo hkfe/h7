@@ -215,6 +215,24 @@ yours: H7 reads it, it does not encrypt it. The value is a string (a
 `h7.settings.<key>` when you need it rather than once at load. A secret's
 `pattern` and length checks are not applied to it.
 
+On H7 0.6 the file and its `[plugins.<name>]` tables are the same (the
+vault's own secrets sit beside them under `[secrets]`; the 0.5 import
+carries the 0.5 values). Declare `secrets` and `net` under `[services]`.
+`h7:GetService("Secrets"):Get("api_key")` returns the `Secret` handle (nil
+while unset, and always for a dev folder's plugin); `Secret:Format("Bearer
+{}")` wraps it. `Net:Request(method, url, headers)` takes it as a header
+value, `{ Name = "Authorization", Value = secret }`, only for a URL its
+setting's `hosts` lists (else `h7/denied`, before anything is sent). The
+net service reads the value for the calling plugin only and marks the
+header sensitive; no call ever returns it.
+
+On 0.6, each `[services] net` `hosts` entry lets `Net:Request` reach that
+host: a bare host or an origin's host by name, and a wildcard
+`*.example.com` any name under `example.com` (not `example.com` itself,
+which needs its own entry, and never a lookalike such as
+`evilexample.com`). A wildcard never reaches a loopback or private
+address; only a host named on its own does.
+
 ### Errors
 
 A plugin declares its error codes under `[errors.<code>]` (`<code>`:

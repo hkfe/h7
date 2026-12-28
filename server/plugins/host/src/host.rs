@@ -104,6 +104,9 @@ pub struct PluginHostConfig {
     pub policy: RestartPolicy,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// Where the plugins' UI mounts and accents go: the state tree's
+    /// ephemeral nodes (spec 9.6).
+    pub ui: Arc<dyn crate::ui::UiSink>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +391,8 @@ impl PluginHost {
             life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
+            ui: Arc::clone(&cfg.ui),
+            secrets_file: Some(cfg.home.join("secrets.toml")),
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.

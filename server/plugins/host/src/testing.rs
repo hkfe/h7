@@ -1,0 +1,76 @@
+//! Fakes for tests of code that uses the plugin host (`testing` feature).
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use h7_kernel::Address;
+use h7_statetree::Value;
+use tokio::sync::Notify;
+
+use crate::ui::UiSink;
+
+/// One write a [`FakeUiSink`] got.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiWrite {
+    Set(Address, Vec<(&'static str, Value)>),
+    Remove(Address),
+}
+
+impl UiWrite {
+    pub fn addr(&self) -> &Address {
+        match self {
+            UiWrite::Set(a, _) | UiWrite::Remove(a) => a,
+        }
+    }
+}
+
+/// A [`UiSink`] that records every write, in order.
+#[derive(Default)]
+pub struct FakeUiSink {
+    writes: Mutex<Vec<UiWrite>>,
+    changed: Notify,
+}
+
+impl FakeUiSink {
+    /// Every write so far.
+    pub fn writes(&self) -> Vec<UiWrite> {
+        self.writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Waits for the writes until `f` finds what it looks for.
+    pub async fn until<T>(&self, f: impl Fn(&[UiWrite]) -> Option<T>) -> T {
+        loop {
+            // Made before the check: a write after it still wakes it.
+            let next = self.changed.notified();
+            if let Some(t) = f(&self.writes()) {
+                return t;
+            }
+            next.await;
+        }
+    }
+
+    fn push(&self, w: UiWrite) {
+        self.writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(w);
+        self.changed.notify_waiters();
+    }
+}
+
+impl UiSink for FakeUiSink {
+    fn set(&self, addr: &Address, props: Vec<(&'static str, Value)>) {
+        self.push(UiWrite::Set(addr.clone(), props));
+    }
+
+    fn remove(&self, addr: &Address) {
+        self.push(UiWrite::Remove(addr.clone()));
+    }
+}
+
+/// A recording [`UiSink`].
+pub fn fake_ui_sink() -> Arc<FakeUiSink> {
+    Arc::new(FakeUiSink::default())
+}
