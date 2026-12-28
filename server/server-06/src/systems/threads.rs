@@ -2,6 +2,12 @@
 //! limits keeper and placement, started on the binary's one kernel.
 //! The binary hands it the kernel, the store, the limits and the engines
 //! (decision 7).
+//!
+//! The keeper also runs Plan 9's process pool (Decision 14, spec 7.3) and
+//! reports the `[limits.rate]` buckets. The pool is lazy: it pre-starts a
+//! CLI only for a backend and folder where a thread made a fresh start,
+//! one per folder, at most four in all, each stopped after 10 idle
+//! minutes, and all of them when the server stops.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,6 +28,8 @@ use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
+use h7_threads::limits::rate_gate;
+use h7_threads::pool::{PoolConfig, ProcessPool};
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
 use h7_warden::{Action, Classify, Vault};
@@ -130,6 +138,8 @@ pub struct ThreadsSystem {
     slot: Arc<KeeperSlot>,
     services: Option<Arc<ServicesSystem>>,
     system: Mutex<Option<ThreadSystem>>,
+    /// The process pool, once `start` made it; `stop` stops what it holds.
+    pool: Mutex<Option<Arc<ProcessPool>>>,
 }
 
 impl ThreadsSystem {
@@ -142,6 +152,7 @@ impl ThreadsSystem {
             slot: KeeperSlot::new(),
             services,
             system: Mutex::new(None),
+            pool: Mutex::new(None),
         }
     }
 
@@ -209,6 +220,10 @@ impl System for ThreadsSystem {
             for engine in engines(Arc::new(vault(&core.home)?))? {
                 host = host.with_backend(engine);
             }
+            // After every backend: the pool's starter holds those added so far.
+            let pool = Arc::new(ProcessPool::new(PoolConfig::default(), host.prestarter()));
+            let host = host.with_pool(pool.clone());
+            let rate = Arc::new(rate_gate(self.limits.rate()).map_err(coded)?);
             let backends = host.backends();
             let deps = ThreadDeps::new(
                 core.store.clone(),
@@ -243,22 +258,35 @@ impl System for ThreadsSystem {
                 deps,
                 Box::new(SysinfoProbe::new()),
                 ctx.replicator.notices(),
-                |k| k.with_backends(backends),
+                |k| {
+                    k.with_backends(backends)
+                        .with_rate(rate)
+                        .with_pool(pool.clone())
+                },
             )
             .map_err(coded)?;
             *self.system() = Some(system);
+            *self.pool.lock().unwrap_or_else(PoisonError::into_inner) = Some(pool);
             Ok(())
         })
     }
 
-    /// Stops the keeper and waits for it, then drops the system's
-    /// `Arc<Kernel>` before the binary drops its own (decision 8's reverse
-    /// order).
+    /// Stops the keeper and waits for it, then the pool's pre-started
+    /// CLIs, then drops the system's `Arc<Kernel>` before the binary drops
+    /// its own (decision 8's reverse order).
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let system = self.system().take();
             if let Some(system) = system {
                 system.shutdown().await;
+            }
+            let pool = self
+                .pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(pool) = pool {
+                pool.shutdown().await;
             }
         })
     }
