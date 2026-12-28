@@ -1267,7 +1267,7 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "A helper call (titles, summaries) did not get a slot within [limits] helper_timeout_s.",
     },
     ErrorSpec {
-        code: Code::new("h7/helper_failed"),
+        code: Code::new("h7/backend_helper_failed"),
         title: "A helper call gave no answer",
         next: "read the cause; check that the backend's CLI works (h7 doctor), then try again",
         doc: "A helper call (a short one-off model call for a plugin, such as a title) started the backend's CLI headless, but it timed out, failed or printed nothing H7 can read.",
