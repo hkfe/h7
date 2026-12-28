@@ -14,6 +14,7 @@ mod crash_fsync_trace;
 mod crash_images;
 mod crash_kill;
 mod crash_short_write;
+mod crash_store;
 mod e2e;
 mod edges;
 mod errors;
