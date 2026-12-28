@@ -29,6 +29,7 @@ mod runtime;
 mod stress_admission;
 mod stress_latency;
 mod stress_park;
+mod stress_supervision;
 mod supervision;
 mod timer;
 mod types;
