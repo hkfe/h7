@@ -1,5 +1,14 @@
 # dispatch
 
+## 0.6.0
+
+- Runs on H7 0.6. The model call is `Backends:Complete`. The agent is a new thread (`Threads:Create`, then `Thread:At(t):SetMode` and `Send`), and its run is read from its log at each turn's end. Records are kept in the plugin's store.
+- The question is a card in the thread with File and Cancel. Cancel no longer puts the command back in the input. `/dispatch status` is a screen with a table, and it no longer opens the agent's thread.
+- Worktrees go in `<repo>/.worktrees/dispatch-<n>`, inside the repository and so in your workspace, as `/wt` puts its own.
+- Scrubbing is the plugin's own again (`src/scrub.luau`): on 0.6 `Secrets:Redact` is for I0 callers only.
+- A step H7 refuses or does not serve yet stops the dispatch with a toast that says why. Until H7 serves `thread.send`, an issue is filed but its agent does not start: the issue gets a comment saying so, and the worktree goes again.
+- The chat details in the issue are the thread's backend and model; 0.6 gives plugins no context, cost or subagent counts.
+
 ## 0.5.3
 
 - `/dispatch <message>`, `/dispatch status` and `/dispatch clean` work

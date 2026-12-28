@@ -29,10 +29,6 @@ const HELD: &[(&str, &str)] = &[
         "the provider is part of the catalog selection on 0.6",
     ),
     (
-        "dispatch",
-        "needs a workspace for plugins, helper completions and thread actions",
-    ),
-    (
         "models",
         "model, effort and mode are catalog Options on 0.6",
     ),
