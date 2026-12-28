@@ -116,6 +116,8 @@ pub mod backend {
         pub const USER_MESSAGE: &str = "thread.user_message";
         /// The agent's text (no fact: read only by the swap handoff).
         pub const TEXT: &str = "thread.text";
+        /// A notice in the conversation (no fact: clients show it).
+        pub const NOTICE: &str = "thread.notice";
         pub const MODE_CHANGED: &str = "thread.mode_changed";
         /// Not in [`ALL`]: only the agent node counts it.
         pub const TOOL_CALL: &str = "thread.tool_call";

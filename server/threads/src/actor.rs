@@ -289,6 +289,9 @@ pub struct ThreadActor {
     /// message restarts the session, resuming it, before it is sent (as
     /// 0.5 did). Memory only: after a restart no session runs.
     pub(crate) relaunch: bool,
+    /// The person was told that the relaunch waits for running agents
+    /// (0.5's `relaunch_told`): once per wait.
+    relaunch_told: bool,
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
@@ -344,6 +347,7 @@ impl ThreadActor {
             sent_seq: 0,
             asked: false,
             relaunch: false,
+            relaunch_told: false,
         }
     }
 
@@ -903,10 +907,12 @@ impl ThreadActor {
     /// stop it (its warm state kept) so the next heat resumes the same
     /// chat with the setting. Not while a turn or a mirrored subagent
     /// runs: stopping would kill it; the change waits for the next
-    /// message after they end.
+    /// message after they end, and the person is told once (0.5's
+    /// notices, word for word).
     async fn relaunch_now(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
         if !self.relaunch || self.hot.is_none() {
             self.relaunch = false;
+            self.relaunch_told = false;
             return Ok(());
         }
         let subagents = self
@@ -914,11 +920,56 @@ impl ThreadActor {
             .children
             .values()
             .any(|c| c.mirrored && c.done.is_none());
-        if self.state.turn_open || subagents {
+        if self.state.turn_open {
+            return Ok(());
+        }
+        if subagents {
+            if !self.relaunch_told {
+                self.relaunch_told = true;
+                self.tell(
+                    ctx,
+                    "The new setting applies to the first message after the running agents \
+                     finish."
+                        .into(),
+                )
+                .await?;
+            }
             return Ok(());
         }
         self.relaunch = false;
+        self.relaunch_told = false;
+        let name = self.backend_name();
+        self.tell(ctx, format!("Restarting {name} for the new setting…"))
+            .await?;
         self.cool(ctx, "setting").await
+    }
+
+    /// The thread's backend as people know it (its manifest's name).
+    pub(crate) fn backend_name(&self) -> String {
+        let id = self
+            .state
+            .created
+            .as_ref()
+            .map(|c| c.backend.clone())
+            .unwrap_or_default();
+        self.deps.host.manifest(&id).map_or(id, |m| m.backend.name)
+    }
+
+    /// An info notice in the thread's conversation (`thread.notice`).
+    pub(crate) async fn tell(&mut self, ctx: &Ctx, text: String) -> Result<(), ActorFault> {
+        let ev = pb::thread::NoticeEvent {
+            level: pb::thread::Level::Info as i32,
+            code: None,
+            text,
+            cause: None,
+            next: None,
+        };
+        self.append(
+            ctx,
+            crate::kinds::backend::stored::NOTICE,
+            ev.encode_to_vec(),
+        )
+        .await
     }
 
     /// The swap handoff (`handoff.rs`) from this thread's log: the
