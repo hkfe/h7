@@ -4,10 +4,12 @@
 //! (decision 7).
 //!
 //! The keeper also runs Plan 9's process pool (Decision 14, spec 7.3) and
-//! reports the `[limits.rate]` buckets. The pool is lazy: it pre-starts a
-//! CLI only for a backend and folder where a thread made a fresh start,
-//! one per folder, at most four in all, each stopped after 10 idle
-//! minutes, and all of them when the server stops.
+//! reports the `[limits.rate]` buckets. The pool is off unless
+//! `[limits] process_pool` is above 0 (0.5 started no CLI before a thread
+//! needed it, and a pre-started CLI may run the user's start hooks). When
+//! on, it pre-starts a CLI only for a backend and folder where a thread
+//! made a fresh start, one per folder, at most `process_pool` in all, each
+//! stopped after 10 idle minutes, and all of them when the server stops.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -78,6 +80,16 @@ pub fn engines(vault: Arc<Vault>) -> Result<Vec<Arc<dyn EngineFactory>>, ServerE
         Arc::new(CliFactory::new(Arc::new(codex), vault.clone())),
         Arc::new(CliFactory::new(Arc::new(acp), vault)),
     ])
+}
+
+/// The process pool `[limits] process_pool` asks for: `None` when it is 0
+/// (the default), else Plan 9's pool holding at most that many processes.
+pub fn pool_config(limits: &h7_config::Limits) -> Option<PoolConfig> {
+    let max_total = usize::try_from(limits.process_pool).unwrap_or(usize::MAX);
+    (max_total > 0).then(|| PoolConfig {
+        max_total,
+        ..PoolConfig::default()
+    })
 }
 
 /// The replicator and Plan 7's followers learn of every append.
@@ -221,8 +233,11 @@ impl System for ThreadsSystem {
                 host = host.with_backend(engine);
             }
             // After every backend: the pool's starter holds those added so far.
-            let pool = Arc::new(ProcessPool::new(PoolConfig::default(), host.prestarter()));
-            let host = host.with_pool(pool.clone());
+            let pool = pool_config(&self.limits)
+                .map(|cfg| Arc::new(ProcessPool::new(cfg, host.prestarter())));
+            if let Some(pool) = &pool {
+                host = host.with_pool(pool.clone());
+            }
             let rate = Arc::new(rate_gate(self.limits.rate()).map_err(coded)?);
             let backends = host.backends();
             let deps = ThreadDeps::new(
@@ -259,14 +274,16 @@ impl System for ThreadsSystem {
                 Box::new(SysinfoProbe::new()),
                 ctx.replicator.notices(),
                 |k| {
-                    k.with_backends(backends)
-                        .with_rate(rate)
-                        .with_pool(pool.clone())
+                    let k = k.with_backends(backends).with_rate(rate);
+                    match pool.clone() {
+                        Some(pool) => k.with_pool(pool),
+                        None => k,
+                    }
                 },
             )
             .map_err(coded)?;
             *self.system() = Some(system);
-            *self.pool.lock().unwrap_or_else(PoisonError::into_inner) = Some(pool);
+            *self.pool.lock().unwrap_or_else(PoisonError::into_inner) = pool;
             Ok(())
         })
     }

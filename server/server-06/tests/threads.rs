@@ -83,3 +83,26 @@ fn placement_and_thread_letters_are_classified() {
     );
     assert_eq!(ThreadClassify.action(&place), Action::Call);
 }
+
+fn limits(text: &str) -> h7_config::Limits {
+    let layer = h7_config::Layer::inline("test", text).unwrap();
+    let host = h7_config::Host {
+        total_ram_mb: 16_384,
+    };
+    h7_config::Config::from_layers(&[layer], host)
+        .unwrap()
+        .limits()
+        .clone()
+}
+
+#[test]
+fn the_process_pool_is_off_unless_limits_ask_for_it() {
+    use h7_server_06::systems::threads::pool_config;
+    assert!(
+        pool_config(&limits("")).is_none(),
+        "0.5 pre-started nothing"
+    );
+    assert!(pool_config(&limits("[limits]\nprocess_pool = 0")).is_none());
+    let on = pool_config(&limits("[limits]\nprocess_pool = 2")).unwrap();
+    assert_eq!((on.max_total, on.per_key), (2, 1));
+}
