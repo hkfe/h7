@@ -82,6 +82,16 @@ impl ClientGrants {
         self.tokens().remove(holder);
     }
 
+    /// Takes `holder`'s own limits away (its pairing is gone) and drops its
+    /// cached token: its next token is minted from the default template.
+    pub fn drop_template(&self, holder: &Address) {
+        self.templates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(holder);
+        self.tokens().remove(holder);
+    }
+
     /// Mints a fresh token for `holder`. Callers hold the `tokens` guard
     /// across this call and the insert, so a `set_template` or `forget`
     /// that runs meanwhile waits and then removes what was minted from

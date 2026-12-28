@@ -65,6 +65,18 @@ impl AcpParser {
         self.catalog_asks.insert(id, Ask::ConfigOption);
     }
 
+    /// The id of the agent's config option of `category` (`model`,
+    /// `mode`), if it sent one.
+    pub fn config_id(&self, category: &str) -> Option<String> {
+        self.mapper.catalog.config_id(category)
+    }
+
+    /// A new parser after `session/load`: it learns the session's options
+    /// from the answer, which the old parser already reported.
+    pub fn knows_session(&mut self, result: &Value) {
+        let _ = self.mapper.catalog.session(result);
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }

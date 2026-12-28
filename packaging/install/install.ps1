@@ -82,7 +82,7 @@ $h7Failed = $false
     # The ember palette (plugins/themes).
     $e = [char]27
     $pal = @{
-        accent = '255;143;64'; text = '236;236;236'; body = '204;204;204'; dim = '140;140;140'
+        accent = '255;106;31'; text = '236;236;236'; body = '204;204;204'; dim = '140;140;140'
         faint = '95;95;95'; ok = '163;207;138'; err = '239;122;104'; warn = '255;208;138'
     }
     function Paint([string]$s, [string]$c, [switch]$Bold) {
@@ -835,8 +835,8 @@ NO_COLOR turns the colours off.
         )
         if ($hint) { $rows += , @('terminals', $hint) }
         $rows += , $null
-        if ($addPath) { $rows += , @('h7', 'start H7 (it needs Claude Code, signed in)') }
-        else { $rows += , @('start', "$launcher (it needs Claude Code, signed in)") }
+        if ($addPath) { $rows += , @('h7', 'start H7 (it needs an agent CLI such as Claude Code, signed in)') }
+        else { $rows += , @('start', "$launcher (it needs an agent CLI such as Claude Code, signed in)") }
         $rows += , @('h7 update', 'update it, on the same channel')
         $rows += , @('uninstall', 'run this installer with -Uninstall')
         Write-H7Box $title $rows

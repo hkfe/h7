@@ -132,6 +132,29 @@ describe("OptionForm", () => {
     }
   })
 
+  test("a list is typed as its items, comma separated, and kept one item per line", () => {
+    const form = new OptionForm([option({ id: "tags", kind: OptionKind.TEXT, list: true, value: "a\nb" })])
+    form.activate()
+    expect(form.editing?.text).toBe("a, b")
+    typeText(form, "a, b , ,c")
+    form.commit()
+    expect(form.changes()).toEqual([{ id: "tags", value: "a\nb\nc" }])
+  })
+
+  test("a list of choices is typed too, not picked", () => {
+    const form = new OptionForm([effort({ list: true, value: "low" })])
+    form.activate()
+    expect(form.picking).toBeUndefined()
+    typeText(form, "low, max")
+    form.commit()
+    expect(form.changes()).toEqual([{ id: "effort", value: "low\nmax" }])
+  })
+
+  test("a secret is disabled: enter gives the server's reason", () => {
+    const form = new OptionForm([option({ id: "token", kind: OptionKind.TEXT, secret: true, enabled: false, reason: "set it in secrets.toml" })])
+    expect(form.activate()).toEqual({ kind: "refused", reason: "set it in secrets.toml" })
+  })
+
   test("a number is kept as typed, with no local check", () => {
     const form = new OptionForm(settings())
     goTo(form, "width")
@@ -406,6 +429,33 @@ const editedSettings = (width: string) => {
 }
 
 describe("saveSettings", () => {
+  test("a plugin's secret goes to secrets.set_plugin, never catalog.set, and the form forgets it", async () => {
+    const token = option({ id: "token", kind: OptionKind.TEXT, secret: true, source: "plugin:weather" })
+    const form = new OptionForm([token])
+    form.activate()
+    expect(form.editing?.text).toBe("")
+    typeText(form, "k-123")
+    form.commit()
+    const sets: unknown[] = []
+    const secrets: string[] = []
+    const results = await saveSettings(form, {
+      set: async (c) => void sets.push(c),
+      setSecret: async (plugin, key, value) => void secrets.push(`${plugin} ${key} ${value}`),
+    })
+    expect([sets, secrets]).toEqual([[], ["weather token k-123"]])
+    expect(results).toEqual([{ id: "token", value: "", ok: true }])
+    expect(form.changes()).toEqual([])
+  })
+
+  test("a secret with nowhere to go fails without its value", async () => {
+    const form = new OptionForm([option({ id: "token", kind: OptionKind.TEXT, secret: true, source: "plugin:weather" })])
+    form.activate()
+    typeText(form, "k-123")
+    form.commit()
+    const [r] = await saveSettings(form, { set: async () => {} })
+    expect([r?.ok, r?.value]).toEqual([false, ""])
+  })
+
   test("it sends each change with catalog.set in the server's order", async () => {
     const server = await catalogServer(() => ({ ok: true }))
     const results = await saveSettings(editedSettings("120"), server.catalog)

@@ -16,6 +16,22 @@ use crate::service::Caller;
 /// How many times a send waits out `Busy` before it gives up.
 const BUSY_TRIES: u32 = 50;
 
+/// How long a call that asks the person first may take: `plugins.install`
+/// and `plugins.update` open an install prompt that waits up to 10 minutes
+/// for an answer (the plugins host's `PROMPT_TIMEOUT`), plus a minute.
+pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(660);
+
+/// How long a call to `service.method` waits for its reply: `default`, or
+/// [`CONSENT_TIMEOUT`] for the calls that ask the person first, so
+/// `/plugin install` does not give up while its prompt is still open.
+pub fn timeout_for(service: &str, method: &str, default: Duration) -> Duration {
+    if service == "plugins" && matches!(method, "install" | "update") {
+        default.max(CONSENT_TIMEOUT)
+    } else {
+        default
+    }
+}
+
 /// One awaited reply: the address the call went to, and where its body goes.
 type Waiter = (Address, oneshot::Sender<Body>);
 
@@ -200,19 +216,22 @@ fn failed(service: &str, method: &str) -> ServiceError {
     .into()
 }
 
-impl Caller for LetterCaller {
-    fn call<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
+impl LetterCaller {
+    /// Calls `method` at `<node>/<kind>/<id>`; `service` names it in errors.
+    async fn call_at(
+        &self,
+        kind: &str,
+        id: &str,
+        service: &str,
+        method: &str,
         args: Vec<u8>,
-    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
-        Box::pin(async move {
+    ) -> Result<Vec<u8>, ServiceError> {
+        {
             let to = self
                 .out
                 .sender()
                 .node_address()
-                .child("svc", service)
+                .child(kind, id)
                 .map_err(|_| failed(service, method))?;
             let body = Call {
                 target: Some(Target::Method(method.to_string())),
@@ -247,7 +266,8 @@ impl Caller for LetterCaller {
                     }
                 });
             }
-            let body = match tokio::time::timeout(self.timeout, rx).await {
+            let wait = timeout_for(service, method, self.timeout);
+            let body = match tokio::time::timeout(wait, rx).await {
                 Ok(Ok(body)) => body,
                 _ => return Err(failed(service, method)),
             };
@@ -263,6 +283,29 @@ impl Caller for LetterCaller {
                 Some(ReplyResult::Error(e)) => Err(e.into()),
                 None => Err(failed(service, method)),
             }
+        }
+    }
+}
+
+impl Caller for LetterCaller {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        Box::pin(self.call_at("svc", service, service, method, args))
+    }
+
+    fn call_plugin<'a>(
+        &'a self,
+        plugin: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        Box::pin(async move {
+            let service = format!("plugin/{plugin}");
+            self.call_at("plugin", plugin, &service, method, args).await
         })
     }
 }

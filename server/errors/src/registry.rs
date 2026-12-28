@@ -189,11 +189,69 @@ pub const BUILTIN: &[ErrorSpec] = &[
               be moved (a 0.5 server still running holds it, or the disk refused).",
     },
     ErrorSpec {
+        code: Code::new("h7/import05_done"),
+        title: "The H7 0.5 data was imported",
+        next: "nothing to do: the 0.5 threads are listed with the others; the backup folder stays",
+        doc: "On the first start after a 0.5 home was backed up, the server imported its threads, \
+              kept rules and the settings 0.6 reads the same way. The notice says what was \
+              imported and what stays only in the backup folder (0.5 plugins, plugin secrets).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_partial"),
+        title: "Some H7 0.5 data was not imported",
+        next: "the items named stay in the backup folder; run h7-server import-0.5 <backup folder> to try them again",
+        doc: "The 0.5 import carried what it could; each item it could not (a file that does not \
+              parse, a thread the store refused) is named with its cause. Nothing in the backup \
+              folder was changed, and a second run skips the threads already imported.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_transcript"),
+        title: "A thread's H7 0.5 conversation could not be read",
+        next: "the thread works and its agent still has the chat; the backup folder keeps what H7 0.5 wrote",
+        doc: "An imported thread whose 0.5 transcript (H7's own snapshot, or the agent's own chat \
+              file) was missing or could not be read. The thread is imported without it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_queued"),
+        title: "Messages queued in H7 0.5 were not sent",
+        next: "send them again if they are still needed",
+        doc: "Messages that waited for a turn to end when H7 0.5 stopped are never sent by the \
+              import (they could reach the agent twice); the thread's notice lists their text.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_interrupted"),
+        title: "The last H7 0.5 turn was cut short",
+        next: "ask the agent to go on, or check what it changed",
+        doc: "An imported thread had a turn running when H7 0.5 stopped.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_notice"),
+        title: "A warning H7 0.5 showed in this thread",
+        next: "read it; it is what H7 0.5 last said about this thread",
+        doc: "A warning or error H7 0.5 kept for a thread (or a fork that had not started), \
+              carried into the imported thread.",
+    },
+    ErrorSpec {
         code: Code::new("h7/pair_invalid"),
         title: "The pairing is not valid",
         next: "give a client name and its 64-hex public key: h7-server pair <name> <key>",
         doc: "h7-server pair or unpair got a bad name, key, tool list or isolation level, or \
               clients.toml could not be read or written.",
+    },
+    // h7-server plugin (h7_server_06::plugin_cmd::codes).
+    ErrorSpec {
+        code: Code::new("h7/plugin_problems"),
+        title: "A plugin folder has problems that stop it",
+        next: "fix the problems listed; h7-server plugin check <folder> lists every one",
+        doc: "h7-server plugin check found error-level problems in a plugin folder, or pack \
+              refused a folder whose manifest does not check.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/plugin_folder"),
+        title: "A plugin folder cannot be packed or made",
+        next: "check the folder and its files, then try again",
+        doc: "h7-server plugin pack, publish or new met a file off the plugin layout, a bad \
+              name, a folder that is in the way, or a file it could not read or write.",
     },
     ErrorSpec {
         code: Code::new("h7/server_unencodable"),
@@ -1118,6 +1176,38 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "look for a loop that calls without waiting; /plugin log {plugin} shows it",
         doc: "The plugin has more requests waiting than any real load makes, so it is asking in a loop.",
     },
+    // Plugin API v2's Net codes (0.5), which the plugin runtime keeps for
+    // 0.5's Net:Request{...}, Get and Post.
+    ErrorSpec {
+        code: Code::new("h7/net_host_denied"),
+        title: "the plugin may not reach this host",
+        next: "add the host to [services] net hosts in plugin.toml",
+        doc: "Net (0.5's request table): the host is not one plugin.toml lists, or a listed bare or wildcard host is a private address.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/net_timeout"),
+        title: "the request got no answer in time",
+        next: "try again, or give a larger TimeoutMs",
+        doc: "Net (0.5's request table): no answer came within TimeoutMs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/net_too_large"),
+        title: "the response body is larger than MaxBytes",
+        next: "ask for a smaller body, or a larger MaxBytes",
+        doc: "Net (0.5's request table): the body was cut at MaxBytes.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/perm_denied"),
+        title: "a secret may not go to this host",
+        next: "list the host in the secret setting's hosts in plugin.toml",
+        doc: "Net (0.5's request table): a Secret header value on its way to a host its setting does not list; nothing was sent.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/json"),
+        title: "the text is not JSON",
+        next: "check what the server sent",
+        doc: "Net's Response:Json (0.5): the body does not parse as JSON.",
+    },
     ErrorSpec {
         code: Code::new("h7/call_failed"),
         title: "Another plugin's exported function failed",
@@ -1273,6 +1363,18 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A helper call waited too long",
         next: "the helper call was dropped; it runs again on the next request",
         doc: "A helper call (titles, summaries) did not get a slot within [limits] helper_timeout_s.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/limited"),
+        title: "The backend's plan limit is hit",
+        next: "wait until the limit resets, then try again",
+        doc: "The backend's last usage report said its plan limit is hit, so a helper call was refused before any CLI ran. It runs again once the reset time named in the report passes (five hours after the report when none was named).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_helper_failed"),
+        title: "A helper call gave no answer",
+        next: "read the cause; check that the backend's CLI works (h7 doctor), then try again",
+        doc: "A helper call (a short one-off model call for a plugin, such as a title) started the backend's CLI headless, but it timed out, failed or printed nothing H7 can read.",
     },
     ErrorSpec {
         code: Code::new("h7/hot_over_budget"),

@@ -116,7 +116,7 @@ job), from the files alone: `python scripts/check-deps.py`.
 
 An exception goes in the script's `ALLOW`, with the reason.
 
-`clients/tui/src/protocol.ts` and `clients/desktop/src/protocol.ts` are
+`clients/desktop/src/protocol.ts` is
 generated from `h7-protocol`
 (`H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`), and both
 clients' `src/view/components.ts` by `devtools/apigen/gen.py`; don't edit
@@ -212,9 +212,8 @@ yourself before you open a pull request.
 | desktop | the page's tests; its Rust core's | see [clients/desktop](clients/desktop/README.md#test) |
 
 The TUI's and the desktop app's tests against the real server
-(`*.e2e.test.ts`, the snapshot scenes, the desktop smoke test) were
-written for the 0.5 server and do not run in CI until the clients move
-to 0.6.
+(`*.e2e.test.ts`, the desktop smoke test) were written for the 0.5
+server and do not run in CI until the clients move to 0.6.
 
 The profiles are in `.config/nextest.toml`
 ([cargo-nextest](https://nexte.st): `cargo install cargo-nextest`).
@@ -233,10 +232,11 @@ or use `~/.h7`.
 ### Snapshot scenes
 
 `clients/tui/snap/scenes/*.scene.ts` are screens of the real TUI (home,
-a chat, the `/` menu, ...) in a made-up world on a fixed clock, drawn as
+a chat, an approval, ...) in a made-up world on a fixed clock, drawn as
 cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`.
-They need the 0.5 server, so CI's `snap` job is gone until the TUI moves
-to 0.6. With a 0.5 `H7_SERVER`:
+They play over the SDK's `FakeGateway` (`snap/stage.tsx`), with no
+server; CI's `tui` job draws them on Linux and posts what a pull request
+changes. To take a change:
 
 ```
 cd clients\tui
@@ -284,17 +284,17 @@ cancelled one fails it.
 | a crate under `server/`, `protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust |
 | a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
 | `protocol/rust/` | rust, tui |
-| `clients/tui/` | tui (`clients/tui/src/protocol.ts`: rust too; `src/view/palette.ts`: python too) |
+| `clients/tui/` | tui (`src/view/palette.ts`: python too) |
 | `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src/view/components.ts`: python and apis too; `src-tauri/Cargo.lock`: python too) |
 | `protocol/` (the crates the desktop's Rust core uses) | desktop too |
-| `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core also builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too, on pushes only (a pull request runs it only for `clients/desktop/` and `protocol/`) |
-| `qa/golden/` | tui |
+| `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core also builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too, on pushes only (a pull request runs it only for `clients/desktop/`, `protocol/` and `qa/golden/`) |
+| `qa/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder | rust too |
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
-| `devtools/test-rules/` (the testing rules check) | python (its unittests); the `test-rules` job runs the check itself on every change |
+| `devtools/test-rules/` (the testing rules check) | python (its unittests); the `lint` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
 | `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
@@ -327,30 +327,55 @@ toolchain and cargo settings test every crate. Clippy covers the whole workspace
 Linux; on Windows and macOS it covers the tested crates. The `changes`
 job also checks that `ci.yml` agrees with `changes.py` (`changes.py
 check-workflow`: every gated job is in `ci`'s needs, every plan key is
-an output, every macOS leg and the python job's Windows leg follow the
+an output, every macOS leg, the rust job's Windows leg and the python job's Windows leg follow the
 plan). The TUI always runs all its tests: they are fast.
 
-On a pull request, `rust` runs on macOS only when the
+Small checks share a job, since at busy times each job waits minutes for
+a runner: `lint` holds the testing rules, client parity, `actionlint`,
+`apis` and `luau` (each step runs when the plan says so); `ts` holds the
+TUI's and the TS SDK's steps, one job per system; `ci` reports flaky tests
+and then gates. On a pull request clippy covers the affected packages, as
+the tests do (the whole workspace on a push or when all are affected).
+An ordinary pull request that changes a build input builds two release
+targets (x86_64 Linux and Windows); pushes, the nightly, the `build` and
+`preview` labels and release pull requests build all six.
+
+On a pull request, `rust` runs on Linux, and on Windows too when the
 change can behave differently there: a build, toolchain, packaging or
 updater input (`build.rs`, `scripts/build*`, `rust-toolchain.toml`,
 `.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
 `tools/h7up/`), a diff that branches on the platform (`cfg(unix)`,
 `cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`,
-`sys.platform` and the like, in its changed or context lines), a source
-file or folder named `unix`, `macos`, `darwin`, `windows`, `platform`,
-`sys` or `os`, a pull request into `master` or from a `release/` branch,
-or the `ci:full` or `ci:macos` label. The manifests, `Cargo.lock`,
-`.config/nextest.toml` and CI's own files do not run macOS. The plan's summary says whether macOS runs (`macos`)
-and the `changes` job's log says why. The `python` job runs on Windows
-only when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
+`sys.platform` and the like), or a source file or folder named `unix`,
+`macos`, `darwin`, `windows`, `platform`, `sys`, `os`, `ipc`, `pipe`,
+`process`, `spawn`, `pty`, `signal`, `path` or `fs` (with an `s` too
+where it reads naturally: `pipes`, `paths`, `signals`). macOS never runs
+on a pull request by itself: such a change gets a notice naming the
+`ci:macos` label. Both legs also run on a pull request into `master` or
+from a `release/` branch, or with the `ci:windows` or `ci:macos` label
+(`ci:full` runs both); the desktop job's macOS leg follows the same rule.
+Every push to `staging`, `core-0.6`, `master` or `v2` runs all three
+systems for the jobs it runs, so each merge is checked on Windows and
+macOS right after it lands, and the nightly (`nightly.yml`) starts a full
+CI run on `staging` and `core-0.6`. The `python` job runs on Windows only
+when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
 `tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
-tests read changes. A push runs every system for the jobs it runs, so
-staging still checks macOS and Windows for what each merge changed.
-`core-0.6` has no push run: there a macOS-only break that these rules
-miss (an edit deep inside a `cfg` block, a lock bump) shows first on a
-release pull request, where macOS runs (the release layer).
+tests read changes. The required check is `ci` alone.
 
-A push to `staging` or `v2` runs the jobs its paths need, as a pull
+A draft pull request runs the lints only (`changes` and `lint`: the
+testing rules, client parity, `actionlint`, `apis`), and the path-filtered workflows
+(nightly suites, devbox, docker, install, site, upgrade) skip it. Marking
+it ready for review starts the full run. Open a pull request as a draft
+while you are still pushing to it.
+
+The sync pull request (`core-0.6` into another branch, such as #1406)
+runs no pull request workflow unless it is labelled `ci:sync`: each push
+to `core-0.6` is tested by its own push run, and a full run of the sync on
+every system took a fifth of all CI time. Its `ci` check fails until the
+label is added, so before merging the sync add `ci:sync` and push (or
+re-run `ci`) for one full run.
+
+A push to `staging`, `core-0.6` or `v2` runs the jobs its paths need, as a pull
 request does (the publish gates, `plugins`, run on pull requests only;
 the build only for a build input, since the nightly builds anyway). Its
 paths are those changed since the branch's last green CI run, usually

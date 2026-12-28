@@ -36,11 +36,18 @@ pub enum Command {
     SelfTest {
         dir: PathBuf,
     },
+    /// `import-0.5 <backup folder>`: imports a 0.5 home's backup again.
+    Import05 {
+        home: Option<PathBuf>,
+        backup: PathBuf,
+    },
     /// `wire dump`: frames from a capture file or stdin to JSON lines.
     WireDump {
         opts: crate::wiredump::DumpOptions,
         input: Option<PathBuf>,
     },
+    /// `plugin ...`: the plugin author's commands (`plugin_cmd`).
+    Plugin(crate::plugin_cmd::PluginCommand),
     /// `bug`: a scrubbed bug report written on this machine (`h7 bug`).
     Bug(crate::bug::BugOptions),
 }
@@ -55,9 +62,13 @@ usage:
   h7-server check [--home <dir>]         check the home and config.toml, then exit
   h7-server pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
                                          let a client key link as client/<name>;
-                                         * leaves out logs:read (/log): add it, *,logs:read
+                                         * leaves out logs:read (/log) and server:stop (h7 stop):
+                                         add them, *,logs:read,server:stop
   h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
+  h7-server import-0.5 <backup folder> [--home <dir>]
+                                         import the H7 0.5 data of a backup-0.5-<time> folder
+                                         again (the server must be stopped)
   h7-server wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
                                          ProtoWire frames (file or stdin) as JSON lines
   h7-server bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>]
@@ -105,6 +116,19 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
                 name: name.clone(),
             }),
             None => Err(usage("unpair takes a client name")),
+        },
+        "plugin" => Ok(Command::Plugin(crate::plugin_cmd::parse(rest)?)),
+        // The 0.5 server's commands: say what replaced them.
+        old @ ("plugin-check" | "plugin-test" | "plugin-migrate" | "seed") => Err(usage(format!(
+            "{old} was an H7 0.5 command: {}",
+            crate::plugin_cmd::gone(old)
+        ))),
+        "import-0.5" => match rest.split_first() {
+            Some((backup, flags)) if !backup.starts_with("--") => Ok(Command::Import05 {
+                home: home_only(flags)?,
+                backup: PathBuf::from(backup),
+            }),
+            _ => Err(usage("import-0.5 takes a backup-0.5-<time> folder")),
         },
         "bug" => Ok(Command::Bug(crate::bug::parse(rest)?)),
         "wire" => match rest.split_first() {

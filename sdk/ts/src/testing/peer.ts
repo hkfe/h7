@@ -27,8 +27,12 @@ export class TestPeer {
   hold: (env: Envelope) => boolean = () => false
   /** The features this node lists in its hello reply; a change applies to the next connection. */
   features: string[] = [...CLIENT_FEATURES]
+  /** A connection ended: its handshake had passed. */
+  onClose: ((conn: Connection) => void) | undefined
   readonly dial: DialFn
-  private readonly live = new Set<{ conn: Conn; link: Link; outbox: Outbox }>()
+  private readonly live = new Set<Live>()
+  /** The connection each envelope received came on: its reply goes back there only. */
+  private readonly origin = new WeakMap<Envelope, Live>()
   // Declared after gen: field initializers run in declaration order.
   private readonly inbox = new Inbox(CFG, this.gen)
 
@@ -47,21 +51,41 @@ export class TestPeer {
     return new TestPeer(node, await signerFromSeed(newSeed()))
   }
 
+  /** This node's public key: what a client expects (ConnectOptions.server). */
+  get publicKey(): Uint8Array {
+    return this.key.publicKey
+  }
+
   get connections(): number {
     return this.live.size
   }
 
+  /** Sends `env` on every connection. */
   send(env: Envelope): void {
-    for (const l of this.live) {
-      l.outbox.push(env)
-      l.link.kick()
-    }
+    for (const l of this.live) this.push(l, env)
   }
 
+  /**
+   * Answers `to` on the connection it came on, as a node answers what its
+   * peer sent; nothing if that connection has ended. An envelope this peer
+   * did not receive is answered on every connection.
+   */
   reply(to: Envelope, kind: Kind, payload: Uint8Array, from: Address = to.to): Envelope {
     const env = envelope(kind, from, to.from, payload, this.gen, { cause: to.id })
-    this.send(env)
+    const on = this.origin.get(to)
+    if (!on) this.send(env)
+    else if (this.live.has(on)) this.push(on, env)
     return env
+  }
+
+  /** The connection `env` came on, if this peer received it. */
+  connectionOf(env: Envelope): Connection | undefined {
+    return this.origin.get(env)
+  }
+
+  private push(l: Live, env: Envelope): void {
+    l.outbox.push(env)
+    l.link.kick()
   }
 
   async drop(): Promise<void> {
@@ -72,18 +96,33 @@ export class TestPeer {
     const peer = await acceptHandshake(conn, nodeHello(this.node, this.key, this.features), CFG.handshakeTimeoutMs, (p) => this.admit(p), this.gen).catch(() => undefined)
     if (!peer) return
     const outbox = new Outbox(CFG)
+    // The entry is filled in once its link exists: deliver runs only after start().
+    const entry = { conn, outbox, peer } as Live
     const link = new Link({
       conn, peer, local: this.node, cfg: CFG, gen: this.gen, outbox, inbox: this.inbox,
       deliver: (env) => {
         if (this.hold(env)) return false
         this.received.push(env)
+        this.origin.set(env, entry)
         queueMicrotask(() => this.handler?.onEnvelope(env, this, peer))
         return true
       },
     })
-    const entry = { conn, link, outbox }
+    entry.link = link
     this.live.add(entry)
     await link.start()
     this.live.delete(entry)
+    this.onClose?.(entry)
   }
+}
+
+/** One connection of a TestPeer, as its users see it: who is on the other end. */
+export interface Connection {
+  readonly peer: Peer
+}
+
+interface Live extends Connection {
+  conn: Conn
+  link: Link
+  outbox: Outbox
 }

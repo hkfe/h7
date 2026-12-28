@@ -244,14 +244,15 @@ pub fn collect(home: &Path, opts: &BugOptions, versions: String) -> Result<Repor
 }
 
 /// This server's version, the wire's, each backend CLI's (`--version`,
-/// [`VERSION_WAIT`] each), the OS and the terminal.
-pub fn versions() -> String {
+/// [`VERSION_WAIT`] each, the program `home`'s config.toml names, see
+/// [`crate::programs`]), the OS and the terminal.
+pub fn versions(home: &Path) -> String {
     let mut text = format!(
         "h7-server {}\nprotowire {}\n",
         env!("CARGO_PKG_VERSION"),
         h7_kernel::PROTOWIRE_VERSION,
     );
-    text.push_str(&backend_versions());
+    text.push_str(&backend_versions(&crate::programs::programs(home)));
     text.push_str(&format!(
         "os {} {}\nterminal {}",
         std::env::consts::OS,
@@ -263,10 +264,12 @@ pub fn versions() -> String {
     text
 }
 
-/// One line per backend this build ships that runs a CLI: its version,
-/// or why there is none.
-fn backend_versions() -> String {
-    let Ok(engines) = crate::systems::threads::engines(Arc::new(h7_warden::Vault::new())) else {
+/// One line per backend this build ships that runs a CLI: its version
+/// (of the program config.toml names for it, else its own), or why there
+/// is none.
+fn backend_versions(programs: &BTreeMap<String, PathBuf>) -> String {
+    let Ok(engines) = crate::systems::threads::engines(Arc::new(h7_warden::Vault::new()), None)
+    else {
         return "backends: the manifests do not load\n".into();
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -281,7 +284,10 @@ fn backend_versions() -> String {
         let Some(install) = &manifest.install else {
             continue;
         };
-        let program = PathBuf::from(&install.program);
+        let program = programs
+            .get(&manifest.backend.id)
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(&install.program));
         let env = BTreeMap::new();
         let found = runtime.block_on(h7_backend_runtime::launch::detect(
             &program,
@@ -629,7 +635,7 @@ pub fn run(opts: BugOptions) -> Result<(), ServerError> {
         return Ok(());
     }
     let out = opts.out.clone().unwrap_or_else(|| default_out(&home));
-    let (said, title) = make(&home, &opts, versions(), &out)?;
+    let (said, title) = make(&home, &opts, versions(&home), &out)?;
     print!("{said}");
     if !opts.issue {
         return Ok(());
