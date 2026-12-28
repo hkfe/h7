@@ -1,22 +1,26 @@
-//! The real Warden against plugin grants (G4): what a plugin may do to a
+//! The real Warden against plugin grants. G4: what a plugin may do to a
 //! thread is a tool of its grant, so a plugin that did not declare the
-//! service is refused at the gate, whatever its code asks for.
+//! service is refused at the gate, whatever its code asks for. G6: a
+//! plugin reads in the person's workspaces, and writes only with the
+//! consent recorded in its grant.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
 
 use bytes::Bytes;
+use h7_identity::Level;
 use h7_identity::{KeyKind, Keypair, Keyring, TrustedIssuers};
 use h7_kernel::{Address, Body, Envelope, Grant, Kind, MsgId};
 use h7_plugins_host::catalog;
 use h7_plugins_host::grant::{self, GRANT_LIFETIME};
 use h7_plugins_host::manifest::parse;
+use h7_plugins_host::workspaces::WorkspaceGrants;
 use h7_services_api::pb::common::{Call, call::Target};
-use h7_services_host::admit_call;
+use h7_services_host::{admit_call, check_requires};
 use h7_warden::{
-    Action, MemoryBudgets, NullAudit, Origin, Paths, Refusal, Request, StaticWorkspaces, Warden,
-    WardenConfig,
+    Action, MemoryBudgets, NullAudit, Origin, PathAccess, Paths, Refusal, Request,
+    StaticWorkspaces, Warden, WardenConfig,
 };
 use prost::Message;
 
@@ -24,30 +28,33 @@ const NOW_SECS: u64 = 1_000;
 const PLUGIN: &str = "h7://you/laptop/plugin/p";
 const THREAD: &str = "h7://you/laptop/thread/t1";
 
+const PROJ: &str = "ws://you/laptop/proj";
+
 struct Fx {
     warden: Warden,
-    key: Keypair,
-    _home: tempfile::TempDir,
+    key: Arc<Keypair>,
+    home: tempfile::TempDir,
 }
 
 fn fx() -> Fx {
     let home = tempfile::tempdir().unwrap();
-    let key = Keypair::from_seed(KeyKind::Node, &[7; 32]);
+    std::fs::create_dir_all(home.path().join("proj/src")).unwrap();
+    std::fs::write(home.path().join("proj/src/a.rs"), "x").unwrap();
+    std::fs::write(home.path().join("outside.txt"), "x").unwrap();
+    let key = Arc::new(Keypair::from_seed(KeyKind::Node, &[7; 32]));
     let mut issuers = TrustedIssuers::new();
     issuers.trust(key.public());
+    let mut workspaces = StaticWorkspaces::new();
+    workspaces.insert(PROJ.parse().unwrap(), home.path().join("proj"));
     let warden = Warden::new(
         issuers,
-        Keyring::open(home.path()).unwrap(),
-        Arc::new(StaticWorkspaces::new()),
+        Keyring::open(&home.path().join("keys")).unwrap(),
+        Arc::new(workspaces),
         Arc::new(MemoryBudgets::new()),
         Arc::new(NullAudit),
         WardenConfig::default(),
     );
-    Fx {
-        warden,
-        key,
-        _home: home,
-    }
+    Fx { warden, key, home }
 }
 
 /// The grant the plugin host mints for a plugin with these `[services]`.
@@ -61,10 +68,14 @@ fn grant_for(f: &Fx, services: &str) -> Grant {
 }
 
 fn call(f: &Fx, grant: &Grant, to: &str, tool: &str) -> Result<(), Refusal> {
+    call_paths(f, grant, to, tool, Paths::None)
+}
+
+fn call_paths(f: &Fx, grant: &Grant, to: &str, tool: &str, paths: Paths) -> Result<(), Refusal> {
     let (from, to): (Address, Address) = (PLUGIN.parse().unwrap(), to.parse().unwrap());
     let action = Action::Tool {
         name: tool.to_string(),
-        paths: Paths::None,
+        paths,
         web: false,
     };
     let req = Request {
@@ -165,4 +176,88 @@ fn a_plugin_grant_acts_only_on_its_owners_threads() {
     let g = grant_for(&f, "thread = { version = \"^1\" }\n");
     let refused = call(&f, &g, "h7://them/laptop/thread/t1", "thread:edit").unwrap_err();
     assert_eq!(refused.code(), "h7/grant_owner_mismatch");
+}
+
+/// The grant the pump attaches to a call into `ws://you/laptop/proj` for
+/// a plugin with these `[services]` and this write consent (G6).
+fn workspace_grant(f: &Fx, services: &str, write: bool) -> (Grant, h7_identity::Limits) {
+    let toml = format!(
+        "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+    );
+    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap()).unwrap();
+    let grants = WorkspaceGrants::new(f.key.clone(), "you", uses, 3, GRANT_LIFETIME, write);
+    let grant = grants.grant(&PROJ.parse().unwrap(), NOW_SECS).unwrap();
+    let Grant::Token(token) = &grant else {
+        panic!("no token")
+    };
+    let mut trusted = TrustedIssuers::new();
+    trusted.trust(f.key.public());
+    let limits = h7_identity::verify(token, &trusted, NOW_SECS + 1)
+        .unwrap()
+        .effective;
+    (grant, limits)
+}
+
+const FILES: &str = "h7://you/laptop/svc/files";
+const FILES_TOML: &str =
+    "files = { version = \"^1\" }\ngit = { version = \"^1\", scopes = [\"read\", \"write\"] }\n";
+
+fn read(f: &Fx, rel: &str) -> Paths {
+    Paths::Listed(vec![PathAccess::read(f.home.path().join(rel))])
+}
+
+fn write(f: &Fx, rel: &str) -> Paths {
+    Paths::Listed(vec![PathAccess::write(f.home.path().join(rel))])
+}
+
+#[test]
+fn a_plugins_own_grant_has_no_workspace_so_file_calls_are_refused() {
+    let f = fx();
+    let g = grant_for(&f, FILES_TOML);
+    let refused = call_paths(&f, &g, FILES, "files:read", read(&f, "proj/src/a.rs")).unwrap_err();
+    assert_eq!(refused.code(), "h7/no_workspace");
+}
+
+#[test]
+fn every_plugin_reads_in_the_workspace() {
+    let f = fx();
+    let (g, _) = workspace_grant(&f, FILES_TOML, false);
+    assert!(call_paths(&f, &g, FILES, "files:read", read(&f, "proj/src/a.rs")).is_ok());
+}
+
+#[test]
+fn a_write_without_consent_is_refused() {
+    let f = fx();
+    let (g, limits) = workspace_grant(&f, FILES_TOML, false);
+    let refused = call_paths(&f, &g, FILES, "files:write", write(&f, "proj/src/a.rs")).unwrap_err();
+    assert_eq!(refused.code(), "h7/read_only");
+    // A write call that lists no path (git's) is refused by the service
+    // host's check of the schema's `workspace = "write"`.
+    let info = h7_services_api::registry::method("git", "delete_branch").unwrap();
+    let refused = check_requires(&info.requires, &limits, Level::I1).unwrap_err();
+    assert_eq!(refused.code, "h7/read_only");
+}
+
+#[test]
+fn with_consent_a_plugin_writes_in_the_workspace_and_nowhere_else() {
+    let f = fx();
+    let (g, limits) = workspace_grant(&f, FILES_TOML, true);
+    assert!(call_paths(&f, &g, FILES, "files:write", write(&f, "proj/src/a.rs")).is_ok());
+    let info = h7_services_api::registry::method("git", "delete_branch").unwrap();
+    assert!(check_requires(&info.requires, &limits, Level::I1).is_ok());
+    let refused = call_paths(&f, &g, FILES, "files:write", write(&f, "outside.txt")).unwrap_err();
+    assert_eq!(refused.code(), "h7/path_outside_workspace");
+}
+
+#[test]
+fn consent_does_not_lift_a_calls_isolation_ceiling() {
+    // git.add_worktree and git.fetch (and exec.run) are for I0 callers;
+    // plugins run at I1.
+    let f = fx();
+    let (_, limits) = workspace_grant(&f, FILES_TOML, true);
+    for (service, method) in [("git", "add_worktree"), ("git", "fetch")] {
+        let info = h7_services_api::registry::method(service, method).unwrap();
+        let refused = check_requires(&info.requires, &limits, Level::I1).unwrap_err();
+        assert_eq!(refused.code, "h7/denied", "{service}.{method}");
+    }
 }

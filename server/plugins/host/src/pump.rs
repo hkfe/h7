@@ -4,11 +4,12 @@
 //! actor appends or writes it, so a stale incarnation's never lands).
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_kernel::error::SendError;
-use h7_kernel::{Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
+use h7_kernel::{Address, Body, Ctx, Envelope, Grant, Kind, Letter, MsgId};
 use h7_plugins_runtime::error::{BAD_ARGUMENT, UNAVAILABLE};
 use h7_plugins_runtime::future::Failure;
 use h7_plugins_runtime::outbox::{CallId, Outgoing};
@@ -16,13 +17,16 @@ use h7_plugins_runtime::rt::{Entry, VmHandle};
 use h7_plugins_runtime::{bridge, exports, stream};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::pb::plugin::{InvokeReply, InvokeRequest};
+use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
+use h7_warden::Refusal;
 use prost::Message;
 use tokio::sync::mpsc;
 
 use crate::actor::{Stamped, Wake};
 use crate::books::Books;
 use crate::ui::UiChange;
+use crate::workspaces::{PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg};
 
 /// What each letter the plugin sent waits for, by the letter's id.
 pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
@@ -82,6 +86,9 @@ pub(crate) struct PumpParts {
     pub inc: u64,
     /// The last panel wake's `seq` (see `Wake::Panel`).
     pub panels: u64,
+    /// The node's workspaces and this plugin's grants for them (G6).
+    pub workspaces: Arc<dyn WorkspaceFinder>,
+    pub grants: Arc<WorkspaceGrants>,
     /// The last UI wake's `seq` (see `Wake::Ui`).
     pub ui: u64,
 }
@@ -251,6 +258,51 @@ impl PumpParts {
         });
     }
 
+    /// The grant a call carries: the plugin's own, or for a call whose
+    /// schema needs a workspace, the plugin's grant for the workspace that
+    /// holds the folder the call names (G6). A call that names no folder
+    /// in a workspace keeps the plugin's own grant, which has none, so the
+    /// Warden refuses it `h7/no_workspace`. A call that needs write consent
+    /// though its schema asks for read (`threads.create`) is refused here.
+    fn call_grant(
+        &self,
+        service: &str,
+        method: &str,
+        request: &[u8],
+    ) -> Result<Option<Grant>, (&'static str, String)> {
+        let Some(info) = registry::method(service, method) else {
+            return Ok(None);
+        };
+        if matches!(info.requires.workspace, rt::Workspace::None) {
+            return Ok(None);
+        }
+        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.write() {
+            let r = Refusal::ReadOnly(format!("{service}.{method}"));
+            return Err((
+                r.code(),
+                format!(
+                    "{r}: {} may only read your workspaces; it was not allowed to change them when it was installed",
+                    self.name
+                ),
+            ));
+        }
+        let Some(folder) = folder_arg(service, method, request) else {
+            return Ok(None);
+        };
+        let Some(handle) = self.workspaces.find(Path::new(&folder)) else {
+            return Ok(None);
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.grants.grant(&handle, now).map(Some).map_err(|e| {
+            (
+                e.code(),
+                format!("{} could not get a grant for {handle}: {e}", self.name),
+            )
+        })
+    }
+
     /// A stream that never opened ends with its code.
     fn failed_stream(&self, id: CallId, code: &str, message: String) {
         let f = Failure {
@@ -289,13 +341,20 @@ impl PumpParts {
                     Ok(to) => to,
                     Err((code, why)) => return self.failed(id, code, why),
                 };
-                let l = letter(
+                let grant = match self.call_grant(service, method, &request) {
+                    Ok(g) => g,
+                    Err((code, why)) => return self.failed(id, code, why),
+                };
+                let mut l = letter(
                     &self.ctx,
                     Kind::Call,
                     to.clone(),
                     call_body(method, request),
                     None,
                 );
+                if let Some(g) = grant {
+                    l = l.with_grant(g);
+                }
                 if let Err(e) = self.send(l, Some(Waiting::Call { id, to })).await {
                     self.failed(id, code_of(&e), e.to_string());
                 }
@@ -311,13 +370,20 @@ impl PumpParts {
                     Ok(to) => to,
                     Err((code, why)) => return self.failed_stream(id, code, why),
                 };
-                let l = letter(
+                let grant = match self.call_grant(service, method, &request) {
+                    Ok(g) => g,
+                    Err((code, why)) => return self.failed_stream(id, code, why),
+                };
+                let mut l = letter(
                     &self.ctx,
                     Kind::StreamOpen,
                     to.clone(),
                     call_body(method, request),
                     None,
                 );
+                if let Some(g) = grant {
+                    l = l.with_grant(g);
+                }
                 if let Err(e) = self.send(l, Some(Waiting::Stream { id, to })).await {
                     self.failed(id, code_of(&e), e.to_string());
                 }

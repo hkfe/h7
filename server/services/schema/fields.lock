@@ -2758,6 +2758,18 @@ runs = "string"
 status = "string"
 version = "string"
 
+[messages."h7.svc.plugins.ReadOnlyReply".live]
+
+[messages."h7.svc.plugins.ReadOnlyReply".retired]
+
+[messages."h7.svc.plugins.ReadOnlyRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.ReadOnlyRequest".retired]
+
+[messages."h7.svc.plugins.ReadOnlyRequest".types]
+name = "string"
+
 [messages."h7.svc.plugins.ReloadReply".live]
 
 [messages."h7.svc.plugins.ReloadReply".retired]

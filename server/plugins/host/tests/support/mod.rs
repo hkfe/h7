@@ -16,10 +16,11 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant,
-    Kernel, KernelConfig, Kind, Letter, MsgId,
+    Kernel, KernelConfig, Kind, Letter, MsgId, WorkspaceRef,
 };
 use h7_plugins_host::actor::{Origin, PluginFactory, PluginSpec, Shared};
 use h7_plugins_host::books::{Books, PluginNotices};
+use h7_plugins_host::workspaces::WorkspaceFinder;
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::common::{Call, Event, call::Target, event};
 use h7_services_api::{registry, rt};
@@ -239,6 +240,33 @@ pub fn start(names: &[&str]) -> Fx {
 }
 
 pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx {
+    start_opts(
+        names,
+        check,
+        grant_lifetime,
+        Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
+        false,
+    )
+}
+
+/// One workspace, `ws://you/laptop/proj`, at the folder `.0` (G6).
+pub struct OneWorkspace(pub PathBuf);
+
+impl WorkspaceFinder for OneWorkspace {
+    fn find(&self, path: &Path) -> Option<WorkspaceRef> {
+        path.starts_with(&self.0)
+            .then(|| "ws://you/laptop/proj".parse().unwrap())
+    }
+}
+
+/// `start` with the node's workspaces and the plugins' write consent.
+pub fn start_opts(
+    names: &[&str],
+    check: Check,
+    grant_lifetime: Duration,
+    workspaces: Arc<dyn WorkspaceFinder>,
+    write: bool,
+) -> Fx {
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let gate: Arc<dyn Gate<Body>> = match check {
         Check::AllowAll => Arc::new(AllowAll),
@@ -269,6 +297,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
                 manifest,
                 origin: Origin::Dev,
                 tier: "unverified",
+                write,
             },
         );
     }
@@ -294,6 +323,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         life: Arc::new(|_, _, _| {}),
         about,
         grant_lifetime,
+        workspaces,
         ui: ui.clone(),
         secrets_file: None,
         settings: Arc::default(),
@@ -364,6 +394,44 @@ pub fn record(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Arc<Mutex<Vec<Vec
     let at: Address = at.parse().unwrap();
     kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
     seen
+}
+
+/// Each call a stand-in got, with the grant it came under.
+pub type Seen = Arc<Mutex<Vec<(Vec<u8>, Grant)>>>;
+
+/// Like [`record`], keeping each call's grant too.
+pub fn record_grants(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Seen {
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |ctx, letter| {
+        if letter.kind != Kind::Call {
+            return;
+        }
+        if let Body::Wire(b) = &letter.payload {
+            log.lock().unwrap().push((b.to_vec(), letter.grant.clone()));
+        }
+        let _ = ctx.reply(
+            &letter,
+            Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
+        );
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
+}
+
+/// The limits a grant carries, verified under the node key.
+pub fn limits_of(fx: &Fx, grant: &Grant) -> h7_identity::Limits {
+    let Grant::Token(token) = grant else {
+        panic!("no grant")
+    };
+    let mut trusted = TrustedIssuers::new();
+    trusted.trust(fx.shared.key.public());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    verify(token, &trusted, now).unwrap().effective
 }
 
 /// Stands in for a service that publishes `event`: answers a subscription
@@ -572,6 +640,7 @@ pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: Restar
         subs: subs.clone(),
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
+        workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
         ui: Arc::new(h7_plugins_host::ui::NoUi),
     };
     let host = PluginHost::start(&kernel, cfg).await.unwrap();
