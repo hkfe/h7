@@ -240,10 +240,7 @@ pub(crate) fn read_bytes(path: &Path, max: usize) -> io::Result<Option<Zeroizing
     let mut bytes = Zeroizing::new(Vec::with_capacity(cap));
     file.take(limit).read_to_end(&mut bytes)?;
     if bytes.len() > max {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("larger than {max} bytes"),
-        ));
+        return Err(io::ErrorKind::FileTooLarge.into());
     }
     Ok(Some(bytes))
 }
