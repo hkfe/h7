@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 /// The real manifest of one of this build's backends.
 pub fn manifest(id: &str) -> BackendManifest {
-    engines(Arc::new(h7_warden::Vault::new()))
+    engines(Arc::new(h7_warden::Vault::new()), None)
         .unwrap()
         .iter()
         .find(|e| e.manifest().backend.id == id)

@@ -464,14 +464,14 @@ MAX_COMPARE_FILES = 300
 
 KEYS = [
     "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
-    "upload", "coverage", "windows", "macos", "python_windows", "sync", "draft",
+    "upload", "coverage", "windows", "macos", "python_windows", "sync", "draft", "build_all",
 ]
 
 # Not jobs: which systems some jobs' matrices include (the legs above).
 LEGS = ["windows", "macos", "python_windows"]
 
 # Not jobs either: plan keys that say something about the whole run.
-FLAGS = ["sync", "draft"]
+FLAGS = ["sync", "draft", "build_all"]
 
 # What a draft pull request runs: the lints (seconds, no build).
 DRAFT_KEYS = ["actionlint", "apis"]
@@ -484,22 +484,27 @@ WINDOWS_JOBS = ["rust"]
 # (check-workflow). Any job with a macos-latest leg must read `macos`.
 PYTHON_WINDOWS_JOBS = ["python"]
 
-# Gate: which plan key says each job must run. Jobs not listed here
-# (changes, report) must always succeed or be skipped.
+# Gate: which plan keys say each job must run (any of them). Jobs not
+# listed here (changes) must always succeed or be skipped. Some plan keys
+# are steps of a job rather than jobs: `tui` and `sdk` of `ts`, and
+# `actionlint`, `apis` and `luau` of `lint`, which runs on every run but
+# the unlabelled sync (ALWAYS_JOBS).
 JOB_KEYS = {
-    "rust": "rust",
-    "tui": "tui",
-    "sdk": "sdk",
-    "desktop": "desktop",
-    "python": "python",
-    "index": "index",
-    "luau": "luau",
-    "plugins": "plugins",
-    "apis": "apis",
-    "actionlint": "actionlint",
-    "build": "build",
-    "coverage": "coverage",
+    "rust": ("rust",),
+    "ts": ("tui", "sdk"),
+    "desktop": ("desktop",),
+    "python": ("python",),
+    "index": ("index",),
+    "plugins": ("plugins",),
+    "build": ("build",),
+    "coverage": ("coverage",),
 }
+
+# Jobs that run on every run except the unlabelled sync pull request.
+ALWAYS_JOBS = ["lint"]
+
+# Plan keys that are steps of a job: each must be read in that job.
+STEP_KEYS = {"lint": ["actionlint", "apis", "luau"], "ts": ["tui", "sdk"]}
 
 
 def matches(path, patterns):
@@ -607,6 +612,14 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     # pull requests' runners.
     nightly_push = push and ref in DIFF_REFS
     result["build"] = (full and not nightly_push) or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
+    # Every target (six, two of them macOS) except on an ordinary pull
+    # request, which builds one Linux and one Windows target: the others
+    # build on every push and nightly. `build` and `preview` labels, full
+    # runs and release pull requests build all six.
+    result["build_all"] = result["build"] and (
+        event != "pull_request" or full or bool(labels & {"build", "preview"}) or base == "master"
+        or head.startswith("release/")
+    )
     # Archives are uploaded except on pull requests, where `preview` asks
     # for them (h7 update --pr N fetches them).
     result["upload"] = result["build"] and (event != "pull_request" or "preview" in labels)
@@ -676,8 +689,10 @@ def gate(needs):
         if result in ("failure", "cancelled"):
             problems.append(f"{job}: {result}")
         elif result == "skipped":
-            key = JOB_KEYS.get(job)
-            if key and outputs.get(key) == "true":
+            keys = JOB_KEYS.get(job, ())
+            if any(outputs.get(key) == "true" for key in keys) or (
+                job in ALWAYS_JOBS and outputs.get("sync") != "true"
+            ):
                 problems.append(f"{job}: skipped, but the plan says it should run")
         elif result != "success":
             problems.append(f"{job}: {result}")
@@ -752,7 +767,7 @@ def check_workflow(text):
     jobs = workflow_jobs(text)
     problems = []
     gate_needs = job_needs(jobs.get("ci", []))
-    for job in JOB_KEYS:
+    for job in list(JOB_KEYS) + ALWAYS_JOBS:
         if job not in jobs:
             problems.append(f"{job}: in JOB_KEYS but not a job of the workflow")
         elif job not in gate_needs:
@@ -764,6 +779,11 @@ def check_workflow(text):
     for job, lines in jobs.items():
         if any("macos-latest" in line for line in lines) and not any("needs.changes.outputs.macos" in line for line in lines):
             problems.append(f"{job}: has a macos-latest leg but does not read needs.changes.outputs.macos")
+    for job, keys in STEP_KEYS.items():
+        lines = jobs.get(job, [])
+        for key in keys:
+            if not any(f"needs.changes.outputs.{key} " in line for line in lines):
+                problems.append(f"{job}: does not read needs.changes.outputs.{key} for its {key} steps")
     for job in WINDOWS_JOBS:
         lines = jobs.get(job, [])
         if not any("needs.changes.outputs.windows" in line for line in lines):

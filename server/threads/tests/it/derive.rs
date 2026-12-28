@@ -172,6 +172,63 @@ fn an_agent_uses_name_and_turns_add_tokens() {
     );
 }
 
+fn turn_ended(context_tokens: u64, context_window: u64, cost_usd: Option<f64>) -> Vec<u8> {
+    let ended = json!({"record": "event", "type": "turn_ended", "status": "completed",
+        "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0, "raw": null},
+        "context_tokens": context_tokens, "context_window": context_window, "cost_usd": cost_usd, "duration_ms": 1});
+    serde_json::to_vec(&ended).unwrap()
+}
+
+#[test]
+fn a_threads_turn_end_sets_its_context_and_adds_its_cost() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let at = "h7://you/laptop/thread/1";
+    let t = a(at);
+    // (context, window, cost) -> (context_tokens, context_window, cost added in micro-dollars)
+    let cases = [
+        (
+            (46_000, 200_000, Some(0.38)),
+            (Some(46_000), Some(200_000), Some(380_000)),
+        ),
+        // No window reported: the last one known stays; no cost adds none.
+        ((12_000, 0, None), (Some(12_000), None, None)),
+        // A cost that is not a real amount adds none.
+        ((1, 100, Some(f64::NAN)), (Some(1), Some(100), None)),
+        ((1, 100, Some(-1.0)), (Some(1), Some(100), None)),
+    ];
+    for ((used, window, cost), (want_used, want_window, want_cost)) in cases {
+        let m = run(&d, &t, backend::TURN_ENDED, turn_ended(used, window, cost));
+        let u64_of = |p: &str| match get(&m, at, p) {
+            Some(Value::U64(n)) => Some(*n),
+            _ => None,
+        };
+        let added = match get(&m, at, "cost_micro_usd") {
+            Some(Value::I64(n)) => Some(*n),
+            _ => None,
+        };
+        assert_eq!(
+            (u64_of("context_tokens"), u64_of("context_window"), added),
+            (want_used, want_window, want_cost),
+            "{used} {window} {cost:?}"
+        );
+    }
+}
+
+#[test]
+fn an_agents_turn_end_sets_no_context_or_cost() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let at = "h7://you/laptop/thread/1/agent/2";
+    let m = run(
+        &d,
+        &a(at),
+        backend::TURN_ENDED,
+        turn_ended(5, 10, Some(1.0)),
+    );
+    for prop in ["context_tokens", "context_window", "cost_micro_usd"] {
+        assert_eq!(get(&m, at, prop), None, "{prop} is a Thread prop only");
+    }
+}
+
 #[test]
 fn children_named_in_the_parents_log_show() {
     let d = ThreadDeriver::new(Arc::new(JsonFacts));
