@@ -1,0 +1,29 @@
+//! The integration tests of h7-plugins-host, linked as one test binary: each
+//! module is a former `tests/<name>.rs` file (one link per crate, not
+//! one per file). nextest still runs every test in its own process.
+//! Add a new test file here as a module, never as a new tests/*.rs
+//! (devtools/test-rules/check.py fails on one).
+
+#[path = "../registry/mod.rs"]
+mod registry;
+#[path = "../support/mod.rs"]
+mod support;
+
+mod actor;
+mod catalog;
+mod derive;
+mod grant;
+mod host;
+mod install;
+mod language;
+mod listing;
+mod manifest_behaviour;
+mod manifest_check;
+mod manifest_fixtures;
+mod manifest_gen_services;
+mod manifest_runs;
+mod manifest_schema3;
+mod manifest_services;
+mod manifest_types_gen;
+mod packages_verify;
+mod service;

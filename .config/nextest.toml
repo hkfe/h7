@@ -86,5 +86,6 @@ filter = """
   | test(/^hub::tests::records_of_(thousands|many)_of_full_queues/)
   | test(/^git_hooks::tests::/)
   | test(=json::tests::a_shared_table_that_expands_too_far_fails)
+  | (package(h7-plugins-runtime) & binary(it) & test(/^outbox::/))
 """
 

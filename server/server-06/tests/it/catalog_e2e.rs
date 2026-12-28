@@ -6,7 +6,7 @@
 //! providers, models with their efforts, commands. Needs Bun: the nightly
 //! deep suite provides it (`H7_SDK_BUN`), else `bun` on PATH.
 
-mod support;
+use crate::support;
 
 use std::process::Stdio;
 use std::sync::Arc;

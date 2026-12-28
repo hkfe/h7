@@ -3,8 +3,7 @@
 //! The `plugins` service at `svc/plugins` (Plan 10 Task 16): calls, the
 //! install prompt, and event triggers through a subscription.
 
-mod registry;
-mod support;
+use crate::support;
 
 use h7_kernel::Address;
 use h7_kernel::budget::RestartPolicy;

@@ -484,7 +484,7 @@ fn harness(lua: &Lua) -> mlua::Result<()> {
 
 #[test]
 fn the_luau_spec_passes() {
-    let source = include_str!("specs/signal.spec.luau");
+    let source = include_str!("../specs/signal.spec.luau");
     let mut vm = Vm::new("spec", VmConfig::default()).unwrap();
     vm.run(Entry::Load, harness).unwrap();
     vm.exec(Entry::Load, "signal.spec.luau", source).unwrap();

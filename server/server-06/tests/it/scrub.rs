@@ -46,7 +46,7 @@ impl Case {
 
 #[test]
 fn every_case_is_scrubbed_as_listed() {
-    let cases: Cases = toml::from_str(include_str!("scrub/cases.toml")).unwrap();
+    let cases: Cases = toml::from_str(include_str!("../scrub/cases.toml")).unwrap();
     assert!(cases.case.len() >= 40);
     let s = Scrubber::new().unwrap();
     for case in cases.case {

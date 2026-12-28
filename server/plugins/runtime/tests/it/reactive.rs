@@ -1002,7 +1002,7 @@ idle = flush_fn
 
 #[test]
 fn the_luau_spec_passes() {
-    let source = include_str!("specs/reactive.spec.luau");
+    let source = include_str!("../specs/reactive.spec.luau");
     let mut vm = Vm::new("spec", VmConfig::default()).unwrap();
     vm.run(Entry::Load, |lua| {
         let idle: Function = lua.create_function(|lua, ()| {

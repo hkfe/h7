@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod warden_support;
+use crate::warden_support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

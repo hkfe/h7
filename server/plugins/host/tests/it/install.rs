@@ -12,7 +12,7 @@ use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::lockfile;
 use semver::{Version, VersionReq};
 
-mod registry;
+use crate::registry;
 
 struct Yes(AtomicUsize, bool);
 

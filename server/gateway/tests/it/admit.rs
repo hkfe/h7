@@ -5,7 +5,7 @@
 //! WebSocket bridge, and the per-client grant templates that
 //! `install_templates` puts on Task 12's `ClientGrants`.
 
-mod warden_support;
+use crate::warden_support;
 
 use std::path::{Path, PathBuf};
 
