@@ -1273,7 +1273,7 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The backend's last usage report said its plan limit is hit, so a helper call was refused before any CLI ran. It runs again once the reset time named in the report passes (five hours after the report when none was named).",
     },
     ErrorSpec {
-        code: Code::new("h7/helper_failed"),
+        code: Code::new("h7/backend_helper_failed"),
         title: "A helper call gave no answer",
         next: "read the cause; check that the backend's CLI works (h7 doctor), then try again",
         doc: "A helper call (a short one-off model call for a plugin, such as a title) started the backend's CLI headless, but it timed out, failed or printed nothing H7 can read.",
