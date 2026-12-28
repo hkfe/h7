@@ -471,6 +471,7 @@ test("notice.clear with no notice the server can clear clears nothing", async ()
   await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
   expect(await server.request({ type: "notice.clear" })).toEqual({ cleared: false })
   expect(calls).toEqual([])
+})
 
 const queuedMessage = (id: string, rev: bigint, text: string, images = 0) => toBinary(QueuedMessageSchema, create(QueuedMessageSchema, { id, rev, text, images }))
 
