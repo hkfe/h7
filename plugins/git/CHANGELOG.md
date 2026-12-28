@@ -1,5 +1,9 @@
 # git
 
+## 0.7.1
+
+- Specs only: a run H7 will not make is no longer expected to show as a Warden refusal; with first-use consent (#1749) it can fail before the Warden sees it. No change in behaviour.
+
 ## 0.7.0
 
 - The PR follower is back, off by default (`follow_pr`, `auto_send`). It reads the branch from `gh pr view` (no Git call), keeps what each thread has seen in the plugin's store, and puts its report on a chip through the thread's `attach_context`.
