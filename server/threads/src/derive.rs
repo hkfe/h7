@@ -19,17 +19,20 @@ use crate::msg::ThreadKind;
 
 /// The rules number of both derivers; bump it when what they derive changes.
 /// 2: the backend records as the server stores them (`thread.<record>`).
-/// 3: a Thread's context and cost (`context_tokens`, `context_window`,
+/// 3: `thread.renamed` sets the title, `thread.pinned` sets `pinned`.
+/// 4: a Thread's context and cost (`context_tokens`, `context_window`,
 /// `cost_micro_usd`) from its turn ends.
-pub const RULES: u32 = 3;
+pub const RULES: u32 = 4;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them.
-pub const THREAD_KINDS: [&str; 35] = [
+pub const THREAD_KINDS: [&str; 37] = [
     thread::CREATED,
     thread::TITLED,
+    thread::RENAMED,
+    thread::PINNED,
     thread::TIER,
     thread::RULE_ADDED,
     thread::CHILD_SPAWNED,
@@ -249,6 +252,17 @@ impl Deriver for ThreadDeriver {
             thread::TITLED => {
                 let e = pb::thread::TitledEvent::decode(bytes).map_err(|e| bad(kind, e))?;
                 tx.set(me, name_prop(me), e.title);
+            }
+            thread::RENAMED => {
+                let e = pb::thread::RenamedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                tx.set(me, name_prop(me), e.title);
+            }
+            thread::PINNED => {
+                let e = pb::thread::PinnedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has `pinned` (tree.toml).
+                if is_thread {
+                    tx.set(me, "pinned", Value::Bool(e.pinned));
+                }
             }
             thread::TIER => {
                 let e = pb::thread::TierEvent::decode(bytes).map_err(|e| bad(kind, e))?;

@@ -432,6 +432,16 @@ impl<'a> Lints<'a> {
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
         let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
+        // A 0.6 schema service the 0.5 vocabulary does not know (Notices,
+        // say): declared, it is used; its members are the generated
+        // tables', which this check does not know.
+        if declared.is_none()
+            && let Some(def) = crate::catalog::by_name(name)
+            && self.m.services.contains_key(def.key)
+        {
+            self.used.insert(def.key);
+            return;
+        }
         let Some(def) = declared else {
             let message = match services::by_name(name) {
                 Some(d) => format!(

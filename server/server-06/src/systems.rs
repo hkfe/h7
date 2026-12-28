@@ -267,10 +267,10 @@ pub fn with_services(booted: &Booted) -> (Vec<Arc<dyn System>>, Arc<services::Se
     let services = Arc::new(services::ServicesSystem::new());
     let subs = services.subs();
     let all = vec![
-        Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
+        Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
         services.clone(),
         Arc::new(threads::ThreadsSystem::new(booted, Some(services.clone()))),
-        Arc::new(plugins::PluginsSystem::new(booted, subs)),
+        Arc::new(plugins::PluginsSystem::new(booted, subs).with_catalog(services.clone())),
     ];
     (all, services)
 }

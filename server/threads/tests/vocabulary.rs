@@ -309,6 +309,66 @@ async fn the_hook_runs_after_each_successful_append_only() {
     );
 }
 
+/// Records `entry` calls; wants them only when `want` is set.
+#[derive(Default)]
+struct Entries {
+    want: bool,
+    seen: Mutex<Vec<(Address, ChainHead, ChainHead, String)>>,
+}
+
+impl AppendHook for Entries {
+    fn appended(&self, _thread: &Address) {}
+    fn wants_entry(&self, _log: &Address) -> bool {
+        self.want
+    }
+    fn entry(&self, thread: &Address, from: ChainHead, at: ChainHead, kind: &str) {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((thread.clone(), from, at, kind.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn the_hook_hears_each_entry_with_the_head_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = h7_store::store::Store::open(h7_store::StoreConfig::new(dir.path())).unwrap();
+    let logs = opened.logs().clone();
+    let hook = Arc::new(Entries {
+        want: true,
+        ..Entries::default()
+    });
+    let store = NotifyingStore::new(Arc::new(logs), hook.clone());
+    let t = a("h7://t/n/thread/1");
+    let mut heads = vec![ChainHead::genesis(&t)];
+    for kind in ["thread.turn_started", "thread.turn_ended"] {
+        let e = NewEntry::new(t.clone(), kind, Bytes::from_static(b"x"));
+        heads.push(store.append(&t, &e).await.unwrap());
+    }
+    assert_eq!(
+        *hook.seen.lock().unwrap(),
+        vec![
+            (
+                t.clone(),
+                heads[0],
+                heads[1],
+                "thread.turn_started".to_owned()
+            ),
+            (t, heads[1], heads[2], "thread.turn_ended".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_hook_that_wants_no_entries_hears_none() {
+    let hook = Arc::new(Entries::default());
+    let store = NotifyingStore::new(Arc::new(Store::default()), hook.clone());
+    let t = a("h7://t/n/thread/1");
+    let e = NewEntry::new(t.clone(), "thread.text", Bytes::from_static(b"x"));
+    store.append(&t, &e).await.unwrap();
+    assert!(hook.seen.lock().unwrap().is_empty());
+}
+
 #[test]
 fn errors_carry_codes_and_next_steps() {
     let t = a("h7://t/n/thread/1");

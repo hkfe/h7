@@ -3155,6 +3155,7 @@ backend = 2
 background = 11
 chain = 12
 cwd = 4
+fork_session = 14
 forked_from = 7
 from_seq = 8
 kind = 9
@@ -3172,6 +3173,7 @@ backend = "string"
 background = "bool?"
 chain = "list<bytes>"
 cwd = "string"
+fork_session = "string?"
 forked_from = "address?"
 from_seq = "u64?"
 kind = "string?"
@@ -3590,6 +3592,16 @@ text = 1
 [messages."h7.svc.thread.ThinkingEvent".types]
 text = "string"
 
+[messages."h7.svc.thread.ThreadCannotForkDetails".live]
+thread = 1
+why = 2
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".retired]
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".types]
+thread = "string"
+why = "string"
+
 [messages."h7.svc.thread.ThreadClosedDetails".live]
 thread = 1
 
@@ -3711,6 +3723,22 @@ text = 1
 [messages."h7.svc.thread.UserMessageEvent".types]
 images = "u32"
 text = "string"
+
+[messages."h7.svc.threads.AppendedEvent".live]
+from_hash = 5
+from_seq = 4
+kind = 3
+seq = 2
+thread = 1
+
+[messages."h7.svc.threads.AppendedEvent".retired]
+
+[messages."h7.svc.threads.AppendedEvent".types]
+from_hash = "bytes"
+from_seq = "u64"
+kind = "string"
+seq = "u64"
+thread = "address"
 
 [messages."h7.svc.threads.CreateReply".live]
 thread = 1
@@ -4230,12 +4258,10 @@ status = "string"
 
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
-context_tokens = 11
-context_window = 12
-cost_micro_usd = 13
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 session_id = 8
 status = 2
 tier = 9
@@ -4247,12 +4273,10 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".types]
 backend = "string"
-context_tokens = "u64?"
-context_window = "u64?"
-cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 session_id = "string"
 status = "string"
 tier = "string?"
@@ -4262,12 +4286,10 @@ updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
 backend = 6
-context_tokens = 11
-context_window = 12
-cost_micro_usd = 13
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 status = 2
 tier = 9
 title = 1
@@ -4278,12 +4300,10 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".types]
 backend = "string"
-context_tokens = "u64?"
-context_window = "u64?"
-cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 status = "string"
 tier = "string?"
 title = "string"

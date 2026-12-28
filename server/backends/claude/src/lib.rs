@@ -6,6 +6,7 @@ mod backend;
 mod catalog;
 pub mod cost;
 mod driver;
+pub mod helper;
 pub mod history;
 pub mod keyed;
 pub mod limits;
