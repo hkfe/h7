@@ -6,8 +6,8 @@ name: CI
 # fake Discord pipe; nothing here runs the real `claude`.
 #
 # Only what a change needs runs: the `changes` job reads the pull request's
-# paths, or for a push to staging or v2 the paths changed since the branch's
-# last green run (the compare API), and .github/scripts/changes.py plans the
+# paths, or for a push to staging, core-0.6 or v2 the paths changed since
+# the branch's last green run (the compare API), and .github/scripts/changes.py plans the
 # jobs. A push it cannot diff (a new branch, a force push, 300 files or
 # more), pushes to master, the merge queue, workflow_dispatch (how the
 # release workflows start CI on release/ and back-merge/ branches) and the
@@ -15,12 +15,16 @@ name: CI
 # require: it passes when every job that had to run passed (a job skipped as
 # irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
 #
+# A pull request runs `rust` on Linux only (unless labelled `ci:windows`,
+# `ci:macos` or `ci:full`, or a release one); each push to staging,
+# core-0.6, master or v2 runs Windows and macOS too, right after the merge.
+#
 # Release and back-merge branches are pushed with GITHUB_TOKEN, which starts
 # no pull_request runs, so the release workflows start this one with
 # `gh workflow run` (workflow_dispatch).
 on:
   push:
-    branches: [staging, master, v2]
+    branches: [staging, core-0.6, master, v2]
   # Every base branch, v2 included (0.5.0 work, decision D8).
   pull_request:
   merge_group:
@@ -70,6 +74,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
       coverage: ${{ steps.plan.outputs.coverage }}
+      windows: ${{ steps.plan.outputs.windows }}
       macos: ${{ steps.plan.outputs.macos }}
       python_windows: ${{ steps.plan.outputs.python_windows }}
       rust_packages: ${{ steps.packages.outputs.packages }}
@@ -92,14 +97,14 @@ jobs:
           gh api --paginate "repos/$REPO/pulls/$PR/files" > "$RUNNER_TEMP/files.json"
           jq -r '.[] | .filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
           # The diff's hunks, and the files it sends none for (too large):
-          # whether the change touches platform code (the macOS legs).
+          # whether the change touches platform code (a notice in the plan).
           jq -r '.[] | .patch // empty' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
           jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           # Read now, not from the event: a re-run sees labels added since.
           gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
           echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
-      # A push to staging or v2: the files changed since the branch's last
-      # green CI run, in the pull request's shape. Usually that is the push's
+      # A push to staging, core-0.6 or v2: the files changed since the
+      # branch's last green CI run, in the pull request's shape. Usually that is the push's
       # own diff (`before`), but a waiting run that a newer push replaced
       # (concurrency, above) and a red run checked nothing for good, so
       # their changes are planned again. The compare API lists at most 300
@@ -109,7 +114,7 @@ jobs:
       # labels.
       - name: Changed files (push)
         id: push
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -219,9 +224,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: releases ship for it (build.yml). On a pull request only
-        # when the plan says it can differ there (`macos`, changes.py).
-        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
+        # Linux always. Windows (`windows`) and macOS (`macos`, releases
+        # ship for it) on pushes and full runs, and on a pull request only
+        # when it is a release one or labelled (changes.py, "The legs").
+        os: >-
+          ${{ fromJSON(format('["ubuntu-latest"{0}{1}]',
+          needs.changes.outputs.windows == 'true' && ',"windows-latest"' || '',
+          needs.changes.outputs.macos == 'true' && ',"macos-latest"' || '')) }}
     runs-on: ${{ matrix.os }}
     # A full run (`all`: any change to the root Cargo.toml or Cargo.lock,
     # such as a new workspace member) takes 40 to 45 minutes on Windows:
@@ -242,12 +251,13 @@ jobs:
           echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
           echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
       # The pinned toolchain and one cache per OS, shared with desktop
-      # and index (same key), saved only from staging and v2:
-      # pull request caches would evict it and no other branch could use
-      # them. A pull request restores its base branch's.
+      # and index (same key), saved only from pushes to staging, core-0.6
+      # and v2: pull request caches would evict them (the account has 10
+      # GB) and no other branch could use them. A pull request restores
+      # its base branch's (core-0.6's own, not staging's 0.5 dependencies).
       - uses: ./.github/actions/rust
         with:
-          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
+          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2' }}
       - run: cargo fmt --all -- --check
       # Workspace-wide on Linux, where it is cheap. On Windows and macOS
       # (several minutes there) only the affected packages, unless all are.
@@ -313,7 +323,7 @@ jobs:
       # those dependencies are compiled here once and cached rather than
       # in each of those jobs.
       - name: Dependencies of the other jobs, for the cache
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2') }}
         shell: bash
         run: |
           cargo build --locked -p fake-claude
@@ -487,13 +497,13 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: ${{ runner.os == 'Linux' && format('rust-{0}', matrix.os) || 'rust' }}
-          save-if: ${{ runner.os == 'Linux' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
+          save-if: ${{ runner.os == 'Linux' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2') }}
       # The Rust core's own workspace, which no other job builds.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop-${{ matrix.os }}
           workspaces: clients/desktop/src-tauri -> target
-          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
+          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22

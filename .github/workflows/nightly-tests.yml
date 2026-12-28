@@ -268,11 +268,14 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: dtolnay/rust-toolchain@nightly
+      # Saved by the nightly only: a pull request's copy (about 900 MB)
+      # would evict the branches' caches and no other run could use it.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             . -> target
             devtools/fuzz -> target
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
