@@ -23,6 +23,7 @@ mod index;
 mod kernel_contract;
 mod log;
 mod model_blob;
+mod model_catchup;
 mod model_log;
 mod prop_catchup;
 mod prop_hash;
