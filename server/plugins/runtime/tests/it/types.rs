@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use h7_plugins_runtime::bridge::ADDRESSED;
 use h7_plugins_runtime::types::{CORE_D_LUAU, GLOBAL_D_LUAU, NET_D_LUAU, SECRETS_D_LUAU};
 
 #[test]
@@ -19,18 +20,46 @@ fn global_has_every_generated_get_service_overload() {
         .iter()
         .find(|f| f.path == "luau/Global.d.luau")
         .unwrap();
-    let missing: Vec<&str> = global
+    let missing: Vec<String> = global
         .contents
         .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("function GetService(") && !l.contains("\"Plugin\""))
-        .filter(|l| !GLOBAL_D_LUAU.contains(*l))
+        .map(addressed)
+        .filter(|l| !GLOBAL_D_LUAU.contains(l.as_str()))
         .collect();
     assert!(
         missing.is_empty(),
         "copy these into server/plugins/runtime/types/Global.d.luau:\n{}",
         missing.join("\n")
     );
+}
+
+/// The overload as Global.d.luau writes it: a service reached at one
+/// actor's address (`bridge::ADDRESSED`) gives `<Name>At`, whose `At`
+/// returns the generated table.
+fn addressed(line: &str) -> String {
+    for (name, _) in ADDRESSED {
+        let generated = format!("function GetService(self, name: \"{name}\"): {name}");
+        if line == generated {
+            return format!("{generated}At");
+        }
+    }
+    line.to_string()
+}
+
+#[test]
+fn an_addressed_service_has_its_at_type() {
+    for (name, _) in ADDRESSED {
+        assert!(
+            GLOBAL_D_LUAU.contains(&format!("declare extern type {name}At with")),
+            "{name}"
+        );
+        assert!(
+            GLOBAL_D_LUAU.contains(&format!("function At(self, address: string): {name}")),
+            "{name}"
+        );
+    }
 }
 
 fn generated(name: &str) -> String {
@@ -75,8 +104,14 @@ fn the_plugin_net_request_is_the_generated_one_without_secret_headers() {
 }
 
 #[test]
-fn the_plugin_secrets_declares_get_and_core_declares_secret() {
+fn the_plugin_secrets_declares_get_redact_and_names_in_and_core_declares_secret() {
     assert!(SECRETS_D_LUAU.contains("function Get(self, key: string): Secret?"));
+    // The redaction the runtime puts on every plugin's Secrets (scrub.rs).
+    assert!(
+        SECRETS_D_LUAU
+            .contains("function Redact(self, text: string, extraNames: { string }?): string")
+    );
+    assert!(SECRETS_D_LUAU.contains("function NamesIn(self, text: string): { string }"));
     assert!(CORE_D_LUAU.contains("declare extern type Secret with"));
     assert!(CORE_D_LUAU.contains("function Format(self, pattern: string): Secret"));
     // The plugin's h7:GetService gives these tables.

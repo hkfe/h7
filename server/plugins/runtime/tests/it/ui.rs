@@ -10,7 +10,7 @@ use h7_plugins_runtime::future;
 use h7_plugins_runtime::outbox::{AccentOut, MountOut, Outbox, Outgoing};
 use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 use h7_plugins_runtime::ui::{self, Acted};
-use h7_services_api::pb::plugins::{AccentKind, UiComponent, UiNode, UiShow, UiSlot};
+use h7_services_api::pb::plugins::{AccentKind, UiComponent, UiMotion, UiNode, UiShow, UiSlot};
 
 type Rx = tokio::sync::mpsc::Receiver<Outgoing>;
 
@@ -107,7 +107,7 @@ fn act(vm: &mut Vm, mount: &str, path: &str, kind: &str, value: &str) -> Acted {
         value.to_string(),
     );
     vm.run(Entry::Event, move |lua| {
-        ui::act(lua, &mount, &path, &kind, &value)
+        ui::act(lua, &mount, &path, &kind, &value, None)
     })
     .unwrap()
 }
@@ -378,9 +378,107 @@ fn a_refused_tree_names_the_node_and_field_and_keeps_the_last_good_one() {
         assert!(err.contains("h7/bad_argument"), "{src}: {err}");
         assert!(err.contains(names), "{src}: {err} names {names}");
         assert!(err.contains("UI:Mount \"m\""), "{src}: {err}");
+        // Clients get the last good tree again, with the problem.
+        let got = mounts(&mut rx);
+        let [(_, Some(m))] = got.as_slice() else {
+            panic!("{src}: {got:?}")
+        };
+        assert_eq!(m.nodes[0].text, "good", "{src}: the last good tree stays");
         assert!(
-            mounts(&mut rx).is_empty(),
-            "{src}: the last good tree stays"
+            m.problem.starts_with("h7/bad_argument"),
+            "{src}: {}",
+            m.problem
+        );
+        assert!(m.problem.contains(names), "{src}: {}", m.problem);
+    }
+}
+
+#[test]
+fn a_mount_whose_first_draw_fails_goes_out_with_no_tree_and_the_problem() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"UI:Mount({ Id = "m", Slot = "sidebar", Render = function() return UI.Text({ Text = "x", Tone = "red" }) end })"#,
+    );
+    assert!(flush(&mut vm).is_err());
+    let got = mounts(&mut rx);
+    let [(_, Some(m))] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    assert!(m.nodes.is_empty());
+    assert_eq!(m.slot, UiSlot::Sidebar);
+    assert!(m.problem.contains("Tone"), "{}", m.problem);
+    assert!(m.problem.len() <= ui::MAX_PROBLEM);
+}
+
+#[test]
+fn the_same_problem_again_is_not_sent_and_the_next_good_draw_clears_it() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        Bad = h7.Root:Value(true)
+        UI:Mount({ Id = "m", Slot = "sidebar", Render = function()
+            return UI.Text({ Text = "x", Tone = if Bad:Get() then "red" else "ok" })
+        end })
+    "#,
+    );
+    assert!(flush(&mut vm).is_err());
+    assert_eq!(mounts(&mut rx).len(), 1);
+    load(
+        &mut vm,
+        r#"UI:Mount({ Id = "m", Slot = "sidebar", Render = function()
+            return UI.Text({ Text = "x", Tone = if Bad:Get() then "red" else "ok" })
+        end })"#,
+    );
+    assert!(flush(&mut vm).is_err());
+    assert!(
+        mounts(&mut rx).is_empty(),
+        "the same problem is not sent again"
+    );
+    vm.run(Entry::Event, |lua| lua.load("Bad:Set(false)").exec())
+        .unwrap();
+    assert_eq!(flush(&mut vm).unwrap(), 1);
+    let got = mounts(&mut rx);
+    let m = got[0].1.as_ref().unwrap();
+    assert_eq!((m.nodes[0].tone.as_str(), m.problem.as_str()), ("ok", ""));
+}
+
+#[test]
+fn text_and_badge_take_a_motion_preset() {
+    let (mut vm, mut rx) = vm();
+    for (motion, want) in [
+        ("spin", UiMotion::Spin),
+        ("pulse", UiMotion::Pulse),
+        ("sweep", UiMotion::Sweep),
+        ("twinkle", UiMotion::Twinkle),
+    ] {
+        let nodes = draw(
+            &mut vm,
+            &mut rx,
+            &format!(
+                r#"UI.Row({{ Children = {{ UI.Text({{ Text = "a", Motion = "{motion}" }}), UI.Badge({{ Text = "b", Motion = "{motion}" }}) }} }})"#
+            ),
+        );
+        assert_eq!(nodes[1].motion, Some(want as i32), "{motion}");
+        assert_eq!(nodes[2].motion, Some(want as i32), "{motion}");
+    }
+    let still = draw(&mut vm, &mut rx, r#"UI.Text({ Text = "a" })"#);
+    assert_eq!(still[0].motion, None);
+    for src in [
+        r#"UI.Text({ Text = "a", Motion = "bounce" })"#,
+        r#"UI.Button({ Text = "a", Motion = "spin" })"#,
+    ] {
+        load(
+            &mut vm,
+            &format!(
+                r#"UI:Mount({{ Id = "m", Slot = "sidebar", Render = function() return {src} end }})"#
+            ),
+        );
+        let err = flush(&mut vm).unwrap_err().to_string();
+        assert!(
+            err.contains("h7/bad_argument") && err.contains("Motion"),
+            "{src}: {err}"
         );
     }
 }
@@ -536,6 +634,8 @@ fn a_mount_spec_that_does_not_fit_its_slot_is_a_bad_argument() {
         r#"{ Id = "x", Slot = "card", Target = "thread/1", Render = R }"#,
         r#"{ Id = "x", Slot = "decoration", Target = "h7://you/laptop/thread/1", Render = R }"#,
         r#"{ Id = "x", Slot = "status", At = 3, Render = R }"#,
+        r#"{ Id = "x", Slot = "status", Target = "thread/1", Render = R }"#,
+        r#"{ Id = "x", Slot = "sidebar", Target = "h7://you/laptop/thread/1", Render = R }"#,
         r#"{ Id = "x", Slot = "status", Place = "status", Render = R }"#,
         r#"{ Id = "x", Slot = "status", Order = 0/0, Render = R }"#,
     ] {
@@ -564,6 +664,28 @@ fn a_thread_mount_carries_its_target_and_entry() {
     );
     let s = got[1].1.as_ref().unwrap();
     assert_eq!((s.slot, s.show), (UiSlot::Screen, UiShow::Idle));
+}
+
+#[test]
+fn a_status_mount_may_name_its_thread() {
+    let (mut vm, mut rx) = vm();
+    load(
+        &mut vm,
+        r#"
+        UI:Mount({ Id = "b", Slot = "status", Target = "h7://you/laptop/thread/1",
+            Render = function() return UI.Badge({ Text = "main" }) end })
+        UI:Mount({ Id = "all", Slot = "status",
+            Render = function() return UI.Badge({ Text = "any" }) end })
+    "#,
+    );
+    flush(&mut vm).unwrap();
+    let got = mounts(&mut rx);
+    let mut targets: Vec<(&str, &str)> = got
+        .iter()
+        .map(|(id, m)| (id.as_str(), m.as_ref().unwrap().target.as_str()))
+        .collect();
+    targets.sort();
+    assert_eq!(targets, [("all", ""), ("b", "h7://you/laptop/thread/1")]);
 }
 
 #[test]
@@ -814,9 +936,14 @@ fn a_failing_render_keeps_its_last_tree_while_the_others_draw() {
     let err = flush(&mut vm).unwrap_err().to_string();
     assert!(err.contains("boom"), "{err}");
     let got = mounts(&mut rx);
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].0, "b-good");
-    assert_eq!(got[0].1.as_ref().unwrap().nodes[0].text, "b");
+    assert_eq!(got.len(), 2, "{got:?}");
+    // The failing one keeps its last tree and says why.
+    let bad = got[0].1.as_ref().unwrap();
+    assert_eq!(got[0].0, "a-bad");
+    assert_eq!(bad.nodes[0].text, "a");
+    assert!(bad.problem.contains("boom"), "{}", bad.problem);
+    assert_eq!(got[1].0, "b-good");
+    assert_eq!(got[1].1.as_ref().unwrap().nodes[0].text, "b");
 }
 
 /// Fills the channel and the backlog: the next post is refused.

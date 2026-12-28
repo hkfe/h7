@@ -248,3 +248,42 @@ fn tidy_commands_keeps_one_clean_whole_list() {
         assert_eq!(warning_codes(name, &notices), want_codes, "{name}");
     }
 }
+
+fn mode(id: &str, bypass: bool) -> ModeSpec {
+    ModeSpec {
+        id: id.into(),
+        name: id.to_uppercase(),
+        description: String::new(),
+        h7: None,
+        bypass,
+    }
+}
+
+#[test]
+fn the_manifest_modes_but_bypass_ones_are_the_mode_option() {
+    let o = mode_option(&[
+        mode("plan", false),
+        mode("default", false),
+        mode("yolo", true),
+    ])
+    .unwrap();
+    let values: Vec<&str> = o.choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!((o.id.as_str(), values), ("mode", vec!["plan", "default"]));
+    assert_eq!(o.default.as_deref(), Some("default"));
+    assert_eq!(mode_option(&[mode("yolo", true)]), None);
+    assert_eq!(mode_option(&[]), None);
+}
+
+#[test]
+fn an_added_option_never_replaces_the_providers_own() {
+    let own = option("mode", OptionKind::Choice, &["code"], None);
+    let models = vec![
+        model("a", "A", true, vec![own.clone()]),
+        model("b", "B", false, Vec::new()),
+    ];
+    let added = mode_option(&[mode("default", false)]);
+    let out = with_option(models.clone(), added.clone());
+    assert_eq!(out[0].options, vec![own]);
+    assert_eq!(out[1].options, vec![added.unwrap()]);
+    assert_eq!(with_option(models.clone(), None), models);
+}

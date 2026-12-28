@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.1.0"
+version = "1.2.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -83,6 +83,9 @@ pinned = { n = 11, type = "bool?", visibility = "replicated" }
 context_tokens = { n = 12, type = "u64?", visibility = "replicated" }
 context_window = { n = 13, type = "u64?", visibility = "replicated" }
 cost_micro_usd = { n = 14, type = "u64?", visibility = "replicated", coalesce = true }
+# The folder the thread works in (thread.created's cwd), so a client can
+# group its threads by folder. Unset before tree 1.2.
+cwd = { n = 15, type = "string?", visibility = "replicated" }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."
@@ -167,3 +170,11 @@ name = { n = 1, type = "string", visibility = "replicated" }
 focus = { n = 2, type = "address", visibility = "replicated" }
 typing = { n = 3, type = "bool", visibility = "replicated", coalesce = true }
 seen_ms = { n = 4, type = "time", visibility = "replicated", coalesce = true }
+
+[nodes.Server]
+doc = "The server itself, at h7://<owner>/<node>/server/main: live state that is never logged and goes when the server stops."
+path = "server/{id}"
+visibility = "replicated"
+
+[nodes.Server.props]
+update_ready = { n = 1, type = "string?", visibility = "replicated", doc = "The H7 version h7 update waits to switch to, once no thread runs a turn or waits for an answer (commands.update_ready); unset when no update waits." }

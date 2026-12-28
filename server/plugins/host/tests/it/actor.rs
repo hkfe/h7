@@ -8,9 +8,7 @@ use h7_kernel::notice::Notice;
 use h7_kernel::{Body, Envelope, Kind, Letter, Presence};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugin::{CommandRequest, InvokeReply, InvokeRequest};
-use h7_services_api::pb::plugins::{
-    ListReply, PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent,
-};
+use h7_services_api::pb::plugins::{ListReply, StartedEvent, StoppedEvent};
 use prost::Message;
 use support::{Check, addr, start, start_with, until};
 
@@ -264,6 +262,56 @@ async fn a_service_call_leaves_as_a_common_call_and_passes_a_real_tool_check() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_thread_action_goes_to_the_threads_own_address_and_passes_a_tool_check() {
+    // G4: `Thread:At(thread)` sends the call to the thread, where the
+    // gate checks `thread:edit` against the plugin's grant.
+    let fx = start_with(
+        &["act"],
+        Check::Tools,
+        h7_plugins_host::grant::GRANT_LIFETIME,
+    );
+    let seen = support::record(&fx.kernel, "h7://you/laptop/thread/t1", Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    fx.kernel
+        .router()
+        .send(command("act", "rename", "h7://you/laptop/thread/t1"))
+        .unwrap();
+    let call = until("the call", || seen.lock().unwrap().first().cloned()).await;
+    let call = Call::decode(call.as_slice()).unwrap();
+    assert_eq!(call.target, Some(Target::Method("rename".into())));
+    let req = h7_services_api::pb::thread::RenameRequest::decode(call.args.as_slice()).unwrap();
+    assert_eq!(req.title, "notes");
+    state_is(&fx, "act", "the answer", |s| s == "answered").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_action_at_an_address_that_is_not_a_thread_fails_with_bad_argument() {
+    let fx = start(&["act"]);
+    let seen = support::record(&fx.kernel, "h7://you/laptop/svc/plugins", Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    fx.kernel
+        .router()
+        .send(command("act", "rename", "h7://you/laptop/svc/plugins"))
+        .unwrap();
+    state_is(&fx, "act", "the failure", |s| s == "failed h7/bad_argument").await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing left the plugin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_action_at_an_actor_inside_a_thread_fails_with_bad_argument() {
+    let fx = start(&["act"]);
+    let inside = "h7://you/laptop/thread/t1/prompt/p1";
+    let seen = support::record(&fx.kernel, inside, Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    fx.kernel
+        .router()
+        .send(command("act", "rename", inside))
+        .unwrap();
+    state_is(&fx, "act", "the failure", |s| s == "failed h7/bad_argument").await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing left the plugin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exports_between_plugins_pass_a_real_tool_check_and_wake_a_lazy_library() {
     // plugin:invoke is in every plugin grant (review C1); lib is lazy and
     // wakes on the invoke letter (decision 12).
@@ -320,6 +368,32 @@ async fn a_subscribed_event_arrives_as_an_envelope_and_fires_the_signal() {
     );
     fx.kernel.ensure(&addr("listen")).await.unwrap();
     state_is(&fx, "listen", "the event in listen's state", |t| t == "git").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_a_service_gave_up_on_as_busy_is_opened_again() {
+    // A plugin whose subscriber fell behind would go deaf until reloaded.
+    let fx = start(&["listen"]);
+    let started = StartedEvent {
+        name: "git".into(),
+        version: "1.0.0".into(),
+        runs: "home".into(),
+    }
+    .encode_to_vec();
+    support::busy_then_publish(
+        &fx.kernel,
+        "h7://you/laptop/svc/plugins",
+        "started",
+        started,
+    );
+    fx.kernel.ensure(&addr("listen")).await.unwrap();
+    state_is(
+        &fx,
+        "listen",
+        "the event after the second subscription",
+        |t| t == "git",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -474,51 +548,4 @@ async fn a_stream_open_to_a_plugin_is_refused() {
         seen.lock().unwrap().contains(&Kind::Reply).then_some(())
     })
     .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panel_the_plugin_sets_lands_in_its_own_log_after_started() {
-    let fx = start(&["panel"]);
-    fx.kernel.ensure(&addr("panel")).await.unwrap();
-    let set = until("plugins.panel_set", || {
-        fx.store.last(&addr("panel"), "plugins.panel_set")
-    })
-    .await;
-    let set = PanelSetEvent::decode(set.as_slice()).unwrap();
-    assert_eq!(
-        (set.name.as_str(), set.id.as_str(), set.title.as_str()),
-        ("panel", "status", "Sync")
-    );
-    let ids: Vec<&str> = set.elements.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(ids, ["state", "now"]);
-    let kinds = fx.store.kinds(&addr("panel"));
-    let at = |k: &str| kinds.iter().position(|x| x == k).unwrap();
-    assert!(at("plugins.started") < at("plugins.panel_set"), "{kinds:?}");
-    assert!(
-        fx.store
-            .taints(&addr("panel"))
-            .iter()
-            .all(|t| *t == h7_kernel::taint::PLUGIN),
-        "spec 8: plugin entries carry the taint"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panel_the_plugin_removes_lands_as_panel_removed() {
-    let fx = start(&["panel"]);
-    fx.kernel.ensure(&addr("panel")).await.unwrap();
-    until("plugins.panel_set", || {
-        fx.store.last(&addr("panel"), "plugins.panel_set")
-    })
-    .await;
-    fx.kernel
-        .router()
-        .send(command("panel", "hide", ""))
-        .unwrap();
-    let gone = until("plugins.panel_removed", || {
-        fx.store.last(&addr("panel"), "plugins.panel_removed")
-    })
-    .await;
-    let gone = PanelRemovedEvent::decode(gone.as_slice()).unwrap();
-    assert_eq!((gone.name.as_str(), gone.id.as_str()), ("panel", "status"));
 }
