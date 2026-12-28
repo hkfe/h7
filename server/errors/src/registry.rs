@@ -421,6 +421,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The CLI or API behind the thread reported an error of its own.",
     },
     ErrorSpec {
+        code: Code::new("h7/backend_session_not_found"),
+        title: "The backend no longer has this chat",
+        next: "send a message, or move the thread to another backend: H7's own log has the conversation",
+        doc: "The CLI was asked to go on with an earlier chat and said that it does not exist. H7's own log still has the whole conversation.",
+    },
+    ErrorSpec {
         code: Code::new("h7/backend_manifest"),
         title: "A backend.toml does not load",
         next: "fix the backend.toml named in the message",

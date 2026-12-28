@@ -465,6 +465,9 @@ impl Run {
         for event in self.driver.finish() {
             self.emit(event).await;
         }
+        for event in self.driver.exited(&tail) {
+            self.emit(event).await;
+        }
         if !expected {
             let last = tail
                 .lines()
