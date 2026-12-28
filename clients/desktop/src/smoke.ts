@@ -82,6 +82,8 @@ function missing(options: SmokeOptions, opened: boolean): string | undefined {
   if (app.status !== "connected") return `the link is ${app.status}${app.reason ? `: ${app.reason}` : ""}`
   if (!app.listed) return "no answer to sessions.list"
   if (!opened) return "no answer to session.open"
+  // On H7 0.6 the page does not draw plugins' UI yet.
+  if (app.link.catalog) return undefined
   const drawn = options.text(STATUS_SEGMENT)
   if (drawn !== undefined && drawn.trim() !== "") return undefined
   const mounted = app.views.segments("status").some((v) => v.view.startsWith("status/"))
@@ -172,7 +174,7 @@ export async function smoke(options: SmokeOptions): Promise<void> {
           return void (await options.done(false, (error as Error).message))
         }
       }
-      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, status segment "${drawn}"${handled}`
+      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, ${app.link.catalog ? "no plugin UI yet" : `status segment "${drawn}"`}${handled}`
       const wrote = await write(app, options, { now, sleep, deadline, limit })
       return void (await options.done(wrote.ok, wrote.ok ? `${said}, reply "${wrote.detail}"` : wrote.detail))
     }

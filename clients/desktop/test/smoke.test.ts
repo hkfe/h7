@@ -11,6 +11,7 @@ type Fake = FakeApp & {
   serverVersion: string
   protocol: number
   sessions: object[]
+  link: { catalog?: object }
   views: { segments: () => { view: string }[] }
   threads: { chats: { title: string; cwd: string }[]; loadChats: () => Promise<void> }
   folder: string
@@ -44,6 +45,7 @@ function fakeApp(more: Partial<FakeApp> = {}) {
     serverVersion: "0.5.0",
     protocol: 8,
     sessions: [{}],
+    link: {},
     views: { segments: () => (app.mounted ? [{ view: "status/status#w1" }] : []) },
     chats: ["another chat", SMOKE_CHAT],
     threads: { chats: [], loadChats: async () => void (app.threads.chats = app.chats.map((title) => ({ title, cwd: `/work/${title}` }))) },
@@ -138,6 +140,12 @@ test("it tells a segment never mounted from one not drawn and one drawn empty", 
   expect((await run({ app: as(fakeApp({ mounted: false })) })).detail).toBe("after 1 s: the server mounted no segment of the status plugin")
   expect((await run({ app: as(fakeApp()) })).detail).toBe("after 1 s: the status plugin's segment is not in the page")
   expect((await run({ app: as(fakeApp()), text: () => " " })).detail).toBe("after 1 s: the status plugin's segment is in the page but empty")
+})
+
+test("on H7 0.6, whose plugins the page does not draw yet, it does not wait for a segment", async () => {
+  const app = fakeApp({ mounted: false })
+  app.link = { catalog: {} }
+  expect(await run({ app: as(app), text: page(app, STATUS_SEGMENT) })).toEqual({ ok: true, detail: 'h7-server 0.5.0, protocol 8, threads 1, no plugin UI yet, reply "pong"' })
 })
 
 test("a font that does not load fails it, with the reason", async () => {
