@@ -3686,7 +3686,10 @@ export type H7TestRefusal = { To: string, Action: string, Code: string }
 --- @since 2.0
 export type H7TestNotice = { Code: string, Detail: string }
 
---- A panel (spec 9.6) as clients see it.
+--- A panel (spec 9.6) as clients see it: the listed screen mount
+--- "panel.<id>". Each element is its node (see H7TestMount) with Id and
+--- Kind ("text", "list", "table", "progress", "form" or "button"); a
+--- button's words are its Label.
 --- @since 2.0
 export type H7TestPanel = { Title: string?, Elements: { { [string]: any } } }
 
@@ -3751,7 +3754,7 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	function Refused(self): { H7TestRefusal }
 	--- The properties of the plugin's state node, or of one below it
-	--- ("panel/usage"); nil when there is none.
+	--- ("ui/usage"); nil when there is none.
 	--- @since 2.0
 	function Node(self, path: string?): { [string]: any }?
 	--- A panel of the plugin's, or nil.

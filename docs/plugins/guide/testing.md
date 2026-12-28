@@ -51,7 +51,7 @@ describe("/usage", function()
 
 		expect(h:Command("usage", "7")):toBe(true)
 		expect(h:Calls("Usage")[1].Args.SinceDay):toBe("2025-12-25")
-		expect(h:Node("panel/usage")):toBeTruthy()
+		expect(h:Panel("usage")):toBeTruthy()
 	end)
 end)
 ```
@@ -69,8 +69,8 @@ end)
 | `h:Now()` | the clock, in Unix ms |
 | `h:Calls(service?)` | every call the fake services received, oldest first: `{ Service, Method, From, Args }` |
 | `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Code }` |
-| `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (`"panel/usage"`, a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
-| `h:Panel(id)` | a panel (spec 9.6): `{ Title, Elements }`, or `nil` |
+| `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
+| `h:Panel(id)` | a panel (spec 9.6), the screen mount `panel.<id>`: `{ Title, Elements }`, each element its node with `Id` and `Kind` (a button's words are its `Label`), or `nil` |
 | `h:Mount(id)` | a mount (spec 9.6) as clients see it: `{ Slot, Show, Title, Order, Target, At, Problem, Nodes }`, its nodes in pre-order (`Component`, `Text`, `Tone`, `Motion`, `Events`...), or `nil` |
 | `h:Accent(id)` | a palette or words accent: `{ Kind, Label, Colors, Words }`, each colour `{ Tone, Color }`, or `nil` |
 | `h:Status()` | your plugin as `/plugins` lists it: `Status` (`running`, `waiting`, `stopped`...), `Origin`, `Restarts`, `Code`, `Message` |

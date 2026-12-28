@@ -107,7 +107,7 @@ fn act(vm: &mut Vm, mount: &str, path: &str, kind: &str, value: &str) -> Acted {
         value.to_string(),
     );
     vm.run(Entry::Event, move |lua| {
-        ui::act(lua, &mount, &path, &kind, &value)
+        ui::act(lua, &mount, &path, &kind, &value, None)
     })
     .unwrap()
 }
