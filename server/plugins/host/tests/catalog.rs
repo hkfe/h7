@@ -51,6 +51,19 @@ fn no_plugin_is_ever_granted_plugins_manage() {
     }
 }
 
+/// Declaring `secrets` (for `Secrets:Get`) never lets a plugin list or
+/// change the vault: the Warden's tool check refuses `Secrets:Names`,
+/// `Set` and `Remove` for its grant.
+#[test]
+fn a_plugin_never_holds_the_vaults_tools() {
+    let uses = catalog::uses(&manifest("secrets = { version = \"^1\" }\n")).unwrap();
+    assert!(uses.names.contains("Secrets"));
+    let grant = h7_identity::Tools::Only(uses.tools.clone());
+    for tool in ["secrets:read", "secrets:write"] {
+        assert!(!grant.allows(tool), "{tool}: {:?}", uses.tools);
+    }
+}
+
 #[test]
 fn tools_for_never_grants_the_owners_tools() {
     // Declaring `commands` to run /help must not hand out server.log or
