@@ -131,12 +131,31 @@ pub struct ThreadState {
     /// (the handoff). Cleared when the new session starts.
     #[serde(default)]
     pub handoff: bool,
+    /// While `handoff`: the backend goes on in its earlier chat, and the
+    /// handoff is what happened after this entry (its last swap away).
+    /// `None`: a new chat, and the whole conversation.
+    #[serde(default)]
+    pub handoff_since: Option<u64>,
+    /// The chats of the backends the thread left, one per backend, each
+    /// with the entry it was left at (0.5's `SwapMemory::earlier`): a swap
+    /// back resumes that chat with only what it missed.
+    #[serde(default)]
+    pub earlier: Vec<EarlierChat>,
     /// The context chips the next message takes, oldest first.
     #[serde(default)]
     pub chips: Vec<crate::context::Chip>,
     /// The highest chip id given so far.
     #[serde(default)]
     pub chip_seq: u64,
+}
+
+/// A backend's chat the thread left (`ThreadState::earlier`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierChat {
+    pub backend: String,
+    pub session_id: String,
+    /// The `thread.backend_swapped` entry that left it.
+    pub seq: u64,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -244,6 +263,8 @@ impl ThreadState {
             handoff: false,
             chips: Vec::new(),
             chip_seq: 0,
+            handoff_since: None,
+            earlier: Vec::new(),
         }
     }
 
@@ -269,7 +290,7 @@ impl ThreadState {
                 .map(|e| self.queue = Queue::from_event(&e))
                 .is_ok(),
             thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
-                .map(|e| self.swapped(e))
+                .map(|e| self.swapped(e, entry.seq))
                 .is_ok(),
             thread::CONTEXT_ATTACHED => pb::thread::ContextAttachedEvent::decode(payload)
                 .map(|e| self.chip_attached(e))
@@ -399,7 +420,22 @@ impl ThreadState {
         }
     }
 
-    fn swapped(&mut self, e: pb::thread::BackendSwappedEvent) {
+    fn swapped(&mut self, e: pb::thread::BackendSwappedEvent, seq: u64) {
+        // The backend left keeps its chat, if it had settled on one (a
+        // backend still waiting for its first session leaves no trace).
+        if !self.handoff
+            && let Some(session_id) = self.session_id.clone()
+        {
+            self.earlier.retain(|c| c.backend != e.from);
+            self.earlier.push(EarlierChat {
+                backend: e.from.clone(),
+                session_id,
+                seq,
+            });
+        }
+        let back = self.earlier.iter().find(|c| c.backend == e.backend);
+        self.handoff_since = back.map(|c| c.seq);
+        let resume = back.map(|c| c.session_id.clone());
         if let Some(c) = &mut self.created {
             c.backend = e.backend;
             c.model = e.model.clone();
@@ -409,7 +445,7 @@ impl ThreadState {
         self.model = e.model;
         self.mode = e.mode;
         self.effort = None;
-        self.session_id = None;
+        self.session_id = resume;
         self.handoff = true;
     }
 
@@ -459,7 +495,15 @@ impl ThreadState {
         match fact {
             Fact::SessionStarted { session_id, model } => {
                 self.session_id = Some(session_id);
+                // Settled: the backend's earlier chat is its current one.
+                if self.handoff
+                    && let Some(c) = &self.created
+                {
+                    let backend = c.backend.clone();
+                    self.earlier.retain(|e| e.backend != backend);
+                }
                 self.handoff = false;
+                self.handoff_since = None;
                 if !model.is_empty() {
                     self.model = Some(model);
                 }

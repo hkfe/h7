@@ -843,12 +843,12 @@ impl ThreadActor {
         let (chips, text) = self.take_chips(&say.text);
         let mut say = Say { text, ..say };
         // The first message to a backend the thread moved to carries the
-        // conversation so far.
+        // conversation so far (or, back in its earlier chat, what it
+        // missed since).
         if self.state.handoff
-            && self.state.session_id.is_none()
             && let Some(handoff) = self.handoff_text().await?
         {
-            say.text = format!("{handoff}{}", say.text);
+            say.text = format!("{}{}", handoff.text, say.text);
         }
         if let Err(e) = self.heat(ctx).await {
             return Ok(ThreadReply::failed(&e));
@@ -973,11 +973,28 @@ impl ThreadActor {
     }
 
     /// The swap handoff (`handoff.rs`) from this thread's log: the
-    /// person's messages and the agent's texts, in turns.
-    async fn handoff_text(&self) -> Result<Option<String>, ActorFault> {
-        use crate::handoff::Turn;
+    /// person's messages, the agent's texts and its tool calls and
+    /// results, in turns; back in an earlier chat, only those after the
+    /// swap that left it (`ThreadState::handoff_since`).
+    pub(crate) async fn handoff_text(&self) -> Result<Option<crate::handoff::Handoff>, ActorFault> {
+        use crate::handoff::{Line, Reader, Turn};
         use crate::kinds::backend::stored;
+        let since = self.state.handoff_since;
+        let cwd = self
+            .state
+            .created
+            .as_ref()
+            .map(|c| c.cwd.clone())
+            .unwrap_or_default();
         let mut turns: Vec<Turn> = Vec::new();
+        let push = |turns: &mut Vec<Turn>, line: Line| {
+            if turns.is_empty() {
+                turns.push(Turn::default());
+            }
+            if let Some(t) = turns.last_mut() {
+                t.lines.push(line);
+            }
+        };
         let (mut seq, mut hash) = (0, h7_kernel::genesis_hash(&self.me));
         loop {
             let got = self
@@ -991,13 +1008,16 @@ impl ThreadActor {
                 return Ok(None);
             };
             for item in &entries {
+                if since.is_some_and(|s| item.entry.seq <= s) {
+                    continue;
+                }
                 let payload = item.entry.payload.as_ref();
                 match item.entry.kind.as_str() {
                     stored::USER_MESSAGE => {
                         if let Ok(e) = pb::thread::UserMessageEvent::decode(payload) {
                             turns.push(Turn {
                                 user: Some(e.text),
-                                replies: Vec::new(),
+                                lines: Vec::new(),
                             });
                         }
                     }
@@ -1005,12 +1025,31 @@ impl ThreadActor {
                         if let Ok(e) = pb::thread::TextEvent::decode(payload)
                             && !e.text.is_empty()
                         {
-                            if turns.is_empty() {
-                                turns.push(Turn::default());
-                            }
-                            if let Some(t) = turns.last_mut() {
-                                t.replies.push(e.text);
-                            }
+                            push(&mut turns, Line::Agent(e.text));
+                        }
+                    }
+                    stored::TOOL_CALL => {
+                        if let Ok(e) = pb::thread::ToolCallEvent::decode(payload) {
+                            let summary = match e.view {
+                                Some(v) if !v.summary.is_empty() => v.summary,
+                                _ => {
+                                    let input = serde_json::from_str(&e.input_json)
+                                        .unwrap_or(serde_json::Value::Null);
+                                    h7_backend_contract::ToolView::of(&e.name, &input, &cwd).summary
+                                }
+                            };
+                            push(&mut turns, Line::Tool(summary));
+                        }
+                    }
+                    stored::TOOL_RESULT => {
+                        if let Ok(e) = pb::thread::ToolResultEvent::decode(payload) {
+                            push(
+                                &mut turns,
+                                Line::Result {
+                                    ok: !e.is_error,
+                                    output: e.output,
+                                },
+                            );
                         }
                     }
                     _ => {}
@@ -1023,7 +1062,12 @@ impl ThreadActor {
                 break;
             }
         }
-        Ok(crate::handoff::build(&turns))
+        let reader = if since.is_some() {
+            Reader::Returning
+        } else {
+            Reader::New
+        };
+        Ok(crate::handoff::build(&turns, reader))
     }
 
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to

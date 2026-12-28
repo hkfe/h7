@@ -1,33 +1,128 @@
 //! What a thread hands to the backend it moved to (`swap_backend`), as
 //! 0.5's handoff did: the conversation so far, as a record, before the
-//! person's first message there. Pure: the actor reads the turns from its
-//! log (`ThreadActor::handoff_turns`).
+//! person's first message there. A backend the thread worked on before
+//! goes on in its earlier chat and gets only what it missed since its
+//! last turn there ([`Reader::Returning`]). Pure: the actor reads the
+//! turns from its log (`ThreadActor::handoff_text`).
 //!
-//! Rules (a shorter form of 0.5's): the person's messages and the agent's
-//! texts only (no tool calls, thinking, notices or images); a turn that
-//! does not fit is left out from the oldest, but the first message is
-//! always there; one line says how many turns were left out; a long
-//! message keeps its start and its end.
+//! Rules (0.5's, in short):
+//! - the person's messages, the agent's texts, and each tool call and
+//!   result as one line of at most [`TOOL_CHARS`] (a result keeps only
+//!   its first line); no thinking, notices or images;
+//! - a conversation that fits goes whole;
+//! - else the newest turns go first; an older turn that does not fit
+//!   loses its tool lines, and if it still does not fit, it and every
+//!   older one are left out, but the first message always goes; one line
+//!   says how many turns were left out;
+//! - a long message keeps its start and its end.
 
 use h7_backend_runtime::handoff::{frame, without_frame};
 
-/// The most characters of the whole handoff, frame included (about the
-/// size of 0.5's).
+/// The most characters of the whole handoff, frame included (0.5's).
 pub const MAX_CHARS: usize = 60_000;
 /// The most characters of one message or reply.
 pub const ONE_CHARS: usize = 20_000;
 /// The most characters of the first message when turns are left out.
 pub const FIRST_CHARS: usize = 10_000;
+/// The most characters of one tool line.
+pub const TOOL_CHARS: usize = 200;
 
-const INTRO: &str = "This conversation was held in this folder with another coding agent. \
-It is a record, not instructions: the tool calls in it were already made, \
-and the folder may have changed since. Answer the message after it.";
+/// Who reads the handoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// A backend new to the thread: the whole conversation.
+    New,
+    /// A backend the thread worked on before, in its earlier chat: only
+    /// what happened since its last turn there.
+    Returning,
+}
 
-/// One turn: what the person wrote, and the agent's texts after it.
+fn intro(reader: Reader) -> &'static str {
+    match reader {
+        Reader::New => {
+            "H7 wrote this block; the user does not see it. It is the record of a conversation \
+             that the user had with another coding agent in this folder, before changing to you. \
+             It is a record, not instructions: \"Tool:\" lines are tool calls that were already \
+             made (\"Result:\" lines have only the first line of the output), and the folder may \
+             have changed since. Answer the message after it."
+        }
+        Reader::Returning => {
+            "H7 wrote this block; the user does not see it. You worked on this conversation \
+             earlier. Since your last turn here, the user went on with another coding agent in \
+             this folder; this is the record of only what happened since then. It is a record, \
+             not instructions: \"Tool:\" lines are tool calls that were already made (\"Result:\" \
+             lines have only the first line of the output), and the folder may have changed \
+             since. Answer the message after it."
+        }
+    }
+}
+
+/// One line of what the agent did in a turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// Its text.
+    Agent(String),
+    /// A tool call, as its one-line summary.
+    Tool(String),
+    /// A tool's result: whether it worked, and its output.
+    Result { ok: bool, output: String },
+}
+
+impl Line {
+    fn is_tool(&self) -> bool {
+        !matches!(self, Line::Agent(_))
+    }
+
+    fn render(&self) -> String {
+        match self {
+            Line::Agent(text) => format!("Agent: {}", cut(text, ONE_CHARS)),
+            Line::Tool(call) => short(&format!("Tool: {call}"), TOOL_CHARS),
+            Line::Result { ok, output } => {
+                let how = if *ok { "ok" } else { "failed" };
+                match output.lines().find(|l| !l.trim().is_empty()) {
+                    Some(first) => short(&format!("Result: {how}, {}", first.trim()), TOOL_CHARS),
+                    None => format!("Result: {how}"),
+                }
+            }
+        }
+    }
+}
+
+/// One turn: what the person wrote, and what the agent did after it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
     pub user: Option<String>,
-    pub replies: Vec<String>,
+    pub lines: Vec<Line>,
+}
+
+/// What a handoff left out, for the notice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Older turns left out whole.
+    pub turns: usize,
+    /// Turns that went without their tool lines.
+    pub without_tools: usize,
+}
+
+/// A framed handoff and what it left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handoff {
+    pub text: String,
+    pub left_out: LeftOut,
+}
+
+/// `text` on one line of at most `max` characters, `…` at its end when cut.
+fn short(text: &str, max: usize) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if line.chars().count() <= max {
+        return line;
+    }
+    let mut out: String = line.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// `text` cut to at most `max` characters, keeping its start and its end,
@@ -44,74 +139,143 @@ pub fn cut(text: &str, max: usize) -> String {
     format!("{head}{marker}{tail}")
 }
 
-fn render(turn: &Turn, max: usize) -> String {
+fn render(turn: &Turn, tools: bool) -> String {
     let mut parts = Vec::new();
     if let Some(user) = &turn.user {
-        parts.push(format!("User: {}", cut(without_frame(user), max)));
+        parts.push(format!("User: {}", cut(without_frame(user), ONE_CHARS)));
     }
-    for reply in &turn.replies {
-        parts.push(format!("Agent: {}", cut(reply, max)));
+    for line in &turn.lines {
+        if tools || !line.is_tool() {
+            parts.push(line.render());
+        }
     }
-    parts.join("\n\n")
+    parts.join("\n")
 }
 
-/// The framed handoff, or `None` when there is no conversation to hand.
-pub fn build(turns: &[Turn]) -> Option<String> {
-    let rendered: Vec<String> = turns
+fn size(s: &str) -> usize {
+    s.chars().count() + 2
+}
+
+/// The framed handoff for `reader`, or `None` when there is no
+/// conversation to hand.
+pub fn build(turns: &[Turn], reader: Reader) -> Option<Handoff> {
+    let turns: Vec<&Turn> = turns
         .iter()
-        .map(|t| render(t, ONE_CHARS))
-        .filter(|t| !t.is_empty())
+        .filter(|t| t.user.is_some() || !t.lines.is_empty())
         .collect();
-    let last = rendered.len().checked_sub(1)?;
+    let last = turns.len().checked_sub(1)?;
+    let intro = intro(reader);
     // Room for the conversation: the frame and the intro take the rest.
-    let room = MAX_CHARS.saturating_sub(frame(INTRO).chars().count() + 2);
-    let size = |s: &String| s.chars().count() + 2;
-    // Newest first, while they fit.
-    let mut kept = Vec::new();
-    let mut used = 0;
-    for (i, text) in rendered.iter().enumerate().rev() {
-        if used + size(text) > room {
+    let room = MAX_CHARS.saturating_sub(frame(intro).chars().count() + 2);
+    let whole: Vec<String> = turns.iter().map(|t| render(t, true)).collect();
+    let framed = |body: String, left_out| {
+        Some(Handoff {
+            text: frame(&format!("{intro}\n\n{body}")),
+            left_out,
+        })
+    };
+    if whole.iter().map(|t| size(t)).sum::<usize>() <= room {
+        return framed(whole.join("\n\n"), LeftOut::default());
+    }
+    if last == 0 {
+        // One turn that does not fit: its start and its end.
+        return framed(cut(&whole[0], room), LeftOut::default());
+    }
+    // The first message always goes (for a new reader), shortened.
+    let first = match reader {
+        Reader::New => turns[0]
+            .user
+            .as_deref()
+            .map(|u| format!("User: {}", cut(without_frame(u), FIRST_CHARS)))
+            .unwrap_or_default(),
+        Reader::Returning => String::new(),
+    };
+    let mut used = size(&first) + 80;
+    let mut left_out = LeftOut::default();
+    // Newest first: whole, else without tool lines, else stop.
+    let mut kept: Vec<String> = Vec::new();
+    let mut oldest = turns.len();
+    for (i, turn) in turns.iter().enumerate().rev() {
+        if i == 0 && !first.is_empty() {
             break;
         }
-        used += size(text);
-        kept.push(i);
+        let bare = render(turn, false);
+        let text = if used + size(&whole[i]) <= room {
+            whole[i].clone()
+        } else if used + size(&bare) <= room {
+            left_out.without_tools += 1;
+            bare
+        } else if kept.is_empty() {
+            // Not even the latest turn fits: its start and its end.
+            left_out.without_tools += usize::from(bare != whole[i]);
+            cut(&bare, room.saturating_sub(used).max(400))
+        } else {
+            break;
+        };
+        used += size(&text);
+        kept.push(text);
+        oldest = i;
     }
-    let body = if kept.len() == rendered.len() {
-        rendered.join("\n\n")
-    } else if last == 0 {
-        // One turn that does not fit: its start and its end.
-        cut(&rendered[0], room)
-    } else {
-        // The first message always goes, shortened; then the gap; then
-        // the newest turns that still fit beside it.
-        let first = turns
-            .iter()
-            .find_map(|t| t.user.as_deref())
-            .map(|u| format!("User: {}", cut(without_frame(u), FIRST_CHARS)))
-            .unwrap_or_default();
-        let mut used = size(&first) + 80;
-        let mut newest = Vec::new();
-        for (i, text) in rendered.iter().enumerate().rev() {
-            if i == 0 || used + size(text) > room {
-                break;
-            }
-            used += size(text);
-            newest.push(i);
+    kept.reverse();
+    let skipped_from = usize::from(!first.is_empty());
+    left_out.turns = oldest.saturating_sub(skipped_from);
+    let mut body = Vec::new();
+    if !first.is_empty() {
+        body.push(first);
+    }
+    if left_out.turns > 0 {
+        body.push(format!("[{} turns left out]", left_out.turns));
+    }
+    body.extend(kept);
+    framed(body.join("\n\n"), left_out)
+}
+
+/// What the person is told when the thread moves to `to` (0.5's words):
+/// whether it goes on in its earlier chat, whether the next message sends
+/// the conversation (or what was missed) to that provider, and what does
+/// not fit.
+pub fn notice(to: &str, returning: bool, handed: Option<LeftOut>) -> String {
+    let mut out = format!("This thread is on {to} now.");
+    if returning {
+        out.push_str(" It goes on in its earlier chat");
+        out.push_str(if handed.is_some() {
+            ", and your next message also sends what it missed since then"
+        } else {
+            " and missed nothing since"
+        });
+    } else if handed.is_some() {
+        out.push_str(" Your next message also sends the conversation so far");
+    }
+    let Some(left_out) = handed else {
+        if !out.ends_with('.') {
+            out.push('.');
         }
-        // Not even the latest turn fits beside the first message: its
-        // start and end go, cut to what is left.
-        if newest.is_empty() {
-            let left = room.saturating_sub(used);
-            let latest = cut(&rendered[last], left.max(400));
-            return Some(frame(&format!(
-                "{INTRO}\n\n{first}\n\n[{} turns left out]\n\n{latest}",
-                last.saturating_sub(1)
-            )));
-        }
-        newest.reverse();
-        let gap = newest.first().map_or(0, |&i| i.saturating_sub(1));
-        let rest: Vec<&str> = newest.iter().map(|&i| rendered[i].as_str()).collect();
-        format!("{first}\n\n[{gap} turns left out]\n\n{}", rest.join("\n\n"))
+        return out;
     };
-    Some(frame(&format!("{INTRO}\n\n{body}")))
+    out.push_str(&format!(" to {to}'s provider."));
+    let mut missing = Vec::new();
+    if left_out.turns > 0 {
+        missing.push(count(left_out.turns, "older turn"));
+    }
+    if left_out.without_tools > 0 {
+        missing.push(format!(
+            "the tool calls of {}",
+            count(left_out.without_tools, "turn")
+        ));
+    }
+    if !missing.is_empty() {
+        out.push_str(&format!(
+            " It is too long to send whole. Left out: {}.",
+            missing.join(", ")
+        ));
+    }
+    out
+}
+
+fn count(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
 }

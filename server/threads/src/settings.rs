@@ -20,8 +20,11 @@
 //!   backend, the model asked for and the mode if it carries (`default`,
 //!   `acceptEdits` and `plan` do, when the new backend has it). The
 //!   effort goes back to default. The first message to the new backend
-//!   carries the conversation so far (`handoff.rs`). A backend that is
-//!   off is refused with how to turn it on.
+//!   carries the conversation so far (`handoff.rs`); a backend the thread
+//!   was on before goes on in its earlier chat and gets only what it
+//!   missed (`ThreadState::earlier`). A `thread.notice` says which, in
+//!   0.5's words. A backend that is off is refused with how to turn it
+//!   on.
 //!
 //! A mirrored subagent runs on its parent's CLI: it is refused.
 
@@ -360,6 +363,14 @@ impl ThreadActor {
             mode,
         };
         self.append(ctx, tk::BACKEND_SWAPPED, ev.encode_to_vec())
+            .await?;
+        // 0.5's notice: where the thread goes on, and that the next
+        // message sends the conversation (or what was missed) to the new
+        // backend's provider.
+        let returning = self.state.handoff_since.is_some();
+        let handed = self.handoff_text().await?.map(|h| h.left_out);
+        let name = self.backend_name();
+        self.tell(ctx, crate::handoff::notice(&name, returning, handed))
             .await?;
         Ok(ok(
             pb::thread::SwapBackendReply { swapped: true }.encode_to_vec()
