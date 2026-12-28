@@ -11,20 +11,27 @@ import {
   type H7Client,
   type LinkStatus,
   type LogSub,
+  type AccentView,
+  accents,
+  type MountView,
+  mounts,
   type PanelElementView,
   type PanelView,
   panels,
   pressPanelButton,
+  sendUiEvent,
+  type UiEvent,
   type ReplicaNode,
   serverText,
   type TreeSub,
 } from "@h7/client"
 
 import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
-import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
+import { entrySeqs } from "../../view/transcript"
+import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -87,6 +94,7 @@ export class SdkServer implements LinkedServer {
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
   private readonly panelsFns = new Set<() => void>()
+  private readonly mountsFns = new Set<() => void>()
   private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
@@ -231,6 +239,28 @@ export class SdkServer implements LinkedServer {
 
   pressPanelButton(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean> {
     return pressPanelButton(this.client, panel, button, this.shown)
+  }
+
+  threadUsage(thread: string): ThreadUsage | undefined {
+    const node = this.node(thread)
+    return node?.type === "Thread" ? threadUsage(node) : undefined
+  }
+
+  /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
+  mounts(): MountView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? mounts(t.replica, t.warnings) : []))
+  }
+
+  accents(): AccentView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica) : []))
+  }
+
+  onMounts(handler: () => void): void {
+    this.mountsFns.add(handler)
+  }
+
+  sendUiEvent(mount: MountView, event: UiEvent): Promise<boolean> {
+    return sendUiEvent(this.client, mount, event, this.shown)
   }
 
   onLimits(handler: (waits: number) => void): void {
@@ -454,6 +484,7 @@ export class SdkServer implements LinkedServer {
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = this.decoders.decode(toRecord(thread, e))
+        for (const event of events) entrySeqs.set(event, entry.seq)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
         else transcript.push(...events)
       }
@@ -605,6 +636,9 @@ export class SdkServer implements LinkedServer {
     // A Panel node, or a plugin whose restart dropped its panels.
     const isPanel = (a: string) => a.includes("/panel/") || /\/plugin\/[^/]+$/.test(a)
     if (c.full || [...c.changed].some(isPanel) || [...c.removed].some(isPanel)) for (const fn of this.panelsFns) fn()
+    // A Mount or Accent node, or a plugin whose stop dropped them.
+    const isUi = (a: string) => /\/plugin\/[^/]+(\/(ui|accent)\/[^/]+)?$/.test(a)
+    if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()
     this.limitsChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {

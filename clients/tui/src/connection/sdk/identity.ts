@@ -224,6 +224,18 @@ export interface PairOptions {
 export const LOCAL_TOOLS = "*,logs:read,server:stop"
 
 /**
+ * `h7 debug` links as its own client beside the window (two links as one
+ * client would push each other off), paired with only these tools: it can
+ * attach and read the server's debug tap, which `*` does not cover.
+ */
+export const DEBUG_TOOLS = "gateway:attach,debug:tap"
+
+/** The client `h7 debug` links as: `tui-1-debug` for the window `tui-1`. */
+export function debugName(window: string): string {
+  return `${window}-debug`
+}
+
+/**
  * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop` on this home,
  * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
  * is killed and named).
@@ -308,12 +320,17 @@ export async function connectSdk(
 /** The window's whole first-run-safe connect: key, pairing, start, identity. */
 export async function openSdk(
   home: string,
-  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; dial?: DialFn; maxRedials?: number } = {},
+  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; pairDebug?: Pair; dial?: DialFn; maxRedials?: number } = {},
 ): Promise<SdkServer> {
   const env = opts.env ?? process.env
   const name = clientName(env)
   const server = serverPath06(env)
   const fresh = await prepareClient(home, name, opts.pair ?? ((n, k) => pairLocal(home, n, k, server, env)))
+  // `h7 debug` links as its own read-only client: paired now, before a
+  // server starts, so the server reads it. Best effort: the window does
+  // not need it. Tests that pass their own `pair` pair only the window.
+  const pairDebug = opts.pairDebug ?? (opts.pair ? undefined : (n: string, k: string) => pairLocal(home, n, k, server, env, { tools: DEBUG_TOOLS }))
+  if (pairDebug) await prepareClient(home, debugName(name), pairDebug).catch(() => {})
   const dial = opts.dial
   try {
     return await connectOrStart<SdkServer>({

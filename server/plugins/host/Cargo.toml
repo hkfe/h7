@@ -33,11 +33,16 @@ toml.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 
+[features]
+# Fakes for tests: `testing::fake_ui_sink()`.
+testing = []
+
 [build-dependencies]
 h7-services-gen = { path = "../../services/gen" }
 semver.workspace = true
 
 [dev-dependencies]
+h7-plugins-host = { path = ".", features = ["testing"] }
 semver.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

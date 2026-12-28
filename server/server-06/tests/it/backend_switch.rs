@@ -13,6 +13,7 @@ use h7_backend_contract::{EventBody, ProviderModel};
 use h7_backend_runtime::SessionEvent;
 use h7_server_06::backend_switch::Switches;
 use h7_server_06::offers::offer_switched;
+use h7_server_06::systems::services::backend_manifests;
 use h7_services_api::pb::catalog as c;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::TestEnv;
@@ -51,6 +52,39 @@ fn a_backend_is_on_only_with_enabled_true() {
     assert_eq!(
         Switches::off_reason("codex"),
         "experimental: set enabled = true under [backends.codex] in config.toml"
+    );
+}
+
+#[test]
+fn the_backend_list_says_which_are_on_and_how_to_turn_on_the_rest() {
+    let mut list = h7_backend_services::catalog(&backend_manifests().unwrap())
+        .0
+        .0;
+    let s = Switches::parse("[backends.codex]\nenabled = true\n");
+    for info in &mut list {
+        s.mark(info);
+    }
+    let row = |id: &str| list.iter().find(|b| b.id == id).unwrap();
+    let claude = row("claude");
+    assert_eq!(
+        (claude.enabled, claude.experimental),
+        (Some(true), Some(false))
+    );
+    assert_eq!(claude.why, None);
+    let codex = row("codex");
+    assert_eq!(
+        (codex.enabled, codex.experimental),
+        (Some(true), Some(true))
+    );
+    assert_eq!(codex.why, None);
+    let gemini = row("gemini");
+    assert_eq!(
+        (gemini.enabled, gemini.experimental),
+        (Some(false), Some(true))
+    );
+    assert_eq!(
+        gemini.why.as_deref(),
+        Some("experimental: set enabled = true under [backends.gemini] in config.toml")
     );
 }
 
