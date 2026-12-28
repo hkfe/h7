@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use h7_gateway::GatewayConfig;
-use h7_gateway::admit::ClientAdmission;
+use h7_gateway::admit::LiveAdmission;
 use h7_gateway::gateway::{Gateway, GatewayDeps};
 use h7_gateway::grants::{ClientGrants, client_limits, gateway_limits};
 use h7_gateway::kinds::{TreeKinds, node_types};
@@ -315,10 +315,6 @@ impl Server {
     ) -> Result<(), ServerError> {
         let core = ctx.core;
         let owner = core.name.owner.clone();
-        let admission = Arc::new(
-            ClientAdmission::load(&core.home.join(crate::pair::FILE))
-                .map_err(|e| ServerError::start("clients.toml", e))?,
-        );
         let config =
             GatewayConfig::new(&core.node).map_err(|e| ServerError::start("the gateway", e))?;
         let (gw_address, ttl) = (config.address.clone(), config.client_grant_ttl);
@@ -329,7 +325,16 @@ impl Server {
             client_limits(&owner, fallback),
             ttl,
         ));
-        admission.install_templates(&grants, &owner, &core.node);
+        // Read again at each link: pairings count without a restart.
+        let admission = Arc::new(
+            LiveAdmission::load(
+                &core.home.join(crate::pair::FILE),
+                grants.clone(),
+                &owner,
+                &core.node,
+            )
+            .map_err(|e| ServerError::start("clients.toml", e))?,
+        );
         let clients = Arc::new(ToClients::new());
         let gateway = Gateway::new(GatewayDeps {
             config,
@@ -421,8 +426,23 @@ impl Server {
     /// [`crate::offers`]). `serve` passes the build's backends; tests pass
     /// fakes. Without a catalog this does nothing.
     pub fn offer_providers(&mut self, engines: Vec<Arc<dyn EngineFactory>>) {
+        self.offer_switched(engines, None);
+    }
+
+    /// [`Server::offer_providers`], but a backend `switches` leaves off
+    /// (`[backends.<id>] enabled`) is offered disabled and never started.
+    pub fn offer_switched(
+        &mut self,
+        engines: Vec<Arc<dyn EngineFactory>>,
+        switches: Option<crate::backend_switch::Switches>,
+    ) {
         if let Some(catalog) = &self.catalog {
-            let tasks = crate::offers::offer_all(catalog.clone(), engines, self.home.clone());
+            let tasks = crate::offers::offer_switched(
+                catalog.clone(),
+                engines,
+                self.home.clone(),
+                switches,
+            );
             self.probes.extend(tasks);
         }
     }
@@ -536,7 +556,10 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result
         let vault = crate::systems::threads::vault(&home)?;
         let mut server = Server::start_with(booted, listen, public).await?;
         match crate::systems::threads::engines(Arc::new(vault)) {
-            Ok(engines) => server.offer_providers(engines),
+            Ok(engines) => {
+                let switches = crate::backend_switch::Switches::read(&home);
+                server.offer_switched(engines, Some(switches));
+            }
             Err(e) => tracing::warn!("the providers are not offered: {e}"),
         }
         for ep in &server.endpoints {

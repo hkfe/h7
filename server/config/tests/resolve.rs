@@ -21,6 +21,7 @@ plugin_agents      = 3        # background agents per plugin
 sync_window_ms     = 50       # log durability window
 log_size_mb        = 10       # server.log rotation
 log_files          = 5
+process_pool       = 0        # CLI processes started ahead of a thread; 0 is off
 
 [isolation]
 default       = "I0"   # your own threads
@@ -67,6 +68,7 @@ fn defaults_match_the_spec() {
         ),
         (3, 50, 10, 5)
     );
+    assert_eq!(l.process_pool, 0, "0.5 started no CLI ahead of a thread");
     assert_eq!(
         (i.default, i.swarm_workers, i.max),
         (Level::I0, Level::I2, Level::I3)
@@ -235,7 +237,7 @@ fn a_number_out_of_range_names_key_value_and_bounds() {
 fn every_range_is_checked() {
     // Plan 11a Decision 4: each bound is accepted, one past it is refused
     // with the key, the value and both bounds.
-    let ranges: [(&str, u64, u64); 8] = [
+    let ranges: [(&str, u64, u64); 9] = [
         ("warm_threads", 0, 1_000_000),
         ("mailbox", 1, 1_048_576),
         ("helper_queue", 1, 65_536),
@@ -244,6 +246,7 @@ fn every_range_is_checked() {
         ("sync_window_ms", 1, 5_000),
         ("log_size_mb", 1, 1_024),
         ("log_files", 1, 100),
+        ("process_pool", 0, 16),
     ];
     for (key, min, max) in ranges {
         for ok in [min, max] {
@@ -268,7 +271,7 @@ fn every_range_is_checked() {
 
 #[test]
 fn unknown_keys_and_wrong_types_are_refused() {
-    const LIMITS: [&str; 8] = [
+    const LIMITS: [&str; 9] = [
         "warm_threads",
         "mailbox",
         "helper_queue",
@@ -277,6 +280,7 @@ fn unknown_keys_and_wrong_types_are_refused() {
         "sync_window_ms",
         "log_size_mb",
         "log_files",
+        "process_pool",
     ];
     const NOT_A_COUNT: [&str; 8] = [
         "\"10\"",

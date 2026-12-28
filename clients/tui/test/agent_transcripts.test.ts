@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { type AgentEvent, AgentTranscripts } from "../src/state/agents"
 import { Transcript } from "../src/view/transcript"
 

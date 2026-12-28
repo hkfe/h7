@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { Script } from "../mock/server"
 import { withView } from "../mock/view"
-import type { Span, UiPiece } from "../src/protocol"
+import type { Span, UiPiece } from "../src/model"
 import { GUARD_MS } from "../src/state/app"
 import { keyReserved } from "../src/input/keymap"
 import { keyName } from "../src/state/keys"
@@ -178,7 +178,7 @@ test("the wheel counts as input for the idle key", async () => {
 })
 
 let madeUp = 1000
-function serverSays(w: World, event: import("../src/protocol").Event) {
+function serverSays(w: World, event: import("../src/model").Event) {
   const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
   // As h7-server sends it: a tool call or an approval with its view.
   app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event: withView(event, w.app.transcript.cwd) })

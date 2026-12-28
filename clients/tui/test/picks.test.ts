@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test"
 import { char } from "../src/input/key"
 import { WINDOW_MS } from "../src/input/burst"
 import { GUARD_MS } from "../src/state/app"
-import type { SessionInfo } from "../src/protocol"
+import type { SessionInfo } from "../src/model"
 import { press, type, waitFor, type World, world } from "./helpers"
 
 let w: World

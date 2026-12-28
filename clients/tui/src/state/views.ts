@@ -2,7 +2,7 @@
 // screens (lines or a list) and popups. A redraw keeps a
 // view's place and what the user did in it; only a new one goes on top.
 
-import type { Transition, UiPiece } from "../protocol"
+import type { Transition, UiPiece } from "../model"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { type ListView, adopt } from "./list"
 

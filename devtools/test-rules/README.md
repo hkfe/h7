@@ -71,6 +71,22 @@ test-rules: <rule> <file>:<line> <fn>: <what to do>
 
 `<fn>` is the enclosing fn, or `-` at module level.
 
+## One test binary per crate
+
+Cargo links every top-level `tests/*.rs` as a test binary of its own, and
+in CI the links take most of the test build. So a crate's integration tests
+are one binary, `it`: `tests/it/main.rs` declares a module per test file
+(`tests/it/<name>.rs`), and shared helpers stay in their folders
+(`tests/support/mod.rs`), declared once in `main.rs` with `#[path]`. nextest
+still runs each test in its own process. A test is named
+`<file>::<test>`, so `cargo test -p <crate> --test it <file>::` runs one
+file, and a nextest filter is `package(<crate>) & binary(it) &
+test(/^<file>::/)`.
+
+Once a crate has `tests/it/main.rs`, a new top-level `tests/*.rs` in it is
+a `one-binary` error in every crate, enforced or not: move it to
+`tests/it/` and add its `mod` line to `main.rs`.
+
 ## Escape hatch
 
 A reviewed exception is a comment on the line of the hit or the line above:

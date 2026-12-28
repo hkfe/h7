@@ -3,7 +3,8 @@
 # from it and the folders.
 #
 #   tier      "official" (hkfe, in hkfe/h7) or "community". Required.
-#   default   H7 ships and seeds it (server/h7-server/build.rs). Official only.
+#   default   H7 ships it (server/server-06/build.rs) and installs it on start
+#             when that H7 can run it (`h7-server plugin defaults`). Official only.
 #   verified  a maintainer checked the publisher. Community only.
 #   yanked    a table of "version" = "reason".
 #
