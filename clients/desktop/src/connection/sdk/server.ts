@@ -18,6 +18,7 @@ import type { Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../client"
 import { ServerError } from "../client"
 import type { ServerLink } from "../link"
+import { Agents } from "./agents"
 import { PageCatalog } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
@@ -130,6 +131,7 @@ export class SdkServer implements ServerLink {
   private readonly asked = new Set<string>()
   private readonly prompts: Prompts
   private readonly sends: Sends
+  private readonly agents: Agents
   /** Requests on their way: a loss gives each a deadline once the connection is back. */
   private readonly pending = new Set<{ fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
 
@@ -145,6 +147,7 @@ export class SdkServer implements ServerLink {
     const host = this.host()
     this.prompts = new Prompts(host)
     this.sends = new Sends(host)
+    this.agents = new Agents(host, decoders)
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
@@ -233,6 +236,7 @@ export class SdkServer implements ServerLink {
     for (const o of this.open.values()) o.stop("the window closed")
     this.open.clear()
     this.shown = undefined
+    this.agents.show(undefined)
     for (const t of this.trees) t.close()
     this.catalog.dispose()
     this.catalogTree.close()
@@ -393,7 +397,10 @@ export class SdkServer implements ServerLink {
   private drop(thread: string, why: string): void {
     this.open.get(thread)?.stop(why)
     this.open.delete(thread)
-    if (this.shown === thread) this.shown = undefined
+    if (this.shown === thread) {
+      this.shown = undefined
+      this.agents.show(undefined)
+    }
   }
 
   /**
@@ -469,6 +476,7 @@ export class SdkServer implements ServerLink {
         w.attached?.(res)
         w.resolve(res)
       }
+      this.agents.show(thread)
     }
     const timer = setTimeout(() => {
       fail(new ServerError("deadline_exceeded", `the log of ${thread} did not catch up in ${this.openTimeoutMs / 1000} s`))
@@ -575,12 +583,14 @@ export class SdkServer implements ServerLink {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address), this.known(address)))
-      } else if (node.type === "Prompt") this.prompts.promptChanged(node)
+      } else if (node.type === "Agent") this.agents.changed(node)
+      else if (node.type === "Prompt") this.prompts.promptChanged(node)
       else if (node.type === "Notice") this.prompts.noticeChanged(node)
     }
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       this.prompts.removed(address)
+      this.agents.removed(address)
     }
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
