@@ -2,8 +2,8 @@
    .swarm-button; .swarm > .swarm-head(.swarm-spent .side-icon, as on the left) .swarm-counts(span[data-place]) .swarm-bar(i[data-part]) .swarm-list > li[data-kind][data-depth]
      > .swarm-section(.swarm-n), .swarm-group, or .swarm-fold and
        .swarm-agent[data-mark][data-place][aria-current] > .mark .swarm-name .swarm-part[data-waits] .swarm-tokens .swarm-time .swarm-note
-   .agents-page > .agents-head(.agents-filters .agents-totals .agents-close) .swarm-bar
-     .agents-table > .agents-columns, .agents-rows > .agents-row[data-mark][data-place][data-depth] > .agents-name .agents-state .agents-tools .agents-tokens .agents-time
+   .agents-page > .agents-head(.agents-views .agents-filters .agents-totals .agents-close) .swarm-bar
+     .agents-table[data-view] > .agents-columns, .agents-rows > .agents-all > .agents-row[data-mark][data-place][data-depth] > .agents-name .agents-state .agents-tools .agents-tokens .agents-time
    .swarm-scrim */
 
 .swarm {
@@ -277,31 +277,44 @@
   white-space: nowrap;
 }
 
+.agents-views,
 .agents-filters {
   display: flex;
-  flex: 1;
   gap: 4px;
-  min-width: 0;
 }
 
-.agents-filters button {
+.agents-filters {
+  flex: 1 0 auto;
+}
+
+.agents-head [role="group"] button {
   height: 24px;
   padding: 0 8px;
   border-radius: var(--radius-sm);
   color: var(--color-t2);
 }
 
-.agents-filters button:hover {
+.agents-head [role="group"] button:hover {
   color: var(--color-t0);
 }
 
-.agents-filters button[aria-pressed="true"] {
+.agents-head [role="group"] button[aria-pressed="true"] {
   background: var(--color-faint);
   color: var(--color-t0);
 }
 
+/* One line high: a part without room beside the one before it is on the next, out of sight. */
 .agents-totals {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  height: 18px;
+  overflow: hidden;
   color: var(--color-t2);
+  line-height: 18px;
+  white-space: pre;
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
@@ -413,6 +426,23 @@
 .agents-none {
   padding: 12px 16px;
   color: var(--color-t2);
+}
+
+/* So the first of them goes too. */
+.agents-totals::before {
+  content: "";
+  height: 18px;
+}
+
+/* What failed has a form of its own among the dots. */
+.agents-row > .agents-name > .mark[data-mark="failed"]::before {
+  width: 9px;
+  height: 9px;
+  border-radius: 0;
+  background:
+    linear-gradient(var(--color-err) 0 0) center / 100% 1.5px no-repeat,
+    linear-gradient(var(--color-err) 0 0) center / 1.5px 100% no-repeat;
+  transform: rotate(45deg);
 }
 
 .agents-page > .swarm-bar {

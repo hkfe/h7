@@ -192,13 +192,14 @@ export function swarmOf(
 export type Filter = "all" | Place
 export type Column = "agent" | "state" | "tools" | "tokens" | "time"
 export interface Sort {
-  by: Column
+  /** `start`: when it began, which no column of the table shows. */
+  by: Column | "start"
   /** The largest, or the last of the alphabet, first. */
   down: boolean
 }
 
 /** What `sort` compares of one, with those under it: its name, how it stands, or a number. */
-function worth(by: Column, agent: Agent, stands: number, under: Under | undefined, now: number): string | number {
+function worth(by: Sort["by"], agent: Agent, stands: number, under: Under | undefined, now: number): string | number {
   switch (by) {
     case "agent":
       return agent.name.toLowerCase()
@@ -210,6 +211,8 @@ function worth(by: Column, agent: Agent, stands: number, under: Under | undefine
       return agent.tokens + (under?.tokens ?? 0)
     case "time":
       return (agent.ended_at ?? now) - agent.started_at
+    case "start":
+      return agent.started_at
   }
 }
 
