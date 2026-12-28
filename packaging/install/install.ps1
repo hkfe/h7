@@ -835,8 +835,8 @@ NO_COLOR turns the colours off.
         )
         if ($hint) { $rows += , @('terminals', $hint) }
         $rows += , $null
-        if ($addPath) { $rows += , @('h7', 'start H7 (it needs Claude Code, signed in)') }
-        else { $rows += , @('start', "$launcher (it needs Claude Code, signed in)") }
+        if ($addPath) { $rows += , @('h7', 'start H7 (it needs an agent CLI such as Claude Code, signed in)') }
+        else { $rows += , @('start', "$launcher (it needs an agent CLI such as Claude Code, signed in)") }
         $rows += , @('h7 update', 'update it, on the same channel')
         $rows += , @('uninstall', 'run this installer with -Uninstall')
         Write-H7Box $title $rows

@@ -19,4 +19,4 @@ model_live = true
 
 [install]
 program = "opencode"
-hint = "Install OpenCode: npm install -g opencode-ai"
+hint = "Install OpenCode: npm install -g @opencode/cli"
