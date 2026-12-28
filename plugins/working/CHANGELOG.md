@@ -1,5 +1,10 @@
 # working
 
+## 0.6.0
+
+- Runs on H7 0.6: the words are a words accent (`UI:Words`) that you pick in your client, which sets the pace.
+- The `words`, `extra_words` and `every_s` settings are gone for now: the client chooses the pace, and your own words come back with plugin settings on 0.6.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: the spec reads the working words through `assert`. No change in behaviour.

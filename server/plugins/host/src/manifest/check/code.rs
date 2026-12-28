@@ -1,7 +1,8 @@
 //! The H7 lints (spec §13.2): what a plugin's code does, checked against
 //! its manifest, without running it.
 //!
-//! - no raw colour (`"#rrggbb"`) outside `Theme:Register`, and in a plugin
+//! - no raw colour (`"#rrggbb"`) outside `UI:Palette` (or 0.5's
+//!   `Theme:Register`), and in a plugin
 //!   with `ui`, every colour prop field written as a literal is a theme
 //!   token (`h7/raw_colour`);
 //! - `h7:GetService` only for declared services (`h7/service_undeclared`),
@@ -94,7 +95,7 @@ struct File<'a> {
     /// The `)` closing a call that gives a handle, such as
     /// `h7:GetService("UI")`, so a chained `:Method` resolves.
     closes: BTreeMap<usize, Bound>,
-    /// Token ranges inside `Theme:Register(...)`.
+    /// Token ranges inside `UI:Palette(...)` or `Theme:Register(...)`.
     palettes: Vec<(usize, usize)>,
 }
 
@@ -497,7 +498,9 @@ impl<'a> Lints<'a> {
             {
                 self.scope(f, i + 1, "sessions", "Agents:Start", "bypass", Level::Error);
             }
-            ("Theme", "Register") if call => {
+            // A palette accent (spec 9.6) is where a 0.6 plugin's raw
+            // colours belong, as Theme:Register was for 0.5.
+            ("Theme", "Register") | ("UI", "Palette") if call => {
                 f.palettes.push((i + 2, end));
             }
             _ => {}
@@ -708,7 +711,7 @@ impl<'a> Lints<'a> {
             }
             if raw_colour(text) {
                 let message = format!(
-                    "{text:?} is a raw colour; use a theme token (raw colours belong in Theme:Register)"
+                    "{text:?} is a raw colour; use a tone (raw colours belong in UI:Palette)"
                 );
                 self.at(f, k, "raw_colour", message);
                 continue;
