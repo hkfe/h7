@@ -1,5 +1,9 @@
 # saver
 
+## 0.6.2
+
+- Its specs pass on the 0.6 harness (`expect(x).never`). No change in behaviour.
+
 ## 0.6.1
 
 - The caption twinkles again (`h7 · any key goes back`, with the `twinkle` motion preset). Your client's reduced motion setting (`motion.reduced`) holds it still.
