@@ -116,7 +116,7 @@ export function shown(option: FormOption, value: string): string {
 /** The value cell: the edit or the server's value; unset or cleared shows the default, dim. */
 function valueCell(form: SettingsForm, option: FormOption): { text: string; dim: boolean } {
   if (!knownOptionKind(option)) return { text: "", dim: true }
-  // A secret is never shown: the row's reason says where it is set.
+  // A secret is never shown: Enter types a new one.
   if (option.secret) return { text: "secret", dim: true }
   const value = form.form.current(option)
   if (value !== undefined && value !== "") return { text: shown(option, value), dim: false }
@@ -181,7 +181,9 @@ export function optionScreen(
     ])
     if (selected && draft.editing?.id === option.id) {
       const inner = Math.max(8, columns - 8)
-      const text = cutTo(draft.editing.text, inner - 2)
+      // A secret is typed masked: one • per character.
+      const typed = option.secret ? "•".repeat([...draft.editing.text].length) : draft.editing.text
+      const text = cutTo(typed, inner - 2)
       const boxed = box([[span(text, VALUE)]], inner + 4, { title: [span(option.label, T2)] })
       for (const l of boxed) body.push([span("    "), ...l])
       cursor = [4 + 2 + width(text), body.length - 2]

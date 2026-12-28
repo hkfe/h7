@@ -288,6 +288,11 @@ export class OptionForm {
         return undefined
       case OptionKind.TEXT:
       case OptionKind.NUMBER:
+        // A secret is typed afresh: its value is never shown, not even an edit.
+        if (option.secret) {
+          this.typing = { id: option.id, text: "" }
+          return undefined
+        }
         this.typing = { id: option.id, text: option.list ? listText(this.current(option) ?? "") : (this.current(option) ?? "") }
         return undefined
       default:
@@ -380,6 +385,12 @@ export class OptionForm {
    * selectOptions (when given the form) call it; the next adopt drops the
    * marked edits.
    */
+  /** Drops the edit of `id`: a secret once stored, which the form never shows again. */
+  forget(id: string): void {
+    this.edited.delete(id)
+    this.accepted.delete(id)
+  }
+
   accept(changes: readonly OptionChange[]): void {
     for (const c of changes) if (this.edited.get(c.id) === c.value) this.accepted.set(c.id, c.value)
   }
@@ -412,6 +423,11 @@ export class OptionForm {
  */
 export interface SettingsCatalog {
   set(change: OptionChange): Promise<unknown>
+  /**
+   * secrets.set_plugin: a plugin's secret setting (an Option with `secret`
+   * and source `plugin:<name>`). Without it a secret's change fails.
+   */
+  setSecret?(plugin: string, key: string, value: string): Promise<unknown>
 }
 
 /**
@@ -423,11 +439,22 @@ export interface SettingsCatalog {
 export async function saveSettings(form: OptionForm, catalog: SettingsCatalog): Promise<ChangeResult[]> {
   const results: ChangeResult[] = []
   for (const change of form.changes()) {
+    const option = form.options.find((o) => o.id === change.id)
     try {
+      if (option?.secret) {
+        // A secret never goes through catalog.set: it goes to the vault, and its edit is forgotten.
+        const plugin = option.source.startsWith("plugin:") ? option.source.slice("plugin:".length) : ""
+        if (!plugin || !catalog.setSecret) throw new Error(`${option.label} is a secret this window cannot store`)
+        await catalog.setSecret(plugin, option.id, change.value)
+        form.forget(change.id)
+        results.push({ id: change.id, value: "", ok: true })
+        continue
+      }
       await catalog.set(change)
       results.push({ ...change, ok: true })
     } catch (e) {
-      results.push({ ...change, ok: false, error: asH7(e) })
+      // A secret's result never carries its value.
+      results.push({ id: change.id, value: option?.secret ? "" : change.value, ok: false, error: asH7(e) })
     }
   }
   form.accept(results.filter((r) => r.ok))

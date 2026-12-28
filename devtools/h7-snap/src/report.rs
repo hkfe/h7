@@ -34,7 +34,8 @@ pub fn read_snap(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-/// Every `<scene>.snap` in `dir` (none if it does not exist).
+/// Every `<scene>.snap` and `<scene>.<label>.snap` in `dir` (none if it
+/// does not exist), by file name without `.snap`.
 pub fn load_dir(dir: &Path) -> Result<BTreeMap<String, Grid>, String> {
     let mut out = BTreeMap::new();
     let entries = match fs::read_dir(dir) {
@@ -49,7 +50,13 @@ pub fn load_dir(dir: &Path) -> Result<BTreeMap<String, Grid>, String> {
         else {
             continue;
         };
-        if !valid_scene(name) {
+        // `<scene>.snap`, or `<scene>.<label>.snap` for a frame the scene
+        // took on the way.
+        let (scene, label) = match name.split_once('.') {
+            Some((scene, label)) => (scene, Some(label)),
+            None => (name, None),
+        };
+        if !valid_scene(scene) || label.is_some_and(|l| !valid_scene(l)) {
             return Err(format!("{}: not a scene name", path.display()));
         }
         if out.len() == MAX_SCENES {
@@ -57,9 +64,9 @@ pub fn load_dir(dir: &Path) -> Result<BTreeMap<String, Grid>, String> {
         }
         let text = read_snap(&path)?;
         let grid = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        if grid.scene != name {
+        if grid.scene != scene {
             return Err(format!(
-                "{}: holds scene {}, not {name}",
+                "{}: holds scene {}, not {scene}",
                 path.display(),
                 grid.scene
             ));

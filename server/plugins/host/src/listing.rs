@@ -36,7 +36,7 @@ pub fn listing(m: &Manifest) -> Listing {
     let mut options = Vec::new();
     let mut left_out = Vec::new();
     for s in &m.settings {
-        match option(&m.name, s) {
+        match option(s) {
             Some(o) => options.push(o),
             None => left_out.push(s.key.clone()),
         }
@@ -48,12 +48,13 @@ pub fn listing(m: &Manifest) -> Listing {
     }
 }
 
-/// `s` (a setting of `plugin`) as a catalog Option: bool is a toggle, int
+/// `s` as a catalog Option: bool is a toggle, int
 /// and float a number, enum a choice, string, path and model text. A list
 /// is its item's kind with `list` set; a list of lists has none. A secret
-/// is a text Option with `secret` set, disabled: its value lives in
-/// `secrets.toml`, never in the catalog, so the form says where to set it.
-pub fn option(plugin: &str, s: &Setting) -> Option<CatOption> {
+/// is a text Option with `secret` set and no value: its value lives in
+/// `secrets.toml`, never in the catalog, and a client stores it with
+/// `secrets.set_plugin`.
+pub fn option(s: &Setting) -> Option<CatOption> {
     let (kind, choices, list) = match &s.kind {
         Kind::List { item, .. } => {
             let (kind, choices) = one(item)?;
@@ -78,11 +79,8 @@ pub fn option(plugin: &str, s: &Setting) -> Option<CatOption> {
             choices: Vec::new(),
             value: None,
             default: None,
-            enabled: false,
-            reason: Some(format!(
-                "a secret: H7 never shows it; set it in secrets.toml under [plugins.\"{plugin}\"] as {} = \"...\"",
-                s.key
-            )),
+            enabled: true,
+            reason: None,
             source: String::new(),
             list: None,
             secret: Some(true),

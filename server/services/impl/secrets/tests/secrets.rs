@@ -475,3 +475,59 @@ async fn a_value_with_a_newline_and_bracket_does_not_block_later_writes() {
     let names: s::NamesReply = call(&svc, &ctx, "names", s::NamesRequest {}).await.unwrap();
     assert_eq!(names.names, ["MULTI", "NEXT"]);
 }
+
+fn plugin_req(plugin: &str, key: &str, value: &str) -> s::SetPluginRequest {
+    s::SetPluginRequest {
+        plugin: plugin.into(),
+        key: key.into(),
+        value: value.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_plugin_stores_a_plugins_secret_and_an_empty_value_removes_it() {
+    let env = TestEnv::new();
+    let file = env.home().join("secrets.toml");
+    let svc = Secrets::new(file.clone());
+    let ctx = env.i0(&["secrets:read", "secrets:write"]);
+    call::<s::SetReply>(&svc, &ctx, "set", set_req("GITHUB_TOKEN", "ghp_x"))
+        .await
+        .unwrap();
+    call::<s::SetPluginReply>(
+        &svc,
+        &ctx,
+        "set_plugin",
+        plugin_req("weather", "api_key", "k-123"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        plugin_value(&file, "weather", "api_key")
+            .unwrap()
+            .as_deref()
+            .map(String::as_str),
+        Some("k-123")
+    );
+    let names: s::NamesReply = call(&svc, &ctx, "names", s::NamesRequest {}).await.unwrap();
+    assert_eq!(names.names, ["GITHUB_TOKEN"], "the vault keeps its own");
+    call::<s::SetPluginReply>(
+        &svc,
+        &ctx,
+        "set_plugin",
+        plugin_req("weather", "api_key", ""),
+    )
+    .await
+    .unwrap();
+    assert!(plugin_keys(&file, "weather").unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_plugin_refuses_a_name_that_is_not_a_plugin_or_a_key() {
+    let env = TestEnv::new();
+    let svc = Secrets::new(env.home().join("secrets.toml"));
+    let ctx = env.i0(&["secrets:write"]);
+    for (plugin, key) in [("Weather", "api_key"), ("weather", "a\"b"), ("", "k")] {
+        let (code, _) = call_err(&svc, &ctx, "set_plugin", plugin_req(plugin, key, "v")).await;
+        assert_eq!(code, "h7/secrets_bad_name");
+    }
+}

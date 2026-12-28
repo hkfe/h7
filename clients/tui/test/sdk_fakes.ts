@@ -76,6 +76,7 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
     },
     select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
+    setSecret: async (plugin, key) => void calls.push(`secret ${plugin} ${key}`),
     rename: async (t, title) => void calls.push(`rename ${t} ${title}`),
     pin: async (t, pinned) => void calls.push(`pin ${t} ${pinned}`),
     fork: async (t, title) => (calls.push(`fork ${t}${title ? ` ${title}` : ""}`), "h7://you/laptop/thread/2"),
