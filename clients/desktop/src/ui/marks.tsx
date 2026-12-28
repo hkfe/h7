@@ -1,12 +1,23 @@
 // The small pieces more than one part of the window draws.
 
-import { For } from "solid-js"
+import { For, Show } from "solid-js"
 
 import { reveal } from "../view/unseen"
 
 /** A key's name, `esc`. */
 export function Key(props: { name: string }) {
   return <kbd class="key">{props.name}</kbd>
+}
+
+/** The coding agent of a chat or thread, `Codex`, where one is not on Claude Code; a name too long is cut. */
+export function Backend(props: { name: string }) {
+  return (
+    <Show when={props.name}>
+      <span class="backend" title={props.name}>
+        {props.name}
+      </span>
+    </Show>
+  )
 }
 
 /**

@@ -24,6 +24,7 @@ import { Segments } from "./segments"
 import { Shortcuts } from "./shortcuts"
 import { Sidebar } from "./sidebar"
 import { Surfaces } from "./surfaces"
+import { SwarmPanel } from "./swarm"
 import { TaskPanel } from "./tasks"
 import { TellLine } from "./tells"
 import { AgentBar, TopBar } from "./topbar"
@@ -32,6 +33,9 @@ import { read } from "./watch"
 
 /** The width up to which style.css puts the sidebar over the thread. */
 const NARROW = "(max-width: 759px)"
+
+/** The width from which the agents' sidebar has room beside the thread; swarm.css has the same. */
+const ROOMY = "(min-width: 1100px)"
 
 /** Whether media `query` holds, as it changes. */
 function matches(query: string): () => boolean {
@@ -103,8 +107,47 @@ function Connected(props: { app: App; start: Start }) {
     }),
   )
   const narrow = matches(NARROW)
+  const roomy = matches(ROOMY)
+  const thread = read(session.watch, () => session.info?.session_id)
+  const agents = read(session.watch, () => session.agents)
+  /** The threads in which a subagent worked while they were shown: there the agents' sidebar comes by itself. */
+  const [swarmed, setSwarmed] = createSignal<ReadonlySet<string>>(new Set())
+  createEffect(() => {
+    const id = thread()
+    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => agent.ended_at === undefined)) setSwarmed(new Set([...swarmed(), id]))
+  })
+  /** What the user chose, by thread: to show the agents or to hide them. */
+  const [swarmChoice, setSwarmChoice] = createSignal<ReadonlyMap<string, boolean>>(new Map())
+  /** What they opened and closed in it, by thread. */
+  const [folds, setFolds] = createSignal<ReadonlyMap<string, ReadonlyMap<string, boolean>>>(new Map())
+  /** Without the room it lies over the thread, and only once asked for. */
+  const [swarmOver, setSwarmOver] = createSignal(false)
+  const swarmShown = createMemo(() => {
+    const id = thread()
+    if (id === undefined || agents().length === 0) return false
+    return roomy() ? (swarmChoice().get(id) ?? swarmed().has(id)) : swarmOver()
+  })
+  createEffect(on([thread, roomy], () => setSwarmOver(false), { defer: true }))
+  const swarmCovers = () => swarmShown() && !roomy()
+  let swarmAsked = false
+  /** What had the keys before the agents' sidebar lay over it. */
+  let beforeSwarm: Element | null = null
+  const showSwarm = (shown: boolean) => {
+    if (shown === swarmShown()) return
+    swarmAsked = shown
+    const inside = document.activeElement?.closest(".swarm")
+    if (roomy()) setSwarmChoice(new Map(swarmChoice()).set(thread()!, shown))
+    else {
+      if (shown) {
+        closeSide(false)
+        beforeSwarm = document.activeElement
+      }
+      setSwarmOver(shown)
+    }
+    if (!shown && (inside || !roomy())) leaveSide(roomy() ? null : beforeSwarm)
+  }
   /** Over the thread: what it covers is out of reach. */
-  const covers = () => side() && narrow()
+  const covers = () => (side() && narrow()) || swarmCovers()
   // What lay over a card is gone: a key meant for that must not answer it, as in the TUI.
   const float = read(app.viewsWatch, () => app.models.float !== undefined || app.surfaces.top !== undefined)
   createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || float()), (over) => over || app.asks.shown(), { defer: true }))
@@ -118,6 +161,7 @@ function Connected(props: { app: App; start: Start }) {
   /** What had the keys before they went to the threads. */
   let before: Element | null = null
   const openSide = (on: "current" | "start") => {
+    setSwarmOver(false)
     before = document.activeElement
     setSide(true)
     toList(on)
@@ -142,6 +186,7 @@ function Connected(props: { app: App; start: Start }) {
     toList("start")
   }
   const pickChat = () => {
+    setSwarmOver(false)
     closeSide(true)
     closeViews()
     setPanel(undefined)
@@ -149,6 +194,7 @@ function Connected(props: { app: App; start: Start }) {
   }
   app.pickChat = pickChat
   const toggle = (which: "tasks" | "keys") => {
+    setSwarmOver(false)
     closeSide(true)
     closeViews()
     setPicking(false)
@@ -165,7 +211,8 @@ function Connected(props: { app: App; start: Start }) {
       return home ? scrollBox(home, key) : undefined
     }
     if (key === "threads") return toThreads()
-    // The sidebar over the thread would hide what comes.
+    // A sidebar over the thread would hide what comes.
+    setSwarmOver(false)
     closeSide(false)
     // So would a screen, which lies over the whole thread.
     app.surfaces.closeAll()
@@ -204,7 +251,7 @@ function Connected(props: { app: App; start: Start }) {
     if (e.defaultPrevented && pressed !== "chats") return
     if (covers() && e.key === "Escape" && !e.isComposing) {
       e.preventDefault()
-      return closeSide(true)
+      return swarmCovers() ? showSwarm(false) : closeSide(true)
     }
     // The one that is open, also when the keys have left it.
     if ((panel() || app.models.float) && e.key === "Escape" && !e.isComposing) {
@@ -233,6 +280,7 @@ function Connected(props: { app: App; start: Start }) {
     if (pressed === "new-thread") {
       setPanel(undefined)
       closeViews()
+      setSwarmOver(false)
       closeSide(false)
       return app.newThread()
     }
@@ -250,7 +298,7 @@ function Connected(props: { app: App; start: Start }) {
   })
 
   return (
-    <div class="window" data-link={status()} data-side={side() ? "open" : undefined}>
+    <div class="window" data-link={status()} data-side={side() ? "open" : undefined} data-agents={swarmShown() ? "" : undefined}>
       {/* What was chosen there is what the user wants to see. */}
       <Sidebar
         app={app}
@@ -271,8 +319,8 @@ function Connected(props: { app: App; start: Start }) {
         <div class="scrim" onClick={() => closeSide(true)} />
       </Show>
       <main class="main" ref={main} inert={covers()} data-inside={viewing() === undefined ? undefined : ""}>
-        <Show when={viewing()} keyed fallback={<TopBar app={app} side={side()} openSide={() => openSide("current")} />}>
-          {(id) => <AgentBar app={app} id={id} side={side()} openSide={() => openSide("current")} />}
+        <Show when={viewing()} keyed fallback={<TopBar app={app} side={side()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} />}>
+          {(id) => <AgentBar app={app} id={id} side={side()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} />}
         </Show>
         <Lacks start={props.start} />
         <Segments app={app} bar="winbar" />
@@ -302,6 +350,27 @@ function Connected(props: { app: App; start: Start }) {
         <Surfaces app={app} />
         <ModelFloat app={app} />
       </main>
+      <Show when={swarmCovers()}>
+        <div class="swarm-scrim" onClick={() => showSwarm(false)} />
+      </Show>
+      <Show when={swarmShown() && thread()} keyed>
+        {(id) => (
+          <SwarmPanel
+            app={app}
+            asked={swarmAsked}
+            chosen={folds().get(id) ?? new Map()}
+            choose={(key, open) => setFolds(new Map(folds()).set(id, new Map(folds().get(id)).set(key, open)))}
+            // As with a thread chosen on the left: what lay over it goes.
+            opened={() => {
+              setPicking(false)
+              setPanel(undefined)
+              closeViews()
+              if (swarmCovers()) showSwarm(false)
+            }}
+            close={() => showSwarm(false)}
+          />
+        )}
+      </Show>
       <ContextMenu app={app} />
     </div>
   )
