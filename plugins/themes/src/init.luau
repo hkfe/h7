@@ -12,7 +12,7 @@ UI:Palette("ember", {
 	Colors = {
 		normal = "#cccccc",
 		dim = "#5f5f5f",
-		accent = "#ff8f40",
+		accent = "#ff6a1f",
 		ok = "#a3cf8a",
 		warn = "#f2c14e",
 		error = "#ef7a68",

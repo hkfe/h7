@@ -82,7 +82,7 @@ $h7Failed = $false
     # The ember palette (plugins/themes).
     $e = [char]27
     $pal = @{
-        accent = '255;143;64'; text = '236;236;236'; body = '204;204;204'; dim = '140;140;140'
+        accent = '255;106;31'; text = '236;236;236'; body = '204;204;204'; dim = '140;140;140'
         faint = '95;95;95'; ok = '163;207;138'; err = '239;122;104'; warn = '255;208;138'
     }
     function Paint([string]$s, [string]$c, [switch]$Bold) {

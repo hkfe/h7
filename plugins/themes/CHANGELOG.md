@@ -1,5 +1,9 @@
 # themes
 
+## 0.6.2
+
+- ember's accent is `#ff6a1f` (was `#ff8f40`), H7's orange in every client.
+
 ## 0.6.1
 
 - Its specs pass on the 0.6 harness (`expect(x).never`). No change in behaviour.

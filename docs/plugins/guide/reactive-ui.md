@@ -142,7 +142,7 @@ A plugin can offer the person a palette or working-line words. The person picks 
 ```luau-fragment
 UI:Palette("ember", {
 	Label = "ember (dark)",
-	Colors = { normal = "#cccccc", dim = "#5f5f5f", accent = "#ff8f40" },
+	Colors = { normal = "#cccccc", dim = "#5f5f5f", accent = "#ff6a1f" },
 })
 UI:Words("playful", { Label = "Playful", Words = { "Pondering", "Scheming" } })
 ```
