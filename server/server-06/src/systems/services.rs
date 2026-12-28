@@ -189,8 +189,9 @@ impl PluginSettings for SavedSettings {
         id: &str,
         value: &str,
         kind: cat::OptionKind,
+        list: bool,
     ) -> Result<(), rt::ServiceError> {
-        self.files.save(plugin, id, value, kind)?;
+        self.files.save(plugin, id, value, kind, list)?;
         let file = self.home.join("plugins").join(plugin).join("settings.toml");
         let rev = std::fs::read(file)
             .map(|b| h7_svc_config::rev_of(&b))
@@ -241,6 +242,9 @@ fn claude_dir() -> PathBuf {
 pub fn tools_of(key: &str) -> &'static [&'static str] {
     match key {
         "threads" => &["thread:init"],
+        // A thread's pick (`catalog.select`) is applied through the
+        // thread's own set_model, set_mode, set_effort and swap_backend.
+        "catalog" => &["thread:control"],
         _ => &[],
     }
 }
@@ -509,6 +513,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         enabled: true,
         reason: None,
         source: "builtin".to_owned(),
+        list: None,
+        secret: None,
     };
     let reduced = cat::Option {
         id: MOTION_REDUCED.to_owned(),
@@ -522,6 +528,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         enabled: true,
         reason: None,
         source: "builtin".to_owned(),
+        list: None,
+        secret: None,
     };
     vec![summary, reduced]
 }
@@ -685,8 +693,9 @@ mod tests {
     use super::tools_of;
 
     #[test]
-    fn only_threads_calls_out() {
+    fn only_threads_and_the_catalog_call_out() {
         assert_eq!(tools_of("threads"), &["thread:init"]);
+        assert_eq!(tools_of("catalog"), &["thread:control"]);
         for key in ["files", "search", "notices", "backends", "unknown"] {
             assert!(tools_of(key).is_empty(), "{key}");
         }

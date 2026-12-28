@@ -73,6 +73,8 @@ export {
   type Choosable,
   type FormOption,
   knownOptionKind,
+  listText,
+  listValue,
   type ListChoice,
   type ModelLike,
   type OptionChange,

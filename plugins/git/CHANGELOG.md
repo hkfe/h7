@@ -1,12 +1,21 @@
 # git
 
+## 0.7.1
+
+- Specs only: a run H7 will not make is no longer expected to show as a Warden refusal; with first-use consent (#1749) it can fail before the Warden sees it. No change in behaviour.
+
+## 0.7.0
+
+- The PR follower is back, off by default (`follow_pr`, `auto_send`). It reads the branch from `gh pr view` (no Git call), keeps what each thread has seen in the plugin's store, and puts its report on a chip through the thread's `attach_context`.
+- A step H7 refuses or does not serve yet (running gh, a chip, sending) is logged once and the follower goes on: without a chip it still notifies.
+- As on 0.5 it looks only while a thread is idle: it hears turns start and end in the thread's log.
+
 ## 0.6.0
 
 - Runs on H7 0.6: each thread's branch is a status segment targeted at that thread, so a window shows the branch of the thread on screen. The folder comes from the thread's first log entry; Git's status is read every 2 s.
 - A detached head shows as `detached`: the 0.6 Git service gives no commit. An operation under way (rebasing, merging) is not shown: the 0.6 status has none.
 - `●N` adds staged, unstaged and untracked files: a partly staged file counts twice on 0.6.
 - The settings are the plugin's own: a repository's `.h7/config.toml` no longer changes them.
-- The PR follower (`follow_pr`, `auto_send`) is not in this version: it comes back when plugins may run `gh` on H7 0.6.
 
 ## 0.5.1
 

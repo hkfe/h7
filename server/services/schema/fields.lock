@@ -520,7 +520,9 @@ help = 3
 id = 1
 kind = 4
 label = 2
+list = 11
 reason = 9
+secret = 12
 source = 10
 value = 6
 
@@ -534,7 +536,9 @@ help = "string"
 id = "string"
 kind = "OptionKind"
 label = "string"
+list = "bool?"
 reason = "string?"
+secret = "bool?"
 source = "string"
 value = "string?"
 
@@ -2471,6 +2475,16 @@ colors = "list<UiColor>"
 kind = "AccentKind"
 label = "string"
 words = "list<string>"
+
+[messages."h7.svc.plugins.ConsentNeededDetails".live]
+call = 2
+name = 1
+
+[messages."h7.svc.plugins.ConsentNeededDetails".retired]
+
+[messages."h7.svc.plugins.ConsentNeededDetails".types]
+call = "string"
+name = "string"
 
 [messages."h7.svc.plugins.InstallReply".live]
 version = 1

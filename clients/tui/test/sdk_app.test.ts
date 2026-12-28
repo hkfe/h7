@@ -103,6 +103,17 @@ test("prompt: choosing a pick sends one answer_prompt with that choice", async (
   expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
 })
 
+test("prompt: a default plugin's first-use consent shows as a pick and allow is one answer_prompt", async () => {
+  w = await sdkWorld()
+  const p = "h7://you/laptop/svc/plugins/prompt/consent-1"
+  w.gw.set(p, "Prompt", "status", "open")
+  w.gw.set(p, "Prompt", "question", "dispatch, a default plugin, asks for your permission. It may run commands on your machine.")
+  w.gw.set(p, "Prompt", "choices", ["allow", "deny"])
+  await untilApp(w.app, () => w!.app.picker?.kind === "pick" && w!.app.picker.uiId === p)
+  await choose(w)
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "allow"]])
+})
+
 test("prompt: a lost answer shows the server's message and next step once, and the pick closes", async () => {
   w = await sdkWorld()
   const p = await openPrompt(w)

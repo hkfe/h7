@@ -11,6 +11,7 @@ use h7_services_api::catalog_rules::{
 use h7_services_api::errors::CatalogError;
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
+use h7_services_api::pb::thread as t;
 use h7_services_api::rt::{self, ServiceError};
 use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted, bad_argument, denied, internal};
@@ -83,6 +84,89 @@ impl Origin {
 
 fn other(e: ServiceError) -> CatalogError {
     CatalogError::Other(e)
+}
+
+/// The tool a pick needs besides `catalog:select`: it changes the
+/// thread's settings through the thread's own calls, which need it.
+pub const THREAD_CONTROL: &str = "thread:control";
+/// The option ids the thread applies itself (`set_effort`, `set_mode`).
+const EFFORT: &str = "effort";
+const MODE: &str = "mode";
+
+/// One call to the thread a pick is for, with the catalog's own grant.
+async fn thread_call(
+    ctx: &CallCtx,
+    thread: &Address,
+    method: &str,
+    args: Vec<u8>,
+) -> Result<Vec<u8>, CatalogError> {
+    ctx.call(thread.clone(), method, args).await.map_err(other)
+}
+
+/// Makes `next` the thread's settings (spec 9.5: a pick changes what the
+/// thread runs on, not only what clients show): a new provider moves the
+/// thread to that backend (`swap_backend`, which also takes the model),
+/// a new model is `set_model`, and the `effort` and `mode` options are
+/// `set_effort` and `set_mode`. A cleared effort is `default`; a cleared
+/// mode goes back to the model's default mode, if it names one. Other
+/// options are only recorded. The first call the thread refuses stops the
+/// pick, with the thread's error; what it took before stays.
+async fn apply_pick(
+    ctx: &CallCtx,
+    thread: &Address,
+    current: Option<&c::SelectedEvent>,
+    next: &c::SelectedEvent,
+    options: &[CatOption],
+) -> Result<(), CatalogError> {
+    if !ctx.allows(THREAD_CONTROL) {
+        return Err(other(denied(format!(
+            "a pick changes {thread}'s settings, which needs {THREAD_CONTROL}"
+        ))));
+    }
+    // With no earlier pick the thread's backend is not known here: the
+    // thread answers `swapped: false` when it is already on it.
+    let mut swapped = false;
+    if current.is_none_or(|s| s.provider != next.provider) {
+        let args = t::SwapBackendRequest {
+            backend: next.provider.clone(),
+            model: Some(next.model.clone()),
+        };
+        let reply = thread_call(ctx, thread, "swap_backend", args.encode_to_vec()).await?;
+        swapped = t::SwapBackendReply::decode(reply.as_slice()).is_ok_and(|r| r.swapped);
+    }
+    let same_model = current.is_some_and(|s| s.provider == next.provider && s.model == next.model);
+    if !swapped && !same_model {
+        let args = t::SetModelRequest {
+            model: next.model.clone(),
+        };
+        thread_call(ctx, thread, "set_model", args.encode_to_vec()).await?;
+    }
+    let empty = BTreeMap::new();
+    let before = match current {
+        Some(s) if !swapped => &s.options,
+        _ => &empty,
+    };
+    for id in [EFFORT, MODE] {
+        let now = next.options.get(id);
+        if now == before.get(id) {
+            continue;
+        }
+        let (method, args) = if id == EFFORT {
+            let effort = now.cloned().unwrap_or_else(|| "default".to_owned());
+            ("set_effort", t::SetEffortRequest { effort }.encode_to_vec())
+        } else {
+            let fallback = options
+                .iter()
+                .find(|o| o.id == MODE)
+                .and_then(|o| o.default.clone());
+            let Some(mode) = now.cloned().or(fallback) else {
+                continue;
+            };
+            ("set_mode", t::SetModeRequest { mode }.encode_to_vec())
+        };
+        thread_call(ctx, thread, method, args).await?;
+    }
+    Ok(())
 }
 
 /// A command name without its leading `/`.
@@ -552,6 +636,7 @@ impl Catalog {
             options,
         };
         if current != Some(&next) {
+            apply_pick(ctx, &thread, current, &next, &model.options).await?;
             self.append("selected", &next, &Origin::call(ctx))
                 .await
                 .map_err(other)?;
@@ -579,7 +664,8 @@ impl Catalog {
                     req.value.clone(),
                 );
                 let kind = OptionKind::try_from(option.kind).unwrap_or(OptionKind::Text);
-                tokio::task::spawn_blocking(move || files.save(&plugin, &id, &value, kind))
+                let list = option.list == Some(true);
+                tokio::task::spawn_blocking(move || files.save(&plugin, &id, &value, kind, list))
                     .await
                     .map_err(|e| other(internal(format!("saving a plugin setting: {e}"))))?
                     .map_err(other)?;
