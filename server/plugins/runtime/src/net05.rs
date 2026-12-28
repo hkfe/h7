@@ -6,7 +6,7 @@
 //! values included) and its reply is turned into the 0.5 response, with
 //! the 0.5 error codes.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, LuaSerdeExt, LuaString, Table, Value};
 
 use crate::error::{INTERNAL, bad_argument};
 use crate::future::{self, Failure, Future, h7_error};
@@ -230,7 +230,7 @@ fn json(lua: &Lua, this: Value) -> mlua::Result<(Value, Value)> {
     let Value::Table(this) = this else {
         return Err(crate::glue::colon("Response", "Json"));
     };
-    let body: mlua::String = this.raw_get("Body")?;
+    let body: LuaString = this.raw_get("Body")?;
     match serde_json::from_slice::<serde_json::Value>(&body.as_bytes()) {
         Ok(v) => Ok((lua.to_value(&v)?, Value::Nil)),
         Err(e) => {
