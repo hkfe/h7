@@ -862,6 +862,18 @@ if_idle = 1
 [messages."h7.svc.commands.StopRequest".types]
 if_idle = "bool"
 
+[messages."h7.svc.commands.UpdateReadyReply".live]
+
+[messages."h7.svc.commands.UpdateReadyReply".retired]
+
+[messages."h7.svc.commands.UpdateReadyRequest".live]
+version = 1
+
+[messages."h7.svc.commands.UpdateReadyRequest".retired]
+
+[messages."h7.svc.commands.UpdateReadyRequest".types]
+version = "string"
+
 [messages."h7.svc.config.ConfigBadSettingsDetails".live]
 why = 1
 
@@ -4619,6 +4631,22 @@ choices = "list<string>"
 deadline_ms = "time"
 question = "string"
 status = "string"
+
+[messages."h7.svc.tree.ServerNode".live]
+update_ready = 1
+
+[messages."h7.svc.tree.ServerNode".retired]
+
+[messages."h7.svc.tree.ServerNode".types]
+update_ready = "string?"
+
+[messages."h7.svc.tree.ServerView".live]
+update_ready = 1
+
+[messages."h7.svc.tree.ServerView".retired]
+
+[messages."h7.svc.tree.ServerView".types]
+update_ready = "string?"
 
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6

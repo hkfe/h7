@@ -64,6 +64,7 @@ class ScaffoldTest(unittest.TestCase):
     def test_missing_server(self):
         self.assertIn("H7_SERVER", self.fails("check"))
         self.assertIn("H7_SERVER", self.fails("new", "demo"))
+        self.assertIn("H7_SERVER", self.fails("test"))
 
     def test_check_passes_every_path_to_the_server(self):
         # With Python as H7_SERVER, `plugin` names the script it runs.
@@ -92,9 +93,31 @@ class ScaffoldTest(unittest.TestCase):
             (0, [repr(["new", "demo", "--dir", "my plugins"])]),
         )
 
+    def test_test_runs_the_server_on_one_folder(self):
+        self.env["H7_SERVER"] = sys.executable
+        Path("plugin").write_text(
+            "import sys\n"
+            "print(sys.argv[1:], flush=True)\n"
+            "sys.exit(1 if 'failing' in sys.argv else 0)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(cli.run(["test"], self.env), (0, [repr(["test", "."])]))
+        self.assertEqual(
+            cli.run(["test", "my plugin", "-k", "usage >"], self.env),
+            (0, [repr(["test", "my plugin", "-k", "usage >"])]),
+        )
+        # The server's exit code is the command's: a failing case fails it.
+        self.assertEqual(cli.run(["test", "failing"], self.env), (1, [repr(["test", "failing"])]))
+
+    def test_test_refuses_what_h7_0_6_has_not(self):
+        self.env["H7_SERVER"] = sys.executable
+        for args in (["test", "a", "b"], ["test", "--dir", "x"], ["test", "--update"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.run(args, self.env)[0], 2)
+
     def test_commands_h7_0_6_lacks_say_so(self):
         self.env["H7_SERVER"] = sys.executable
-        for args in (["test"], ["test", "p", "--update"], ["migrate"], ["reset-defaults"]):
+        for args in (["migrate"], ["reset-defaults"]):
             with self.subTest(args=args):
                 code, lines = cli.run(args, self.env)
                 self.assertEqual(code, 1, lines)

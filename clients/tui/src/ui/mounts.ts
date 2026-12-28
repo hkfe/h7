@@ -15,13 +15,16 @@
 // once picked from the alt+l list (`App.inlineMount`): its focus is lit,
 // what the last event came to and the keys show under it, esc gives the
 // keys back.
+//
+// When the plugin's latest draw failed (`MountView.problem`), the last good
+// tree stays and the problem shows under it, so a stale view says why.
 
 import type { MountView, UiNodeView } from "@h7/client"
 import type { App } from "../state/app"
 import type { MountFocus } from "../state/plugin_ui"
 import { TOAST_SHOW_MS } from "../state/plugin_ui"
 import type { CustomRowLines, RowDecor } from "../view/transcript"
-import { type Line, type Style, clip, cutTo, fill, span, width } from "../view/text"
+import { type Line, type Style, clip, cutTo, fill, span, width, wrap } from "../view/text"
 import { box } from "./box"
 import { drawUi, oneLine, SUBMIT, type UiLook } from "./plugin_ui"
 
@@ -55,14 +58,25 @@ export function lookOf(app: App, mount: MountView, focus?: MountFocus, scrollRow
   }
 }
 
-/** Under a mount outside a screen while it has the keys: what the last event came to, and the keys. */
+/** Why the plugin's latest draw failed, on three rows at most; none when it drew. */
+export function problemLines(mount: MountView, w: number): Line[] {
+  if (!mount.problem) return []
+  return wrap([span("! ", { fg: "look", bold: true }), span(`could not draw: ${mount.problem}`, T2)], Math.max(1, w)).slice(0, 3)
+}
+
+/**
+ * Under a mount outside a screen: its draw problem, if any; then, while it
+ * has the keys, what the last event came to, and the keys.
+ */
 function inlineHint(app: App, mount: MountView, w: number): Line[] {
-  if (app.inlineMount !== mount.address) return []
+  const problem = problemLines(mount, w)
+  if (app.inlineMount !== mount.address) return problem
+  const shown = problem.length > 0 ? [[], ...problem] : []
   const focus = app.mountFocus(mount.address)
   const enter = enterDoes(mount, focus.focus)
   const keys: [string, string][] = [["tab", "move"], ...(enter ? [["enter", enter] as [string, string]] : []), ["esc", "back"]]
   const note = focus.note
-  return [[], ...(note ? [clip([span(note.text, note.error ? { fg: "err" } : T2)], w)] : []), clip(keysLine(keys).slice(1), w)]
+  return [...shown, [], ...(note ? [clip([span(note.text, note.error ? { fg: "err" } : T2)], w)] : []), clip(keysLine(keys).slice(1), w)]
 }
 
 function keysLine(keys: [string, string][]): Line {
@@ -120,7 +134,8 @@ export function mountScreen(
   if (enter) keys.push(["enter", enter])
   if (close) keys.push(["esc", close])
   else keys.push(["any key", "close"])
-  const hint: Line[] = [note ? clip([span(` ${note.text}`, note.error ? { fg: "err" } : T2)], columns) : [], keysLine(keys)]
+  const problem = problemLines(mount, columns - 1).map((l) => [span(" "), ...l])
+  const hint: Line[] = [...problem, note ? clip([span(` ${note.text}`, note.error ? { fg: "err" } : T2)], columns) : [], keysLine(keys)]
   const room = Math.max(0, rows - hint.length)
   const right = `plugin:${mount.pluginName}`
   const r = cutTo(right, Math.max(0, Math.floor(columns / 3)))

@@ -1,5 +1,11 @@
 # notifications
 
+## 0.6.0
+
+- Runs on H7 0.6: it hears the threads' log entries (`threads.appended`) and reads the ones that matter with `threads.transcript`.
+- Removed: `when_looking`, and the check that skipped finished and failed turns of a thread a focused window shows. H7 0.6 does not tell plugins what a client shows, so those notes are always sent.
+- A click on a note no longer opens the thread: `notify.send` on 0.6 takes no thread.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: StyLua formatting and typing; the specs set a window's focus and idle time through the typed FakeWindow. No change in behaviour.

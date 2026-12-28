@@ -38,8 +38,9 @@ fn every_schema_node_has_a_node_type() {
     for n in registry::NODES {
         assert!(t.for_name(n.node).is_some(), "{} is missing", n.node);
     }
-    // Presence, and plugin UI mounts and accents (spec 9.6), are live.
-    const LIVE: [&str; 3] = ["client", "ui", "accent"];
+    // Presence, plugin UI mounts and accents (spec 9.6), and the server's
+    // ready update are live.
+    const LIVE: [&str; 4] = ["client", "ui", "accent", "server"];
     for kind in LIVE {
         assert_eq!(t.for_kind(kind).unwrap().lifetime, Lifetime::Ephemeral);
     }

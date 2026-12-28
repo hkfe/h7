@@ -5,6 +5,7 @@
 pub mod actor;
 pub mod books;
 pub mod catalog;
+pub mod clock;
 pub mod consent;
 pub mod derive;
 pub mod grant;

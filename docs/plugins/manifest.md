@@ -237,8 +237,9 @@ address; only a host named on its own does.
 Method = "POST", Headers = { Authorization = secret }, Body = { ... } })`,
 and `Net:Get(url, headers)` and `Net:Post(url, body, headers)` are back:
 these answer 0.5's `{ Status, Headers, Body, Url, Json }` with 0.5's error
-codes. The net service follows no redirect (a 3xx is a response) and
-cuts a body at 4 MiB, which fails such a request with `h7/net_too_large`.
+codes. The net service follows no redirect (a 3xx is a response). A body
+over `MaxBytes` (default 8 MiB, at most 32 MiB, as on 0.5) fails such a
+request with `h7/net_too_large`.
 
 ### Errors
 

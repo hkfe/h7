@@ -343,7 +343,12 @@ impl PumpParts {
             }
             // Only Task 16's dependency check asks for exports.
             Outgoing::Exports { .. } => {}
-            Outgoing::Timer { id, after } => self.wake(Wake::Timer(id), after),
+            Outgoing::Timer { id, after } => {
+                if let Some(clock) = crate::clock::of(self.ctx.addr()) {
+                    clock.armed(after);
+                }
+                self.wake(Wake::Timer(id), after);
+            }
             Outgoing::Mount { id, mount } => self.ui_wake(UiChange::Mount { id, mount }),
             Outgoing::Accent { id, accent } => self.ui_wake(UiChange::Accent { id, accent }),
             Outgoing::Answer { id, result } => {
