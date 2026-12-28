@@ -276,11 +276,15 @@ async fn a_parked_plugin_removes_its_mounts_and_accents() {
     let fx = start(&["mounts"]);
     fx.kernel.ensure(&addr("mounts")).await.unwrap();
     let dusk = addr("mounts").child("accent", "dusk").unwrap();
-    fx.ui
-        .until(|w| w.iter().any(|w| *w.addr() == dusk).then_some(()))
-        .await;
-    fx.kernel.park(&addr("mounts")).await.unwrap();
     let count = addr("mounts").child("ui", "count").unwrap();
+    // Both written first: the accent goes out at load, the mount at the
+    // first flush, as separate wakes.
+    for made in [&count, &dusk] {
+        fx.ui
+            .until(|w| w.iter().any(|w| w.addr() == made).then_some(()))
+            .await;
+    }
+    fx.kernel.park(&addr("mounts")).await.unwrap();
     for gone in [count, dusk] {
         fx.ui
             .until(|w| w.contains(&UiWrite::Remove(gone.clone())).then_some(()))
