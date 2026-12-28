@@ -190,3 +190,38 @@ fn net_undeclared_is_still_service_undeclared() {
         .unwrap_err();
     assert!(err.to_string().contains("h7/service_undeclared"), "{err}");
 }
+
+/// `Secrets:Redact` and `Secrets:NamesIn` (plugin API v2, 0.5's `h7.scrub`)
+/// run the scrubber in the plugin's VM, with no `secrets` declared: home
+/// paths and user names (from the text and the extra names) go, and a
+/// text that is not a string is a bad argument.
+#[test]
+fn redact_and_names_in_scrub_without_declaring_secrets() {
+    let (mut vm, _rx) = vm_with(&[]);
+    let (redacted, names): (String, Vec<String>) = vm
+        .run(Entry::Event, |lua| {
+            lua.load(
+                "local S = h7:GetService('Secrets')\n\
+                 return S:Redact([[C:\\Users\\ann\\x by ann and zed]], { 'zed' }),\n\
+                        S:NamesIn('/home/bob/x and /home/carol/y')",
+            )
+            .eval()
+        })
+        .unwrap();
+    assert_eq!(redacted, r"~\x by <user> and <user>");
+    assert_eq!(names, ["bob", "carol"]);
+    for bad in [
+        "S:Redact(nil)",
+        "S:Redact('x', 'zed')",
+        "S:NamesIn(7)",
+        "S.Redact('x')",
+    ] {
+        let err = vm
+            .run(Entry::Event, |lua| {
+                lua.load(format!("local S = h7:GetService('Secrets')\nreturn {bad}"))
+                    .eval::<mlua::Value>()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("h7/bad_argument"), "{bad}: {err}");
+    }
+}

@@ -73,7 +73,8 @@ impl UserData for Secret {
     }
 }
 
-/// The `Secrets` table: `Get(key)`, and through `__index` the generated
+/// The `Secrets` table: `Get(key)`, `Redact` and `NamesIn`
+/// ([`crate::scrub`]), and through `__index` the generated
 /// `Secrets` service table when the manifest declares `secrets`.
 pub fn secrets_local(settings: SecretSettings) -> LocalFn {
     Arc::new(move |lua: &Lua, generated: Option<Table>| {
@@ -101,6 +102,8 @@ pub fn secrets_local(settings: SecretSettings) -> LocalFn {
             }
         })?;
         table.raw_set("Get", get)?;
+        // Redaction is pure: every plugin has it, `secrets` declared or not.
+        crate::scrub::add_redact(lua, &table)?;
         if let Some(generated) = generated {
             let meta = lua.create_table()?;
             meta.raw_set("__index", generated)?;
