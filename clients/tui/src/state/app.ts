@@ -2532,6 +2532,36 @@ export class App {
     this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
   }
 
+  /**
+   * The thread and notice actions (no default key yet: a new reserved key
+   * would take it from plugins; the server's `action` piece runs them, and
+   * `/rename`, `/pin`, `/unpin` and `/fork` are typed). Rename puts `/rename <title>` in an empty
+   * input to edit and send; pin, unpin and fork send their `/name` at once
+   * (the server port runs them as thread calls); clear clears the newest
+   * notice the server can clear.
+   */
+  private threadAction(action: "ui.rename_thread" | "ui.pin_thread" | "ui.fork_thread" | "ui.clear_notice") {
+    if (action === "ui.clear_notice") {
+      this.server
+        .request({ type: "notice.clear" })
+        .then(({ cleared }) => cleared || this.showToast("No notice here can be cleared"))
+        .catch((error) => this.fail("could not clear the notice", error))
+      return
+    }
+    const session = this.session
+    if (!session) return this.showToast("Open a thread first")
+    if (action === "ui.rename_thread") {
+      if (!this.composer.isEmpty()) return this.showToast("Empty the input first: the new title goes there")
+      this.composer.insert(`/rename ${this.title()}`)
+      this.changed()
+      return
+    }
+    const name = action === "ui.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
+    this.server
+      .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
+      .catch((error) => this.fail(`could not ${name} the thread`, error))
+  }
+
   // Input.
 
   /**
@@ -2569,6 +2599,7 @@ export class App {
    */
   runAction(action: ActionId) {
     if (!availableActions(this.actionCaps()).includes(action)) return
+    if (action === "ui.rename_thread" || action === "ui.pin_thread" || action === "ui.fork_thread" || action === "ui.clear_notice") return this.threadAction(action)
     // The settings form is the whole window: a picker opened under it could not be seen.
     if (this.settings) return
     if (action === "ui.open_settings") this.openSettings()
