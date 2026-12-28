@@ -28,7 +28,7 @@ mod asks;
 mod floats;
 mod plugins;
 mod settings;
-mod text;
+pub(crate) mod text;
 mod threads;
 
 pub(crate) use threads::UNKNOWN_FOLDER;
