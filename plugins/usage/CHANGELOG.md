@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- A spec on the 0.6 test harness checks that H7 grants both reads `/usage` makes. No change in behaviour.
+
 ## 0.7.0
 
 - Runs on H7 0.6: the figures are a panel (`alt+l` in the TUI) instead of a screen with tabs, with buttons for 7, 30 and 90 days.

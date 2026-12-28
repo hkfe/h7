@@ -84,7 +84,7 @@ PATHS = [
     ("devtools/registry/build_index.py", {"index", "python"}),
     ("devtools/registry/gates.py", {"index", "plugins", "python"}),
     (".github/workflows/plugins.yml", {"actionlint", "plugins"}),
-    ("devtools/registry/fixture/plugins/hello/init.luau", {"index", "plugins", "python"}),
+    ("devtools/registry/fixture/plugins/hello/src/init.luau", {"index", "plugins", "python"}),
     # The plugin API v2 and apigen.
     ("apis/log/Log.d.luau", {"apis", "index", "luau", "python", "rust", "tui"}),
     ("apis/tasks/CHANGELOG.md", {"apis", "index", "luau", "python", "rust", "tui"}),

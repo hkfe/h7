@@ -462,6 +462,109 @@ fn props(lua: &Lua, tree: &Tree, at: &Address) -> mlua::Result<Option<Table>> {
     Ok(found.then_some(t))
 }
 
+/// An enum prop as a plugin reads it (`screen`); nil when it is not set.
+fn enum_prop(
+    tree: &Tree,
+    at: &Address,
+    prop: &str,
+    full_name: &str,
+) -> mlua::Result<Option<String>> {
+    let n = match tree.get(at, prop) {
+        Some(Sv::I64(n)) => *n,
+        Some(Sv::U64(n)) => i64::try_from(*n).unwrap_or(0),
+        _ => 0,
+    };
+    if n == 0 {
+        return Ok(None);
+    }
+    codec::enum_value(full_name, i32::try_from(n).unwrap_or(0)).map(Some)
+}
+
+/// A list prop of encoded `full_name` messages, each as the plugin's table.
+fn messages(
+    lua: &Lua,
+    tree: &Tree,
+    at: &Address,
+    prop: &str,
+    full_name: &str,
+) -> mlua::Result<Table> {
+    let desc = codec::message(full_name)?;
+    let out = lua.create_table()?;
+    if let Some(Sv::List(items)) = tree.get(at, prop) {
+        for item in items {
+            if let Sv::Bytes(b) = item {
+                out.raw_push(codec::decode_to_lua(lua, &desc, b)?)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn str_prop(tree: &Tree, at: &Address, prop: &str) -> String {
+    match tree.get(at, prop) {
+        Some(Sv::Str(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Mount `at` (spec 9.6) as a spec reads it: `{ Slot, Show, Title, Order,
+/// Target, At, Problem, Nodes }` (Show nil when not set), each node a
+/// UiNode in the bindings' shape, in pre-order.
+fn mount_table(lua: &Lua, tree: &Tree, at: &Address) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.raw_set(
+        "Slot",
+        enum_prop(tree, at, "slot", "h7.svc.plugins.UiSlot")?,
+    )?;
+    t.raw_set(
+        "Show",
+        enum_prop(tree, at, "show", "h7.svc.plugins.UiShow")?,
+    )?;
+    t.raw_set("Title", str_prop(tree, at, "title"))?;
+    let order = match tree.get(at, "order") {
+        Some(Sv::F64(x)) => *x,
+        _ => 0.0,
+    };
+    t.raw_set("Order", order)?;
+    t.raw_set("Target", str_prop(tree, at, "target"))?;
+    let seq = match tree.get(at, "at") {
+        Some(Sv::U64(n)) => *n as f64,
+        _ => 0.0,
+    };
+    t.raw_set("At", seq)?;
+    t.raw_set("Problem", str_prop(tree, at, "problem"))?;
+    t.raw_set(
+        "Nodes",
+        messages(lua, tree, at, "nodes", "h7.svc.plugins.UiNode")?,
+    )?;
+    Ok(t)
+}
+
+/// Accent `at` (spec 9.6) as a spec reads it: `{ Kind, Label, Colors,
+/// Words }`, each colour `{ Tone, Color }`.
+fn accent_table(lua: &Lua, tree: &Tree, at: &Address) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.raw_set(
+        "Kind",
+        enum_prop(tree, at, "kind", "h7.svc.plugins.AccentKind")?,
+    )?;
+    t.raw_set("Label", str_prop(tree, at, "label"))?;
+    t.raw_set(
+        "Colors",
+        messages(lua, tree, at, "colors", "h7.svc.plugins.UiColor")?,
+    )?;
+    let words = lua.create_table()?;
+    if let Some(Sv::List(items)) = tree.get(at, "words") {
+        for item in items {
+            if let Sv::Str(w) = item {
+                words.raw_push(w.as_str())?;
+            }
+        }
+    }
+    t.raw_set("Words", words)?;
+    Ok(t)
+}
+
 impl TestRef {
     /// Runs `f` on the running fake H7 inside its runtime, then settles.
     fn drive<R>(
@@ -721,6 +824,28 @@ impl UserData for TestRef {
                 let at = node_at(&parts.plugin, path.as_deref().unwrap_or(""))?;
                 let tree = derive(parts);
                 done(lua, props(lua, &tree, &at)?)
+            })
+        });
+
+        m.add_method("Mount", |lua, this, id: String| {
+            this.read(|_, parts| {
+                let at = node_at(&parts.plugin, &format!("ui/{id}"))?;
+                let tree = derive(parts);
+                if !tree.exists(&at) {
+                    return done(lua, Lv::Nil);
+                }
+                done(lua, mount_table(lua, &tree, &at)?)
+            })
+        });
+
+        m.add_method("Accent", |lua, this, id: String| {
+            this.read(|_, parts| {
+                let at = node_at(&parts.plugin, &format!("accent/{id}"))?;
+                let tree = derive(parts);
+                if !tree.exists(&at) {
+                    return done(lua, Lv::Nil);
+                }
+                done(lua, accent_table(lua, &tree, &at)?)
             })
         });
 

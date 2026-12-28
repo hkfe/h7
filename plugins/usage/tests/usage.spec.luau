@@ -2,8 +2,6 @@
 local Prices = require("../src/prices")
 local Report = require("../src/report")
 
-local DAY = 86400000
-
 local function row(day: string, model: string, input: number, output: number): HistoryUsageRow
 	return {
 		Day = day,
@@ -57,5 +55,20 @@ describe("report", function()
 		expect(groups[2].tokens):toBe(20)
 		expect(groups[2].count):toBe(4)
 		expect(Report.money(groups[2])):toBe("$0.75")
+	end)
+end)
+
+describe("/usage on H7", function()
+	it("reads stored chats and H7's threads, and H7 refuses neither call", function()
+		local h = H7Test.new()
+		h:Stub("History", "Usage", {})
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		expect(#h:Calls()):toBe(0)
+		expect(h:Command("usage", "7")):toBe(true)
+		expect(h:Refused()):toEqual({})
+		expect(#h:Calls("History")):toBe(1)
+		expect(#h:Calls("Usage")):toBe(1)
+		expect(h:Panel("usage")).never:toBeNil()
 	end)
 end)
