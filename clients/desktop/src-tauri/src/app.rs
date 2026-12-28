@@ -139,8 +139,9 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         // Nobody is there to pick the folder of the smoke run's thread.
         links.picked().add(SMOKE_FOLDER.into());
     }
+    // The 0.6 links show the same dialogs, one at a time with the 0.5 ones.
+    app.manage(Arc::new(Relay::new(links.asker())));
     app.manage(Arc::new(links));
-    app.manage(Arc::new(Relay::default()));
     app.manage(Arc::new(match smoke {
         true => Drafts::default(),
         false => Drafts::new(transport::resolve_home()),

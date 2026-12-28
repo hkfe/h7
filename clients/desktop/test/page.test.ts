@@ -1,7 +1,9 @@
 // The window as the user has it: the cards, their keys and clicks, and what
 // lies over them, on the page of ./page.ts. The rules by themselves are in
 // approve.test.ts, question.test.ts and asks.test.ts; here it is that the
-// window keeps to them.
+// window keeps to them. The window is on H7 0.6 over the SDK's FakeGateway;
+// what only the 0.5 link has (the core's dialogs, trust questions, modes,
+// agents as events) is still on the 0.5 mock, until that link goes.
 
 import { afterEach, expect, test } from "bun:test"
 
@@ -9,7 +11,9 @@ import type { Event } from "../src/protocol"
 import { daysOf, timeOf } from "../src/state/timeline"
 import { MockServer } from "./mock"
 import { trustPick } from "./mock_gate"
-import { Clock, openWindow } from "./page"
+import { Clock, openSdkWindow, openWindow } from "./page"
+import { waitFor } from "./helpers"
+import { NODE, say } from "./sdk_fakes"
 
 const busy: Event = { kind: "status", model: "opus", mode: "default", busy: true }
 const bash = (request_id: string, more: Record<string, unknown> = {}) => ({ kind: "approval_needed", request_id, tool: "Bash", input: { command: "rm -rf build", description: "Clean up" }, ...more }) as Event
@@ -24,8 +28,62 @@ afterEach(() => {
   end = undefined
 })
 
-/** The window on a thread where `events` came, its card's first second over unless `early`. */
+/**
+ * The window on H7 0.6 on a thread where `events` came (thread/1; thread/2
+ * and thread/3 beside it), its card's first second over unless `early`.
+ * `answers` are what the window answered, as the ports were asked.
+ */
 async function on(events: Event[], { early = false, narrow = false } = {}) {
+  const clock = new Clock()
+  const window = await openSdkWindow(
+    clock,
+    [
+      // At work: the thread's status says so on 0.6.
+      { title: "one", status: "running", events: [{ kind: "user", text: "hello" }, busy, ...events] },
+      { title: "two", events: [{ kind: "user", text: "hello" }] },
+      { title: "three", status: "running", events: [{ kind: "user", text: "hello" }, busy, bash("r3")] },
+    ],
+    1,
+    { narrow },
+  )
+  end = window.end
+  const said: Record<string, unknown>[] = []
+  const seen: Record<string, unknown>[] = []
+  // As the server: an answer taken is resolved in the thread's log.
+  const resolved = (thread: string, request_id: string) => say(window.gw, { kind: "approval_resolved", request_id } as Event, thread)
+  window.ports.approve = async ({ thread, requestId, ...rest }) => {
+    said.push({ session_id: thread, request_id: requestId, ...rest })
+    resolved(thread, requestId)
+  }
+  window.ports.answer = async (thread, request_id, answers) => {
+    said.push({ session_id: thread, request_id, answers })
+    resolved(thread, request_id)
+  }
+  window.ports.seen = async (thread, request_id) => void seen.push({ session_id: thread, request_id })
+  // Its log has come: the user's first words show.
+  await waitFor(() => (window.app.session.page?.transcript.items.length ?? 0) > 0, "the log")
+  if (!early) window.pass()
+  return {
+    ...window,
+    answers: () => said,
+    seen: () => seen,
+    /** What has gone out, once it has. */
+    sent: async () => {
+      await window.settle()
+      return said
+    },
+    /** Something happens in thread/1. */
+    play: (...more: Event[]) => more.forEach((event) => say(window.gw, event, S1)),
+    rows: () => window.all(".answer").map((row) => row.textContent),
+    row: (n: number) => window.all(".answer")[n - 1]!,
+    current: () => window.all(".answer").findIndex((row) => row.attributes.has("data-current")) + 1,
+    off: () => window.all(".answer").every((row) => row.attributes.get("aria-disabled") === "true"),
+    thread: (title: string) => window.all(".thread").find((row) => row.textContent.includes(title))!,
+  }
+}
+
+/** As `on`, on the 0.5 mock: for what only its link does (the core's dialogs, trust questions, a slow open). */
+async function onMock(events: Event[], { early = false, narrow = false } = {}) {
   const clock = new Clock()
   const mock = new MockServer({ now: clock.now })
   mock.thread({ session_id: "s1", title: "one" }, [{ kind: "user", text: "hello" }, busy, ...events])
@@ -52,7 +110,8 @@ async function on(events: Event[], { early = false, narrow = false } = {}) {
   }
 }
 
-const YES = { session_id: "s1", request_id: "r1", decision: "allow" }
+const S1 = `${NODE}/thread/1`
+const YES = { session_id: S1, request_id: "r1", decision: "allow" }
 const NO = "The user said no. Stop here: they will say what to do instead."
 
 test("an approval shows, and its rows take the keys once its first second is over", async () => {
@@ -73,7 +132,7 @@ test("an approval shows, and its rows take the keys once its first second is ove
 
 test("an ask is said to be seen once, when its card is in sight", async () => {
   const w = await on([bash("r1"), asks(COLOUR)])
-  const seen = () => w.mock.requests("session.seen").map(({ type: _, ...rest }) => rest)
+  const { seen } = w
   await w.settle()
   // The window is out of sight: nobody has seen it.
   expect(seen()).toEqual([])
@@ -81,12 +140,12 @@ test("an ask is said to be seen once, when its card is in sight", async () => {
   w.sight(false)
   w.sight(true)
   await w.settle()
-  expect(seen()).toEqual([{ session_id: "s1", request_id: "r1" }])
+  expect(seen()).toEqual([{ session_id: S1, request_id: "r1" }])
   // The question comes up behind it.
   w.press("y")
   await w.settle()
   await w.settle()
-  expect(seen()).toEqual([{ session_id: "s1", request_id: "r1" }, { session_id: "s1", request_id: "q1" }])
+  expect(seen()).toEqual([{ session_id: S1, request_id: "r1" }, { session_id: S1, request_id: "q1" }])
   w.sight(false)
 })
 
@@ -134,7 +193,7 @@ test("so does one typed before its first second is over", async () => {
 })
 
 test("connected by hand again, the card waits before its thread is open", async () => {
-  const w = await on([bash("r1")])
+  const w = await onMock([bash("r1")])
   w.mock.silent.add("session.open")
   void w.start.begin()
   await Bun.sleep(20)
@@ -208,7 +267,7 @@ test("a subagent's ask names it", async () => {
 })
 
 test("why an answer did not count is under what scrolls, and the card takes another", async () => {
-  const w = await on([bash("r1", KEEPS)])
+  const w = await onMock([bash("r1", KEEPS)])
   w.mock.confirm = () => "no"
   w.press("4")
   expect(w.text(".answer-said")).toBe("Answer in the system's dialog")
@@ -222,7 +281,7 @@ test("why an answer did not count is under what scrolls, and the card takes anot
 test("answered elsewhere, the card goes, and the next one waits its own second", async () => {
   const w = await on([bash("r1"), bash("r2", { input: { command: "ls" } })])
   expect(w.text(".card-count")).toBe("1 of 2")
-  w.mock.answer("s1", "r1")
+  w.play({ kind: "approval_resolved", request_id: "r1" } as Event)
   await w.settle()
   expect(w.text(".card-body")).toContain("ls")
   expect(w.off()).toBe(true)
@@ -238,7 +297,7 @@ test("a question is answered by its row, a multi-select by its ticks, and the re
   w.press("ArrowRight")
   expect(w.all(".review dd").map((e) => e.textContent)).toEqual(["Blue", "S, M"])
   w.press("Enter")
-  expect(await w.sent()).toEqual([{ session_id: "s1", request_id: "q1", answers: { "Which colour?": "Blue", "Which sizes?": "S, M" } }])
+  expect(await w.sent()).toEqual([{ session_id: S1, request_id: "q1", answers: { "Which colour?": "Blue", "Which sizes?": "S, M" } }])
 })
 
 test("a question takes no answer in its first second either", async () => {
@@ -301,7 +360,7 @@ test("a question named like what every object has can be reviewed", async () => 
 })
 
 test("whether to trust a folder is asked in front of the cards, on the row that holds now, and read out", async () => {
-  const w = await on([bash("r1")])
+  const w = await onMock([bash("r1")])
   w.mock.trust("/work/other")
   await w.settle()
   expect(w.text(".card-question")).toContain("Trust /work/other?")
@@ -321,7 +380,7 @@ test("whether to trust a folder is asked in front of the cards, on the row that 
 })
 
 test("a folder is trusted by its first row only: Esc closes the question", async () => {
-  const w = await on([])
+  const w = await onMock([])
   const values = () => w.mock.requests("ui.reply").map((m) => (m as { value?: unknown }).value)
   w.mock.trust("/work/a")
   await w.settle()
@@ -343,7 +402,7 @@ test("a folder is trusted by its first row only: Esc closes the question", async
 
 test("a number answers whether to trust a folder, as it does on the other cards", async () => {
   for (const [key, value] of [["1", 0], ["2", 1]] as const) {
-    const w = await on([])
+    const w = await onMock([])
     w.mock.trust("/work/a")
     await w.settle()
     w.press(key)
@@ -360,7 +419,7 @@ test("a number answers whether to trust a folder, as it does on the other cards"
 
 test("with nothing in focus the arrows move a card's highlight and Enter chooses it: the transcript does not take the keys", async () => {
   for (const [event, moves, row] of [[undefined, ["ArrowUp"], 1], [bash("r1", KEEPS), ["ArrowDown", "ArrowDown"], 3]] as const) {
-    const w = await on(event ? [event] : [])
+    const w = await onMock(event ? [event] : [])
     if (!event) w.mock.trust("/work/a")
     await w.settle()
     w.pass()
@@ -389,7 +448,7 @@ test("a trust question asked anew under its id waits again, on its second row", 
 
 test("no card shows on a subagent's page", async () => {
   const agent = { kind: "agent", agent: { id: "a1", n: 1, name: "audit", kind: "", state: "waiting", started_at: 1000, tools: 0, tokens: 0, todos: [] } } as Event
-  const w = await on([agent, bash("r1", { agent_id: "a1" })])
+  const w = await onMock([agent, bash("r1", { agent_id: "a1" })])
   w.mock.trust("/work/a")
   await w.settle()
   w.app.session.view("a1")
@@ -433,7 +492,7 @@ test("closed, the chat list gives the card back its first second", async () => {
 })
 
 test("while another chat opens, the card of the one shown takes nothing", async () => {
-  const w = await on([bash("r1")])
+  const w = await onMock([bash("r1")])
   w.mock.silent.add("session.open")
   void w.open("s2")
   expect(w.off()).toBe(true)
@@ -449,11 +508,11 @@ test("a thread pressed in the sidebar gives its card the keys, also where a pres
   row.focus()
   row.click()
   await w.settle()
-  expect(w.app.session.info?.session_id).toBe("s3")
+  expect(w.app.session.info?.session_id).toBe(w.threads[2])
   expect(w.focused().closest(".sidebar")).toBeNull()
   w.pass()
   w.press("y")
-  expect(await w.sent()).toEqual([{ ...YES, session_id: "s3", request_id: "r3" }])
+  expect(await w.sent()).toEqual([{ ...YES, session_id: w.threads[2], request_id: "r3" }])
 })
 
 test("a thread opened with the keys gives them to its text box, as in the TUI", async () => {
@@ -461,12 +520,12 @@ test("a thread opened with the keys gives them to its text box, as in the TUI", 
   w.thread("two").focus()
   w.press("Enter")
   await w.settle()
-  expect(w.app.session.info?.session_id).toBe("s2")
+  expect(w.app.session.info?.session_id).toBe(w.threads[1])
   expect(w.focused()).toBe(w.get("textarea.composer-text"))
 })
 
 test("the mode's menu sets the mode pressed, takes no key of the card, and leaves the card its letters", async () => {
-  const w = await on([bash("r1")])
+  const w = await onMock([bash("r1")])
   const modes = () => w.mock.requests("session.set_mode").map((m) => (m as { mode?: unknown }).mode)
   const menu = () => w.get("button.mode").click()
   menu()
@@ -480,11 +539,11 @@ test("the mode's menu sets the mode pressed, takes no key of the card, and leave
   w.press("Escape")
   expect(w.has(".card textarea")).toBe(false)
   w.press("y")
-  expect(await w.sent()).toEqual([YES])
+  expect(await w.sent()).toEqual([{ ...YES, session_id: "s1" }])
 })
 
 test("a menu opened in one thread does not set the mode of the next", async () => {
-  const w = await on([])
+  const w = await onMock([])
   w.get("button.mode").click()
   expect(w.has(".menu")).toBe(true)
   await w.open("s2")
@@ -584,7 +643,7 @@ test("a server that names no agent changes nothing in the window", async () => {
 
 test("in the agents' sidebar the keys stay in the list when the row they are on folds away, and Esc stops nothing", async () => {
   const agent = (n: number, state: "running" | "done") => ({ kind: "agent", agent: { id: `a${n}`, n, name: `agent ${n}`, kind: "", state, started_at: 0, tools: 0, tokens: 0, todos: [] } }) as Event
-  const w = await on([1, 2, 3, 4, 5, 6].map((n) => agent(n, n < 6 ? "done" : "running")))
+  const w = await onMock([1, 2, 3, 4, 5, 6].map((n) => agent(n, n < 6 ? "done" : "running")))
   if (!w.has(".swarm")) w.get(".swarm-button").click()
   await w.settle()
   const last = w.all(".swarm .swarm-agent").at(-1)!
@@ -602,7 +661,7 @@ test("in the agents' sidebar the keys stay in the list when the row they are on 
 /** A window with `count` agents at work, their sidebar in it, and what makes one of them another. */
 async function swarmed(count: number) {
   const agent = (n: number, more: object = {}) => ({ kind: "agent", agent: { id: `a${n}`, n, name: `agent ${n}`, kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [], ...more } }) as Event
-  const w = await on(Array.from({ length: count }, (_, i) => agent(i + 1)))
+  const w = await onMock(Array.from({ length: count }, (_, i) => agent(i + 1)))
   /** Their sidebar goes with each press in it: here it lies over the chat. */
   const shown = () => w.has(".swarm") || w.get(".swarm-button").click()
   const expand = () => (shown(), w.get(".swarm-expand").click())
@@ -841,7 +900,7 @@ test("the timeline goes on with the clock and with agents that come and end, and
 })
 
 test("the usual mode is an icon alone, another says its name", async () => {
-  const w = await on([])
+  const w = await onMock([])
   expect([w.text("button.mode"), w.get("button.mode").attributes.get("aria-label")]).toEqual(["", "Mode: normal"])
   w.mock.play("s1", { kind: "status", mode: "plan", busy: false } as Event)
   await w.settle()
@@ -884,7 +943,7 @@ test("up to six threads that wait say what for, with more only the current one",
 
 test("a subagent's page that cannot be loaded says so there, with a way to try again", async () => {
   const agent = { id: "a1", n: 1, name: "look", kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] }
-  const w = await on([{ kind: "agent", agent } as Event])
+  const w = await onMock([{ kind: "agent", agent } as Event])
   w.mock.refuse.set("session.agent", { code: "internal", message: "the disk is full" })
   w.app.session.view("a1")
   await w.settle()
