@@ -1,4 +1,5 @@
 local Input = h7:GetService("Input")
+local UI = h7:GetService("UI")
 local Tasks = h7:GetService("Tasks")
 local Usage = h7:GetService("Usage")
 local History = h7:GetService("History")
@@ -11,6 +12,16 @@ local Ticks = h7.Root:Value(0)
 
 Input:Command("add", function(inv)
 	Count:Set(Count:Get() + (tonumber(inv.Args) or 1))
+end)
+
+Input:Command("panel", function()
+	UI:SetPanel("probe", {
+		Title = "Probe",
+		Elements = {
+			{ Id = "count", Kind = "text", Text = tostring(Count:Get()), Tone = "ok" },
+			{ Id = "add", Kind = "button", Label = "Add", Command = "add" },
+		},
+	})
 end)
 
 Input:Command("usage", function(inv)
