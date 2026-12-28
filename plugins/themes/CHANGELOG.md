@@ -1,5 +1,10 @@
 # themes
 
+## 0.6.0
+
+- Runs on H7 0.6: ember and ash are palette accents (`UI:Palette`). Each colours the tones a plugin UI uses (normal, dim, accent, ok, warn, error, bg, border); you pick one in your client, which keeps its own finer colours.
+- The `palette` setting is gone: the choice is your client's, not the server's.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: StyLua formatting. No change in behaviour.

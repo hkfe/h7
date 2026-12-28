@@ -51,6 +51,19 @@ fn no_plugin_is_ever_granted_plugins_manage() {
     }
 }
 
+/// Declaring `secrets` (for `Secrets:Get`) never lets a plugin list or
+/// change the vault: the Warden's tool check refuses `Secrets:Names`,
+/// `Set` and `Remove` for its grant.
+#[test]
+fn a_plugin_never_holds_the_vaults_tools() {
+    let uses = catalog::uses(&manifest("secrets = { version = \"^1\" }\n")).unwrap();
+    assert!(uses.names.contains("Secrets"));
+    let grant = h7_identity::Tools::Only(uses.tools.clone());
+    for tool in ["secrets:read", "secrets:write"] {
+        assert!(!grant.allows(tool), "{tool}: {:?}", uses.tools);
+    }
+}
+
 #[test]
 fn tools_for_never_grants_the_owners_tools() {
     // Declaring `commands` to run /help must not hand out server.log or
@@ -61,6 +74,13 @@ fn tools_for_never_grants_the_owners_tools() {
         got.into_iter().collect::<Vec<_>>(),
         ["commands:list", "commands:run"]
     );
+}
+
+#[test]
+fn tools_for_never_grants_debug_tap() {
+    // `debug` sees every client link's envelopes: no plugin gets it.
+    let got = catalog::tools_for("debug", &declared(&[]), &[], ["debug:tap"]);
+    assert!(got.is_empty(), "{got:?}");
 }
 
 #[test]
@@ -178,7 +198,7 @@ fn no_local_key_is_a_schema_service_with_calls_or_events() {
 }
 
 #[test]
-fn net_hosts_grant_the_net_tool_of_each_named_host() {
+fn net_hosts_grant_the_net_tool_of_each_host_or_wildcard() {
     let m = manifest(
         "net = { version = \"^1\", hosts = [\"API.Example.com\", \"*.cdn.example.com\", \"http://localhost:8080\"] }\n",
     );
@@ -190,9 +210,9 @@ fn net_hosts_grant_the_net_tool_of_each_named_host() {
         uses.tools
     );
     assert!(uses.tools.contains("net:localhost"), "{:?}", uses.tools);
-    // A wildcard names no one host: no tool.
+    // A wildcard gives the net service's wildcard tool.
     assert!(
-        !uses.tools.iter().any(|t| t.contains('*')),
+        uses.tools.contains("net:*.cdn.example.com"),
         "{:?}",
         uses.tools
     );
@@ -200,5 +220,8 @@ fn net_hosts_grant_the_net_tool_of_each_named_host() {
         catalog::net_tool("https://[::1]:8443").as_deref(),
         Some("net:[::1]")
     );
-    assert_eq!(catalog::net_tool("*.example.com"), None);
+    assert_eq!(
+        catalog::net_tool("*.example.com").as_deref(),
+        Some("net:*.example.com")
+    );
 }

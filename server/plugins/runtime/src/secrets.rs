@@ -8,6 +8,7 @@
 //! The host says what the plugin's secret settings are and whether each
 //! is set ([`SecretSettings`]); this module has no file access.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
@@ -73,7 +74,8 @@ impl UserData for Secret {
     }
 }
 
-/// The `Secrets` table: `Get(key)`, and through `__index` the generated
+/// The `Secrets` table: `Get(key)`, `Redact` and `NamesIn`
+/// ([`crate::scrub`]), and through `__index` the generated
 /// `Secrets` service table when the manifest declares `secrets`.
 pub fn secrets_local(settings: SecretSettings) -> LocalFn {
     Arc::new(move |lua: &Lua, generated: Option<Table>| {
@@ -101,6 +103,8 @@ pub fn secrets_local(settings: SecretSettings) -> LocalFn {
             }
         })?;
         table.raw_set("Get", get)?;
+        // Redaction is pure: every plugin has it, `secrets` declared or not.
+        crate::scrub::add_redact(lua, &table)?;
         if let Some(generated) = generated {
             let meta = lua.create_table()?;
             meta.raw_set("__index", generated)?;
@@ -135,10 +139,48 @@ pub fn net_local(settings: SecretSettings) -> LocalFn {
         }
         let request: mlua::Function = generated.raw_get("Request")?;
         let allows = Arc::clone(&settings.allows);
+        // The positional call (self, method, url, headers, body,
+        // timeout_ms, max_bytes), its Secret header values turned into
+        // secret_headers; `denied` is the code for a Secret to a host its
+        // setting does not list.
+        let send = {
+            let generated = generated.clone();
+            Rc::new(
+                move |lua: &Lua,
+                      mut args: Vec<Value>,
+                      denied: &'static str|
+                      -> mlua::Result<Value> {
+                    args.truncate(7);
+                    args.resize(8, Value::Nil);
+                    let url = match &args[2] {
+                        Value::String(s) => s.to_str()?.to_string(),
+                        _ => String::new(),
+                    };
+                    let (plain, secret) =
+                        split_headers(lua, &args[3], &url, allows.as_ref(), denied)?;
+                    args[0] = Value::Table(generated.clone());
+                    args[3] = plain;
+                    args[7] = secret;
+                    request.call::<Value>(MultiValue::from_vec(args))
+                },
+            )
+        };
+        let positional = Rc::clone(&send);
         let wrapped = lua.create_function(move |lua, args: MultiValue| {
-            let mut args: Vec<Value> = args.into_iter().collect();
+            let args: Vec<Value> = args.into_iter().collect();
             if !args.first().is_some_and(Value::is_table) {
                 return Err(crate::glue::colon("Net", "Request"));
+            }
+            // 0.5's form: one request table, a Future of the 0.5 response.
+            if let Some(Value::Table(spec)) = args.get(1) {
+                if args.iter().skip(2).any(|v| !v.is_nil()) {
+                    return Err(bad_argument(
+                        "Net:Request takes one request table, or method, url, headers, ...",
+                    ));
+                }
+                let (call, url) = crate::net05::positional(lua, spec)?;
+                let call = positional(lua, call, "h7/perm_denied")?;
+                return crate::net05::respond(lua, call, url);
             }
             // self, method, url, headers, body, timeout_ms, max_bytes: a
             // 7th argument would be secret_headers, which only this
@@ -148,18 +190,39 @@ pub fn net_local(settings: SecretSettings) -> LocalFn {
                     "Net:Request takes at most 6 arguments; send a secret as a Secret header value",
                 ));
             }
-            args.truncate(7);
-            args.resize(8, Value::Nil);
-            let url = match &args[2] {
-                Value::String(s) => s.to_str()?.to_string(),
-                _ => String::new(),
-            };
-            let (plain, secret) = split_headers(lua, &args[3], &url, allows.as_ref())?;
-            args[0] = Value::Table(generated.clone());
-            args[3] = plain;
-            args[7] = secret;
-            request.call::<Value>(MultiValue::from_vec(args))
+            positional(lua, args, "h7/denied")
         })?;
+        // 0.5's Net:Get(url, headers) and Net:Post(url, body, headers).
+        let get_send = Rc::clone(&send);
+        let get =
+            lua.create_function(move |lua, (this, url, headers): (Value, Value, Value)| {
+                if !this.is_table() {
+                    return Err(crate::glue::colon("Net", "Get"));
+                }
+                let spec = crate::net05::spec(lua, "GET", url, Value::Nil, headers)?;
+                let (call, url) = crate::net05::positional(lua, &spec)?;
+                let call = get_send(lua, call, "h7/perm_denied")?;
+                crate::net05::respond(lua, call, url)
+            })?;
+        let post_send = Rc::clone(&send);
+        let post = lua.create_function(
+            move |lua, (this, url, body, headers): (Value, Value, Value, Value)| {
+                if !this.is_table() {
+                    return Err(crate::glue::colon("Net", "Post"));
+                }
+                if body.is_nil() {
+                    return Err(bad_argument(
+                        "Net:Post takes a body, a string or a JSON table",
+                    ));
+                }
+                let spec = crate::net05::spec(lua, "POST", url, body, headers)?;
+                let (call, url) = crate::net05::positional(lua, &spec)?;
+                let call = post_send(lua, call, "h7/perm_denied")?;
+                crate::net05::respond(lua, call, url)
+            },
+        )?;
+        table.raw_set("Get", get)?;
+        table.raw_set("Post", post)?;
         table.raw_set("Request", wrapped)?;
         Ok(table)
     })
@@ -176,6 +239,7 @@ fn split_headers(
     headers: &Value,
     url: &str,
     allows: &(dyn Fn(&str, &str) -> bool + Send + Sync),
+    denied: &'static str,
 ) -> mlua::Result<(Value, Value)> {
     let Value::Table(list) = headers else {
         return Ok((headers.clone(), Value::Nil));
@@ -200,7 +264,7 @@ fn split_headers(
         };
         if !allows(&s.key, url) {
             return Err(thrown(
-                h7_errors::Code::new("h7/denied"),
+                h7_errors::Code::new(denied),
                 format!(
                     "the secret setting {} may not be sent to this URL: it is not in the setting's hosts",
                     s.key

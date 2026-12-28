@@ -19,7 +19,7 @@ spec.loader.exec_module(changes)
 
 def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), diffed=False):
     result = changes.plan(event, files, labels, ref, defaults, read_by_rust, diffed=diffed)
-    return {key for key in changes.KEYS if key not in changes.LEGS and result[key]}
+    return {key for key in changes.KEYS if key not in changes.LEGS + changes.FLAGS and result[key]}
 
 
 def pushed(files, ref="refs/heads/staging"):
@@ -27,13 +27,20 @@ def pushed(files, ref="refs/heads/staging"):
     return runs(files, event="push", ref=ref, diffed=True)
 
 
-def legs(files, event="pull_request", labels=(), base="", head="", patch="", unpatched=(), root=None, ref="",
-         diffed=False):
-    """The legs the plan runs (macos, python_windows), with the platform
-    reasons worked out as the `plan` command does."""
+def legs(files, event="pull_request", labels=(), base="", head="", ref="", diffed=False, patch="", unpatched=(),
+         root=None):
+    """The legs the plan runs (windows, macos, python_windows), with the
+    platform reasons worked out as the `plan` command does."""
     platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
-    result = changes.plan(event, files, labels, ref, (), (), base, head, platform, diffed=diffed)
+    result = changes.plan(event, files, labels, ref, (), (), base, head, diffed=diffed, platform=platform)
     return {key for key in changes.LEGS if result[key]}
+
+
+def hint(files, labels=(), patch="", unpatched=(), root=None, event="pull_request"):
+    """The plan's macOS notice, worked out as the `plan` command does."""
+    platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
+    result = changes.plan(event, files, labels, "", (), (), platform=platform)
+    return changes.platform_hint(result, event, platform)
 
 
 FED_BY_APIS = {"python", "luau", "apis", "rust", "tui", "index"}
@@ -169,11 +176,11 @@ class PlanTest(unittest.TestCase):
         # The root Cargo.toml runs desktop: its Rust core inherits from it.
         self.assertEqual(runs(files), {"rust", "build", "desktop"})
 
-    def test_the_lockfile_plans_rust_but_not_macos(self):
+    def test_the_lockfile_plans_rust_on_linux_only(self):
         # affected.py tests every package for it (ALL).
         self.assertLessEqual({"rust", "build"}, runs(["Cargo.lock"]))
-        self.assertNotIn("macos", legs(["Cargo.lock"]))
-        self.assertNotIn("macos", legs(["Cargo.toml", "Cargo.lock"]))
+        self.assertEqual(legs(["Cargo.lock"]), set())
+        self.assertEqual(legs(["Cargo.toml", "Cargo.lock"]), set())
 
     def test_the_desktop_app_runs_its_own_job_only(self):
         for path in (
@@ -243,7 +250,7 @@ class PlanTest(unittest.TestCase):
 
     def test_full_events_run_everything(self):
         # `plugins` gates the changed plugins: a full run lists none.
-        every = set(changes.KEYS) - {"coverage", "plugins"} - set(changes.LEGS)
+        every = set(changes.KEYS) - {"coverage", "plugins"} - set(changes.LEGS) - set(changes.FLAGS)
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
             self.assertEqual(runs([], event=event), every, event)
         self.assertEqual(runs(["README.md"], labels=["ci:full"]), every - {"upload"})
@@ -402,8 +409,8 @@ class PushTest(unittest.TestCase):
         self.assertNotIn("coverage", pushed(["docs/a.md"]))
         self.assertNotIn("coverage", pushed(["server/threads/src/lib.rs"], ref="refs/heads/v2"))
 
-    def test_a_diffed_staging_or_v2_push_runs_only_what_it_changed(self):
-        for ref in ["refs/heads/staging", "refs/heads/v2"]:
+    def test_a_diffed_staging_core_or_v2_push_runs_only_what_it_changed(self):
+        for ref in ["refs/heads/staging", "refs/heads/core-0.6", "refs/heads/v2"]:
             self.assertEqual(pushed(["docs/a.md"], ref=ref), set(), ref)
             self.assertEqual(pushed(["clients/tui/src/main.tsx"], ref=ref), {"tui"}, ref)
             self.assertEqual(pushed(["tools/h7up/cli.py"], ref=ref), {"python"}, ref)
@@ -413,7 +420,7 @@ class PushTest(unittest.TestCase):
 
     def test_a_push_that_was_not_diffed_runs_everything(self):
         # A new branch, a force push, no green run, a failed compare.
-        for ref in ["refs/heads/staging", "refs/heads/v2"]:
+        for ref in ["refs/heads/staging", "refs/heads/core-0.6", "refs/heads/v2"]:
             self.assertTrue(changes.plan("push", [], [], ref)["full"], ref)
             self.assertTrue(changes.plan("push", ["docs/a.md"], [], ref)["full"], ref)
 
@@ -466,11 +473,165 @@ class PushTest(unittest.TestCase):
 
 
 class LegsTest(unittest.TestCase):
-    def test_server_code_without_platform_code_skips_macos(self):
-        self.assertEqual(legs(["server/threads/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), set())
-        self.assertEqual(legs(["clients/tui/src/view/app.tsx"]), set())
+    def test_a_pull_request_runs_rust_on_linux_only(self):
+        for files in [
+            ["server/threads/src/rules.rs"],
+            ["Cargo.lock"],
+            [".github/workflows/ci.yml"],
+        ]:
+            with self.subTest(files=files):
+                self.assertIn("rust", runs(files))
+                self.assertEqual(legs(files) - {"python_windows"}, set())
 
-    def test_a_diff_that_branches_on_the_platform_runs_macos(self):
+    def test_platform_changes_run_windows_but_not_macos(self):
+        for files, patch in [
+            (["server/wire/src/transport/windows/pipe.rs"], ""),
+            (["server/threads/src/home.rs"], "@@ -1 +1 @@\n+#[cfg(windows)]\n"),
+            (["rust-toolchain.toml"], ""),
+            (["server/server-06/build.rs"], ""),
+            (["server/kernel/src/paths.rs"], ""),
+        ]:
+            with self.subTest(files=files):
+                self.assertEqual(legs(files, patch=patch) - {"python_windows"}, {"windows"})
+
+    def test_labels_run_the_other_systems_on_a_pull_request(self):
+        path = ["server/threads/src/rules.rs"]
+        self.assertEqual(legs(path, labels=["ci:windows"]), {"windows"})
+        self.assertEqual(legs(path, labels=["ci:macos"]), {"macos"})
+        self.assertEqual(legs(path, labels=["ci:windows", "ci:macos"]), {"windows", "macos"})
+        self.assertEqual(legs(path, labels=["ci:full"]), {"windows", "macos", "python_windows"})
+
+    def test_master_and_release_pull_requests_run_every_system(self):
+        path = ["server/threads/src/rules.rs"]
+        self.assertEqual(legs(path, base="master"), {"windows", "macos"})
+        self.assertEqual(legs(path, base="staging", head="release/v0.5.1"), {"windows", "macos"})
+        self.assertEqual(legs(path, base="staging", head="fix/release-notes"), set())
+        self.assertEqual(legs(path, base="core-0.6"), set())
+
+    def test_the_legs_need_the_rust_job(self):
+        # Packaging plans no job: nothing to run on another system.
+        self.assertEqual(legs(["packaging/systemd/h7-server.service"]), set())
+        self.assertEqual(legs(["README.md"], base="master"), set())
+        self.assertEqual(legs(["clients/tui/src/view/app.tsx"], labels=["ci:windows", "ci:macos"]), set())
+
+    def test_every_leg_runs_on_full_events(self):
+        for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
+            self.assertEqual(legs([], event=event), {"windows", "macos", "python_windows"}, event)
+
+    def test_a_diffed_push_runs_every_leg_of_the_jobs_it_runs(self):
+        for ref in ["refs/heads/staging", "refs/heads/core-0.6"]:
+            push = {"event": "push", "ref": ref, "diffed": True}
+            self.assertEqual(legs(["server/threads/src/rules.rs"], **push), {"windows", "macos"}, ref)
+            self.assertEqual(legs(["apis/ui/UI.d.luau"], **push), {"windows", "macos", "python_windows"}, ref)
+            self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **push), set(), ref)
+            self.assertEqual(legs(["docs/a.md"], **push), set(), ref)
+
+    def test_python_windows_runs_for_python_code_only(self):
+        self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
+        self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
+        self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
+        for path in ["tools/h7pkg/cli.py", "tools/test_apis_bundle.py", "install.py", "scripts/dev.cmd",
+                     "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
+            with self.subTest(path=path):
+                self.assertIn("python_windows", legs([path]))
+
+
+class BuildTargetsTest(unittest.TestCase):
+    """An ordinary pull request builds two release targets; the rest build
+    on pushes, the nightly, labels and release pull requests."""
+
+    def test_an_ordinary_pull_request_builds_two_targets(self):
+        result = changes.plan("pull_request", ["Cargo.lock"], [])
+        self.assertTrue(result["build"])
+        self.assertFalse(result["build_all"])
+
+    def test_labels_pushes_and_release_pull_requests_build_all(self):
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], ["build"])["build_all"])
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], ["preview"])["build_all"])
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], [], base="master")["build_all"])
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], [], head="release/v0.6.0")["build_all"])
+        self.assertTrue(changes.plan("push", ["Cargo.lock"], [], "refs/heads/core-0.6", diffed=True)["build_all"])
+        self.assertTrue(changes.plan("workflow_dispatch", [], [])["build_all"])
+
+    def test_the_build_job_passes_the_targets(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("targets: ${{ needs.changes.outputs.build_all == 'true' && 'all' || 'pr' }}", ci)
+        build = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertIn("inputs.targets == 'pr'", build)
+
+
+class DraftTest(unittest.TestCase):
+    """A draft pull request runs the lints only."""
+
+    def test_a_draft_plans_only_the_lints(self):
+        files = ["server/threads/src/lib.rs", ".github/workflows/ci.yml", "apis/ui/UI.d.luau"]
+        result = changes.plan("pull_request", files, [], draft=True)
+        self.assertTrue(result["draft"])
+        planned = {key for key in changes.KEYS if key not in changes.FLAGS and result[key]}
+        self.assertEqual(planned, {"actionlint", "apis"})
+        self.assertFalse(changes.plan("pull_request", files, [])["draft"])
+        self.assertTrue(changes.plan("pull_request", files, [])["rust"])
+
+    def test_draft_counts_on_pull_requests_only(self):
+        result = changes.plan("push", ["server/threads/src/lib.rs"], [], "refs/heads/staging", diffed=True, draft=True)
+        self.assertFalse(result["draft"])
+        self.assertTrue(result["rust"])
+
+    def test_a_draft_passes_the_gate(self):
+        self.assertEqual(changes.gate(needs({"draft": "true", "rust": "false"}, rust="skipped")), [])
+
+    def test_ready_for_review_starts_the_full_run(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("types: [opened, synchronize, reopened, ready_for_review]", ci)
+        self.assertIn("--jq '.draft'", ci)
+        self.assertIn("flags+=(--draft)", ci)
+
+
+class SyncTest(unittest.TestCase):
+    """The core-0.6 sync pull request plans nothing without `ci:sync`, and
+    its gate then fails."""
+
+    def plan(self, labels=(), head="core-0.6", base="staging", event="pull_request"):
+        return changes.plan(event, ["server/threads/src/lib.rs", "Cargo.lock"], labels, "", (), (), base, head)
+
+    def test_the_sync_plans_nothing_without_the_label(self):
+        result = self.plan()
+        self.assertTrue(result["sync"])
+        self.assertEqual([key for key in changes.KEYS if key != "sync" and result[key]], [])
+        self.assertFalse(result["full"])
+
+    def test_the_label_runs_it_like_any_pull_request(self):
+        result = self.plan(labels=["ci:sync"])
+        self.assertFalse(result["sync"])
+        self.assertTrue(result["rust"])
+
+    def test_other_heads_and_events_are_not_syncs(self):
+        self.assertFalse(self.plan(head="fix/thing")["sync"])
+        self.assertTrue(self.plan(head="fix/thing")["rust"])
+        self.assertFalse(self.plan(event="push")["sync"])
+
+    def test_the_gate_fails_an_unlabelled_sync(self):
+        problems = changes.gate(needs({"sync": "true", "rust": "false"}, rust="skipped"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("ci:sync", problems[0])
+        self.assertEqual(changes.gate(needs({"sync": "false", "rust": "false"}, rust="skipped")), [])
+
+    def test_the_lint_job_skips_an_unlabelled_sync(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("\n  lint:\n")
+        body = ci[start:ci.index("\n    steps:", start)]
+        self.assertIn("if: needs.changes.outputs.sync != 'true'", body)
+
+
+class PlatformHintTest(unittest.TestCase):
+    """A pull request that may behave differently on Windows or macOS gets a
+    notice naming the labels; it runs Linux only all the same."""
+
+    def test_server_code_without_platform_code_gets_no_notice(self):
+        self.assertEqual(hint(["server/threads/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), "")
+        self.assertEqual(hint(["clients/tui/src/view/app.tsx"]), "")
+
+    def test_a_diff_that_branches_on_the_platform_gets_a_notice(self):
         for line in [
             "+#[cfg(unix)]",
             " #[cfg(not(windows))]",
@@ -482,17 +643,19 @@ class LegsTest(unittest.TestCase):
             "+if sys.platform == \"win32\":",
         ]:
             with self.subTest(line=line):
-                self.assertIn("macos", legs(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"))
+                notice = hint(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n")
+                self.assertIn("ci:macos", notice)
+                self.assertIn("windows", legs(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"))
 
     def test_a_file_without_a_diff_is_read_whole(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "big.rs").write_text("fn a() {}\n#[cfg(windows)]\nfn b() {}\n", encoding="utf-8")
             (Path(d) / "plain.rs").write_text("fn a() {}\n", encoding="utf-8")
             self.assertEqual(changes.has_platform_code(d, ["big.rs", "plain.rs", "gone.rs"]), ["big.rs"])
-            self.assertIn("macos", legs(["server/big.rs"], unpatched=["big.rs"], root=d))
-            self.assertEqual(legs(["server/plain.rs"], unpatched=["plain.rs"], root=d), set())
+            self.assertNotEqual(hint(["server/big.rs"], unpatched=["big.rs"], root=d), "")
+            self.assertEqual(hint(["server/plain.rs"], unpatched=["plain.rs"], root=d), "")
 
-    def test_platform_file_names_run_macos(self):
+    def test_platform_file_names_get_a_notice(self):
         # Files or folders named unix, macos, darwin, windows, platform, sys or os.
         for path in [
             "server/wire/src/unix.rs",
@@ -501,64 +664,43 @@ class LegsTest(unittest.TestCase):
             "server/kernel/src/sys.rs",
             "server/threads/src/platform.rs",
             "devtools/fake-claude/src/macos.rs",
+            "server/server-06/src/ipc/pipe.rs",
+            "server/h7-claude/src/process.rs",
+            "devtools/fake-claude/src/spawn.rs",
+            "server/kernel/src/paths.rs",
+            "server/store/src/fs/atomic.rs",
         ]:
             with self.subTest(path=path):
-                self.assertIn("macos", legs([path]))
+                self.assertNotEqual(hint([path]), "")
         # Words that merely sound platform-specific do not.
         for path in [
             "server/store/src/lock.rs",
             "server/threads/src/plugins_lock.rs",
-            "devtools/fake-claude/src/spawn.rs",
-            "server/h7-claude/src/process.rs",
-            "server/server-06/src/ipc/pipe.rs",
+            "server/kernel/src/spawner.rs",
+            "server/kernel/src/process_table.rs",
+            "server/kernel/src/xpath.rs",
             "server/kernel/src/cosmos.rs",
             "server/kernel/src/unix_time.rs",
         ]:
             with self.subTest(path=path):
-                self.assertEqual(legs([path]), set())
+                self.assertEqual(hint([path]), "")
 
-    def test_build_and_toolchain_inputs_run_macos(self):
+    def test_build_and_toolchain_inputs_get_a_notice(self):
         for path in ["rust-toolchain.toml", ".cargo/config.toml", "server/server-06/build.rs"]:
             with self.subTest(path=path):
-                self.assertIn("macos", legs([path]))
+                self.assertNotEqual(hint([path]), "")
         # Manifests, the lock, nextest's config and CI's own files do not.
         for path in ["Cargo.lock", "Cargo.toml", "server/kernel/Cargo.toml", ".config/nextest.toml",
                      ".github/workflows/ci.yml", ".github/scripts/changes.py"]:
             with self.subTest(path=path):
-                self.assertNotIn("macos", legs([path]))
+                self.assertEqual(hint([path]), "")
 
-    def test_master_release_branches_and_labels_run_macos(self):
-        path = ["server/threads/src/rules.rs"]
-        self.assertIn("macos", legs(path, base="master"))
-        self.assertIn("macos", legs(path, base="staging", head="release/v0.5.1"))
-        self.assertIn("macos", legs(path, labels=["ci:macos"]))
-        self.assertIn("macos", legs(path, labels=["ci:full"]))
-        self.assertEqual(legs(path, base="staging", head="fix/release-notes"), set())
-
-    def test_macos_needs_a_job_with_a_macos_leg(self):
-        # Packaging plans no job: nothing to run on macOS.
-        self.assertEqual(legs(["packaging/systemd/h7-server.service"]), set())
-        self.assertEqual(legs(["README.md"], base="master"), set())
-
-    def test_every_leg_runs_on_full_events(self):
-        for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
-            self.assertEqual(legs([], event=event), {"macos", "python_windows"}, event)
-
-    def test_a_diffed_push_runs_every_leg_of_the_jobs_it_runs(self):
-        staging = {"event": "push", "ref": "refs/heads/staging", "diffed": True}
-        self.assertEqual(legs(["server/threads/src/rules.rs"], **staging), {"macos"})
-        self.assertEqual(legs(["apis/ui/UI.d.luau"], **staging), {"macos", "python_windows"})
-        self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **staging), set())
-        self.assertEqual(legs(["docs/a.md"], **staging), set())
-
-    def test_python_windows_runs_for_python_code_only(self):
-        self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
-        self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
-        self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
-        for path in ["tools/h7pkg/cli.py", "tools/test_apis_bundle.py", "install.py", "scripts/dev.cmd",
-                     "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
-            with self.subTest(path=path):
-                self.assertIn("python_windows", legs([path]))
+    def test_no_notice_when_the_legs_run_or_rust_does_not(self):
+        path = ["server/wire/src/unix.rs"]
+        self.assertEqual(hint(path, labels=["ci:macos"]), "")
+        self.assertEqual(hint(path, labels=["ci:full"]), "")
+        self.assertEqual(hint(path, event="push"), "")
+        self.assertEqual(hint(["packaging/systemd/h7-server.service"]), "")
 
 
 def needs(plan_outputs, **results):
@@ -581,8 +723,9 @@ class GateTest(unittest.TestCase):
     def test_desktop_is_gated(self):
         self.assertEqual(len(changes.gate(needs({"desktop": "true"}, desktop="skipped"))), 1)
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        for key in changes.JOB_KEYS.values():
-            self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
+        for keys in changes.JOB_KEYS.values():
+            for key in keys:
+                self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
 
     def test_coverage_is_gated(self):
         self.assertEqual(len(changes.gate(needs({"coverage": "true"}, coverage="skipped"))), 1)
@@ -592,26 +735,35 @@ class GateTest(unittest.TestCase):
         job = ci[start:ci.index("\n    steps:", start)]
         self.assertIn("if: needs.changes.outputs.coverage == 'true'", job)
 
-    def test_a_staging_or_v2_push_is_diffed(self):
+    def test_a_staging_core_or_v2_push_is_diffed(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         start = ci.index("      - name: Changed files (push)\n")
         step = ci[start:ci.index("\n      - name:", start + 1)]
         self.assertIn("github.event_name == 'push'", step)
         self.assertIn("refs/heads/staging", step)
         self.assertIn("refs/heads/v2", step)
+        self.assertIn("refs/heads/core-0.6", step)
         self.assertIn("/compare/", step)
         self.assertIn("previous_filename", step)
         self.assertIn("diffed=true", step)
         self.assertIn("DIFFED: ${{ steps.push.outputs.diffed }}", ci)
         self.assertIn("(--diffed)", ci)
-        self.assertEqual(changes.DIFF_REFS, ("refs/heads/staging", "refs/heads/v2"))
+        self.assertEqual(changes.DIFF_REFS, ("refs/heads/staging", "refs/heads/core-0.6", "refs/heads/v2"))
 
     def test_every_gated_job_skipped_against_its_plan_fails(self):
-        for job, key in changes.JOB_KEYS.items():
-            with self.subTest(job=job):
-                problems = changes.gate(needs({key: "true"}, **{job: "skipped"}))
-                self.assertEqual(len(problems), 1)
-                self.assertIn("should run", problems[0])
+        for job, keys in changes.JOB_KEYS.items():
+            for key in keys:
+                with self.subTest(job=job, key=key):
+                    problems = changes.gate(needs({key: "true"}, **{job: "skipped"}))
+                    self.assertEqual(len(problems), 1)
+                    self.assertIn("should run", problems[0])
+
+    def test_the_lint_job_must_run_unless_the_sync_skips_it(self):
+        self.assertEqual(len(changes.gate(needs({"sync": "false"}, lint="skipped"))), 1)
+        problems = changes.gate(needs({"sync": "true"}, lint="skipped"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("ci:sync", problems[0])
+        self.assertEqual(changes.gate(needs({"sync": "false"}, lint="success")), [])
 
     def test_a_failed_plan_fails(self):
         data = needs({}, rust="skipped")
@@ -624,17 +776,23 @@ class GateTest(unittest.TestCase):
             self.assertEqual(changes.main(["gate", json.dumps(needs({}, rust="failure"))]), 1)
 
 
-def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=True, job_env=""):
+def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=True, job_env="",
+             rust_windows_reads_plan=True):
     """A small ci.yml: every gated job, a `changes` job with `outputs` (then
     a job-level `env:` holding `job_env`, if any), and a `ci` job that needs
-    `gate`. The rust job has a macOS leg, the python job a Windows leg."""
-    gate = sorted(changes.JOB_KEYS) if gate is None else gate
+    `gate`. The rust job has Windows and macOS legs, the python job a
+    Windows leg."""
+    gate = sorted(list(changes.JOB_KEYS) + changes.ALWAYS_JOBS) if gate is None else gate
     outputs = changes.KEYS + ["full"] if outputs is None else outputs
     matrix = "needs.changes.outputs.macos == 'true' && " if macos_reads_plan else ""
+    rust_windows = (
+        "        windows: ${{ needs.changes.outputs.windows }}\n" if rust_windows_reads_plan else ""
+    )
     windows = "needs.changes.outputs.python_windows == 'true' && " if windows_reads_plan else ""
     others = "".join(
         f"  {job}:\n    needs: changes\n    runs-on: ubuntu-latest\n"
-        for job in sorted(changes.JOB_KEYS)
+        + "".join(f"      - if: needs.changes.outputs.{key} == 'true'\n" for key in changes.STEP_KEYS.get(job, []))
+        for job in sorted(list(changes.JOB_KEYS) + changes.ALWAYS_JOBS)
         if job not in ("rust", "python")
     )
     return (
@@ -651,7 +809,8 @@ def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=
         "    needs: changes\n"
         "    strategy:\n      matrix:\n"
         f"        os: ${{{{ fromJSON({matrix}'[\"ubuntu-latest\",\"macos-latest\"]' || '[\"ubuntu-latest\"]') }}}}\n"
-        "  python:\n"
+        + rust_windows
+        + "  python:\n"
         "    needs: changes\n"
         "    strategy:\n      matrix:\n"
         f"        os: ${{{{ fromJSON({windows}'[\"ubuntu-latest\",\"windows-latest\"]' || '[\"ubuntu-latest\"]') }}}}\n"
@@ -664,11 +823,18 @@ def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=
 
 
 class CheckWorkflowTest(unittest.TestCase):
+    def test_a_step_key_its_job_does_not_read_fails(self):
+        text = workflow().replace("      - if: needs.changes.outputs.luau == 'true'\n", "")
+        problems = changes.check_workflow(text)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("lint", problems[0])
+        self.assertIn("luau", problems[0])
+
     def test_a_workflow_that_agrees_passes(self):
         self.assertEqual(changes.check_workflow(workflow()), [])
 
     def test_a_gated_job_missing_from_ci_needs_fails(self):
-        gate = [job for job in sorted(changes.JOB_KEYS) if job != "desktop"]
+        gate = [job for job in sorted(list(changes.JOB_KEYS) + changes.ALWAYS_JOBS) if job != "desktop"]
         problems = changes.check_workflow(workflow(gate=gate))
         self.assertEqual(len(problems), 1)
         self.assertIn("desktop", problems[0])
@@ -691,6 +857,12 @@ class CheckWorkflowTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("python", problems[0])
         self.assertIn("python_windows", problems[0])
+
+    def test_a_rust_windows_leg_that_ignores_the_plan_fails(self):
+        problems = changes.check_workflow(workflow(rust_windows_reads_plan=False))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("rust", problems[0])
+        self.assertIn("outputs.windows", problems[0])
 
     def test_a_macos_leg_that_ignores_the_plan_fails(self):
         problems = changes.check_workflow(workflow(macos_reads_plan=False))

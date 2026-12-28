@@ -24,7 +24,11 @@ pub enum Fact {
     TurnEnded {
         status: TurnStatus,
         tokens: u64,
+        /// What this turn cost, when the backend says.
         cost_usd: Option<f64>,
+        /// How full the context is after the turn, of how much (0: not known).
+        context_tokens: u64,
+        context_window: u64,
     },
     Usage {
         output_tokens: u64,
@@ -89,6 +93,8 @@ impl RecordFacts for JsonFacts {
                     status,
                     tokens: part("input_tokens").saturating_add(part("output_tokens")),
                     cost_usd: v.get("cost_usd").and_then(Value::as_f64),
+                    context_tokens: num("context_tokens").unwrap_or(0),
+                    context_window: num("context_window").unwrap_or(0),
                 })
             }
             backend::USAGE => Some(Fact::Usage {
@@ -183,6 +189,8 @@ impl RecordFacts for SchemaFacts {
                     status: turn_status(e.status)?,
                     tokens: input.saturating_add(output),
                     cost_usd: e.cost_usd,
+                    context_tokens: e.context_tokens,
+                    context_window: e.context_window,
                 })
             }
             stored::USAGE => {

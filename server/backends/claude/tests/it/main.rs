@@ -7,6 +7,7 @@
 mod catalog;
 mod concurrency;
 mod contract;
+mod cost;
 mod diff_05;
 mod driver;
 mod helper;

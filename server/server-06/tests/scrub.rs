@@ -1,4 +1,4 @@
-//! The scrubber (src/scrub.luau) on the cases in scrub/cases.toml.
+//! The scrubber (server/plugins/runtime/src/scrub.luau) on the cases in scrub/cases.toml.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 

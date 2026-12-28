@@ -15,7 +15,7 @@ import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../../version"
-import { ServerError } from "../port"
+import { type BackendState, ServerError } from "../port"
 import type { Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
@@ -117,18 +117,30 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const catalog = new catalogSvc.CatalogClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
-  let firstBackend: Promise<string> | undefined
+  let listed: Promise<BackendState[]> | undefined
 
-  /** The backend a new thread starts on: the first the server lists, read once. */
-  const backendId = (): Promise<string> => {
-    firstBackend ??= backends.list({}).then((r) => {
-      const id = r.backends[0]?.id
-      if (!id) throw new ServerError("unavailable", "no backend is installed")
-      return id
-    })
-    // A failed read is tried again on the next open.
-    firstBackend.catch(() => (firstBackend = undefined))
-    return firstBackend
+  /** The backends the server lists, whether each is on, read once. */
+  const backendStates = (): Promise<BackendState[]> => {
+    listed ??= backends.list({}).then((r) =>
+      r.backends.map((b) => ({
+        id: b.id,
+        name: b.name,
+        ...(b.enabled === undefined ? {} : { enabled: b.enabled }),
+        ...(b.experimental === undefined ? {} : { experimental: b.experimental }),
+        ...(b.why ? { why: b.why } : {}),
+      })),
+    )
+    // A failed read is tried again on the next call.
+    listed.catch(() => (listed = undefined))
+    return listed
+  }
+
+  /** The backend a new thread starts on: the first the server lists that is on (unset is on). */
+  const backendId = async (): Promise<string> => {
+    const all = await backendStates()
+    const id = all.find((b) => b.enabled !== false)?.id
+    if (!id) throw new ServerError("unavailable", all.length > 0 ? "no backend is on" : "no backend is installed")
+    return id
   }
 
   /** One thread as a Chat from its first entry (thread.created); undefined when it cannot be read. */
@@ -162,6 +174,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
       return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
+    backends: backendStates,
     open: async (req) => {
       if (req.thread) return openThread(req.thread)
       if (req.chatId) {

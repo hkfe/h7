@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-identity = { path = "../../../identity" }
 h7-kernel = { path = "../../../kernel" }
 h7-services-api = { path = "../../api" }
 h7-services-host = { path = "../../host" }
@@ -17,7 +18,6 @@ tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 futures-util.workspace = true
-h7-identity = { path = "../../../identity" }
 h7-services-host = { path = "../../host", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
