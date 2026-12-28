@@ -88,6 +88,7 @@ pub fn mount_props(m: MountOut) -> Vec<(&'static str, Value)> {
         ("order", Value::F64(m.order)),
         ("target", Value::Str(m.target)),
         ("at", Value::U64(m.at)),
+        ("problem", Value::Str(m.problem)),
         ("nodes", list(&m.nodes)),
     ]
 }

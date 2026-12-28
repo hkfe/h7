@@ -126,6 +126,15 @@ Every component takes `Key`, `Visible` and `Fallback`. `Fallback` is the text a 
 
 `Text`, `Badge` and list items take a `Tone`: `normal`, `dim`, `accent`, `ok`, `warn` or `error`. The client picks the colour from the person's chosen palette. A `"#rrggbb"` string anywhere else is refused by `h7 plugin check` (`h7/raw_colour`).
 
+## Motion
+
+`Text` and `Badge` take a `Motion` preset: `spin` (a spinner before the words, for work in progress), `twinkle` (a glinting star before them), `pulse` (the colour breathes towards the accent) or `sweep` (a light crosses the words). The client runs it on its own clock, and shows the still frame when the person turned motion down. You never send frames or speeds.
+
+```luau
+UI.Text({ Text = "Indexing", Tone = "dim", Motion = "spin" })
+UI.Badge({ Text = "4 done", Tone = "ok", Motion = "twinkle" })
+```
+
 ## Accents
 
 A plugin can offer the person a palette or working-line words. The person picks one in their client.
@@ -147,7 +156,7 @@ UI:Words("playful", { Label = "Playful", Words = { "Pondering", "Scheming" } })
 ## Limits
 
 - A plugin has at most 64 mounts, 16 accents and 32 panels.
-- A tree has at most 2048 nodes, 64 levels and 128 KiB of text; a grid is at most 256 by 256. A tree over a limit is refused with `h7/bad_argument`, naming the mount, the node and the field, and the last good tree stays.
+- A tree has at most 2048 nodes, 64 levels and 128 KiB of text; a grid is at most 256 by 256. A tree over a limit is refused with `h7/bad_argument`, naming the mount, the node and the field, and the last good tree stays; clients show that error with the mount until a draw succeeds.
 - H7 sends at most 10 changes a second per plugin; the latest tree of each mount wins.
 - A render runs under the event budget, like any handler. Keep it cheap: do slow work in a timer (`Tasks:Delay`) and set a `Value` when it is done.
 - When a plugin stops, everything it mounted goes with it.
