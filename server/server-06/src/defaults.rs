@@ -56,10 +56,7 @@ pub enum Outcome {
 
 /// Defaults whose plugin.toml fits this H7 but whose 0.5 code does not
 /// load on it, with why. A port to 0.6 removes its row.
-const NOT_PORTED: &[(&str, &str)] = &[(
-    "working",
-    "its 0.5 code calls UI:SetWorkingWords, which H7 0.6 does not have",
-)];
+const NOT_PORTED: &[(&str, &str)] = &[];
 
 /// Why this H7 (`h7`) cannot start default `d`, from its plugin.toml
 /// (and [`NOT_PORTED`]); empty when it can.

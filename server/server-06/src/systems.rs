@@ -19,6 +19,7 @@ use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
 
 pub mod commands;
+pub mod debug;
 pub mod helpers;
 pub mod plugins;
 pub mod services;
@@ -262,14 +263,24 @@ pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
     with_services(booted).0
 }
 
-/// [`all`], and the services system in it (the server offers providers
-/// through its catalog).
-pub fn with_services(booted: &Booted) -> (Vec<Arc<dyn System>>, Arc<services::ServicesSystem>) {
+/// [`all`], the services system in it (the server offers providers
+/// through its catalog), and the debug tap's hub (the server hands it the
+/// wire).
+pub fn with_services(
+    booted: &Booted,
+) -> (
+    Vec<Arc<dyn System>>,
+    Arc<services::ServicesSystem>,
+    Arc<debug::DebugHub>,
+) {
     let shared = services::Shared::new(booted.config.limits());
     let services = Arc::new(services::ServicesSystem::with_shared(shared.clone()));
     let subs = services.subs();
+    let debug = debug::DebugSystem::new(booted);
+    let hub = debug.hub();
     let all = vec![
         Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
+        Arc::new(debug),
         services.clone(),
         Arc::new(threads::ThreadsSystem::new(
             booted,
@@ -278,7 +289,7 @@ pub fn with_services(booted: &Booted) -> (Vec<Arc<dyn System>>, Arc<services::Se
         )),
         Arc::new(plugins::PluginsSystem::new(booted, subs).with_catalog(services.clone())),
     ];
-    (all, services)
+    (all, services, hub)
 }
 
 #[cfg(test)]

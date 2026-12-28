@@ -99,6 +99,15 @@ impl Client {
         panic!("no answer to {cause}");
     }
 
+    /// Every envelope the server has sent so far in answer to `cause`.
+    pub fn answers(&self, cause: MsgId) -> Vec<Envelope> {
+        self.got
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.cause == Some(cause))
+            .collect()
+    }
+
     /// Attaches, and waits until the gateway has answered the attach: until
     /// then the gateway knows no session for this client, and replies routed
     /// to it would be dropped.
@@ -138,19 +147,15 @@ pub async fn paired_server_with(
     seed: u8,
     tools: Option<&str>,
 ) -> (tempfile::TempDir, Server, Client) {
-    paired_server_from(seed, tools, false).await
+    paired_server_installing(seed, tools, &[]).await
 }
 
-/// Like [`paired_server`], but the server installs the embedded default
-/// plugins on its fresh home as `h7-server serve` does.
-pub async fn paired_server_with_defaults(seed: u8) -> (tempfile::TempDir, Server, Client) {
-    paired_server_from(seed, None, true).await
-}
-
-async fn paired_server_from(
+/// Like [`paired_server_with`], with the server installing `defaults` at
+/// its start, as a real one installs `defaults::EMBEDDED`.
+pub async fn paired_server_installing(
     seed: u8,
     tools: Option<&str>,
-    defaults: bool,
+    defaults: &'static [h7_server_06::defaults::Embedded],
 ) -> (tempfile::TempDir, Server, Client) {
     let home = tempfile::tempdir().unwrap();
     let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
@@ -160,10 +165,8 @@ async fn paired_server_from(
     )
     .unwrap();
     let mut booted = boot(home.path(), false).unwrap();
-    // The tests' plugins are their own: no default plugins, unless asked.
-    if !defaults {
-        booted.default_plugins = &[];
-    }
+    // The tests' plugins are their own: no default plugins unless asked.
+    booted.default_plugins = defaults;
     let server = Server::start(booted, vec![endpoint(home.path())])
         .await
         .unwrap();

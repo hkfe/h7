@@ -153,7 +153,7 @@ pub fn apply_ops(tree: &mut StateTree, ops: Vec<Op>, src: &Src) -> (Vec<Change>,
                     Err(e) => errors.push(e),
                 }
             }
-            Op::Remove { addr } => changes.extend(tree.remove(&addr, Some(src.clone()))),
+            Op::Remove { addr } => changes.extend(tree.remove_logged(&addr, src.clone())),
         }
     }
     (changes, errors)

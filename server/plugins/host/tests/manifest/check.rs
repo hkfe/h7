@@ -610,3 +610,30 @@ fn a_0_6_plugin_needs_no_entry_for_its_own_tables_nor_0_5_scopes() {
         .collect();
     assert!(problems.is_empty(), "{problems:?}");
 }
+
+#[test]
+fn the_0_6_local_tables_need_no_declaring_and_a_palette_holds_raw_colours() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let code = "--!strict\nlocal UI = h7:GetService(\"UI\")\n\
+                local Tasks = h7:GetService(\"Tasks\")\n\
+                local Settings = h7:GetService(\"Settings\")\n\
+                local Input = h7:GetService(\"Input\")\n\
+                UI:Palette(\"ember\", { Label = \"ember\", Colors = { accent = \"#ff8f40\" } })\n\
+                local _ = { Tasks, Settings, Input }\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_raw_colour_outside_a_palette_is_still_refused_without_ui_declared() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let code = "--!strict\nlocal UI = h7:GetService(\"UI\")\n\
+                UI:Words(\"w\", { Label = \"#ff8f40\", Words = {} })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
+}

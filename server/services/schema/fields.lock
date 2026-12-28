@@ -193,6 +193,8 @@ folder = 1
 folder = "string"
 
 [messages."h7.svc.backends.BackendInfo".live]
+enabled = 12
+experimental = 13
 fork = 4
 id = 1
 images = 7
@@ -204,10 +206,13 @@ name = 2
 resume = 5
 steer = 8
 subagents = 6
+why = 14
 
 [messages."h7.svc.backends.BackendInfo".retired]
 
 [messages."h7.svc.backends.BackendInfo".types]
+enabled = "bool?"
+experimental = "bool?"
 fork = "bool"
 id = "string"
 images = "bool"
@@ -219,6 +224,7 @@ name = "string"
 resume = "bool"
 steer = "bool"
 subagents = "string"
+why = "string?"
 
 [messages."h7.svc.backends.BackendsNoHelperDetails".live]
 why = 1
@@ -918,6 +924,7 @@ log_files = 9
 log_size_mb = 8
 mailbox = 3
 plugin_agents = 6
+process_pool = 10
 sync_window_ms = 7
 warm_threads = 2
 
@@ -931,6 +938,7 @@ log_files = "u32"
 log_size_mb = "u32"
 mailbox = "u32"
 plugin_agents = "u32"
+process_pool = "u32?"
 sync_window_ms = "u32"
 warm_threads = "u32"
 
@@ -981,6 +989,64 @@ values_toml = 2
 plugin = "string"
 rev = "string"
 values_toml = "string"
+
+[messages."h7.svc.debug.ClientsReply".live]
+clients = 1
+
+[messages."h7.svc.debug.ClientsReply".retired]
+
+[messages."h7.svc.debug.ClientsReply".types]
+clients = "list<LinkedClient>"
+
+[messages."h7.svc.debug.ClientsRequest".live]
+
+[messages."h7.svc.debug.ClientsRequest".retired]
+
+[messages."h7.svc.debug.LinkedClient".live]
+address = 1
+features = 4
+kind = 2
+version = 3
+
+[messages."h7.svc.debug.LinkedClient".retired]
+
+[messages."h7.svc.debug.LinkedClient".types]
+address = "address"
+features = "list<string>"
+kind = "string"
+version = "u32"
+
+[messages."h7.svc.debug.Record".live]
+at = 1
+body = 5
+client = 3
+kind = 2
+name = 4
+
+[messages."h7.svc.debug.Record".retired]
+
+[messages."h7.svc.debug.Record".types]
+at = "time"
+body = "string"
+client = "string"
+kind = "string"
+name = "string"
+
+[messages."h7.svc.debug.TapReply".live]
+record = 1
+
+[messages."h7.svc.debug.TapReply".retired]
+
+[messages."h7.svc.debug.TapReply".types]
+record = "Record"
+
+[messages."h7.svc.debug.TapRequest".live]
+logs = 1
+
+[messages."h7.svc.debug.TapRequest".retired]
+
+[messages."h7.svc.debug.TapRequest".types]
+logs = "bool"
 
 [messages."h7.svc.exec.ExecNotAllowedDetails".live]
 program = 1
