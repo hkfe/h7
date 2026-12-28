@@ -105,8 +105,8 @@ jobs:
           # shellcheck disable=SC2016
           step "fields.lock" \
             'cargo run -q -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out "$RUNNER_TEMP/schema-out" --write-lock'
-          step "h7-kernel golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-kernel --test golden_sdk'
-          step "h7-wire golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-wire --test golden_sdk'
+          step "h7-kernel golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-kernel --test it golden_sdk::'
+          step "h7-wire golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-wire --test it golden_sdk::'
           step "h7-services-gen goldens and sdk_ts_fresh" 'H7_BLESS=1 cargo test -q -p h7-services-gen --no-fail-fast'
           step "sdk/ts gen.sh" 'bash sdk/ts/scripts/gen.sh'
 
