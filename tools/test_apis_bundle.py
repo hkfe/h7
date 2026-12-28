@@ -1324,6 +1324,8 @@ class CheckMoreTest(unittest.TestCase):
             (LOG_TOML.replace('plain = "Writes"\n', ""), "[scopes.write] needs a plain"),
             (LOG_TOML.replace('plain = "Logs"\n', ""), "`plain` must be a non-empty string"),
             ('colour = "red"\n' + LOG_TOML, "unknown key 'colour'"),
+            ('docs = "types/Log.md"\n' + LOG_TOML, "docs must be the path of a .d.luau file"),
+            ("docs = 1\n" + LOG_TOML, "docs must be the path of a .d.luau file"),
             (LOG_TOML.replace('sensitivity = "basic"\n', 'sensitivity = "basic"\nstability = "beta"\n', 1), "stability 'beta'"),
             ('depends = ["Nope"]\n' + LOG_TOML, "depends on 'Nope'"),
             (LOG_TOML + '[params.hosts]\ntype = "urls"\nrequired = true\n', "[params.hosts] type 'urls'"),

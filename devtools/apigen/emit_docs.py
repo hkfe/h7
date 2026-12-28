@@ -165,7 +165,7 @@ def _lead(svc: Service) -> list[str]:
     whole service follows. "Name: " before its first word is dropped, the
     page's title says it. Backslashes are escaped, so they show as written."""
     lines: list[str] = []
-    for line in svc.modules[0].text.splitlines() if svc.modules else []:
+    for line in _documented(svc)[0].text.splitlines() if _documented(svc) else []:
         if line.startswith("--!") and not lines:
             continue
         if not line.startswith("--") or line.startswith("---"):
@@ -196,8 +196,15 @@ def _lead(svc: Service) -> list[str]:
     return [_markdown("\n".join(joined)), ""]
 
 
+def _documented(svc: Service) -> list[Module]:
+    """What the page documents: the service.toml `docs` file when it names
+    one, else the service's own .d.luau files."""
+    return [svc.docs_module] if svc.docs_module else svc.modules
+
+
 def _service(api: Api, svc: Service) -> str:
-    out = [_header(f"apis/{svc.key}/"), f"# {svc.name}", "", svc.plain, ""]
+    source = svc.docs_source or f"apis/{svc.key}/"
+    out = [_header(source), f"# {svc.name}", "", svc.plain, ""]
     out += _lead(svc)
     out += ["| | |", "|---|---|"]
     out += [f"| Version | {svc.version_text} |", f"| Set | {svc.set} |", f"| Stability | {svc.stability} |"]
@@ -221,7 +228,7 @@ def _service(api: Api, svc: Service) -> str:
                               for token, allowed in meta.get("token_tiers", {}).items())
             out.append(f"| `{name}` | {_cell(meta.get('type', ''))} | {required} | {values} | {_cell(notes)} |")
         out.append("")
-    out += _modules(svc.modules)
+    out += _modules(_documented(svc))
     return _join(out)
 
 
