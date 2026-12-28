@@ -54,12 +54,20 @@ never slow down for it.
 
 ## What the counter keeps
 
-The counter at h7.adam.lol keeps one running total of tokens and the time
-it last changed. It does not store install ids: it keeps a one-way hash
-of the id for about ten minutes, only to refuse sends that come too often,
-and then forgets it. It does not log IP addresses. `GET
-https://h7.adam.lol/api/tokens` shows the whole of what it keeps:
-`{"total": ..., "updated_at": ...}`.
+The counter at h7.adam.lol keeps one running count of the tokens installs
+sent and the time it last changed. It does not store install ids: it keeps
+a one-way hash of the id for about ten minutes, only to refuse sends that
+come too often, and then forgets it. It does not log IP addresses.
+
+## The number on the website
+
+The figure starts from the size of H7's own code, which H7 helped write:
+the text files of the `staging` and `core-0.6` branches on 28 Dec 2026,
+at 4 bytes per token, 13,815,062 tokens (`tools/count_code_tokens.py`
+measures it again). What installs send is added to it. `GET
+https://h7.adam.lol/api/tokens` shows the parts:
+`{"total": ..., "counted": ..., "baseline": ..., "updated_at": ...}`, where
+`total` is `baseline` plus `counted`.
 
 ## Turn it off
 

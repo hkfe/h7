@@ -1,9 +1,10 @@
 // The "tokens processed using H7" counter behind h7.adam.lol/api/tokens.
 //
 // POST takes one send from the telemetry plugin (plugins/telemetry) and adds
-// its tokens to one running total. GET answers {total, updated_at}.
+// its tokens to one running count. GET answers {total, counted, baseline,
+// updated_at}: total = baseline + counted.
 //
-// It keeps only: the total, the time it last changed, and for RATE_S
+// It keeps only: the count installs sent, the time it last changed, and for RATE_S
 // seconds a hash of each install id (to refuse sends that come too often).
 // It never stores an install id, an IP address or a version, and logs
 // nothing about a request.
@@ -27,7 +28,26 @@ export const RATE_S = 600
 /** How long a GET may be cached, in seconds. */
 export const CACHE_S = 60
 
-export const KEY_TOTAL = "h7:tokens:total"
+/**
+ * Where the total starts: the size of H7's own code, as tokens. On 28 Dec
+ * 2026 the text files of origin/staging were 23,093,957 bytes and those of
+ * origin/core-0.6 32,166,292 bytes; at 4 bytes per token that is 5,773,489 +
+ * 8,041,573 = 13,815,062 tokens. `python tools/count_code_tokens.py`
+ * measures it again; the env var H7_TOKENS_BASELINE overrides this default.
+ * GET shows it on its own (`baseline`), apart from what installs sent
+ * (`counted`).
+ */
+export const DEFAULT_BASELINE = 13_815_062
+
+/** The baseline from `env`: H7_TOKENS_BASELINE when it is a whole number >= 0, else the default. */
+export function baselineOf(env) {
+  const raw = (env?.H7_TOKENS_BASELINE ?? "").trim()
+  if (!/^\d{1,16}$/.test(raw)) return DEFAULT_BASELINE
+  const n = Number(raw)
+  return Number.isSafeInteger(n) ? n : DEFAULT_BASELINE
+}
+
+export const KEY_COUNTED = "h7:tokens:counted"
 export const KEY_UPDATED = "h7:tokens:updated_at"
 const KEY_RATE = "h7:tokens:rate:"
 
@@ -99,7 +119,7 @@ const json = (status, value, headers = {}) =>
  * `store` is a function, called per request, that returns the store or
  * null when none is configured.
  */
-export function handlers(store, now = () => Date.now()) {
+export function handlers(store, now = () => Date.now(), baseline = () => DEFAULT_BASELINE) {
   async function post(request) {
     const s = store()
     if (!s) return json(503, { error: "the counter has no store yet" }, { "Retry-After": "3600" })
@@ -126,10 +146,15 @@ export function handlers(store, now = () => Date.now()) {
   async function get() {
     const s = store()
     const cache = { "Cache-Control": `public, max-age=${CACHE_S}, s-maxage=${CACHE_S}, stale-while-revalidate=600`, "Access-Control-Allow-Origin": "*" }
-    if (!s) return json(200, { total: 0, updated_at: null }, cache)
+    const base = baseline()
+    if (!s) return json(200, { total: base, counted: 0, baseline: base, updated_at: null }, cache)
     try {
-      const { total, updatedMs } = await s.read()
-      return json(200, { total, updated_at: updatedMs ? new Date(updatedMs).toISOString() : null }, cache)
+      const { total: counted, updatedMs } = await s.read()
+      return json(
+        200,
+        { total: base + counted, counted, baseline: base, updated_at: updatedMs ? new Date(updatedMs).toISOString() : null },
+        cache,
+      )
     } catch {
       return json(503, { error: "the counter's store did not answer" }, { "Retry-After": "60" })
     }
@@ -184,13 +209,13 @@ export function upstashStore(env, fetcher = fetch) {
     },
     async add(tokens, nowMs) {
       await call("/multi-exec", [
-        ["INCRBY", KEY_TOTAL, String(tokens)],
+        ["INCRBY", KEY_COUNTED, String(tokens)],
         ["SET", KEY_UPDATED, String(nowMs)],
       ])
     },
     async read() {
       const [total, updated] = await call("/pipeline", [
-        ["GET", KEY_TOTAL],
+        ["GET", KEY_COUNTED],
         ["GET", KEY_UPDATED],
       ])
       return { total: Number(total ?? 0), updatedMs: updated ? Number(updated) : null }
