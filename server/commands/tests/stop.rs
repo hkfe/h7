@@ -35,11 +35,15 @@ fn commands() -> Commands {
     Commands::new(About::of_this_build("0.6.0"), PathBuf::from("logs"))
 }
 
+/// A row: what it shows, `if_idle`, the busy threads, and the outcome
+/// (`Err` is the error code).
+type Row<'a> = (&'a str, bool, &'a [&'a str], Result<(), &'a str>);
+
 /// `stop` stops at once, or with `if_idle` only when no thread is busy;
 /// a busy server keeps running and the error names its threads.
 #[test]
 fn stop_stops_unless_asked_to_wait_for_busy_threads() {
-    let rows: &[(&str, bool, &[&str], Result<(), &str>)] = &[
+    let rows: &[Row] = &[
         ("an idle server stops", false, &[], Ok(())),
         (
             "a busy server stops without if_idle",
