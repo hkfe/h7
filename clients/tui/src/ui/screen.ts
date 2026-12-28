@@ -44,6 +44,7 @@ import { toolView } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
 import type { ScreenView } from "../view/store"
 import { floatBox, paste, screenRows, withSplits } from "./surfaces"
+import { subagentDecor } from "./subagent_cards"
 import { exactly, mergeDecor, mountScreen, sidebarRows, sidebarWidth, threadMounts, toastRows } from "./mounts"
 import type { MountView } from "@h7/client"
 import type { MountFocus } from "../state/plugin_ui"
@@ -180,7 +181,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   // Over the bottom of the chat, without moving it: what the composer opened.
   let overlay: Line[] = []
   const room = Math.max(0, chatHeight - 1)
-  if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2))
+  if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2, app.home))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
   else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings, app.actionCaps()))
@@ -410,6 +411,8 @@ function mountDecor(app: App, now: number) {
   const base = decorOf(app.views, app.session?.session_id, { now, presets: app.motion.presets })
   const custom = customOf(app.views, app.session?.session_id, { now, presets: app.motion.presets })
   const mine = threadMounts(app)
+  // Live subagents' cards under their Task rows, as 0.5's agents plugin drew them.
+  for (const [id, card] of subagentDecor(app, now)) mine.decor.set(id, mergeDecor(mine.decor.get(id), card)!)
   const decor = mine.decor.size === 0 ? base : (id: string) => mergeDecor(base?.(id), mine.decor.get(id))
   return { ...(decor ? { decor } : {}), custom: [...custom, ...mine.custom] }
 }

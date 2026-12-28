@@ -4,7 +4,7 @@
 import type { Prop } from "@h7/client"
 import type { Key } from "../src/input/key"
 import type { LimitsEvent } from "../src/connection/port"
-import type { Event } from "../src/model"
+import type { Chat, Event } from "../src/model"
 import type { App } from "../src/state/app"
 import type { Mask } from "./grid"
 
@@ -14,6 +14,8 @@ export interface Scene {
   size: [cols: number, rows: number]
   /** Cells left out of comparisons (an escape hatch, printed by h7-snap check). */
   mask?: Mask[]
+  /** The chats the server lists, instead of the world's `CHATS`. */
+  chats?: Chat[]
   play(s: Stage): Promise<void>
 }
 

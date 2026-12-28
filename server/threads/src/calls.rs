@@ -1,7 +1,9 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
-//! at its own address over the wire: `rename`, `pin` and `fork`. The
-//! Warden has checked each call's tool (`thread:edit`, `thread:fork`)
-//! before it gets here. Prompt replies keep their own path (`approve.rs`).
+//! at its own address over the wire: `rename`, `pin`, `fork` and the send
+//! queue's `queue_edit`, `queue_withdraw`, `queue_move` and
+//! `queue_send_now` (`queue.rs`). The Warden has checked each call's tool
+//! (`thread:edit`, `thread:fork`, `thread:send`) before it gets here.
+//! Prompt replies keep their own path (`approve.rs`).
 
 use h7_kernel::{ActorFault, Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
@@ -13,12 +15,21 @@ use crate::actor::ThreadActor;
 use crate::codes;
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, ThreadKind, ThreadMsg, ThreadReply};
+use crate::queue::{Queue, QueueRefusal};
 
 /// Most characters of a title; a longer one is cut.
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 3] = ["rename", "pin", "fork"];
+const SERVED: [&str; 7] = [
+    "rename",
+    "pin",
+    "fork",
+    "queue_edit",
+    "queue_withdraw",
+    "queue_move",
+    "queue_send_now",
+];
 
 /// A fork waiting for the new thread's answer.
 pub struct PendingFork {
@@ -124,6 +135,42 @@ impl ThreadActor {
                 Ok(req) => Ok(self.fork(ctx, letter, req)),
                 Err(e) => Ok(bad_request(e)),
             },
+            "queue_edit" => match pb::thread::QueueEditRequest::decode(args) {
+                Ok(req) => {
+                    let mut rev = 0;
+                    let r = self
+                        .queue_change(ctx, &req.id, |q| {
+                            rev = q.edit(&req.id, req.rev, req.text)?;
+                            Ok(())
+                        })
+                        .await?;
+                    Ok(r.unwrap_or_else(|| ok(pb::thread::QueueEditReply { rev }.encode_to_vec())))
+                }
+                Err(e) => Ok(bad_request(e)),
+            },
+            "queue_withdraw" => match pb::thread::QueueWithdrawRequest::decode(args) {
+                Ok(req) => {
+                    let r = self
+                        .queue_change(ctx, &req.id, |q| q.withdraw(&req.id, req.rev).map(|_| ()))
+                        .await?;
+                    Ok(r.unwrap_or_else(|| ok(pb::thread::QueueWithdrawReply {}.encode_to_vec())))
+                }
+                Err(e) => Ok(bad_request(e)),
+            },
+            "queue_move" => match pb::thread::QueueMoveRequest::decode(args) {
+                Ok(req) => {
+                    let to = usize::try_from(req.to).unwrap_or(usize::MAX);
+                    let r = self
+                        .queue_change(ctx, &req.id, |q| q.move_to(&req.id, req.rev, to))
+                        .await?;
+                    Ok(r.unwrap_or_else(|| ok(pb::thread::QueueMoveReply {}.encode_to_vec())))
+                }
+                Err(e) => Ok(bad_request(e)),
+            },
+            "queue_send_now" => match pb::thread::QueueSendNowRequest::decode(args) {
+                Ok(req) => self.queue_send_now(ctx, letter, &req.id, req.rev).await,
+                Err(e) => Ok(bad_request(e)),
+            },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),
         }
     }
@@ -146,6 +193,56 @@ impl ThreadActor {
             self.append(ctx, tk::RENAMED, ev.encode_to_vec()).await?;
         }
         Ok(ok(pb::thread::RenameReply {}.encode_to_vec()))
+    }
+
+    /// Applies one queue call and logs the queue: `None` when it was
+    /// done, else the refusal to answer with.
+    async fn queue_change(
+        &mut self,
+        ctx: &Ctx,
+        id: &str,
+        change: impl FnOnce(&mut Queue) -> Result<(), QueueRefusal>,
+    ) -> Result<Option<Option<Body>>, ActorFault> {
+        if self.state.created.is_none() {
+            return Ok(Some(self.not_created()));
+        }
+        let mut queue = self.state.queue.clone();
+        if change(&mut queue).is_err() {
+            return Ok(Some(self.queue_changed(id)));
+        }
+        self.log_queue(ctx, queue).await?;
+        Ok(None)
+    }
+
+    fn queue_changed(&self, id: &str) -> Option<Body> {
+        failed(rt::ServiceError::from(SvcError::ThreadQueueChanged {
+            thread: self.me.to_string(),
+            id: id.to_owned(),
+        }))
+    }
+
+    /// `thread.queue_send_now`: the message goes first and the queue goes
+    /// on; with no turn running it is sent at once.
+    async fn queue_send_now(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        id: &str,
+        rev: u64,
+    ) -> Result<Option<Body>, ActorFault> {
+        if let Some(refused) = self.queue_change(ctx, id, |q| q.send_now(id, rev)).await? {
+            return Ok(refused);
+        }
+        if !self.asked
+            && let ThreadReply::Failed { code, message } = self.send_next(ctx, letter.id).await?
+        {
+            return Ok(failed(rt::ServiceError::new(
+                code,
+                message,
+                codes::next_step(code),
+            )));
+        }
+        Ok(ok(pb::thread::QueueSendNowReply {}.encode_to_vec()))
     }
 
     /// `thread.pin`: logs `thread.pinned` when it changes.
