@@ -137,7 +137,7 @@ export interface PluginLink {
 
 export interface PluginDeps {
   env?: NodeJS.ProcessEnv
-  /** Links to the home's server as this window, starting it when none runs. */
+  /** Links to the home's server as the command line's client (`tui-1-cli`), starting it when none runs. */
   open?: (home: string, env: NodeJS.ProcessEnv) => Promise<PluginLink>
   /** Asks a question on this terminal: the chosen option's index, or null (no answer here). */
   ask?: (question: string, options: string[], signal: AbortSignal) => Promise<number | null>
@@ -200,7 +200,8 @@ async function askHere(question: string, options: string[], signal: AbortSignal)
 
 /**
  * `h7 plugin <verb> ...` on the home's H7 0.6 server: runs `/plugin <verb>
- * ...` as this window's client (starting the server when none runs),
+ * ...` as the command line's own client, `tui-1-cli` beside the window
+ * `tui-1`, so an open window keeps its link (starting the server when none runs),
  * prints what it says, and asks a plugin install's question here (a window
  * may answer it too: the first answer wins). Returns the exit code.
  */
@@ -213,7 +214,15 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
     deps.open ??
     (async (h: string, e: NodeJS.ProcessEnv) => {
       const sdk = await import("./connection/sdk/identity")
-      return sdk.openSdk(h, { env: e, log: join(h, "server.log"), maxRedials: 0 })
+      const log = join(h, "server.log")
+      // As the command line's own client, so an open window keeps its link;
+      // as the window on a server that reads clients.toml only at start.
+      try {
+        return await sdk.openSdk(h, { env: sdk.cliEnv(e), log, maxRedials: 0 })
+      } catch (error) {
+        if (!sdk.refusedUnpaired(error)) throw error
+        return sdk.openSdk(h, { env: e, log, maxRedials: 0 })
+      }
     })
   const ask = deps.ask ?? askHere
   const { COMMAND_UI } = await import("./connection/sdk/server")
@@ -258,7 +267,7 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
   } catch (error) {
     const code = codeOf(error)
     if (code !== undefined && LINK_CLOSED.has(code)) {
-      err("h7: the link to h7-server closed (an open H7 window links as the same client and takes it over): run /plugin in that window")
+      err("h7: the link to h7-server closed before /plugin finished (did the server stop?): see server.log, or run /plugin in an H7 window")
       return 1
     }
     err(`h7: ${(error as Error).message}${code && code.startsWith("h7/") ? ` [${code}]` : ""}`)

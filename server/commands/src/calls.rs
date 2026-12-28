@@ -216,19 +216,22 @@ fn failed(service: &str, method: &str) -> ServiceError {
     .into()
 }
 
-impl Caller for LetterCaller {
-    fn call<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
+impl LetterCaller {
+    /// Calls `method` at `<node>/<kind>/<id>`; `service` names it in errors.
+    async fn call_at(
+        &self,
+        kind: &str,
+        id: &str,
+        service: &str,
+        method: &str,
         args: Vec<u8>,
-    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
-        Box::pin(async move {
+    ) -> Result<Vec<u8>, ServiceError> {
+        {
             let to = self
                 .out
                 .sender()
                 .node_address()
-                .child("svc", service)
+                .child(kind, id)
                 .map_err(|_| failed(service, method))?;
             let body = Call {
                 target: Some(Target::Method(method.to_string())),
@@ -280,6 +283,29 @@ impl Caller for LetterCaller {
                 Some(ReplyResult::Error(e)) => Err(e.into()),
                 None => Err(failed(service, method)),
             }
+        }
+    }
+}
+
+impl Caller for LetterCaller {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        Box::pin(self.call_at("svc", service, service, method, args))
+    }
+
+    fn call_plugin<'a>(
+        &'a self,
+        plugin: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        Box::pin(async move {
+            let service = format!("plugin/{plugin}");
+            self.call_at("plugin", plugin, &service, method, args).await
         })
     }
 }

@@ -20,7 +20,7 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
+import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"

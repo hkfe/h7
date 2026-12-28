@@ -160,25 +160,26 @@ describe("thread calls go to the thread's own address", () => {
 })
 
 describe("connectSdk", () => {
-  const identity = async () => ({
+  const identity = async (gw: FakeGateway) => ({
     home: "",
     node: NODE,
     client: NODE.child("client", "tui-1"),
     name: "tui-1",
     endpoint: "mem:",
     signer: await signerFromSeed(newSeed()),
+    server: { node: NODE, key: gw.peer.publicKey },
   })
 
   test("connects with tuiAddressOf, so the real ports can be built", async () => {
     const gw = await FakeGateway.create(NODE)
-    const server = await connectSdk(await identity(), { dial: gw.dial })
+    const server = await connectSdk(await identity(gw), { dial: gw.dial })
     closers.push(() => server.close())
   })
 
   test("closes the client when the ports cannot be built", async () => {
     const gw = await FakeGateway.create(NODE)
     let closed = 0
-    const e = await connectSdk(await identity(), {
+    const e = await connectSdk(await identity(gw), {
       dial: gw.dial,
       ports: (c) => {
         const close = c.close.bind(c)

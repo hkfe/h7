@@ -251,19 +251,3 @@ pub fn plugins(dir: &Path) -> Vec<String> {
     names.sort();
     names
 }
-
-/// The plugins with values in the 0.5 `secrets.toml` (`[plugins.<name>]`).
-/// Only table names are read; no value is ever copied or shown.
-pub fn secret_plugins(dir: &Path) -> Vec<String> {
-    let Ok(Some(text)) = read_text(dir, SECRETS) else {
-        return Vec::new();
-    };
-    let Ok(table) = toml::from_str::<toml::Table>(&text) else {
-        return Vec::new();
-    };
-    table
-        .get("plugins")
-        .and_then(toml::Value::as_table)
-        .map(|t| t.keys().cloned().collect())
-        .unwrap_or_default()
-}

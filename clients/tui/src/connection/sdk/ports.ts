@@ -13,7 +13,7 @@ import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc
 import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Chat, SendResult } from "../../protocol"
+import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../../version"
 import { ServerError } from "../port"
 import type { Ports } from "./types"
