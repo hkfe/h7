@@ -70,7 +70,6 @@ EXTRA = {
     # The stand-in for `claude`: these packages' tests start the binary.
     "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
     # Generated from h7-protocol, which checks it is current.
-    "clients/tui/src/protocol.ts": ["h7-protocol"],
     "clients/desktop/src/protocol.ts": ["h7-protocol"],
     "plugins/*": ["h7-manifest"],
     # h7-manifest's tests check scaffold.py's copy of the reserved names.

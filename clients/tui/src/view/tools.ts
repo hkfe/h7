@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 
-import type { ToolKind, ToolView } from "../protocol"
+import type { ToolKind, ToolView } from "../model"
 import { type Line, type Style, append, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
 
 /** The most lines an open tool shows; the pager shows all of them. */

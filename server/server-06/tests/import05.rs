@@ -506,6 +506,20 @@ async fn a_full_run_ends_in_a_done_notice_naming_what_stays_in_the_backup() {
     );
     assert!(notice.detail.contains("weather"), "{}", notice.detail);
     assert!(!notice.detail.contains("api_key"), "{}", notice.detail);
+    // The 0.5 plugin secret is in the 0.6 secrets.toml, for that plugin only.
+    let secrets = old.home.join("secrets.toml");
+    assert_eq!(
+        h7_svc_secrets::plugin_value(&secrets, "weather", "api_key")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "x"
+    );
+    assert!(
+        h7_svc_secrets::plugin_value(&secrets, "other", "api_key")
+            .unwrap()
+            .is_none()
+    );
     let weather: toml::Table = toml::from_str(
         &std::fs::read_to_string(old.home.join("plugins/weather/settings.toml")).unwrap(),
     )
