@@ -388,12 +388,12 @@ fn tree_value(lua: &Lua, v: &Sv) -> mlua::Result<Lv> {
     })
 }
 
-/// `panel/usage` below the plugin's node; "" is the plugin's node itself.
+/// `ui/usage` below the plugin's node; "" is the plugin's node itself.
 fn node_at(plugin: &Address, path: &str) -> mlua::Result<Address> {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     if !parts.len().is_multiple_of(2) {
         return Err(bad(format!(
-            "{path:?} is not a node path: kind/id pairs, such as panel/usage"
+            "{path:?} is not a node path: kind/id pairs, such as ui/usage"
         )));
     }
     let mut at = plugin.clone();
@@ -798,25 +798,35 @@ impl UserData for TestRef {
             })
         });
 
+        // A panel is a listed screen mount, `panel.<id>` (spec 9.6): its
+        // elements are the nodes under the root, each with its Id and Kind.
         m.add_method("Panel", |lua, this, id: String| {
             this.read(|_, parts| {
-                let at = node_at(&parts.plugin, &format!("panel/{id}"))?;
+                let at = node_at(
+                    &parts.plugin,
+                    &format!("ui/{}{id}", h7_plugins_runtime::ui::PANEL_PREFIX),
+                )?;
                 let tree = derive(parts);
                 if !tree.exists(&at) {
                     return done(lua, Lv::Nil);
                 }
-                let element = codec::message("h7.svc.plugins.PanelElement")?;
+                let mount = mount_table(lua, &tree, &at)?;
                 let t = lua.create_table()?;
-                if let Some(Sv::Str(title)) = tree.get(&at, "title") {
-                    t.raw_set("Title", title.as_str())?;
-                }
+                t.raw_set("Title", mount.get::<String>("Title")?)?;
                 let elements = lua.create_table()?;
-                if let Some(Sv::List(items)) = tree.get(&at, "elements") {
-                    for item in items {
-                        if let Sv::Bytes(b) = item {
-                            elements.raw_push(codec::decode_to_lua(lua, &element, b)?)?;
-                        }
+                let nodes: Table = mount.get("Nodes")?;
+                for node in nodes.sequence_values::<Table>().skip(1) {
+                    let node = node?;
+                    node.raw_set("Id", node.get::<Lv>("Key")?)?;
+                    let kind: Lv = node.get("Component")?;
+                    // A button's words are its label.
+                    if let Lv::String(k) = &kind
+                        && &*k.to_str()? == "button"
+                    {
+                        node.raw_set("Label", node.get::<Lv>("Text")?)?;
                     }
+                    node.raw_set("Kind", kind)?;
+                    elements.raw_push(node)?;
                 }
                 t.raw_set("Elements", elements)?;
                 done(lua, t)
