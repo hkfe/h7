@@ -20,7 +20,6 @@ fn call(method: &str, args: Vec<u8>) -> Body {
         pb::common::Call {
             target: Some(pb::common::call::Target::Method(method.into())),
             args,
-            ..pb::common::Call::default()
         }
         .encode_to_vec(),
     )
