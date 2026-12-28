@@ -180,8 +180,9 @@ pub fn code_05(mut failure: Failure) -> Failure {
 }
 
 /// The 0.5 response for a `net.request` reply: lowercase header names
-/// (repeats joined with ", "), the body as a string, the URL asked for
-/// (the net service follows no redirect) and `Json`. A body cut at
+/// (repeats joined with ", "), the body as a string, the URL that
+/// answered (after redirects; the URL asked for when the reply names none)
+/// and `Json`. A body cut at
 /// `MaxBytes` fails with `h7/net_too_large`, as on 0.5.
 fn response(lua: &Lua, reply: Value, url: &str) -> mlua::Result<Result<Value, Failure>> {
     let Value::Table(r) = reply else {
@@ -220,7 +221,10 @@ fn response(lua: &Lua, reply: Value, url: &str) -> mlua::Result<Result<Value, Fa
         _ => lua.create_string("")?,
     };
     out.raw_set("Body", body)?;
-    out.raw_set("Url", url)?;
+    match r.raw_get::<Option<String>>("Url")? {
+        Some(answered) if !answered.is_empty() => out.raw_set("Url", answered)?,
+        _ => out.raw_set("Url", url)?,
+    }
     out.raw_set("Json", lua.create_function(json)?)?;
     Ok(Ok(Value::Table(out)))
 }

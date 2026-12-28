@@ -1,12 +1,14 @@
 #:schema ./schema.json
-# HTTP to hosts the grant names (tool "net:<host>"). Never follows a
-# redirect itself. A plugin sends its own secret settings as
+# HTTP to hosts the grant names (tool "net:<host>"). A plugin's request
+# follows up to 5 redirects as on 0.5, each hop checked like the first;
+# a hop to another origin drops Authorization, Cookie and the secret
+# headers. Any other caller gets the redirect back. A plugin sends its own secret settings as
 # secret_headers: by name only; the service reads the value from the
 # plugins' tables of secrets.toml for the calling plugin.
 [service]
 name = "Net"
 key = "net"
-version = "1.1.1"
+version = "1.2.0"
 doc = "HTTP requests to allowed hosts."
 
 [types.Header]
@@ -18,8 +20,8 @@ doc = "A header whose value is one of the calling plugin's secret settings: befo
 fields = { name = { n = 1, type = "string" }, key = { n = 2, type = "string" }, before = { n = 3, type = "string" }, after = { n = 4, type = "string" } }
 
 [calls.request]
-doc = "Sends one HTTP request; the body is cut at max_bytes (default 8 MiB, at most 32 MiB)."
-returns = { status = { n = 1, type = "u32" }, headers = { n = 2, type = "list<Header>" }, body = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" } }
+doc = "Sends one HTTP request; a plugin's follows up to 5 redirects, each hop checked like the first. The body is cut at max_bytes (default 8 MiB, at most 32 MiB)."
+returns = { status = { n = 1, type = "u32" }, headers = { n = 2, type = "list<Header>" }, body = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" }, url = { n = 5, type = "string?", doc = "The URL that answered, after redirects." } }
 requires = { tool = "net:request" }
 errors = ["h7/net_host_not_allowed", "h7/net_private_address", "h7/net_bad_url", "h7/net_failed"]
 
