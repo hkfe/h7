@@ -8,12 +8,15 @@
 //! commands the page runs (never `/plugin install`, `update`, `remove` or
 //! `reload`), an answer is never a lasting one (an `always:` rule, a
 //! plugin's install), and `thread.close` passes only for a thread this
-//! window follows. The finer rules of the 0.5 gate (asks open a second or
-//! more, system dialogs for lasting changes) are not here yet: see the
+//! window follows. An answer counts only to an ask or prompt the server
+//! sent on this link, and not in its first second (`asks.rs`). The system
+//! dialogs of the 0.5 gate for lasting changes are not here yet: see the
 //! README.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
+use crate::wire::asks::Asks;
 use crate::wire::pb::{self, Target, kind};
 
 /// The handshake's address (sdk/ts/src/wire/handshake.ts HANDSHAKE_ADDR).
@@ -33,10 +36,12 @@ pub enum Verdict {
 }
 
 /// What the gate knows of its link: the threads whose log this window
-/// follows (`gateway.log` streams it opened).
+/// follows (`gateway.log` streams it opened), and what waits for an answer
+/// in them and in the tree.
 #[derive(Debug, Default)]
 pub struct Seen {
     pub threads: HashSet<String>,
+    pub asks: Asks,
 }
 
 /// The prefix of a lasting answer: allow, and keep the rule
@@ -90,12 +95,12 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
 }
 
 /// Checks one envelope of the page's, after the handshake, on a link to
-/// `node` (`h7://<owner>/<node>`).
-pub fn check(node: &str, env: &pb::Envelope<'_>, seen: &Seen) -> Verdict {
+/// `node` (`h7://<owner>/<node>`), at `now`.
+pub fn check(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Verdict {
     match env.kind {
         // Link control and the ends of streams the page opened.
         kind::ACK | kind::BUSY | kind::CANCEL | kind::STREAM_CLOSE => Verdict::Pass,
-        kind::CALL | kind::STREAM_OPEN | kind::STREAM_CHUNK => checked(node, env, seen),
+        kind::CALL | kind::STREAM_OPEN | kind::STREAM_CHUNK => checked(node, env, seen, now),
         other => refuse(format!("the app sends no envelope of kind {other}")),
     }
 }
@@ -115,7 +120,7 @@ pub fn follows(node: &str, env: &pb::Envelope<'_>) -> Option<String> {
     }
 }
 
-fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen) -> Verdict {
+fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Verdict {
     let Some(at) = on_node(node, env.to) else {
         return refuse(format!("{} is not on this node", env.to));
     };
@@ -142,16 +147,33 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen) -> Verdict {
         Ok(text) => Ok(text),
         Err(pb::Bad(why)) => Err(refuse(format!("an unreadable {what}: {why}"))),
     };
+    // Not answered before it came up, nor in its first second.
+    let when = |open: Result<(), &str>, verdict: Verdict| match (open, verdict) {
+        (Err(why), Verdict::Pass) => refuse(why),
+        (_, verdict) => verdict,
+    };
     let verdict = match (at.as_slice(), target) {
         (["svc", "catalog"], _) => return select(env.payload),
         (["svc", "commands"], Target::Method("run")) => read("command", 1).map(command),
         (["gateway", "main"], Target::Remote("gateway.answer_prompt")) => {
             match (read("answer", 1), read("answer", 2)) {
-                (Ok(prompt), Ok(said)) => Ok(answer(prompt, said)),
+                (Ok(prompt), Ok(said)) => Ok(when(
+                    seen.asks.prompt_open(prompt, now),
+                    answer(prompt, said),
+                )),
                 (Err(bad), _) | (_, Err(bad)) => Err(bad),
             }
         }
-        (["thread", ..], Target::Method("approve")) => read("approval", 2).map(|d| answer("", d)),
+        (["thread", ..], Target::Method("approve")) => {
+            match (read("approval", 1), read("approval", 2)) {
+                (Ok(request), Ok(said)) => {
+                    Ok(when(seen.asks.ask(env.to, request, now), answer("", said)))
+                }
+                (Err(bad), _) | (_, Err(bad)) => Err(bad),
+            }
+        }
+        (["thread", ..], Target::Method("answer_question")) => read("answer", 1)
+            .map(|request| when(seen.asks.ask(env.to, request, now), Verdict::Pass)),
         (["thread", ..], Target::Method("close")) if !seen.threads.contains(env.to) => {
             Ok(refuse("the app closes only a thread this window has open"))
         }
@@ -218,7 +240,10 @@ fn select(payload: &[u8]) -> Verdict {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::time::Duration;
+
     use super::*;
+    use crate::wire::asks::tests::{hear, log, tree};
     use crate::wire::pb::{Out, encode, envelope};
 
     const NODE: &str = "h7://ann/box";
@@ -235,6 +260,18 @@ mod tests {
         name: &str,
         args: &[u8],
         seen: &Seen,
+    ) -> Verdict {
+        call_at(kind, to, target_field, name, args, seen, Instant::now())
+    }
+
+    fn call_at(
+        kind: u64,
+        to: &str,
+        target_field: u64,
+        name: &str,
+        args: &[u8],
+        seen: &Seen,
+        now: Instant,
     ) -> Verdict {
         let mut payload = Vec::new();
         payload.push(((target_field << 3) | 2) as u8);
@@ -254,7 +291,7 @@ mod tests {
             cause: &[],
             payload: &payload,
         });
-        check(NODE, &envelope(&bytes).unwrap(), seen)
+        check(NODE, &envelope(&bytes).unwrap(), seen, now)
     }
 
     fn method(to: &str, name: &str) -> Verdict {
@@ -268,8 +305,6 @@ mod tests {
             ("svc/threads", "create"),
             ("svc/backends", "list"),
             ("thread/7", "send"),
-            ("thread/7", "approve"),
-            ("thread/7", "answer_question"),
             ("thread/7/thread/9", "interrupt"),
         ] {
             assert_eq!(method(to, name), Verdict::Pass, "{to} {name}");
@@ -282,14 +317,6 @@ mod tests {
             &[],
         );
         assert_eq!(attach, Verdict::Pass);
-        let answer = call(
-            kind::CALL,
-            &format!("{NODE}/gateway/main"),
-            3,
-            "gateway.answer_prompt",
-            &[],
-        );
-        assert_eq!(answer, Verdict::Pass);
     }
 
     #[test]
@@ -386,16 +413,33 @@ mod tests {
         ));
     }
 
+    /// What the gate has heard two seconds ago: ask r1 of thread/7, its
+    /// prompt and a plugin's install prompt.
+    fn heard() -> Seen {
+        let mut seen = Seen::default();
+        let then = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let thread = format!("{NODE}/thread/7");
+        let opened = log(&thread, &[("thread.approval_needed", "r1")], false);
+        hear(&mut seen.asks, &opened, then);
+        for prompt in ["thread/7/prompt/p1", "svc/plugins/prompt/install-17-1"] {
+            let prompt = tree(1, &format!("{NODE}/{prompt}"), "Prompt");
+            hear(&mut seen.asks, &prompt, then);
+        }
+        seen
+    }
+
     #[test]
     fn no_answer_is_a_lasting_one() {
         let to = format!("{NODE}/gateway/main");
+        let seen = heard();
         let answer = |prompt: &str, said: &str| {
-            call(
+            call_seen(
                 kind::CALL,
                 &to,
                 3,
                 "gateway.answer_prompt",
                 &strings(&[(1, prompt), (2, said)]),
+                &seen,
             )
         };
         let ask = format!("{NODE}/thread/7/prompt/p1");
@@ -409,12 +453,13 @@ mod tests {
         assert_eq!(answer(&install, "cancel"), Verdict::Pass);
         let approve = |decision: &str| {
             let to = format!("{NODE}/thread/7");
-            call(
+            call_seen(
                 kind::CALL,
                 &to,
                 1,
                 "approve",
                 &strings(&[(1, "r1"), (2, decision)]),
+                &seen,
             )
         };
         assert_eq!(approve("allow"), Verdict::Pass);
@@ -451,5 +496,54 @@ mod tests {
             &seen,
         );
         assert!(matches!(other, Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn an_answer_counts_only_to_what_came_up_a_second_ago_or_more() {
+        let (mut seen, t0) = (Seen::default(), Instant::now());
+        let thread = format!("{NODE}/thread/7");
+        let asks = [("thread.approval_needed", "r1"), ("thread.question", "q1")];
+        hear(&mut seen.asks, &log(&thread, &asks, false), t0);
+        let prompt = format!("{thread}/prompt/p1");
+        hear(&mut seen.asks, &tree(1, &prompt, "Prompt"), t0);
+        let gateway = format!("{NODE}/gateway/main");
+        let answers = [
+            (&thread, 1, "approve", strings(&[(1, "r1"), (2, "allow")])),
+            (&thread, 1, "answer_question", strings(&[(1, "q1")])),
+            (
+                &gateway,
+                3,
+                "gateway.answer_prompt",
+                strings(&[(1, prompt.as_str()), (2, "deny")]),
+            ),
+        ];
+        let soon = t0 + Duration::from_millis(999);
+        let later = t0 + Duration::from_secs(1);
+        for (to, field, name, args) in &answers {
+            let at = |now| call_at(kind::CALL, to, *field, name, args, &seen, now);
+            assert!(
+                matches!(at(soon), Verdict::Refuse(why) if why.contains("less than a second")),
+                "{name}"
+            );
+            assert_eq!(at(later), Verdict::Pass, "{name}");
+        }
+        // Nothing heard of waits for these.
+        let unheard = [
+            (&thread, 1, "approve", strings(&[(1, "r9"), (2, "allow")])),
+            (&thread, 1, "answer_question", strings(&[(1, "q9")])),
+            (
+                &gateway,
+                3,
+                "gateway.answer_prompt",
+                strings(&[(1, "h7://ann/box/thread/7/prompt/p9"), (2, "deny")]),
+            ),
+        ];
+        for (to, field, name, args) in &unheard {
+            let verdict = call_at(kind::CALL, to, *field, name, args, &seen, later);
+            assert!(
+                matches!(verdict, Verdict::Refuse(why) if why.contains("nothing waits")),
+                "{name}"
+            );
+        }
     }
 }

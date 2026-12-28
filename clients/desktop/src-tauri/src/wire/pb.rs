@@ -167,6 +167,20 @@ pub fn text_at(buf: &[u8], n: u64) -> Result<&str, Bad> {
     text(bytes_at(buf, n)?)
 }
 
+/// Varint field `n` of a message (the last, as Protobuf says); 0 when
+/// absent.
+pub fn uint_at(buf: &[u8], n: u64) -> Result<u64, Bad> {
+    let mut out = 0;
+    for (field, value) in fields(buf)? {
+        match (field, value) {
+            (f, Value::Varint(v)) if f == n => out = v,
+            (f, _) if f == n => return Err(Bad("a field of the wrong type")),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// What a server's handshake message says of it: the Welcome's key and
 /// node (`HandshakeMsg.welcome` = 2; `Welcome.node_key` = 2, `node` = 6),
 /// or the acceptor's Proof (`HandshakeMsg.proof` = 3; `Proof.proof` = 1).
@@ -225,7 +239,7 @@ fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     out.push(v as u8);
 }
 
-fn put_uint(out: &mut Vec<u8>, field: u64, v: u64) {
+pub(crate) fn put_uint(out: &mut Vec<u8>, field: u64, v: u64) {
     if v != 0 {
         put_varint(out, field << 3);
         put_varint(out, v);
