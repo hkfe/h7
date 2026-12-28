@@ -116,9 +116,12 @@ function serverVersion(server: string): string | undefined {
 export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "remove", "reload", "log"]
 /** `h7 plugin` commands the Python handler runs: registry reads, no server. */
 export const PKG_VERBS: readonly string[] = ["search", "info"]
+/** `h7 plugin` commands the h7-server binary runs itself (`h7-server plugin <command>`), with no server running. */
+export const CLI_VERBS: readonly string[] = ["test"]
 
 export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]
-       h7 plugin search <words> | info <name>`
+       h7 plugin search <words> | info <name>
+       h7 plugin test [dir] [--json] [-k <text>]`
 
 /** What `h7 plugin <verb>` says for a 0.5 command H7 0.6.0 has no server side for. */
 export function notIn06(verb: string): string {
@@ -140,6 +143,29 @@ export interface PluginDeps {
   ask?: (question: string, options: string[], signal: AbortSignal) => Promise<number | null>
   out?: (text: string) => void
   err?: (text: string) => void
+  /** Runs a program on this terminal: its exit code (tests give a fake). */
+  run?: (program: string, args: string[], env: NodeJS.ProcessEnv) => number
+}
+
+/** Runs `program` with this terminal's input and output: its exit code, or the error that stopped it starting. */
+function runHere(program: string, args: string[], env: NodeJS.ProcessEnv): number {
+  const done = spawnSync(program, args, { stdio: "inherit", windowsHide: true, env })
+  if (done.error) throw done.error
+  return done.status ?? 1
+}
+
+/** `h7 plugin <verb> ...` as `h7-server plugin <verb> ...`: the server binary runs it, no server needs to run. Returns the exit code. */
+export function runServerCli(argv: string[], env: NodeJS.ProcessEnv = process.env, deps: PluginDeps = {}): number {
+  const server = serverPath(env)
+  const run = deps.run ?? runHere
+  try {
+    return run(server, ["plugin", ...argv], { ...env, H7_HOME: h7Home(env) })
+  } catch (error) {
+    ;(deps.err ?? ((t: string) => void process.stderr.write(`${t}\n`)))(
+      `h7: could not run ${server}: ${(error as Error).message} (set H7_SERVER to the h7-server binary)`,
+    )
+    return 1
+  }
 }
 
 /** The SDK codes a request fails with when the link to the server closes under it. */
@@ -251,6 +277,7 @@ export async function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process
     return 0
   }
   if (SERVER_VERBS.includes(verb)) return runOnServer(argv, { env, ...deps })
+  if (CLI_VERBS.includes(verb)) return runServerCli(argv, env, deps)
   if (!PKG_VERBS.includes(verb)) {
     ;(deps.err ?? ((t: string) => void process.stderr.write(`${t}\n`)))(notIn06(verb))
     return 1
