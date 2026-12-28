@@ -20,8 +20,9 @@ export default {
     s.advance(TOAST_SHOW_MS)
     s.press(char("l", { alt: true }))
     s.advance(GUARD_MS)
-    // The list: the words (calm), then the palette (tide).
-    s.press({ name: "down" })
+    // The list: the screens and the mounts that take keys, the words (calm), then the palette (tide).
+    const at = s.app.browserEntries().findIndex((e) => e.title.startsWith("Palette:"))
+    for (let i = 0; i < at; i++) s.press({ name: "down" })
     s.press({ name: "enter" })
     s.press({ name: "escape" })
     await s.until(() => s.app.accentPicks.palette !== undefined, "the palette")

@@ -99,6 +99,15 @@ impl Client {
         panic!("no answer to {cause}");
     }
 
+    /// Every envelope the server has sent so far in answer to `cause`.
+    pub fn answers(&self, cause: MsgId) -> Vec<Envelope> {
+        self.got
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.cause == Some(cause))
+            .collect()
+    }
+
     /// Attaches, and waits until the gateway has answered the attach: until
     /// then the gateway knows no session for this client, and replies routed
     /// to it would be dropped.

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use h7_services_api::pb::plugins::{UiComponent, UiItem, UiNode, UiRow, UiSeries};
+use h7_services_api::pb::plugins::{UiComponent, UiItem, UiMotion, UiNode, UiRow, UiSeries};
 use mlua::{Table, Value};
 
 use super::MAX_DEPTH;
@@ -43,6 +43,9 @@ pub const COMPONENTS: [&str; 21] = [
 /// What a node's `Tone` may be: a meaning, not a colour.
 pub const TONES: [&str; 6] = ["normal", "dim", "accent", "ok", "warn", "error"];
 
+/// How a text or badge may move: presets the client runs (`UiMotion`).
+pub const MOTIONS: [&str; 4] = ["spin", "pulse", "sweep", "twinkle"];
+
 /// The kinds of chart.
 pub const CHARTS: [&str; 3] = ["line", "bar", "sparkline"];
 
@@ -75,7 +78,12 @@ fn shape(name: &str) -> Option<Shape> {
         "Split" => s(UiComponent::Split, &["Ratio", "Vertical"], &[], true),
         "Scroll" => s(UiComponent::Scroll, &[], &[], true),
         "Tabs" => s(UiComponent::Tabs, &["Tabs", "Selected"], &["Tabs"], true),
-        "Text" => s(UiComponent::Text, &["Text", "Tone"], &["Text"], false),
+        "Text" => s(
+            UiComponent::Text,
+            &["Text", "Tone", "Motion"],
+            &["Text"],
+            false,
+        ),
         "Markdown" => s(UiComponent::Markdown, &["Text"], &["Text"], false),
         "Code" => s(UiComponent::Code, &["Text", "Language"], &["Text"], false),
         "Table" => s(
@@ -102,7 +110,12 @@ fn shape(name: &str) -> Option<Shape> {
             &["Value"],
             false,
         ),
-        "Badge" => s(UiComponent::Badge, &["Text", "Tone"], &["Text"], false),
+        "Badge" => s(
+            UiComponent::Badge,
+            &["Text", "Tone", "Motion"],
+            &["Text"],
+            false,
+        ),
         "Chart" => s(
             UiComponent::Chart,
             &["Kind", "Series"],
@@ -310,6 +323,10 @@ impl Convert<'_> {
             UiComponent::Text | UiComponent::Badge => {
                 n.text = self.string(at, need(f, "Text"), "Text")?;
                 n.tone = self.tone(at, f.remove("Tone"), "Tone")?;
+                n.motion = match self.motion(at, f.remove("Motion"))? {
+                    UiMotion::Unspecified => None,
+                    m => Some(m as i32),
+                };
             }
             UiComponent::Markdown => n.text = self.string(at, need(f, "Text"), "Text")?,
             UiComponent::Code => {
@@ -654,6 +671,24 @@ impl Convert<'_> {
             )));
         }
         Ok(tone)
+    }
+
+    /// An optional motion preset: unspecified (still) when it is not set.
+    fn motion(&mut self, at: &At, value: Option<Value>) -> mlua::Result<UiMotion> {
+        let name = self.optional(at, value, "Motion")?;
+        Ok(match name.as_str() {
+            "" => UiMotion::Unspecified,
+            "spin" => UiMotion::Spin,
+            "pulse" => UiMotion::Pulse,
+            "sweep" => UiMotion::Sweep,
+            "twinkle" => UiMotion::Twinkle,
+            _ => {
+                return Err(at.refuse(format!(
+                    "Motion is one of {}, got {name:?}",
+                    MOTIONS.join(", ")
+                )));
+            }
+        })
     }
 
     /// A number from 0 to 1.

@@ -43,7 +43,18 @@ export interface UiLook {
   row?: (path: string) => number | undefined
   /** A form's Options: the catalog's settings of the mount's own plugin it names. */
   formOptions?: (form: UiNodeView) => DecodedOption[]
+  /** How many rows a scroll node shows at most (default `SCROLL_ROWS`). */
+  scrollRows?: number
+  /** The first row scroll node `path` shows, as last drawn or paged. */
+  scrollTop?: (path: string) => number | undefined
+  /** Scroll node `path` was drawn from row `top`. */
+  scrolled?: (path: string, top: number) => void
+  /** Scroll the focus into view (false after a page key, until the focus moves). */
+  follow?: boolean
 }
+
+/** How many rows a scroll node shows when the slot does not say. */
+export const SCROLL_ROWS = 8
 
 /** A node drawn: its rows, where each stop in it is (rows from its top), and the cursor of a focused input. */
 interface Drawn {
@@ -80,7 +91,7 @@ function draw(n: UiNodeView, w: number, look: UiLook): Drawn {
     case "split":
       return split(n, w, look)
     case "scroll":
-      return column(n.children, w, look, false)
+      return scroll(n, w, look)
     case "tabs":
       return tabs(n, w, look)
     case "text":
@@ -138,6 +149,40 @@ function column(children: readonly UiNodeView[], w: number, look: UiLook, gap: b
     if (m.cursor) out.cursor = m.cursor
   }
   return out
+}
+
+/**
+ * A scroll node: its children one under the other in a viewport at most
+ * `look.scrollRows` high, with a bar on the right while they do not fit.
+ * It shows from the row it was left at (page keys move it), moved so the
+ * focus shows when the focus is in it.
+ */
+function scroll(n: UiNodeView, w: number, look: UiLook): Drawn {
+  const h = Math.max(1, look.scrollRows ?? SCROLL_ROWS)
+  const whole = column(n.children, w, look, false)
+  if (whole.lines.length <= h) {
+    look.scrolled?.(n.path, 0)
+    return whole
+  }
+  const inner = column(n.children, Math.max(1, w - 1), look, false)
+  const total = inner.lines.length
+  let top = Math.min(look.scrollTop?.(n.path) ?? 0, total - h)
+  const at = look.focus === undefined ? undefined : inner.stops.find(([id]) => id === look.focus)
+  if (at && look.follow !== false) {
+    if (at[2] > top + h) top = Math.min(at[1], at[2] - h)
+    if (at[1] < top) top = at[1]
+  }
+  top = Math.max(0, top)
+  look.scrolled?.(n.path, top)
+  // The bar: the part shown, in proportion.
+  const thumb = Math.max(1, Math.round((h * h) / total))
+  const from = Math.min(h - thumb, Math.round((top / Math.max(1, total - h)) * (h - thumb)))
+  const lines = inner.lines.slice(top, top + h).map((l, r) => [...fill(clip(l, w - 1), w - 1), span(r >= from && r < from + thumb ? "┃" : "│", r >= from && r < from + thumb ? T3 : HAIR)])
+  const stops = inner.stops
+    .filter(([, a, b]) => b > top && a < top + h)
+    .map(([id, a, b]) => [id, Math.max(0, a - top), Math.min(h, b - top)] as [string, number, number])
+  const c = inner.cursor
+  return { lines, stops, ...(c && c[1] >= top && c[1] < top + h ? { cursor: [c[0], c[1] - top] as [number, number] } : {}) }
 }
 
 /** A stack: its children one under the other, a blank row apart; with a title, in a box. */

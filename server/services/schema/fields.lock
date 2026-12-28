@@ -990,6 +990,108 @@ plugin = "string"
 rev = "string"
 values_toml = "string"
 
+[messages."h7.svc.debug.ClientsReply".live]
+clients = 1
+
+[messages."h7.svc.debug.ClientsReply".retired]
+
+[messages."h7.svc.debug.ClientsReply".types]
+clients = "list<LinkedClient>"
+
+[messages."h7.svc.debug.ClientsRequest".live]
+
+[messages."h7.svc.debug.ClientsRequest".retired]
+
+[messages."h7.svc.debug.LinkedClient".live]
+address = 1
+features = 4
+kind = 2
+link = 5
+since = 6
+version = 3
+
+[messages."h7.svc.debug.LinkedClient".retired]
+
+[messages."h7.svc.debug.LinkedClient".types]
+address = "address"
+features = "list<string>"
+kind = "string"
+link = "u64?"
+since = "time?"
+version = "u32"
+
+[messages."h7.svc.debug.Record".live]
+at = 1
+body = 5
+client = 3
+kind = 2
+link = 6
+name = 4
+thread = 7
+
+[messages."h7.svc.debug.Record".retired]
+
+[messages."h7.svc.debug.Record".types]
+at = "time"
+body = "string"
+client = "string"
+kind = "string"
+link = "u64?"
+name = "string"
+thread = "address?"
+
+[messages."h7.svc.debug.ServerInfo".live]
+home = 4
+node = 5
+pid = 2
+started = 3
+tappers = 6
+version = 1
+
+[messages."h7.svc.debug.ServerInfo".retired]
+
+[messages."h7.svc.debug.ServerInfo".types]
+home = "string"
+node = "address"
+pid = "u32"
+started = "time"
+tappers = "list<string>"
+version = "string"
+
+[messages."h7.svc.debug.StateReply".live]
+clients = 2
+server = 1
+
+[messages."h7.svc.debug.StateReply".retired]
+
+[messages."h7.svc.debug.StateReply".types]
+clients = "list<LinkedClient>"
+server = "ServerInfo"
+
+[messages."h7.svc.debug.StateRequest".live]
+
+[messages."h7.svc.debug.StateRequest".retired]
+
+[messages."h7.svc.debug.TapReply".live]
+record = 1
+
+[messages."h7.svc.debug.TapReply".retired]
+
+[messages."h7.svc.debug.TapReply".types]
+record = "Record"
+
+[messages."h7.svc.debug.TapRequest".live]
+include_self = 2
+kinds = 3
+logs = 1
+
+[messages."h7.svc.debug.TapRequest".retired]
+
+[messages."h7.svc.debug.TapRequest".types]
+include_self = "bool?"
+kinds = "list<string>"
+logs = "bool"
+
 [messages."h7.svc.exec.ExecNotAllowedDetails".live]
 program = 1
 
@@ -2418,6 +2520,7 @@ name = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2429,6 +2532,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2438,6 +2542,7 @@ title = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2449,6 +2554,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2750,6 +2856,7 @@ key = 4
 label = 10
 language = 12
 legend = 26
+motion = 30
 multiline = 22
 on = 19
 options = 28
@@ -2783,6 +2890,7 @@ key = "string"
 label = "string"
 language = "string"
 legend = "list<UiItem>"
+motion = "UiMotion?"
 multiline = "bool"
 on = "bool"
 options = "list<string>"
@@ -3253,6 +3361,7 @@ input_json = 3
 request_id = 1
 tool = 2
 tool_use_id = 4
+view = 5
 
 [messages."h7.svc.thread.ApprovalNeededEvent".retired]
 
@@ -3261,6 +3370,7 @@ input_json = "string"
 request_id = "string"
 tool = "string"
 tool_use_id = "string?"
+view = "ToolView?"
 
 [messages."h7.svc.thread.ApproveReply".live]
 
@@ -3886,6 +3996,7 @@ title = "string"
 id = 1
 input_json = 3
 name = 2
+view = 4
 
 [messages."h7.svc.thread.ToolCallEvent".retired]
 
@@ -3893,6 +4004,7 @@ name = 2
 id = "string"
 input_json = "string"
 name = "string"
+view = "ToolView?"
 
 [messages."h7.svc.thread.ToolResultEvent".live]
 id = 1
@@ -3905,6 +4017,20 @@ output = 2
 id = "string"
 is_error = "bool"
 output = "string"
+
+[messages."h7.svc.thread.ToolView".live]
+kind = 1
+summary = 4
+target = 3
+verb = 2
+
+[messages."h7.svc.thread.ToolView".retired]
+
+[messages."h7.svc.thread.ToolView".types]
+kind = "ToolKind"
+summary = "string"
+target = "string"
+verb = "string"
 
 [messages."h7.svc.thread.TurnEndedEvent".live]
 context_tokens = 3
@@ -4496,6 +4622,9 @@ status = "string"
 
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
+context_tokens = 12
+context_window = 13
+cost_micro_usd = 14
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4511,6 +4640,9 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
@@ -4524,6 +4656,9 @@ updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
 backend = 6
+context_tokens = 12
+context_window = 13
+cost_micro_usd = 14
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4538,6 +4673,9 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
@@ -4996,6 +5134,14 @@ tree = 11
 
 [enums."h7.svc.plugins.UiComponent".retired]
 
+[enums."h7.svc.plugins.UiMotion".live]
+pulse = 2
+spin = 1
+sweep = 3
+twinkle = 4
+
+[enums."h7.svc.plugins.UiMotion".retired]
+
 [enums."h7.svc.plugins.UiShow".live]
 idle = 3
 listed = 1
@@ -5036,6 +5182,19 @@ info = 1
 warn = 2
 
 [enums."h7.svc.thread.Level".retired]
+
+[enums."h7.svc.thread.ToolKind".live]
+agent = 6
+create = 4
+edit = 3
+look = 2
+mcp = 8
+other = 9
+plan = 7
+run = 1
+web = 5
+
+[enums."h7.svc.thread.ToolKind".retired]
 
 [enums."h7.svc.thread.TurnStatus".live]
 completed = 1

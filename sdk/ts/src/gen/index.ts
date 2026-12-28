@@ -9,6 +9,7 @@ export * as backends from "./backends.js";
 export * as catalog from "./catalog.js";
 export * as commands from "./commands.js";
 export * as config from "./config.js";
+export * as debug from "./debug.js";
 export * as exec from "./exec.js";
 export * as files from "./files.js";
 export * as gateway from "./gateway.js";

@@ -1919,6 +1919,7 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "bytes",
+ "futures-util",
  "h7-backend-acp",
  "h7-backend-claude",
  "h7-backend-codex",
@@ -2218,6 +2219,7 @@ name = "h7-svc-git"
 version = "0.5.0"
 dependencies = [
  "futures-util",
+ "h7-identity",
  "h7-services-api",
  "h7-services-host",
  "h7-warden",

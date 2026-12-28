@@ -42,6 +42,7 @@ fn mount(text: &str) -> Option<Box<MountOut>> {
             text: text.into(),
             ..UiNode::default()
         }],
+        problem: String::new(),
     }))
 }
 

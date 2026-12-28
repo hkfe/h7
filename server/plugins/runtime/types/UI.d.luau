@@ -24,6 +24,13 @@ export type Children = { Node } | ReadValue<{ Node }>
 --- @since 2.0
 export type Tone = "normal" | "dim" | "accent" | "ok" | "warn" | "error"
 
+--- How a Text or Badge moves: a preset the client runs on its own clock
+--- (spec 9.6). spin and twinkle put a turning glyph before the words,
+--- pulse breathes their colour towards the accent, sweep moves a light
+--- across them. Reduced motion shows the still frame.
+--- @since 2.0
+export type Motion = "spin" | "pulse" | "sweep" | "twinkle"
+
 --- Props every component takes.
 --- @since 2.0
 export type Common = {
@@ -84,7 +91,7 @@ export type TabsProps = Common & {
 
 --- Content.
 --- @since 2.0
-export type TextProps = Common & { Text: CanBeState<string | number>, Tone: CanBeState<Tone>? }
+export type TextProps = Common & { Text: CanBeState<string | number>, Tone: CanBeState<Tone>?, Motion: CanBeState<Motion>? }
 --- @since 2.0
 export type MarkdownProps = Common & { Text: CanBeState<string> }
 --- @since 2.0
@@ -117,7 +124,7 @@ export type ProgressProps = Common & {
 	Detail: CanBeState<string>?,
 }
 --- @since 2.0
-export type BadgeProps = Common & { Text: CanBeState<string | number>, Tone: CanBeState<Tone>? }
+export type BadgeProps = Common & { Text: CanBeState<string | number>, Tone: CanBeState<Tone>?, Motion: CanBeState<Motion>? }
 --- @since 2.0
 export type ChartProps = Common & {
 	Kind: "line" | "bar" | "sparkline",
