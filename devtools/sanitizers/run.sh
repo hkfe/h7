@@ -8,7 +8,7 @@
 # Env knobs:
 #   SAN_LOG_DIR      where per-crate logs go (default target-<kind>/logs)
 #   SAN_REPEAT       run each crate's tests this many times (default 1)
-#   SAN_EXTRA_RUSTFLAGS  appended to RUSTFLAGS (e.g. "--cfg loom")
+#   SAN_EXTRA_RUSTFLAGS  appended to RUSTFLAGS (e.g. "--cfg h7_loom")
 #   SAN_TARGET_SUFFIX    appended to the target dir name (e.g. "-loom"), so
 #                        builds with different cfgs keep separate caches
 #   SAN_TEST_ARGS    passed after `--` to every test binary

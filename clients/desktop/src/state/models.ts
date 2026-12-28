@@ -7,8 +7,9 @@
 // The selection moves here only, and goes to the server with the choice:
 // an echo that comes late cannot turn it back.
 
-import type { FloatView, View, ViewMessage } from "../view/store"
+import type { ViewNode } from "../protocol"
 import { type Entry, entriesOf, movedTo, selectedAt } from "../view/list"
+import type { FloatView, View, ViewMessage } from "../view/store"
 import type { App } from "./app"
 
 /** The view ids of the plugin's list, up to the window's number. */
@@ -20,12 +21,41 @@ const LIST = [1]
 /** The permission modes no list of models or efforts has: `/mode` draws its own in the same float. */
 const MODES = ["acceptedits", "auto", "bypasspermissions", "dontask", "plan"]
 
+/** The words after the name of the row in use. */
+const IN_USE = "(current)"
+
+/** A row, with its words taken apart as the plugin puts them: `2. opus The most capable (current)`. */
+export interface PickRow extends Entry {
+  /** The number that chooses it; a heading has none. */
+  n: number | undefined
+  name: string
+  about: string
+  /** The thread runs on it. */
+  inUse: boolean
+}
+
 /** The list as it can be chosen from. */
 export interface PickList {
   title: "model" | "effort"
-  items: Entry[]
+  items: PickRow[]
   /** The index of the selected item; -1 when none can be. */
   at: number
+}
+
+/** The texts in `node`, in their order. */
+function textsOf(node: ViewNode | undefined): string[] {
+  const own = typeof node?.p?.text === "string" ? [node.p.text] : []
+  return [...own, ...(node?.c ?? []).flatMap(textsOf)]
+}
+
+function rowOf(entry: Entry, content: ViewNode | undefined): PickRow {
+  const texts = textsOf(content)
+  const n = entry.heading ? undefined : /^(\d+)\.$/.exec(texts[0] ?? "")?.[1]
+  if (n !== undefined) texts.shift()
+  const inUse = texts.at(-1) === IN_USE
+  if (inUse) texts.pop()
+  const [name = entry.id, ...about] = texts
+  return { ...entry, n: n === undefined ? undefined : Number(n), name, about: about.join(" "), inUse }
 }
 
 /** The list float `view` shows; none when it is not that of the models or the efforts. */
@@ -34,7 +64,7 @@ export function pickList(view: View): PickList | undefined {
   const said = title?.p.text
   if (!view.view.startsWith(MODEL_FLOAT) || view.tree.t !== "Column" || more.length > 0) return undefined
   if (title?.t !== "Text" || (said !== "model" && said !== "effort") || list?.t !== "List") return undefined
-  const items = entriesOf(list.p.items)
+  const items = entriesOf(list.p.items).map((entry) => rowOf(entry, list.c?.[entry.index]))
   if (items.some((item) => MODES.includes(item.id.toLowerCase()))) return undefined
   return { title: said, items, at: selectedAt(items, list.p.selected) }
 }
@@ -110,8 +140,7 @@ export class ModelPicker {
       return true
     }
     const n = digit(e)
-    // As the rows are numbered: by place.
-    const item = n === undefined || e.repeat ? undefined : list.items.find((one) => one.index === n - 1 && !one.heading)
+    const item = n === undefined || e.repeat ? undefined : list.items.find((one) => one.n === n)
     if (item) void this.choose(item.id)
     // A letter meant for nothing here must not reach what is under the list.
     return e.key.length === 1

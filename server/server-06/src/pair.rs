@@ -3,8 +3,9 @@
 //! a paired key may link, and only as `client/<its name>`.
 //!
 //! The file is rewritten whole through `toml::Table`: other clients and
-//! `[websocket]` are kept, comments and key order are not. There is no lock
-//! around the read-modify-write; the owner runs this by hand.
+//! `[websocket]` are kept, comments and key order are not. Each
+//! read-modify-write holds `clients.toml.lock`: the TUI and the desktop app
+//! each pair themselves at their first start, and may do so at once.
 
 use std::path::Path;
 
@@ -141,8 +142,35 @@ fn named(v: &Value, name: &str) -> bool {
     v.get("name").and_then(Value::as_str) == Some(name)
 }
 
+/// Runs `change` while this process holds `<home>/clients.toml.lock`, so
+/// no other pair or unpair reads the file between its read and its write.
+fn locked<T>(
+    home: &Path,
+    change: impl FnOnce() -> Result<T, ServerError>,
+) -> Result<T, ServerError> {
+    std::fs::create_dir_all(home)
+        .map_err(|e| bad(format!("cannot make {}: {e}", home.display())))?;
+    let path = home.join(format!("{FILE}.lock"));
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| bad(format!("cannot open {}: {e}", path.display())))?;
+    file.lock()
+        .map_err(|e| bad(format!("cannot lock {}: {e}", path.display())))?;
+    let done = change();
+    // Closing the file lets the lock go too; unlocking first says so.
+    let _ = file.unlock();
+    done
+}
+
 /// Adds or replaces the pairing of `p.name`. Returns whether one was replaced.
 pub fn pair(home: &Path, p: &Pairing) -> Result<bool, ServerError> {
+    locked(home, || pair_unlocked(home, p))
+}
+
+fn pair_unlocked(home: &Path, p: &Pairing) -> Result<bool, ServerError> {
     let path = home.join(FILE);
     let mut table = read(&path)?;
     let mut list = clients(&mut table)?;
@@ -157,6 +185,10 @@ pub fn pair(home: &Path, p: &Pairing) -> Result<bool, ServerError> {
 
 /// Removes the pairing of `name`. Returns whether there was one.
 pub fn unpair(home: &Path, name: &str) -> Result<bool, ServerError> {
+    locked(home, || unpair_unlocked(home, name))
+}
+
+fn unpair_unlocked(home: &Path, name: &str) -> Result<bool, ServerError> {
     let path = home.join(FILE);
     let mut table = read(&path)?;
     let mut list = clients(&mut table)?;
