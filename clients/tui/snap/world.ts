@@ -46,6 +46,17 @@ export const FIRST_STEP: Event[] = [
   { kind: "tool_result", id: "t1", output: `${TOKEN}:12:  if (now > payload.exp) throw new TokenExpired()`, is_error: false },
 ]
 
+/**
+ * The Thread node after the turn, as the server derives it: the model,
+ * how full the context is (the turn's end below) and what it cost.
+ */
+export const AFTER_TURN: [prop: string, value: string | bigint][] = [
+  ["model", "opus"],
+  ["context_tokens", 46_000n],
+  ["context_window", 200_000n],
+  ["cost_micro_usd", 380_000n],
+]
+
 /** The rest of the turn: the edit, the tests and the answer. */
 export const REST: Event[] = [
   { kind: "text", text: "The check uses `>`, so a token still passes during the second it expires." },

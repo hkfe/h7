@@ -990,6 +990,64 @@ plugin = "string"
 rev = "string"
 values_toml = "string"
 
+[messages."h7.svc.debug.ClientsReply".live]
+clients = 1
+
+[messages."h7.svc.debug.ClientsReply".retired]
+
+[messages."h7.svc.debug.ClientsReply".types]
+clients = "list<LinkedClient>"
+
+[messages."h7.svc.debug.ClientsRequest".live]
+
+[messages."h7.svc.debug.ClientsRequest".retired]
+
+[messages."h7.svc.debug.LinkedClient".live]
+address = 1
+features = 4
+kind = 2
+version = 3
+
+[messages."h7.svc.debug.LinkedClient".retired]
+
+[messages."h7.svc.debug.LinkedClient".types]
+address = "address"
+features = "list<string>"
+kind = "string"
+version = "u32"
+
+[messages."h7.svc.debug.Record".live]
+at = 1
+body = 5
+client = 3
+kind = 2
+name = 4
+
+[messages."h7.svc.debug.Record".retired]
+
+[messages."h7.svc.debug.Record".types]
+at = "time"
+body = "string"
+client = "string"
+kind = "string"
+name = "string"
+
+[messages."h7.svc.debug.TapReply".live]
+record = 1
+
+[messages."h7.svc.debug.TapReply".retired]
+
+[messages."h7.svc.debug.TapReply".types]
+record = "Record"
+
+[messages."h7.svc.debug.TapRequest".live]
+logs = 1
+
+[messages."h7.svc.debug.TapRequest".retired]
+
+[messages."h7.svc.debug.TapRequest".types]
+logs = "bool"
+
 [messages."h7.svc.exec.ExecNotAllowedDetails".live]
 program = 1
 
@@ -4496,6 +4554,9 @@ status = "string"
 
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
+context_tokens = 12
+context_window = 13
+cost_micro_usd = 14
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4511,6 +4572,9 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
@@ -4524,6 +4588,9 @@ updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
 backend = 6
+context_tokens = 12
+context_window = 13
+cost_micro_usd = 14
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4538,6 +4605,9 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".types]
 backend = "string"
+context_tokens = "u64?"
+context_window = "u64?"
+cost_micro_usd = "u64?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
