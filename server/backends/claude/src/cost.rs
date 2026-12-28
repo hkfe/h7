@@ -21,6 +21,11 @@ impl<H> TurnCosts<H> {
         TurnCosts { inner, total: 0.0 }
     }
 
+    /// The wrapped handler.
+    pub fn inner_mut(&mut self) -> &mut H {
+        &mut self.inner
+    }
+
     fn per_turn(&mut self, mut events: Vec<BackendEvent>) -> Vec<BackendEvent> {
         for event in &mut events {
             if event.agent.is_some() {

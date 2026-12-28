@@ -175,7 +175,13 @@ impl CliDriver for ClaudeDriver {
     }
 
     fn hello(&mut self, _rpc: &mut RpcOutbox) -> Vec<String> {
-        vec![self.lines.handler_mut().inner_mut().initialize(&[])]
+        vec![
+            self.lines
+                .handler_mut()
+                .inner_mut()
+                .inner_mut()
+                .initialize(&[]),
+        ]
     }
 
     fn feed(&mut self, bytes: &[u8]) -> Vec<BackendEvent> {
