@@ -81,10 +81,12 @@ test.each([
   expect(w.calls).toEqual([])
 })
 
-test("/model with a model and an effort sets both, by the catalog's ids", async () => {
+const select = (req: Record<string, unknown>) => `select ${T1} ${JSON.stringify({ thread: T1, ...req })}`
+
+test("/model with a model and an effort sets both through catalog.select, by the catalog's ids", async () => {
   const w = await setup()
   await w.run("/model Opus high")
-  expect(w.calls).toEqual([`model ${T1} claude-opus-5`, `effort ${T1} high`])
+  expect(w.calls).toEqual([select({ provider: "claude", model: "claude-opus-5", options: { effort: "high" } })])
 })
 
 test("/model with an effort the model does not list sets nothing and names the efforts", async () => {
@@ -104,7 +106,7 @@ test("/effort is checked against the current model's choices", async () => {
   const w = await setup()
   await w.run("/effort LOW")
   await w.run("/effort huge")
-  expect(w.calls).toEqual([`effort ${T1} low`])
+  expect(w.calls).toEqual([select({ options: { effort: "low" } })])
   expect(w.said().at(-1)).toBe("toast effort is one of low, medium, high, not huge")
 })
 
@@ -116,12 +118,32 @@ test("/mode goes as typed when the catalog lists no modes", async () => {
 
 test("a refused set says the server's words", async () => {
   const w = await setup((p) => {
+    p.select = async () => {
+      throw new Error("the thread refused the model")
+    }
     p.control = async () => {
       throw new Error("set_model is not served yet")
     }
   })
   await w.run("/model opus")
-  expect(w.said()).toEqual(["toast model: set_model is not served yet"])
+  await w.run("/model claude-opus-5-1[1m]")
+  expect(w.said()).toEqual(["toast model: the thread refused the model", "toast model: set_model is not served yet"])
+})
+
+test("/backend to an agent the catalog lists goes through catalog.select", async () => {
+  const w = await setup((p) => {
+    p.backends = async () => [
+      { id: "claude", name: "Claude Code" },
+      { id: "codex", name: "Codex" },
+    ]
+  })
+  const codex = `${CATALOG}/provider/codex`
+  w.gw.set(codex, "Provider", "label", "Codex")
+  w.gw.set(codex, "Provider", "enabled", true)
+  w.gw.set(`${codex}/model/${modelSegment("gpt-6")}`, "Model", "id", "gpt-6")
+  await waitFor(() => w.server.catalog.models({ provider: "codex" }).length > 0, "codex in the catalog")
+  await w.run("/backend codex")
+  expect(w.calls).toEqual([select({ provider: "codex", options: {} })])
 })
 
 test("/backend moves the thread to an agent that can take it over", async () => {

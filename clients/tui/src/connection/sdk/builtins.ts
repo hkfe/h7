@@ -7,13 +7,16 @@
 //
 // - /model, /effort, /mode alone open the catalog's pickers (the shared
 //   actions ui.pick_model, ui.pick_effort, ui.pick_mode). With a value they
-//   set it at once with the thread calls set_model, set_effort, set_mode;
-//   an effort or mode is checked against the current model's choices when
-//   the catalog lists them. `/model opus high` sets both.
+//   set it at once: through catalog.select when the catalog lists it, as
+//   the pickers do, so the thread's Selection stays in step; else with the
+//   thread calls set_model, set_effort, set_mode. An effort or mode is
+//   checked against the current model's choices when the catalog lists
+//   them. `/model opus high` sets both.
 // - /backend alone lists the coding agents, the current one marked, each
 //   saying what choosing it does. `/backend <id>` moves this thread to it
-//   (thread.swap_backend; only Claude Code and Codex can take over a
-//   thread), `/backend <id> --new` opens a new, empty thread on it in this
+//   (catalog.select of that provider, else thread.swap_backend; only Claude
+//   Code and Codex can take over a thread), `/backend <id> --new` opens a
+//   new, empty thread on it in this
 //   thread's folder, named `<title> · <agent>`.
 // - /clear starts a new chat in the shown thread's folder; /resume opens the
 //   chat picker.
@@ -192,7 +195,9 @@ export class BuiltinCommands {
       this.toast(`${id} is one of ${values(option!)}, not ${args}`)
       return
     }
-    await this.control(thread, id, value)
+    // A choice the catalog lists goes through catalog.select, so the thread's Selection follows it.
+    if (option && this.host.catalog.selection(thread)) await this.pick(thread, { options: { [id]: value } }, `${id} ${value}`)
+    else await this.control(thread, id, value)
   }
 
   private async model(thread: string, args: string): Promise<void> {
@@ -220,8 +225,26 @@ export class BuiltinCommands {
         return
       }
     }
+    // A model the catalog lists goes through catalog.select (its Selection follows), effort and all.
+    if (listed && provider && this.host.catalog.selection(thread)) {
+      const options: Record<string, string> = effort === undefined ? {} : { effort }
+      await this.pick(thread, { provider, model: listed.id, options }, `model ${listed.id}${effort === undefined ? "" : ` ${effort}`}`)
+      return
+    }
     if (!(await this.control(thread, "model", listed?.id ?? typed))) return
     if (effort !== undefined) await this.control(thread, "effort", effort)
+  }
+
+  /** A pick through catalog.select, which sets the thread and its Selection; says what was set, or why not. */
+  private async pick(thread: string, req: { provider?: string; model?: string; options: Record<string, string> }, what: string): Promise<boolean> {
+    try {
+      await this.host.ports.select({ thread, ...req })
+    } catch (e) {
+      this.toast(`${what.split(" ")[0]}: ${(e as Error).message}`)
+      return false
+    }
+    this.toast(`${what}: from your next message`)
+    return true
   }
 
   /** Sets the thread's model, effort or mode; says what was set, or why not. False when the server refused. */
@@ -302,7 +325,9 @@ export class BuiltinCommands {
       return
     }
     try {
-      if (!(await this.host.ports.swapBackend(thread, to.id))) this.toast("backend: the agent was not changed")
+      // An agent the catalog lists goes through catalog.select, so the thread's Selection follows the swap.
+      if (this.host.catalog.selection(thread) && this.host.catalog.models({ provider: to.id }).length > 0) await this.host.ports.select({ thread, provider: to.id, options: {} })
+      else if (!(await this.host.ports.swapBackend(thread, to.id))) this.toast("backend: the agent was not changed")
     } catch (e) {
       this.toast(`backend: ${(e as Error).message}`)
     }
