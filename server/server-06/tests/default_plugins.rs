@@ -53,10 +53,6 @@ const HELD: &[(&str, &str)] = &[
         "models",
         "model, effort and mode are catalog Options on 0.6",
     ),
-    (
-        "motion",
-        "plugin UI has no animation presets: motion is the clients' own on 0.6",
-    ),
     ("status", "the status line is the clients' own on 0.6"),
     ("worktrees", "needs a workspace for plugins"),
 ];

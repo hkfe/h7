@@ -637,3 +637,19 @@ fn a_raw_colour_outside_a_palette_is_still_refused_without_ui_declared() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
 }
+
+#[test]
+fn plugins_export_needs_no_declaration() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let code = "--!strict\nlocal Plugins = h7:GetService(\"Plugins\")\n\
+                Plugins:Export({ Ease = function(x: number) return x end })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.starts_with("h7/service_undeclared")),
+        "{problems:?}"
+    );
+}
