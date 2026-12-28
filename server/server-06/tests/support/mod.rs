@@ -138,6 +138,20 @@ pub async fn paired_server_with(
     seed: u8,
     tools: Option<&str>,
 ) -> (tempfile::TempDir, Server, Client) {
+    paired_server_from(seed, tools, false).await
+}
+
+/// Like [`paired_server`], but the server installs the embedded default
+/// plugins on its fresh home as `h7-server serve` does.
+pub async fn paired_server_with_defaults(seed: u8) -> (tempfile::TempDir, Server, Client) {
+    paired_server_from(seed, None, true).await
+}
+
+async fn paired_server_from(
+    seed: u8,
+    tools: Option<&str>,
+    defaults: bool,
+) -> (tempfile::TempDir, Server, Client) {
     let home = tempfile::tempdir().unwrap();
     let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
     pair(
@@ -146,8 +160,10 @@ pub async fn paired_server_with(
     )
     .unwrap();
     let mut booted = boot(home.path(), false).unwrap();
-    // The tests' plugins are their own: no default plugins.
-    booted.default_plugins = &[];
+    // The tests' plugins are their own: no default plugins, unless asked.
+    if !defaults {
+        booted.default_plugins = &[];
+    }
     let server = Server::start(booted, vec![endpoint(home.path())])
         .await
         .unwrap();

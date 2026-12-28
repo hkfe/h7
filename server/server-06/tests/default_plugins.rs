@@ -15,7 +15,7 @@ use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
 use h7_services_api::pb::plugin::{ExportsReply, ExportsRequest};
 use h7_services_api::pb::plugins::{ListReply, ListRequest};
 use prost::Message;
-use support::paired_server;
+use support::paired_server_with_defaults;
 
 /// The defaults H7 0.6 does not install yet, and why (the port inventory:
 /// scratchpad notes plugin-port/inventory.md; the gaps are owner items).
@@ -113,7 +113,7 @@ fn ok(reply: &Reply, what: &str) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_home_installs_and_starts_every_default_that_is_not_held() {
-    let (home, server, client) = paired_server(17).await;
+    let (home, server, client) = paired_server_with_defaults(17).await;
     let wanted: Vec<&str> = EMBEDDED
         .iter()
         .map(|d| d.name)
