@@ -20,7 +20,7 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../model"
-import type { Catalog, Command as CatalogCommand, PanelElementView, PanelView } from "@h7/client"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, PanelElementView, PanelView, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -177,6 +177,14 @@ export interface Server {
   pressPanelButton?(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean>
   /** A thread's context and cost (its Thread node); older or fake servers may not have it. */
   threadUsage?(thread: string): ThreadUsage | undefined
+  /** The plugins' UI mounts (spec 9.6), by order, plugin and id; older or fake servers have none. */
+  mounts?(): MountView[]
+  /** The plugins' accents (palettes and working-line words), by plugin and id. */
+  accents?(): AccentView[]
+  /** A mount or an accent was set or removed. */
+  onMounts?(handler: () => void): void
+  /** Sends a person's input on a mount to its own plugin (`plugin.ui_event`), about the thread shown; true when the plugin handled it. */
+  sendUiEvent?(mount: MountView, event: UiEvent): Promise<boolean>
   /** What waits on the server's limits (rate buckets, spawns, helpers), when it changes; older or fake servers may not have it. */
   onLimits?(handler: (waits: number) => void): void
   /** Plugin views (protocol 8); older or fake servers send none. */

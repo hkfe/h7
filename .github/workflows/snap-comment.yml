@@ -40,7 +40,13 @@ env:
 
 jobs:
   comment:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+    # Not for a run that was cancelled (a newer push replaced it) or that
+    # tested a pull request into core-0.6, whose CI draws no screens (no
+    # `snap` job, so no report): a job would wait for a runner to find none.
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      !contains(github.event.workflow_run.pull_requests.*.base.ref, 'core-0.6')
     # One run a branch at a time; a newer one waiting replaces an older
     # one waiting (its pictures would be out of date anyway).
     concurrency:

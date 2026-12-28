@@ -24,6 +24,12 @@ import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap,
 import { thoughtWords } from "./thought"
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
+/**
+ * The seq of the thread log entry each event came from, as the SDK server
+ * read it: plugin UI decorations and cards (spec 9.6) name entries by seq.
+ */
+export const entrySeqs = new WeakMap<Event, number>()
+
 export type Item =
   /** `context`: the sources of the context chips that went with it, as tags under it. */
   | { kind: "user"; text: string; context?: string[] }
@@ -189,6 +195,8 @@ export class Transcript {
   changes = 0
   /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
   private own = new WeakSet<Item>()
+  /** The seq of the log entry that made each item, when known (`entrySeqs`). */
+  private seqs = new WeakMap<Item, number>()
 
   /**
    * `cwd`: the folder paths are shown relative to. `delta`: the server
@@ -208,6 +216,25 @@ export class Transcript {
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
+    const before = this.items.length
+    this.applyEvent(event, now)
+    const seq = entrySeqs.get(event)
+    if (seq !== undefined) for (let i = before; i < this.items.length; i++) this.seqs.set(this.items[i]!, seq)
+  }
+
+  /**
+   * The item of log entry `seq`: the last one an entry up to it made;
+   * undefined when none did.
+   */
+  itemAtSeq(seq: number): number | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const s = this.seqs.get(this.items[i]!)
+      if (s !== undefined && s <= seq) return i
+    }
+    return undefined
+  }
+
+  private applyEvent(event: Event, now?: number) {
     // The server's last item: a notice of the window's own after a reply
     // still streaming does not cut it in two.
     const last = this.lastServer()

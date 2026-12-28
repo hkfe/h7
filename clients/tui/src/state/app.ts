@@ -3,7 +3,24 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
-import { type ActionId, availableActions, type CapabilitySet, ChoiceList, type DecodedOption, isActionId, panelFormOptions, type PanelView, type PickRequest, pickTargetFor, type SelectionLabels } from "@h7/client"
+import {
+  type AccentView,
+  type ActionId,
+  availableActions,
+  type CapabilitySet,
+  ChoiceList,
+  type DecodedOption,
+  isActionId,
+  type MountView,
+  panelFormOptions,
+  type PanelView,
+  type PickRequest,
+  pickTargetFor,
+  type SelectionLabels,
+  uiFormOptions,
+  type UiNodeView,
+  type UiSlot,
+} from "@h7/client"
 import type {
   CatalogCommand,
   CatalogPick,
@@ -46,6 +63,7 @@ import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
 import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
 import { PanelBrowser, type PanelForm, type PanelStep } from "./panels"
+import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
 import { Picker, chatPicker } from "./picker"
 import { type Pager, approvalPage, textPage, toolPage } from "./pager"
 import { chipPage } from "./chips"
@@ -65,6 +83,26 @@ const RECENT = 4
 
 /** How long a toast shows. */
 export const TOAST_MS = 2500
+/** A plugin's working-line words change this often. */
+const WORDS_EVERY_MS = 4000
+
+/** An accent's colours by tone as palette names: each tone colours what means the same in this TUI. */
+const TONE_KEYS: Record<string, readonly string[]> = {
+  normal: ["t1", "fg", "assistant"],
+  dim: ["t3", "think_txt"],
+  accent: ["accent", "user_mark", "meter_on", "badge_bg", "heading", "plan", "edit", "src_h7", "code_kw"],
+  ok: ["ok", "run", "add_fg"],
+  warn: ["look"],
+  error: ["err", "fail", "del_fg"],
+  bg: ["bg"],
+  border: ["hair", "t4"],
+}
+
+function paletteOf(colors: Readonly<Record<string, string>>): Palette {
+  const out: Palette = {}
+  for (const [tone, hex] of Object.entries(colors)) for (const key of TONE_KEYS[tone] ?? []) out[key] = hex
+  return out
+}
 
 /** A second Ctrl+C within this long of the first quits. */
 export const QUIT_MS = 1500
@@ -274,6 +312,19 @@ export class App {
   private settingsScope: ((all: DecodedOption[]) => DecodedOption[]) | undefined
   /** The plugins' panels (`ui.open_panels`), the whole window while open; the settings form opens over it. */
   panelBrowser: PanelBrowser | undefined
+  /** Plugin UI (spec 9.6): each screen mount's focus, by the mount's address. */
+  private readonly mountFoci = new Map<string, MountFocus>()
+  /** Screens shown at once (show now) that the person closed: they show again only once mounted anew. */
+  private readonly dismissed = new Set<string>()
+  /** The idle screen (a screensaver) showing, by address; the next key closes it. */
+  idleScreen: string | undefined
+  /** When each toast mount was first seen, by address. */
+  private readonly toastsSeen = new Map<string, number>()
+  /** The accents the person picked (client space): a palette and words, by the Accent's address. */
+  accentPicks: { palette?: string; words?: string } = {}
+  /** The palette and words the server's scripts gave, under any accent picked. */
+  private basePalette: Palette = FALLBACK
+  private baseWords: { words: string[]; everyMs?: number; style?: Style } | undefined
   /** The highlighted `/` menu entry. */
   menuSelected = 0
   /** A card or an approval's input hid the `/` menu when its highlight was placed (see `placeMenu`). */
@@ -559,9 +610,10 @@ export class App {
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
     server.onPanels?.(() => {
-      this.panelBrowser?.adopt(this.pluginPanels())
+      this.panelBrowser?.adopt(this.pluginPanels(), this.browserOthers())
       this.changed()
     })
+    server.onMounts?.(() => this.mountsChanged())
     server.onLimits?.((waits) => {
       this.serverWaits = waits
       this.changed()
@@ -684,7 +736,10 @@ export class App {
   private front(): string {
     if (this.pager) return "pager"
     if (this.settings) return "settings"
+    if (this.idleScreen !== undefined) return "idle"
     if (this.panelBrowser) return "panels"
+    const now = this.nowMount()
+    if (now) return `ui:${now.address}`
     const screen = this.pluginViews.topScreen()
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
@@ -840,6 +895,7 @@ export class App {
   wheel(direction: "up" | "down") {
     // Reading with the wheel is not idle.
     this.lastInput = this.now()
+    this.idleScreen = undefined
     this.presence.input()
     this.idleSent.clear()
     // The pager covers the chat: the wheel scrolls it.
@@ -2242,7 +2298,8 @@ export class App {
         break
       case "theme": {
         const { palette, bad } = themeColors(piece.colors)
-        this.palette = palette
+        this.basePalette = palette
+        this.applyAccents()
         if (bad.length > 0) this.showToast(`Theme ${piece.name}: not a colour, the built-in one is used: ${bad.join(", ")}`)
         break
       }
@@ -2259,7 +2316,8 @@ export class App {
         this.motion = motionFrom(piece)
         break
       case "words":
-        this.words = piece.words.length > 0 ? { words: piece.words, everyMs: piece.every_ms, style: pluginStyle(piece.style) } : undefined
+        this.baseWords = piece.words.length > 0 ? { words: piece.words, everyMs: piece.every_ms, style: pluginStyle(piece.style) } : undefined
+        this.applyAccents()
         break
       case "pick": {
         // A question with choices: shown once (a second piece with its ui_id is a replay).
@@ -2538,11 +2596,150 @@ export class App {
     return panelFormOptions(panel, form, this.server.catalog?.settings() ?? [])
   }
 
+  // Plugin UI (spec 9.6).
+
+  /** The plugins' UI mounts as the server has them now; with `slot`, only those. */
+  uiMounts(slot?: UiSlot): MountView[] {
+    const all = this.server.mounts?.() ?? []
+    return slot === undefined ? all : all.filter((m) => m.slot === slot)
+  }
+
+  /** The plugins' accents (palettes, working-line words). */
+  pluginAccents(): AccentView[] {
+    return this.server.accents?.() ?? []
+  }
+
+  /** The focus of screen mount `address`, kept while the window lives. */
+  mountFocus(address: string): MountFocus {
+    let f = this.mountFoci.get(address)
+    if (!f) this.mountFoci.set(address, (f = new MountFocus()))
+    return f
+  }
+
+  /** A form node's Options: the catalog's settings of the mount's own plugin that it names. */
+  mountFormOptions(mount: MountView, form: UiNodeView): DecodedOption[] {
+    return uiFormOptions(mount, form, this.server.catalog?.settings() ?? [])
+  }
+
+  /** The screen mount the panels browser shows, if it shows one. */
+  browserMount(): MountView | undefined {
+    const shown = this.panelBrowser?.shown
+    return shown === undefined ? undefined : this.uiMounts("screen").find((m) => m.address === shown)
+  }
+
+  /** The browser's rows after the panels: listed screens, then palettes and words. */
+  browserEntries(): { address: string; title: string; right: string }[] {
+    const screens = this.uiMounts("screen")
+      .filter((m) => m.show === "listed")
+      .map((m) => ({ address: m.address, title: m.title || m.id, right: m.pluginName }))
+    const accents = this.pluginAccents().map((a) => {
+      const on = this.accentPicks[a.kind] === a.address
+      return { address: a.address, title: `${a.kind === "palette" ? "Palette" : "Words"}: ${a.label || a.id}${on ? "  (on)" : ""}`, right: a.pluginName }
+    })
+    return [...screens, ...accents]
+  }
+
+  private browserOthers(): string[] {
+    return this.browserEntries().map((e) => e.address)
+  }
+
+  /** The screen shown at once (show now) that the person has not closed. */
+  nowMount(): MountView | undefined {
+    return this.uiMounts("screen").find((m) => m.show === "now" && !this.dismissed.has(m.address))
+  }
+
+  /** The idle screen showing, while it is still mounted. */
+  idleMount(): MountView | undefined {
+    const at = this.idleScreen
+    return at === undefined ? undefined : this.uiMounts("screen").find((m) => m.address === at)
+  }
+
+  /** The toasts that show at `now`: each for TOAST_SHOW_MS from when it was first seen. */
+  toastsShown(now = this.now()): { mount: MountView; until: number }[] {
+    return this.uiMounts("toast").flatMap((mount) => {
+      const seen = this.toastsSeen.get(mount.address) ?? now
+      this.toastsSeen.set(mount.address, seen)
+      const until = seen + TOAST_SHOW_MS
+      return now < until ? [{ mount, until }] : []
+    })
+  }
+
+  /** Mounts or accents changed: what is gone is forgotten, a picked accent that went is dropped. */
+  private mountsChanged() {
+    const all = this.uiMounts()
+    const live = new Set(all.map((m) => m.address))
+    for (const a of [...this.mountFoci.keys()]) if (!live.has(a)) this.mountFoci.delete(a)
+    for (const a of [...this.dismissed]) if (!live.has(a)) this.dismissed.delete(a)
+    for (const a of [...this.toastsSeen.keys()]) if (!live.has(a)) this.toastsSeen.delete(a)
+    const now = this.now()
+    for (const m of all) if (m.slot === "toast" && !this.toastsSeen.has(m.address)) this.toastsSeen.set(m.address, now)
+    if (this.idleScreen !== undefined && !live.has(this.idleScreen)) this.idleScreen = undefined
+    this.panelBrowser?.adopt(this.pluginPanels(), this.browserOthers())
+    this.applyAccents()
+    this.changed()
+  }
+
+  /** Picks `accent`, or unpicks it when it is the one picked: the built-in comes back. */
+  pickAccent(accent: AccentView) {
+    this.accentPicks[accent.kind] = this.accentPicks[accent.kind] === accent.address ? undefined : accent.address
+    this.applyAccents()
+    this.changed()
+  }
+
+  /** The palette and words: the scripts' own, under the accents picked that are still there. */
+  private applyAccents() {
+    const accents = this.pluginAccents()
+    const palette = accents.find((a) => a.kind === "palette" && a.address === this.accentPicks.palette)
+    const words = accents.find((a) => a.kind === "words" && a.address === this.accentPicks.words)
+    this.palette = palette ? { ...this.basePalette, ...paletteOf(palette.colors) } : this.basePalette
+    this.words = words && words.words.length > 0 ? { words: [...words.words], everyMs: WORDS_EVERY_MS } : this.baseWords
+  }
+
+  /** A key on a screen mount: `close` runs for esc; an event goes to the mount's plugin, its outcome a note under the screen. */
+  private mountKey(mount: MountView, key: Key, close: () => void) {
+    const focus = this.mountFocus(mount.address)
+    this.uiStep(focus.key(key, mount), focus, close)
+    this.changed()
+  }
+
+  private uiStep(step: UiStep, focus: MountFocus, close: () => void) {
+    if (step.kind === "close") close()
+    else if (step.kind === "form") {
+      const { mount, form } = step
+      this.settingsScope = (all) => uiFormOptions(mount, form, all)
+      this.settings = new SettingsForm(this.mountFormOptions(mount, form))
+    } else if (step.kind === "event") {
+      const send = this.server.sendUiEvent
+      if (!send) return
+      const { mount, event } = step
+      send
+        .call(this.server, mount, event)
+        .then((handled) => {
+          // A change the plugin keeps no handler for is fine: its value is set.
+          focus.note = handled || event.kind === "change" ? undefined : { text: `${mount.pluginName} did not take that ${event.kind}`, error: true }
+          this.changed()
+        })
+        .catch((error: unknown) => {
+          focus.note = { text: error instanceof Error ? error.message : String(error), error: true }
+          this.changed()
+        })
+    }
+  }
+
   /** What a key in the panels did: close them, press a button (its outcome shows under the panel), or open a form. */
   private panelStep(step: PanelStep) {
     const browser = this.panelBrowser
     if (!browser) return
     if (step.kind === "close") this.panelBrowser = undefined
+    else if (step.kind === "entry") {
+      const accent = this.pluginAccents().find((a) => a.address === step.address)
+      if (accent) this.pickAccent(accent)
+      else {
+        browser.shown = step.address
+        const mount = this.browserMount()
+        if (mount) this.mountFocus(mount.address).adopt(mount)
+      }
+    }
     else if (step.kind === "form") {
       const { panel, form } = step
       this.settingsScope = (all) => panelFormOptions(panel, form, all)
@@ -2947,6 +3144,11 @@ export class App {
     const now = at ?? this.now()
     this.lastInput = this.now()
     this.idleSent.clear()
+    // The idle screen (a screensaver) goes at the next key, which does nothing else.
+    if (this.idleScreen !== undefined) {
+      this.idleScreen = undefined
+      return this.changed()
+    }
     // Whether what is in front still ignores its answer keys, as drawn before this key.
     const guarded = this.guardLeft(now) > 0
     // A chat chosen in the picker and still opening holds Enter too.
@@ -2976,9 +3178,19 @@ export class App {
     }
     // The panels are the whole window too; ctrl+c closes them.
     if (this.panelBrowser) {
+      const browser = this.panelBrowser
+      const mount = this.browserMount()
       if (ctrlC) this.panelBrowser = undefined
-      else this.panelStep(this.panelBrowser.key(key, this.pluginPanels()))
+      else if (mount) this.mountKey(mount, key, () => (browser.shown = undefined))
+      else this.panelStep(browser.key(key, this.pluginPanels(), this.browserOthers()))
       return
+    }
+    // A plugin's screen shown at once (show now): the whole window until closed.
+    const nowScreen = this.nowMount()
+    if (nowScreen) {
+      if (ctrlC) this.dismissed.add(nowScreen.address)
+      else this.mountKey(nowScreen, key, () => this.dismissed.add(nowScreen.address))
+      return this.changed()
     }
     if (shown) {
       if (ctrlC) {
@@ -3425,6 +3637,15 @@ export class App {
     if (this.lastInput === 0) this.lastInput = now
     // A running turn or a box waiting on the user is not idle either.
     if (this.session?.busy || this.cards.length > 0) this.lastInput = now
+    // A plugin's idle screen, once the person has been idle long enough.
+    const idle = this.idleScreen === undefined ? this.uiMounts("screen").find((m) => m.show === "idle") : undefined
+    if (idle) {
+      const left = IDLE_SCREEN_MS - (now - this.lastInput)
+      if (left <= 0) {
+        this.idleScreen = idle.address
+        this.changed()
+      } else due(left)
+    }
     for (const binding of this.bindings) {
       if (binding.after_ms === undefined || this.idleSent.has(binding.key)) continue
       const left = binding.after_ms - (now - this.lastInput)

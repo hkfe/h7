@@ -13,6 +13,7 @@
 import { PICK_OPTIONS } from "@h7/client"
 
 import type { App } from "../state/app"
+import { statusSegments } from "./mounts"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
@@ -259,7 +260,8 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
         ? [span("  "), span("transcript", ACCB), span("  j k move · enter open · ? who drew it · esc back", T3)]
         : [span("  "), ...(own ?? [span(app.selectionLabels().options[MODE_OPTION] ?? "", ACCB)])]
   const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
+  // Plugin UI status mounts (spec 9.6) first: they go first when room is short.
+  const segments = [...statusSegments(app), ...keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)]
   const waiting = app.needYou()
   if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])

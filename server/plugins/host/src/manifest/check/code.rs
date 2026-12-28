@@ -1,10 +1,12 @@
 //! The H7 lints (spec §13.2): what a plugin's code does, checked against
 //! its manifest, without running it.
 //!
-//! - no raw colour (`"#rrggbb"`) outside `Theme:Register`, and in a plugin
+//! - no raw colour (`"#rrggbb"`) outside `UI:Palette` (or 0.5's
+//!   `Theme:Register`), and in a plugin
 //!   with `ui`, every colour prop field written as a literal is a theme
 //!   token (`h7/raw_colour`);
-//! - `h7:GetService` only for declared services (`h7/service_undeclared`),
+//! - `h7:GetService` only for declared services (`h7/service_undeclared`;
+//!   the 0.6 local tables UI, Settings, Tasks and Input need no declaring),
 //!   and every declared service is used (`h7/service_unused`, a warning).
 //!   Reading a handle's `.Session` (an Invocation's, a Window's...) uses
 //!   Sessions: H7 gives it only with sessions read;
@@ -94,7 +96,7 @@ struct File<'a> {
     /// The `)` closing a call that gives a handle, such as
     /// `h7:GetService("UI")`, so a chained `:Method` resolves.
     closes: BTreeMap<usize, Bound>,
-    /// Token ranges inside `Theme:Register(...)`.
+    /// Token ranges inside `UI:Palette(...)` or `Theme:Register(...)`.
     palettes: Vec<(usize, usize)>,
 }
 
@@ -431,7 +433,11 @@ impl<'a> Lints<'a> {
 
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
-        let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
+        // UI, Settings, Tasks and Input are the runtime's own tables on
+        // 0.6 (catalog::LOCAL_KEYS): every plugin has them, declared or not.
+        let declared = services::by_name(name).filter(|d| {
+            self.m.services.contains_key(d.key) || crate::catalog::LOCAL_KEYS.contains(&d.key)
+        });
         // A 0.6 schema service the 0.5 vocabulary does not know (Notices,
         // say): declared, it is used; its members are the generated
         // tables', which this check does not know.
@@ -497,7 +503,9 @@ impl<'a> Lints<'a> {
             {
                 self.scope(f, i + 1, "sessions", "Agents:Start", "bypass", Level::Error);
             }
-            ("Theme", "Register") if call => {
+            // A palette accent (spec 9.6) is where a 0.6 plugin's raw
+            // colours belong, as Theme:Register was for 0.5.
+            ("Theme", "Register") | ("UI", "Palette") if call => {
                 f.palettes.push((i + 2, end));
             }
             _ => {}
@@ -708,7 +716,7 @@ impl<'a> Lints<'a> {
             }
             if raw_colour(text) {
                 let message = format!(
-                    "{text:?} is a raw colour; use a theme token (raw colours belong in Theme:Register)"
+                    "{text:?} is a raw colour; use a tone (raw colours belong in UI:Palette)"
                 );
                 self.at(f, k, "raw_colour", message);
                 continue;

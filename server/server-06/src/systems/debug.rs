@@ -1,0 +1,757 @@
+//! `h7 debug`'s tap, as the `debug` service at `<node>/svc/debug`: a live,
+//! read-only view of what the server does. Each `debug.tap` stream gets
+//! every envelope in and out of the client links, clients linking and
+//! leaving, and, when asked, the lines `server.log` gets. `debug.clients`
+//! lists the clients linked now. Both need `debug:tap`, a named-only tool
+//! (`*` does not cover it) that no plugin is ever granted.
+//!
+//! Nothing is built while nobody taps: the wire's hooks return at once
+//! when no stream reads. An envelope prints as `wire dump` prints it, so
+//! grant tokens, the payloads that carry a grant and the args of a vault
+//! call never leave the server; a body is cut to [`MAX_BODY`]. The links
+//! of the clients that tap are left out (else each record sent to one
+//! would be a record for it or another tap, without end); their linking
+//! and leaving is kept, and a stream ends when its own link goes down.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use h7_kernel::store::BoxFuture;
+use h7_kernel::{AddrPattern, Address, Body, Envelope, Kernel, Kind};
+use h7_services_api::debug::{self, DebugService};
+use h7_services_api::errors::DebugError;
+use h7_services_api::pb::debug as d;
+use h7_services_api::{pb, rt};
+use h7_services_host::{CallCtx, HostConfig, Hosted, now_ms, register};
+use h7_warden::Classify;
+use h7_wire::link::TapDir;
+use h7_wire::{LinkUpFn, Peer, PeerKind, PeerTap, WireNode};
+use prost::Message;
+use tokio::sync::broadcast::{self, error::RecvError};
+
+use super::services::{HostedClassify, service_grant};
+use super::{System, SystemCtx};
+use crate::boot::Booted;
+use crate::error::ServerError;
+use crate::node::Core;
+use crate::wiredump::{DumpOptions, Dumper, service_of};
+
+/// Records waiting for the slowest reader; past this it gets a `lost` record.
+pub const CAPACITY: usize = 4096;
+/// The most a record's body takes.
+pub const MAX_BODY: usize = 32 * 1024;
+/// A string in a body longer than this is cut first when the body is too big.
+const LONG: usize = 1024;
+/// How often a stream that asked for the log looks for new lines.
+const LOG_EVERY: Duration = Duration::from_millis(250);
+/// The most of `server.log` one look reads.
+const LOG_READ: u64 = 256 * 1024;
+const LOG_FILE: &str = "server.log";
+
+/// What happened on the wire.
+pub enum Event {
+    Envelope {
+        dir: TapDir,
+        peer: Address,
+        env: Box<Envelope>,
+    },
+    Link(Address),
+    Unlink(Address),
+}
+
+/// An [`Event`] and when it happened (unix ms).
+pub struct Tapped {
+    pub at: u64,
+    pub event: Event,
+}
+
+/// Where the wire's hooks put what they see and each stream reads it.
+pub struct DebugHub {
+    tx: broadcast::Sender<Arc<Tapped>>,
+    readers: AtomicUsize,
+    /// The callers of the streams open now, once per stream.
+    tappers: Mutex<Vec<Address>>,
+    wire: Mutex<Option<WireNode>>,
+    log: PathBuf,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl DebugHub {
+    /// `log_dir`: where `server.log` is.
+    pub fn new(log_dir: &Path) -> Arc<DebugHub> {
+        Arc::new(DebugHub {
+            tx: broadcast::channel(CAPACITY).0,
+            readers: AtomicUsize::new(0),
+            tappers: Mutex::new(Vec::new()),
+            wire: Mutex::new(None),
+            log: log_dir.join(LOG_FILE),
+        })
+    }
+
+    /// The wire node whose links `debug.clients` lists.
+    pub fn set_wire(&self, wire: Option<WireNode>) {
+        *lock(&self.wire) = wire;
+    }
+
+    /// Puts an event on the hub, built only while a stream reads.
+    pub fn publish(&self, event: impl FnOnce() -> Event) {
+        if self.readers.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let _ = self.tx.send(Arc::new(Tapped {
+            at: now_ms(),
+            event: event(),
+        }));
+    }
+
+    /// Whether `peer` is the link of a client that taps now.
+    fn taps(&self, peer: &Address) -> bool {
+        lock(&self.tappers).iter().any(|t| t.is_within(peer))
+    }
+
+    /// The wire's tap: every envelope but acks, busies and those of the
+    /// links that tap. It holds the hub weakly, so the wire node and the
+    /// hub never keep each other alive.
+    pub fn peer_tap(self: &Arc<DebugHub>) -> PeerTap {
+        let hub = Arc::downgrade(self);
+        Arc::new(move |peer: &Peer, dir: TapDir, env: &Envelope| {
+            if matches!(env.kind, Kind::Ack | Kind::Busy) {
+                return;
+            }
+            if let Some(hub) = hub.upgrade()
+                && hub.readers.load(Ordering::Relaxed) > 0
+                && !hub.taps(&peer.addr)
+            {
+                hub.publish(|| Event::Envelope {
+                    dir,
+                    peer: peer.addr.clone(),
+                    env: Box::new(env.clone()),
+                });
+            }
+        })
+    }
+
+    /// The wire's link-up hook.
+    pub fn link_up(self: &Arc<DebugHub>) -> LinkUpFn {
+        let hub = Arc::downgrade(self);
+        Arc::new(move |peer: &Peer| {
+            if let Some(hub) = hub.upgrade() {
+                hub.publish(|| Event::Link(peer.addr.clone()));
+            }
+        })
+    }
+
+    /// Called from the wire's link-down hook.
+    pub fn link_down(&self, peer: &Peer) {
+        self.publish(|| Event::Unlink(peer.addr.clone()));
+    }
+
+    /// A reader for a stream whose caller is `me`.
+    fn subscribe(self: &Arc<DebugHub>, me: &Address) -> Subscribed {
+        lock(&self.tappers).push(me.clone());
+        // Count first: an event put on the hub after `subscribe` is never
+        // skipped for want of a reader.
+        self.readers.fetch_add(1, Ordering::Relaxed);
+        Subscribed {
+            rx: self.tx.subscribe(),
+            hub: self.clone(),
+            me: me.clone(),
+        }
+    }
+
+    /// The clients linked now, by address.
+    pub fn linked(&self) -> Vec<d::LinkedClient> {
+        let peers = lock(&self.wire)
+            .as_ref()
+            .map(WireNode::linked)
+            .unwrap_or_default();
+        let mut out: Vec<d::LinkedClient> = peers.into_iter().map(linked_client).collect();
+        out.sort_by(|a, b| a.address.cmp(&b.address));
+        out
+    }
+}
+
+fn linked_client(p: Peer) -> d::LinkedClient {
+    let kind = match p.kind {
+        PeerKind::Client => "client",
+        PeerKind::Node => "node",
+        PeerKind::Agent => "agent",
+    };
+    d::LinkedClient {
+        address: p.addr.to_string(),
+        kind: kind.to_string(),
+        version: p.ver,
+        features: p.features.into_iter().collect(),
+    }
+}
+
+/// A reader of the hub; counted while it lives.
+struct Subscribed {
+    rx: broadcast::Receiver<Arc<Tapped>>,
+    hub: Arc<DebugHub>,
+    me: Address,
+}
+
+impl Drop for Subscribed {
+    fn drop(&mut self) {
+        self.hub.readers.fetch_sub(1, Ordering::Relaxed);
+        let mut tappers = lock(&self.hub.tappers);
+        if let Some(at) = tappers.iter().position(|t| *t == self.me) {
+            tappers.swap_remove(at);
+        }
+    }
+}
+
+/// `server.log` from where a stream started: the lines appended since the
+/// last look. A file that got shorter was rotated: it is read from its start.
+pub struct LogTail {
+    path: PathBuf,
+    pos: u64,
+    partial: String,
+}
+
+impl LogTail {
+    /// From the end of the file as it is now (its start if it is not there yet).
+    pub fn at_end(path: PathBuf) -> LogTail {
+        let pos = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        LogTail {
+            path,
+            pos,
+            partial: String::new(),
+        }
+    }
+
+    /// The whole lines appended since the last look (at most [`LOG_READ`]
+    /// bytes a look). A file that cannot be read now gives none.
+    pub fn read_new(&mut self) -> Vec<String> {
+        let Ok(mut file) = File::open(&self.path) else {
+            return Vec::new();
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.pos {
+            self.pos = 0;
+            self.partial.clear();
+        }
+        if len == self.pos || file.seek(SeekFrom::Start(self.pos)).is_err() {
+            return Vec::new();
+        }
+        let mut bytes = Vec::new();
+        let Ok(n) = file.take(LOG_READ).read_to_end(&mut bytes) else {
+            return Vec::new();
+        };
+        self.pos += n as u64;
+        self.partial.push_str(&String::from_utf8_lossy(&bytes));
+        let mut lines = Vec::new();
+        while let Some(end) = self.partial.find('\n') {
+            let line: String = self.partial.drain(..=end).collect();
+            let line = line.trim_end_matches(['\n', '\r']);
+            if !line.is_empty() {
+                lines.push(line.to_string());
+            }
+        }
+        lines
+    }
+}
+
+/// The level of a `server.log` record (`2026-12-27T20:48:45.123Z  INFO ...`);
+/// empty for a line that continues a record.
+pub fn log_level(line: &str) -> &str {
+    line.split_whitespace()
+        .nth(1)
+        .filter(|l| matches!(*l, "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR"))
+        .unwrap_or("")
+}
+
+/// What an envelope is: `call commands.run`, `stream_open threads.transcript`,
+/// `event threads.created`, `reply`.
+pub fn name_of(env: &Envelope) -> String {
+    let kind = env.kind.as_str();
+    match env.kind {
+        Kind::Call | Kind::StreamOpen => {
+            let target = pb::common::Call::decode(env.payload.as_ref())
+                .ok()
+                .and_then(|c| c.target)
+                .map(|t| match t {
+                    pb::common::call::Target::Method(m) | pb::common::call::Target::Remote(m) => m,
+                });
+            match (service_of(&env.to), target) {
+                (_, Some(t)) if t.contains('.') => format!("{kind} {t}"),
+                (Some(svc), Some(t)) => format!("{kind} {svc}.{t}"),
+                (None, Some(t)) => format!("{kind} {t}"),
+                (_, None) => kind.to_string(),
+            }
+        }
+        Kind::Event => {
+            let name = pb::common::Event::decode(env.payload.as_ref())
+                .ok()
+                .and_then(|e| e.name)
+                .map(|n| match n {
+                    pb::common::event::Name::Event(e) | pb::common::event::Name::Remote(e) => e,
+                });
+            let svc = service_of(&env.from).or_else(|| service_of(&env.to));
+            match (svc, name) {
+                (_, Some(n)) if n.contains('.') => format!("{kind} {n}"),
+                (Some(svc), Some(n)) => format!("{kind} {svc}.{n}"),
+                (None, Some(n)) => format!("{kind} {n}"),
+                (_, None) => kind.to_string(),
+            }
+        }
+        _ => kind.to_string(),
+    }
+}
+
+/// Cuts `s` to at most `max` bytes, on a character boundary.
+fn cut_str(s: &str, max: usize) -> &str {
+    let mut end = max.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn cut_strings(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::String(s) if s.len() > LONG => {
+            *s = format!("{}... ({} bytes)", cut_str(s, LONG), s.len());
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(cut_strings),
+        serde_json::Value::Object(o) => o.values_mut().for_each(cut_strings),
+        _ => {}
+    }
+}
+
+/// A dumped envelope line as a record body: without `payload_hex` when
+/// the typed `payload` says the same, and at most [`MAX_BODY`] bytes (long
+/// strings cut first, then only the envelope's kind and ids kept).
+pub fn shape_body(line: &str) -> String {
+    let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(line) else {
+        return cut_str(line, MAX_BODY).to_string();
+    };
+    if map.get("payload").is_some_and(|p| !p.is_null()) {
+        map.remove("payload_hex");
+    }
+    let mut v = serde_json::Value::Object(map);
+    let text = v.to_string();
+    if text.len() <= MAX_BODY {
+        return text;
+    }
+    cut_strings(&mut v);
+    let text = v.to_string();
+    if text.len() <= MAX_BODY {
+        return text;
+    }
+    let mut kept = serde_json::Map::new();
+    if let serde_json::Value::Object(map) = &v {
+        for key in ["kind", "id", "cause", "from", "to"] {
+            if let Some(x) = map.get(key) {
+                kept.insert(key.into(), x.clone());
+            }
+        }
+    }
+    kept.insert("cut".into(), format!("{} bytes", text.len()).into());
+    serde_json::Value::Object(kept).to_string()
+}
+
+fn record(at: u64, kind: &str, client: String, name: String, body: String) -> d::Record {
+    d::Record {
+        at,
+        kind: kind.to_string(),
+        client,
+        name,
+        body,
+    }
+}
+
+/// One `debug.tap` stream: the hub's events as records, its own link left out.
+struct Reader {
+    sub: Subscribed,
+    me: Address,
+    dumper: Dumper,
+    log: Option<LogTail>,
+    tick: Option<tokio::time::Interval>,
+    queued: VecDeque<d::Record>,
+    done: bool,
+}
+
+impl Reader {
+    fn new(sub: Subscribed, me: Address, log: Option<LogTail>) -> Reader {
+        let tick = log.as_ref().map(|_| {
+            let mut t = tokio::time::interval(LOG_EVERY);
+            t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            t
+        });
+        Reader {
+            sub,
+            me,
+            dumper: Dumper::new(DumpOptions::default()),
+            log,
+            tick,
+            queued: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// Whether `peer` is this stream's own client.
+    fn mine(&self, peer: &Address) -> bool {
+        self.me.is_within(peer)
+    }
+
+    fn render(&mut self, t: &Tapped) -> Option<d::Record> {
+        match &t.event {
+            Event::Envelope { peer, .. } | Event::Link(peer) | Event::Unlink(peer)
+                if self.mine(peer) =>
+            {
+                if matches!(t.event, Event::Unlink(_)) {
+                    self.done = true;
+                }
+                None
+            }
+            Event::Envelope { dir, peer, env } => {
+                let kind = match dir {
+                    TapDir::In => "in",
+                    TapDir::Out => "out",
+                };
+                let body = shape_body(&self.dumper.line(env));
+                Some(record(t.at, kind, peer.to_string(), name_of(env), body))
+            }
+            Event::Link(peer) => Some(record(
+                t.at,
+                "link",
+                peer.to_string(),
+                String::new(),
+                String::new(),
+            )),
+            Event::Unlink(peer) => Some(record(
+                t.at,
+                "unlink",
+                peer.to_string(),
+                String::new(),
+                String::new(),
+            )),
+        }
+    }
+
+    fn read_log(&mut self) {
+        let Some(log) = &mut self.log else {
+            return;
+        };
+        let at = now_ms();
+        for line in log.read_new() {
+            let level = log_level(&line).to_string();
+            let body = cut_str(&line, MAX_BODY).to_string();
+            self.queued
+                .push_back(record(at, "log", String::new(), level, body));
+        }
+    }
+
+    async fn next(&mut self) -> Option<d::Record> {
+        loop {
+            if let Some(r) = self.queued.pop_front() {
+                return Some(r);
+            }
+            if self.done {
+                return None;
+            }
+            let got = {
+                let (rx, tick) = (&mut self.sub.rx, &mut self.tick);
+                tokio::select! {
+                    got = rx.recv() => Some(got),
+                    () = async {
+                        match tick {
+                            Some(t) => {
+                                t.tick().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => None,
+                }
+            };
+            match got {
+                Some(Ok(t)) => {
+                    if let Some(r) = self.render(&t) {
+                        return Some(r);
+                    }
+                }
+                Some(Err(RecvError::Lagged(n))) => {
+                    let lost = record(
+                        now_ms(),
+                        "lost",
+                        String::new(),
+                        String::new(),
+                        n.to_string(),
+                    );
+                    return Some(lost);
+                }
+                Some(Err(RecvError::Closed)) => return None,
+                None => self.read_log(),
+            }
+        }
+    }
+}
+
+/// The `debug` service.
+pub struct DebugTap {
+    hub: Arc<DebugHub>,
+}
+
+impl DebugTap {
+    pub fn new(hub: Arc<DebugHub>) -> DebugTap {
+        DebugTap { hub }
+    }
+}
+
+impl DebugService<CallCtx> for DebugTap {
+    fn tap<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: d::TapRequest,
+    ) -> rt::BoxStream<'a, Result<d::TapReply, DebugError>> {
+        let log = req.logs.then(|| LogTail::at_end(self.hub.log.clone()));
+        let reader = Reader::new(self.hub.subscribe(ctx.caller()), ctx.caller().clone(), log);
+        Box::pin(futures_util::stream::unfold(reader, |mut r| async move {
+            let record = r.next().await?;
+            Some((
+                Ok(d::TapReply {
+                    record: Some(record),
+                }),
+                r,
+            ))
+        }))
+    }
+
+    fn clients<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        _req: d::ClientsRequest,
+    ) -> rt::BoxFuture<'a, Result<d::ClientsReply, DebugError>> {
+        let clients = self.hub.linked();
+        Box::pin(async move { Ok(d::ClientsReply { clients }) })
+    }
+}
+
+impl Hosted for DebugTap {
+    fn key(&self) -> &'static str {
+        "debug"
+    }
+
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        method: &str,
+        args: &[u8],
+    ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
+        debug::dispatch(self, ctx, method, args)
+    }
+}
+
+/// The debug service as a system: its classifier and its actor. The server
+/// hands the hub to the wire (`serve`).
+pub struct DebugSystem {
+    hub: Arc<DebugHub>,
+    svc: Arc<dyn Hosted>,
+    running: Mutex<Option<(Weak<Kernel>, AddrPattern)>>,
+}
+
+impl DebugSystem {
+    pub fn new(booted: &Booted) -> DebugSystem {
+        let hub = DebugHub::new(&booted.log_dir);
+        DebugSystem {
+            svc: Arc::new(DebugTap::new(hub.clone())),
+            hub,
+            running: Mutex::new(None),
+        }
+    }
+
+    pub fn hub(&self) -> Arc<DebugHub> {
+        self.hub.clone()
+    }
+}
+
+impl System for DebugSystem {
+    fn name(&self) -> &'static str {
+        "debug"
+    }
+
+    fn classify(&self, _core: &Core) -> Option<Arc<dyn Classify<Body>>> {
+        Some(Arc::new(HostedClassify::new(std::slice::from_ref(
+            &self.svc,
+        ))))
+    }
+
+    fn start<'a>(&'a self, ctx: &'a SystemCtx<'a>) -> BoxFuture<'a, Result<(), ServerError>> {
+        Box::pin(async move {
+            // It calls no other actor.
+            let grant = service_grant(ctx.core, &[])?;
+            let cfg = HostConfig::new(ctx.core.warden.clone(), grant);
+            let addr = register(ctx.kernel, &ctx.core.node, self.svc.clone(), Arc::new(cfg))
+                .map_err(|e| ServerError::start("the debug service", e))?;
+            *lock(&self.running) = Some((Arc::downgrade(ctx.kernel), AddrPattern::exact(&addr)));
+            Ok(())
+        })
+    }
+
+    /// Unregisters the actor (its host config holds the kernel's router)
+    /// and lets go of the wire node.
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some((kernel, pattern)) = lock(&self.running).take()
+                && let Some(kernel) = kernel.upgrade()
+            {
+                kernel.unregister(&pattern);
+            }
+            self.hub.set_wire(None);
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use h7_kernel::Grant;
+
+    fn a(s: &str) -> Address {
+        s.parse().unwrap()
+    }
+
+    fn call(to: &str, method: &str) -> Envelope {
+        let body = pb::common::Call {
+            target: Some(pb::common::call::Target::Method(method.into())),
+            args: Vec::new(),
+        };
+        Envelope::new(
+            Kind::Call,
+            a("h7://o/n/client/tui-1"),
+            a(to),
+            Bytes::from(body.encode_to_vec()),
+        )
+    }
+
+    #[test]
+    fn an_envelope_is_named_by_its_kind_and_target() {
+        assert_eq!(
+            name_of(&call("h7://o/n/svc/commands", "run")),
+            "call commands.run"
+        );
+        let reply = Envelope::new(
+            Kind::Reply,
+            a("h7://o/n/svc/commands"),
+            a("h7://o/n/client/tui-1"),
+            Bytes::new(),
+        );
+        assert_eq!(name_of(&reply), "reply");
+    }
+
+    #[test]
+    fn a_body_never_holds_a_grant_token() {
+        let env = call("h7://o/n/svc/commands", "run")
+            .with_grant(Grant::Token(Bytes::from_static(b"bearer-secret")));
+        let mut dumper = Dumper::new(DumpOptions::default());
+        let body = shape_body(&dumper.line(&env));
+        assert!(!body.contains("bearer"), "{body}");
+        assert!(!body.contains(&hex::encode(b"bearer-secret")), "{body}");
+    }
+
+    #[test]
+    fn a_body_is_cut_to_the_limit() {
+        let huge = format!(
+            "{{\"kind\":\"call\",\"text\":\"{}\"}}",
+            "x".repeat(4 * MAX_BODY)
+        );
+        let body = shape_body(&huge);
+        assert!(body.len() <= MAX_BODY, "{}", body.len());
+        assert!(serde_json::from_str::<serde_json::Value>(&body).is_ok());
+    }
+
+    #[test]
+    fn a_log_line_names_its_level() {
+        assert_eq!(log_level("2026-12-27T20:48:45.123Z  WARN h7: x"), "WARN");
+        assert_eq!(log_level("    cause: the disk is full"), "");
+    }
+
+    #[test]
+    fn the_log_tail_reads_only_whole_new_lines_and_restarts_after_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOG_FILE);
+        std::fs::write(&path, "old\n").unwrap();
+        let mut tail = LogTail::at_end(path.clone());
+        assert!(tail.read_new().is_empty());
+        std::fs::write(&path, "old\nnew\nhal").unwrap();
+        assert_eq!(tail.read_new(), ["new"]);
+        std::fs::write(&path, "old\nnew\nhalf\n").unwrap();
+        assert_eq!(tail.read_new(), ["half"]);
+        std::fs::write(&path, "rotated\n").unwrap();
+        assert_eq!(tail.read_new(), ["rotated"]);
+    }
+
+    #[tokio::test]
+    async fn a_stream_leaves_out_its_own_link_and_ends_when_it_goes_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = DebugHub::new(dir.path());
+        let me = a("h7://o/n/client/tui-1-debug");
+        let other = a("h7://o/n/client/tui-1");
+        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), None);
+        let env = call("h7://o/n/svc/commands", "run");
+        for peer in [me.clone(), other.clone()] {
+            let env = env.clone();
+            hub.publish(move || Event::Envelope {
+                dir: TapDir::In,
+                peer,
+                env: Box::new(env),
+            });
+        }
+        hub.publish(|| Event::Unlink(me.clone()));
+        let first = reader.next().await.unwrap();
+        assert_eq!(
+            (first.kind.as_str(), first.client.as_str()),
+            ("in", "h7://o/n/client/tui-1")
+        );
+        assert!(
+            reader.next().await.is_none(),
+            "the stream ends with its link"
+        );
+    }
+
+    /// Two taps never feed each other: the wire tap leaves out the links
+    /// of every client that taps, not only a stream's own.
+    #[tokio::test]
+    async fn the_wire_tap_leaves_out_every_tapping_link() {
+        use h7_identity::{KeyKind, Keypair};
+        let dir = tempfile::tempdir().unwrap();
+        let hub = DebugHub::new(dir.path());
+        let (a_addr, b_addr) = (a("h7://o/n/client/a-debug"), a("h7://o/n/client/b-debug"));
+        let mut reader_a = Reader::new(hub.subscribe(&a_addr), a_addr.clone(), None);
+        let _reader_b = hub.subscribe(&b_addr);
+        let key = Keypair::from_seed(KeyKind::Client, &[7; 32]).public();
+        let peer = |addr: &Address| Peer {
+            kind: PeerKind::Client,
+            addr: addr.clone(),
+            node: a("h7://o/n"),
+            key,
+            ver: 1,
+            features: Default::default(),
+            offered: Default::default(),
+        };
+        let tap = hub.peer_tap();
+        let env = call("h7://o/n/svc/commands", "run");
+        tap(&peer(&b_addr), TapDir::Out, &env);
+        tap(&peer(&a("h7://o/n/client/tui-1")), TapDir::In, &env);
+        let first = reader_a.next().await.unwrap();
+        assert_eq!(first.client, "h7://o/n/client/tui-1");
+    }
+
+    #[test]
+    fn nothing_is_built_while_nobody_taps() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = DebugHub::new(dir.path());
+        hub.publish(|| panic!("built an event with no reader"));
+    }
+}
