@@ -13,7 +13,6 @@ export default {
     await s.until(() => s.app.uiMounts().some((m) => m.address === GALLERY && m.root !== undefined), "the gallery")
     s.press(char("l", { alt: true }))
     s.advance(GUARD_MS)
-    await s.snap("list")
     s.press({ name: "enter" })
     for (let i = 0; i < 5; i++) s.press({ name: "tab" })
     s.type("Fix the expiry check")
