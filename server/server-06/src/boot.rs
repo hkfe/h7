@@ -21,6 +21,8 @@ pub struct Booted {
     pub log_dir: PathBuf,
     /// Keeps the log writer alive; `None` when tracing was not asked for.
     pub guard: Option<TraceGuard>,
+    /// Flipped by the commands service's `stop` call (`h7 stop`).
+    pub stop: crate::stop::StopSwitch,
 }
 
 impl std::fmt::Debug for Booted {
@@ -77,7 +79,7 @@ pub fn is_old_home(home: &Path) -> Result<bool, ServerError> {
 /// Readies a home for 0.6 (spec 13, first start of 0.6.0): a home a 0.5
 /// server wrote has its 0.5 files moved into a backup folder (never
 /// deleted), so the two never mix. Returns that folder when it made one.
-/// The 0.5 threads are not imported (no importer yet).
+/// `serve` then imports the backup (`crate::import05`).
 pub fn check_home(home: &Path) -> Result<Option<PathBuf>, ServerError> {
     if !is_old_home(home)? {
         return Ok(None);
@@ -162,5 +164,6 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
         config,
         log_dir,
         guard,
+        stop: crate::stop::StopSwitch::new(),
     })
 }

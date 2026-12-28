@@ -18,7 +18,7 @@ use h7_kernel::{
 };
 use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
 use h7_plugins_runtime::faults::{Level, Stopped, Verdict};
-use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox};
+use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox, PanelOut};
 use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
 };
@@ -27,7 +27,7 @@ use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target,
 use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
 };
-use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent};
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
 
@@ -88,7 +88,7 @@ pub struct Shared {
 }
 
 /// The incarnation's own wake letters (Plan 1B decision 12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Wake {
     /// A `Tasks` timer is due.
     Timer(CallId),
@@ -96,6 +96,17 @@ pub enum Wake {
     Frame,
     /// Mint the grant again.
     Renew,
+    /// The plugin set (`panel` Some) or removed (None) its panel `id`
+    /// (spec 9.6): the actor writes `plugins.panel_set` or
+    /// `plugins.panel_removed` to the plugin's own log. `seq` numbers the
+    /// pump's panel wakes in the order the VM sent them: wake letters
+    /// are separate timers and may arrive out of order, so one older than
+    /// the last written for its id is dropped.
+    Panel {
+        id: String,
+        seq: u64,
+        panel: Option<Box<PanelOut>>,
+    },
 }
 
 /// A wake letter with the stamp of the incarnation that set it: a letter
@@ -141,6 +152,8 @@ struct Live {
     answers: Answers,
     uses: Uses,
     frame_armed: bool,
+    /// The `seq` of the last panel wake written, by panel id.
+    panels: BTreeMap<String, u64>,
 }
 
 pub struct PluginActor {
@@ -366,6 +379,7 @@ impl PluginActor {
             books: self.shared.books.clone(),
             name: self.name.clone(),
             inc: self.inc,
+            panels: 0,
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
@@ -375,6 +389,7 @@ impl PluginActor {
             answers,
             uses,
             frame_armed: false,
+            panels: BTreeMap::new(),
         });
         let started = StartedEvent {
             name: self.name.clone(),
@@ -445,6 +460,7 @@ impl PluginActor {
                         l.frame_armed = false;
                     }
                 }
+                Wake::Panel { id, seq, panel } => self.panel(ctx, id, seq, panel).await?,
                 Wake::Renew => {
                     // A failing mint will fail again: stop now (design D8).
                     let uses = self
@@ -555,8 +571,58 @@ impl PluginActor {
         }
     }
 
+    /// Writes a panel change to the plugin's own log, where the plugin
+    /// deriver makes it the `Panel` node at `plugin/<name>/panel/<id>`.
+    ///
+    /// Warden scoping by construction (spec 9.6): the entry goes to this
+    /// actor's own log, and the deriver only shapes nodes under the log's
+    /// own plugin address, so a plugin can only ever write its own
+    /// `plugin/<name>/panel/**`. The VM never names the plugin: `name` is
+    /// the actor's.
+    async fn panel(
+        &mut self,
+        ctx: &Ctx,
+        id: String,
+        seq: u64,
+        panel: Option<Box<PanelOut>>,
+    ) -> Result<(), ActorFault> {
+        let Some(live) = self.live.as_mut() else {
+            return Ok(());
+        };
+        if live.panels.get(&id).is_some_and(|last| *last >= seq) {
+            return Ok(());
+        }
+        live.panels.insert(id.clone(), seq);
+        let e = match panel {
+            Some(p) => {
+                let PanelOut { title, elements } = *p;
+                let ev = PanelSetEvent {
+                    name: self.name.clone(),
+                    id,
+                    title,
+                    elements,
+                };
+                self.entry(ctx, "plugins.panel_set", ev.encode_to_vec())
+            }
+            None => {
+                let ev = PanelRemovedEvent {
+                    name: self.name.clone(),
+                    id,
+                };
+                self.entry(ctx, "plugins.panel_removed", ev.encode_to_vec())
+            }
+        };
+        self.append(ctx, e).await
+    }
+
     /// The plugin service (Task 9). Every call gets a reply, a failing
     /// handler included (its fault is also counted).
+    ///
+    /// `command` runs a handler of this plugin's VM only: a caller
+    /// addresses `plugin/<name>`, so a panel's button (spec 9.6), which
+    /// clients send as this same call to the panel owner's address, can
+    /// only ever run the owner's own commands. `UI:SetPanel` already
+    /// refuses a button whose command the VM has not registered.
     async fn serve_call(&mut self, ctx: &Ctx, letter: Letter, faults: &mut Vec<Fault>) {
         let call = bytes_of::<Call>(&letter.payload).and_then(|b| Call::decode(b.as_slice()).ok());
         let Some(Call {
@@ -808,6 +874,9 @@ impl Behaviour for PluginActor {
                     let _ = send_waiting(ctx, l, Some(STOP_REPLY_TRIES)).await;
                 }
             }
+            // A new stamp for every start: a wake a last start left queued
+            // (a timer, a renewal or a panel) never reaches this one.
+            self.inc = INCARNATION.fetch_add(1, Ordering::Relaxed);
             match self.boot(ctx).await? {
                 Err(s) => Err(self.stop(ctx, s).await),
                 Ok(()) => {
