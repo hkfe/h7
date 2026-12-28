@@ -399,7 +399,7 @@ export const ThreadsNotFoundDetailsSchema: GenMessage<ThreadsNotFoundDetails> = 
  */
 export const Threads: GenService<{
   /**
-   * Creates a thread in a folder.
+   * Creates a thread in a folder. A caller with a workspace is held to it. A client without one names the full path of a folder on a local disk; it becomes the thread's workspace. Any other caller without one is refused.
    *
    * @generated from rpc h7.svc.threads.Threads.Create
    */

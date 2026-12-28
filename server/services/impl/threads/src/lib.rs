@@ -45,7 +45,7 @@ impl Threads {
     /// The new thread's folder and the limits lent to it. A caller with a
     /// workspace is held to it by the Warden. A client is a person's tool:
     /// without a workspace it names any folder on a local disk, and the
-    /// thread gets that folder as its workspace, so it reaches no further.
+    /// thread gets that folder as its workspace.
     async fn folder(&self, ctx: &CallCtx, cwd: &str) -> Result<(PathBuf, Limits), ThreadsError> {
         let bad = || ThreadsError::ThreadsBadCwd {
             cwd: cwd.to_owned(),

@@ -14,7 +14,7 @@ export class ThreadsClient {
     this.transport = transport;
   }
 
-  /** Creates a thread in a folder. A caller with a workspace is held to it. A client without one names the full path of a folder on a local disk; the thread is limited to that folder. Any other caller without one is refused. Needs `threads:create`. Errors: h7/threads_bad_cwd. */
+  /** Creates a thread in a folder. A caller with a workspace is held to it. A client without one names the full path of a folder on a local disk; it becomes the thread's workspace. Any other caller without one is refused. Needs `threads:create`. Errors: h7/threads_bad_cwd. */
   async create(request: MessageInitShape<typeof pb.CreateRequestSchema>): Promise<pb.CreateReply> {
     const reply = await this.transport.call(SERVICE, "create", toBinary(pb.CreateRequestSchema, create(pb.CreateRequestSchema, request)));
     return fromBinary(pb.CreateReplySchema, reply);
