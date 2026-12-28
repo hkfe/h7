@@ -3598,6 +3598,22 @@ text = 1
 images = "u32"
 text = "string"
 
+[messages."h7.svc.threads.AppendedEvent".live]
+from_hash = 5
+from_seq = 4
+kind = 3
+seq = 2
+thread = 1
+
+[messages."h7.svc.threads.AppendedEvent".retired]
+
+[messages."h7.svc.threads.AppendedEvent".types]
+from_hash = "bytes"
+from_seq = "u64"
+kind = "string"
+seq = "u64"
+thread = "address"
+
 [messages."h7.svc.threads.CreateReply".live]
 thread = 1
 
