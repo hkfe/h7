@@ -75,6 +75,8 @@ updated_ms = { n = 7, type = "time", visibility = "replicated", coalesce = true 
 session_id = { n = 8, type = "string", visibility = "server-only" }
 tier = { n = 9, type = "string?", visibility = "replicated" }
 model = { n = 10, type = "string?", visibility = "replicated" }
+# Unset means not pinned (thread.pinned).
+pinned = { n = 11, type = "bool?", visibility = "replicated" }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."
