@@ -3,7 +3,7 @@
 // world every time: fixed names, fixed times from BASE, POSIX paths under
 // a home shown as `~`. Nothing is read from or written to disk.
 
-import type { Chat, Event } from "../src/protocol"
+import type { Chat, Event } from "../src/model"
 
 /** The clock every scene starts at: 2026-01-01T00:00:00Z. */
 export const BASE = Date.UTC(2026, 0, 1)
@@ -44,6 +44,17 @@ export const FIRST_STEP: Event[] = [
   { kind: "text", text: "Let me find where the expiry is checked." },
   { kind: "tool_call", id: "t1", name: "Grep", input: { pattern: "payload.exp", path: at("src") } },
   { kind: "tool_result", id: "t1", output: `${TOKEN}:12:  if (now > payload.exp) throw new TokenExpired()`, is_error: false },
+]
+
+/**
+ * The Thread node after the turn, as the server derives it: the model,
+ * how full the context is (the turn's end below) and what it cost.
+ */
+export const AFTER_TURN: [prop: string, value: string | bigint][] = [
+  ["model", "opus"],
+  ["context_tokens", 46_000n],
+  ["context_window", 200_000n],
+  ["cost_micro_usd", 380_000n],
 ]
 
 /** The rest of the turn: the edit, the tests and the answer. */

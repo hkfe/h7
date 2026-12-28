@@ -22,7 +22,8 @@ use crate::approval::rules::Rule;
 use crate::budgets::Restored;
 use crate::facts::{Fact, RecordFacts};
 use crate::kinds::{backend, thread, tree};
-use crate::msg::{CreateThread, ThreadInfo, ThreadKind, Tier};
+use crate::msg::{CreateThread, ForkOf, ThreadInfo, ThreadKind, Tier};
+use crate::queue::Queue;
 
 /// The thread's first entry, as read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +42,9 @@ pub struct Created {
     pub parent: Option<Address>,
     /// `time_ms` of the `thread.created` entry.
     pub at_ms: u64,
+    /// A fork: the backend session its first heat forks.
+    #[serde(default)]
+    pub fork_session: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +108,54 @@ pub struct ThreadState {
     pub open_prompts: BTreeSet<String>,
     pub progress: Option<String>,
     pub bad_entries: u64,
+    /// `thread.pinned`: kept at the top of recent chats.
+    #[serde(default)]
+    pub pinned: bool,
+    /// The seq of the last turn start or end: a fork holds the whole
+    /// conversation from here on.
+    #[serde(default)]
+    pub turn_seq: u64,
+    /// The send queue, as the last `thread.queue` left it.
+    #[serde(default)]
+    pub queue: Queue,
+    /// The mode the thread runs in (`thread.mode_changed`, else the one
+    /// it was created with).
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The reasoning effort (`thread.effort_changed`); `None` is the
+    /// backend's default.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The thread moved to another backend and that backend has no
+    /// session yet: its first message carries the conversation so far
+    /// (the handoff). Cleared when the new session starts.
+    #[serde(default)]
+    pub handoff: bool,
+    /// While `handoff`: the backend goes on in its earlier chat, and the
+    /// handoff is what happened after this entry (its last swap away).
+    /// `None`: a new chat, and the whole conversation.
+    #[serde(default)]
+    pub handoff_since: Option<u64>,
+    /// The chats of the backends the thread left, one per backend, each
+    /// with the entry it was left at (0.5's `SwapMemory::earlier`): a swap
+    /// back resumes that chat with only what it missed.
+    #[serde(default)]
+    pub earlier: Vec<EarlierChat>,
+    /// The context chips the next message takes, oldest first.
+    #[serde(default)]
+    pub chips: Vec<crate::context::Chip>,
+    /// The highest chip id given so far.
+    #[serde(default)]
+    pub chip_seq: u64,
+}
+
+/// A backend's chat the thread left (`ThreadState::earlier`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierChat {
+    pub backend: String,
+    pub session_id: String,
+    /// The `thread.backend_swapped` entry that left it.
+    pub seq: u64,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -142,6 +194,24 @@ pub fn encode_created(
     me: &Address,
     parent: Option<&Address>,
 ) -> Result<Vec<u8>, ThreadError> {
+    created_event(c, me, parent).map(|e| e.encode_to_vec())
+}
+
+/// The `thread.created` payload of a fork: `encode_created`'s, naming the
+/// thread it continues, the entry it ends at and the session it forks.
+pub fn encode_fork(c: &CreateThread, me: &Address, of: &ForkOf) -> Result<Vec<u8>, ThreadError> {
+    let mut e = created_event(c, me, None)?;
+    e.forked_from = Some(of.thread.to_string());
+    e.from_seq = Some(of.seq);
+    e.fork_session = Some(of.session.clone());
+    Ok(e.encode_to_vec())
+}
+
+fn created_event(
+    c: &CreateThread,
+    me: &Address,
+    parent: Option<&Address>,
+) -> Result<pb::thread::CreatedEvent, ThreadError> {
     let chain = c
         .chain
         .iter()
@@ -160,8 +230,7 @@ pub fn encode_created(
         parent: parent.map(|p| p.to_string()),
         mirrored: Some(c.mirrored),
         ..Default::default()
-    }
-    .encode_to_vec())
+    })
 }
 
 impl ThreadState {
@@ -186,6 +255,16 @@ impl ThreadState {
             open_prompts: BTreeSet::new(),
             progress: None,
             bad_entries: 0,
+            pinned: false,
+            turn_seq: 0,
+            queue: Queue::default(),
+            mode: None,
+            effort: None,
+            handoff: false,
+            chips: Vec::new(),
+            chip_seq: 0,
+            handoff_since: None,
+            earlier: Vec::new(),
         }
     }
 
@@ -200,6 +279,27 @@ impl ThreadState {
             thread::CREATED => self.created(entry),
             thread::TITLED => pb::thread::TitledEvent::decode(payload)
                 .map(|e| self.title = e.title)
+                .is_ok(),
+            thread::RENAMED => pb::thread::RenamedEvent::decode(payload)
+                .map(|e| self.title = e.title)
+                .is_ok(),
+            thread::PINNED => pb::thread::PinnedEvent::decode(payload)
+                .map(|e| self.pinned = e.pinned)
+                .is_ok(),
+            thread::QUEUE => pb::thread::QueueEvent::decode(payload)
+                .map(|e| self.queue = Queue::from_event(&e))
+                .is_ok(),
+            thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
+                .map(|e| self.swapped(e, entry.seq))
+                .is_ok(),
+            thread::CONTEXT_ATTACHED => pb::thread::ContextAttachedEvent::decode(payload)
+                .map(|e| self.chip_attached(e))
+                .is_ok(),
+            thread::CONTEXT_REMOVED => pb::thread::ContextRemovedEvent::decode(payload)
+                .map(|e| self.chips.retain(|c| c.id != e.id))
+                .is_ok(),
+            thread::EFFORT_CHANGED => pb::thread::EffortChangedEvent::decode(payload)
+                .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
                 .is_ok(),
             thread::TIER => {
                 let tier = pb::thread::TierEvent::decode(payload)
@@ -288,6 +388,7 @@ impl ThreadState {
         let title = e.title.unwrap_or_default();
         self.title = title.clone();
         self.model = e.model.clone();
+        self.mode = e.mode.clone();
         self.status = Status::Idle;
         self.created = Some(Created {
             kind,
@@ -301,8 +402,51 @@ impl ThreadState {
             chain,
             parent,
             at_ms: entry.time_ms,
+            fork_session: e.fork_session.filter(|s| !s.is_empty()),
         });
         true
+    }
+
+    /// A swap: `created` now names the backend the thread runs on, with
+    /// the swap's model and mode (what every later start reads), and the
+    /// old backend's session is gone. The effort goes back to default.
+    fn chip_attached(&mut self, e: pb::thread::ContextAttachedEvent) {
+        let Some(chip) = e.chip else { return };
+        if let Ok(n) = chip.id.parse::<u64>() {
+            self.chip_seq = self.chip_seq.max(n);
+        }
+        if !self.chips.iter().any(|c| c.id == chip.id) {
+            self.chips.push(chip.into());
+        }
+    }
+
+    fn swapped(&mut self, e: pb::thread::BackendSwappedEvent, seq: u64) {
+        // The backend left keeps its chat, if it had settled on one (a
+        // backend still waiting for its first session leaves no trace).
+        if !self.handoff
+            && let Some(session_id) = self.session_id.clone()
+        {
+            self.earlier.retain(|c| c.backend != e.from);
+            self.earlier.push(EarlierChat {
+                backend: e.from.clone(),
+                session_id,
+                seq,
+            });
+        }
+        let back = self.earlier.iter().find(|c| c.backend == e.backend);
+        self.handoff_since = back.map(|c| c.seq);
+        let resume = back.map(|c| c.session_id.clone());
+        if let Some(c) = &mut self.created {
+            c.backend = e.backend;
+            c.model = e.model.clone();
+            c.mode = e.mode.clone();
+            c.fork_session = None;
+        }
+        self.model = e.model;
+        self.mode = e.mode;
+        self.effort = None;
+        self.session_id = resume;
+        self.handoff = true;
     }
 
     fn child_spawned(&mut self, payload: &[u8]) -> bool {
@@ -351,16 +495,27 @@ impl ThreadState {
         match fact {
             Fact::SessionStarted { session_id, model } => {
                 self.session_id = Some(session_id);
+                // Settled: the backend's earlier chat is its current one.
+                if self.handoff
+                    && let Some(c) = &self.created
+                {
+                    let backend = c.backend.clone();
+                    self.earlier.retain(|e| e.backend != backend);
+                }
+                self.handoff = false;
+                self.handoff_since = None;
                 if !model.is_empty() {
                     self.model = Some(model);
                 }
             }
             Fact::TurnStarted => {
                 self.turn_open = true;
+                self.turn_seq = self.head_seq;
                 self.status = Status::Running;
             }
             Fact::TurnEnded { status, tokens, .. } => {
                 self.turn_open = false;
+                self.turn_seq = self.head_seq;
                 self.turns = self.turns.saturating_add(1);
                 self.tokens = self.tokens.saturating_add(tokens);
                 self.status = if status == TurnStatus::Failed {
@@ -377,6 +532,7 @@ impl ThreadState {
                 }
             }
             Fact::ModelChanged { model } => self.model = Some(model),
+            Fact::ModeChanged { mode } => self.mode = Some(mode),
             Fact::AgentStarted {
                 child,
                 parent,
@@ -425,6 +581,7 @@ impl ThreadState {
             }
             Fact::AgentProgress { summary } => self.progress = Some(summary),
             Fact::AgentUsage { total_tokens } => self.tokens = self.tokens.max(total_tokens),
+            Fact::ToolCalled { .. } => {}
         }
     }
 

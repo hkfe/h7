@@ -592,7 +592,9 @@ class LayoutTest(unittest.TestCase):
                       "the folder the calling plugin's `dir` setting names, which the user sets in config.toml",
                       "on any drive, but never the user's home or a folder holding it", "never a path Fs:Write refuses"):
             self.assertIn(words, add)
-        self.assertIn("[settings.dir]", (ROOT / "plugins" / "worktrees" / "plugin.toml").read_text(encoding="utf-8"))
+        # The 0.6 worktrees plugin keeps its worktrees in <repo>/.worktrees/
+        # (in $workspace), so it has no `dir` setting any more.
+        self.assertNotIn("[settings.dir]", (ROOT / "plugins" / "worktrees" / "plugin.toml").read_text(encoding="utf-8"))
         # RemoveWorktree deletes a folder (and its ignored files): the same roots.
         remove = " ".join(line.removeprefix("--- ") for line in members["RemoveWorktree"])
         for words in ("path must be in a worktree root, as for AddWorktree, else it fails with h7/git_denied",
@@ -1324,6 +1326,8 @@ class CheckMoreTest(unittest.TestCase):
             (LOG_TOML.replace('plain = "Writes"\n', ""), "[scopes.write] needs a plain"),
             (LOG_TOML.replace('plain = "Logs"\n', ""), "`plain` must be a non-empty string"),
             ('colour = "red"\n' + LOG_TOML, "unknown key 'colour'"),
+            ('docs = "types/Log.md"\n' + LOG_TOML, "docs must be the path of a .d.luau file"),
+            ("docs = 1\n" + LOG_TOML, "docs must be the path of a .d.luau file"),
             (LOG_TOML.replace('sensitivity = "basic"\n', 'sensitivity = "basic"\nstability = "beta"\n', 1), "stability 'beta'"),
             ('depends = ["Nope"]\n' + LOG_TOML, "depends on 'Nope'"),
             (LOG_TOML + '[params.hosts]\ntype = "urls"\nrequired = true\n', "[params.hosts] type 'urls'"),
@@ -1669,6 +1673,9 @@ class BundleTest(unittest.TestCase):
             "ModelMock", "ExecMock", "NetMock", "GitMock", "ChatMock", "ThemeMock", "BackendsMock", "HistoryMock",
             "PluginsMock", "AgentsMock",
             "PresenceMock", "FakeApprovalSpec", "H7TestHarness",
+            "H7TestError", "H7TestCall", "H7TestRefusal", "H7TestNotice", "H7TestPanel",
+            "H7TestMount", "H7TestAccent",
+            "H7TestOption",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")

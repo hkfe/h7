@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from . import ui
 from .core import Build, Failure, Say, System
 
 #: The folders scripts/build reads: a new untracked file in one goes into the build.
@@ -254,10 +255,17 @@ class Source:
         """Builds HEAD with scripts/build into ``folder`` (``H7_DIST``)."""
         self.ensure()
         build = self.describe()
-        say(f"building h7 {build.version} ({short(build.commit)}) from {self.clone}")
+        say(
+            ui.step(
+                f"building h7 {build.version} ({short(build.commit)}) from {self.clone}",
+                f"Building h7 {build.version}",
+                f"{short(build.commit)} from {self.clone}",
+                f"Built h7 {build.version}",
+            )
+        )
         env = dict(self.system.env)
         env["H7_DIST"] = str(folder)
-        code = self.system.stream(self.system.build_command(), self.clone, env, lambda line: say(f"  {line}"))
+        code = self.system.stream(self.system.build_command(), self.clone, env, lambda line: say(ui.live(f"  {line}")))
         if code != 0:
             raise Failure(f"the build failed (exit code {code}); see its output above")
         return build

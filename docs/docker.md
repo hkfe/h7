@@ -49,12 +49,12 @@ docker exec -it h7 h7          # the terminal client, inside the container
 docker logs h7                 # the server's output
 ```
 
-To link a client from outside the container, pair its public key, then
-restart the server so it reads the pairing:
+To link a client from outside the container, pair its public key. The
+running server reads `clients.toml` again when a client links, so the
+pairing counts at once, with no restart:
 
 ```sh
 docker exec h7 h7-server pair laptop <client key hex>
-docker restart h7
 ```
 
 The client then connects to `ws:127.0.0.1:7457` (`H7_ENDPOINT` for the

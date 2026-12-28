@@ -68,6 +68,10 @@ pub fn backend_info(m: &BackendManifest) -> b::BackendInfo {
             .as_ref()
             .map(|i| i.hint.clone())
             .unwrap_or_default(),
+        // The server's config.toml switches fill these in.
+        enabled: None,
+        experimental: None,
+        why: None,
     }
 }
 

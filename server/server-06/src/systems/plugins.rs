@@ -1,6 +1,6 @@
 //! Plan 10's plugin host: one supervised actor per plugin at
-//! `<node>/plugin/<name>`, the plugins service at `svc/plugins`, plugin UI
-//! as replicated view nodes.
+//! `<node>/plugin/<name>`, the plugins service at `svc/plugins`, and the
+//! plugins' UI mounts and accents as ephemeral state tree nodes (spec 9.6).
 //!
 //! The host lists every plugin it can start in the catalog (spec 9.5): its
 //! manifest commands and its settings as Options, kept current on start,
@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_identity::{Level, Limits, Tools, mint};
+use h7_kernel::WorkspaceRef;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
@@ -27,11 +28,15 @@ use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{INDEX_URL, Web};
+use h7_plugins_host::ui::UiSink;
+use h7_plugins_host::workspaces::{NoWorkspaces, WorkspaceFinder};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_host::now_ms;
 use h7_services_host::subscribe::Subscriptions;
 use h7_statetree::derive::Derivers;
+use h7_statetree::replicator::Replicator;
 use h7_svc_catalog::{Catalog, PluginOffer};
+use h7_svc_workspace::WorkspaceBook;
 use h7_warden::Classify;
 use tokio::sync::watch;
 
@@ -44,6 +49,15 @@ use crate::node::Core;
 /// `svc/plugins` -> the `plugins` schema; `plugin/<name>/...` -> the `plugin` schema.
 pub const PLUGINS_CLASSIFY: SchemaClassify =
     SchemaClassify::new(&[Route::Svc("plugins"), Route::Kind("plugin", "plugin")]);
+
+/// The workspace book as the plugin host looks a folder up in it (G6).
+struct BookFinder(Arc<WorkspaceBook>);
+
+impl WorkspaceFinder for BookFinder {
+    fn find(&self, path: &std::path::Path) -> Option<WorkspaceRef> {
+        self.0.handle_for(path)
+    }
+}
 
 /// Lua workers per host (Plan 10's default).
 const WORKERS: usize = 2;
@@ -70,6 +84,8 @@ pub struct PluginsSystem {
     /// Plan 11a's Config has no `[plugins]` table yet: no dev folders (owner question 12).
     dev: Vec<PathBuf>,
     plugin_agents: u32,
+    /// The default plugins installed at start (`Booted::default_plugins`).
+    defaults: &'static [crate::defaults::Embedded],
     /// Fault books, shared by `PluginNotices` and the host.
     books: Books,
     /// Set by `wrap_notices`; attached to the kernel in `start`.
@@ -88,6 +104,7 @@ impl PluginsSystem {
             home: booted.home.clone(),
             dev: Vec::new(),
             plugin_agents: booted.config.limits().plugin_agents,
+            defaults: booted.default_plugins,
             books: Books::default(),
             notices: OnceLock::new(),
             subs,
@@ -154,6 +171,19 @@ impl PluginsSystem {
             .await
             .map_err(|e| ServerError::start("the plugins folder", e))?
             .map_err(|e| ServerError::start("the plugins folder", e))?;
+        // The default plugins this H7 can start, before the host reads the
+        // folder. Never fatal: a failure leaves the plugins as they were.
+        let home = self.home.clone();
+        let h7v = crate::plugin_cmd::this_h7();
+        let defaults = self.defaults;
+        let installed =
+            tokio::task::spawn_blocking(move || crate::defaults::install(&home, defaults, &h7v))
+                .await;
+        match installed {
+            Ok(Ok(done)) => crate::defaults::log(&done),
+            Ok(Err(e)) => tracing::warn!(error = %e, "the default plugins were not installed"),
+            Err(e) => tracing::warn!(error = %e, "the default plugins were not installed"),
+        }
         let rep = ctx.replicator.clone();
         let keys = Keys::embedded()
             .map_err(|e| ServerError::start("the plugin keys", std::io::Error::other(e)))?;
@@ -179,6 +209,11 @@ impl PluginsSystem {
             subs: self.subs.clone(),
             policy: RestartPolicy::plugin(),
             grant_lifetime: GRANT_LIFETIME,
+            workspaces: match self.services.as_ref().and_then(|s| s.workspaces()) {
+                Some(book) => Arc::new(BookFinder(book)),
+                None => Arc::new(NoWorkspaces),
+            },
+            ui: Arc::new(TreeUi(ctx.replicator.clone())),
         };
         let host = PluginHost::start(ctx.kernel, cfg)
             .await
@@ -210,6 +245,28 @@ impl PluginsSystem {
         running.host = None;
         if let Some(feed) = running.feed.take() {
             feed.abort();
+        }
+    }
+}
+
+/// The plugins' UI mounts and accents (spec 9.6) as ephemeral nodes of
+/// the state tree. The host builds each address under the plugin's own,
+/// so a write here never reaches outside `plugin/<name>/ui/**` and
+/// `plugin/<name>/accent/**`.
+struct TreeUi(Replicator);
+
+impl UiSink for TreeUi {
+    fn set(&self, addr: &h7_kernel::Address, props: Vec<(&'static str, h7_statetree::Value)>) {
+        for (prop, value) in props {
+            if let Err(e) = self.0.set_ephemeral(addr, prop, value) {
+                tracing::warn!(%addr, prop, "a plugin UI write was refused: {e}");
+            }
+        }
+    }
+
+    fn remove(&self, addr: &h7_kernel::Address) {
+        if let Err(e) = self.0.remove_ephemeral(addr) {
+            tracing::warn!(%addr, "a plugin UI node was not removed: {e}");
         }
     }
 }

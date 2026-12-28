@@ -10,6 +10,7 @@ use h7_backend_contract::{
 };
 use h7_backend_runtime::{
     CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
+    session::BoxFuture,
 };
 use serde_json::{Value, json};
 
@@ -78,10 +79,15 @@ fn interrupted() -> Vec<BackendEvent> {
 
 impl AcpDriver {
     pub fn new(manifest: &BackendManifest, start: &SessionStart) -> Result<AcpDriver, DriverError> {
-        let program = start.program.clone().ok_or_else(|| DriverError::Setting {
-            name: "program".into(),
-            why: "an ACP agent needs its command".into(),
-        })?;
+        // A preset (gemini, opencode) names its program in `[install]`.
+        let installed = manifest.install.as_ref().map(|i| PathBuf::from(&i.program));
+        let program =
+            (start.program.clone())
+                .or(installed)
+                .ok_or_else(|| DriverError::Setting {
+                    name: "program".into(),
+                    why: "an ACP agent needs its command".into(),
+                })?;
         Ok(AcpDriver {
             start: start.clone(),
             program,
@@ -113,6 +119,34 @@ impl AcpDriver {
             codes::BACKEND_ERROR,
             why,
         ))])
+    }
+
+    /// Sets the session's `model` or `mode` (`category`) to `value`:
+    /// through the agent's config option of that category when it sent
+    /// one (its answer reports every option again), else with the older
+    /// `session/set_model` or `session/set_mode`.
+    fn set_choice(
+        &mut self,
+        rpc: &mut RpcOutbox,
+        session: &str,
+        category: &str,
+        value: &str,
+        tag: &str,
+    ) -> String {
+        let parser = self.lines.handler_mut();
+        if let Some(config) = parser.config_id(category) {
+            let params = json!({"sessionId": session, "configId": config, "value": value});
+            let (id, line) = rpc.request_tagged("session/set_config_option", params, tag);
+            parser.config_option_requested(id);
+            return line;
+        }
+        let (method, key) = if category == "model" {
+            ("session/set_model", "modelId")
+        } else {
+            ("session/set_mode", "modeId")
+        };
+        rpc.request_tagged(method, json!({"sessionId": session, key: value}), tag)
+            .1
     }
 
     fn new_session(&mut self, rpc: &mut RpcOutbox) -> String {
@@ -156,18 +190,28 @@ impl AcpDriver {
             // partial line (see `carry`), so nothing is lost. After
             // `session/new` the parser already took the id from the reply.
             self.lines = Lines::new(AcpParser::new(Some(session_id.clone())));
+            self.lines.handler_mut().knows_session(result);
         }
         self.session_id = Some(session_id.clone());
-        let current = result["modes"]["currentModeId"]
-            .as_str()
-            .unwrap_or("default")
-            .to_owned();
+        // The current mode and model: the config options' when the agent
+        // sends them (they replace the older `modes` and `models`).
+        let options = result["configOptions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let current_of = |category: &str, older: &Value| {
+            options
+                .iter()
+                .find(|o| o["category"] == category)
+                .map_or(older, |o| &o["currentValue"])
+                .as_str()
+                .map(str::to_owned)
+        };
+        let current = current_of("mode", &result["modes"]["currentModeId"])
+            .unwrap_or_else(|| "default".to_owned());
         let started = EventBody::Started {
             session_id: session_id.clone(),
-            model: result["models"]["currentModelId"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
+            model: current_of("model", &result["models"]["currentModelId"]).unwrap_or_default(),
             cwd: self.start.cwd.display().to_string(),
             mode: current.clone(),
             tools: Vec::new(),
@@ -177,20 +221,15 @@ impl AcpDriver {
         let mut reaction = Reaction::events(vec![BackendEvent::main(started)]);
         reaction.events.append(&mut self.held);
         if let Some(model) = self.start.model.clone().filter(|m| m != "default") {
-            let params = json!({"sessionId": session_id, "modelId": model});
-            reaction
-                .lines
-                .push(rpc.request_tagged("session/set_model", params, "model").1);
+            let line = self.set_choice(rpc, &session_id, "model", &model, "model");
+            reaction.lines.push(line);
         }
         match self.start.mode.clone().filter(|m| *m != current) {
             Some(mode) => {
                 // Before any prompt: a turn must not start in another mode.
                 self.phase = Phase::SettingMode;
-                let params = json!({"sessionId": session_id, "modeId": mode});
-                reaction.lines.push(
-                    rpc.request_tagged("session/set_mode", params, "start-mode")
-                        .1,
-                );
+                let line = self.set_choice(rpc, &session_id, "mode", &mode, "start-mode");
+                reaction.lines.push(line);
             }
             None => {
                 self.phase = Phase::Ready;
@@ -413,10 +452,8 @@ impl CliDriver for AcpDriver {
                 let outcome = json!({"outcome": {"outcome": "selected", "optionId": option}});
                 let mut reaction = Reaction::lines(vec![rpc::response(&id, outcome, true)]);
                 if let (true, Some(mode), Some(session)) = (allow, mode, self.session_id.clone()) {
-                    let params = json!({"sessionId": session, "modeId": mode});
-                    reaction
-                        .lines
-                        .push(rpc.request_tagged("session/set_mode", params, "mode").1);
+                    let line = self.set_choice(rpc, &session, "mode", &mode, "mode");
+                    reaction.lines.push(line);
                     reaction
                         .events
                         .push(BackendEvent::main(EventBody::ModeChanged { mode }));
@@ -443,13 +480,7 @@ impl CliDriver for AcpDriver {
                 let session = self.session_id.clone().ok_or(DriverError::Unsupported(
                     "changing the model before the session exists",
                 ))?;
-                let line = rpc
-                    .request_tagged(
-                        "session/set_model",
-                        json!({"sessionId": session, "modelId": model}),
-                        "model",
-                    )
-                    .1;
+                let line = self.set_choice(rpc, &session, "model", &model, "model");
                 Reaction {
                     events: vec![BackendEvent::main(EventBody::ModelChanged { model })],
                     lines: vec![line],
@@ -459,13 +490,7 @@ impl CliDriver for AcpDriver {
                 let session = self.session_id.clone().ok_or(DriverError::Unsupported(
                     "changing the mode before the session exists",
                 ))?;
-                let line = rpc
-                    .request_tagged(
-                        "session/set_mode",
-                        json!({"sessionId": session, "modeId": mode}),
-                        "mode",
-                    )
-                    .1;
+                let line = self.set_choice(rpc, &session, "mode", &mode, "mode");
                 Reaction {
                     events: vec![BackendEvent::main(EventBody::ModeChanged { mode })],
                     lines: vec![line],
@@ -486,6 +511,10 @@ impl CliDriver for AcpDriver {
 }
 
 impl CliBackend for AcpBackend {
+    fn prepare(&self, start: SessionStart) -> BoxFuture<'static, SessionStart> {
+        self.fill_args(start)
+    }
+
     fn driver(&self, start: &SessionStart) -> Result<Box<dyn CliDriver>, DriverError> {
         Ok(Box::new(AcpDriver::new(Backend::manifest(self), start)?))
     }

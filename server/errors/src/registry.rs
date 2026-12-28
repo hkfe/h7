@@ -1176,6 +1176,38 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "look for a loop that calls without waiting; /plugin log {plugin} shows it",
         doc: "The plugin has more requests waiting than any real load makes, so it is asking in a loop.",
     },
+    // Plugin API v2's Net codes (0.5), which the plugin runtime keeps for
+    // 0.5's Net:Request{...}, Get and Post.
+    ErrorSpec {
+        code: Code::new("h7/net_host_denied"),
+        title: "the plugin may not reach this host",
+        next: "add the host to [services] net hosts in plugin.toml",
+        doc: "Net (0.5's request table): the host is not one plugin.toml lists, or a listed bare or wildcard host is a private address.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/net_timeout"),
+        title: "the request got no answer in time",
+        next: "try again, or give a larger TimeoutMs",
+        doc: "Net (0.5's request table): no answer came within TimeoutMs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/net_too_large"),
+        title: "the response body is larger than MaxBytes",
+        next: "ask for a smaller body, or a larger MaxBytes",
+        doc: "Net (0.5's request table): the body was cut at MaxBytes.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/perm_denied"),
+        title: "a secret may not go to this host",
+        next: "list the host in the secret setting's hosts in plugin.toml",
+        doc: "Net (0.5's request table): a Secret header value on its way to a host its setting does not list; nothing was sent.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/json"),
+        title: "the text is not JSON",
+        next: "check what the server sent",
+        doc: "Net's Response:Json (0.5): the body does not parse as JSON.",
+    },
     ErrorSpec {
         code: Code::new("h7/call_failed"),
         title: "Another plugin's exported function failed",
@@ -1331,6 +1363,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A helper call waited too long",
         next: "the helper call was dropped; it runs again on the next request",
         doc: "A helper call (titles, summaries) did not get a slot within [limits] helper_timeout_s.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/limited"),
+        title: "The backend's plan limit is hit",
+        next: "wait until the limit resets, then try again",
+        doc: "The backend's last usage report said its plan limit is hit, so a helper call was refused before any CLI ran. It runs again once the reset time named in the report passes (five hours after the report when none was named).",
     },
     ErrorSpec {
         code: Code::new("h7/backend_helper_failed"),

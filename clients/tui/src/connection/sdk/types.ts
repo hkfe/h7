@@ -17,7 +17,8 @@ import type {
   SendResult,
   ViewEventKind,
   ViewEventResult,
-} from "../../protocol"
+} from "../../model"
+import type { BackendState } from "../port"
 
 /** Live output that is not logged (the thread service's unreliable `delta` remote). */
 export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }
@@ -37,7 +38,10 @@ export type CommandRan = CommandRunResult & { text?: string; action?: "show" | "
 
 export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
-  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  /** backends.list: every backend, whether it is on, and how to turn it on. */
+  backends(): Promise<BackendState[]>
+  /** A thread: `thread` or `chatId` opens one; else a new one in `cwd`, on `backend` (else the first that is on), titled `title`. */
+  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string>; backend?: string; title?: string }): Promise<{ thread: string }>
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
   send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<SendResult | Record<string, never>>
@@ -47,14 +51,30 @@ export interface Ports {
   answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
   interrupt(thread: string): Promise<void>
   queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
+  /** thread.set_model, set_effort or set_mode: from the thread's next turn (or now, where the backend can). */
+  control(thread: string, what: "model" | "effort" | "mode", value: string): Promise<void>
+  /** thread.swap_backend: the thread goes on with another agent; false when it did not move. */
+  swapBackend(thread: string, backend: string): Promise<boolean>
   /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
+  /** secrets.set_plugin: a plugin's secret setting ("" removes it). Write-only. */
+  setSecret(plugin: string, key: string, value: string): Promise<void>
+  /** thread.rename; the server refuses an empty title. */
+  rename(thread: string, title: string): Promise<void>
+  /** thread.pin: pins or unpins. */
+  pin(thread: string, pinned: boolean): Promise<void>
+  /** thread.fork: the new thread's address. */
+  fork(thread: string, title?: string): Promise<string>
+  /** notices.clear for a Notice node; false when it is not one the server clears. */
+  clearNotice(address: string): Promise<boolean>
   /** commands.run; a handled command brings what to show (`text`) and what the window does (`action`). */
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRan>
   /** commands.stop; with ifIdle the server stops only when no thread is busy (else h7/command_threads_busy). */
   stop(ifIdle?: boolean): Promise<void>
+  /** commands.update_ready: the server shows the version as ready (h7 update) until it stops. */
+  updateReady(version: string): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void

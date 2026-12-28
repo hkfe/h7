@@ -1,16 +1,20 @@
 //! `h7-server plugin ...`: the plugin author's commands on this H7's plugin
 //! host (spec 12), with no server running.
 //!
-//!     h7-server plugin check [--json] [--strict] [dir...]
-//!     h7-server plugin pack [dir] [--out <dir>] [--json]
-//!     h7-server plugin publish [dir] --dry-run [--out <dir>]
-//!     h7-server plugin new <name> [--dir <parent>]
+//! ```text
+//! h7-server plugin check [--json] [--strict] [dir...]
+//! h7-server plugin pack [dir] [--out <dir>] [--json]
+//! h7-server plugin publish [dir] --dry-run [--out <dir>]
+//! h7-server plugin new <name> [--dir <parent>]
+//! h7-server plugin test [dir] [--json] [-k <text>]
+//! ```
 //!
 //! `check` is the manifest, layout, lint and docs check of
 //! `h7_plugins_host::manifest::check_dir`, plus whether this H7 can start
 //! the plugin (its plugin API, H7 version and `[services]`). `pack` and
 //! `publish --dry-run` write the registry build exactly as 0.5 did (same
-//! layout rules, same bytes), so published hashes stay valid. Installing,
+//! layout rules, same bytes), so published hashes stay valid. `test` runs
+//! the plugin's specs on the plugin host (`crate::plugin_test`). Installing,
 //! updating and removing are the `plugins` service's (`/plugin` in a
 //! client), not commands here.
 
@@ -28,6 +32,7 @@ pub use new::create;
 pub use pack::{Packed, index_entry, pack_dir};
 
 use crate::error::ServerError;
+use crate::term::Term;
 
 /// The plugin commands' usage lines, also in `args::USAGE`.
 pub const USAGE: &str = "\
@@ -40,7 +45,14 @@ pub const USAGE: &str = "\
   h7-server plugin publish [dir] --dry-run [--out <dir>]
                                          the build and the unsigned index.json CI makes for it
   h7-server plugin new <name> [--dir <parent>]
-                                         a new plugin folder that passes plugin check";
+                                         a new plugin folder that passes plugin check
+  h7-server plugin defaults [--json]     the default plugins this H7 ships, and the ones it
+                                         holds back because it cannot start them
+  h7-server plugin defaults --reset [--home <dir>] [name...]
+                                         install removed defaults again (all without names)
+  h7-server plugin test [dir] [--json] [-k <text>]
+                                         run the plugin's tests/*.spec.luau against a fake H7
+                                         (-k: only the cases whose name contains the text)";
 
 /// The plugin codes, each also in `h7_errors::BUILTIN`.
 pub mod codes {
@@ -73,6 +85,20 @@ pub enum PluginCommand {
         name: String,
         parent: PathBuf,
     },
+    Test {
+        dir: PathBuf,
+        json: bool,
+        filter: Option<String>,
+    },
+    /// The embedded default plugins, and which ones this H7 holds back.
+    Defaults {
+        json: bool,
+    },
+    /// `defaults --reset`: brings removed defaults back.
+    ResetDefaults {
+        home: Option<PathBuf>,
+        names: Vec<String>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +130,10 @@ pub enum PluginCmdError {
     BadName { name: String },
     #[error("{} is there and is not an empty folder", target.display())]
     Taken { target: PathBuf },
+    #[error("{failed} of {total} plugin tests failed")]
+    TestsFailed { failed: usize, total: usize },
+    #[error("the plugin tests cannot run")]
+    Tests(#[from] crate::plugin_test::TestError),
 }
 
 impl PluginCmdError {
@@ -125,9 +155,9 @@ impl PluginCmdError {
 impl Coded for PluginCmdError {
     fn code(&self) -> Code {
         match self {
-            PluginCmdError::CheckFailed { .. } | PluginCmdError::Problems { .. } => {
-                codes::PLUGIN_PROBLEMS
-            }
+            PluginCmdError::CheckFailed { .. }
+            | PluginCmdError::Problems { .. }
+            | PluginCmdError::TestsFailed { .. } => codes::PLUGIN_PROBLEMS,
             _ => codes::PLUGIN_FOLDER,
         }
     }
@@ -149,6 +179,15 @@ impl Coded for PluginCmdError {
                     .into()
             }
             PluginCmdError::BadName { .. } => "pick a name such as my-plugin".into(),
+            PluginCmdError::TestsFailed { .. } => {
+                "fix the failing cases above; -k <name> runs only some of them".into()
+            }
+            PluginCmdError::Tests(crate::plugin_test::TestError::NoSpecs(_)) => {
+                "add tests/<name>.spec.luau; docs/plugins/guide/testing.md shows how".into()
+            }
+            PluginCmdError::Tests(_) => {
+                "run h7-server plugin check on the folder, then try again".into()
+            }
             PluginCmdError::Taken { .. } => "pick another name, or --dir another folder".into(),
             PluginCmdError::Build { .. }
             | PluginCmdError::Read { .. }
@@ -241,9 +280,57 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
             let name = name.ok_or_else(|| usage("plugin new takes a name"))?;
             Ok(PluginCommand::New { name, parent })
         }
-        "test" | "migrate" | "consent" | "dev" | "play" | "tools" | "install" | "update" => Err(
-            usage(format!("plugin {verb} is not in H7 0.6 ({})", gone(verb))),
-        ),
+        "test" => {
+            let (mut dir, mut json, mut filter) = (None, false, None);
+            let mut it = rest.iter();
+            while let Some(w) = it.next() {
+                match w.as_str() {
+                    "--json" => json = true,
+                    "-k" => match it.next() {
+                        Some(k) => filter = Some(k.clone()),
+                        None => return Err(usage("-k needs the text to match")),
+                    },
+                    "--update" => {
+                        return Err(usage(
+                            "plugin test --update is not in H7 0.6: specs have no snapshots",
+                        ));
+                    }
+                    flag if flag.starts_with('-') => {
+                        return Err(usage(format!("plugin test: unknown flag {flag}")));
+                    }
+                    d if dir.is_none() => dir = Some(PathBuf::from(d)),
+                    extra => return Err(usage(format!("unexpected argument {extra}"))),
+                }
+            }
+            let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+            Ok(PluginCommand::Test { dir, json, filter })
+        }
+        "defaults" => match rest {
+            [] => Ok(PluginCommand::Defaults { json: false }),
+            [flag] if flag == "--json" => Ok(PluginCommand::Defaults { json: true }),
+            [flag, more @ ..] if flag == "--reset" => {
+                let mut home = None;
+                let mut names = Vec::new();
+                let mut words = more.iter();
+                while let Some(w) = words.next() {
+                    match w.as_str() {
+                        "--home" => match words.next() {
+                            Some(dir) => home = Some(PathBuf::from(dir)),
+                            None => return Err(usage("--home takes a folder")),
+                        },
+                        flag if flag.starts_with("--") => {
+                            return Err(usage(format!("plugin defaults --reset has no {flag}")));
+                        }
+                        name => names.push(name.to_string()),
+                    }
+                }
+                Ok(PluginCommand::ResetDefaults { home, names })
+            }
+            _ => Err(usage("plugin defaults takes only --json")),
+        },
+        "migrate" | "consent" | "dev" | "play" | "tools" | "install" | "update" => Err(usage(
+            format!("plugin {verb} is not in H7 0.6 ({})", gone(verb)),
+        )),
         other => Err(usage(format!("unknown plugin command {other}"))),
     }
 }
@@ -252,7 +339,7 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
 pub fn gone(verb: &str) -> &'static str {
     match verb {
         "plugin-check" => "use h7-server plugin check",
-        "test" | "plugin-test" => "there is no 0.6 test harness yet; use h7-server plugin check",
+        "plugin-test" => "use h7-server plugin test",
         "migrate" | "plugin-migrate" => {
             "every official plugin is schema 3 already; H7 0.5's h7 plugin migrate ports an old one"
         }
@@ -267,6 +354,8 @@ pub fn gone(verb: &str) -> &'static str {
 /// Runs one `plugin` command.
 pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
     let h7 = this_h7();
+    // Plain text unless stdout is a terminal (see `crate::term`).
+    let t = Term::stdout();
     match cmd {
         PluginCommand::Check { dirs, json, strict } => {
             let checked = check_dirs(&dirs, strict, &h7);
@@ -274,12 +363,14 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 println!("{}", check::to_json(&checked));
             } else {
                 for c in &checked {
-                    c.print();
+                    println!("{}", c.render(&t));
                 }
-                println!(
-                    "note: the Luau type, style and lint stages (luau-analyze, StyLua, selene) \
-                     do not run in H7 0.6"
-                );
+                let luau = "the Luau type, style and lint stages (luau-analyze, StyLua, selene) \
+                            do not run in H7 0.6";
+                if t.rich {
+                    println!();
+                }
+                println!("{}", t.detail(&format!("note: {luau}"), luau));
             }
             let failed = checked.iter().filter(|c| c.failed()).count();
             if failed > 0 {
@@ -307,14 +398,21 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 });
                 println!("{shown}");
             } else {
-                println!(
+                let plain = format!(
                     "{} {}: {} files, sha256 {}",
                     packed.name,
                     packed.version,
                     packed.files.len(),
                     packed.sha256
                 );
-                println!("  wrote {}", path.display());
+                let title = format!("Packed {} {}", packed.name, packed.version);
+                let files = format!("{} files", packed.files.len());
+                println!("{}", t.ok(&plain, &title, &files));
+                if t.rich {
+                    println!("{}", t.detail("", &format!("sha256 {}", packed.sha256)));
+                }
+                let wrote = format!("wrote {}", path.display());
+                println!("{}", t.detail(&format!("  {wrote}"), &wrote));
             }
             Ok(())
         }
@@ -326,21 +424,112 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                     .join(format!("h7-publish-{}-{}", packed.name, packed.version))
             });
             pack::dry_run(&packed, &out)?;
-            println!(
+            let plain = format!(
                 "{} {} (sha256 {}): dry run, nothing was published",
                 packed.name, packed.version, packed.sha256
             );
-            println!("  wrote {}", out.join("index.json").display());
-            println!(
-                "  wrote {}",
-                out.join("builds").join(packed.file_name()).display()
-            );
+            let title = format!("Dry run of {} {}", packed.name, packed.version);
+            println!("{}", t.ok(&plain, &title, "nothing was published"));
+            if t.rich {
+                println!("{}", t.detail("", &format!("sha256 {}", packed.sha256)));
+            }
+            for wrote in [
+                out.join("index.json"),
+                out.join("builds").join(packed.file_name()),
+            ] {
+                let wrote = format!("wrote {}", wrote.display());
+                println!("{}", t.detail(&format!("  {wrote}"), &wrote));
+            }
+            Ok(())
+        }
+        PluginCommand::Defaults { json } => {
+            let rows: Vec<(String, Vec<String>)> = crate::defaults::EMBEDDED
+                .iter()
+                .map(|d| (d.name.to_string(), crate::defaults::held_why(d, &h7)))
+                .collect();
+            if json {
+                let shown: Vec<serde_json::Value> = rows
+                    .iter()
+                    .map(|(name, why)| {
+                        serde_json::json!({ "name": name, "ships": why.is_empty(), "held": why })
+                    })
+                    .collect();
+                println!("{}", serde_json::Value::Array(shown));
+            } else {
+                for (name, why) in &rows {
+                    match why.first() {
+                        None => println!("{}", t.ok(&format!("{name}: ships"), name, "ships")),
+                        Some(first) => {
+                            let held = format!("held: {first}");
+                            println!("{}", t.warn(&format!("{name}: {held}"), name, &held));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        PluginCommand::ResetDefaults { home, names } => {
+            let known: Vec<&str> = crate::defaults::EMBEDDED.iter().map(|d| d.name).collect();
+            if let Some(bad) = names.iter().find(|n| !known.contains(&n.as_str())) {
+                return Err(usage(format!(
+                    "{bad} is not a default plugin of this H7 (h7-server plugin defaults lists them)"
+                )));
+            }
+            let home = crate::boot::resolve_home(home.as_deref());
+            let done = crate::defaults::reset(&home, &names, crate::defaults::EMBEDDED, &h7)
+                .map_err(|e| PluginCmdError::Write {
+                    path: h7_plugins_host::packages::lockfile::plugins_dir(&home),
+                    source: e,
+                })?;
+            for (name, outcome) in &done {
+                let said = crate::defaults::describe(outcome);
+                let plain = format!("{name}: {said}");
+                match outcome {
+                    crate::defaults::Outcome::Held { .. } => {
+                        println!("{}", t.warn(&plain, name, &said))
+                    }
+                    _ => println!("{}", t.ok(&plain, name, &said)),
+                }
+            }
+            let restart = "restart H7 (or /plugin reload <name>) to load what was installed";
+            if t.rich {
+                println!();
+            }
+            println!("{}", t.detail(restart, restart));
             Ok(())
         }
         PluginCommand::New { name, parent } => {
             let dir = create(&name, &parent)?;
-            println!("created {}", dir.display());
-            println!("next: h7-server plugin check {}", dir.display());
+            let created = format!("created {}", dir.display());
+            println!(
+                "{}",
+                t.ok(&created, &format!("Created {}", dir.display()), "")
+            );
+            let check = format!("h7-server plugin check {}", dir.display());
+            if t.rich {
+                println!();
+            }
+            println!("{}", t.next(&format!("next: {check}"), "Next: ", &check));
+            Ok(())
+        }
+        PluginCommand::Test { dir, json, filter } => {
+            let report =
+                crate::plugin_test::run(&dir, filter.as_deref()).map_err(PluginCmdError::Tests)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&report).unwrap_or_else(|_| "{}".into())
+                );
+            } else {
+                print!("{}", report.render(&t));
+            }
+            if report.failed > 0 {
+                return Err(PluginCmdError::TestsFailed {
+                    failed: report.failed,
+                    total: report.tests.len(),
+                }
+                .into());
+            }
             Ok(())
         }
     }

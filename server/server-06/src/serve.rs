@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use h7_gateway::GatewayConfig;
-use h7_gateway::admit::ClientAdmission;
+use h7_gateway::admit::LiveAdmission;
 use h7_gateway::gateway::{Gateway, GatewayDeps};
 use h7_gateway::grants::{ClientGrants, client_limits, gateway_limits};
 use h7_gateway::kinds::{TreeKinds, node_types};
@@ -35,6 +35,7 @@ use crate::error::ServerError;
 use crate::import05;
 use crate::node::Core;
 use crate::stop::StopSwitch;
+use crate::systems::debug::DebugHub;
 use crate::systems::{self, ChainClassify, System, SystemCtx};
 
 pub mod ws;
@@ -211,6 +212,8 @@ pub struct Server {
     home: PathBuf,
     /// The provider probes still running; aborted by `stop`.
     probes: Vec<JoinHandle<()>>,
+    /// `h7 debug`'s tap: the wire tells it what each client link does.
+    debug: Arc<DebugHub>,
     /// Flipped by the commands service's `stop` call.
     stop_switch: StopSwitch,
 }
@@ -229,7 +232,7 @@ impl Server {
         listen: Vec<String>,
         public: bool,
     ) -> Result<Server, ServerError> {
-        let (systems, services) = systems::with_services(&booted);
+        let (systems, services, debug) = systems::with_services(&booted);
         let stop_switch = booted.stop.clone();
         // The store and its lock first; systems' parts see the open store (decision 8).
         let core = Core::open(&booted, |at, parts| {
@@ -265,6 +268,7 @@ impl Server {
             catalog: services.catalog(),
             home: core.home.clone(),
             probes: Vec::new(),
+            debug,
             stop_switch,
         };
         drop(services);
@@ -315,10 +319,6 @@ impl Server {
     ) -> Result<(), ServerError> {
         let core = ctx.core;
         let owner = core.name.owner.clone();
-        let admission = Arc::new(
-            ClientAdmission::load(&core.home.join(crate::pair::FILE))
-                .map_err(|e| ServerError::start("clients.toml", e))?,
-        );
         let config =
             GatewayConfig::new(&core.node).map_err(|e| ServerError::start("the gateway", e))?;
         let (gw_address, ttl) = (config.address.clone(), config.client_grant_ttl);
@@ -329,7 +329,16 @@ impl Server {
             client_limits(&owner, fallback),
             ttl,
         ));
-        admission.install_templates(&grants, &owner, &core.node);
+        // Read again at each link: pairings count without a restart.
+        let admission = Arc::new(
+            LiveAdmission::load(
+                &core.home.join(crate::pair::FILE),
+                grants.clone(),
+                &owner,
+                &core.node,
+            )
+            .map_err(|e| ServerError::start("clients.toml", e))?,
+        );
         let clients = Arc::new(ToClients::new());
         let gateway = Gateway::new(GatewayDeps {
             config,
@@ -384,16 +393,24 @@ impl Server {
         // A client's link went down: end its gateway session, so its next
         // attach (on a new connection) starts a fresh one.
         let gone = gateway.clone();
+        let hub = Arc::downgrade(&self.debug);
         node_cfg.on_link_down = Some(Arc::new(move |p: &Peer| {
             if p.kind == PeerKind::Client {
                 gone.client_gone(&p.addr);
             }
+            if let Some(hub) = hub.upgrade() {
+                hub.link_down(p);
+            }
         }));
+        // `h7 debug`: what each link does, built only while a tap reads.
+        node_cfg.on_link_up = Some(self.debug.link_up());
+        node_cfg.tap = Some(self.debug.peer_tap());
         let max = node_cfg.wire.max_frame;
         let wire = WireNode::new(node_cfg, to_gateway);
         wire.add_transport(Arc::new(PipeTransport::new(max)));
         wire.add_transport(Arc::new(ws::OriginWs::new(admission, max).public(public)));
         clients.set_node(wire.clone());
+        self.debug.set_wire(Some(wire.clone()));
         self.wire = Some(wire.clone());
         let listen = if listen.is_empty() {
             default_endpoints(&core.home)
@@ -421,8 +438,23 @@ impl Server {
     /// [`crate::offers`]). `serve` passes the build's backends; tests pass
     /// fakes. Without a catalog this does nothing.
     pub fn offer_providers(&mut self, engines: Vec<Arc<dyn EngineFactory>>) {
+        self.offer_switched(engines, None);
+    }
+
+    /// [`Server::offer_providers`], but a backend `switches` leaves off
+    /// (`[backends.<id>] enabled`) is offered disabled and never started.
+    pub fn offer_switched(
+        &mut self,
+        engines: Vec<Arc<dyn EngineFactory>>,
+        switches: Option<crate::backend_switch::Switches>,
+    ) {
         if let Some(catalog) = &self.catalog {
-            let tasks = crate::offers::offer_all(catalog.clone(), engines, self.home.clone());
+            let tasks = crate::offers::offer_switched(
+                catalog.clone(),
+                engines,
+                self.home.clone(),
+                switches,
+            );
             self.probes.extend(tasks);
         }
     }
@@ -535,8 +567,11 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result
     let served = runtime.block_on(async move {
         let vault = crate::systems::threads::vault(&home)?;
         let mut server = Server::start_with(booted, listen, public).await?;
-        match crate::systems::threads::engines(Arc::new(vault)) {
-            Ok(engines) => server.offer_providers(engines),
+        match crate::systems::threads::engines(Arc::new(vault), Some(&home)) {
+            Ok(engines) => {
+                let switches = crate::backend_switch::Switches::read(&home);
+                server.offer_switched(engines, Some(switches));
+            }
             Err(e) => tracing::warn!("the providers are not offered: {e}"),
         }
         for ep in &server.endpoints {

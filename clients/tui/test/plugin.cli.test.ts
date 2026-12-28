@@ -164,8 +164,8 @@ test("a refused /plugin, a server without it and no server at all exit 1 and say
   }
 })
 
-test("0.5's authoring commands say they are not in H7 0.6.0; help prints the usage", async () => {
-  for (const verb of ["reset-defaults", "new", "check", "tools", "dev", "play", "pack", "publish", "consent"]) {
+test("0.5 commands H7 0.6.0 lacks say what replaces them; help prints the usage", async () => {
+  for (const verb of ["tools", "dev", "play", "consent", "migrate"]) {
     const { err, deps } = io()
     let opened = false
     const open = async () => {
@@ -174,6 +174,7 @@ test("0.5's authoring commands say they are not in H7 0.6.0; help prints the usa
     }
     expect(await runPlugin([verb, "x"], { H7_HOME: "/h" }, { ...deps, open })).toBe(1)
     expect(err).toEqual([notIn06(verb)])
+    expect(err[0]).toContain("not in H7 0.6.0: ")
     expect(opened).toBe(false)
   }
   for (const argv of [[], ["help"], ["--help"]]) {
@@ -210,4 +211,32 @@ test("plugin test says how to point at h7-server when it cannot run it", async (
   }
   expect(await runPlugin(["test"], { H7_HOME: "/h", H7_SERVER: "/nowhere/h7-server" }, { ...deps, run })).toBe(1)
   expect(err.join("\n")).toContain("set H7_SERVER")
+})
+
+test("the authoring commands run h7-server plugin on this terminal, and reset-defaults runs defaults --reset", async () => {
+  const rows: [string[], string[]][] = [
+    [["new", "hello", "--dir", "p"], ["plugin", "new", "hello", "--dir", "p"]],
+    [["check", "a", "b"], ["plugin", "check", "a", "b"]],
+    [["pack", "a", "--out", "o"], ["plugin", "pack", "a", "--out", "o"]],
+    [["publish", "a", "--dry-run"], ["plugin", "publish", "a", "--dry-run"]],
+    [["defaults", "--json"], ["plugin", "defaults", "--json"]],
+    [["reset-defaults", "motion"], ["plugin", "defaults", "--reset", "motion"]],
+  ]
+  for (const [argv, want] of rows) {
+    const { deps } = io()
+    const runs: [string, string[]][] = []
+    let opened = false
+    const open = async () => {
+      opened = true
+      return fakeLink({}).link
+    }
+    const run = (program: string, args: string[]) => {
+      runs.push([program, args])
+      return 3
+    }
+    const env = { H7_HOME: "/h", H7_SERVER: "/bin/h7-server" }
+    expect(await runPlugin(argv, env, { ...deps, open, run })).toBe(3)
+    expect(runs).toEqual([["/bin/h7-server", want]])
+    expect(opened).toBe(false)
+  }
 })

@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -338,7 +339,31 @@ def load_ref(root: Path, ref: str, rel: str = "apis") -> Api | None:
                 target = out.joinpath(*parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(tar.extractfile(member).read())
+        _docs_sources(root, ref, out, rel)
         return gen.load(out / rel)
+
+
+def _docs_sources(root: Path, ref: str, out: Path, rel: str) -> None:
+    """The `docs` files the services at ref name, from ref too: they live
+    outside apis/ (a docs-only source). One that is not there stays
+    missing, and gen.load says so."""
+    for toml in sorted((out / rel).glob("*/service.toml")):
+        try:
+            source = tomllib.loads(toml.read_text(encoding="utf-8")).get("docs")
+        except tomllib.TOMLDecodeError:
+            continue
+        if not isinstance(source, str):
+            continue
+        parts = Path(source).parts
+        if not parts or ".." in parts or Path(source).is_absolute():
+            continue
+        try:
+            data = _git(root, "show", f"{ref}:{Path(source).as_posix()}")
+        except RefError:
+            continue
+        target = out.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
 
 
 def main(argv: list[str]) -> int:
