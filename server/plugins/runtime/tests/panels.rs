@@ -136,6 +136,7 @@ fn set_panel_sends_a_listed_screen_mount_with_every_kind_built() {
                 ..node(5, "b", UiComponent::Button)
             },
         ],
+        problem: String::new(),
     };
     assert_eq!(got, vec![("status".to_string(), Some(want))]);
 }

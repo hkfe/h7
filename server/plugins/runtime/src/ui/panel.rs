@@ -125,6 +125,7 @@ fn mount_of(p: &PanelOut) -> MountOut {
         target: String::new(),
         at: 0,
         nodes,
+        problem: String::new(),
     }
 }
 
