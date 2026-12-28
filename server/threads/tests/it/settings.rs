@@ -263,7 +263,7 @@ async fn swap(
 /// Writes what a session records of one exchange.
 async fn exchange(r: &Rig, t: &Address, user: &str, agent: &str) {
     use bytes::Bytes;
-    use h7_kernel::store::{ActorStore, NewEntry};
+    use h7_kernel::store::NewEntry;
     let entries = [
         (
             stored::USER_MESSAGE,

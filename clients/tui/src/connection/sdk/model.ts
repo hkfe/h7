@@ -105,16 +105,19 @@ export function limitsWaiting(node: ReplicaNode): number {
 
 export function agentInfo(node: ReplicaNode, n: number): Agent {
   const p = node.props
+  const action = text(p.get("action"))
   return {
     id: node.address.split("/").at(-1) ?? node.address,
     n,
     name: text(p.get("name")) || "agent",
     kind: "agent",
     state: agentState(text(p.get("status"))),
-    started_at: 0,
-    tools: 0,
+    // When it started (tree 1.5); 0 from an older server.
+    started_at: count(p.get("started_ms")) ?? 0,
+    tools: count(p.get("tools")) ?? 0,
     tokens: num(p.get("tokens")),
     todos: [],
+    ...(action ? { action } : {}),
   }
 }
 

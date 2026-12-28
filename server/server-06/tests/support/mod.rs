@@ -167,6 +167,37 @@ pub async fn paired_server_installing(
     let mut booted = boot(home.path(), false).unwrap();
     // The tests' plugins are their own: no default plugins unless asked.
     booted.default_plugins = defaults;
+    start_paired(home, booted, key).await
+}
+
+/// A home with the local owner's window paired as the TUI pairs it (every
+/// tool, I0) and a server whose threads run on `engines` (fakes: no CLI
+/// starts), that window linked and attached.
+pub async fn paired_server_on(
+    seed: u8,
+    engines: Vec<Arc<dyn h7_threads::host::EngineFactory>>,
+) -> (tempfile::TempDir, Server, Client) {
+    let home = tempfile::tempdir().unwrap();
+    let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
+    let pairing = Pairing::new(
+        "tui-1",
+        &key.public().to_hex(),
+        Some("*,logs:read,server:stop"),
+        Some("I0"),
+    )
+    .unwrap();
+    pair(home.path(), &pairing).unwrap();
+    let mut booted = boot(home.path(), false).unwrap();
+    booted.default_plugins = &[];
+    booted.engines = Some(engines);
+    start_paired(home, booted, key).await
+}
+
+async fn start_paired(
+    home: tempfile::TempDir,
+    booted: h7_server_06::boot::Booted,
+    key: Keypair,
+) -> (tempfile::TempDir, Server, Client) {
     let server = Server::start(booted, vec![endpoint(home.path())])
         .await
         .unwrap();

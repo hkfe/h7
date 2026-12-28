@@ -1,7 +1,7 @@
 // A running subagent's live card under its Task row (0.5's agents plugin
-// card, built in on 0.6): who, for how long, and what it spent.
+// card, built in on 0.6): who, for how long, what it does and what it spent.
 import type { Scene } from "../scene"
-import { ASK, THREAD } from "../world"
+import { ASK, BASE, THREAD } from "../world"
 
 export default {
   name: "agents-card",
@@ -17,7 +17,10 @@ export default {
     s.set(`${THREAD}/agent/toolu_1`, "Agent", "name", "audit the token checks")
     s.set(`${THREAD}/agent/toolu_1`, "Agent", "status", "running")
     s.set(`${THREAD}/agent/toolu_1`, "Agent", "tokens", 4100n)
+    s.set(`${THREAD}/agent/toolu_1`, "Agent", "action", "Read src/auth/token.ts")
+    s.set(`${THREAD}/agent/toolu_1`, "Agent", "tools", 12n)
+    s.set(`${THREAD}/agent/toolu_1`, "Agent", "started_ms", BigInt(BASE - 65_000))
     await s.until(() => s.app.transcript.items.some((i) => i.kind === "tool"), "the Task row")
-    await s.until(() => s.app.agents.get("toolu_1")?.tokens === 4100, "the agent")
+    await s.until(() => s.app.agents.get("toolu_1")?.tools === 12, "the agent")
   },
 } satisfies Scene
