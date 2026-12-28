@@ -341,7 +341,7 @@ impl ThreadActor {
         self.log_queue(ctx, queue.clone()).await?;
         let reply = self.send_say(ctx, say, cause).await?;
         if let ThreadReply::Failed { code, message } = &reply {
-            self.notice(*code, message.clone());
+            self.notice(code, message.clone());
             queue.put_back(item);
             self.log_queue(ctx, queue).await?;
         }
