@@ -4,7 +4,10 @@
 -- net.toml), whose Request takes a Secret as a header value. The hosts a
 -- plugin reaches are its [services] net hosts: a bare host or an origin's
 -- host by name, and a wildcard *.example.com the names under it (never a
--- private address). For plugins this declaration replaces the generated
+-- private address). A request follows up to 5 redirects, as on 0.5: each
+-- hop must be one of those hosts and passes the private-address rule, and
+-- a hop to another origin drops the Authorization, Cookie and Secret
+-- headers. For plugins this declaration replaces the generated
 -- one (h7-services-gen's luau/Net.d.luau); tests/types.rs keeps the two
 -- in step.
 
@@ -41,8 +44,7 @@ export type NetResponse = {
 	--- Names are lowercase; a repeated header's values are joined with ", ".
 	Headers: { [string]: string },
 	Body: string,
-	--- The URL asked for (the net service follows no redirect: a 3xx is
-	--- a response).
+	--- The URL that answered, after redirects.
 	Url: string,
 	--- The body parsed as JSON, or nil and h7/json.
 	Json: (self: NetResponse) -> (any, H7Error?),
@@ -56,8 +58,10 @@ declare extern type Net with
 	--- @tool net:request
 	--- @since 2.0
 	function Request(self, req: NetRequestTable): Future<NetResponse>
-	--- Sends one HTTP request; the body is cut at max_bytes (default 8
-	--- MiB, at most 32 MiB). A Secret header value goes out by name: the net
+	--- Sends one HTTP request, following up to 5 redirects (each hop
+	--- checked like the first; another origin drops Authorization, Cookie
+	--- and Secret headers); the body is cut at max_bytes (default 8 MiB,
+	--- at most 32 MiB). A Secret header value goes out by name: the net
 	--- service puts in the value, for this plugin only, and marks the
 	--- header sensitive.
 	--- Errors: h7/net_host_not_allowed, h7/net_private_address,

@@ -1,0 +1,10 @@
+schema = 3
+name = "act"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[services]
+thread = { version = "^1" }
+[load]
+eager = true

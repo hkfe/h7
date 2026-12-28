@@ -40,6 +40,7 @@ use crate::manifest::{Manifest, code_dir};
 use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
 use crate::settings::{self, SettingsBook};
 use crate::ui::{UiChange, UiSink, UiWriter};
+use crate::workspaces::{WorkspaceFinder, WorkspaceGrants};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -73,6 +74,9 @@ pub struct PluginSpec {
     pub manifest: Manifest,
     pub origin: Origin,
     pub tier: &'static str,
+    /// The person let it change files in their workspaces when they
+    /// installed it (G6). Every plugin reads them.
+    pub write: bool,
 }
 
 /// What every plugin actor of a node shares: the plugin host's state.
@@ -90,6 +94,8 @@ pub struct Shared {
     pub about: About,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// The node's workspaces, for calls that need one (G6).
+    pub workspaces: Arc<dyn WorkspaceFinder>,
     /// Where the plugins' UI mounts and accents go (spec 9.6).
     pub ui: Arc<dyn UiSink>,
     /// `<home>/secrets.toml`, where the plugins' secret settings are
@@ -428,6 +434,15 @@ impl PluginActor {
 
         let pending: Pending = Arc::default();
         let answers: Answers = Arc::default();
+        let s = &self.shared;
+        let grants = WorkspaceGrants::new(
+            Arc::clone(&s.key),
+            &s.owner,
+            uses.clone(),
+            s.plugin_agents,
+            s.grant_lifetime,
+            spec.write,
+        );
         let pump = Pump::start(PumpParts {
             ctx: ctx.clone(),
             rx,
@@ -437,6 +452,8 @@ impl PluginActor {
             books: self.shared.books.clone(),
             name: self.name.clone(),
             inc: self.inc,
+            workspaces: Arc::clone(&self.shared.workspaces),
+            grants: Arc::new(grants),
             ui: 0,
         });
         self.live = Some(Live {

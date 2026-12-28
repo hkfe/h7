@@ -25,6 +25,10 @@ pub struct Ask {
     pub tools: Vec<String>,
     /// The dependencies installed with it, as `name version (tier)`.
     pub dependencies: Vec<String>,
+    /// The plugins of this install that would change files in the
+    /// person's workspaces (G6); every plugin reads them. Saying install
+    /// lets them, and the lock records it until the person takes it back.
+    pub writes: Vec<String>,
 }
 
 impl Ask {
@@ -41,6 +45,16 @@ impl Ask {
                 " It also installs: {}.",
                 self.dependencies.join(", ")
             ));
+        }
+        match self.writes.as_slice() {
+            [] => {}
+            [one] if *one == self.name => {
+                q.push_str(" It may change files in your workspaces.");
+            }
+            many => q.push_str(&format!(
+                " These may change files in your workspaces: {}.",
+                many.join(", ")
+            )),
         }
         q
     }

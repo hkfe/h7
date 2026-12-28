@@ -32,7 +32,7 @@ use h7_services_api::pb::common::{Call, Event, call::Target};
 use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest,
-    ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
+    ReadOnlyRequest, ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
@@ -531,7 +531,7 @@ impl PluginsServiceActor {
                     .map_err(|e| coded(&e))
             })),
             "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
-            "reload" | "install" | "update" | "remove" => self
+            "reload" | "install" | "update" | "remove" | "read_only" => self
                 .spawn_call(ctx, &letter, method.as_str(), args)
                 .err()
                 .map(Err),
@@ -566,6 +566,7 @@ impl PluginsServiceActor {
                 "reload" => reload(&host, &args).await,
                 "install" => install(&ctx, &state, &host, &args).await,
                 "update" => update(&ctx, &state, &host, &args).await,
+                "read_only" => read_only(&host, &args).await,
                 _ => remove(&host, &args).await,
             };
             answer(&ctx, from, id, result).await;
@@ -580,6 +581,13 @@ fn reply_body(result: Result<Vec<u8>, ServiceError>) -> Body {
 
 async fn reload(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
     let r: ReloadRequest = decode(args)?;
+    host.reload(&r.name).await.map_err(|e| coded(&e))?;
+    Ok(Vec::new())
+}
+
+async fn read_only(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: ReadOnlyRequest = decode(args)?;
+    host.take_write(&r.name).await.map_err(|e| coded(&e))?;
     host.reload(&r.name).await.map_err(|e| coded(&e))?;
     Ok(Vec::new())
 }
