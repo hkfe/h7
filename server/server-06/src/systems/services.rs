@@ -42,6 +42,7 @@ use super::helpers::{HELPER_SLOTS, PlanLimits, QueuedHelper, helper_askers};
 use super::{System, SystemCtx, Tee, unknown};
 use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
+use h7_svc_usage::PluginLedger;
 
 /// Seconds a service grant lives. It is minted at every start, so a restart renews it.
 const GRANT_TTL_S: u64 = 10 * 365 * 24 * 3600;
@@ -343,7 +344,11 @@ impl ServicesSystem {
                     helper_askers(vault, at.home.to_path_buf())?,
                     shared.budgets.clone(),
                 )
-                .with_plan_limits(plan_limits);
+                .with_plan_limits(plan_limits)
+                .with_ledger(Arc::new(
+                    PluginLedger::new(store.clone(), &at.node)
+                        .map_err(|e| ServerError::start("the plugin usage ledger", e))?,
+                ));
                 (
                     Arc::new(GrantTokens(shared.budgets.clone())),
                     Some(Arc::new(helper)),

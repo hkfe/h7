@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use h7_backend_runtime::BoxFuture;
 use h7_backend_runtime::helper::{HelperAnswer, HelperAsk, HelperError, HelperUsage};
+use h7_identity::Level;
 use h7_kernel::Address;
 use h7_server_06::systems::helpers::{Asker, DEFAULT_MAX_TOKENS, PlanLimits, QueuedHelper};
 use h7_server_06::systems::services::GrantTokens;
@@ -25,6 +26,7 @@ use h7_services_host::{CallCtx, Hosted, now_ms};
 use h7_store::log::NewEntry;
 use h7_store::store::Store;
 use h7_svc_backends::{Backends, StaticCatalog};
+use h7_svc_usage::PluginLedger;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::limits::HelperQueue;
 use prost::Message;
@@ -100,6 +102,7 @@ struct World {
     backends: Backends,
     usage: h7_svc_usage::Usage,
     ctx: CallCtx,
+    plugin: CallCtx,
     _env: TestEnv,
 }
 
@@ -111,11 +114,17 @@ fn world(asker: Arc<FakeAsker>, queue: HelperQueue) -> World {
     askers.insert("claude".into(), asker);
     let store = env.store();
     let limits = PlanLimits::new(store.clone());
-    let helper =
-        QueuedHelper::new(queue.clone(), askers, budgets.clone()).with_plan_limits(limits.clone());
+    let ledger = PluginLedger::new(store.clone(), &env.node).unwrap();
+    let helper = QueuedHelper::new(queue.clone(), askers, budgets.clone())
+        .with_plan_limits(limits.clone())
+        .with_ledger(Arc::new(ledger));
     let backends = Backends::new(catalog(), Some(Arc::new(helper)));
     let usage = h7_svc_usage::Usage::new(store.clone(), Arc::new(GrantTokens(budgets)));
     let ctx = env.i1(&["backends:complete", "usage:read"]);
+    let plugin = env.ctx(
+        "plugin/autotitle",
+        env.limits(Level::I1, &["backends:complete"], false),
+    );
     World {
         store,
         limits,
@@ -123,6 +132,7 @@ fn world(asker: Arc<FakeAsker>, queue: HelperQueue) -> World {
         backends,
         usage,
         ctx,
+        plugin,
         _env: env,
     }
 }
@@ -145,11 +155,15 @@ async fn complete(
     w: &World,
     req: &b::CompleteRequest,
 ) -> Result<b::CompleteReply, h7_services_api::rt::ServiceError> {
-    let out = unary(
-        w.backends
-            .dispatch(&w.ctx, "complete", &req.encode_to_vec()),
-    )
-    .await?;
+    complete_as(w, &w.ctx, req).await
+}
+
+async fn complete_as(
+    w: &World,
+    ctx: &CallCtx,
+    req: &b::CompleteRequest,
+) -> Result<b::CompleteReply, h7_services_api::rt::ServiceError> {
+    let out = unary(w.backends.dispatch(ctx, "complete", &req.encode_to_vec())).await?;
     Ok(b::CompleteReply::decode(out.as_slice()).unwrap())
 }
 
@@ -336,5 +350,57 @@ fn a_hit_limit_holds_until_its_reset_or_five_hours_after_the_report() {
         limits.limited_until("codex", 0),
         None,
         "no report, no limit"
+    );
+}
+
+/// `usage.plugins` as `(plugin, model, calls, input, output)`, days summed.
+async fn plugin_rows(w: &World) -> Vec<(String, String, u32, u64, u64)> {
+    let args = u::PluginsRequest { since_day: None }.encode_to_vec();
+    let reply = unary(w.usage.dispatch(&w.ctx, "plugins", &args))
+        .await
+        .unwrap();
+    let mut out: Vec<(String, String, u32, u64, u64)> = Vec::new();
+    for r in u::PluginsReply::decode(reply.as_slice()).unwrap().rows {
+        match out.iter_mut().find(|o| o.0 == r.plugin && o.1 == r.model) {
+            Some(o) => {
+                o.2 += r.calls;
+                o.3 += r.input_tokens;
+                o.4 += r.output_tokens;
+            }
+            None => out.push((r.plugin, r.model, r.calls, r.input_tokens, r.output_tokens)),
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugins_calls_are_booked_under_its_name_and_a_threads_are_not() {
+    let w = world(fake_asker(Says::Answer("A title", used(10, 5))), queue());
+    complete_as(&w, &w.plugin, &ask(None, None)).await.unwrap();
+    complete_as(&w, &w.plugin, &ask(None, Some("opus")))
+        .await
+        .unwrap();
+    complete(&w, &ask(None, None)).await.unwrap();
+    let mut rows = plugin_rows(&w).await;
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            ("autotitle".into(), "opus".into(), 1, 10, 5),
+            ("autotitle".into(), "small-1".into(), 1, 10, 5),
+        ],
+        "the model asked for when the CLI names none; the thread's call is not a plugin's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_call_that_used_tokens_is_booked_too() {
+    let w = world(fake_asker(Says::Fail(used(4, 0))), queue());
+    complete_as(&w, &w.plugin, &ask(None, None))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        plugin_rows(&w).await,
+        vec![("autotitle".into(), "small-1".into(), 1, 4, 0)]
     );
 }
