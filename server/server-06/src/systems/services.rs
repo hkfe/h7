@@ -376,7 +376,7 @@ impl ServicesSystem {
                     subs: Arc::downgrade(&subs),
                     config: config_at,
                 }),
-                Some(hook),
+                Some(hook.clone()),
             )
             .map_err(|e| ServerError::start("the catalog", e))?,
         );
@@ -459,7 +459,11 @@ impl ServicesSystem {
                 h7_svc_activity::DiscordSink::start_h7(),
             ))),
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
-            Arc::new(h7_svc_history::History::new(vec![history])),
+            Arc::new(
+                h7_svc_history::History::new(vec![history]).with_opener(Arc::new(
+                    crate::open_chat::StoredChats::new(store.clone(), claude_dir(), hook),
+                )),
+            ),
             Arc::new(h7_svc_usage::Usage::new(store, budget_reader)),
             Arc::new(h7_svc_backends::Backends::new(Arc::new(backends), helper)),
             catalog.clone(),

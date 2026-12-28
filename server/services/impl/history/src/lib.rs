@@ -9,12 +9,15 @@
 //! Below I0 (`list` and `usage` are open to I1) a caller sees only the
 //! chats that ran in its own folder: `list` asks about the workspace when
 //! no `cwd` is named and drops every chat the source did not mark `here`.
+//!
+//! `open` makes a thread of a stored chat through the [`ChatOpener`] port.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use h7_identity::Level;
+use h7_identity::{Level, Limits};
+use h7_kernel::Address;
 use h7_services_api::errors::HistoryError;
 use h7_services_api::history::{self, HistoryService};
 use h7_services_api::pb::history as h;
@@ -83,9 +86,29 @@ pub trait HistorySource: Send + Sync + 'static {
     fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError>;
 }
 
+/// A stored chat to open as a thread (`history.open`).
+#[derive(Clone, Debug)]
+pub struct OpenChat {
+    /// The chat, as its source listed it.
+    pub chat: h::HistoryChat,
+    /// Its folder, which exists.
+    pub cwd: PathBuf,
+    /// This node.
+    pub node: Address,
+    /// The caller's limits: the thread's are never wider.
+    pub limits: Limits,
+}
+
+/// Makes a thread of a stored chat, or finds the one it made before. The
+/// server has the thread store; this crate does not.
+pub trait ChatOpener: Send + Sync + 'static {
+    fn open(&self, chat: OpenChat) -> rt::BoxFuture<'_, Result<Address, SourceError>>;
+}
+
 /// The `history` service over its sources, one per backend.
 pub struct History {
     sources: Vec<Source>,
+    opener: Option<Arc<dyn ChatOpener>>,
 }
 
 /// A source and the slots its calls take.
@@ -105,7 +128,15 @@ impl History {
                     slots: Arc::new(Semaphore::new(SOURCE_CALLS)),
                 })
                 .collect(),
+            opener: None,
         }
+    }
+
+    /// With what `open` makes threads with; without it `open` fails.
+    #[must_use]
+    pub fn with_opener(mut self, opener: Arc<dyn ChatOpener>) -> History {
+        self.opener = Some(opener);
+        self
     }
 
     fn source(&self, backend: &str) -> Result<Source, HistoryError> {
@@ -257,6 +288,51 @@ impl HistoryService<CallCtx> for History {
                 entries.drain(..entries.len() - keep);
             }
             Ok(h::ReadReply { entries })
+        })
+    }
+
+    fn open<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: h::OpenRequest,
+    ) -> rt::BoxFuture<'a, Result<h::OpenReply, HistoryError>> {
+        Box::pin(async move {
+            let source = self.source(&req.backend)?;
+            let failed = |why: String| HistoryError::HistoryFailed {
+                why: format!("{}: {why}", req.backend),
+            };
+            let Some(opener) = &self.opener else {
+                return Err(failed("this server opens no stored chats".into()));
+            };
+            // Only a chat the source lists: the id never names a file.
+            let chat = blocking(source, |s| s.list(None))
+                .await?
+                .into_iter()
+                .find(|c| c.id == req.id)
+                .ok_or_else(|| HistoryError::HistoryNotFound { id: req.id.clone() })?;
+            let named = chat.cwd.clone().unwrap_or_default();
+            let gone = || HistoryError::HistoryNoFolder {
+                id: req.id.clone(),
+                cwd: named.clone(),
+            };
+            if named.is_empty() || !Path::new(&named).is_dir() {
+                return Err(gone());
+            }
+            let cwd = ctx
+                .resolve_one(&named, false)
+                .map_err(HistoryError::Other)?;
+            let thread = opener
+                .open(OpenChat {
+                    chat,
+                    cwd,
+                    node: ctx.node(),
+                    limits: ctx.limits().clone(),
+                })
+                .await
+                .map_err(|e| failed(e.why))?;
+            Ok(h::OpenReply {
+                thread: thread.to_string(),
+            })
         })
     }
 
