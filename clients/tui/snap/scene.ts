@@ -4,7 +4,7 @@
 import type { Prop } from "@h7/client"
 import type { Key } from "../src/input/key"
 import type { LimitsEvent } from "../src/connection/port"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import type { App } from "../src/state/app"
 import type { Mask } from "./grid"
 

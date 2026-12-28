@@ -2033,6 +2033,7 @@ body = 4
 headers = 3
 max_bytes = 6
 method = 1
+secret_headers = 7
 timeout_ms = 5
 url = 2
 
@@ -2043,8 +2044,23 @@ body = "bytes?"
 headers = "list<Header>"
 max_bytes = "u64?"
 method = "string"
+secret_headers = "list<SecretHeader>"
 timeout_ms = "u32?"
 url = "string"
+
+[messages."h7.svc.net.SecretHeader".live]
+after = 4
+before = 3
+key = 2
+name = 1
+
+[messages."h7.svc.net.SecretHeader".retired]
+
+[messages."h7.svc.net.SecretHeader".types]
+after = "string"
+before = "string"
+key = "string"
+name = "string"
 
 [messages."h7.svc.notices.ClearReply".live]
 cleared = 1
@@ -3369,6 +3385,7 @@ backend = 2
 background = 11
 chain = 12
 cwd = 4
+fork_session = 14
 forked_from = 7
 from_seq = 8
 kind = 9
@@ -3386,6 +3403,7 @@ backend = "string"
 background = "bool?"
 chain = "list<bytes>"
 cwd = "string"
+fork_session = "string?"
 forked_from = "address?"
 from_seq = "u64?"
 kind = "string?"
@@ -3804,6 +3822,16 @@ text = 1
 [messages."h7.svc.thread.ThinkingEvent".types]
 text = "string"
 
+[messages."h7.svc.thread.ThreadCannotForkDetails".live]
+thread = 1
+why = 2
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".retired]
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".types]
+thread = "string"
+why = "string"
+
 [messages."h7.svc.thread.ThreadClosedDetails".live]
 thread = 1
 
@@ -3925,6 +3953,22 @@ text = 1
 [messages."h7.svc.thread.UserMessageEvent".types]
 images = "u32"
 text = "string"
+
+[messages."h7.svc.threads.AppendedEvent".live]
+from_hash = 5
+from_seq = 4
+kind = 3
+seq = 2
+thread = 1
+
+[messages."h7.svc.threads.AppendedEvent".retired]
+
+[messages."h7.svc.threads.AppendedEvent".types]
+from_hash = "bytes"
+from_seq = "u64"
+kind = "string"
+seq = "u64"
+thread = "address"
 
 [messages."h7.svc.threads.CreateReply".live]
 thread = 1
@@ -4447,6 +4491,7 @@ backend = 6
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 session_id = 8
 status = 2
 tier = 9
@@ -4461,6 +4506,7 @@ backend = "string"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 session_id = "string"
 status = "string"
 tier = "string?"
@@ -4473,6 +4519,7 @@ backend = 6
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 status = 2
 tier = 9
 title = 1
@@ -4486,6 +4533,7 @@ backend = "string"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 status = "string"
 tier = "string?"
 title = "string"
@@ -4680,6 +4728,66 @@ since_day = 1
 [messages."h7.svc.usage.DaysRequest".retired]
 
 [messages."h7.svc.usage.DaysRequest".types]
+since_day = "string?"
+
+[messages."h7.svc.usage.PluginBook".live]
+rows = 1
+
+[messages."h7.svc.usage.PluginBook".retired]
+
+[messages."h7.svc.usage.PluginBook".types]
+rows = "list<PluginUsage>"
+
+[messages."h7.svc.usage.PluginCalledEvent".live]
+cost_usd = 5
+input_tokens = 3
+model = 2
+output_tokens = 4
+plugin = 1
+
+[messages."h7.svc.usage.PluginCalledEvent".retired]
+
+[messages."h7.svc.usage.PluginCalledEvent".types]
+cost_usd = "f64?"
+input_tokens = "u64"
+model = "string"
+output_tokens = "u64"
+plugin = "string"
+
+[messages."h7.svc.usage.PluginUsage".live]
+calls = 4
+cost_usd = 7
+day = 1
+input_tokens = 5
+model = 3
+output_tokens = 6
+plugin = 2
+
+[messages."h7.svc.usage.PluginUsage".retired]
+
+[messages."h7.svc.usage.PluginUsage".types]
+calls = "u32"
+cost_usd = "f64"
+day = "string"
+input_tokens = "u64"
+model = "string"
+output_tokens = "u64"
+plugin = "string"
+
+[messages."h7.svc.usage.PluginsReply".live]
+rows = 1
+
+[messages."h7.svc.usage.PluginsReply".retired]
+
+[messages."h7.svc.usage.PluginsReply".types]
+rows = "list<PluginUsage>"
+
+[messages."h7.svc.usage.PluginsRequest".live]
+since_day = 1
+
+[messages."h7.svc.usage.PluginsRequest".retired]
+
+[messages."h7.svc.usage.PluginsRequest".types]
 since_day = "string?"
 
 [messages."h7.svc.usage.UsageBook".live]

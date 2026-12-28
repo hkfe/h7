@@ -30,8 +30,8 @@ pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read", "server:stop
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
 /// schema service: declaring one grants no tool and is not refused, so
-/// plugins that declare `ui` keep starting.
-pub const LOCAL_KEYS: &[&str] = &["input", "tasks", "ui"];
+/// plugins that declare `ui` or `settings` keep starting.
+pub const LOCAL_KEYS: &[&str] = &["input", "settings", "tasks", "ui"];
 
 pub fn by_key(key: &str) -> Option<&'static ServiceDef> {
     SERVICES
@@ -127,6 +127,16 @@ pub fn uses(m: &Manifest) -> Result<Uses, UseError> {
             .map(|i| i.requires.tool);
         out.tools
             .extend(tools_for(key, &decl.scopes, &vocab, calls));
+        if key == "net" {
+            out.tools.extend(
+                decl.params
+                    .get("hosts")
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter_map(net_tool),
+            );
+        }
         if EVENTS.iter().any(|e| e.service == def.key) {
             out.tools.insert(format!("{key}:subscribe"));
         }
@@ -157,6 +167,26 @@ pub fn tools_for<'a>(
         })
         .map(str::to_string)
         .collect()
+}
+
+/// The grant tool (`net:<host>`, the name the net service checks) for a
+/// normalized `[services] net` `hosts` entry: a bare host or an origin's
+/// host (the net service checks the host, not the scheme or port). A
+/// wildcard (`*.example.com`) gives none: the net service has no tool
+/// for a whole domain.
+pub fn net_tool(entry: &str) -> Option<String> {
+    let host = match entry.split_once("://") {
+        Some((_, rest)) => {
+            if let Some(v6) = rest.strip_prefix('[') {
+                let end = v6.find(']')?;
+                format!("[{}]", &v6[..end])
+            } else {
+                rest.rsplit_once(':').map_or(rest, |(h, _)| h).to_string()
+            }
+        }
+        None => entry.to_string(),
+    };
+    (!host.is_empty() && !host.starts_with("*.")).then(|| format!("net:{host}"))
 }
 
 /// The first [`FORCED_EAGER`] scope `key` declared, as (`name`, scope).

@@ -4,12 +4,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use h7_kernel::Address;
 use h7_services_api::errors::BackendsError;
 use h7_services_api::pb::backends as b;
 use h7_services_api::rt;
-use h7_services_host::Hosted;
 use h7_services_host::testing::{TestEnv, unary};
+use h7_services_host::{CallCtx, Hosted};
 use h7_svc_backends::{Backends, Catalog, Helper, StaticCatalog};
 use prost::Message;
 
@@ -82,12 +81,12 @@ struct Echo;
 impl Helper for Echo {
     fn complete<'a>(
         &'a self,
-        by: &'a Address,
+        ctx: &'a CallCtx,
         req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
             Ok(b::CompleteReply {
-                text: format!("{by}: {}", req.prompt),
+                text: format!("{}: {}", ctx.caller(), req.prompt),
                 input_tokens: 1,
                 output_tokens: 2,
             })
@@ -101,7 +100,7 @@ struct Counting(AtomicUsize);
 impl Helper for Counting {
     fn complete<'a>(
         &'a self,
-        _by: &'a Address,
+        _ctx: &'a CallCtx,
         _req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
@@ -117,7 +116,7 @@ struct Capturing(Mutex<Vec<b::CompleteRequest>>);
 impl Helper for Capturing {
     fn complete<'a>(
         &'a self,
-        _by: &'a Address,
+        _ctx: &'a CallCtx,
         req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
@@ -148,7 +147,7 @@ struct Failing(fn() -> BackendsError);
 impl Helper for Failing {
     fn complete<'a>(
         &'a self,
-        _by: &'a Address,
+        _ctx: &'a CallCtx,
         _req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move { Err((self.0)()) })

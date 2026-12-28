@@ -506,6 +506,25 @@ async fn a_full_run_ends_in_a_done_notice_naming_what_stays_in_the_backup() {
     );
     assert!(notice.detail.contains("weather"), "{}", notice.detail);
     assert!(!notice.detail.contains("api_key"), "{}", notice.detail);
+    // The 0.5 plugin secret is in the 0.6 secrets.toml, for that plugin only.
+    let secrets = old.home.join("secrets.toml");
+    assert_eq!(
+        h7_svc_secrets::plugin_value(&secrets, "weather", "api_key")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "x"
+    );
+    assert!(
+        h7_svc_secrets::plugin_value(&secrets, "other", "api_key")
+            .unwrap()
+            .is_none()
+    );
+    let weather: toml::Table = toml::from_str(
+        &std::fs::read_to_string(old.home.join("plugins/weather/settings.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(weather["city"].as_str(), Some("Dublin"));
 }
 
 #[test]
@@ -542,20 +561,49 @@ fn a_rules_file_06_would_refuse_is_not_carried() {
 fn config_carries_only_what_06_reads_the_same_way() {
     let old = old_home();
     let carried = settings::carry_config(&old.backup, &old.home).unwrap();
-    assert_eq!(
-        carried,
-        settings::Carried::Written("[approvals], [plugins]".into())
-    );
+    assert_eq!(carried, settings::Carried::Written("[approvals]".into()));
     let text = std::fs::read_to_string(old.home.join("config.toml")).unwrap();
     let table: toml::Table = toml::from_str(&text).unwrap();
     let allow = table["approvals"]["allow"].as_array().unwrap();
     assert_eq!(allow, &vec![toml::Value::String("Bash(cargo fmt)".into())]);
-    assert_eq!(table["plugins"]["weather"]["city"].as_str(), Some("Dublin"));
-    assert!(table["plugins"].get("allowed").is_none());
+    // Plugin settings never go to config.toml: they have their own file.
+    assert!(table.get("plugins").is_none());
     assert!(table.get("model").is_none());
     // 0.6 reads the result.
     h7_threads::approval::kept::ApprovalsConfig::load(&old.home).unwrap();
     h7_config::Config::load(&old.home).unwrap();
+}
+
+#[test]
+fn plugin_settings_carry_into_their_own_file_and_06_values_win() {
+    let old = old_home();
+    write(
+        &old.backup,
+        "config.toml",
+        "[plugins.allowed]\nweather = [\"http\"]\n[plugins.weather]\ncity = \"Dublin\"\nunits = \"metric\"\n[plugins.clock]\nformat = \"24h\"\n",
+    );
+    write(
+        &old.home,
+        "plugins/clock/settings.toml",
+        "format = \"12h\"\n",
+    );
+    let carried = settings::carry_plugin_settings(&old.backup, &old.home).unwrap();
+    assert_eq!(carried.written, vec!["weather".to_string()]);
+    assert_eq!(carried.kept, vec!["clock".to_string()]);
+    assert!(carried.failed.is_empty());
+    let read = |p: &str| -> toml::Table {
+        toml::from_str(&std::fs::read_to_string(old.home.join(p)).unwrap()).unwrap()
+    };
+    let weather = read("plugins/weather/settings.toml");
+    assert_eq!(weather["city"].as_str(), Some("Dublin"));
+    assert_eq!(weather["units"].as_str(), Some("metric"));
+    assert_eq!(
+        read("plugins/clock/settings.toml")["format"].as_str(),
+        Some("12h")
+    );
+    // The 0.5 grants are not a plugin's settings.
+    assert!(!old.home.join("plugins/allowed").exists());
+    assert!(!old.home.join("config.toml").exists());
 }
 
 #[test]

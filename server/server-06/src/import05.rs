@@ -125,7 +125,8 @@ pub struct Report {
     pub entries: u64,
     /// Session rules 0.6 does not keep, left out.
     pub rules_dropped: u64,
-    /// Settings carried: `threads/rules.json`, `config.toml`.
+    /// Settings carried: `threads/rules.json`, `config.toml`, plugin
+    /// `settings.toml` files.
     pub carried: Vec<String>,
     /// What stays only in the backup, and why (lines for the person).
     pub left: Vec<String>,
@@ -313,6 +314,24 @@ pub async fn import(target: &Target<'_>, backup: &Path) -> Report {
         Ok(Carried::Nothing) => {}
         Err(u) => report.failed.push(unreadable(u)),
     }
+    match settings::carry_plugin_settings(backup, target.home) {
+        Ok(p) => {
+            if !p.written.is_empty() {
+                report.carried.push(format!(
+                    "plugin settings into plugins/<name>/settings.toml: {}",
+                    p.written.join(", ")
+                ));
+            }
+            if !p.kept.is_empty() {
+                report.left.push(format!(
+                    "plugin settings already set in 0.6 were kept: {}",
+                    p.kept.join(", ")
+                ));
+            }
+            report.failed.extend(p.failed.into_iter().map(unreadable));
+        }
+        Err(u) => report.failed.push(unreadable(u)),
+    }
     if report.rules_dropped > 0 {
         report.left.push(format!(
             "{} session rule(s) 0.6 does not keep",
@@ -326,12 +345,20 @@ pub async fn import(target: &Target<'_>, backup: &Path) -> Report {
             plugins.join(", ")
         ));
     }
-    let secrets = old::secret_plugins(backup);
-    if !secrets.is_empty() {
-        report.left.push(format!(
-            "plugin secrets (set them again once the plugin is installed): {}",
-            secrets.join(", ")
-        ));
+    // Plugin secrets join the 0.6 secrets.toml as they were (names only in
+    // the report; a value is never shown or logged).
+    match h7_svc_secrets::add_plugin_secrets(
+        &target.home.join(old::SECRETS),
+        &backup.join(old::SECRETS),
+    ) {
+        Ok(added) if !added.is_empty() => report.carried.push(format!(
+            "plugin secrets into secrets.toml: {}",
+            added.join(", ")
+        )),
+        Ok(_) => {}
+        Err(e) => report
+            .failed
+            .push(failed(old::SECRETS.into(), codes::PARTIAL, e)),
     }
     report.finished_ms = target.now_ms;
     report

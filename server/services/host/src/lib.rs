@@ -18,6 +18,7 @@ pub mod subscribe;
 #[cfg(feature = "testing")]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;
+pub mod thread_events;
 
 pub use behaviour::{HostConfig, ServiceFactory, now_ms, register, service_address};
 pub use classify::{HostClassify, UNKNOWN_TOOL};
@@ -26,3 +27,4 @@ pub use error::{bad_argument, codes, denied, internal, refused, store_error};
 pub use h7_services_api::{pb, rt};
 pub use hosted::{Hosted, admit_call, admit_subscribe, check_requires};
 pub use subscribe::Subscriptions;
+pub use thread_events::ThreadEvents;

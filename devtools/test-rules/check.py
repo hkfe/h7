@@ -29,6 +29,12 @@ Rules (README.md has the details):
     ignore-reason  an #[ignore] whose reason is not "nightly"
     timeout        a per-test tokio timeout without a paused clock
 
+One more check, in every crate of the repo (0.5 and devtools too): a crate
+whose integration tests are one binary (`tests/it/main.rs`, a module per
+former file) must not get a new top-level `tests/*.rs`, which cargo links as
+a binary of its own. Each one prints `test-rules: one-binary <file>: ...`
+and fails the run, enforced or not.
+
 A reviewed exception is a comment on the line of the hit or the line above:
 
     // test-rules: allow(<rule>): <reason>
@@ -959,6 +965,26 @@ def scan_all(root: Path) -> Tuple[List[Hit], List[Allow], List[Allow], List[str]
     return sorted(uniq.values(), key=lambda h: h.key()), allows, stale, [c.relative_to(root).as_posix() for c in crates]
 
 
+ONE_BINARY_PRUNE = {"target", ".git", "node_modules"}
+
+
+def one_binary(root: Path) -> List[str]:
+    """Top-level tests/*.rs files of crates whose tests are one binary
+    (tests/it/main.rs). Each would link a test binary of its own."""
+    res: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in ONE_BINARY_PRUNE)
+        here = Path(dirpath)
+        if here.name != "tests" or not (here / "it" / "main.rs").is_file():
+            continue
+        if not (here.parent / "Cargo.toml").is_file():
+            continue
+        for f in sorted(filenames):
+            if f.endswith(".rs"):
+                res.append((here / f).relative_to(root).as_posix())
+    return res
+
+
 def load_enforced(root: Path) -> Set[str]:
     path = root / ENFORCED_FILE
     if not path.is_file():
@@ -1018,9 +1044,17 @@ def main(argv: List[str]) -> int:
         print("test-rules: stale allow %s %s:%d suppresses nothing, remove it" % (a.rule, a.file, a.line))
     for crate in sorted(per_crate):
         print("test-rules: %s: %d hit(s), %s" % (crate, per_crate[crate], "enforced" if is_enforced(crate, enforced) else "report only"))
+    extra = one_binary(root)
+    for f in extra:
+        text = (
+            "test-rules: one-binary %s: this crate's integration tests are one binary; move the file to "
+            "tests/it/ and add `mod %s;` to tests/it/main.rs" % (f, Path(f).stem)
+        )
+        print("::error file=%s::%s" % (_escape_prop(f), _escape(text)) if gha else text)
+    failing += len(extra)
     print(
         "test-rules: %d crate(s) scanned, %d hit(s), %d failing, %d allow(s) honoured"
-        % (len(crates), len(hits), failing, len(allows))
+        % (len(crates), len(hits) + len(extra), failing, len(allows))
     )
     return 1 if failing else 0
 

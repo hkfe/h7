@@ -26,7 +26,7 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
+import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
@@ -207,6 +207,27 @@ export class SdkServer implements LinkedServer {
     this.sessionsFns.add(handler)
   }
 
+  /**
+   * Asks the server to stop (`h7 stop`); with `ifIdle` only when no thread
+   * runs a turn or waits for an answer (`h7 stop --when-idle`), else it
+   * fails h7/command_threads_busy and the server keeps running.
+   */
+  async stopServer(ifIdle: boolean): Promise<void> {
+    this.stopping = true
+    try {
+      await this.ports.stop(ifIdle)
+    } catch (e) {
+      // Not stopped: the next loss is not one this window asked for.
+      this.stopping = false
+      throw e
+    }
+  }
+
+  /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
+  stopIfIdle(): Promise<void> {
+    return this.stopServer(true)
+  }
+
   /** The plugins' panels, from the plugins' tree. */
   panels(): PanelView[] {
     return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? panels(t.replica) : []))
@@ -331,14 +352,7 @@ export class SdkServer implements LinkedServer {
         return this.replyPrompt(r.ui_id, r.value)
       }
       case "server.stop":
-        this.stopping = true
-        try {
-          await p.stop()
-        } catch (e) {
-          // Not stopped: the next loss is not one this window asked for.
-          this.stopping = false
-          throw e
-        }
+        await this.stopServer(false)
         return {}
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })

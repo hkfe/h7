@@ -173,21 +173,25 @@ And for every type: `default` (required unless `optional = true`),
 `deprecated` and `renamed_from`. An optional `string`, `path` or `model`
 set to `""` reads as unset.
 
-The values live in `config.toml` under `[plugins.<name>]`. H7 reads, in
-order: that table's key, its `renamed_from` key, the old `[<name>]` table
-(until 0.5, with the note `h7/legacy_setting`), then the default. A value
-that does not check is replaced by the default, with `h7/setting_invalid`;
-a key the plugin does not declare gives `h7/setting_unknown`.
+The values live in one place: `<home>/plugins/<name>/settings.toml`, one
+`key = value` line per setting (H7 0.5 kept them in `config.toml` under
+`[plugins.<name>]`; H7 0.6 moves such a table into the plugin's
+`settings.toml` once at start, keeps a value that file already has, and
+leaves a comment in `config.toml` saying where it went; the 0.5 import
+writes 0.5 values there too). H7 reads, in order: the file's key, its
+`renamed_from` key, then the default. A value that does not check is
+replaced by the default, with `h7/setting_invalid`; a key the plugin does
+not declare gives `h7/setting_unknown`.
 
 `/plugin settings <name>` opens the plugin's settings as a form in the
 window: each setting with its title, help, value and default, the
 advanced ones on `a`. `ctrl+s` saves the values changed: H7 checks each
 one first and writes nothing while one is wrong (the error shows on its
-field), refuses a save when `config.toml` changed since the form opened
+field), refuses a save when `settings.toml` changed since the form opened
 (`h7/stale_form`; the form shows the file as it is now), and removes a
 value equal to the default, with its `renamed_from` key and the old
 table's key. `r` resets a field. A window that cannot draw forms says to
-edit `config.toml` instead. A secret shows masked: its value goes in
+edit `settings.toml` instead. A secret shows masked: its value goes in
 `secrets.toml` (below), never through the form.
 
 `secret = true` masks a value in the UI and logs, and its value is never
@@ -210,6 +214,17 @@ yours: H7 reads it, it does not encrypt it. The value is a string (a
 `renamed_from` key is read too); H7 reads the file each time, so read
 `h7.settings.<key>` when you need it rather than once at load. A secret's
 `pattern` and length checks are not applied to it.
+
+On H7 0.6 the file and its `[plugins.<name>]` tables are the same (the
+vault's own secrets sit beside them under `[secrets]`; the 0.5 import
+carries the 0.5 values). Declare `secrets` and `net` under `[services]`.
+`h7:GetService("Secrets"):Get("api_key")` returns the `Secret` handle (nil
+while unset, and always for a dev folder's plugin); `Secret:Format("Bearer
+{}")` wraps it. `Net:Request(method, url, headers)` takes it as a header
+value, `{ Name = "Authorization", Value = secret }`, only for a URL its
+setting's `hosts` lists (else `h7/denied`, before anything is sent). The
+net service reads the value for the calling plugin only and marks the
+header sensitive; no call ever returns it.
 
 ### Errors
 

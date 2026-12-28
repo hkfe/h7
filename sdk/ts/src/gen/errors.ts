@@ -65,6 +65,7 @@ export const ERRORS = {
   "h7/storage_bad_key": { message: "{key} is not a valid key", next: "use 1 to 256 bytes" },
   "h7/storage_no_owner": { message: "{caller} is not a plugin, so it has no store", next: "call storage from a plugin" },
   "h7/storage_quota": { message: "that is more than the {max} bytes allowed", next: "store less, or remove old keys" },
+  "h7/thread_cannot_fork": { message: "{thread} cannot be forked: {why}", next: "send a message first if the thread is new; otherwise start a new thread in the same folder" },
   "h7/thread_closed": { message: "{thread} is closed", next: "open a new thread, or fork this one" },
   "h7/thread_exists": { message: "{thread} already exists", next: "create the thread with a new address" },
   "h7/thread_no_request": { message: "nothing is waiting for an answer with id {request_id}", next: "it was answered or withdrawn already; nothing to do" },
