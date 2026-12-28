@@ -6,10 +6,10 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { ActionId } from "@h7/client"
 
-import type { CatalogPick, Request } from "../src/connection/port"
+import type { CatalogPick, Request, Server } from "../src/connection/port"
 import { DEFAULT_KEYS } from "../src/input/actions"
 import { char, ctrl, key, type Key } from "../src/input/key"
-import { catalogWorld, changedUntil, demo, hasText, press, type, type World } from "./helpers"
+import { catalogWorld, changedUntil, demo, hasText, press, type, waitFor, type World } from "./helpers"
 
 let w: World | undefined
 afterEach(async () => {
@@ -164,4 +164,18 @@ test("an action piece naming an action the server did not list opens nothing", a
   w.app.runAction("ui.open_settings")
   expect(w.app.picker).toBeUndefined()
   expect(w.app.settings).toBeUndefined()
+})
+
+test("the model picker shows the backends that are off under the models, each with how to turn it on", async () => {
+  w = await catalogWorld()
+  const off = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
+  const on = { id: "claude", name: "Claude Code", enabled: true }
+  ;(w.client as Server).backends = async () => [on, off]
+  w.app.runAction("ui.pick_model")
+  await waitFor(() => w!.app.picker?.kind === "option" && w!.app.picker.off !== undefined, "the backends that are off")
+  expect(w.app.picker?.kind === "option" ? w.app.picker.off : undefined).toEqual([off])
+  // An effort picker lists no backends.
+  press(w.app, key("escape"))
+  w.app.runAction("ui.pick_effort")
+  expect(w.app.picker?.kind === "option" ? w.app.picker.off : "none").toBeUndefined()
 })

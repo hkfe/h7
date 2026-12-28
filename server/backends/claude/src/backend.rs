@@ -5,6 +5,7 @@ use h7_backend_contract::{
 };
 
 use crate::Parser;
+use crate::cost::TurnCosts;
 
 /// This backend's `backend.toml`.
 pub const MANIFEST: &str = include_str!("../backend.toml");
@@ -31,6 +32,8 @@ impl Backend for ClaudeBackend {
 
     /// The stream-json parser, framed into lines.
     fn parser(&self, options: &ParserOptions) -> Option<Box<dyn StreamParser>> {
-        Some(Box::new(Lines::new(Parser::with_options(options))))
+        Some(Box::new(Lines::new(TurnCosts::new(Parser::with_options(
+            options,
+        )))))
     }
 }

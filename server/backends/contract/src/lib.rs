@@ -13,6 +13,7 @@ mod parser;
 pub mod rpc;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod tool_view;
 
 pub use agents::{AgentTree, SpawnRequest};
 pub use catalog::{
@@ -28,3 +29,4 @@ pub use manifest::{
 pub use parser::{
     Backend, LineHandler, Lines, ParserOptions, StreamParser, TurnGate, opens_turn, replay,
 };
+pub use tool_view::{ToolKind, ToolView};

@@ -632,3 +632,118 @@ async fn a_folding_mirror_stores_entries_that_decode_as_their_kind() {
     }
     assert_eq!(progress, 3, "spawned, usage and finished are folded");
 }
+
+/// The view stored with a tool call and with an approval of one: what the
+/// TUI's rows and cards show (`Search 'x' in src`, `Edit a.rs`).
+fn stored_view(
+    codec_cwd: Option<&str>,
+    body: &RecordBody,
+    kind: &'static str,
+) -> pb::thread::ToolView {
+    let codec = SchemaCodec::new();
+    let bytes = match codec_cwd {
+        Some(cwd) => codec.encode_in(kind, body, std::path::Path::new(cwd)),
+        None => codec.encode_as(kind, body),
+    }
+    .unwrap();
+    match kind {
+        kinds::TOOL_CALL => {
+            pb::thread::ToolCallEvent::decode(bytes.as_ref())
+                .unwrap()
+                .view
+        }
+        _ => {
+            pb::thread::ApprovalNeededEvent::decode(bytes.as_ref())
+                .unwrap()
+                .view
+        }
+    }
+    .expect("a tool call is stored with its view")
+}
+
+#[test]
+fn a_tool_call_and_its_approval_say_what_they_do_with_paths_in_the_threads_folder() {
+    use pb::thread::ToolKind as K;
+    let call = |name: &str, input: serde_json::Value| {
+        RecordBody::Event(EventBody::ToolCall {
+            id: "t1".into(),
+            name: name.into(),
+            input,
+        })
+    };
+    let ask = |name: &str, input: serde_json::Value| {
+        RecordBody::Event(EventBody::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: name.into(),
+            input,
+            tool_use_id: Some("t1".into()),
+        })
+    };
+    let cases = [
+        (
+            Some("/w"),
+            call("Grep", json!({"pattern": "x", "path": "/w/src"})),
+            kinds::TOOL_CALL,
+            (K::Look, "Search", "'x' in src", "Search 'x' in src"),
+        ),
+        (
+            Some("/w"),
+            ask("Edit", json!({"file_path": "/w/foo.rs"})),
+            kinds::APPROVAL_NEEDED,
+            (K::Edit, "Edit", "foo.rs", "Edit foo.rs"),
+        ),
+        (
+            Some("/w"),
+            call("Bash", json!({"command": "cargo test"})),
+            kinds::TOOL_CALL,
+            (K::Run, "Run", "cargo test", "Run cargo test"),
+        ),
+        // No folder known: the path is shown whole.
+        (
+            None,
+            call("Read", json!({"file_path": "/w/src/lib.rs"})),
+            kinds::TOOL_CALL,
+            (K::Look, "Read", "/w/src/lib.rs", "Read /w/src/lib.rs"),
+        ),
+    ];
+    for (cwd, body, kind, (k, verb, target, summary)) in cases {
+        let v = stored_view(cwd, &body, kind);
+        assert_eq!(
+            (
+                v.kind,
+                v.verb.as_str(),
+                v.target.as_str(),
+                v.summary.as_str()
+            ),
+            (k as i32, verb, target, summary),
+            "{body:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_recorder_given_the_sessions_folder_stores_tool_paths_relative_to_it() {
+    let root: Address = "h7://you/laptop/thread/1".parse().unwrap();
+    let store = Arc::new(MemStore::default());
+    let mut recorder =
+        Recorder::new(store.clone(), Arc::new(SchemaCodec::new()), root.clone()).with_cwd("/w");
+    let body = RecordBody::Event(EventBody::ToolCall {
+        id: "t1".into(),
+        name: "Edit".into(),
+        input: json!({"file_path": "/w/foo.rs"}),
+    });
+    let record = h7_backend_runtime::mirror::Record {
+        thread: root,
+        kind: kinds::TOOL_CALL,
+        body,
+        taint: 0,
+    };
+    recorder.record(Routed::Log(record), None).await.unwrap();
+    let entries = store.all();
+    let (_, entry) = entries.first().expect("the call is stored");
+    let view = pb::thread::ToolCallEvent::decode(entry.payload.as_ref())
+        .unwrap()
+        .view
+        .unwrap();
+    assert_eq!(view.summary, "Edit foo.rs");
+}

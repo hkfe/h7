@@ -4,15 +4,15 @@
 //! It runs `scrub.luau` in a bare sandboxed Luau of its own: no h7 API,
 //! no I/O, the globals and libraries read-only. A call that runs past two
 //! seconds a megabyte is stopped. Ported from 0.5's `h7-lua` scrubber.
+//! Plugins run the same Luau as `Secrets:Redact` and `Secrets:NamesIn`
+//! (`h7_plugins_runtime::scrub`).
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use h7_plugins_runtime::scrub::SOURCE;
 use mlua::{Function, Lua, Table, Value, VmState};
-
-/// The scrubber's Luau.
-const SOURCE: &str = include_str!("scrub.luau");
 
 /// How long a call may run, a megabyte of text (or less).
 const PER_MB: Duration = Duration::from_secs(2);
