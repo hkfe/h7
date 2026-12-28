@@ -49,7 +49,7 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number): S
 }
 
 /**
- * A Thread's send queue (tree 1.2 `queued`, first first). While the queue
+ * A Thread's send queue (tree 1.3 `queued`, first first). While the queue
  * is paused (`queue_paused`: after an interrupt, a failed turn or a
  * restart) every message waits for a send now. An item that cannot be
  * read is left out.

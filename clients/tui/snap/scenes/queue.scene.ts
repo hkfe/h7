@@ -1,4 +1,4 @@
-// Two messages sent while a turn runs wait in the thread's queue (tree 1.2
+// Two messages sent while a turn runs wait in the thread's queue (tree 1.3
 // Thread.queued) over the composer; Up picks the last one to edit, move,
 // send now or withdraw.
 import { create, toBinary } from "@bufbuild/protobuf"
