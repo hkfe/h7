@@ -7,13 +7,21 @@
 -- branch of the thread it shows. One task reads everything: it learns each
 -- thread's folder from its first log entry (thread.created), then asks Git
 -- for each folder's status every 2 s and redraws what changed.
+--
+-- The PR follower (follower.luau, off by default) is a second task: every
+-- 2 minutes it looks at the PR of each idle thread with gh.
 
 local UI = h7:GetService("UI")
 local Tasks = h7:GetService("Tasks")
 local Settings = h7:GetService("Settings")
 local Git = h7:GetService("Git")
 local Threads = h7:GetService("Threads")
+local Thread = h7:GetService("Thread")
+local Exec = h7:GetService("Exec")
+local Notify = h7:GetService("Notify")
+local Storage = h7:GetService("Storage")
 
+local Follower = require("./follower")
 local Json = require("./json")
 local Segment = require("./segment")
 
@@ -23,6 +31,8 @@ local MAX_SEGMENTS = 48
 
 local counts = Settings:Bool("show_counts")
 local aheadBehind = Settings:Bool("show_ahead_behind")
+local followPr = Settings:Bool("follow_pr")
+local autoSend = Settings:Bool("auto_send")
 
 -- thread address -> its folder, once read ("" when it has none).
 local folderOf: { [string]: string } = {}
@@ -103,7 +113,55 @@ local function want(thread: string)
 	table.insert(toLearn, thread)
 end
 
+-- Threads with a turn running (from their log): the follower waits.
+local busy: { [string]: boolean } = {}
+
+local follower = Follower.new({
+	gh = function(folder: string, args: { string }): (string?, string?)
+		local run, err = Exec:Run("gh", args, folder, nil, 30000, {}):Await()
+		if err then
+			return nil, err.message
+		end
+		if not run or run.Code ~= 0 then
+			return nil, nil
+		end
+		return buffer.tostring(run.Stdout), nil
+	end,
+	attach = function(thread: string, title: string, kind: string, body: string): (string?, string?)
+		local id, err = Thread:At(thread):AttachContext(title, kind, body):Await()
+		return id, if err then err.message else nil
+	end,
+	remove = function(thread: string, id: string): (boolean?, string?)
+		local removed, err = Thread:At(thread):RemoveContext(id):Await()
+		return removed, if err then err.message else nil
+	end,
+	send = function(thread: string, text: string): string?
+		local _, err = Thread:At(thread):Send(text, {}):Await()
+		return if err then err.message else nil
+	end,
+	notify = function(title: string, body: string, tag: string): string?
+		local _, err = Notify:Send(title, body, tag, nil):Await()
+		return if err then err.message else nil
+	end,
+	load = function(thread: string): string?
+		local stored = Storage:Get("pr:" .. thread):Await()
+		return if stored then buffer.tostring(stored) else nil
+	end,
+	save = function(thread: string, text: string)
+		local _, err = Storage:Set("pr:" .. thread, buffer.fromstring(text)):Await()
+		if err then
+			print("git: could not keep what " .. thread .. " has seen of its PR: " .. err.message)
+		end
+	end,
+	autoSend = function(): boolean
+		return autoSend:Get()
+	end,
+	log = print,
+})
+
 local function forget(thread: string)
+	follower.forget(thread)
+	busy[thread] = nil
 	hide(thread)
 	folderOf[thread] = nil
 	learning[thread] = nil
@@ -201,11 +259,35 @@ Tasks:Spawn(function()
 	end
 end)
 
+Tasks:Spawn(function()
+	while true do
+		Tasks:Sleep(Follower.EVERY_MS):Await()
+		if followPr:Get() then
+			local folders = {}
+			for thread, folder in folderOf do
+				if folder ~= "" and not busy[thread] then
+					folders[thread] = folder
+				end
+			end
+			for thread, folder in folders do
+				local ok, why = pcall(follower.look, thread, folder)
+				if not ok then
+					print("git: the PR follower failed on " .. thread .. ": " .. tostring(why))
+				end
+			end
+		end
+	end
+end)
+
 Threads.Appended:Connect(function(thread: string, _seq: number, kind: string)
 	if kind == "thread.created" then
 		want(thread)
 	elseif kind == "thread.closed" then
 		forget(thread)
+	elseif kind == "thread.turn_started" then
+		busy[thread] = true
+	elseif kind == "thread.turn_ended" then
+		busy[thread] = nil
 	end
 end)
 
