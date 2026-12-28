@@ -30,8 +30,8 @@ const find05 = () => Client.connect(tauriTransport(false))
 /**
  * The H7 0.6 link when a 0.6 server runs or is installed (the first link
  * starts the server if none listens; @h7/client's redials only find one,
- * and after them the window offers to start it); else the 0.5 link. The cutover makes `h7-server` the 0.6 server, and the
- * 0.5 link goes.
+ * and after them the window offers to start it); else the 0.5 link. The
+ * cutover makes `h7-server` the 0.6 server, and the 0.5 link goes.
  */
 async function connect(): Promise<ServerLink> {
   try {
