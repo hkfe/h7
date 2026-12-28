@@ -571,6 +571,11 @@ impl<'a> Lints<'a> {
         if method == "Send" && self.m.services.contains_key("notify") {
             return;
         }
+        // `Thread:At(thread):SetModel(..)`: a 0.6 thread call, which the
+        // Warden checks against the `thread` service's tools (G4).
+        if *key == "sessions" && self.m.services.contains_key("thread") {
+            return;
+        }
         let bypass = f.first_literal(i + 2, &[")", ","]) == Some(BYPASS_MODE);
         let scope = if method == "SetMode" && bypass {
             "bypass"

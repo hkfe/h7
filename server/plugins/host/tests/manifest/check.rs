@@ -163,6 +163,18 @@ fn notify_send_on_an_unknown_handle_is_not_a_session_send() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
+#[test]
+fn a_thread_call_is_not_a_session_call_when_thread_is_declared() {
+    // G4: `Thread:At(thread)` calls need the `thread` service, not 0.5's
+    // sessions drive scope.
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nthread = \"^1.0\"\n");
+    let code = "--!strict\nlocal Thread = h7:GetService(\"Thread\")\nlocal t = Thread:At(\"h7://you/laptop/thread/t1\")\nt:SetModel(\"opus\")\nt:Send(\"hi\", {})\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
 // An Invocation's or a Window's Session is nil without sessions read, so a
 // plugin that reads `.Session` uses Sessions without GetService.
 #[test]

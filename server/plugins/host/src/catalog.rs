@@ -23,13 +23,20 @@ include!(concat!(env!("OUT_DIR"), "/services.rs"));
 pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
-/// official-tier plugins manage plugins, and tiers are parked; `logs:read`
-/// (all of server.log) and `server:stop` (`h7 stop`) are only for the
-/// owner's own window, and `debug:tap` (every client link's envelopes) for
-/// the owner's `h7 debug`; and the vault is the person's: a plugin neither
-/// lists its names (`secrets:read`) nor changes it (`secrets:write`). A
-/// plugin's own secret settings need neither: `Secrets:Get` is the
-/// runtime's, and the net service reads the value for the calling plugin.
+/// official-tier plugins manage plugins, and tiers are parked (G7: still
+/// so in 0.6.0); `logs:read` (all of server.log) and `server:stop`
+/// (`h7 stop`) are only for the owner's own window, and `debug:tap`
+/// (every client link's envelopes) for the owner's `h7 debug`; and the
+/// vault is the person's: a plugin neither lists its names
+/// (`secrets:read`) nor changes it (`secrets:write`). A plugin's own
+/// secret settings need neither: `Secrets:Get` is the runtime's, and the
+/// net service reads the value for the calling plugin. Of the thread
+/// tools a plugin gets only what G4 approved: send and steer
+/// (`thread:send`), interrupt, model, mode, effort and backend
+/// (`thread:control`), rename and pin (`thread:edit`) and fork
+/// (`thread:fork`). Never `thread:approve` (one that sends to a thread
+/// could approve what it asked for), `thread:init`, `thread:spawn` or
+/// `thread:close`.
 pub const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -37,6 +44,10 @@ pub const NEVER_GRANTED: &[&str] = &[
     "debug:tap",
     "secrets:read",
     "secrets:write",
+    "thread:approve",
+    "thread:init",
+    "thread:spawn",
+    "thread:close",
 ];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
