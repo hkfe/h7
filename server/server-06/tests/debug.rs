@@ -98,10 +98,10 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
     let window_link = clients
         .iter()
         .find(|c| c.address == window.me.to_string())
-        .map(|c| c.link)
+        .and_then(|c| c.link)
         .unwrap();
     assert!(
-        window_link > 0 && clients.iter().all(|c| c.since > 0),
+        clients.iter().all(|c| c.since.is_some_and(|s| s > 0)),
         "{clients:?}"
     );
     let mut addresses: Vec<String> = clients.into_iter().map(|c| c.address).collect();
@@ -145,7 +145,7 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
         "the tap showed its own link: {got:?}"
     );
     let call = got.iter().find(|r| r.name == "call commands.list").unwrap();
-    assert_eq!(call.link, window_link, "{call:?}");
+    assert_eq!(call.link, Some(window_link), "{call:?}");
 
     // The state names this server and the stream that taps.
     let state = tapper
