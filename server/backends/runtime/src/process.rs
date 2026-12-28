@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::codes;
+use crate::io_tap::{self, IoStream, LineSplit};
 use crate::launch::{self, SpawnError};
 use crate::rpc::RpcOutbox;
 use crate::session::{
@@ -88,6 +89,8 @@ impl CliEngine {
             program,
             stop: stop_rx,
             lines: None,
+            pid,
+            out_split: LineSplit::default(),
         };
         tokio::spawn(async move {
             let end = run.run(spawned, ctl_rx).await;
@@ -155,6 +158,7 @@ fn writer(
     gone: Arc<AtomicBool>,
     events: mpsc::Sender<SessionEvent>,
     program: String,
+    pid: Option<u32>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -166,6 +170,7 @@ fn writer(
             if !line.ends_with('\n') {
                 line.push('\n');
             }
+            io_tap::emit(pid, &program, IoStream::In, &line);
             let wrote = tokio::select! {
                 result = async {
                     stdin.write_all(line.as_bytes()).await?;
@@ -209,16 +214,25 @@ fn stopper(tree: Arc<ProcessTree>, mut stop: StopSignal) -> JoinHandle<()> {
     })
 }
 
-/// Keeps the last `limit` bytes of a stream.
-fn tail_of(mut stderr: ChildStderr, limit: usize) -> (Arc<Mutex<VecDeque<u8>>>, JoinHandle<()>) {
+/// Keeps the last `limit` bytes of a stream, and hands its lines to the
+/// debug tap while one is set.
+fn tail_of(
+    mut stderr: ChildStderr,
+    limit: usize,
+    pid: Option<u32>,
+    program: String,
+) -> (Arc<Mutex<VecDeque<u8>>>, JoinHandle<()>) {
     let tail = Arc::new(Mutex::new(VecDeque::with_capacity(limit)));
     let keep = tail.clone();
     let task = tokio::spawn(async move {
         let mut buf = [0u8; 4096];
+        let mut split = LineSplit::default();
         while let Ok(n) = stderr.read(&mut buf).await {
             if n == 0 {
+                split.finish(pid, &program, IoStream::Err);
                 break;
             }
+            split.feed(pid, &program, IoStream::Err, &buf[..n]);
             if let Ok(mut tail) = keep.lock() {
                 tail.extend(&buf[..n]);
                 let over = tail.len().saturating_sub(limit);
@@ -266,6 +280,9 @@ struct Run {
     program: String,
     stop: StopSignal,
     lines: Option<mpsc::UnboundedSender<String>>,
+    pid: Option<u32>,
+    /// Stdout's lines for the debug tap.
+    out_split: LineSplit,
 }
 
 impl Run {
@@ -329,7 +346,12 @@ impl Run {
             ..
         } = spawned;
         let tree = Arc::new(tree);
-        let (stderr_tail, stderr_task) = tail_of(stderr, self.options.stderr_tail);
+        let (stderr_tail, stderr_task) = tail_of(
+            stderr,
+            self.options.stderr_tail,
+            self.pid,
+            self.program.clone(),
+        );
         let gone = Arc::new(AtomicBool::new(false));
         let (lines_tx, lines_rx) = mpsc::unbounded_channel();
         let writer = writer(
@@ -339,6 +361,7 @@ impl Run {
             gone.clone(),
             self.events.clone(),
             self.program.clone(),
+            self.pid,
         );
         let stopper = stopper(tree.clone(), self.stop.clone());
         self.lines = Some(lines_tx);
@@ -356,6 +379,7 @@ impl Run {
                 read = stdout.read(&mut buf), if stdout_open => match read {
                     Ok(0) | Err(_) => stdout_open = false,
                     Ok(n) => {
+                        self.out_split.feed(self.pid, &self.program, IoStream::Out, &buf[..n]);
                         let events = self.driver.feed(&buf[..n]);
                         self.after_feed(events).await;
                     }
@@ -414,12 +438,16 @@ impl Run {
         while stdout_open {
             match tokio::time::timeout_at(drain_until, stdout.read(&mut buf)).await {
                 Ok(Ok(n)) if n > 0 => {
+                    self.out_split
+                        .feed(self.pid, &self.program, IoStream::Out, &buf[..n]);
                     let events = self.driver.feed(&buf[..n]);
                     self.after_feed(events).await;
                 }
                 _ => stdout_open = false,
             }
         }
+        self.out_split
+            .finish(self.pid, &self.program, IoStream::Out);
         // A grandchild that left the process group may hold stderr open: do
         // not leave its reader running behind.
         let abort = stderr_task.abort_handle();

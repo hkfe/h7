@@ -116,8 +116,11 @@ pub struct MountOut {
     pub order: f64,
     pub target: String,
     pub at: u64,
-    /// The tree in pre-order.
+    /// The tree in pre-order; empty when the mount never drew one and
+    /// `problem` says why.
     pub nodes: Vec<UiNode>,
+    /// Why the latest draw failed; empty when `nodes` is the latest tree.
+    pub problem: String,
 }
 
 /// An accent as the plugin host writes it to `plugin/<name>/accent/<id>`.

@@ -25,10 +25,6 @@ const HELD: &[(&str, &str)] = &[
         "the threads list, plan and agent cards are the clients' own on 0.6",
     ),
     (
-        "approvals",
-        "the thread approval gate does not read approval rules yet",
-    ),
-    (
         "autotitle",
         "needs thread events, thread rename and helper completions",
     ),
@@ -57,10 +53,6 @@ const HELD: &[(&str, &str)] = &[
     (
         "models",
         "model, effort and mode are catalog Options on 0.6",
-    ),
-    (
-        "motion",
-        "plugin UI has no animation presets: motion is the clients' own on 0.6",
     ),
     ("notifications", "not ported yet"),
     ("status", "the status line is the clients' own on 0.6"),
