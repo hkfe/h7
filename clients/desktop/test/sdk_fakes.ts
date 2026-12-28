@@ -7,8 +7,11 @@
 import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { FakeGateway } from "@h7/client/testing"
 
+import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/protocol"
+import { App } from "../src/state/app"
+import { noNative } from "./mock"
 
 export const NODE = Address.parse("h7://you/laptop")
 export const T1 = "h7://you/laptop/thread/1"
@@ -69,4 +72,23 @@ export async function fakeClient(gw: FakeGateway): Promise<H7Client> {
     dial: gw.dial,
     wire: { redialInitialMs: 5, redialMaxMs: 20 },
   })
+}
+
+/**
+ * A window on H7 0.6: an App over the adapter over a FakeGateway whose
+ * threads are `titles` (thread/1, thread/2, ...), all listed. The tests of
+ * the page move here from the 0.5 MockServer.
+ */
+export async function sdkApp(...titles: string[]) {
+  const gw = await FakeGateway.create(NODE)
+  const threads = titles.map((title, i) => {
+    const thread = `${NODE}/thread/${i + 1}`
+    gw.set(thread, "Thread", "title", title, thread)
+    return thread
+  })
+  const calls: string[] = []
+  const server = new SdkServer(await fakeClient(gw), fakePorts(calls), decoders)
+  const app = new App(server, noNative)
+  await app.enter()
+  return { gw, app, server, calls, threads, close: () => server.close() }
 }
