@@ -9,9 +9,16 @@ import { OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { UiEventReplySchema, UiEventRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { AccentKind, UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { uiTree } from "@h7/client"
+
 import { char } from "../src/input/key"
+import { type AccentPicks, fileAccentStore } from "../src/state/accent_store"
 import { GUARD_MS } from "../src/state/app"
-import { IDLE_SCREEN_MS, TOAST_SHOW_MS } from "../src/state/plugin_ui"
+import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS } from "../src/state/plugin_ui"
+import { drawUi } from "../src/ui/plugin_ui"
 import { changedUntil, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
 
@@ -242,4 +249,164 @@ test("a palette or words accent picked from the alt+l list applies, and picked a
   press(w.app, "down")
   press(w.app, "enter")
   expect(w.app.palette.accent).toBe(before)
+})
+
+/** A sidebar mount with one button and one input. */
+const SIDE = `${PLUGIN}/ui/side`
+const SIDE_NODES = [
+  node({ path: "", depth: 0, component: C.STACK }),
+  node({ path: "0", depth: 1, component: C.BUTTON, text: "Go", events: ["press"] }),
+  node({ path: "1", depth: 1, component: C.INPUT, label: "Note", events: ["submit"] }),
+]
+
+test("a sidebar mount with an input is in the alt+l list; enter gives it the keys and esc gives them back", async () => {
+  w = await sdkWorld()
+  await mount(w, SIDE, UiSlot.SIDEBAR, SIDE_NODES, { title: "Side" })
+  const got = events(w)
+  openListed(w)
+  expect(w.app.panelBrowser).toBeUndefined()
+  expect(w.app.inlineMount).toBe(SIDE)
+  expect(focus(w, SIDE)).toBe("0")
+  press(w.app, "enter")
+  press(w.app, "tab")
+  type(w.app, "x")
+  press(w.app, "enter")
+  await waitFor(() => got.length === 2, "the events")
+  expect(got).toEqual([`side 0 press  ${T1}`, `side 1 submit  ${T1}`])
+  // The input is the mount's: the composer got nothing.
+  expect(w.app.composer.text()).toBe("")
+  press(w.app, "escape")
+  expect(w.app.inlineMount).toBeUndefined()
+  type(w.app, "y")
+  expect(w.app.composer.text()).toBe("y")
+})
+
+test("a mount outside a screen with no input, or on another thread, is not in the alt+l list", async () => {
+  w = await sdkWorld()
+  await mount(w, `${PLUGIN}/ui/plain`, UiSlot.SIDEBAR, [node({ path: "", depth: 0, component: C.TEXT, text: "hi" })])
+  await mount(w, `${PLUGIN}/ui/card`, UiSlot.CARD, SIDE_NODES, { target: "h7://you/laptop/thread/other" })
+  expect(w.app.inlineMounts()).toEqual([])
+  await mount(w, `${PLUGIN}/ui/mine`, UiSlot.CARD, SIDE_NODES, { target: T1 })
+  expect(w.app.inlineMounts().map((m) => m.id)).toEqual(["mine"])
+})
+
+test("a toast that has the keys stays past its time until it gives them back", async () => {
+  w = await sdkWorld()
+  const T = `${PLUGIN}/ui/t`
+  await mount(w, T, UiSlot.TOAST, SIDE_NODES)
+  openListed(w)
+  expect(w.app.inlineMount).toBe(T)
+  w.advance(TOAST_SHOW_MS * 2)
+  expect(w.app.toastsShown().map((t) => t.mount.id)).toEqual(["t"])
+  press(w.app, "escape")
+  expect(w.app.toastsShown()).toEqual([])
+})
+
+test("an unmounted mount gives the keys back", async () => {
+  w = await sdkWorld()
+  await mount(w, SIDE, UiSlot.SIDEBAR, SIDE_NODES)
+  openListed(w)
+  expect(w.app.inlineMount).toBe(SIDE)
+  w.gw.remove(SIDE, "Mount")
+  await changedUntil(w.app, () => w!.app.uiMounts().length === 0)
+  expect(w.app.inlineMount).toBeUndefined()
+})
+
+/** A palette accent `id` of the demo plugin. */
+async function palette(world: World, id: string, color: string) {
+  const A = `${PLUGIN}/accent/${id}`
+  world.gw.set(A, "Accent", "kind", AccentKind.PALETTE)
+  world.gw.set(A, "Accent", "label", id)
+  world.gw.set(A, "Accent", "colors", [{ tone: "accent", color }])
+  await changedUntil(world.app, () => world.app.pluginAccents().some((a) => a.id === id && a.colors.accent === color))
+}
+
+/** A store in memory, with what it saved. */
+function memoryStore(start: AccentPicks = {}) {
+  const saved: AccentPicks[] = []
+  let now = start
+  return {
+    saved,
+    load: () => now,
+    save: (p: AccentPicks) => {
+      now = p
+      saved.push(p)
+    },
+  }
+}
+
+test("an accent picked is saved by its plugin and id, and picked again is saved as none", async () => {
+  const store = memoryStore()
+  w = await sdkWorld({ accentStore: store })
+  await palette(w, "dusk", "#123456")
+  openListed(w)
+  press(w.app, "enter")
+  expect(store.saved).toEqual([{ palette: "demo/dusk" }, {}])
+})
+
+test("a saved pick applies once its accent comes", async () => {
+  w = await sdkWorld({ accentStore: memoryStore({ palette: "demo/dusk" }) })
+  const before = w.app.palette.accent
+  await palette(w, "other", "#654321")
+  expect(w.app.palette.accent).toBe(before)
+  await palette(w, "dusk", "#123456")
+  expect(w.app.palette.accent).toBe("#123456")
+})
+
+test("the file store keeps picks across windows and reads a missing or broken file as none", () => {
+  const dir = mkdtempSync(join(tmpdir(), "h7-accents-"))
+  try {
+    const path = join(dir, "tui", "accents.json")
+    expect(fileAccentStore(path).load()).toEqual({})
+    fileAccentStore(path).save({ palette: "themes/ember", words: "working/calm" })
+    expect(fileAccentStore(path).load()).toEqual({ palette: "themes/ember", words: "working/calm" })
+    writeFileSync(path, "{not json")
+    expect(fileAccentStore(path).load()).toEqual({})
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** A screen whose one child is a scroll of `n` buttons. */
+function scrolled(n: number) {
+  return [
+    node({ path: "", depth: 0, component: C.SCROLL }),
+    ...Array.from({ length: n }, (_, i) => node({ path: String(i), depth: 1, component: C.BUTTON, text: `b${i}`, events: ["press"] })),
+  ].map((b) => fromBinary(UiNodeSchema, b))
+}
+
+test("a scroll node shows at most its rows and keeps the focus in them", () => {
+  const root = uiTree(scrolled(20))!
+  const look = (focus: string) => ({ mount: { root } as never, focus, scrollRows: 4 })
+  const drawn = drawUi(root, 30, look("17"))
+  expect(drawn.lines.length).toBe(4)
+  expect(drawn.stops.has("17")).toBe(true)
+  expect(drawn.stops.has("0")).toBe(false)
+})
+
+test("page keys move the scroll the focus is in, and the focus is followed again once it moves", async () => {
+  w = await sdkWorld()
+  const nodes = scrolled(20).map((n) => toBinary(UiNodeSchema, n))
+  await mount(w, M, UiSlot.SCREEN, nodes)
+  openListed(w)
+  const f: MountFocus = w.app.mountFocus(M)
+  press(w.app, "pagedown")
+  expect(f.scrolls.get("")).toBe(10)
+  expect(f.top).toBe(0)
+  expect(f.follow).toBe(false)
+  press(w.app, "tab")
+  expect(f.follow).toBe(true)
+})
+
+const notices = (world: World) => world.app.transcript.items.flatMap((i) => (i.kind === "notice" ? [i.text] : []))
+
+test("a plugin UI component this window does not know shows one notice, however often it is drawn", async () => {
+  w = await sdkWorld()
+  const world = w
+  const odd = [node({ path: "", depth: 0, component: 99 as C, fallback: "a gauge" })]
+  await mount(world, M, UiSlot.SIDEBAR, odd)
+  await changedUntil(world.app, () => notices(world).some((n) => n.includes("does not know")))
+  world.app.uiMounts()
+  await mount(world, M, UiSlot.SIDEBAR, odd, { title: "again" })
+  expect(notices(world).filter((n) => n.includes("does not know"))).toEqual([`a plugin sent a UI component this window does not know (99) at ${M}: it shows the plugin's fallback`])
 })

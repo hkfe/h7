@@ -54,11 +54,14 @@ fn twins() -> Vec<(&'static str, Vec<u8>, &'static str, serde_json::Value)> {
                     ..Default::default()
                 }),
                 cost_usd: Some(0.5),
+                context_tokens: 50,
+                context_window: 200,
                 ..Default::default()
             }
             .encode_to_vec(),
             backend::TURN_ENDED,
-            json!({"status": "failed", "usage": {"input_tokens": 100, "output_tokens": 20}, "cost_usd": 0.5}),
+            json!({"status": "failed", "usage": {"input_tokens": 100, "output_tokens": 20}, "cost_usd": 0.5,
+                "context_tokens": 50, "context_window": 200}),
         ),
         (
             stored::USAGE,

@@ -41,9 +41,10 @@ fn only_trusted_callers_make_the_trusted_only_calls() {
         // A folder-jailed (I1) caller must not read every folder's chats.
         ("history", "read", true),
         ("history", "scan", true),
-        // Only trusted callers change approval rules.
-        ("approvals", "add_rule", true),
-        ("approvals", "remove_rule", true),
+        // A plugin (I1) adds only deny and ask rules and removes only its
+        // own: the approvals service checks that (owner decision G8).
+        ("approvals", "add_rule", false),
+        ("approvals", "remove_rule", false),
         // Everyday calls are open to isolated callers.
         ("search", "query", false),
         ("history", "list", false),

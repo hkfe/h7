@@ -20,6 +20,7 @@ mod host;
 mod keeper;
 mod keeper_router;
 mod limits;
+mod narrow;
 mod pool;
 mod rules_props;
 mod schema_facts;

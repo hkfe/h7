@@ -154,6 +154,9 @@ struct FutureState {
     signal: Signal,
     /// Set for good by `Then` and `Await`: the plugin takes its outcome.
     observed: Cell<bool>,
+    /// For a [`mapped`] Future, the one it waits on: cancelling this one
+    /// cancels that one.
+    source: RefCell<Option<Rc<FutureState>>>,
 }
 
 impl FutureState {
@@ -164,6 +167,7 @@ impl FutureState {
             error: RefCell::new(Value::Nil),
             signal: Signal::new(lua)?,
             observed: Cell::new(false),
+            source: RefCell::new(None),
         })
     }
 
@@ -193,6 +197,81 @@ impl FutureState {
         }
         self.signal.fire(lua, ())
     }
+}
+
+/// The outcome of a settled `state` as [`FutureState::settle`] takes it
+/// (`None` while pending).
+fn outcome(state: &FutureState) -> Option<Result<Value, Failure>> {
+    match state.status.get() {
+        Status::Pending => None,
+        Status::Done => Some(Ok(state.value.borrow().clone())),
+        Status::Failed | Status::Cancelled => {
+            let field = |key: &str| match &*state.error.borrow() {
+                Value::Table(t) => t.raw_get::<Option<String>>(key).ok().flatten(),
+                _ => None,
+            };
+            Some(Err(Failure {
+                code: field("code").unwrap_or_else(|| INTERNAL.to_string()),
+                message: field("message").unwrap_or_default(),
+                next: field("next").unwrap_or_default(),
+            }))
+        }
+    }
+}
+
+/// What [`mapped`] does with the source's outcome.
+pub type MapFn = Box<dyn Fn(&Lua, Result<Value, Failure>) -> Result<Value, Failure>>;
+
+/// A Future that settles with `map` of `source`'s outcome, once `source`
+/// settles. Cancelling it cancels `source`. A `map` error is a failure of
+/// the new Future, never a thrown error: it runs in a task.
+pub fn mapped(lua: &Lua, source: &Future, map: MapFn) -> mlua::Result<Future> {
+    let out = Rc::new(FutureState::new(lua)?);
+    *out.source.borrow_mut() = Some(Rc::clone(&source.0));
+    // The plugin takes the source's outcome through this one.
+    source.0.observed.set(true);
+    let (from, to) = (Rc::clone(&source.0), Rc::clone(&out));
+    let handler = lua.create_function(move |lua, ()| match outcome(&from) {
+        Some(answer) => to.settle(lua, map(lua, answer)),
+        None => Ok(()),
+    })?;
+    source.0.signal.connect(lua, handler, true)?;
+    if !source.0.pending() {
+        source.0.signal.fire(lua, ())?;
+    }
+    Ok(Future(out))
+}
+
+/// Cancels `state`'s call (or, for a [`mapped`] Future, its source's) and
+/// settles it as cancelled.
+fn cancel(lua: &Lua, state: &Rc<FutureState>) -> mlua::Result<()> {
+    if let Some(source) = state.source.borrow_mut().take() {
+        cancel(lua, &source)?;
+    }
+    // Its reply, if one ever comes, finds nothing to settle. The map is
+    // released before settling: a handler may make a call.
+    let cancelled = {
+        let fs = futures(lua)?;
+        let mut calls = fs.calls.borrow_mut();
+        let id = calls
+            .iter()
+            .find(|(_, s)| Rc::ptr_eq(s, state))
+            .map(|(id, _)| *id);
+        if let Some(id) = id {
+            calls.remove(&id);
+        }
+        id
+    };
+    // Nothing waits for the reply now, so its decoder goes too.
+    if let Some(id) = cancelled {
+        crate::bridge::forget(lua, id);
+    }
+    let failure = Failure {
+        code: CANCELLED.to_string(),
+        message: "the Future was cancelled".into(),
+        next: String::new(),
+    };
+    state.settle(lua, Err(failure))
 }
 
 /// An H7Error: `{ code, message, next }`, with `next` only when H7 knows
@@ -230,32 +309,7 @@ impl Future {
 impl UserData for Future {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("State", |_, this, ()| Ok(this.0.status.get().word()));
-        methods.add_method("Cancel", |lua, this, ()| {
-            // Its reply, if one ever comes, finds nothing to settle. The map
-            // is released before settling: a handler may make a call.
-            let cancelled = {
-                let fs = futures(lua)?;
-                let mut calls = fs.calls.borrow_mut();
-                let id = calls
-                    .iter()
-                    .find(|(_, state)| Rc::ptr_eq(state, &this.0))
-                    .map(|(id, _)| *id);
-                if let Some(id) = id {
-                    calls.remove(&id);
-                }
-                id
-            };
-            // Nothing waits for the reply now, so its decoder goes too.
-            if let Some(id) = cancelled {
-                crate::bridge::forget(lua, id);
-            }
-            let failure = Failure {
-                code: CANCELLED.to_string(),
-                message: "the Future was cancelled".into(),
-                next: String::new(),
-            };
-            this.0.settle(lua, Err(failure))
-        });
+        methods.add_method("Cancel", |lua, this, ()| cancel(lua, &this.0));
         methods.add_function("Then", |lua, (future, f): (AnyUserData, Function)| {
             let state = Rc::clone(&future.borrow::<Future>()?.0);
             state.observed.set(true);

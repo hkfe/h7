@@ -15,3 +15,4 @@ mod lines;
 mod manifest;
 mod parser;
 mod rpc;
+mod tool_view;

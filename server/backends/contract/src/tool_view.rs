@@ -1,0 +1,225 @@
+//! The canonical tool view: what a tool call does, said the same way for
+//! every backend, so nothing above the backends reads a CLI's tool names.
+//! Ported from 0.5's `h7_backend::ToolView`, so rows read as they did.
+//!
+//! The backends' mappers turn their CLI's tools into one shared set of
+//! names (Claude Code's: `Bash`, `Read`, `Edit`, `mcp__<server>__<tool>`,
+//! ...); [`ToolView::of`] says what each of those does. The schema codec
+//! stores it with every `thread.tool_call` and `thread.approval_needed`.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+/// The longest target, in characters: a long command is cut, not carried
+/// whole a second time beside the input.
+pub const MAX_TARGET: usize = 500;
+
+/// What a tool does: it picks the colour clients show it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    /// Runs a command.
+    Run,
+    /// Reads or searches files.
+    Look,
+    /// Changes a file.
+    Edit,
+    /// Writes a whole file.
+    Create,
+    /// Fetches or searches the web.
+    Web,
+    /// Starts a subagent or a skill.
+    Agent,
+    /// Keeps the plan: todos, questions.
+    Plan,
+    /// A tool of an MCP server.
+    Mcp,
+    /// Any other tool.
+    Other,
+}
+
+/// One tool call in a few words: `Run cargo test`, `Read src/lib.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolView {
+    pub kind: ToolKind,
+    /// `Run`, `Read`, `Edit`, `Task`, `git:status`, ...
+    pub verb: String,
+    /// What it works on: a command's first line, a path relative to the
+    /// chat's folder, a URL. May be empty.
+    pub target: String,
+    /// The verb and the target on one line, at most 120 characters.
+    pub summary: String,
+}
+
+impl ToolView {
+    /// The view of tool `name` called with `input`, its paths shown
+    /// relative to `cwd` when they are inside it.
+    pub fn of(name: &str, input: &Value, cwd: &Path) -> ToolView {
+        let path = |key: &str| relative(&field(input, key), cwd);
+        let (kind, verb, target) = match name {
+            "Bash" | "PowerShell" => (ToolKind::Run, "Run", first_line(&field(input, "command"))),
+            "Read" => (ToolKind::Look, "Read", path("file_path")),
+            "Write" => (ToolKind::Create, "Write", path("file_path")),
+            "Edit" | "MultiEdit" => (ToolKind::Edit, "Edit", path("file_path")),
+            "NotebookEdit" => (ToolKind::Edit, "Edit", path("notebook_path")),
+            "Grep" => {
+                let pattern = field(input, "pattern");
+                // No pattern: no target, so the fallback below says more.
+                let target = if pattern.is_empty() {
+                    String::new()
+                } else if field(input, "path").is_empty() {
+                    format!("'{pattern}'")
+                } else {
+                    format!("'{pattern}' in {}", path("path"))
+                };
+                (ToolKind::Look, "Search", target)
+            }
+            "Glob" => (ToolKind::Look, "Search", field(input, "pattern")),
+            "WebFetch" => (ToolKind::Web, "Fetch", field(input, "url")),
+            "WebSearch" => {
+                let query = field(input, "query");
+                let target = if query.is_empty() {
+                    String::new()
+                } else {
+                    format!("'{query}' on the web")
+                };
+                (ToolKind::Web, "Search", target)
+            }
+            "Task" | "Agent" => (ToolKind::Agent, "Task", field(input, "description")),
+            "Skill" => (ToolKind::Agent, "Skill", field(input, "skill")),
+            "TodoWrite" => (ToolKind::Plan, "Todos", todo_count(input)),
+            "Patch" => patch(input, cwd),
+            "AskUserQuestion" => {
+                let first = &input["questions"][0]["question"];
+                let question = first.as_str().unwrap_or_default().to_string();
+                (ToolKind::Plan, "Asked", question)
+            }
+            _ => {
+                let target = cut(&first_line(&compact(input)), 100);
+                return match name.strip_prefix("mcp__") {
+                    // TODO(H7 MCP task): spec 858 names H7's own tools
+                    // `<plugin>:<tool>`; this still shows `h7:<plugin>_<tool>`.
+                    Some(rest) => {
+                        let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
+                        ToolView::new(ToolKind::Mcp, format!("{server}:{tool}"), target)
+                    }
+                    None => ToolView::new(ToolKind::Other, name.to_string(), target),
+                };
+            }
+        };
+        // An ACP agent's input may lack the keys above: its raw input when
+        // it sent one that is not an object, else its title.
+        let target = match &input["input"] {
+            _ if !target.is_empty() => target,
+            Value::Null => field(input, "title"),
+            Value::String(raw) => first_line(raw),
+            raw => first_line(&raw.to_string()),
+        };
+        ToolView::new(kind, verb.to_string(), target)
+    }
+
+    fn new(kind: ToolKind, verb: String, target: String) -> ToolView {
+        // An ACP agent's title may be the verb: cut it like a target.
+        let verb = cut(&one_line(&verb), 100);
+        let target = cut(&target, MAX_TARGET);
+        let summary = cut(&one_line(format!("{verb} {target}").trim()), 120);
+        ToolView {
+            kind,
+            verb,
+            target,
+            summary,
+        }
+    }
+}
+
+/// A Codex patch: `Write` when it only adds files, else `Edit`; its target
+/// is the first file, with ` +N more` for the rest.
+fn patch(input: &Value, cwd: &Path) -> (ToolKind, &'static str, String) {
+    let changes = input["changes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let added = |change: &Value| {
+        let kind = &change["kind"];
+        kind["type"] == "add" || kind == "add"
+    };
+    let (kind, verb) = if !changes.is_empty() && changes.iter().all(added) {
+        (ToolKind::Create, "Write")
+    } else {
+        (ToolKind::Edit, "Edit")
+    };
+    let mut target = changes
+        .first()
+        .map(|change| relative(&field(change, "path"), cwd))
+        .unwrap_or_default();
+    if changes.len() > 1 {
+        target.push_str(&format!(" +{} more", changes.len() - 1));
+    }
+    (kind, verb, target)
+}
+
+/// `path` relative to `cwd` when it is inside it; else `path` as it is.
+/// Whole folder names only: `C:\work\h7-review` is not inside `C:\work\h7`.
+fn relative(path: &str, cwd: &Path) -> String {
+    let base = cwd.to_string_lossy();
+    let separator = |c: char| c == '\\' || c == '/';
+    let inside = path
+        .get(..base.len())
+        .is_some_and(|start| !base.is_empty() && start.eq_ignore_ascii_case(&base));
+    match path.get(base.len()..) {
+        Some(rest)
+            if inside
+                && !rest.is_empty()
+                && (rest.starts_with(separator) || base.ends_with(separator)) =>
+        {
+            rest.trim_start_matches(separator).to_string()
+        }
+        _ => path.to_string(),
+    }
+}
+
+fn field(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or_default().to_string()
+}
+
+/// `2/5 done` for a `TodoWrite` list.
+fn todo_count(input: &Value) -> String {
+    let Some(todos) = input["todos"].as_array() else {
+        return String::new();
+    };
+    let done = todos.iter().filter(|t| t["status"] == "completed").count();
+    format!("{done}/{} done", todos.len())
+}
+
+/// Input as JSON, or nothing for none or an empty object.
+fn compact(input: &Value) -> String {
+    match input {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// The first line, with ` …` when there were more.
+fn first_line(text: &str) -> String {
+    let mut rows = text.trim().lines();
+    let first = rows.next().unwrap_or_default();
+    match rows.next() {
+        Some(_) => format!("{first} …"),
+        None => first.to_string(),
+    }
+}
+
+/// Line breaks as spaces.
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
