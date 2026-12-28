@@ -1,6 +1,6 @@
 [package]
-name = "h7-server-06"
-description = "The H7 0.6 server: wires the kernel, store, wire, Warden, services, backends, gateway and plugins."
+name = "h7-server"
+description = "The H7 server: wires the kernel, store, wire, Warden, services, backends, gateway and plugins."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ name = "h7_server_06"
 path = "src/lib.rs"
 
 [[bin]]
-name = "h7-server-06"
+name = "h7-server"
 path = "src/main.rs"
 
 [dependencies]
@@ -65,6 +65,8 @@ tracing.workspace = true
 h7-services-host = { path = "../services/host", features = ["testing"] }
 h7-wire = { path = "../wire", features = ["testing"] }
 tempfile.workspace = true
+# The paused clock of #[tokio::test(start_paused = true)] (tests/offers.rs).
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

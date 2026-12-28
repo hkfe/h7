@@ -66,7 +66,7 @@ TARGETS = [f"t{i:02}" for i in range(14)]
 
 class PlanTest(unittest.TestCase):
     def setUp(self):
-        self.ws = Workspace(CRATES, TARGETS, {"server/backends/claude": ["loom"], "server/wire": ["shuttle"]})
+        self.ws = Workspace(CRATES, TARGETS, {"server/backends/claude": ["h7_loom"], "server/wire": ["shuttle"]})
         self.addCleanup(self.ws.close)
 
     def test_six_fuzz_targets_a_night_and_every_target_within_three_nights(self):

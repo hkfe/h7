@@ -13,7 +13,7 @@ import type { App } from "../state/app"
 import { type Line, linesOf, type Mark, moved, nextTick, since, startOf } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { listStep, NEW_THREAD } from "./keys"
-import { Key, Logo } from "./marks"
+import { Backend, Key, Logo } from "./marks"
 import { PANEL } from "./panel"
 import { read } from "./watch"
 
@@ -187,6 +187,7 @@ export function Sidebar(props: SidebarProps) {
                 <span class="thread-note">{note()}</span>
               </Show>
             </span>
+            <Backend name={thread()?.row.backend ?? ""} />
             <span class="thread-time">{time() === undefined ? "" : since(time()!, now())}</span>
           </button>
         </Match>

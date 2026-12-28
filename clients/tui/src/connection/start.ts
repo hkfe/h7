@@ -20,11 +20,9 @@ export function serverPath(env: NodeJS.ProcessEnv = process.env, exe = process.e
   return join(dirname(exe), name)
 }
 
-/** `H7_SERVER`, else `h7-server-06` (Plan 11B's 0.6 binary) next to this executable. */
+/** The 0.6 server: since the cutover it is `h7-server` too (`serverPath`). */
 export function serverPath06(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string {
-  if (env.H7_SERVER) return env.H7_SERVER
-  const name = process.platform === "win32" ? "h7-server-06.exe" : "h7-server-06"
-  return join(dirname(exe), name)
+  return serverPath(env, exe)
 }
 
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code
