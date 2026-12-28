@@ -270,3 +270,28 @@ fn a_busy_for_a_resent_copy_is_ignored() {
         ids(&m[1..])
     );
 }
+
+/// A sender starts a new envelope only while it stays less than half the
+/// dedupe window (rounded up) past its oldest unacked one, across all its
+/// lanes; other senders are not held back (hkfe/h7#1252).
+#[test]
+fn a_sender_stays_within_half_the_dedupe_window_of_its_oldest_unacked() {
+    let c = WireConfig {
+        dedupe_window: 4,
+        ..cfg(8)
+    };
+    let mut o = Outbox::new(&c);
+    let m: Vec<Envelope> = (0..4).map(|n| msg("h7://o/a/thread/1", n)).collect();
+    for e in &m {
+        o.push(e.clone());
+    }
+    let t0 = Instant::now();
+    assert_eq!(ids(&o.poll_send(t0)), ids(&m[..2]));
+    o.on_ack(m[1].id);
+    assert!(o.poll_send(t0).is_empty(), "m0 is still unacked");
+    let other = msg("h7://o/c/thread/1", 9);
+    o.push(other.clone());
+    assert_eq!(ids(&o.poll_send(t0)), vec![other.id]);
+    o.on_ack(m[0].id);
+    assert_eq!(ids(&o.poll_send(t0)), ids(&m[2..]));
+}

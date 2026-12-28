@@ -37,6 +37,14 @@ impl DiscordSink {
             presence: h7_discord::Presence::start(options),
         }
     }
+
+    /// [`start`](Self::start) with Discord's own endpoints and H7's app id:
+    /// what the server hosts.
+    pub fn start_h7() -> DiscordSink {
+        DiscordSink::start(h7_discord::Options::new(Arc::new(|| {
+            h7_discord::client_id(None)
+        })))
+    }
 }
 
 impl ActivitySink for DiscordSink {
