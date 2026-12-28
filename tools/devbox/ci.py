@@ -126,17 +126,10 @@ touch "$RUNNER_TEMP/files"
 if [ "$EVENT" = pull_request ]; then
   cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
   packages="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files")"
-  mkdir -p "$RUNNER_TEMP/base"
-  git show HEAD^1:Cargo.toml > "$RUNNER_TEMP/base/Cargo.toml"
-  git show HEAD^1:Cargo.lock > "$RUNNER_TEMP/base/Cargo.lock"
-  legacy="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files" \\
-    --touches h7-server,fake-claude,h7-qa,h7-snap --base "$RUNNER_TEMP/base")"
 else
   packages=all
-  legacy=true
 fi
-echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
-echo "legacy=$legacy" | tee -a "$GITHUB_OUTPUT\""""
+echo "packages=$packages" | tee -a "$GITHUB_OUTPUT\""""
 
 RUST_PACKAGES = """set -euo pipefail
 packages="$AFFECTED"
@@ -163,9 +156,6 @@ if [ "$PACKAGES" = all ]; then
 else
   args="$(printf -- '-p %s ' "${pkgs[@]}")"
 fi
-if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
-  args="$args --features h7-server/testkit"
-fi
 echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
 echo "Testing: $args\""""
 
@@ -182,38 +172,6 @@ INTEGRATION_BOX = """read -ra args <<< "$NEXTEST_PACKAGES"
 cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}\""""
 INTEGRATION_WHY = "two threads per core is for CI's 4-core runners; the box's 32 cores are shared by its slots"
 
-QA_BUILD = "cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit"
-
-QA_SCENARIOS = """set -o pipefail
-mkdir -p "$RUNNER_TEMP/qa/kept"
-# A failed scenario's folder (home, server.log, work) is kept
-# here and uploaded.
-export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
-target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \\
-  | tee "$RUNNER_TEMP/qa/results.jsonl\""""
-
-SNAP_COMPARE = """set +e
-target/debug/h7-snap check --baseline clients/tui/snap/baselines --current "$RUNNER_TEMP/head" \\
-  > "$RUNNER_TEMP/check.txt"
-code=$?
-set -e
-cat "$RUNNER_TEMP/check.txt"
-echo "code=$code" >> "$GITHUB_OUTPUT"
-{
-  echo "### Snapshots ($RUNNER_OS)"
-  echo
-  if [ "$code" -eq 0 ]; then
-    echo "Every scene matches its baseline."
-  else
-    echo "The screens differ from \\`clients/tui/snap/baselines\\`. If the change is meant, run"
-    echo "\\`npm run snap -- --update\\` in \\`clients/tui\\` (H7_SERVER set) and commit the baselines."
-  fi
-  echo
-  echo '```'
-  head -c 60000 "$RUNNER_TEMP/check.txt"
-  echo '```'
-} >> "$GITHUB_STEP_SUMMARY\""""
-
 ACTIONLINT_INSTALL = """set -euo pipefail
 url="https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash"
 bash <(curl -fsSL "$url") "$ACTIONLINT_VERSION\""""
@@ -221,24 +179,6 @@ bash <(curl -fsSL "$url") "$ACTIONLINT_VERSION\""""
 INDEX_MANIFEST = """cargo build --locked -p h7-manifest
 echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV\""""
 
-SERVER = "$GITHUB_WORKSPACE/target/debug/h7-server"
-
-DESKTOP_SMOKE = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
-# A TOML literal string: a Windows path has backslashes.
-echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
-# The folder it may write its one message in.
-(cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
-app=clients/desktop/src-tauri/target/debug/h7-desktop
-if [ "$RUNNER_OS" = Linux ]; then
-  xvfb-run -a "$app" --smoke
-else
-  "$app" --smoke
-fi"""
-# The slot's one target dir (CARGO_TARGET_DIR) holds both workspaces' builds.
-DESKTOP_SMOKE_LOCAL = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
-echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
-(cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
-xvfb-run -a "${CARGO_TARGET_DIR:-clients/desktop/src-tauri/target}/debug/h7-desktop" --smoke"""
 # tauri.conf.json builds the page with npm; the same build, with bun.
 DESKTOP_BUILD_LOCAL = (
     "bun run build --debug --config '{\"build\":{\"beforeBuildCommand\":\"bun run build:page\"}}'"
@@ -257,9 +197,8 @@ PYTHON_SETUP = MANIFEST_LOCAL
 
 # ci.yml's luau steps, word for word (check_drift compares them).
 LUAU_APIS = 'set -euo pipefail\npython3 .github/scripts/apis_bundle.py check\nzip="$RUNNER_TEMP/luau-lsp.zip"\ncurl -fsSL -o "$zip" \\\n  "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"\necho "$LUAU_LSP_SHA256  $zip" | sha256sum -c -\nunzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\npython3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"'
+
 LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import tomllib; b = tomllib.load(open("tools/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])\')\ncurl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"\necho "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -\nunzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\ntypes=server/h7-manifest/tests/fixtures/types\nfor expected in "$types"/*/expected; do\n  case_dir="${expected%/expected}"\n  defs=(--definitions="$types/core.d.luau")\n  for file in "$expected"/*.d.luau; do\n    defs+=(--definitions="$file")\n  done\n  echo "::group::$case_dir"\n  "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"\n  echo "::endgroup::"\ndone'
-LUAU_TOOLCHAIN = 'set -euo pipefail\ncargo test --locked -p h7-server --test registry --no-run\ntarget/debug/h7-server plugin tools\ncargo test --locked -p h7-server --test plugin_cmd'
-LUAU_SPECS = 'set -euo pipefail\nplugins=()\nfor dir in plugins/*/; do\n  if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then\n    plugins+=("${dir%/}")\n  fi\ndone\nif [ "${#plugins[@]}" -eq 0 ]; then\n  echo "No plugin has specs."\n  exit 0\nfi\ncargo test --locked -p h7-server --test registry --no-run\nfor dir in "${plugins[@]}"; do\n  echo "::group::$dir"\n  target/debug/h7-server plugin-test "$dir"\n  echo "::endgroup::"\ndone'
 
 # ci.yml's client-parity steps, word for word (check_drift compares them).
 CLIENT_PARITY = """set -o pipefail
@@ -299,7 +238,6 @@ JOBS = [
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),
         Step("clippy", CLIPPY, env={"OS": "ubuntu-latest"}),
-        Step("clippy without discord", "cargo clippy --locked -p h7-server --no-default-features -- -D warnings"),
     ]),
     Job("rust-test", "rust", "rust", [
         Step("Lock dir backstop", LOCK_DIR_RUST),
@@ -308,14 +246,11 @@ JOBS = [
              env={"EVENT": '$([ "$FULL" = true ] && echo workflow_dispatch || echo pull_request)'}),
         Step("Rust packages", RUST_PACKAGES, ci_job="changes",
              env={"AFFECTED": '$(sed -n "s/^packages=//p" "$GITHUB_OUTPUT" | tail -n 1)'},
-             then='echo "PACKAGES=$(sed -n "s/^packages=//p" "$GITHUB_OUTPUT" | tail -n 1)" >> "$GITHUB_ENV"\n'
-                  'echo "LEGACY=$(sed -n "s/^legacy=//p" "$GITHUB_OUTPUT" | tail -n 1)" >> "$GITHUB_ENV"'),
+             then='echo "PACKAGES=$(sed -n "s/^packages=//p" "$GITHUB_OUTPUT" | tail -n 1)" >> "$GITHUB_ENV"'),
         Step("Packages", PACKAGES),
-        Step("build", "cargo build --locked -p fake-claude -p h7-server",
-             when='[ "$PACKAGES" != all ] && [ "$LEGACY" = true ]'),
-        # h7-backend-claude's tests/session.rs starts fake-claude.
+        # The session tests of h7-backend-claude and h7-backend-codex start fake-claude.
         Step("build fake-claude", "cargo build --locked -p fake-claude",
-             when='[ "$PACKAGES" != all ] && [ "$LEGACY" != true ] && [[ " $PACKAGES " == *" h7-backend-claude "* ]]'),
+             when='[ "$PACKAGES" != all ] && [[ " $PACKAGES " == *" h7-backend-claude "* || " $PACKAGES " == *" h7-backend-codex "* ]]'),
         Step("Unit tests", UNIT),
         Step("Integration tests", INTEGRATION, run=INTEGRATION_BOX, why=INTEGRATION_WHY, always=True),
     ], setup=NEXTEST_SETUP, env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
@@ -325,56 +260,21 @@ JOBS = [
         Step("Unit tests", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" tui', cwd="clients/tui",
              env={"JOB": "tui"}),
     ]),
-    Job("e2e", "e2e", "e2e", [
-        Step("Lock dir backstop", LOCK_DIR),
-        Step("build", "cargo build --locked -p h7-server -p fake-claude"),
-        Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/tui"),
-        Step("bun test (e2e)", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" e2e e2e.test',
-             cwd="clients/tui", env={
-                 "H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "e2e",
-                 "NO_SKIPS": "1", "SNAP_OUT": "$RUNNER_TEMP/snap",
-             }),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     Job("desktop", "desktop", "desktop", [
         Step("Lock dir backstop", LOCK_DIR),
         Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/desktop"),
         Step("typecheck", "npm run typecheck", run="bun run typecheck", why=BUN_WHY, cwd="clients/desktop"),
-        Step("build the server", "cargo build --locked -p h7-server -p fake-claude"),
+        Step("build fake-claude", "cargo build --locked -p fake-claude"),
         Step("bun test", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop', cwd="clients/desktop",
-             env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "desktop", "NO_SKIPS": "1"}),
+             env={"H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "desktop"}),
         Step("Page build", "npm run build:page", run="bun run build:page", why=BUN_WHY, cwd="clients/desktop"),
         Step("fmt", "cargo fmt -- --check", cwd="clients/desktop/src-tauri"),
         Step("clippy", "cargo clippy --locked --all-targets -- -D warnings", cwd="clients/desktop/src-tauri",
              when=TAURI_LIBS),
         Step("cargo test", "cargo test --locked", cwd="clients/desktop/src-tauri", when=TAURI_LIBS,
-             env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}),
+             env={"H7_HOME": "$RUNNER_TEMP/h7-home"}),
         Step("Build the app", "npm run build -- --debug", run=DESKTOP_BUILD_LOCAL, why=BUN_WHY,
              cwd="clients/desktop", when=TAURI_LIBS),
-        Step("Smoke test", DESKTOP_SMOKE, run=DESKTOP_SMOKE_LOCAL,
-             why="the slot's target dir is outside the checkout",
-             when=TAURI_LIBS + " && command -v xvfb-run", env={
-                 "H7_SERVER": SERVER, "FAKE_CLAUDE": "$GITHUB_WORKSPACE/target/debug/fake-claude",
-                 "H7_HOME": "$RUNNER_TEMP/h7-smoke/home", "CLAUDE_CONFIG_DIR": "$RUNNER_TEMP/h7-smoke/claude",
-             }),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
-    Job("qa", "qa", "qa", [
-        Step("build", QA_BUILD,
-             run="cargo build --locked -p h7-server -p fake-claude -p h7-qa --features h7-server/testkit",
-             why="the box's slot has 6 cargo jobs; -j 2 is for CI's small runners"),
-        Step("Scenarios", QA_SCENARIOS, env={"H7_HOME": "$RUNNER_TEMP/h7-home"}),
-        Step("Goldens", 'target/debug/h7-qa golden qa/golden --check --repeat 2 --out "$RUNNER_TEMP/qa/golden-v1"',
-             env={"H7_HOME": "$RUNNER_TEMP/h7-home"}, always=True),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
-    Job("snap", "snap", "snap", [
-        Step("build", "cargo build --locked -p h7-server -p fake-claude -p h7-snap --features h7-server/testkit"),
-        Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/tui"),
-        Step("Draw the scenes", 'node_modules/.bin/bun snap/run.ts --out "$RUNNER_TEMP/head" --repeat 2',
-             cwd="clients/tui", env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}),
-        Step("Compare with the baselines", SNAP_COMPARE),
-        Step("The scenes match their baselines", 'test "$CODE" = 0',
-             env={"CODE": '$(sed -n "s/^code=//p" "$GITHUB_OUTPUT" | tail -n 1)'}),
-        Step("Goldens", 'node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"',
-             cwd="clients/tui", env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}, always=True),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     # CI runs the first five on the oldest Python (3.10 on Linux, 3.9 on
     # Windows); the box has 3.12, so those versions stay CI's to check.
@@ -404,12 +304,6 @@ JOBS = [
     Job("luau", "luau", "luau", [
         Step("The apis/ type bundle", LUAU_APIS),
         Step("The generated type fixtures", LUAU_FIXTURES, always=True),
-        Step("The registry's seeded plugins", "cargo test --locked -p h7-server --test registry", always=True),
-        Step("Every plugin's specs", LUAU_SPECS, always=True),
-        Step("Plugin check with the real tools", LUAU_TOOLCHAIN, always=True,
-             env={"H7_HOME": "$RUNNER_TEMP/h7-tools-home", "H7_TEST_TOOLS": "$RUNNER_TEMP/h7-tools-home/tools"}),
-        Step("Every plugin passes h7 plugin check", "target/debug/h7-server plugin-check plugins/*/", always=True,
-             env={"H7_HOME": "$RUNNER_TEMP/h7-tools-home"}),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0",
             "LUAU_LSP_VERSION": "1.71.0",
             "LUAU_LSP_SHA256": "8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2"},
@@ -441,7 +335,7 @@ SKIPPED = {
         ("set -euo pipefail\ntouch \"$RUNNER_TEMP/files\" \"$RUNNER_TEMP/labels\"", "devbox ci plans with changes.py itself"),
     ],
     "rust": [
-        ("cargo build --locked -p h7-server -p fake-claude\ncargo build --locked -p h7-server -p fake-claude -p h7-qa",
+        ("cargo build --locked -p fake-claude\ncargo build --locked -p h7-manifest",
          "it fills GitHub's Rust cache on staging pushes; the box has its own"),
         ("mkdir -p junit", "flaky and timing reports for GitHub"),
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" .github/scripts/ci_summary.py",
@@ -450,21 +344,10 @@ SKIPPED = {
     # The Windows leg's tools/ step without h7up (it ran on the oldest
     # Python); the box runs the Linux leg's whole tools/ step.
     "python": [("modules=(tools/test_*.py)", "the Windows leg's split of tools/; the box is Linux")],
-    "e2e": [(KILL_SERVERS, KILL_WHY)],
     "desktop": [
         ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devbox/nixos)"),
         ('if [ "$WANT" != true ]', INSTALLERS_WHY),
         ('npm run package -- --out "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
-        ('npm run package:check -- --folder "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
-        (KILL_SERVERS, KILL_WHY),
-    ],
-    "qa": [
-        ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" - \"$RUNNER_TEMP/qa/results.jsonl\"",
-         "a failure summary for GitHub; the scenario output is in the job log"),
-        (KILL_SERVERS, KILL_WHY),
-    ],
-    "snap": [
-        ('base="$RUNNER_TEMP/base"', "pictures for the pull request comment (snap-comment.yml)"),
         (KILL_SERVERS, KILL_WHY),
     ],
     "apis": [
@@ -475,11 +358,10 @@ SKIPPED = {
 
 # What only GitHub CI checks: say so, so nobody takes a local pass for all of CI.
 NOT_RUN = [
-    ("rust, qa, snap (windows, macos)", "the box is Linux"),
-    ("tui, e2e, python (windows)", "the box is Linux"),
+    ("rust (windows, macos)", "the box is Linux"),
+    ("tui, python (windows)", "the box is Linux"),
     ("desktop (windows, macos)", "the box is Linux"),
     ("desktop's clippy, cargo test and app build", "skipped while the box lacks Tauri's libraries (webkit2gtk-4.1)"),
-    ("desktop's smoke test", "skipped while the box lacks those or xvfb-run"),
     ("desktop's installers", "they are built and tried on the systems they are for"),
     ("python on its oldest versions", "CI's first five python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),

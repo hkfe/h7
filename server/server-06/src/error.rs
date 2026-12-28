@@ -66,13 +66,13 @@ impl Coded for ServerError {
 
     fn next_step(&self) -> Option<String> {
         match self {
-            ServerError::Usage(_) => Some("run h7-server-06 --help for the commands".into()),
+            ServerError::Usage(_) => Some("run h7-server --help for the commands".into()),
             ServerError::OldHome { backup, .. } => Some(format!(
                 "stop any H7 0.5 server (h7 stop), then start again; what was moved is in {}, nothing was deleted",
                 backup.display()
             )),
             ServerError::Pair(_) => Some(
-                "h7-server-06 pair <name> <64-hex key> [--tools a,b|*] [--isolation I1]".into(),
+                "h7-server pair <name> <64-hex key> [--tools a,b|*] [--isolation I1]".into(),
             ),
             ServerError::Start { .. } => Some(
                 "read the cause; server.log in the home's logs folder has the details".into(),
