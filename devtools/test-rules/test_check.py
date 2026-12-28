@@ -711,6 +711,43 @@ class Enforcement(unittest.TestCase):
             tree.close()
 
 
+class OneBinary(unittest.TestCase):
+    def test_a_new_top_level_test_file_beside_tests_it_fails(self):
+        tree = Tree(
+            {
+                "server/demo/tests/it/main.rs": "mod a;\n",
+                "server/demo/tests/it/a.rs": "#[test]\nfn t() {}\n",
+                "server/demo/tests/new.rs": "#[test]\nfn t() {}\n",
+                "server/h7-old/Cargo.toml": "[package]\n",
+                "server/h7-old/tests/it/main.rs": "\n",
+                "server/h7-old/tests/x.rs": "\n",
+            }
+        )
+        try:
+            self.assertEqual(check.one_binary(tree.root), ["server/demo/tests/new.rs", "server/h7-old/tests/x.rs"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(check.main([str(tree.root)]), 1)
+            self.assertIn("test-rules: one-binary server/demo/tests/new.rs:", out.getvalue())
+        finally:
+            tree.close()
+
+    def test_helpers_in_subfolders_and_crates_without_tests_it_pass(self):
+        tree = Tree(
+            {
+                "server/demo/tests/it/main.rs": "mod a;\n",
+                "server/demo/tests/it/a.rs": "#[test]\nfn t() {}\n",
+                "server/demo/tests/support/mod.rs": "\n",
+                "server/other/Cargo.toml": "[package]\n",
+                "server/other/tests/t.rs": "#[test]\nfn t() {}\n",
+            }
+        )
+        try:
+            self.assertEqual(check.one_binary(tree.root), [])
+        finally:
+            tree.close()
+
+
 class RealRepo(unittest.TestCase):
     def test_the_enforced_crates_have_no_hits(self):
         hits, _, crates = check.scan(REPO)
@@ -718,6 +755,7 @@ class RealRepo(unittest.TestCase):
         enforced = check.load_enforced(REPO)
         self.assertEqual(sorted(e for e in enforced if e != "*" and e not in crates), [])
         failing = [h.text() for h in hits if check.is_enforced(h.crate, enforced) and not h.warn_only]
+        failing += check.one_binary(REPO)
         self.assertEqual(failing, [])
 
 
