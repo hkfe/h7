@@ -126,6 +126,9 @@ function platformName(): string {
   return ""
 }
 
+/** How long the server may take to list a thread this window made. */
+const NEW_MS = 2000
+
 /** @internal The ports over any Transport (servicePorts gives the client's). */
 export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}): Ports {
   const threads = new threadsSvc.ThreadsClient(t)
@@ -165,8 +168,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     return undefined
   }
 
+  /** When this window made each thread: the server's list has a new one some 50 ms later, so `get` may not find it yet. */
+  const made = new Map<string, number>()
   const openThread = async (address: string): Promise<{ thread: string }> => {
-    const r = await threads.get({ thread: address })
+    let r = await threads.get({ thread: address })
+    while (!r.info && Date.now() - (made.get(address) ?? 0) < NEW_MS) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      r = await threads.get({ thread: address })
+    }
     if (!r.info) throw new ServerError("not_found", `no thread ${address}`)
     return { thread: address }
   }
@@ -188,6 +197,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       }
       // env has no 0.6 field: a thread's environment is its workspace's.
       const r = await threads.create({ cwd: req.cwd, backend: await backendId() })
+      made.set(r.thread, Date.now())
       return { thread: r.thread }
     },
     // SdkServer stops following the log; 0.6 keeps no attach count.
