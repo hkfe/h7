@@ -7,15 +7,19 @@
 
 pub mod args;
 pub mod boot;
+pub mod bug;
 pub mod clients;
 pub mod defaults;
 pub mod error;
+pub mod import05;
 pub mod node;
 pub mod offers;
 pub mod pair;
 pub mod plugin_cmd;
+pub mod scrub;
 pub mod selftest;
 pub mod serve;
+pub mod stop;
 pub mod systems;
 pub mod wiredump;
 
@@ -25,7 +29,11 @@ use error::ServerError;
 /// Runs one command. A command that serves blocks until the server stops.
 pub fn run(cmd: Command) -> Result<(), ServerError> {
     match cmd {
-        Command::Serve { home, listen } => serve::serve(home, listen),
+        Command::Serve {
+            home,
+            listen,
+            public,
+        } => serve::serve(home, listen, public),
         Command::Help => {
             println!("{}\n{}", args::USAGE, plugin_cmd::USAGE);
             Ok(())
@@ -70,8 +78,20 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             println!("{}", selftest::self_test(&dir)?);
             Ok(())
         }
+        Command::Import05 { home, backup } => {
+            let report = import05::cli(home.as_deref(), &backup)?;
+            let (code, detail, next) = report.summary();
+            if report.failed.is_empty() {
+                println!("{code}: {detail}");
+                Ok(())
+            } else {
+                let e = h7_errors::H7Error::new(h7_errors::Code::new(code), detail).with_next(next);
+                Err(ServerError::Coded(e))
+            }
+        }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
         Command::Plugin(cmd) => plugin_cmd::run(cmd),
+        Command::Bug(opts) => bug::run(opts),
     }
 }
 

@@ -6,7 +6,8 @@
 //!
 //! - inputs: `provider_set` / `provider_removed` (from the backends, through
 //!   [`Catalog::offer_provider`] and [`Catalog::remove_provider`]),
-//!   `plugin_commands_set` / `plugin_options_set` (the plugin calls),
+//!   `plugin_commands_set` / `plugin_options_set` (the plugin calls, and
+//!   the plugin host's manifest offers through [`Catalog::offer_plugins`]),
 //!   `setting_changed` (`set` on a builtin setting) and `selected`
 //!   (`select`);
 //! - outputs: `commands_set` and `settings_set`, the whole merged lists,
@@ -27,5 +28,5 @@ mod service;
 mod settings;
 
 pub use derive::{CatalogDeriver, KINDS, RULES};
-pub use service::{AppendHook, Builtins, Catalog, LOG_ID};
+pub use service::{AppendHook, Builtins, Catalog, LOG_ID, PluginOffer};
 pub use settings::{PluginSettings, TomlSettings, valid_plugin};

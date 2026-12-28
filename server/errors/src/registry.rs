@@ -189,6 +189,49 @@ pub const BUILTIN: &[ErrorSpec] = &[
               be moved (a 0.5 server still running holds it, or the disk refused).",
     },
     ErrorSpec {
+        code: Code::new("h7/import05_done"),
+        title: "The H7 0.5 data was imported",
+        next: "nothing to do: the 0.5 threads are listed with the others; the backup folder stays",
+        doc: "On the first start after a 0.5 home was backed up, the server imported its threads, \
+              kept rules and the settings 0.6 reads the same way. The notice says what was \
+              imported and what stays only in the backup folder (0.5 plugins, plugin secrets).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_partial"),
+        title: "Some H7 0.5 data was not imported",
+        next: "the items named stay in the backup folder; run h7-server import-0.5 <backup folder> to try them again",
+        doc: "The 0.5 import carried what it could; each item it could not (a file that does not \
+              parse, a thread the store refused) is named with its cause. Nothing in the backup \
+              folder was changed, and a second run skips the threads already imported.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_transcript"),
+        title: "A thread's H7 0.5 conversation could not be read",
+        next: "the thread works and its agent still has the chat; the backup folder keeps what H7 0.5 wrote",
+        doc: "An imported thread whose 0.5 transcript (H7's own snapshot, or the agent's own chat \
+              file) was missing or could not be read. The thread is imported without it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_queued"),
+        title: "Messages queued in H7 0.5 were not sent",
+        next: "send them again if they are still needed",
+        doc: "Messages that waited for a turn to end when H7 0.5 stopped are never sent by the \
+              import (they could reach the agent twice); the thread's notice lists their text.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_interrupted"),
+        title: "The last H7 0.5 turn was cut short",
+        next: "ask the agent to go on, or check what it changed",
+        doc: "An imported thread had a turn running when H7 0.5 stopped.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/import05_notice"),
+        title: "A warning H7 0.5 showed in this thread",
+        next: "read it; it is what H7 0.5 last said about this thread",
+        doc: "A warning or error H7 0.5 kept for a thread (or a fork that had not started), \
+              carried into the imported thread.",
+    },
+    ErrorSpec {
         code: Code::new("h7/pair_invalid"),
         title: "The pairing is not valid",
         next: "give a client name and its 64-hex public key: h7-server pair <name> <key>",
@@ -216,6 +259,14 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "it was logged in server.log; /log h7/server_unencodable shows it, attach those \
                lines to a bug report",
         doc: "An actor sent a client a local value the server cannot encode. It is a bug in H7.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/bug_report"),
+        title: "h7 bug could not write or file its report",
+        next: "nothing was sent; fix the cause and run h7 bug again",
+        doc: "h7 bug (h7-server bug) writes a scrubbed report on this machine. A section that \
+              could not be read or scrubbed, a crash id not on file or a file that could not be \
+              written leaves no report; --issue without a terminal files nothing.",
     },
     ErrorSpec {
         code: Code::new("h7/svc_call_failed"),

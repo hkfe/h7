@@ -11,6 +11,10 @@
 //! graph's epoch moved). The differ ([`Views`]) then sends only the
 //! surfaces whose tree really changed, as [`Outgoing::View`].
 //!
+//! Panels (spec 9.6, [`panel`]) are the other way a plugin shows data: a
+//! title and elements of fixed kinds, set whole with `UI:SetPanel` and
+//! sent as [`Outgoing::Panel`] only when they changed.
+//!
 //! The state lives in the VM's app data. No app data reference and no
 //! `RefCell` borrow is held while Lua runs: a Render or a handler may call
 //! `h7:GetService` (which sets app data) or `UI:Surface` (which changes
@@ -29,6 +33,13 @@ use crate::outbox::{Outbox, Outgoing, ViewUpdate};
 use crate::rt::Vm;
 use crate::rt::reactive::{self, ReadValue};
 use crate::view::{Node, Recompute, RecomputeLimit, Views};
+
+mod panel;
+
+pub use panel::{
+    KINDS as PANEL_KINDS, MAX_COLUMNS, MAX_ELEMENTS, MAX_OPTIONS, MAX_PANEL_BYTES, MAX_PANELS,
+    MAX_ROWS, MAX_TEXT, TONES,
+};
 
 /// How deep a plugin's view may nest. Below the wire's own limit
 /// ([`crate::view::MAX_DEPTH`]), as in 0.5.
@@ -136,6 +147,9 @@ struct Ui {
     serial: Cell<u64>,
     commands: RefCell<BTreeMap<String, Handler>>,
     keys: RefCell<BTreeMap<String, Handler>>,
+    /// The last panel sent for each id (the panel differ). An id with no
+    /// entry has no panel.
+    panels: RefCell<BTreeMap<String, crate::outbox::PanelOut>>,
 }
 
 impl Ui {
@@ -183,6 +197,7 @@ fn ensure(lua: &Lua) -> mlua::Result<Rc<Ui>> {
         serial: Cell::new(0),
         commands: RefCell::default(),
         keys: RefCell::default(),
+        panels: RefCell::default(),
     });
     lua.try_set_app_data(Rc::clone(&ui))
         .map_err(|_| thrown(INTERNAL, "the UI state cannot be set up while H7 reads it"))?;
@@ -197,8 +212,9 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
 }
 
-/// `h7:GetService("UI")`: the component constructors and `Surface`. A
-/// `bridge::LocalFn`; there is no generated `UI` table to extend.
+/// `h7:GetService("UI")`: the component constructors, `Surface`,
+/// `SetPanel` and `RemovePanel`. A `bridge::LocalFn`; there is no
+/// generated `UI` table to extend.
 pub fn ui_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> {
     let ui = ensure(lua)?;
     let table = lua.create_table()?;
@@ -216,6 +232,20 @@ pub fn ui_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> {
         lua.create_function(move |lua, (this, spec): (Value, Value)| {
             receiver(&this, handle, "UI", "Surface")?;
             surface(lua, spec)
+        })?,
+    )?;
+    table.raw_set(
+        "SetPanel",
+        lua.create_function(move |lua, (this, id, spec): (Value, Value, Value)| {
+            receiver(&this, handle, "UI", "SetPanel")?;
+            panel::set(lua, id, spec)
+        })?,
+    )?;
+    table.raw_set(
+        "RemovePanel",
+        lua.create_function(move |lua, (this, id): (Value, Value)| {
+            receiver(&this, handle, "UI", "RemovePanel")?;
+            panel::remove(lua, id)
         })?,
     )?;
     table.set_readonly(true);
@@ -703,8 +733,10 @@ pub fn act(
     Ok(())
 }
 
-/// Forgets every surface, command and key (the plugin stopped) and ends
-/// their scopes. Returns the surfaces it had, drawn or not, in id order.
+/// Forgets every surface, panel, command and key (the plugin stopped) and
+/// ends their scopes. Returns the surfaces it had, drawn or not, in id
+/// order. Panels need no removal: the plugin's start and stop entries
+/// remove its whole subtree.
 pub fn clear(lua: &Lua) -> Vec<String> {
     let Some(ui) = state(lua) else {
         return Vec::new();
@@ -714,6 +746,7 @@ pub fn clear(lua: &Lua) -> Vec<String> {
     ui.shown.borrow_mut().clear();
     ui.commands.borrow_mut().clear();
     ui.keys.borrow_mut().clear();
+    ui.panels.borrow_mut().clear();
     ui.seen.set(0);
     let mut ids: BTreeSet<String> = drawn.into_iter().collect();
     for (id, s) in surfaces {
