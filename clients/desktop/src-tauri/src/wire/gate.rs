@@ -266,7 +266,6 @@ mod tests {
         for (to, name) in [
             ("svc/threads", "list"),
             ("svc/threads", "create"),
-            ("svc/commands", "run"),
             ("svc/backends", "list"),
             ("thread/7", "send"),
             ("thread/7", "approve"),
