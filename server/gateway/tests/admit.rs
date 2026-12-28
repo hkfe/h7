@@ -10,7 +10,7 @@ mod warden_support;
 use std::path::{Path, PathBuf};
 
 use h7_gateway::GatewayError;
-use h7_gateway::admit::{ClientAdmission, Paired};
+use h7_gateway::admit::{ClientAdmission, LiveAdmission, Paired};
 use h7_identity::{KeyKind, Keypair, Level, Tools, verify};
 use h7_kernel::Address;
 use warden_support::{NOW_MS, OWNER, grants, issuers, warden};
@@ -405,4 +405,92 @@ fn a_loaded_row_becomes_its_clients_grant() {
     assert!(v.effective.tools.allows("prompt:answer"));
     assert!(!v.effective.tools.allows("gateway:read"));
     assert_eq!(v.effective.isolation, Level::I1);
+}
+
+/// `LiveAdmission` reads `clients.toml` again at each link: a pairing
+/// added, given other tools, or removed while the server runs counts at
+/// the next admit and the next token, with no restart.
+#[test]
+fn pairings_change_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = warden();
+    let issuers = issuers(&w.node_key);
+    let now_s = NOW_MS / 1000;
+    // Unpaired clients get only what the server's fallback template gives.
+    let g = std::sync::Arc::new(grants(&w, Tools::only(["gateway:attach"])));
+    let (k, other) = (key(), key());
+    let path = write(
+        dir.path(),
+        &row("desk-1", &other.public().to_hex(), "tools = [\"*\"]"),
+    );
+    let live = LiveAdmission::load(&path, g.clone(), OWNER, &a("h7://you/laptop")).unwrap();
+    assert!(!live.admit(&a(CLIENT), &k.public()), "not paired yet");
+
+    let both = format!(
+        "{}{}",
+        row("desk-1", &other.public().to_hex(), "tools = [\"*\"]"),
+        row("tui-1", &k.public().to_hex(), "tools = [\"*\"]"),
+    );
+    write(dir.path(), &both);
+    assert!(live.admit(&a(CLIENT), &k.public()), "paired while running");
+    let v = verify(&g.token(&a(CLIENT), NOW_MS).unwrap(), &issuers, now_s).unwrap();
+    assert!(v.effective.tools.allows("prompt:answer"));
+    assert!(!v.effective.tools.allows("server:stop"));
+
+    let upgraded = format!(
+        "{}{}",
+        row("desk-1", &other.public().to_hex(), "tools = [\"*\"]"),
+        row(
+            "tui-1",
+            &k.public().to_hex(),
+            "tools = [\"*\", \"server:stop\"]"
+        ),
+    );
+    write(dir.path(), &upgraded);
+    assert!(live.admit(&a(CLIENT), &k.public()));
+    let v = verify(&g.token(&a(CLIENT), NOW_MS).unwrap(), &issuers, now_s).unwrap();
+    assert!(
+        v.effective.tools.allows("server:stop"),
+        "the new tools, not the cached token"
+    );
+
+    write(
+        dir.path(),
+        &row("desk-1", &other.public().to_hex(), "tools = [\"*\"]"),
+    );
+    assert!(
+        !live.admit(&a(CLIENT), &k.public()),
+        "unpaired while running"
+    );
+    let v = verify(&g.token(&a(CLIENT), NOW_MS).unwrap(), &issuers, now_s).unwrap();
+    assert_eq!(
+        v.effective.tools,
+        Tools::only(["gateway:attach"]),
+        "back to the fallback"
+    );
+    assert!(live.admit(&a("h7://you/laptop/client/desk-1"), &other.public()));
+}
+
+/// An edit that does not load changes nothing; fixing it counts again.
+#[test]
+fn a_bad_edit_keeps_the_last_good_pairings() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = warden();
+    let g = std::sync::Arc::new(grants(&w, Tools::All));
+    let (k, later) = (key(), key());
+    let path = write(dir.path(), &row("tui-1", &k.public().to_hex(), ""));
+    let live = LiveAdmission::load(&path, g, OWNER, &a("h7://you/laptop")).unwrap();
+
+    write(
+        dir.path(),
+        "[[client]]\nname = \"tui-1\"\nkey = \"not hex\"\n",
+    );
+    assert!(
+        live.admit(&a(CLIENT), &k.public()),
+        "the last good file still counts"
+    );
+
+    write(dir.path(), &row("tui-1", &later.public().to_hex(), ""));
+    assert!(live.admit(&a(CLIENT), &later.public()));
+    assert!(!live.admit(&a(CLIENT), &k.public()));
 }

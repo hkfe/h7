@@ -42,6 +42,19 @@ export interface LocalHello {
   signer: Signer
   features: string[]
   required: string[]
+  /** A client's: the node it must reach (ExpectedServer). */
+  server?: ExpectedServer
+}
+
+/**
+ * The node a client must reach: its address and its public key (for a local
+ * home, the `[[key]]` of kind "node" in identity/known.toml). The client
+ * signs nothing for a server that does not name this node, carry this key
+ * and prove it holds it.
+ */
+export interface ExpectedServer {
+  node: Address
+  key: Uint8Array
 }
 
 export interface Peer {
@@ -56,8 +69,32 @@ export interface Peer {
   offered: readonly string[]
 }
 
-export function clientHello(addr: Address, signer: Signer): LocalHello {
-  return { kind: "client", addr, node: addr.nodeAddress(), signer, features: [...CLIENT_FEATURES], required: [] }
+/**
+ * A client's hello. The server must be the client address's node; with
+ * `server`, it must also carry `server.key` and prove it holds it.
+ */
+export function clientHello(addr: Address, signer: Signer, server?: ExpectedServer): LocalHello {
+  return { kind: "client", addr, node: addr.nodeAddress(), signer, features: [...CLIENT_FEATURES], required: [], ...(server ? { server } : {}) }
+}
+
+/**
+ * The server is not the node this client expects. Thrown to the caller;
+ * the server itself gets an h7/wire_peer_key refusal.
+ */
+function wrongServer(why: string): H7Error {
+  return H7Error.sdk("h7/sdk_wrong_server", why)
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i])
+}
+
+/** What a client checks of the welcome's identity before it verifies the proof and signs. */
+function checkServer(local: LocalHello, peer: Peer): void {
+  if (local.kind !== "client") return
+  const want = local.server?.node ?? local.node
+  if (!peer.node.equals(want)) throw wrongServer(`it says it is ${peer.node}, not ${want}`)
+  if (local.server && !sameBytes(peer.key, local.server.key)) throw wrongServer(`its key is not the key of ${want} in identity/known.toml`)
 }
 
 export function nodeHello(node: Address, signer: Signer, features: string[] = [...CLIENT_FEATURES]): LocalHello {
@@ -223,6 +260,11 @@ async function refuse(conn: Conn, from: Address, sent: H7Error, gen: MsgIdGen, t
   throw thrown
 }
 
+/** The refusal a client sends a server that is not the node it expects (Rust's PeerKeyMismatch). */
+function notOurs(err: H7Error): H7Error {
+  return new H7Error("h7/wire_peer_key", err.message, { next: "the peer is not who it claims to be; check its node key" })
+}
+
 function nextFor(code: string): string {
   if (code === "h7/wire_not_admitted" || code === "") return "pair this client with the server (h7 pair) and try again"
   if (code === "h7/wire_feature_missing" || code === "h7/wire_version") return SAME_VERSION
@@ -323,7 +365,9 @@ function checkWelcome(local: LocalHello, w: Extract<HandshakeMsg["msg"], { case:
   const features = checkFeatures({ offer: local.features, required: local.required }, { offer: w.features, required: w.required })
   const [kind, node, addr] = claimed(w.kind, w.node, w.addr)
   if (kind !== "node") throw broke("h7/wire_handshake", "only a node accepts a link")
-  return { kind, node, addr, key: w.nodeKey, ver: w.ver, features, offered: Object.freeze([...w.features]) }
+  const peer: Peer = { kind, node, addr, key: w.nodeKey, ver: w.ver, features, offered: Object.freeze([...w.features]) }
+  checkServer(local, peer)
+  return peer
 }
 
 async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer> {
@@ -354,7 +398,9 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
   try {
     peer = checkWelcome(local, first.value)
   } catch (e) {
-    return refuse(conn, local.addr, asH7(e), gen)
+    const err = asH7(e)
+    if (err.code === "h7/sdk_wrong_server") return refuse(conn, local.addr, notOurs(err), gen, err)
+    return refuse(conn, local.addr, err, gen)
   }
   const welcome = welcomeEnv.payload
   const [proofMsg] = await recvMsg(conn)
@@ -362,7 +408,9 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
   if (proofMsg.case !== "proof") throw broke("h7/wire_handshake", `expected a proof, got a ${proofMsg.case}`)
   if (!(await verify(peer.key, transcript("/acceptor", hello, welcome), proofMsg.value.proof))) {
     const sent = broke("h7/wire_bad_proof", "the acceptor's proof does not verify")
-    return refuse(conn, local.addr, sent, gen, H7Error.sdk("h7/sdk_handshake", "the server's proof does not verify"))
+    // With an expected key the welcome carried it, so the server does not hold it.
+    const thrown = local.server ? wrongServer(`its proof does not verify with the key of ${local.server.node}`) : H7Error.sdk("h7/sdk_handshake", "the server's proof does not verify")
+    return refuse(conn, local.addr, sent, gen, thrown)
   }
   const sig = await local.signer.sign(transcript("/dialer", hello, welcome))
   await sendMsg(conn, local.addr, "event", { case: "proof", value: { proof: sig } }, gen)

@@ -10,6 +10,7 @@ use h7_backend_contract::{
 };
 use h7_backend_runtime::{
     CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
+    session::BoxFuture,
 };
 use serde_json::{Value, json};
 
@@ -78,10 +79,15 @@ fn interrupted() -> Vec<BackendEvent> {
 
 impl AcpDriver {
     pub fn new(manifest: &BackendManifest, start: &SessionStart) -> Result<AcpDriver, DriverError> {
-        let program = start.program.clone().ok_or_else(|| DriverError::Setting {
-            name: "program".into(),
-            why: "an ACP agent needs its command".into(),
-        })?;
+        // A preset (gemini, opencode) names its program in `[install]`.
+        let installed = manifest.install.as_ref().map(|i| PathBuf::from(&i.program));
+        let program =
+            (start.program.clone())
+                .or(installed)
+                .ok_or_else(|| DriverError::Setting {
+                    name: "program".into(),
+                    why: "an ACP agent needs its command".into(),
+                })?;
         Ok(AcpDriver {
             start: start.clone(),
             program,
@@ -486,6 +492,10 @@ impl CliDriver for AcpDriver {
 }
 
 impl CliBackend for AcpBackend {
+    fn prepare(&self, start: SessionStart) -> BoxFuture<'static, SessionStart> {
+        self.fill_args(start)
+    }
+
     fn driver(&self, start: &SessionStart) -> Result<Box<dyn CliDriver>, DriverError> {
         Ok(Box::new(AcpDriver::new(Backend::manifest(self), start)?))
     }
