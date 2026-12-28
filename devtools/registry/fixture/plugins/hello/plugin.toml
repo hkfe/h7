@@ -1,5 +1,15 @@
+schema = 3
 name = "hello"
-version = "0.1.0"
+version = "0.2.0"
 description = "/hello <name>: says hello (the publish gates' fixture)"
-author = "h7"
-min_h7 = "0.2.0"
+authors = ["h7"]
+
+[services]
+input = "^2.0"
+notices = { version = "^1.0", why = "says hello in a notice" }
+
+[load]
+on = ["command:hello"]
+
+[commands.hello]
+description = "Say hello: /hello <name>"

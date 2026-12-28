@@ -10,8 +10,8 @@ name: Plugins
 #   semver, changelog, CODEOWNERS), then `h7-server plugin check` (the
 #   0.6 plugin host's manifest, layout, lint and docs check; a plugin this
 #   H7 cannot start is a warning, since the registry also serves 0.5 H7s).
-#   H7 0.6 has no plugin test harness yet (the 0.5 one went with the 0.5
-#   server), so the specs are listed but not run.
+#   Then `h7-server plugin test` runs each plugin's tests/*.spec.luau on
+#   the 0.6 plugin host, against a fake H7 (120 s per plugin).
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
 #   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
@@ -114,17 +114,23 @@ jobs:
           set -euo pipefail
           # shellcheck disable=SC2086 # one word per folder
           target/debug/h7-server plugin check $DIRS
-      - name: Plugin specs (not run in H7 0.6)
+      - name: h7-server plugin test
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         env:
           DIRS: ${{ steps.present.outputs.dirs }}
+          H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
+          failed=0
           for dir in $DIRS; do
-            if compgen -G "$dir/tests/*.spec.luau" > /dev/null; then
-              echo "::notice title=plugin test::$dir has specs; H7 0.6 has no plugin test harness yet, so they did not run"
+            echo "::group::plugin test $dir"
+            if ! timeout 120 target/debug/h7-server plugin test "$dir"; then
+              echo "::error title=plugin test::$dir failed or took over 120 s"
+              failed=1
             fi
+            echo "::endgroup::"
           done
+          exit "$failed"
 
   review:
     needs: gates

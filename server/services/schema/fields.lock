@@ -2141,6 +2141,7 @@ body = 3
 headers = 2
 status = 1
 truncated = 4
+url = 5
 
 [messages."h7.svc.net.RequestReply".retired]
 
@@ -2149,6 +2150,7 @@ body = "bytes"
 headers = "list<Header>"
 status = "u32"
 truncated = "bool"
+url = "string?"
 
 [messages."h7.svc.net.RequestRequest".live]
 body = 4
