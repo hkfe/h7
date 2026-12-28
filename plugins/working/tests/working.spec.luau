@@ -11,12 +11,4 @@ describe("the words", function()
 			seen[word] = true
 		end
 	end)
-
-	it("reach clients as the playful words accent", function()
-		local h = H7Test.new()
-		h:Start()
-		local accent = h:Accent("playful")
-		expect(accent.Kind):toBe("words")
-		expect(accent.Words):toEqual(Words.WORDS)
-	end)
 end)

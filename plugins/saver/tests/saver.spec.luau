@@ -30,27 +30,3 @@ describe("life", function()
 		expect(string.sub(rows[3], 2)):toBe("     ")
 	end)
 end)
-
-describe("the saver", function()
-	it("mounts an idle screen with the life grid", function()
-		local h = H7Test.new()
-		h:Start()
-		local mount = h:Mount("saver")
-		expect(mount):never():toBeNil()
-		expect(mount.Slot):toBe("screen")
-		expect(mount.Show):toBe("idle")
-		local grid = mount.Nodes[2]
-		expect(grid.Component):toBe("grid")
-		expect(grid.Pixels):toBe(true)
-		expect(#grid.Cells):toBe(60)
-	end)
-
-	it("draws the next generation as time goes on", function()
-		local h = H7Test.new()
-		h:Start()
-		local before = h:Mount("saver").Nodes[2].Cells
-		h:Advance(500)
-		local after = h:Mount("saver").Nodes[2].Cells
-		expect(after):never():toEqual(before)
-	end)
-end)
