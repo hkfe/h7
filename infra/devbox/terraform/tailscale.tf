@@ -2,6 +2,10 @@
 # may reach the box, and only on SSH. The box is tagged, so it can start no
 # connections of its own. Members keep access to their own devices.
 #
+# The same users may also reach docsbox, the docs server, on HTTPS only. An
+# admin sets its tag in the Tailscale admin console; Terraform does not
+# manage that machine.
+#
 # Everyone listed may SSH as `builder`. Only tailscale_admin_login may SSH
 # as `admin` (passwordless sudo), for emergency maintenance, and only after
 # a recent Tailscale re-auth (`check`, default period 12 hours).
@@ -14,7 +18,8 @@ locals {
 
   tailscale_policy = {
     tagOwners = {
-      "tag:devbox" = ["autogroup:admin"]
+      "tag:devbox"  = ["autogroup:admin"]
+      "tag:docsbox" = ["autogroup:admin"]
     }
 
     acls = [
@@ -22,6 +27,11 @@ locals {
         action = "accept"
         src    = local.tailscale_ssh_users
         dst    = ["tag:devbox:22"]
+      },
+      {
+        action = "accept"
+        src    = local.tailscale_ssh_users
+        dst    = ["tag:docsbox:443"]
       },
       {
         action = "accept"
@@ -48,7 +58,7 @@ locals {
     tests = [
       for user in local.tailscale_ssh_users : {
         src    = user
-        accept = ["tag:devbox:22"]
+        accept = ["tag:devbox:22", "tag:docsbox:443"]
       }
     ]
 
