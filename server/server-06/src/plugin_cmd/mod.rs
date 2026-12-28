@@ -32,6 +32,7 @@ pub use new::create;
 pub use pack::{Packed, index_entry, pack_dir};
 
 use crate::error::ServerError;
+use crate::term::Term;
 
 /// The plugin commands' usage lines, also in `args::USAGE`.
 pub const USAGE: &str = "\
@@ -353,6 +354,8 @@ pub fn gone(verb: &str) -> &'static str {
 /// Runs one `plugin` command.
 pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
     let h7 = this_h7();
+    // Plain text unless stdout is a terminal (see `crate::term`).
+    let t = Term::stdout();
     match cmd {
         PluginCommand::Check { dirs, json, strict } => {
             let checked = check_dirs(&dirs, strict, &h7);
@@ -360,12 +363,14 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 println!("{}", check::to_json(&checked));
             } else {
                 for c in &checked {
-                    c.print();
+                    println!("{}", c.render(&t));
                 }
-                println!(
-                    "note: the Luau type, style and lint stages (luau-analyze, StyLua, selene) \
-                     do not run in H7 0.6"
-                );
+                let luau = "the Luau type, style and lint stages (luau-analyze, StyLua, selene) \
+                            do not run in H7 0.6";
+                if t.rich {
+                    println!();
+                }
+                println!("{}", t.detail(&format!("note: {luau}"), luau));
             }
             let failed = checked.iter().filter(|c| c.failed()).count();
             if failed > 0 {
@@ -393,14 +398,21 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 });
                 println!("{shown}");
             } else {
-                println!(
+                let plain = format!(
                     "{} {}: {} files, sha256 {}",
                     packed.name,
                     packed.version,
                     packed.files.len(),
                     packed.sha256
                 );
-                println!("  wrote {}", path.display());
+                let title = format!("Packed {} {}", packed.name, packed.version);
+                let files = format!("{} files", packed.files.len());
+                println!("{}", t.ok(&plain, &title, &files));
+                if t.rich {
+                    println!("{}", t.detail("", &format!("sha256 {}", packed.sha256)));
+                }
+                let wrote = format!("wrote {}", path.display());
+                println!("{}", t.detail(&format!("  {wrote}"), &wrote));
             }
             Ok(())
         }
@@ -412,15 +424,22 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                     .join(format!("h7-publish-{}-{}", packed.name, packed.version))
             });
             pack::dry_run(&packed, &out)?;
-            println!(
+            let plain = format!(
                 "{} {} (sha256 {}): dry run, nothing was published",
                 packed.name, packed.version, packed.sha256
             );
-            println!("  wrote {}", out.join("index.json").display());
-            println!(
-                "  wrote {}",
-                out.join("builds").join(packed.file_name()).display()
-            );
+            let title = format!("Dry run of {} {}", packed.name, packed.version);
+            println!("{}", t.ok(&plain, &title, "nothing was published"));
+            if t.rich {
+                println!("{}", t.detail("", &format!("sha256 {}", packed.sha256)));
+            }
+            for wrote in [
+                out.join("index.json"),
+                out.join("builds").join(packed.file_name()),
+            ] {
+                let wrote = format!("wrote {}", wrote.display());
+                println!("{}", t.detail(&format!("  {wrote}"), &wrote));
+            }
             Ok(())
         }
         PluginCommand::Defaults { json } => {
@@ -439,8 +458,11 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
             } else {
                 for (name, why) in &rows {
                     match why.first() {
-                        None => println!("{name}: ships"),
-                        Some(first) => println!("{name}: held: {first}"),
+                        None => println!("{}", t.ok(&format!("{name}: ships"), name, "ships")),
+                        Some(first) => {
+                            let held = format!("held: {first}");
+                            println!("{}", t.warn(&format!("{name}: {held}"), name, &held));
+                        }
                     }
                 }
             }
@@ -460,15 +482,34 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                     source: e,
                 })?;
             for (name, outcome) in &done {
-                println!("{name}: {}", crate::defaults::describe(outcome));
+                let said = crate::defaults::describe(outcome);
+                let plain = format!("{name}: {said}");
+                match outcome {
+                    crate::defaults::Outcome::Held { .. } => {
+                        println!("{}", t.warn(&plain, name, &said))
+                    }
+                    _ => println!("{}", t.ok(&plain, name, &said)),
+                }
             }
-            println!("restart H7 (or /plugin reload <name>) to load what was installed");
+            let restart = "restart H7 (or /plugin reload <name>) to load what was installed";
+            if t.rich {
+                println!();
+            }
+            println!("{}", t.detail(restart, restart));
             Ok(())
         }
         PluginCommand::New { name, parent } => {
             let dir = create(&name, &parent)?;
-            println!("created {}", dir.display());
-            println!("next: h7-server plugin check {}", dir.display());
+            let created = format!("created {}", dir.display());
+            println!(
+                "{}",
+                t.ok(&created, &format!("Created {}", dir.display()), "")
+            );
+            let check = format!("h7-server plugin check {}", dir.display());
+            if t.rich {
+                println!();
+            }
+            println!("{}", t.next(&format!("next: {check}"), "Next: ", &check));
             Ok(())
         }
         PluginCommand::Test { dir, json, filter } => {
@@ -480,7 +521,7 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                     serde_json::to_string(&report).unwrap_or_else(|_| "{}".into())
                 );
             } else {
-                print!("{}", report.text());
+                print!("{}", report.render(&t));
             }
             if report.failed > 0 {
                 return Err(PluginCmdError::TestsFailed {
