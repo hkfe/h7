@@ -81,6 +81,7 @@ pub struct ServicesSystem {
 /// and who. Every other schema service with calls is hosted here.
 pub const HOSTED_ELSEWHERE: &[(&str, &str)] = &[
     ("commands", "the commands system, at svc/commands"),
+    ("debug", "the debug system (h7 debug's tap), at svc/debug"),
     ("plugins", "the plugins system (Plan 10), at svc/plugins"),
     ("plugin", "each plugin actor, at plugin/<name>"),
     (
