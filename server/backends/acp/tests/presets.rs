@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use h7_backend_acp::{AcpBackend, gemini_flag};
 use h7_backend_contract::Backend;
-use h7_backend_runtime::{CliBackend, CliDriver, SessionStart};
+use h7_backend_runtime::{CliBackend, SessionStart};
 
 /// The value of a future that needs no wake-up (its first poll ends it).
 fn now<T>(f: impl Future<Output = T>) -> T {
