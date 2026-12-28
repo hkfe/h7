@@ -80,15 +80,21 @@ export async function fakeClient(gw: FakeGateway): Promise<H7Client> {
  * the page move here from the 0.5 MockServer.
  */
 export async function sdkApp(...titles: string[]) {
+  const { gw, threads } = await sdkGateway(titles)
+  const calls: string[] = []
+  const server = new SdkServer(await fakeClient(gw), fakePorts(calls), decoders)
+  const app = new App(server, noNative)
+  await app.enter()
+  return { gw, app, server, calls, threads, close: () => server.close() }
+}
+
+/** A FakeGateway whose threads are `titles`: thread/1, thread/2, ... */
+export async function sdkGateway(titles: readonly string[]): Promise<{ gw: FakeGateway; threads: string[] }> {
   const gw = await FakeGateway.create(NODE)
   const threads = titles.map((title, i) => {
     const thread = `${NODE}/thread/${i + 1}`
     gw.set(thread, "Thread", "title", title, thread)
     return thread
   })
-  const calls: string[] = []
-  const server = new SdkServer(await fakeClient(gw), fakePorts(calls), decoders)
-  const app = new App(server, noNative)
-  await app.enter()
-  return { gw, app, server, calls, threads, close: () => server.close() }
+  return { gw, threads }
 }
