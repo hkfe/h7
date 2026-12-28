@@ -1,0 +1,22 @@
+# OpenCode as an ACP agent (`opencode acp`): 0.5's built-in "opencode"
+# backend. Capabilities as for any ACP agent (../backend.toml); the
+# agent's own answer narrows them.
+[backend]
+id = "opencode"
+name = "OpenCode"
+kind = "cli"
+protocol = "acp"
+
+[capabilities]
+fork = false
+resume = false
+subagents = "none"
+images = true
+text_deltas = true
+thinking = true
+mode_live = true
+model_live = true
+
+[install]
+program = "opencode"
+hint = "Install OpenCode: npm install -g opencode-ai"

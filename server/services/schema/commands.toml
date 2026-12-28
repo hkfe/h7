@@ -23,7 +23,7 @@ returns = { commands = { n = 1, type = "list<Command>" } }
 requires = { tool = "commands:list" }
 
 [calls.run]
-doc = "Runs one built-in command line, for example `/plugin reload manager`. A line that names no built-in command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`)."
+doc = "Runs one command line, for example `/plugin reload manager`. A name that is not built in but that the catalog lists with the source plugin:<name> runs as that plugin's plugin.command (args: the rest of the line; thread: this call's thread) with the caller's grant, so the caller needs `plugin:command` too; it shows no text, and the plugin's own errors come back as they are. A line that names no built-in or plugin command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`)."
 args = { line = { n = 1, type = "string" }, thread = { n = 2, type = "address?", doc = "The thread the client shows, if any." }, client = { n = 3, type = "Client?" } }
 returns = { text = { n = 1, type = "string" }, action = { n = 2, type = "Action" } }
 requires = { tool = "commands:run" }
@@ -44,7 +44,7 @@ requires = { tool = "server:stop" }
 errors = ["h7/command_threads_busy", "h7/command_failed"]
 
 [errors.command_unknown]
-doc = "The line names no built-in command."
+doc = "The line names no built-in command and no plugin command."
 message = "/{name} is not a built-in command"
 next = "type /help to see the commands"
 fields = { name = { n = 1, type = "string" } }
