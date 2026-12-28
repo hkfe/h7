@@ -6,6 +6,9 @@
 //!   token (`h7/raw_colour`);
 //! - `h7:GetService` only for declared services (`h7/service_undeclared`),
 //!   and every declared service is used (`h7/service_unused`, a warning).
+//!   The local tables (Input, Settings, Tasks, UI) need no declaration, and
+//!   a 0.6 schema service declared at its 1.x range skips the 0.5 member
+//!   scopes.
 //!   Reading a handle's `.Session` (an Invocation's, a Window's...) uses
 //!   Sessions: H7 gives it only with sessions read;
 //! - every member called that needs a scope has it (`h7/scope_denied`);
@@ -431,7 +434,21 @@ impl<'a> Lints<'a> {
 
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
-        let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
+        // A 0.6 schema service declared at a range its schema version
+        // matches (`plugins = "^1.0"`): its members are the generated
+        // tables', which the 0.5 scope vocabulary below does not describe.
+        if let Some(def) = crate::catalog::by_name(name)
+            && let Some(decl) = self.m.services.get(def.key)
+            && semver::Version::parse(def.version).is_ok_and(|v| decl.req.matches(&v))
+        {
+            self.used.insert(def.key);
+            return;
+        }
+        // The plugin's own tables (Input, Settings, Tasks, UI) need no
+        // [services] entry on 0.6 (catalog::LOCAL_KEYS).
+        let declared = services::by_name(name).filter(|d| {
+            self.m.services.contains_key(d.key) || crate::catalog::LOCAL_KEYS.contains(&d.key)
+        });
         // A 0.6 schema service the 0.5 vocabulary does not know (Notices,
         // say): declared, it is used; its members are the generated
         // tables', which this check does not know.

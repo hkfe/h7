@@ -578,3 +578,35 @@ fn a_declared_0_6_service_is_used_when_asked_for() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn a_0_6_plugin_needs_no_entry_for_its_own_tables_nor_0_5_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        root.path(),
+        "[services]\nplugins = { version = \"^1.0\", why = \"lists plugins\" }\n\
+         [commands.manager]\ndescription = \"Read again\"\n",
+    );
+    let code = "--!strict\nlocal Plugins = h7:GetService(\"Plugins\")\n\
+                local Input = h7:GetService(\"Input\")\n\
+                local UI = h7:GetService(\"UI\")\n\
+                local Tasks = h7:GetService(\"Tasks\")\n\
+                Input:Command(\"manager\", function() Tasks:Spawn(function() Plugins:Log(\"x\"):Await() end) end)\n\
+                local _ = UI\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<_> = check_dir(&dir)
+        .into_iter()
+        .map(|p| format!("{} {}", p.code.as_str(), p.message))
+        .filter(|p| {
+            [
+                "h7/service_undeclared",
+                "h7/scope_denied",
+                "h7/lazy_undeclared",
+                "h7/binding_undeclared",
+            ]
+            .iter()
+            .any(|c| p.starts_with(c))
+        })
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+}
