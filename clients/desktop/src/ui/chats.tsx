@@ -1,4 +1,4 @@
-// `Open a chat`: every stored chat, with a filter by title or folder. It
+// `Open a chat`: every stored chat, with a filter by title, folder or agent. It
 // asks for the list when it opens (`app.threads.loadChats`), and opens one
 // with `app.session.open`. It takes the keys while it is there (arrows,
 // Enter, Esc) and stops them from going on to the window's.
@@ -6,11 +6,11 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 
 import type { App } from "../state/app"
-import { chatTitle, matching, sameFolder } from "../state/threads"
+import { backendName, chatTitle, matching, sameFolder } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { ago, base } from "../view/words"
 import { closesPicker } from "./keys"
-import { Key } from "./marks"
+import { Backend, Key } from "./marks"
 import { nowEvery, read } from "./watch"
 
 /** `2w ago`, but `now` and `yesterday` as they are. */
@@ -32,6 +32,9 @@ export function ChatPicker(props: { app: App; close: () => void }) {
   const [filter, setFilter] = createSignal("")
   const [chosen, setChosen] = createSignal<string>()
   const now = nowEvery(30_000)
+  /** Some are on another agent than Claude Code: only then is there one to filter by. */
+  const others = createMemo(() => chats()?.some((chat) => backendName(chat)) === true)
+  const fields = () => (others() ? "title, folder or agent" : "title or folder")
   const found = createMemo(() => matching(chats() ?? [], filter()))
   const rows = createMemo(() => found().slice(0, MOST))
   /** The chosen row: by its chat, so a list that comes meanwhile does not move the choice to another. */
@@ -80,8 +83,10 @@ export function ChatPicker(props: { app: App; close: () => void }) {
 
   const said = () => {
     if (chats() === undefined) return problem() ? `Could not list the chats: ${problem()}` : "Looking for chats"
-    if (found().length === 0) return filter().trim() ? "No chat has that in its title or folder" : "No chats yet"
-    return found().length > MOST ? `The first ${MOST}: type to find the others` : "Claude Code's chats and H7's, from every folder"
+    if (found().length === 0) return filter().trim() ? `No chat has that in its ${fields()}` : "No chats yet"
+    if (found().length > MOST) return `The first ${MOST}: type to find the others`
+    // Other agents keep chats of their own, which H7 does not list.
+    return others() ? "Claude Code's chats, and other agents' made in H7, from every folder" : "Claude Code's chats and H7's, from every folder"
   }
 
   return (
@@ -105,6 +110,7 @@ export function ChatPicker(props: { app: App; close: () => void }) {
               onClick={() => open(row())}
             >
               <span class="picker-title">{chatTitle(chat)}</span>
+              <Backend name={backendName(chat)} />
               <Show when={chat.pinned}>
                 <span class="picker-pin">pinned</span>
               </Show>
@@ -114,7 +120,7 @@ export function ChatPicker(props: { app: App; close: () => void }) {
           )}
         </For>
       </div>
-      <footer class="picker-foot">
+      <footer class="picker-foot" data-others={others() ? "" : undefined}>
         <span class="quiet" role="status">
           {said()}
         </span>
@@ -133,8 +139,8 @@ export function ChatPicker(props: { app: App; close: () => void }) {
         aria-expanded="true"
         aria-controls="picker-list"
         aria-activedescendant={rows().length > 0 ? `picker-${at()}` : undefined}
-        aria-label="Filter by title or folder"
-        placeholder="Type to filter by title or folder"
+        aria-label={`Filter by ${fields()}`}
+        placeholder={`Type to filter by ${fields()}`}
         autocomplete="off"
         spellcheck={false}
         value={filter()}
