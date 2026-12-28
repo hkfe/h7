@@ -142,6 +142,13 @@ export type Attached = (reply: SessionResult) => void
  */
 export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean }
 
+/**
+ * A thread's usage as its tree.Thread node keeps it: how full its context
+ * was after the last turn, of how much, and what it has cost so far. Each
+ * is unset until a turn reported it.
+ */
+export type ThreadUsage = { contextTokens?: number; contextWindow?: number; costUsd?: number }
+
 /** What the app needs of the server connection. */
 export interface Server {
   /** `attached` takes a session reply as soon as it is read, before what follows it on the wire. */
@@ -168,6 +175,8 @@ export interface Server {
   onPanels?(handler: () => void): void
   /** Runs a panel button's command on the panel's own plugin; true when the plugin ran it. */
   pressPanelButton?(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean>
+  /** A thread's context and cost (its Thread node); older or fake servers may not have it. */
+  threadUsage?(thread: string): ThreadUsage | undefined
   /** The plugins' UI mounts (spec 9.6), by order, plugin and id; older or fake servers have none. */
   mounts?(): MountView[]
   /** The plugins' accents (palettes and working-line words), by plugin and id. */

@@ -32,6 +32,7 @@ import type {
   Request,
   Server,
   SessionsChangedMessage,
+  ThreadUsage,
   UiMessage,
   ViewMessage,
 } from "../connection/port"
@@ -2529,6 +2530,12 @@ export class App {
   /** The thread shown, as the catalog names it. */
   private thread(): string | undefined {
     return this.session?.session_id
+  }
+
+  /** The shown thread's context and cost, as its Thread node keeps them. */
+  threadUsage(): ThreadUsage | undefined {
+    const thread = this.thread()
+    return thread === undefined ? undefined : this.server.threadUsage?.(thread)
   }
 
   /**
