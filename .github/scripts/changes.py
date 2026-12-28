@@ -2,7 +2,8 @@
 """Which CI jobs a change needs, and the `ci` gate. Standard library only.
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
-                    [--base BRANCH] [--head BRANCH] [--diffed] [--root DIR]
+                    [--base BRANCH] [--head BRANCH] [--diffed] [--draft]
+                    [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
         (rust, tui, sdk, desktop, python, index, luau, plugins, apis,
         actionlint, build, upload, coverage), the legs (windows, macos,
@@ -58,22 +59,27 @@ jobs. The two files generated into it are checked where the TUI's are
 Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no pull request
 job: they run on release pull requests.
 
-The legs. On a pull request `rust` runs on Linux only: its Windows
-(`windows`) and macOS (`macos`) legs run on a pull request into master or
+The legs. On a pull request `rust` runs on Linux, and on Windows too
+(`windows`) when the change can behave differently there: a build,
+toolchain, packaging or updater input (MACOS_PATHS), a diff that branches
+on the platform (PLATFORM_CODE), or a file or folder named for the
+platform or for processes, pipes, paths or the file system
+(PLATFORM_NAMES). Windows breaks far more often than macOS here (named
+pipes, paths, the static CRT). macOS (`macos`) never runs on a pull
+request by itself: such a change gets a notice in the plan naming the
+`ci:macos` label. Both legs also run on a pull request into master or
 from a release/ branch, on a full run, or with the `ci:windows` or
 `ci:macos` label (`ci:full` runs both). Pushes to staging, core-0.6,
 master and v2 run every leg of the jobs they run, so each merge is
 checked on every system right after it lands, and the nightly runs
-everything. Windows took 15 to 25 minutes a run and macOS runners queue
-(five at a time for the whole account), so pull requests no longer wait
-for them. A change that can behave differently on another system (a
-build, toolchain, packaging or updater input, MACOS_PATHS; a diff that
-branches on the platform, PLATFORM_CODE; a file named for the platform,
-PLATFORM_NAMES) gets a notice in the plan that names the labels; it does
-not start the legs. The desktop job's macOS leg follows `macos` too. The
-python job's Windows leg runs when Python code changes
-(`python_windows`), not when only what its tests read does (apis/, docs,
-server files).
+everything. The desktop job's macOS leg follows `macos` too. The python
+job's Windows leg runs when Python code changes (`python_windows`), not
+when only what its tests read does (apis/, docs, server files).
+
+A draft pull request (--draft) plans only the lint jobs (DRAFT_KEYS); the
+`ci` gate passes with a note. Marking it ready for review starts the full
+run (ci.yml's `ready_for_review` type), so a pull request is fully tested
+once, not on every push while it is being written.
 
 The sync pull request (head SYNC_HEADS, core-0.6, into another branch)
 plans nothing unless it is labelled `ci:sync`: its diff is huge, so every
@@ -425,11 +431,14 @@ PLATFORM_CODE = re.compile(
 # Files larger than this are not read for PLATFORM_CODE (generated data).
 MAX_SCAN_BYTES = 2_000_000
 
-# Source files named for the platform (unix.rs, windows.ts, os/mod.rs), or
-# under a folder so named. An edit deep inside an existing `#[cfg(unix)]`
-# block, far from the cfg line, is caught here, or on the push (every leg).
+# Source files named for the platform or for what differs between systems
+# (unix.rs, windows.ts, os/mod.rs, ipc/pipe.rs, process.rs, paths.rs,
+# fs.rs), or under a folder so named. An edit deep inside an existing
+# `#[cfg(unix)]` block, far from the cfg line, is caught here, or on the
+# push (every leg).
 PLATFORM_NAMES = re.compile(
-    r"(?:^|/)(?:unix|macos|darwin|windows|platform|sys|os)(?:/(?:[^/]+/)*[^/]+)?\.(?:rs|ts|tsx|py)$",
+    r"(?:^|/)(?:unix|macos|darwin|windows|platform|sys|os|ipc|pipes?|process|spawn|pty|signals?|paths?|fs)"
+    r"(?:/(?:[^/]+/)*[^/]+)?\.(?:rs|ts|tsx|py)$",
     re.IGNORECASE,
 )
 
@@ -455,14 +464,17 @@ MAX_COMPARE_FILES = 300
 
 KEYS = [
     "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
-    "upload", "coverage", "windows", "macos", "python_windows", "sync",
+    "upload", "coverage", "windows", "macos", "python_windows", "sync", "draft",
 ]
 
 # Not jobs: which systems some jobs' matrices include (the legs above).
 LEGS = ["windows", "macos", "python_windows"]
 
 # Not jobs either: plan keys that say something about the whole run.
-FLAGS = ["sync"]
+FLAGS = ["sync", "draft"]
+
+# What a draft pull request runs: the lints (seconds, no build).
+DRAFT_KEYS = ["actionlint", "apis"]
 
 # The jobs whose windows-latest leg follows `windows` (check-workflow). The
 # other jobs' Windows legs take a minute or two and always run.
@@ -551,16 +563,26 @@ def has_platform_code(root, files):
     return found
 
 
-def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", head="", diffed=False):
+def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", head="", diffed=False, platform=(),
+         draft=False):
     """The plan: {key: bool} for KEYS plus `full`. `defaults` are the
     default plugins' names; `read_by_rust` the plugins Rust tests read;
     `base` and `head` the pull request's branches; `diffed` that `files` is
-    a push's diff (a push without one runs everything)."""
+    a push's diff (a push without one runs everything); `platform` why the
+    change may differ between systems (platform_reasons); `draft` that the
+    pull request is a draft."""
     labels = set(labels)
     if event == "pull_request" and head in SYNC_HEADS and base != head and SYNC_LABEL not in labels:
         result = {key: False for key in KEYS}
         result["sync"] = True
         result["full"] = False
+        return result
+    if event == "pull_request" and draft:
+        result = plan(event, files, labels, ref, defaults, read_by_rust, base, head, diffed, platform)
+        for key in KEYS:
+            if key not in DRAFT_KEYS:
+                result[key] = False
+        result["draft"] = True
         return result
     files = [f for f in files if not matches(f, SPIKE) and not matches(f, RELEASE_LAYER)]
     push = event == "push"
@@ -594,12 +616,15 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     # Linux only, unless it is a release one or asks with a label; a push
     # runs every leg of the jobs it runs (the pull request skipped them).
     every_system = full or push or base == "master" or head.startswith("release/")
-    result["windows"] = result["rust"] and (every_system or "ci:windows" in labels)
+    result["windows"] = result["rust"] and (
+        every_system or "ci:windows" in labels or (event == "pull_request" and bool(platform))
+    )
     result["macos"] = result["rust"] and (every_system or "ci:macos" in labels)
     result["python_windows"] = result["python"] and (
         full or push or any(matches(f, CI_ITSELF) or matches(f, PYTHON_WINDOWS) for f in files)
     )
     result["sync"] = False
+    result["draft"] = False
     result["full"] = full
     return result
 
@@ -618,17 +643,19 @@ def summary(result, event, files, platform=()):
     hint = platform_hint(result, event, platform)
     if hint:
         lines += ["", hint]
+    if result["draft"]:
+        lines += ["", "A draft: lint only. Marking it ready for review starts the full run."]
     return "\n".join(lines) + "\n"
 
 
 def platform_hint(result, event, platform):
-    """A line for a pull request that may behave differently on Windows or
-    macOS but runs Rust on Linux only; empty otherwise."""
-    if event != "pull_request" or not platform or not result["rust"] or (result["windows"] and result["macos"]):
+    """A line for a pull request that may behave differently on macOS but
+    does not run it (Windows runs for it, see plan()); empty otherwise."""
+    if event != "pull_request" or not platform or not result["rust"] or result["macos"]:
         return ""
     return (
-        f"This change may behave differently on Windows or macOS ({platform[0]}). They run after it merges; "
-        "to run them now, add the `ci:windows` or `ci:macos` label and re-run."
+        f"This change may behave differently on macOS ({platform[0]}): Windows runs for it, macOS after it "
+        "merges. To run macOS now, add the `ci:macos` label and re-run."
     )
 
 
@@ -768,6 +795,7 @@ def main(argv=None):
     p.add_argument("--patch", help="the pull request's diff hunks (for PLATFORM_CODE)")
     p.add_argument("--unpatched", help="changed files the diff omits, one per line (read whole)")
     p.add_argument("--diffed", action="store_true", help="--files is a push's diff (else a push runs everything)")
+    p.add_argument("--draft", action="store_true", help="the pull request is a draft (lint only)")
     p.add_argument("--root", default=str(ROOT), help="the checkout whose plugins/registry.toml lists the defaults")
     g = sub.add_parser("gate")
     g.add_argument("needs")
@@ -784,7 +812,7 @@ def main(argv=None):
         platform = platform_reasons(args.root, files, patch, read_lines(args.unpatched))
         result = plan(
             args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root), rust_plugins(args.root),
-            args.base, args.head, args.diffed,
+            args.base, args.head, args.diffed, platform, args.draft,
         )
         for reason in platform[:10]:
             print(f"Platform code ({reason})", file=sys.stderr)
@@ -817,6 +845,8 @@ def main(argv=None):
         for problem in problems:
             print(f"::error title=ci gate::{problem}")
         return 1
+    if (needs.get("changes", {}).get("outputs") or {}).get("draft") == "true":
+        print("::notice title=ci gate::A draft: only the lints ran. Mark it ready for review for the full run.")
     print("ci: every job that had to run passed")
     return 0
 

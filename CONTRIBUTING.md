@@ -329,24 +329,33 @@ check-workflow`: every gated job is in `ci`'s needs, every plan key is
 an output, every macOS leg, the rust job's Windows leg and the python job's Windows leg follow the
 plan). The TUI always runs all its tests: they are fast.
 
-On a pull request, `rust` runs on Linux only. Its Windows and macOS legs
-run on a pull request into `master` or from a `release/` branch, or with
-the `ci:windows` or `ci:macos` label (`ci:full` runs both); the desktop
-job's macOS leg follows the same rule. Every push to `staging`,
-`core-0.6`, `master` or `v2` runs all three systems for the jobs it runs,
-so each merge is checked on Windows and macOS right after it lands, and
-the nightly (`nightly.yml`) starts a full CI run on `staging` and
-`core-0.6`. A change that can behave differently on another system (a
-build, toolchain, packaging or updater input; a diff that branches on the
-platform, such as `cfg(unix)`, `cfg!(windows)`, `target_os`, `std::os::`,
-`libc::`, `process.platform` or `sys.platform`; a source file or folder
-named `unix`, `macos`, `darwin`, `windows`, `platform`, `sys` or `os`)
-gets a notice in the plan naming the labels: add one and re-run to test
-it before the merge. The `python` job runs on Windows only when Python
-code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`, `tools/h7pkg/`,
-`devtools/dev/`, `scripts/dev`), not when only what its tests read
-changes. The required check is `ci` alone, so a pull request never waits
-for a Windows or macOS check.
+On a pull request, `rust` runs on Linux, and on Windows too when the
+change can behave differently there: a build, toolchain, packaging or
+updater input (`build.rs`, `scripts/build*`, `rust-toolchain.toml`,
+`.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
+`tools/h7up/`), a diff that branches on the platform (`cfg(unix)`,
+`cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`,
+`sys.platform` and the like), or a source file or folder named `unix`,
+`macos`, `darwin`, `windows`, `platform`, `sys`, `os`, `ipc`, `pipe`,
+`process`, `spawn`, `pty`, `signal`, `path` or `fs` (with an `s` too
+where it reads naturally: `pipes`, `paths`, `signals`). macOS never runs
+on a pull request by itself: such a change gets a notice naming the
+`ci:macos` label. Both legs also run on a pull request into `master` or
+from a `release/` branch, or with the `ci:windows` or `ci:macos` label
+(`ci:full` runs both); the desktop job's macOS leg follows the same rule.
+Every push to `staging`, `core-0.6`, `master` or `v2` runs all three
+systems for the jobs it runs, so each merge is checked on Windows and
+macOS right after it lands, and the nightly (`nightly.yml`) starts a full
+CI run on `staging` and `core-0.6`. The `python` job runs on Windows only
+when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
+`tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
+tests read changes. The required check is `ci` alone.
+
+A draft pull request runs the lints only (`changes`, `test-rules`,
+`client-parity`, `actionlint`, `apis`), and the path-filtered workflows
+(nightly suites, devbox, docker, install, site, upgrade) skip it. Marking
+it ready for review starts the full run. Open a pull request as a draft
+while you are still pushing to it.
 
 The sync pull request (`core-0.6` into another branch, such as #1406)
 runs no pull request workflow unless it is labelled `ci:sync`: each push
