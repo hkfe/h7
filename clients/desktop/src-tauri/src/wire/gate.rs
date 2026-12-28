@@ -604,7 +604,10 @@ mod tests {
             payload: &[&[0x0a, 3][..], b"log", &[0x12, log.len() as u8], &log[..]].concat(),
         });
         let open = envelope(&bytes).unwrap();
-        assert_eq!(check(NODE, &open, &Seen::default()), Verdict::Pass);
+        assert_eq!(
+            check(NODE, &open, &Seen::default(), Instant::now()),
+            Verdict::Pass
+        );
         assert_eq!(follows(NODE, &open), Some(thread.clone()));
         assert!(matches!(method("thread/7", "close"), Verdict::Refuse(_)));
         let mut seen = Seen::default();
