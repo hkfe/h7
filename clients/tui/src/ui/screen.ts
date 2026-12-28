@@ -38,7 +38,7 @@ import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { optionScreen } from "./options"
-import { panelsScreen } from "./panels"
+import { browserScreen } from "./browser"
 import { pickerBox } from "./picker"
 import { toolView } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
@@ -117,8 +117,8 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   if (app.settings) return settingsScreen(app.settings, columns, rows)
   const listed = app.browserMount()
   if (listed) return mountWindow(app, listed, app.mountFocus(listed.address), columns, rows, "back")
-  if (app.panelBrowser) {
-    const { lines, hint } = panelsScreen({ browser: app.panelBrowser, panels: app.pluginPanels(), formOptions: (p, f) => app.formOptions(p, f), others: app.browserEntries() }, columns, rows)
+  if (app.uiBrowser) {
+    const { lines, hint } = browserScreen({ browser: app.uiBrowser, entries: app.browserEntries() }, columns, rows)
     const chat = lines.slice(0, Math.max(0, rows - hint.length))
     while (chat.length < rows - hint.length) chat.push([])
     return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: hint, cursor: undefined }

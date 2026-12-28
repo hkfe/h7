@@ -91,8 +91,6 @@ export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type P
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
 // Thread rename, pin and fork, and clearing a notice (the ui.*_thread and ui.clear_notice actions).
 export { atAddress, clearNotice, type ForkOptions, forkThread, fullAddressOf, noticeIdOf, pinThread, renameThread } from "./client/threads.js"
-// Plugin panels (spec 9.6): decoded Panel nodes, a form's own Options, and a button's command.
-export { type PanelElementView, type PanelItemView, panelFormOptions, panelOf, panels, type PanelTone, type PanelView, pressPanelButton } from "./client/panel.js"
 // Plugin UI (spec 9.6): mounts and their trees by slot or thread, accents, and a person's input sent back.
 export {
   type AccentView,
