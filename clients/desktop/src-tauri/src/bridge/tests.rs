@@ -9,6 +9,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::dialogs::fake::{Shown, fake};
+use crate::dialogs::{GUARD, Noes};
 
 const WAIT: Duration = Duration::from_secs(10);
 
