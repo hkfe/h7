@@ -1,11 +1,16 @@
-// Choosing the model and the effort: the models plugin's own list, a float
-// it opens in this window after `/model`. What may be sent to it is the
-// Rust core's to say (src-tauri/src/gate/floats.rs), and this follows it:
-// a row is chosen by its id, never by its place. The other plugins' floats
+// Choosing the model and the effort. On H7 0.6 the lists are the server's
+// catalog (its models, and the effort Option of the model chosen), drawn
+// here in a float of the same shape, and a choice is `catalog.select`. On
+// the 0.5 link they are the models plugin's own list, a float it opens in
+// this window after `/model`; what may be sent to it is the Rust core's to
+// say (src-tauri/src/gate/floats.rs), and this follows it. Either way a
+// row is chosen by its id, never by its place. The other plugins' floats
 // are ./surfaces.ts's, which also closes those nobody can see here.
 //
 // The selection moves here only, and goes to the server with the choice:
 // an echo that comes late cannot turn it back.
+
+import { type Catalog, type ModelEntry, OptionKind } from "@h7/client"
 
 import type { ViewNode } from "../protocol"
 import { type Entry, entriesOf, movedTo, selectedAt } from "../view/list"
@@ -14,6 +19,12 @@ import type { App } from "./app"
 
 /** The view ids of the plugin's list, up to the window's number. */
 export const MODEL_FLOAT = "models/pick#"
+
+/** The id of the list drawn here from the catalog (H7 0.6): no plugin has it. */
+export const CATALOG_FLOAT = `${MODEL_FLOAT}catalog`
+
+/** The model Option a model's effort is (the SDK's `ui.pick_effort` target). */
+const EFFORT = "effort"
 
 /** Where the plugin draws the list: under the title. */
 const LIST = [1]
@@ -78,6 +89,39 @@ export function digit(e: Pick<PickKey, "key" | "code">): number | undefined {
   return found === undefined ? undefined : Number(found)
 }
 
+/** One row of a list drawn from the catalog. */
+interface Row {
+  id: string
+  label: string
+  help: string
+}
+
+/** The list float of `title`, as the models plugin draws it: a number, the label (the current one bold), what it is, `(current)`. */
+export function listTree(title: "model" | "effort", rows: readonly Row[], current: string | undefined): ViewNode {
+  const text = (said: string, color: string, more: object = {}): ViewNode => ({ t: "Text", p: { text: said, color, ...more } })
+  const row = ({ id, label, help }: Row, i: number): ViewNode => {
+    const now = id === current
+    const parts = [text(`${i + 1}.`, "t3"), text(label, now ? "accent" : "t1", { bold: now }), ...(help ? [text(help, "t3")] : [])]
+    return { t: "Row", p: { gap: 1 }, c: now ? [...parts, text("(current)", "accent")] : parts }
+  }
+  const list: ViewNode = { t: "List", p: { items: rows.map(({ id }) => ({ id })), selected: current }, c: rows.map(row) }
+  return { t: "Column", p: {}, c: [text(title, "t2"), list] }
+}
+
+/** The models a thread can be moved to, in the catalog's order: none hidden, none of a provider that is off. */
+export function modelRows(catalog: Catalog, thread: string): (Row & { model: ModelEntry })[] {
+  return catalog
+    .models({ thread })
+    .filter((model) => !model.hidden && model.enabled)
+    .map((model) => ({ id: `${model.provider}/${model.id}`, label: model.label || model.id, help: model.help, model }))
+}
+
+/** The efforts of `model`, as its effort Option lists them; none when it has no such Option. */
+export function effortRows(model: ModelEntry): Row[] {
+  const option = model.options.find((o) => o.id === EFFORT && o.kind === OptionKind.CHOICE && o.enabled)
+  return (option?.choices ?? []).map((c) => ({ id: c.value, label: c.label || c.value, help: c.help }))
+}
+
 export class ModelPicker {
   /** The thread the list was opened for: what is chosen is for that one, whatever shows. */
   private thread: string | undefined
@@ -85,6 +129,8 @@ export class ModelPicker {
   private chosen = false
   /** Closed while a choice was on its way: the list that comes next is not wanted. */
   private unwanted = false
+  /** Counts the catalog's lists opened: a choice's answer acts only on the list it was made in. */
+  private opened = 0
 
   constructor(private readonly app: App) {
     app.session.watch.on(() => this.follow())
@@ -152,13 +198,36 @@ export class ModelPicker {
     this.app.viewsWatch.changed()
   }
 
-  /** Chooses `id`: the plugin sets it, and after a model may ask for the effort. It never rejects: a failure is told. */
+  /** Opens the catalog's list of `title` for the thread shown, over any list open (H7 0.6). */
+  openCatalog(title: "model" | "effort", rows: readonly Row[], current: string | undefined) {
+    const thread = this.app.session.info?.session_id
+    if (thread === undefined) return
+    this.thread = thread
+    this.chosen = false
+    this.unwanted = false
+    this.opened++
+    const message: ViewMessage = {
+      type: "view.mount",
+      view: CATALOG_FLOAT,
+      window: 0,
+      surface: { kind: "float", focus: true },
+      rev: 1,
+      tree: listTree(title, rows, current),
+    }
+    // A list open before is replaced, as a plugin's next list would be.
+    this.app.views.close(CATALOG_FLOAT)
+    this.app.views.take(message)
+    this.app.viewsWatch.changed()
+  }
+
+  /** Chooses `id`: the plugin sets it, or `catalog.select` does; after a model may come the effort. It never rejects: a failure is told. */
   async choose(id: string): Promise<void> {
     const view = this.float
     const list = view && pickList(view)
     if (!list || this.chosen) return
     this.chosen = true
     this.select(view, id)
+    if (view.view === CATALOG_FLOAT) return this.chooseInCatalog(list.title, id)
     try {
       const { stale } = await this.app.link.request({ type: "view.event", view: view.view, node: LIST, event: "select", value: id, rev: view.rev })
       const now = this.float
@@ -179,10 +248,45 @@ export class ModelPicker {
     if (view) this.shut(view)
   }
 
-  /** Closes float `view` here at once, and tells its plugin. */
+  /** Sets what was chosen in the catalog's list; after a model with efforts, their list opens. */
+  private async chooseInCatalog(title: "model" | "effort", id: string): Promise<void> {
+    const { link } = this.app
+    const thread = this.thread
+    const catalog = link.catalog
+    // Another list opened meanwhile (closed, opened again, chosen in): this answer is not its.
+    const mine = this.opened
+    const still = () => this.opened === mine && this.chosen && this.float?.view === CATALOG_FLOAT
+    try {
+      if (!catalog || !link.select || thread === undefined) throw new Error("the server lists no models")
+      if (title === "model") {
+        const row = modelRows(catalog, thread).find((one) => one.id === id)
+        if (!row) throw new Error("the list has changed")
+        await link.select(thread, { provider: row.model.provider, model: row.model.id, options: {} })
+        if (!still()) return
+        const efforts = effortRows(row.model)
+        if (efforts.length === 0) return this.close()
+        // The thread's effort, if the model has it; else the model's default.
+        const had = catalog.selection(thread)?.options[EFFORT]
+        const current = efforts.some((one) => one.id === had) ? had : row.model.options.find((o) => o.id === EFFORT)?.default
+        this.openCatalog("effort", efforts, current)
+        return
+      }
+      await link.select(thread, { options: { [EFFORT]: id } })
+      if (still()) this.close()
+    } catch (error) {
+      if (this.opened === mine) this.chosen = false
+      this.app.tells.tell(`Could not set the ${title}: ${(error as Error).message}`, "warn")
+    }
+  }
+
+  /** Closes float `view` here at once, and tells its plugin; the catalog's list has none to tell. */
   private shut(view: View) {
     this.app.views.close(view.view)
     this.app.viewsWatch.changed()
+    if (view.view === CATALOG_FLOAT) {
+      this.app.views.take({ type: "view.unmount", view: CATALOG_FLOAT })
+      return
+    }
     // It fails when the float has just gone: then it is closed.
     this.app.link.request({ type: "view.event", view: view.view, node: [], event: "key", value: "esc", rev: view.rev }).catch(() => {})
   }
@@ -192,6 +296,13 @@ export class ModelPicker {
 export async function pickModel(app: App): Promise<void> {
   const { info } = app.session
   if (!info) return
+  const { catalog } = app.link
+  if (catalog) {
+    const rows = modelRows(catalog, info.session_id)
+    if (rows.length === 0) return app.tells.tell("The server lists no models for this thread", "warn")
+    const now = catalog.selection(info.session_id)
+    return app.models.openCatalog("model", rows, now ? `${now.provider}/${now.model}` : undefined)
+  }
   try {
     const { handled } = await app.link.request({ type: "command.run", session_id: info.session_id, cwd: info.cwd, name: "model", args: "" })
     // Another thread shows by now: the list, which came before the answer, was for the one left.

@@ -97,7 +97,7 @@ const HERE: Here = {
 }
 
 /** On the H7 0.6 link, its built-ins run here too (`src-tauri/src/wire/gate.rs`); `/plugin` is above. */
-const HERE_06: Here = { ...HERE, help: "none", version: "none", log: "some" }
+const HERE_06: Here = { ...HERE, help: "none", version: "none", log: "some", model: "none" }
 
 /** The commands of H7's own that work on `link`'s server. */
 export function hereOf(link: { readonly catalog?: unknown }): Here {
