@@ -4,7 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { H7Error } from "@h7/client"
 
-import { DEBUG_TOOLS, nodeFile } from "../src/connection/sdk/identity"
+import { DEBUG_TOOLS } from "../src/connection/sdk/identity"
+import { writeHome06 } from "./sdk_fakes"
 import { type DebugLink, type DebugRecord, fromWire, globRe, linkDebug, matches, parseDebug, redact, runDebug, Sink } from "../src/debug"
 
 const temp = () => mkdtempSync(join(tmpdir(), "h7-tui-debug-"))
@@ -93,7 +94,7 @@ test("with no server ever run on the home it says so and starts nothing", async 
 
 function homeWithNode(): string {
   const h = temp()
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h)
   return h
 }
 

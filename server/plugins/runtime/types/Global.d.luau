@@ -14,6 +14,7 @@ declare extern type H7 with
 	function GetService(self, name: "Input"): Input
 	function GetService(self, name: "Tasks"): Tasks
 	function GetService(self, name: "Plugins"): Plugins
+	function GetService(self, name: "Settings"): Settings
 	-- GENERATED: the h7:GetService overloads of Plan 5's luau/Global.d.luau
 	-- for the real schema (Plugin is never handed out; Plugins is above)
 	function GetService(self, name: "Activity"): Activity

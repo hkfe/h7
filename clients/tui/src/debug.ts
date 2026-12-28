@@ -268,6 +268,8 @@ async function connectDebug(id: Identity): Promise<DebugLink> {
     endpoint: id.endpoint,
     client: id.client,
     signer: id.signer,
+    // Like the window, h7 debug signs for this home's node only.
+    server: id.server,
     name: id.name,
     clientVersion: CLIENT_VERSION,
     dial: dialEndpoint,

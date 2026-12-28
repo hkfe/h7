@@ -277,7 +277,7 @@ pub fn with_services(
     let debug = debug::DebugSystem::new(booted);
     let hub = debug.hub();
     let all = vec![
-        Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
+        Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
         Arc::new(debug),
         services.clone(),
         Arc::new(threads::ThreadsSystem::new(booted, Some(services.clone()))),
