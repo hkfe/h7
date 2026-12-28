@@ -2893,7 +2893,14 @@ export class App {
 
   /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`). */
   commandList(filter = ""): CatalogCommand[] {
-    return this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
+    const listed = this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
+    // The window's own commands come first, and a catalog row of the same name is left out: it would not run.
+    const own = this.server.localCommands?.() ?? []
+    if (own.length === 0) return listed
+    const q = filter.toLowerCase()
+    const mine = own.filter((c) => q === "" || c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q))
+    const names = new Set(own.map((c) => c.name))
+    return [...mine, ...listed.filter((c) => !names.has(c.name))]
   }
 
   /** The `/` menu entries for what is typed, if the menu is open. */

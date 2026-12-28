@@ -168,12 +168,14 @@ async function onOpus(world: World, options: (typeof EFFORT & { value?: string }
   await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
 }
 
-test("catalog: the / menu is the catalog's commands", async () => {
+test("catalog: the / menu is the window's own commands, then the catalog's; a catalog row of an own name is left out", async () => {
   w = await sdkWorld()
-  w.gw.set(CATALOG, "Catalog", "commands", [toBinary(CommandSchema, create(CommandSchema, { name: "plan", description: "Make a plan", source: "builtin" }))])
-  await changedUntil(w.app, () => w!.app.commandList().length === 1)
+  const row = (name: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source: "plugin:x" }))
+  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model")])
+  await changedUntil(w.app, () => w!.app.commandList().some((c) => c.name === "plan"))
   type(w.app, "/")
-  expect(w.app.menu()!.map((c) => c.name)).toEqual(["plan"])
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "model", "effort", "mode", "backend", "plan"])
+  expect(w.app.menu()!.find((c) => c.name === "model")!.source).toBe("builtin")
 })
 
 test("catalog: an effort pick is catalog.select", async () => {

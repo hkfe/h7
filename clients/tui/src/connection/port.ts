@@ -203,6 +203,8 @@ export interface Server {
   select?(thread: string, pick: CatalogPick): Promise<void>
   /** A setting from the catalog's settings list changed (`catalog.set`). */
   set?(id: string, value: string): Promise<void>
+  /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
+  localCommands?(): readonly CatalogCommand[]
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */
