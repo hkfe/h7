@@ -12,6 +12,7 @@ use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, Letter};
+use h7_services_host::ThreadEvents;
 use h7_services_host::follow::Follower;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
@@ -72,10 +73,12 @@ pub fn engines(vault: Arc<Vault>) -> Result<Vec<Arc<dyn EngineFactory>>, ServerE
     ])
 }
 
-/// The replicator and Plan 7's followers learn of every append.
+/// The replicator and Plan 7's followers learn of every append, and
+/// `svc/threads`'s subscribers of every thread entry (its `appended` event).
 struct Hooks {
     replicator: ReplicatorHook,
     followers: Vec<Arc<Follower>>,
+    events: Option<ThreadEvents>,
 }
 
 impl AppendHook for Hooks {
@@ -83,6 +86,12 @@ impl AppendHook for Hooks {
         self.replicator.appended(thread);
         for f in &self.followers {
             f.appended(thread);
+        }
+    }
+
+    fn entry(&self, thread: &Address, seq: u64, kind: &str) {
+        if let Some(events) = &self.events {
+            events.appended(thread, seq, kind);
         }
     }
 }
@@ -176,7 +185,7 @@ impl System for ThreadsSystem {
     /// services' followers exist here.
     fn wrap_store(
         &self,
-        _core: &Core,
+        core: &Core,
         store: Arc<dyn ActorStore>,
         replicator: &Replicator,
     ) -> Arc<dyn ActorStore> {
@@ -185,9 +194,15 @@ impl System for ThreadsSystem {
             .as_ref()
             .map(|s| s.followers())
             .unwrap_or_default();
+        let events = self.services.as_ref().and_then(|s| {
+            ThreadEvents::new(&core.node, s.subs())
+                .inspect_err(|e| tracing::warn!(error = %e, "no threads.appended events"))
+                .ok()
+        });
         let hooks = Hooks {
             replicator: ReplicatorHook(replicator.clone()),
             followers,
+            events,
         };
         Arc::new(NotifyingStore::new(store, Arc::new(hooks)))
     }

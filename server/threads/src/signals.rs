@@ -41,6 +41,11 @@ impl TierSink for NullTier {
 
 pub trait AppendHook: Send + Sync + 'static {
     fn appended(&self, thread: &Address);
+
+    /// The entry the append wrote: its `seq` and `kind`. Called right after
+    /// [`appended`](Self::appended) for the same append; the default
+    /// ignores it. It must not wait: the append path runs it.
+    fn entry(&self, _thread: &Address, _seq: u64, _kind: &str) {}
 }
 
 /// An `ActorStore` that calls `hook` after every successful append. The
@@ -67,6 +72,7 @@ impl ActorStore for NotifyingStore {
         Box::pin(async move {
             let head = self.inner.append(addr, entry).await?;
             self.hook.appended(addr);
+            self.hook.entry(addr, head.seq, &entry.kind);
             Ok(head)
         })
     }

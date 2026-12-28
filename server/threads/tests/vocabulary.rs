@@ -246,8 +246,13 @@ impl ActorStore for Store {
                     retry_after: std::time::Duration::from_millis(1),
                 });
             }
-            self.appends.lock().unwrap().push(addr.clone());
-            Ok(ChainHead::genesis(addr))
+            let mut appends = self.appends.lock().unwrap();
+            appends.push(addr.clone());
+            let seq = u64::try_from(appends.len()).unwrap();
+            Ok(ChainHead {
+                seq,
+                ..ChainHead::genesis(addr)
+            })
         })
     }
     fn head<'a>(&'a self, addr: &'a Address) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
@@ -304,6 +309,37 @@ async fn the_hook_runs_after_each_successful_append_only() {
         hook.0.load(Ordering::SeqCst),
         2,
         "no hook for a failed append"
+    );
+}
+
+#[derive(Default)]
+struct Entries(Mutex<Vec<(Address, u64, String)>>);
+
+impl AppendHook for Entries {
+    fn appended(&self, _thread: &Address) {}
+    fn entry(&self, thread: &Address, seq: u64, kind: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((thread.clone(), seq, kind.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn the_hook_hears_the_seq_and_kind_of_each_entry() {
+    let hook = Arc::new(Entries::default());
+    let store = NotifyingStore::new(Arc::new(Store::default()), hook.clone());
+    let t = a("h7://t/n/thread/1");
+    for kind in ["thread.turn_started", "thread.turn_ended"] {
+        let e = NewEntry::new(t.clone(), kind, Bytes::from_static(b"x"));
+        store.append(&t, &e).await.unwrap();
+    }
+    assert_eq!(
+        *hook.0.lock().unwrap(),
+        vec![
+            (t.clone(), 1, "thread.turn_started".to_owned()),
+            (t, 2, "thread.turn_ended".to_owned()),
+        ]
     );
 }
 

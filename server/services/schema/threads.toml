@@ -4,7 +4,7 @@
 [service]
 name = "Threads"
 key = "threads"
-version = "1.0.0"
+version = "1.1.0"
 doc = "The threads on this node: create, list and read them."
 
 [types.ThreadInfo]
@@ -41,6 +41,16 @@ returns = { entry = { n = 1, type = "TranscriptEntry" } }
 stream = true
 requires = { tool = "threads:read" }
 errors = ["h7/threads_not_found", "h7/threads_bad_position"]
+
+[events.appended]
+doc = """
+A thread's log got an entry: its seq and kind (thread.turn_ended,
+thread.titled...), never its content. Read the entry with threads.transcript
+(threads:read). Sent live to subscribers only, so a subscriber misses the
+entries written while it was not subscribed. A subscriber that falls behind
+is closed with h7/svc_busy and may subscribe again."""
+visibility = "server-only"
+fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" } }
 
 [errors.threads_not_found]
 doc = "No thread has this address."
