@@ -227,7 +227,7 @@
 "node:tree.Limits" = "gap: the node's limits and waits are not drawn; the waiting line counts only this client's own queue and uses client-made words"
 "node:tree.Notice" = "gap: notices are drawn, but a removed Notice node is dropped and the transcript does not show that the notice is resolved"
 "node:tree.Presence" = "supported"
-"node:tree.Prompt" = "gap: only the server's question whether to trust a folder is drawn; a plugin's prompt with choices is not shown yet"
+"node:tree.Prompt" = "supported"
 "node:tree.Server" = "gap: not triaged yet"
 "node:tree.Thread" = "supported"
 "node:tree.Workflow" = "gap: workflow runs are not drawn"

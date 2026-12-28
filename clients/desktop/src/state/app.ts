@@ -164,7 +164,7 @@ export class App {
 
   /** Whether a card waits for the user's answer, an approval, a question or a folder to trust: the keys are its, not the text box's. */
   get cardWaits(): boolean {
-    return this.session.cards.length > 0 || this.asks.picks.length > 0
+    return this.session.cards.length > 0 || this.asks.picks.length > 0 || this.asks.prompts.length > 0
   }
 
   /** Asks for the threads the server holds. */

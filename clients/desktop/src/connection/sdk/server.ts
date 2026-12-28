@@ -94,6 +94,8 @@ export class SdkServer implements ServerLink {
   readonly caps: string[] = [...CAPS]
   /** The core asks in a system dialog before what lasts (src-tauri/src/wire/lasting.rs), as on 0.5. */
   readonly dialogs = true
+  /** The server's prompts that are not a thread's ask are drawn as they are. */
+  readonly serverPrompts = true
   /** This window's id: views mount in window 0. */
   readonly conn = 0
   /** ProtoWire's version: the app shows it with the server's. */

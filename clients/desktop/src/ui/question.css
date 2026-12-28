@@ -130,7 +130,7 @@
   padding: 0 8px;
 }
 
-.card[data-kind="trust"] .card-question {
+.card:is([data-kind="trust"], [data-kind="prompt"]) .card-question {
   padding: 2px 8px 6px;
   font-weight: 500;
   line-height: 22px;
