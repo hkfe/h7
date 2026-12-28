@@ -41,13 +41,14 @@ use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::plugins::PluginInfo;
 use h7_services_host::subscribe::Subscriptions;
 use semver::Version;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 use crate::actor::{
     Appended, Life, NEEDS_MIGRATE, Origin, PLUGIN_UNKNOWN, PluginFactory, PluginSpec, Shared,
 };
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
+use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest};
 use crate::packages::install::{InstallError, Installer};
 use crate::packages::keys::Keys;
@@ -158,6 +159,10 @@ pub(crate) struct Broken {
     pub tier: &'static str,
 }
 
+/// Every plugin the host can start, eager, lazy and stopped ones (not the
+/// broken ones), with what its manifest offers the catalog, by name.
+pub type Listings = Arc<BTreeMap<String, Listing>>;
+
 /// The prompts an install waits on, by prompt id (first answer wins).
 pub(crate) type Asks = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
@@ -193,6 +198,9 @@ pub(crate) struct HostState {
     /// Set once `PluginHost::start` has started the eager plugins: a
     /// plugin made eager after that is started by whoever made it eager.
     pub ready: AtomicBool,
+    /// The plugins' catalog listings, sent again on every change of the
+    /// specs (start, reload, install, update, remove).
+    pub listings: watch::Sender<Listings>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -300,6 +308,28 @@ impl HostState {
         out
     }
 
+    /// Sends the listings of the current specs to [`PluginHost::listings`]'s
+    /// receivers, when they changed.
+    fn send_listings(&self) {
+        let now: BTreeMap<String, Listing> = read(&self.shared.specs)
+            .values()
+            .map(|s| {
+                let l = listing(&s.manifest);
+                if !l.left_out.is_empty() {
+                    tracing::debug!(plugin = %s.name, settings = ?l.left_out, "settings no catalog option kind can hold are not listed");
+                }
+                (s.name.clone(), l)
+            })
+            .collect();
+        self.listings.send_if_modified(|old| {
+            if **old == now {
+                return false;
+            }
+            *old = Arc::new(now);
+            true
+        });
+    }
+
     fn notice_broken(&self, b: &Broken) {
         notice_broken(&self.notices, &self.node, b);
     }
@@ -317,6 +347,7 @@ impl HostState {
                 write(&self.broken).insert(name.to_string(), *b);
             }
         }
+        self.send_listings();
     }
 }
 
@@ -385,7 +416,9 @@ impl PluginHost {
             manage: tokio::sync::Mutex::new(()),
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
+            listings: watch::Sender::new(Arc::default()),
         });
+        state.send_listings();
         state.recompute_eager();
         kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
         kernel.register(
@@ -411,6 +444,13 @@ impl PluginHost {
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
         Ok(host)
+    }
+
+    /// The catalog listings of every plugin the host can start, now and on
+    /// each change. The sender lives as long as the host: `changed()` fails
+    /// once the host is gone.
+    pub fn listings(&self) -> watch::Receiver<Listings> {
+        self.0.listings.subscribe()
     }
 
     /// Every plugin, broken ones too, by name.
@@ -620,6 +660,7 @@ impl PluginHost {
             if let Some(b) = broken {
                 write(&s.broken).insert(name.to_string(), b);
             }
+            s.send_listings();
             s.recompute_eager();
             if s.is_eager(name)
                 && let Err(err) = self.ensure_plugin(name).await
@@ -628,6 +669,7 @@ impl PluginHost {
             }
             return Err(e);
         }
+        s.send_listings();
         if !parks {
             return Ok(());
         }

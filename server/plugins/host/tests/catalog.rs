@@ -52,9 +52,10 @@ fn no_plugin_is_ever_granted_plugins_manage() {
 }
 
 #[test]
-fn tools_for_never_grants_logs_read() {
-    // Declaring `commands` to run /help must not hand out server.log.
-    let calls = ["commands:list", "commands:run", "logs:read"];
+fn tools_for_never_grants_the_owners_tools() {
+    // Declaring `commands` to run /help must not hand out server.log or
+    // the server's stop.
+    let calls = ["commands:list", "commands:run", "logs:read", "server:stop"];
     let got = catalog::tools_for("commands", &declared(&[]), &[], calls);
     assert_eq!(
         got.into_iter().collect::<Vec<_>>(),

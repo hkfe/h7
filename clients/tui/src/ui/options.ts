@@ -92,7 +92,7 @@ export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_R
 }
 
 /** The words for a value: a choice's label, a box for a toggle, else the text as sent. */
-function shown(option: FormOption, value: string): string {
+export function shown(option: FormOption, value: string): string {
   if (option.kind === OptionKind.TOGGLE) return value === "true" ? "[x]" : "[ ]"
   if (option.kind === OptionKind.CHOICE) return option.choices.find((c) => c.value === value)?.label ?? value
   return value
