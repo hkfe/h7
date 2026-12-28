@@ -13,6 +13,7 @@ import { App } from "./state/app"
 import { Start } from "./state/start"
 import { restoreSize } from "./state/zoom"
 import { change } from "./ui/attachments"
+import { watchPresence } from "./ui/presence"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
@@ -24,8 +25,13 @@ const find = () => Client.connect(tauriTransport(false))
 
 const start: Start = new Start(
   async () => new Link(await connect(), { connect, find }),
-  (link) => new App(link),
+  (link) => {
+    const app = new App(link)
+    present(app.presence)
+    return app
+  },
 )
+const present = watchPresence(() => start.app?.presence)
 
 void restoreSize(tauriNative)
 render(() => <Window start={start} />, document.getElementById("root")!)

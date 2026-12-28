@@ -2,6 +2,7 @@
 //! messages between it and the page. What the messages mean is the page's
 //! business; which of them may be sent is `gate`'s.
 
+pub mod account;
 pub mod address;
 pub mod app;
 pub mod bridge;

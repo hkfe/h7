@@ -27,7 +27,7 @@ fn number(title: &str) -> u32 {
 
 // Thread stress with real file IO: nightly. The rule stays in layer 1 as
 // cache::a_value_is_served_only_for_the_stamp_it_was_read_at, and in the
-// loom models (nightly, `--cfg loom`).
+// loom models (nightly, `--cfg h7_loom`).
 #[test]
 #[ignore = "nightly"]
 fn titles_never_go_back_while_a_chat_grows() {

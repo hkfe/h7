@@ -9,6 +9,7 @@ import type { App } from "../state/app"
 import type { Asking } from "../state/cards"
 import { AnswerButtons, AnswerRow, AnswersBody, CardKeys, createGuard, onCardKey, SentNote } from "./answer"
 import { boxEnter } from "./answering"
+import { boxKey } from "./keys"
 import { Revealed } from "./marks"
 import { keysOf, nameOf, ownWords, pick, questionKey, stepsOf } from "./steps"
 import { read, tick } from "./watch"
@@ -92,6 +93,8 @@ export function QuestionAnswers(props: { app: App; card: Asking }) {
 
   /** On a multi-select Enter goes on, as in the TUI: the row that has the focus would tick itself. */
   const enter = (e: KeyboardEvent) => {
+    // The composer's, which hears it at the window.
+    if (boxKey(e) === "steer") return
     if (e.key !== "Enter" || !(e.target as Element).closest(".answer") || !q().current()?.multi_select) return
     e.preventDefault()
     if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) onward()

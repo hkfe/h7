@@ -91,6 +91,11 @@ export class Link {
     return this.client?.protocol ?? 0
   }
 
+  /** The connection's number, by which the server knows this window; none while down. */
+  get conn(): number | undefined {
+    return this.client?.conn
+  }
+
   /** The capabilities the server connected to granted: those of the new one after a reconnect; none while down. */
   get caps(): string[] {
     return this.client?.caps ?? []

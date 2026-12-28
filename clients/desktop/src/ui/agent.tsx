@@ -5,7 +5,7 @@ import { createMemo, For, Show } from "solid-js"
 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
-import { taskList } from "../state/tasks"
+import { taskList, wasStopped } from "../state/tasks"
 import { oneLine, straight } from "../view/unseen"
 import { tokens } from "../view/words"
 import { type Todo, TodoLine } from "./tasks"
@@ -48,8 +48,8 @@ function Facts(props: { agent: Agent }) {
           </ul>
         </Show>
         <Show when={result()}>
-          <p class="agent-result" data-state={props.agent.state}>
-            <b>{props.agent.state === "failed" ? "Failed" : "Result"}</b> {result()}
+          <p class="agent-result" data-state={wasStopped(props.agent) ? "stopped" : props.agent.state}>
+            <b>{wasStopped(props.agent) ? "Stopped" : props.agent.state === "failed" ? "Failed" : "Result"}</b> {result()}
           </p>
         </Show>
       </div>
@@ -57,16 +57,17 @@ function Facts(props: { agent: Agent }) {
   )
 }
 
-/** What the main chat asked of it, and how far it is. */
+/** What it was asked, by the main agent or the subagent that started it, and how far it is. */
 export function Brief(props: { app: App; id: string }) {
   const { session } = props.app
   const agents = read(session.watch, () => session.agents)
   const agent = createMemo(() => agents().find((a) => a.id === props.id))
   const task = read(session.watch, () => session.agentBrief(props.id))
+  const starter = read(session.watch, () => session.starterOf(props.id))
   return (
     <div class="brief">
       <b>
-        Task from h7
+        Task from {starter() ? oneLine(starter()!.name) : "h7"}
         <Show when={agent()}>{(a) => `, agent ${a().n} of ${agents().length}`}</Show>
       </b>
       <p>{straight(task() || agent()?.name || "")}</p>

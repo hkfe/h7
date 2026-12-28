@@ -33,7 +33,7 @@ use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
 use crate::budgets::LogBudgets;
 use crate::children::{Opened, ThreadChildren};
 use crate::codes;
-use crate::facts::{JsonFacts, RecordFacts};
+use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, Say, ThreadKind, ThreadMsg, ThreadReply};
@@ -74,7 +74,7 @@ impl ThreadDeps {
     ) -> ThreadDeps {
         ThreadDeps {
             store,
-            facts: Arc::new(JsonFacts),
+            facts: Arc::new(SchemaFacts),
             grants,
             budgets: Arc::new(LogBudgets::new()),
             host,

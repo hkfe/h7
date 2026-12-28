@@ -2,7 +2,7 @@
 [service]
 name = "Ui"
 key = "ui"
-version = "1.0.0"
+version = "1.1.0"
 doc = "Client actions that keys bind to; keys stay local to each client."
 
 [actions.send]
@@ -120,3 +120,7 @@ doc = "Start a new thread that continues this thread's conversation so far."
 [actions.clear_notice]
 label = "Clear the notice"
 doc = "Clear the newest notice in this window."
+
+[actions.open_panels]
+label = "Plugin panels"
+doc = "Open one of the plugins' panels."
