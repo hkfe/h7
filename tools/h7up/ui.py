@@ -116,6 +116,12 @@ def header(say: Callable[[str], None], title: str, detail: str = "") -> None:
         say.header(title, detail)
 
 
+def rich_only(say: Callable[[str], None], line: "Line") -> None:
+    """Says ``line`` in rich mode only (plain output had no such line)."""
+    if isinstance(say, Output) and say.rich:
+        say(line)
+
+
 def progress_of(say: Callable[[str], None]) -> Optional[Callable[[int, Optional[int]], None]]:
     """What a download tells how far it got (bytes, total or None); None
     when ``say`` shows no progress."""
@@ -285,6 +291,7 @@ class Output:
         self.finished = False
         self.timed = False
         self.blank = True  # the last thing written was a blank line (or nothing)
+        self.last_next = False
         self.stop = threading.Event()
         self.thread: Optional[threading.Thread] = None
         if self.rich:
@@ -489,13 +496,13 @@ class Output:
             if line.detail:
                 self._emit(self._wrapped(line.detail, 2, self.grey))
             self.finished = True
-            self._emit("")
         elif kind == "next":
             assert isinstance(line, Line)
             self._end_open(ok=True)
             self._gap()
             dot = self.grey(f" {self.sym.dot} ")
             self._emit("  " + dot.join(f"{a}{self.orange(cmd)}{b}" for a, cmd, b in line.parts))
+            self.last_next = True
             self._timing()
         else:
             self._text(str(line))
@@ -513,9 +520,14 @@ class Output:
         elif lower.startswith("note: "):
             self._emit(self._wrapped(text[len("note: ") :], 4, self.grey))
         elif text.startswith("  "):
-            self._emit(self._wrapped(text.strip(), 6, self.grey))
+            # Details of the line before (a URL, a thread an update waits for).
+            self._emit(self._wrapped(text.strip(), 2 if self.finished else 6, self.grey))
         elif text.strip() == "":
             self._gap()
+        elif self.finished:
+            # After the result: paragraphs that line up with it.
+            self._gap()
+            self._emit(self._wrapped(text, 2))
         else:
             self._emit(self._wrapped(text, 4))
 
@@ -557,6 +569,8 @@ class Output:
     def _timing(self) -> None:
         if not self.timed:
             self.timed = True
+            if not self.blank and not self.last_next:
+                self._emit("")
             self._emit("  " + self.grey(f"Done in {duration(self.clock() - self.started)}"))
             self._emit("")
 

@@ -30,8 +30,9 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
+from . import ui
 from .core import Failure, Say
 
 REPO = "hkfe/h7"
@@ -305,16 +306,23 @@ class Releases:
         candidates = [r for r in (pick(self.all(), "stable"), self.tagged(channel)) if r]
         return max(candidates, key=lambda r: version_key(r.version), default=None)
 
-    def download(self, url: str, to: Path) -> str:
-        """Writes ``url`` to ``to``; returns its SHA-256."""
+    def download(self, url: str, to: Path, progress: Optional[Callable[[int, Optional[int]], None]] = None) -> str:
+        """Writes ``url`` to ``to``; returns its SHA-256. ``progress`` hears
+        the bytes so far and the total (None when the server does not say)."""
         digest = hashlib.sha256()
+        got = 0
         with self._open(url, "application/octet-stream") as response, open(to, "wb") as f:
+            length = response.headers.get("Content-Length") if response.headers else None
+            total = int(length) if length and length.isdigit() else None
             while True:
-                chunk = response.read(1 << 20)
+                chunk = response.read(1 << 18)
                 if not chunk:
                     break
                 digest.update(chunk)
                 f.write(chunk)
+                got += len(chunk)
+                if progress is not None:
+                    progress(got, total)
         return digest.hexdigest()
 
     def stage(self, release: Release, target: str, folder: Path, say: Say) -> Path:
@@ -332,16 +340,16 @@ class Releases:
         expected = parse_sums(sums_file.read_text(encoding="utf-8", errors="replace")).get(name)
         if not expected:
             raise Failure(f"SHA256SUMS of release {release.tag} does not list {name}")
-        say(f"downloading {name}")
+        say(ui.step(f"downloading {name}", "Downloading", name, "Downloaded"))
         archive = folder / name
-        got = self.download(url, archive)
+        got = self.download(url, archive, ui.progress_of(say))
         if got != expected:
             archive.unlink()
             raise Failure(
                 f"{name} is not the file release {release.tag} lists: its SHA-256 is {got}, "
                 f"SHA256SUMS says {expected}. Nothing was installed; try again later."
             )
-        say(f"checked its SHA-256 ({got[:12]}...)")
+        say(ui.check(f"checked its SHA-256 ({got[:12]}...)", "Verified SHA-256", got[:12]))
         inner = unpack_build(archive, folder / "unpacked")
         archive.unlink()
         return inner

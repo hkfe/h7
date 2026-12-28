@@ -50,6 +50,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from . import ui
+
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
 STATE_VERSION = 1
@@ -872,7 +874,14 @@ class Home:
                         "Nothing was switched; try again once it is done."
                     )
                 if not waiting:
-                    say(f"waiting for another h7 update in {self.path} to finish")
+                    say(
+                        ui.step(
+                            f"waiting for another h7 update in {self.path} to finish",
+                            "Waiting for another update",
+                            str(self.path),
+                            "Another update finished",
+                        )
+                    )
                     waiting = True
                 time.sleep(0.2)
             held.add(key)
@@ -1007,7 +1016,7 @@ def stop_server(
                 "h7-server is running, and the installed h7 that would stop it is missing. "
                 "Stop it with `h7 stop` from the h7 that started it, then try again."
             )
-        say("stopping h7-server")
+        say(ui.step("stopping h7-server", "Stopping h7-server", done="Stopped h7-server"))
         done = system.run(system.tool(folder, "h7") + ["stop"])
         if done.returncode != 0:
             raise Failure(f"`h7 stop` failed: {(done.stderr or done.stdout).strip()}")
@@ -1044,7 +1053,14 @@ def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: li
     server) leaves it to the next. Returns False when no h7 there knows
     --when-idle (older ones) or reaches the server: the caller stops the
     server at once."""
-    say("stopping h7-server once no thread runs a turn or waits for an answer")
+    say(
+        ui.step(
+            "stopping h7-server once no thread runs a turn or waits for an answer",
+            "Waiting for idle threads",
+            "once every thread is idle",
+            "Stopped h7-server",
+        )
+    )
     tried: list[Path] = []
     for folder in [home.folder(ready), *folders]:
         if not (folder / ("h7" + EXE)).is_file() or any(_same_folder(folder, t) for t in tried):
@@ -1068,7 +1084,13 @@ def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: li
             continue
         why = next((line for line in reversed(said) if line.strip()), f"exit code {code}")
         raise Failure(f"waiting for every thread to be idle failed: {why}. Nothing was switched.")
-    say("this h7 cannot wait for idle threads: the server stops now")
+    say(
+        ui.done(
+            "this h7 cannot wait for idle threads: the server stops now",
+            "Did not wait for idle threads",
+            "this h7 cannot; the server stops now",
+        )
+    )
     return False
 
 
@@ -1092,7 +1114,7 @@ def self_test(
     where = folder or home.folder(name)
     server = system.tool(where, "h7-server")
     old = state.current or home.in_use() or replacing
-    say(f"self-testing {name}")
+    say(ui.step(f"self-testing {name}", f"Self-testing {name}", done=f"Self-tested {name}"))
     # Not the build's fault: it is kept, and tried again next time.
     try:
         tmp = system.scratch(home.path)
@@ -1122,7 +1144,7 @@ def self_test(
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if passed:
-        say(f"self-test passed: {detail}")
+        say(ui.done(f"self-test passed: {detail}", detail=detail))
         return
     # By folder, not by name: where case is ignored (Windows, macOS),
     # 0.5.0-RC and 0.5.0-rc are one folder.
