@@ -33,6 +33,7 @@ fn every_harness_feature_works_on_a_real_plugin() {
             "probe > services > fails a call the stub fails",
             "probe > services > fails a call nothing stubs",
             "probe > services > refuses a call the manifest does not grant",
+            "probe > services > refuses nothing the manifest grants",
             "probe > services > delivers an event the plugin listens to",
             "probe > time > fires a timer only when the test moves the clock",
             "probe > time > gives the plugin the test clock",

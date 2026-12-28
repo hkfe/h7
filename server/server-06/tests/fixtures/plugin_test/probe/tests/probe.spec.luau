@@ -68,10 +68,29 @@ describe("services", function()
 		h:Start()
 		h:Command("chats")
 		expect(h:Invoke("Said")):toMatch("^refused: ")
-		local refused = h:Refused()
-		expect(#refused):toBe(1)
-		expect(refused[1].Action):toContain("history:read")
+		local history = {}
+		for _, r in h:Refused() do
+			if string.find(r.Action, "history:read", 1, true) then
+				table.insert(history, r.To)
+			end
+		end
+		expect(#history):toBe(1)
+		expect(history[1]):toMatch("/svc/history$")
 		expect(#h:Calls("History")):toBe(0)
+	end)
+
+	it("refuses nothing the manifest grants", function()
+		local h = H7Test.new()
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		h:Command("add")
+		h:Command("usage")
+		expect(h:Invoke("Said")):toBe("0 rows, first none")
+		local seen = {}
+		for _, r in h:Refused() do
+			table.insert(seen, r.Action .. " to " .. r.To .. ": " .. r.Code)
+		end
+		expect(seen):toEqual({})
 	end)
 
 	it("delivers an event the plugin listens to", function()
