@@ -3253,12 +3253,17 @@ end
 
 -- apis/_test/H7Test.d.luau
 -- The test harness `h7 plugin test` loads for tests/*.spec.luau. Each H7Test
--- is a fake H7: it loads the plugin's src/init.luau in a fresh VM with a mock
--- for every service the manifest declares (and refuses the rest, as H7 does),
--- a fake clock, and windows that render surfaces to text.
--- Nothing touches the network, the disk (outside a temp home) or a real CLI.
--- A mock answers at once, but as in H7 a key's or command's Run (which H7
--- calls, not as a task) cannot Await a service's answer: h7/not_async.
+-- is a fake H7: H7 0.6's plugin host runs the plugin with its manifest's
+-- grant and the Warden's checks, the schema services are fakes the spec
+-- stubs (Stub, Emit), and the clock moves only on Advance. Nothing touches
+-- the network, the disk (outside a temp home) or a real CLI.
+--
+-- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
+-- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
+-- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Status, Log,
+-- Notices and Reload. The other members (windows, sessions, mocks...) were
+-- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
+-- 0.5 API does, until the official plugins are ported.
 
 --- @since 2.0
 export type Expectation = {
@@ -3270,7 +3275,7 @@ export type Expectation = {
 	toBeNil: (self: Expectation) -> (),
 	toBeTruthy: (self: Expectation) -> (),
 	toThrow: (self: Expectation, code: string?) -> (),
-	--- Compare with tests/snapshots/<spec>.<name>.txt; `--update` rewrites.
+	--- 0.5. H7 0.6 has no snapshots: it raises an error.
 	toMatchSnapshot: (self: Expectation, name: string) -> (),
 	never: Expectation,
 }
@@ -3665,7 +3670,78 @@ export type WorkspaceMock = {
 	SetFile: (self: WorkspaceMock, path: string, present: boolean?) -> (),
 }
 
+--- What a stub returns to fail the call it answers: H7Test.Error(code).
+--- @since 2.0
+export type H7TestError = { code: string, message: string, next: string }
+
+--- A call a fake service got: its arguments by field (`{ SinceDay = ... }`).
+--- @since 2.0
+export type H7TestCall = { Service: string, Method: string, From: string, Args: { [string]: any } }
+
+--- A call of the plugin's that H7 refused: the grant's tool in Action.
+--- @since 2.0
+export type H7TestRefusal = { To: string, Action: string, Code: string }
+
+--- A notice H7 raised about the plugin.
+--- @since 2.0
+export type H7TestNotice = { Code: string, Detail: string }
+
+--- A panel (spec 9.6) as clients see it.
+--- @since 2.0
+export type H7TestPanel = { Title: string?, Elements: { { [string]: any } } }
+
 declare extern type H7TestHarness with
+	--- How a fake service answers `call` (`"Days"` or `"days"`) of `service`
+	--- (`"Usage"` or `"usage"`): a value for every call, a function of the
+	--- call's arguments, or H7Test.Error(...). A reply with one field is that
+	--- field's value; a streaming call's answer is a list of items. A call
+	--- with no stub fails with h7/unavailable.
+	--- @since 2.0
+	function Stub(self, service: string, call: string, answer: any): ()
+	--- Run a plugin command as a person would: whether a handler ran.
+	--- @since 2.0
+	function Command(self, name: string, args: string?): boolean
+	--- Run a key action: whether a handler ran.
+	--- @since 2.0
+	function Key(self, action: string): boolean
+	--- Call one of the plugin's exports (Plugins:Export) and return its result.
+	--- @since 2.0
+	function Invoke(self, fn: string, ...: any): any
+	--- Send a service event to every subscriber: how many it reached. An
+	--- event with one field is that field's value.
+	--- @since 2.0
+	function Emit(self, service: string, event: string, value: any): number
+	--- Move the clock on by ms, running every Tasks timer that comes due.
+	--- @since 2.0
+	function Advance(self, ms: number): ()
+	--- The clock, in Unix ms (2026-01-01T00:00:00Z unless H7Test.new said).
+	--- @since 2.0
+	function Now(self): number
+	--- The calls the fake services got (of one service, if named), oldest first.
+	--- @since 2.0
+	function Calls(self, service: string?): { H7TestCall }
+	--- The plugin's calls that H7 refused.
+	--- @since 2.0
+	function Refused(self): { H7TestRefusal }
+	--- The properties of the plugin's state node, or of one below it
+	--- ("panel/usage"); nil when there is none.
+	--- @since 2.0
+	function Node(self, path: string?): { [string]: any }?
+	--- A panel of the plugin's, or nil.
+	--- @since 2.0
+	function Panel(self, id: string): H7TestPanel?
+	--- The plugin as /plugins lists it (Status, Origin, Restarts, Code...).
+	--- @since 2.0
+	function Status(self): { [string]: any }?
+	--- The plugin's log lines ("warn: ...").
+	--- @since 2.0
+	function Log(self): { string }
+	--- The notices H7 raised about the plugin.
+	--- @since 2.0
+	function Notices(self): { H7TestNotice }
+	--- Reload the plugin, as /plugin reload does.
+	--- @since 2.0
+	function Reload(self): ()
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0
@@ -3752,7 +3828,8 @@ declare extern type H7TestHarness with
 	--- Rename a chat as the user would (Chat NamedBy = "user").
 	--- @since 2.0
 	function RenameAsUser(self, session: Session, name: string): ()
-	--- Load the plugin (runs src/init.luau). Lazy triggers are ignored.
+	--- Start the plugin host with the plugin: an eager plugin loads now, a
+	--- lazy one on its triggers, as in H7.
 	--- @since 2.0
 	function Start(self): ()
 	--- Unload and load again with the same store contents (tests persistence
@@ -3839,6 +3916,8 @@ declare extern type H7TestHarness with
 end
 
 declare H7Test: {
-	--- A fresh fake H7 for this plugin.
-	new: () -> H7TestHarness,
+	--- A fresh fake H7 for this plugin; opts.Now: the clock's start, Unix ms.
+	new: (opts: { Now: number? }?) -> H7TestHarness,
+	--- An error for a stub to fail its call with.
+	Error: (code: string, message: string?, next: string?) -> H7TestError,
 }

@@ -51,7 +51,7 @@ describe("/usage", function()
 
 		expect(h:Command("usage", "7")):toBe(true)
 		expect(h:Calls("Usage")[1].Args.SinceDay):toBe("2025-12-25")
-		expect(h:Panel("usage").Title):toBe("Usage, last 7 days")
+		expect(h:Node("panel/usage")):toBeTruthy()
 	end)
 end)
 ```
