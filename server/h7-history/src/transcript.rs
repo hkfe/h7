@@ -26,6 +26,17 @@ pub enum Entry {
     },
     /// The conversation was compacted here.
     Compacted,
+    /// A background task ended: Claude Code's `<task-notification>`. The
+    /// file can hold one task's more than once (as it was queued, and as
+    /// Claude read it).
+    TaskEnded {
+        task_id: String,
+        /// The tool call that started it, if the note says.
+        tool_use_id: Option<String>,
+        /// `completed`, `failed` or another word of the CLI's.
+        status: String,
+        summary: String,
+    },
 }
 
 /// Loads a chat's entries. Lines it does not know are skipped. Only the
@@ -41,6 +52,18 @@ pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
 /// [`load_transcript`], each entry with the time of its line (its
 /// `timestamp`, Unix milliseconds), if the line has one.
 pub fn load_timed_transcript(path: &Path) -> io::Result<Vec<(Option<u64>, Entry)>> {
+    Ok(load_marked_transcript(path)?
+        .into_iter()
+        .map(|(at, _, entry)| (at, entry))
+        .collect())
+}
+
+/// An entry with its line's time (Unix milliseconds) and `uuid`.
+pub type MarkedEntry = (Option<u64>, Option<String>, Entry);
+
+/// [`load_timed_transcript`], each entry also with its line's `uuid`, if
+/// the line has one: the message id `claude --resume-session-at` takes.
+pub fn load_marked_transcript(path: &Path) -> io::Result<Vec<MarkedEntry>> {
     let mut lines = Vec::new();
     each_line(BufReader::new(File::open(path)?), |text| {
         lines.extend(parse_line(text));
@@ -52,9 +75,10 @@ pub fn load_timed_transcript(path: &Path) -> io::Result<Vec<(Option<u64>, Entry)
         .filter(|(_, live)| *live)
         .flat_map(|(value, _)| {
             let at = value["timestamp"].as_str().and_then(rfc3339_ms);
+            let id = uuid(value).map(str::to_string);
             line_entries(value)
                 .into_iter()
-                .map(move |entry| (at, entry))
+                .map(move |entry| (at, id.clone(), entry))
         })
         .collect())
 }
@@ -273,15 +297,28 @@ pub fn last_context(path: &Path) -> Option<u64> {
 /// A line that is not UTF-8, cut mid-character by a crash while Claude
 /// wrote it, is skipped, not the rest of the file. A read error stops the
 /// reading, and is returned: it would only come again.
-pub(crate) fn each_line(mut reader: impl BufRead, mut each: impl FnMut(&str)) -> io::Result<()> {
+pub(crate) fn each_line(reader: impl BufRead, mut each: impl FnMut(&str)) -> io::Result<()> {
+    lines_while(reader, |line| {
+        each(line);
+        true
+    })
+}
+
+/// [`each_line`], until `each` says to stop: nothing after is read.
+pub(crate) fn lines_while(
+    mut reader: impl BufRead,
+    mut each: impl FnMut(&str) -> bool,
+) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             return Ok(());
         }
-        if let Ok(text) = std::str::from_utf8(&line) {
-            each(text.trim_end_matches(['\n', '\r']));
+        if let Ok(text) = std::str::from_utf8(&line)
+            && !each(text.trim_end_matches(['\n', '\r']))
+        {
+            return Ok(());
         }
     }
 }
@@ -296,8 +333,12 @@ fn line_entries(value: &Value) -> Vec<Entry> {
     }
     match value["type"].as_str().unwrap_or_default() {
         "user" => {
+            let mut entries = message_text(value).map_or_else(Vec::new, |t| tasks_ended(&t));
             if let Some(text) = user_text(value) {
-                return vec![Entry::User(text)];
+                entries.push(Entry::User(text));
+            }
+            if !entries.is_empty() {
+                return entries;
             }
             blocks(value)
                 .filter(|b| b["type"] == "tool_result")
@@ -320,8 +361,51 @@ fn line_entries(value: &Value) -> Vec<Entry> {
             })
             .collect(),
         "system" if value["subtype"] == "compact_boundary" => vec![Entry::Compacted],
+        // Queued while Claude worked: this line has the time it ended.
+        "queue-operation" => tasks_ended(value["content"].as_str().unwrap_or_default()),
+        // Read by Claude in the middle of a turn.
+        "attachment" if value["attachment"]["type"] == "queued_command" => {
+            tasks_ended(value["attachment"]["prompt"].as_str().unwrap_or_default())
+        }
         _ => Vec::new(),
     }
+}
+
+/// The text of a `user` line that is no tool result.
+fn message_text(value: &Value) -> Option<String> {
+    match &value["message"]["content"] {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) if items.iter().all(|i| i["type"] != "tool_result") => {
+            Some(content_text(&value["message"]["content"]))
+        }
+        _ => None,
+    }
+}
+
+/// The `<task-notification>`s `text` starts with. One further on is only
+/// quoted, by the user or in an answer.
+fn tasks_ended(text: &str) -> Vec<Entry> {
+    const OPEN: &str = "<task-notification>";
+    const CLOSE: &str = "</task-notification>";
+    let mut entries = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some(inner) = rest.strip_prefix(OPEN)
+        && let Some(end) = inner.find(CLOSE)
+    {
+        let note = &inner[..end];
+        rest = inner[end + CLOSE.len()..].trim_start();
+        // A note with no status is on a task that goes on.
+        let Some(status) = tag(note, "status") else {
+            continue;
+        };
+        entries.push(Entry::TaskEnded {
+            task_id: tag(note, "task-id").unwrap_or_default(),
+            tool_use_id: tag(note, "tool-use-id").filter(|id| !id.is_empty()),
+            status,
+            summary: tag(note, "summary").unwrap_or_default(),
+        });
+    }
+    entries
 }
 
 /// What the user typed in a `user` line, if it is a real user message:
@@ -382,7 +466,9 @@ fn is_command(text: &str) -> bool {
 }
 
 /// Tags Claude Code wraps its own text in when it stores it as a user
-/// message: command output, IDE context, reminders. Only these are hidden.
+/// message: command output, IDE context, reminders; and the one H7 puts the
+/// earlier conversation of a thread that changed agent in. Only these are
+/// hidden.
 const WRAPPERS: &[&str] = &[
     "local-command-stdout",
     "local-command-stderr",
@@ -399,6 +485,7 @@ const WRAPPERS: &[&str] = &[
     "ide_diagnostics",
     "user-prompt-submit-hook",
     "task-notification",
+    "h7-handoff",
 ];
 
 /// `text` trimmed, without the known wrapper elements it starts with.

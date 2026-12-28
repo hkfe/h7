@@ -1,0 +1,10 @@
+{
+  "valid": true,
+  "normalized": {
+    "load.on": [
+      "command:*",
+      "row:user",
+      "event:Windows.Opened"
+    ]
+  }
+}

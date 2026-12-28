@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use h7_history::{
     Entry, Kind, Source, chat_ids, find_chat, find_commands, last_context, list_chats,
-    list_folder_chats, load_timed_transcript, load_transcript, one_line, project_key, rfc3339_ms,
-    with_cli_commands,
+    list_folder_chats, load_marked_transcript, load_timed_transcript, load_transcript, one_line,
+    project_key, rfc3339_ms, with_cli_commands,
 };
 use serde_json::json;
 
@@ -98,6 +98,30 @@ fn titles_prefer_a_given_name_then_the_generated_title_then_summary_then_first_m
     assert_eq!(title("chat-tools"), "Listing files");
     assert_eq!(title("chat-summary"), "Fix the login bug");
     assert_eq!(title("chat-command"), "/h7probe alpha");
+}
+
+#[test]
+fn an_id_that_is_not_a_plain_name_finds_no_chat() {
+    let s = setup();
+    // Files outside the projects folder: one beside it, one anywhere.
+    let beside = s.claude.join("secret.jsonl");
+    fs::copy(fixtures().join("sessions/summary.jsonl"), &beside).unwrap();
+    let anywhere = s.claude.parent().unwrap().join("loose.jsonl");
+    fs::copy(fixtures().join("sessions/summary.jsonl"), &anywhere).unwrap();
+    let absolute = anywhere.with_extension("");
+    let absolute = absolute.to_string_lossy();
+    for id in [
+        "../../secret",
+        "..",
+        "",
+        absolute.as_ref(),
+        "a/b",
+        "a\\b",
+        "C:x",
+    ] {
+        assert!(find_chat(&s.claude, id).is_none(), "{id}");
+    }
+    assert!(find_chat(&s.claude, "chat-summary").is_some());
 }
 
 #[test]
@@ -417,6 +441,22 @@ fn write_chat(claude_dir: &Path, dir: &Path, id: &str, lines: &[serde_json::Valu
 fn user(content: serde_json::Value) -> serde_json::Value {
     json!({"type":"user","isSidechain":false,"cwd":"/work/demo",
            "message":{"role":"user","content":content}})
+}
+
+// The context chips that went with the first message are not its title.
+#[test]
+fn a_title_skips_the_context_blocks_of_chips() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let dir = Path::new("/work/demo");
+    let text = "<context source=\"git: PR #212\">\nerror: tail\n</context>\n\nfix the checks";
+    write_chat(&claude, dir, "chips", &[user(json!(text))]);
+    assert_eq!(find_chat(&claude, "chips").unwrap().title, "fix the checks");
+    let (sources, typed) = h7_history::split_context(text);
+    assert_eq!(
+        (sources, typed),
+        (vec!["git: PR #212".to_string()], "fix the checks")
+    );
 }
 
 // A message that starts with `<` used to be taken for CLI output and
@@ -787,6 +827,21 @@ fn a_line_without_a_timestamp_has_none() {
 }
 
 #[test]
+fn marked_entries_carry_their_message_uuid() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let user = json!({"type":"user","uuid":"u1","message":{"role":"user","content":"one"}});
+    let reply = json!({"type":"assistant","uuid":"a1","parentUuid":"u1",
+        "message":{"role":"assistant","content":[{"type":"text","text":"two"}]}});
+    let bare = json!({"type":"system","subtype":"compact_boundary"});
+    fs::write(&path, format!("{user}\n{reply}\n{bare}\n")).unwrap();
+    let ids: Vec<Option<String>> = (load_marked_transcript(&path).unwrap().into_iter())
+        .map(|(_, id, _)| id)
+        .collect();
+    assert_eq!(ids, [Some("u1".into()), Some("a1".into()), None]);
+}
+
+#[test]
 fn rfc3339_parses_fractions_and_zulu() {
     assert_eq!(rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
     assert_eq!(rfc3339_ms("1970-01-01T00:00:01.5Z"), Some(1_500));
@@ -817,4 +872,64 @@ fn rfc3339_parses_fractions_and_zulu() {
     ] {
         assert_eq!(rfc3339_ms(bad), None, "{bad}");
     }
+}
+
+// A background subagent's end is only in Claude Code's note of it, which
+// was skipped: reopened, the chat said the subagent had failed.
+#[test]
+fn a_background_tasks_end_is_read_from_each_line_that_tells_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let note = |task: &str, status: &str| {
+        format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_{task}</tool-use-id>\n\
+             <status>{status}</status>\n<summary>Agent \"{task}\" ended</summary>\n\
+             <result>said <status>odd</status></result>\n</task-notification>"
+        )
+    };
+    let ended = |task: &str, status: &str| Entry::TaskEnded {
+        task_id: task.into(),
+        tool_use_id: Some(format!("toolu_{task}")),
+        status: status.into(),
+        summary: format!("Agent \"{task}\" ended"),
+    };
+    let user = |content: serde_json::Value| json!({"type":"user","message":{"role":"user","content":content}});
+    let lines = [
+        json!({"type":"queue-operation","operation":"enqueue","content":note("a", "completed"),
+               "timestamp":"2026-12-03T10:00:00Z"}),
+        user(json!(note("a", "completed"))),
+        json!({"type":"attachment","attachment":{"type":"queued_command","prompt":note("b", "failed")}}),
+        user(
+            json!([{"type":"text","text":format!("{}\n{}\nand go on", note("c", "completed"), note("d", "killed"))}]),
+        ),
+        // Not the end of a task: a message queued, a note quoted, one of progress.
+        json!({"type":"queue-operation","operation":"enqueue","content":"typed"}),
+        json!({"type":"queue-operation","operation":"dequeue"}),
+        user(json!(format!("what is {}", note("e", "completed")))),
+        user(json!(
+            "<task-notification>\n<task-id>f</task-id>\n</task-notification>"
+        )),
+        user(json!([{"type":"tool_result","tool_use_id":"t","content":note("g", "completed")}])),
+    ];
+    fs::write(&path, lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let entries = load_timed_transcript(&path).unwrap();
+    assert_eq!(entries[0].0, Some(1_796_292_000_000));
+    let entries: Vec<Entry> = entries.into_iter().map(|(_, e)| e).collect();
+    assert_eq!(
+        entries,
+        [
+            ended("a", "completed"),
+            ended("a", "completed"),
+            ended("b", "failed"),
+            ended("c", "completed"),
+            ended("d", "killed"),
+            Entry::User("and go on".into()),
+            Entry::User(format!("what is {}", note("e", "completed"))),
+            Entry::ToolResult {
+                id: "t".into(),
+                output: note("g", "completed"),
+                is_error: false,
+            },
+        ]
+    );
 }

@@ -1,0 +1,27 @@
+schema = 3
+name = "chats"
+version = "0.6.0"
+description = "The chat commands: /rename, /pin, /unpin"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["chats"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+thread = { version = "^1.0", why = "names and pins the thread you ran the command in" }
+
+[load]
+on = ["command:rename", "command:pin", "command:unpin"]
+
+[commands.rename]
+description = "Name this chat in H7: /rename <name>, or /rename alone to type it"
+
+[commands.pin]
+description = "Pin this chat to the top of the chat list"
+
+[commands.unpin]
+description = "Unpin this chat"

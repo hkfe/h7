@@ -1,0 +1,10 @@
+{
+  "problems": [
+    "error h7/scope_denied src/init.luau:8",
+    "error h7/scope_denied src/init.luau:11",
+    "error h7/scope_denied src/init.luau:12",
+    "warn h7/scope_denied src/init.luau:13",
+    "warn h7/scope_denied src/init.luau:14",
+    "error h7/scope_denied src/init.luau:19"
+  ]
+}

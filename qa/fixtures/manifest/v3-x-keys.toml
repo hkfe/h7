@@ -1,0 +1,16 @@
+schema = 3
+name = "demo"
+version = "0.1.0"
+description = "A demo plugin"
+[keys.x-note]
+anything = 1
+[settings.x-note]
+anything = 1
+[commands.x-note]
+anything = 1
+[errors.x-note]
+anything = 1
+[dependencies]
+x-note = "not a range"
+[conflicts]
+x-note = { anything = 1 }

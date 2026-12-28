@@ -13,9 +13,9 @@ one of these holds:
 - **Ownership** of a process or a file format: `claude`'s stdin,
   `threads.json`, `chats.json`, `config.toml`, the server lock file.
 - **Native capability** a Luau sandbox cannot have, offered as a narrow,
-  permissioned verb: OS notifications, a full-text index, reading every
-  Claude Code chat, Discord IPC.
-- **Hot-path cost**: parsing `claude`'s JSON lines, full-text search.
+  permissioned verb: OS notifications, reading every Claude Code chat,
+  Discord IPC.
+- **Hot-path cost**: parsing `claude`'s JSON lines.
 - **Protocol semantics** every client relies on.
 
 Everything else is a plugin.
@@ -32,9 +32,9 @@ Everything else is a plugin.
 | `h7.complete`, `h7.run`, `h7.agents.start` | core |
 | Reading Claude Code's chats (`h7-history`), scans and token usage | core |
 | Chat extras and per-plugin chat meta | core |
-| OS notifications, the full-text index | core capability; plugins decide when |
+| OS notifications | core capability; plugins decide when |
 | Forking a thread (the `--fork-session` launch and identity handling) | core verb; the `/fork` command is a plugin |
-| Notifications, usage, timeline, groups, search, worktrees, fan-out | plugins |
+| Notifications, usage, groups, worktrees, fan-out | plugins |
 | Discord IPC | core capability behind a default-on cargo feature |
 
 ## The approval gate guarantee
@@ -51,6 +51,27 @@ It must also hold that:
 
 **A plugin can turn any request into Ask or Deny. It can never turn
 anything into Allow.**
+
+Plugin tools (`mcp__h7__<plugin>_<tool>`) pass through the same gate.
+When the user accepts "Allow without asking" for a plugin's read-only
+tools at install, H7 writes ordinary user rules into `[approvals] allow`,
+tagged with the plugin:
+
+```toml
+[approvals]
+allow = [{ rule = "mcp__h7__git_status", by = "install:git" }]
+```
+
+Approvals hooks still apply to these tools. A tagged rule counts only
+while its plugin is installed and still declares the tool
+`read_only = true`; a plugin removed from a shell, or updated so the tool
+writes, gets none. H7 takes such rules out of the file at start and around
+each `/plugin` command (not while a plugin change is part-way), so a later
+plugin of the same name starts with none. A plugin removed and installed
+again from a shell (`h7 plugin`), with no server start or `/plugin`
+command in between, keeps its rules for the tools it still declares
+`read_only`. The user's own entries stay. Tools of other MCP servers never
+get a rule.
 
 Claude Code's own permission logic (`settings.json`, modes, hooks) runs
 before H7 and is never lowered by H7.

@@ -1,0 +1,53 @@
+# Known hits of tools/choice_lint.py (client parity: no hard-coded choice lists).
+#
+# Each [[allow]] entry suppresses hits of one category in one file. With
+# `values`, it covers only the group with exactly those values, so a new
+# list in the same file still fails; give `values` whenever you can. Prefer
+# fixing the code (read the list from the catalog through @h7/client) or an
+# in-place `// choice-lint: allow <reason>` escape. An entry that no longer
+# matches anything prints a warning: delete it then.
+
+[[allow]]
+file = "clients/tui/src/model.ts"
+category = "command"
+values = ["resume", "help", "quit"]
+reason = "TUI model: 0.5 script action names (the Action union), not commands"
+
+[[allow]]
+file = "clients/tui/src/state/app.ts"
+category = "command"
+values = ["resume", "help", "quit"]
+reason = "0.5 TUI switch over script action names, not commands; the tui track replaces this file"
+
+# The desktop app (clients/desktop) came from staging with its own 0.5
+# lists. Its owner moves it to the catalog; until then these are known.
+
+[[allow]]
+file = "clients/desktop/src/protocol.ts"
+category = "command"
+values = ["resume", "help", "quit"]
+reason = "generated copy of the TUI's protocol.ts: script action names (the Action union), not commands"
+
+[[allow]]
+file = "clients/desktop/src/state/asks.ts"
+category = "mode"
+values = ["default", "plan", "acceptEdits", "auto"]
+reason = "0.5 desktop code from staging; not yet moved to catalog modes"
+
+[[allow]]
+file = "clients/desktop/src/state/asks.ts"
+category = "mode"
+values = ["acceptEdits", "auto"]
+reason = "0.5 desktop code from staging; not yet moved to catalog modes"
+
+[[allow]]
+file = "clients/desktop/src/ui/says.ts"
+category = "mode"
+values = ["default", "plan", "acceptEdits", "auto"]
+reason = "0.5 desktop code from staging; not yet moved to catalog modes"
+
+[[allow]]
+file = "clients/desktop/src/view/words.ts"
+category = "mode"
+values = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]
+reason = "0.5 desktop code from staging; not yet moved to catalog modes"

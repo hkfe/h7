@@ -109,7 +109,9 @@ in
 
     idleSeconds = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 1800;
+      # Five minutes: the box costs about 2 EUR an hour up and starts again
+      # by itself (about 2 minutes) when the next job comes.
+      default = 300;
       description = "Seconds with no queued or running job before the box stops.";
     };
 
@@ -125,7 +127,7 @@ in
 
     checkInterval = lib.mkOption {
       type = lib.types.str;
-      default = "1min";
+      default = "30s";
       description = "How often the timer checks (a systemd time span).";
     };
 

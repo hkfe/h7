@@ -4,4 +4,6 @@
 # Cargo.toml.
 [toolchain]
 channel = "1.100.1"
+# No rust-docs: CI installs this toolchain on runners that lack it.
+profile = "minimal"
 components = ["rustfmt", "clippy"]

@@ -168,9 +168,9 @@ export function readImage(path: string): Image | string {
   }
 }
 
-/** `@path` for a file: relative to `cwd` when it is inside, with `/`; quoted when it has spaces. */
-export function mention(path: string, cwd: string): string {
-  const rel = relative(cwd, path)
+/** `@path` for a file: relative to `cwd` when it is inside, with `/`; quoted when it has spaces. No `cwd`: whole. */
+export function mention(path: string, cwd: string | undefined): string {
+  const rel = cwd === undefined ? "" : relative(cwd, path)
   const shown = (rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : path).split(sep).join("/")
   return shown.includes(" ") ? `@"${shown}"` : `@${shown}`
 }
@@ -224,6 +224,55 @@ export async function clipboardImage(): Promise<Uint8Array | undefined> {
     } catch {
       // Not installed: the next one.
     }
+  }
+  return undefined
+}
+
+/**
+ * The most clipboard text sent for a plugin's `Clipboard:Read`, in UTF-8
+ * bytes: what the server keeps (`MAX_READ`). More would only make the line
+ * longer, or past the line limit be refused and the read time out.
+ */
+export const MAX_CLIPBOARD_READ = 1024 * 1024
+
+/** `text` cut to at most `max` UTF-8 bytes, on a character boundary. */
+export function cutUtf8(text: string, max: number): string {
+  const bytes = new TextEncoder().encode(text)
+  if (bytes.length <= max) return text
+  let end = max
+  // Back to the first byte of a character.
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--
+  return new TextDecoder().decode(bytes.subarray(0, end))
+}
+
+/**
+ * The text on the system clipboard, for a plugin's `Clipboard:Read`;
+ * undefined where there is none or it cannot be read. No window opens.
+ */
+export async function clipboardText(): Promise<string | undefined> {
+  const run = async (cmd: string[]): Promise<string | undefined> => {
+    try {
+      const child = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true })
+      const stuck = setTimeout(() => child.kill(), CLIPBOARD_TIMEOUT_MS)
+      try {
+        const out = await new Response(child.stdout).text()
+        return (await child.exited) === 0 ? out : undefined
+      } finally {
+        clearTimeout(stuck)
+      }
+    } catch {
+      return undefined
+    }
+  }
+  if (process.platform === "win32") {
+    // UTF-8 out, and no newline added after the text.
+    const script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;$t=Get-Clipboard -Raw;if($t){[Console]::Out.Write($t)}"
+    return run(["powershell", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", script])
+  }
+  if (process.platform === "darwin") return run(["pbpaste"])
+  for (const cmd of [["wl-paste", "--no-newline"], ["xclip", "-selection", "clipboard", "-o"]]) {
+    const text = await run(cmd)
+    if (text !== undefined) return text
   }
   return undefined
 }

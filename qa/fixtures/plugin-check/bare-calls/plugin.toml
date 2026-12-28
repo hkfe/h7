@@ -1,0 +1,13 @@
+schema = 3
+name = "bare-calls"
+version = "0.1.0"
+description = "A check fixture: calls without parentheses and bracketed keys"
+
+[services]
+git = { version = "^2.0", scopes = ["read"] }
+sessions = { version = "^2.0", scopes = ["drive"] }
+input = "^2.0"
+agents = { version = "^2.0", scopes = ["start"] }
+
+[commands.go]
+description = "Go"

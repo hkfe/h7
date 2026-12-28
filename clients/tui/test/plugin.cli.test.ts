@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { CANDIDATES, candidates, handlerPath, NO_PYTHON, repoTool } from "../src/plugin"
+import type { Request, UiMessage } from "../src/connection/port"
+import { ServerError } from "../src/connection/port"
+import { CANDIDATES, candidates, handlerPath, NO_PYTHON, notIn06, PLUGIN_USAGE, type PluginLink, repoTool, runPlugin } from "../src/plugin"
 
 function touch(path: string) {
   mkdirSync(join(path, ".."), { recursive: true })
@@ -55,4 +58,185 @@ test("the compiled h7 never looks for the tools in the folder it was built from"
   expect(repoTool("h7up", "B:\\~BUN\\root")).toBeUndefined()
   expect(repoTool("h7up", "B:/~BUN/root")).toBeUndefined()
   expect(repoTool("h7pkg", join("/work", "h7", "clients", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
+})
+
+/**
+ * A fake link to the server: `/plugin` answers what `say` gives for its
+ * arguments, after it has drawn the ui pieces `asks` gives; `ui.reply`
+ * answers are recorded.
+ */
+function fakeLink(script: {
+  say?: (args: string) => string
+  asks?: UiMessage[]
+  fail?: ServerError
+  unhandled?: boolean
+}) {
+  const requests: Request[] = []
+  let ui: (m: UiMessage) => void = () => {}
+  let closed = false
+  const replied: Promise<void>[] = []
+  const link: PluginLink = {
+    async request(r) {
+      requests.push(r)
+      if (r.type === "ui.reply") return {}
+      if (r.type !== "command.run") throw new Error(`unexpected ${r.type}`)
+      if (script.fail) throw script.fail
+      for (const m of script.asks ?? []) ui(m)
+      // The asked question is answered before the command ends, as the server waits for it.
+      await Promise.all(replied)
+      await Bun.sleep(0)
+      if (script.unhandled) return { handled: false }
+      const text = script.say?.(r.args) ?? ""
+      if (text) ui({ type: "ui", ui_id: "h7:command:1", piece: { kind: "notice", text, level: "info" } } as UiMessage)
+      return { handled: true }
+    },
+    onUi(fn) {
+      ui = fn
+    },
+    close() {
+      closed = true
+    },
+  }
+  return { link, requests, closed: () => closed }
+}
+
+function io() {
+  const out: string[] = []
+  const err: string[] = []
+  return { out, err, deps: { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t) } }
+}
+
+test("list, install, update, remove, reload and log run /plugin on the server and print what it says", async () => {
+  for (const argv of [["list"], ["install", "git", "1.2.0"], ["update"], ["remove", "git"], ["reload", "git"], ["log", "git", "20"]]) {
+    const { link, requests, closed } = fakeLink({ say: (args) => `ran ${args}` })
+    const { out, err, deps } = io()
+    expect(await runPlugin(argv, { H7_HOME: "/h" }, { ...deps, open: async () => link })).toBe(0)
+    expect(requests).toEqual([{ type: "command.run", cwd: process.cwd(), name: "plugin", args: argv.join(" ") }] as Request[])
+    expect(out).toEqual([`ran ${argv.join(" ")}`])
+    expect(err).toEqual([])
+    expect(closed()).toBe(true)
+  }
+})
+
+test("an install's question is asked on this terminal and the answer goes to the server", async () => {
+  const prompt = "h7://you/laptop/svc/plugins/prompt/7"
+  const ask = { type: "ui", ui_id: prompt, piece: { kind: "pick", title: "Install git 1.2.0?", options: [{ label: "yes" }, { label: "no" }] } } as unknown as UiMessage
+  // A thread's own prompt is the window's, not this command's.
+  const other = { type: "ui", ui_id: "h7://you/laptop/thread/1/prompt/2", piece: { kind: "pick", title: "Run ls?", options: [{ label: "yes" }] } } as unknown as UiMessage
+  const { link, requests } = fakeLink({ asks: [other, ask], say: () => "installed git 1.2.0" })
+  const asked: [string, string[]][] = []
+  const { out, deps } = io()
+  const code = await runPlugin(["install", "git"], { H7_HOME: "/h" }, {
+    ...deps,
+    open: async () => link,
+    ask: async (question, options) => {
+      asked.push([question, options])
+      return 0
+    },
+  })
+  expect(code).toBe(0)
+  expect(asked).toEqual([["Install git 1.2.0?", ["yes", "no"]]])
+  await Bun.sleep(0)
+  expect(requests.filter((r) => r.type === "ui.reply")).toEqual([{ type: "ui.reply", ui_id: prompt, value: 0 }])
+  expect(out).toEqual(["installed git 1.2.0"])
+})
+
+test("a refused /plugin, a server without it and no server at all exit 1 and say why", async () => {
+  const rows: { script?: Parameters<typeof fakeLink>[0]; openFails?: boolean; said: string }[] = [
+    {
+      script: { fail: new ServerError("not_found", "no plugin named nope", false, undefined, { code: "h7/plugin_not_found" }) },
+      said: "h7: no plugin named nope [h7/plugin_not_found]",
+    },
+    { script: { unhandled: true }, said: "h7: this h7-server has no /plugin command" },
+    { script: { fail: new ServerError("unavailable", "closed", false, undefined, { code: "h7/sdk_closed" }) }, said: "h7: the link to h7-server closed" },
+    { openFails: true, said: "h7: cannot reach h7-server: no server" },
+  ]
+  for (const row of rows) {
+    const { link } = fakeLink(row.script ?? {})
+    const { err, deps } = io()
+    const open = row.openFails
+      ? async () => {
+          throw new Error("no server")
+        }
+      : async () => link
+    expect(await runPlugin(["remove", "nope"], { H7_HOME: "/h" }, { ...deps, open })).toBe(1)
+    expect(err.join("\n")).toStartWith(row.said)
+  }
+})
+
+test("0.5 commands H7 0.6.0 lacks say what replaces them; help prints the usage", async () => {
+  for (const verb of ["tools", "dev", "play", "consent", "migrate"]) {
+    const { err, deps } = io()
+    let opened = false
+    const open = async () => {
+      opened = true
+      return fakeLink({}).link
+    }
+    expect(await runPlugin([verb, "x"], { H7_HOME: "/h" }, { ...deps, open })).toBe(1)
+    expect(err).toEqual([notIn06(verb)])
+    expect(err[0]).toContain("not in H7 0.6.0: ")
+    expect(opened).toBe(false)
+  }
+  for (const argv of [[], ["help"], ["--help"]]) {
+    const { out, deps } = io()
+    expect(await runPlugin(argv, { H7_HOME: "/h" }, deps)).toBe(0)
+    expect(out).toEqual([PLUGIN_USAGE])
+  }
+})
+
+test("plugin test runs h7-server plugin test on this terminal, with no server, and exits with its code", async () => {
+  for (const code of [0, 1]) {
+    const { deps } = io()
+    const runs: [string, string[], string | undefined][] = []
+    let opened = false
+    const open = async () => {
+      opened = true
+      return fakeLink({}).link
+    }
+    const run = (program: string, args: string[], env: NodeJS.ProcessEnv) => {
+      runs.push([program, args, env.H7_HOME])
+      return code
+    }
+    const env = { H7_HOME: "/h", H7_SERVER: "/bin/h7-server" }
+    expect(await runPlugin(["test", "plugins/usage", "-k", "usage >"], env, { ...deps, open, run })).toBe(code)
+    expect(runs).toEqual([["/bin/h7-server", ["plugin", "test", "plugins/usage", "-k", "usage >"], "/h"]])
+    expect(opened).toBe(false)
+  }
+})
+
+test("plugin test says how to point at h7-server when it cannot run it", async () => {
+  const { err, deps } = io()
+  const run = () => {
+    throw new Error("spawnSync /nowhere/h7-server ENOENT")
+  }
+  expect(await runPlugin(["test"], { H7_HOME: "/h", H7_SERVER: "/nowhere/h7-server" }, { ...deps, run })).toBe(1)
+  expect(err.join("\n")).toContain("set H7_SERVER")
+})
+
+test("the authoring commands run h7-server plugin on this terminal, and reset-defaults runs defaults --reset", async () => {
+  const rows: [string[], string[]][] = [
+    [["new", "hello", "--dir", "p"], ["plugin", "new", "hello", "--dir", "p"]],
+    [["check", "a", "b"], ["plugin", "check", "a", "b"]],
+    [["pack", "a", "--out", "o"], ["plugin", "pack", "a", "--out", "o"]],
+    [["publish", "a", "--dry-run"], ["plugin", "publish", "a", "--dry-run"]],
+    [["defaults", "--json"], ["plugin", "defaults", "--json"]],
+    [["reset-defaults", "motion"], ["plugin", "defaults", "--reset", "motion"]],
+  ]
+  for (const [argv, want] of rows) {
+    const { deps } = io()
+    const runs: [string, string[]][] = []
+    let opened = false
+    const open = async () => {
+      opened = true
+      return fakeLink({}).link
+    }
+    const run = (program: string, args: string[]) => {
+      runs.push([program, args])
+      return 3
+    }
+    const env = { H7_HOME: "/h", H7_SERVER: "/bin/h7-server" }
+    expect(await runPlugin(argv, env, { ...deps, open, run })).toBe(3)
+    expect(runs).toEqual([["/bin/h7-server", want]])
+    expect(opened).toBe(false)
+  }
 })

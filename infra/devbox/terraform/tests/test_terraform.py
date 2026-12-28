@@ -4,7 +4,7 @@ The real test is `terraform fmt -check -recursive` plus
 `terraform init -backend=false && terraform validate`. Those run here when a
 `terraform` binary is on PATH (or named by $TERRAFORM) and are skipped
 otherwise. The static checks below always run and pin the safety rules from
-the devbox plan: no public IP on the box, no inbound rules, narrow roles, the
+the devbox plan: no inbound rules (the public IP is outbound only), narrow roles, the
 exact outputs other tasks read, and no committed secrets or backend values.
 
 Run: python -m unittest discover -s infra/devbox/terraform/tests
@@ -137,16 +137,16 @@ class SafetyTest(unittest.TestCase):
             vm, r"user_data\s*=\s*base64encode\(tls_private_key\.host\.private_key_openssh\)"
         )
 
-    def test_box_has_no_public_ip(self):
+    def test_box_has_one_standard_public_ip_for_outbound_and_no_nat(self):
         nics = blocks(self.tf, "resource", "azurerm_network_interface")
         self.assertEqual(len(nics), 1)
-        for body in nics.values():
-            self.assertNotIn("public_ip_address_id", body)
+        nic = next(iter(nics.values()))
+        self.assertRegex(nic, r"public_ip_address_id\s*=\s*azurerm_public_ip\.box\.id")
         ips = blocks(self.tf, "resource", "azurerm_public_ip")
-        # The only public IP is the NAT gateway's, for outbound traffic.
-        self.assertEqual(list(ips), ["nat"])
-        assoc = blocks(self.tf, "resource", "azurerm_nat_gateway_public_ip_association")
-        self.assertTrue(assoc)
+        self.assertEqual(list(ips), ["box"])
+        # Standard SKU: closed to inbound unless an NSG rule allows it.
+        self.assertRegex(ips["box"], r'sku\s*=\s*"Standard"')
+        self.assertEqual(blocks(self.tf, "resource", "azurerm_nat_gateway"), {})
 
     def test_nsg_denies_all_inbound_and_allows_none(self):
         nsgs = blocks(self.tf, "resource", "azurerm_network_security_group")
@@ -159,15 +159,31 @@ class SafetyTest(unittest.TestCase):
         for rule in inbound:
             self.assertRegex(rule, r'access\s*=\s*"Deny"')
         self.assertTrue(blocks(self.tf, "resource", "azurerm_subnet_network_security_group_association"))
-        self.assertTrue(blocks(self.tf, "resource", "azurerm_subnet_nat_gateway_association"))
         self.assertEqual(blocks(self.tf, "resource", "azurerm_network_security_rule"), {})
 
-    def test_vm_uses_system_identity_and_premium_data_disk(self):
+    def test_vm_uses_system_identity_and_standard_ssd_data_disk(self):
         vm = blocks(self.tf, "resource", "azurerm_linux_virtual_machine")["box"]
         self.assertRegex(vm, r'type\s*=\s*"SystemAssigned"')
         disk = blocks(self.tf, "resource", "azurerm_managed_disk")["data"]
-        self.assertRegex(disk, r'storage_account_type\s*=\s*"Premium_LRS"')
+        # Standard SSD, changed in place (vm.tf). The OS disk stays Premium.
+        self.assertRegex(disk, r'storage_account_type\s*=\s*"StandardSSD_LRS"')
+        self.assertRegex(vm, r'storage_account_type\s*=\s*"Premium_LRS"')
         self.assertTrue(blocks(self.tf, "resource", "azurerm_virtual_machine_data_disk_attachment"))
+
+    def test_data_disk_is_512_gb_and_grows_in_place(self):
+        # 512 GB is an E20. The disk size comes from the variable, so raising
+        # it is an in-place update; prevent_destroy refuses a replace.
+        disk = blocks(self.tf, "resource", "azurerm_managed_disk")["data"]
+        self.assertRegex(disk, r"disk_size_gb\s*=\s*var\.data_disk_size_gb")
+        self.assertRegex(disk, r"prevent_destroy\s*=\s*true")
+        size = blocks(self.tf, "variable")["data_disk_size_gb"]
+        self.assertRegex(size, r"default\s*=\s*512\b")
+        # No subscription-scope SKU read during the resize (see providers.tf).
+        self.assertRegex(self.tf, r"managed_disk\s*\{\s*expand_without_downtime\s*=\s*false\s*\}")
+        # NixOS grows the whole-disk ext4 file system after Azure grows the disk.
+        storage = read(TF_DIR.parent / "nixos" / "modules" / "storage.nix")
+        self.assertRegex(storage, r"autoResize\s*=\s*true;")
+        self.assertRegex(storage, r'default\s*=\s*"ext4";')
 
     def test_roles_are_narrow(self):
         roles = blocks(self.tf, "resource", "azurerm_role_definition")
@@ -203,6 +219,53 @@ class SafetyTest(unittest.TestCase):
         self.assertRegex(body, r"preauthorized\s*=\s*true")
         self.assertIn('"tag:devbox"', body)
         self.assertTrue(blocks(self.tf, "resource", "tailscale_acl"))
+
+    def ssh_rules(self):
+        policy = read(TF_DIR / "tailscale.tf")
+        body = policy[policy.index("    ssh = [") : policy.index("    tests =")]
+        return re.findall(r"\{\s*(action[^{}]*?)\}", body)
+
+    def test_only_the_owner_may_ssh_as_admin(self):
+        rules = self.ssh_rules()
+        self.assertEqual(len(rules), 2)
+        users = {}
+        for rule in rules:
+            user = re.search(r'users\s*=\s*\["([^"]+)"\]', rule).group(1)
+            users[user] = rule
+        self.assertEqual(set(users), {"builder", "admin"})
+        # Contributors (the secret's list) get builder only.
+        self.assertRegex(users["builder"], r"src\s*=\s*var\.tailscale_users\b")
+        self.assertNotIn("tailscale_admin_login", users["builder"])
+        # admin: the one non-secret owner login, behind a Tailscale re-auth.
+        self.assertRegex(users["admin"], r'action\s*=\s*"check"')
+        self.assertRegex(users["admin"], r"src\s*=\s*\[var\.tailscale_admin_login\]")
+        self.assertNotIn("tailscale_users", users["admin"])
+        self.assertNotIn("root", read(TF_DIR / "tailscale.tf").split("    ssh = [")[1].split("    tests =")[0])
+
+    def test_admin_login_is_a_public_default_not_a_secret(self):
+        var = blocks(self.tf, "variable")["tailscale_admin_login"]
+        self.assertRegex(var, r'default\s*=\s*"hkfe@github"')
+        self.assertNotIn("sensitive", var)
+        self.assertNotIn("TF_VAR_tailscale_admin_login", read(DEPLOY_WORKFLOW))
+
+    def test_policy_tests_pin_admin_to_the_owner(self):
+        # Tailscale refuses a policy whose sshTests fail, so these run on
+        # every apply: the owner gets admin after a check, contributors are
+        # denied admin and root.
+        policy = read(TF_DIR / "tailscale.tf")
+        tests = policy[policy.index("sshTests") :]
+        self.assertRegex(tests, r'src\s*=\s*var\.tailscale_admin_login\s*dst\s*=\s*\["tag:devbox"\]\s*check\s*=\s*\["admin"\]')
+        self.assertRegex(tests, r"for user in local\.tailscale_contributors")
+        self.assertRegex(tests, r'deny\s*=\s*\["admin", "root"\]')
+        self.assertRegex(policy, r"user if user != var\.tailscale_admin_login")
+
+    def test_admin_has_passwordless_sudo_on_the_box(self):
+        users = read(TF_DIR.parent / "nixos" / "modules" / "users.nix")
+        admin = users[users.index("users.users.admin") :]
+        self.assertRegex(admin, r'extraGroups\s*=\s*\[\s*"wheel"\s*\]')
+        self.assertRegex(users, r"security\.sudo\.wheelNeedsPassword\s*=\s*false;")
+        builder = users[users.index("users.users.builder") : users.index("users.users.admin")]
+        self.assertNotIn("wheel", builder)
 
     def test_budget_alerts_by_email(self):
         budgets = blocks(self.tf, "resource", "azurerm_consumption_budget_resource_group")
@@ -403,6 +466,15 @@ class DeployWorkflowTest(unittest.TestCase):
         self.assertNotIn("secrets.TAILSCALE", self.plan)
         self.assertNotIn("terraform apply", self.plan)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", self.plan)
+
+    def test_plan_placeholder_matches_tailscale_tf(self):
+        # tailscale.tf leaves the policy unknown (no Tailscale API call) only
+        # when it sees the plan job's placeholder OAuth client.
+        placeholder = re.search(r"TF_VAR_tailscale_oauth_client_id: (\S+)", self.plan).group(1)
+        tailscale = read(TF_DIR / "tailscale.tf")
+        self.assertIn('var.tailscale_oauth_client_id == "%s"' % placeholder, tailscale)
+        self.assertRegex(tailscale, r"acl\s*=\s*local\.tailscale_plan_only \? .*timestamp\(\).* : local\.tailscale_acl\n")
+        self.assertNotIn("TF_VAR_tailscale_oauth_client_id: plan-has-no-tailscale-access", self.apply)
 
     def test_phase_one_is_targeted_and_the_vm_waits_for_box_secrets(self):
         self.assertIn("-target=tls_private_key.host -target=tailscale_tailnet_key.box", self.apply)

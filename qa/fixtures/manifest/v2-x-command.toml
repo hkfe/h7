@@ -1,0 +1,8 @@
+schema = 2
+name = "demo"
+version = "0.1.0"
+description = "A demo plugin"
+[h7]
+api = "^1.0"
+[commands.x-note]
+description = "a real command in schema 2"

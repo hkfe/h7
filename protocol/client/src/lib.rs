@@ -186,7 +186,8 @@ impl fmt::Debug for HelloOpts {
 }
 
 /// A declaration of this process: its platform, `rust`, every capability
-/// this build knows, and one instance id for the whole process.
+/// this build knows but `view` (it draws no views), and one instance id
+/// for the whole process.
 pub fn declaration(kind: ClientKind, name: &str, version: &str) -> ClientDeclaration {
     static INSTANCE: OnceLock<String> = OnceLock::new();
     let instance = INSTANCE.get_or_init(|| {
@@ -202,10 +203,14 @@ pub fn declaration(kind: ClientKind, name: &str, version: &str) -> ClientDeclara
             runtime: Some("rust".into()),
             terminal: None,
         },
-        caps: caps::ALL.iter().map(|c| c.to_string()).collect(),
+        caps: (caps::ALL.iter())
+            .filter(|c| **c != caps::VIEW)
+            .map(|c| c.to_string())
+            .collect(),
         instance: instance.clone(),
         pid: Some(std::process::id()),
         label: None,
+        view: None,
     }
 }
 
@@ -546,6 +551,14 @@ mod tests {
         let (near, far) = tokio::io::duplex(1 << 16);
         let (read, write) = tokio::io::split(far);
         (Client::over(Box::new(near)), BufReader::new(read), write)
+    }
+
+    #[test]
+    fn the_declaration_asks_no_view_as_it_draws_none() {
+        let declared = declaration(ClientKind::Cli, "h7", "0");
+        assert!(declared.view.is_none());
+        assert!(!declared.caps.iter().any(|c| c == caps::VIEW));
+        assert_eq!(declared.caps.len(), caps::ALL.len() - 1);
     }
 
     async fn line(read: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>) -> Value {

@@ -1,0 +1,9 @@
+schema = 3
+name = "demo"
+version = "0.1.0"
+description = "A demo plugin"
+[services]
+approvals = { version = "^2.0", scopes = ["narrow"] }
+
+[load]
+eager = false

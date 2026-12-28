@@ -1,4 +1,6 @@
-//! Generates the TUI's `clients/tui/src/protocol.ts` from the types here.
+//! Generates `clients/desktop/src/protocol.ts` from the types here. (The
+//! TUI's copy is now its own model, `clients/tui/src/model.ts`: it is on
+//! H7 0.6 and speaks no 0.5 protocol.)
 //!
 //! The test fails when the checked-in file is stale. To write it:
 //! `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`.
@@ -9,6 +11,9 @@ use std::path::Path;
 use ts_rs::{Config, TS};
 
 use crate::*;
+
+/// The files written, from the repo root.
+const OUTPUTS: [&str; 1] = ["clients/desktop/src/protocol.ts"];
 
 const HEADER: &str = "\
 // The H7 protocol: the messages between the TUI and h7-server.
@@ -25,9 +30,11 @@ fn generate() -> String {
         ServerMessage::decl(&cfg),
         Event::decl(&cfg),
         UiPiece::decl(&cfg),
+        BackendTag::decl(&cfg),
         Chat::decl(&cfg),
         SessionInfo::decl(&cfg),
         Background::decl(&cfg),
+        Queued::decl(&cfg),
         Command::decl(&cfg),
         Source::decl(&cfg),
         Agent::decl(&cfg),
@@ -37,6 +44,8 @@ fn generate() -> String {
         QuestionOption::decl(&cfg),
         Level::decl(&cfg),
         GoalState::decl(&cfg),
+        ToolView::decl(&cfg),
+        ToolKind::decl(&cfg),
         PickOption::decl(&cfg),
         Span::decl(&cfg),
         Style::decl(&cfg),
@@ -60,6 +69,7 @@ fn generate() -> String {
         FieldKind::decl(&cfg),
         Choice::decl(&cfg),
         FormOp::decl(&cfg),
+        QueueOp::decl(&cfg),
         ErrorCode::decl(&cfg),
         Scope::decl(&cfg),
         Attachment::decl(&cfg),
@@ -67,7 +77,10 @@ fn generate() -> String {
         ApproveScope::decl(&cfg),
         ChatsListResult::decl(&cfg),
         SessionResult::decl(&cfg),
+        SendResult::decl(&cfg),
+        SendState::decl(&cfg),
         SessionsListResult::decl(&cfg),
+        QueueGetResult::decl(&cfg),
         CommandsListResult::decl(&cfg),
         CommandRunResult::decl(&cfg),
         AgentResult::decl(&cfg),
@@ -78,11 +91,19 @@ fn generate() -> String {
         ClientKind::decl(&cfg),
         Platform::decl(&cfg),
         Limits::decl(&cfg),
+        Chip::decl(&cfg),
         BackendsListResult::decl(&cfg),
         BackendEntry::decl(&cfg),
         debug::TapFilter::decl(&cfg),
         debug::TapRecord::decl(&cfg),
         debug::TapKind::decl(&cfg),
+        view::Node::decl(&cfg),
+        view::Op::decl(&cfg),
+        view::Surface::decl(&cfg),
+        view::EventKind::decl(&cfg),
+        view::ViewCaps::decl(&cfg),
+        view::Color::decl(&cfg),
+        view::EventResult::decl(&cfg),
     ];
     let mut out = format!(
         "{HEADER}\nexport const PROTOCOL = {PROTOCOL}\nexport const MIN_PROTOCOL = {MIN_PROTOCOL}\n"
@@ -164,17 +185,27 @@ fn split_top(text: &str, separator: char) -> Vec<String> {
 
 #[test]
 fn protocol_ts_is_current() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/tui/src/protocol.ts");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let wanted = generate();
-    if std::env::var_os("H7_WRITE_PROTOCOL_TS").is_some() {
-        fs::write(&path, &wanted).unwrap();
+    let write = std::env::var_os("H7_WRITE_PROTOCOL_TS").is_some();
+    let mut stale = Vec::new();
+    for output in OUTPUTS {
+        let path = root.join(output);
+        if write {
+            fs::write(&path, &wanted).unwrap();
+        }
+        let found = fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        if found != wanted {
+            stale.push(output);
+        }
     }
-    let found = fs::read_to_string(&path)
-        .unwrap_or_default()
-        .replace("\r\n", "\n");
     assert!(
-        found == wanted,
-        "clients/tui/src/protocol.ts is stale; regenerate it with \
-         `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`"
+        stale.is_empty(),
+        "stale: {}; regenerate {} with \
+         `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`",
+        stale.join(", "),
+        OUTPUTS.join(" and ")
     );
 }

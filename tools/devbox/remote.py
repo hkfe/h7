@@ -25,6 +25,9 @@ SSH_DROPPED = 255
 REATTACH_TRIES = 3
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
 PROBE_OPTIONS = ["-o", "ConnectTimeout=10"]
+# Trust the box's host key the first time (devbox setup); a changed key
+# still fails.
+ACCEPT_NEW = ["-o", "StrictHostKeyChecking=accept-new"]
 JOB_PREFIX = b"devbox: job "
 HEADER_PREFIX = b"devbox: "
 
@@ -197,9 +200,10 @@ class Skipper:
 
 
 class Remote:
-    def __init__(self, host, deps):
+    def __init__(self, host, deps, accept_new=False):
         self.target = host if "@" in host else "builder@" + host
         self.deps = deps
+        self.accept_new = accept_new
 
     def write(self, chunk):
         self.deps.out.write(chunk)
@@ -226,8 +230,9 @@ class Remote:
         """True when the box answers `devbox-job status` over Tailscale.
         Raises DevboxError when ssh reaches the box but may not log in
         (host key or auth trouble), since waiting will not fix that."""
+        options = PROBE_OPTIONS + (ACCEPT_NEW if self.accept_new else [])
         code, stderr = self._ssh(["devbox-job", "status", "--json"], lambda chunk: None,
-                                 options=PROBE_OPTIONS, show_errors=False)
+                                 options=options, show_errors=False)
         if code == SSH_DROPPED and any(marker in stderr.lower() for marker in SSH_REFUSED):
             detail = " ".join(line.strip() for line in stderr.splitlines() if line.strip())
             raise DevboxError(

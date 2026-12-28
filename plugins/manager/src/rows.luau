@@ -1,0 +1,90 @@
+--!strict
+-- What the Plugins panel shows (pure): the order of the plugins, problems
+-- first, and each row's cells.
+
+local M = {}
+
+-- Each status from plugins.list: its place (problems first) and label.
+local STATUSES: { [string]: { Rank: number, Label: string, Tone: string } } = {
+	broken = { Rank = 1, Label = "broken", Tone = "error" },
+	parked = { Rank = 2, Label = "parked", Tone = "warn" },
+	stopped = { Rank = 3, Label = "stopped", Tone = "warn" },
+	running = { Rank = 4, Label = "running", Tone = "ok" },
+	waiting = { Rank = 5, Label = "lazy", Tone = "dim" },
+}
+local UNKNOWN = { Rank = 9, Label = "?", Tone = "dim" }
+local PROBLEM_RANK = 3
+
+local function statusOf(p: PluginsPluginInfo)
+	return STATUSES[p.Status] or UNKNOWN
+end
+
+--- True when the plugin is not working as it should.
+function M.isProblem(p: PluginsPluginInfo): boolean
+	return statusOf(p).Rank <= PROBLEM_RANK or p.Code ~= ""
+end
+
+--- The plugins in panel order: problems first, then by name.
+function M.sorted(list: { PluginsPluginInfo }): { PluginsPluginInfo }
+	local out = table.clone(list)
+	table.sort(out, function(a, b)
+		local ra, rb = statusOf(a).Rank, statusOf(b).Rank
+		if ra ~= rb then
+			return ra < rb
+		end
+		return a.Name < b.Name
+	end)
+	return out
+end
+
+--- One row's cells: name, version, status, origin, restarts.
+function M.row(p: PluginsPluginInfo): { string }
+	return {
+		p.Name,
+		p.Version,
+		statusOf(p).Label,
+		if p.Origin ~= "" then p.Origin else "—",
+		if p.Restarts > 0 then tostring(p.Restarts) else "",
+	}
+end
+
+--- What is wrong with a plugin and what to do, in one line.
+function M.problem(p: PluginsPluginInfo): string
+	local parts = { p.Name .. ": " .. (if p.Message ~= "" then p.Message else statusOf(p).Label) }
+	if p.Code ~= "" then
+		table.insert(parts, "(" .. p.Code .. ")")
+	end
+	if p.Next ~= "" then
+		table.insert(parts, "· " .. p.Next)
+	end
+	return table.concat(parts, " ")
+end
+
+--- "running 12 · lazy 3 · broken 1", in panel order.
+function M.summary(list: { PluginsPluginInfo }): string
+	local counts: { [string]: number } = {}
+	local order: { { Rank: number, Label: string, Tone: string } } = {}
+	for _, p in list do
+		local s = statusOf(p)
+		if counts[s.Label] == nil then
+			counts[s.Label] = 0
+			table.insert(order, s)
+		end
+		counts[s.Label] += 1
+	end
+	table.sort(order, function(a, b)
+		return a.Rank < b.Rank
+	end)
+	local parts = {}
+	for _, s in order do
+		table.insert(parts, s.Label .. " " .. counts[s.Label])
+	end
+	return table.concat(parts, " · ")
+end
+
+--- The panel's tone for a plugin's status.
+function M.tone(p: PluginsPluginInfo): string
+	return statusOf(p).Tone
+end
+
+return M

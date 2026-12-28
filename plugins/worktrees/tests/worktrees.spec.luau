@@ -1,0 +1,53 @@
+--!strict
+-- /wt on the 0.6 harness. Its fake H7 has no workspaces, so Git is refused
+-- there: these cases check what /wt says and that it keeps running.
+
+local T1 = "h7://you/laptop/thread/t1"
+
+local function noteText(h: any): string?
+	local m = h:Mount("note-1")
+	if not m then
+		return nil
+	end
+	for _, node in m.Nodes do
+		if node.Text then
+			return node.Text
+		end
+	end
+	return nil
+end
+
+describe("/wt on H7", function()
+	it("asks for a thread when it runs outside one", function()
+		local h = H7Test.new()
+		h:Start()
+		expect(h:Command("wt", "list")):toBe(true)
+		expect(noteText(h)):toContain("open a thread")
+	end)
+
+	it("says the usage for a verb it does not know", function()
+		local h = H7Test.new()
+		h:Start()
+		h:Command("wt", "move x")
+		expect(noteText(h)):toContain("usage: /wt")
+	end)
+
+	it("reads the thread's folder, and says why when Git is refused", function()
+		local h = H7Test.new()
+		h:Stub("Threads", "Transcript", {
+			{
+				Seq = 1,
+				Kind = "thread.created",
+				TimeMs = 0,
+				Json = "{\"cwd\":\"/work/api\",\"backend\":\"claude\"}",
+				Taint = 0,
+			},
+		})
+		h:Start()
+		h:Command("wt", "new feat/x", T1)
+		expect(h:Calls("Threads")[1].Args.Thread):toBe(T1)
+		expect(h:Refused()[1].Action):toContain("git")
+		expect(noteText(h)):toContain("wt:")
+		expect(h:Status().Status):toBe("running")
+	end)
+end)

@@ -1,0 +1,8 @@
+[plugins.hello]
+tier = "official"
+
+[plugins.notes]
+tier = "community"
+
+[plugins.later]
+tier = "community"

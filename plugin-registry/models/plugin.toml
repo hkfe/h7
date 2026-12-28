@@ -1,8 +1,0 @@
-name = "models"
-version = "0.4.1"
-description = "/model and /mode, with lists to choose from"
-author = "h7"
-requires = []
-min_h7 = "0.4.1"
-permissions = ["bypass"]
-default = true

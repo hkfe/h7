@@ -27,7 +27,8 @@ on:
 permissions:
   contents: write # push the release branch
   pull-requests: write # open the release pull request
-  actions: write # start CI on the release branch
+  actions: write # start CI and the release checks on the release branch
+  issues: read # the nightly block lists open `nightly` issues
 
 concurrency:
   group: prepare-release
@@ -45,6 +46,20 @@ jobs:
         with:
           ref: ${{ inputs.from }}
           fetch-depth: 0 # full history and tags, for the changelog
+
+      # A red nightly opens an issue labelled `nightly`, and blocks the next
+      # release until it is fixed (RELEASING.md, "Release checks (layer 3)").
+      - name: No open nightly issue
+        run: |
+          set -euo pipefail
+          open="$(gh issue list --repo "$GH_REPO" --label nightly --state open --limit 200 \
+            --json number,title,url --jq '.[] | "#\(.number) \(.title) \(.url)"')"
+          if [ -n "$open" ]; then
+            echo "::error::A red nightly blocks the release. Open issues labelled nightly:"
+            echo "$open"
+            exit 1
+          fi
+          echo "No open issue is labelled nightly."
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -86,7 +101,7 @@ jobs:
           cargo build --locked -p h7-manifest
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
 
-      - name: Bump the version (Cargo.toml, Cargo.lock and the TUI's package files)
+      - name: Bump the version (Cargo.toml, Cargo.lock, the TUI's and the desktop's files)
         env:
           NEXT: ${{ steps.version.outputs.next }}
         run: |
@@ -95,6 +110,13 @@ jobs:
           cargo update --workspace
           # Fail early if the bump left the manifests inconsistent.
           cargo metadata --locked --format-version 1 --no-deps > /dev/null
+          # The desktop app has a workspace and a lock file of its own, which
+          # set-version edits: --locked fails if cargo would write another
+          # one. A hotfix from an old master has no desktop app.
+          desktop=clients/desktop/src-tauri/Cargo.toml
+          if [ -f "$desktop" ]; then
+            cargo update --workspace --locked --manifest-path "$desktop"
+          fi
 
       - name: Update CHANGELOG.md
         env:
@@ -130,9 +152,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           # Either layout (tui/ before v0.3, clients/tui/ after): a hotfix from
-          # master can predate the move. plugin-registry holds the default
-          # plugins that release.py set-version bumps.
-          git add -u -- Cargo.toml Cargo.lock CHANGELOG.md plugin-registry \
+          # master can predate the move. plugins/ (plugin-registry/ before
+          # 0.5) holds the default plugins that release.py set-version bumps.
+          paths=(Cargo.toml Cargo.lock CHANGELOG.md)
+          for dir in plugins plugin-registry; do
+            if [ -d "$dir" ]; then paths+=("$dir"); fi
+          done
+          # The desktop app's own workspace (not in an old master either).
+          if [ -d clients/desktop/src-tauri ]; then
+            paths+=(clients/desktop/src-tauri/Cargo.toml clients/desktop/src-tauri/Cargo.lock)
+          fi
+          git add -u -- "${paths[@]}" \
             ':(glob)**/package.json' ':(glob)**/package-lock.json'
           git diff --cached --name-only
           git commit -m "Release v$NEXT"
@@ -158,6 +188,25 @@ jobs:
           gh pr create --base master --head "$branch" \
             --title "Release v$NEXT" --body-file "$RUNNER_TEMP/body.md"
           # The push above was made with GITHUB_TOKEN, so it started no
-          # workflows: start CI, whose `ci` check staging and master require
-          # (it builds the archives too), on this branch's head commit.
+          # workflows: start CI (it builds the archives too) and Parity, whose
+          # `ci` and `parity` checks staging and master require, on this
+          # branch's head commit.
           gh workflow run ci.yml --ref "$branch"
+          # A branch cut before parity.yml existed (a hotfix from an old
+          # master) has no Parity to start.
+          if ! gh workflow run parity.yml --ref "$branch"; then
+            echo "::warning::Could not start Parity on $branch: start it by hand."
+          fi
+          # Layer 3 (e2e, soaks, installers on Linux, Windows and macOS, and
+          # the nightly block again), the same way. A branch cut before
+          # release-checks.yml existed has none to start.
+          # The dispatch needs release-checks.yml on the default branch too;
+          # until it is there, it fails, and the release checks are started
+          # by hand.
+          if [ -f .github/workflows/release-checks.yml ]; then
+            if ! gh workflow run release-checks.yml --ref "$branch" -f ref="$branch"; then
+              echo "::warning::Could not start Release checks on $branch: start it by hand."
+            fi
+          else
+            echo "::warning::$branch has no release-checks.yml: it predates the release checks."
+          fi

@@ -1,18 +1,18 @@
 // The `/` menu: no box, a hairline over it with what is typed and how many
-// commands match, the commands grouped under where they come from, `▌`
-// and a bold name for the highlighted one, and the keys on its last row.
+// commands match, the commands in the server's order under where they come
+// from (a header where the source changes), `▌` and a bold name for the
+// highlighted one, and the keys on its last row.
 //
 //  ── / ──────────────────────────────────────────────────── 21 commands ──
-//    h7 ────────────────────────
-//  ▌   /model            switch the model                              h7
-//      /mode             switch the permission mode                    h7
-//    claude ────────────────────
-//      /compact          summarise the chat so far                 claude
+//    builtin ───────────────────
+//  ▌   /model            switch the model                         builtin
+//      /mode             switch the permission mode               builtin
+//    provider:claude ───────────
+//      /compact          summarise the chat so far        provider:claude
 //      ↓ 17 more                          tab complete   enter run   esc close
 
+import type { CatalogCommand } from "../connection/port"
 import type { App } from "../state/app"
-import { GROUPS, tag } from "../state/menu"
-import type { Command } from "../protocol"
 import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
 
 /** Commands the menu shows at most; with their group headers it is two rows more. */
@@ -25,28 +25,9 @@ const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
 const HAIR: Style = { fg: "hair" }
 
-/** A source's colour. */
-export const sourceColor = (source: Command["source"]) => `src_${source}`
-
-/**
- * The entries by group, the order names are resolved in; those starting
- * with what is typed first, and in its group, a name that is exactly what
- * is typed before the others.
- */
-export function grouped(entries: Command[], typed = ""): Command[] {
-  const q = typed.toLowerCase()
-  const rank = (c: Command) => (q && !c.name.toLowerCase().startsWith(q) ? GROUPS.length : 0) + GROUPS.indexOf(c.source)
-  const exact = (c: Command) => (q && c.name.toLowerCase() === q ? 0 : 1)
-  return [...entries].sort((a, b) => rank(a) - rank(b) || exact(a) - exact(b))
-}
-
-/** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
-export function exactAt(entries: Command[] | undefined, typed: string | undefined): number {
-  if (!entries || typed === undefined) return 0
-  const q = typed.toLowerCase()
-  const at = entries.findIndex((c) => c.name.toLowerCase() === q)
-  return at < 0 ? 0 : at
-}
+/** The colour of a source's kind (`builtin`, `plugin:<name>`, `skill`, `provider:<id>`). */
+const SOURCE_COLORS: Record<string, string> = { builtin: "src_h7", plugin: "src_plugin", skill: "src_skill", provider: "src_provider" }
+const sourceColor = (source: string) => SOURCE_COLORS[source.split(":")[0] ?? ""] ?? "t3"
 
 /** `name` with the typed part underlined in the accent. */
 function nameSpans(name: string, typed: string, style: Style, on: boolean): Line {
@@ -68,11 +49,11 @@ function rightAt(line: Line, parts: Line, end: number): Line {
 }
 
 /** The menu's rows, `columns` wide, showing at most `rows` rows of commands and headers. */
-export function menuRows(app: App, entries: Command[], columns: number, rows = MENU_ROWS + 2): Line[] {
+export function menuRows(app: App, entries: CatalogCommand[], columns: number, rows = MENU_ROWS + 2): Line[] {
   const typed = app.composer.text().slice(1)
   const list = entries
   const selected = Math.min(app.menuSelected, list.length - 1)
-  const display: ({ head: Command["source"] } | { at: number })[] = []
+  const display: ({ head: string } | { at: number })[] = []
   list.forEach((entry, i) => {
     if (i === 0 || list[i - 1]!.source !== entry.source) display.push({ head: entry.source })
     display.push({ at: i })
@@ -110,7 +91,8 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
     const name = `/${entry.name}`
     const row: Line = [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), ...nameSpans(name, typed, on ? { fg: "accent", bold: true } : T1, on)]
     const pad = Math.max(2, 18 - width(name))
-    const right = tag(entry, app.commands)
+    // The source gives way before the name: the name and the marker are never clipped.
+    const right = cutTo(entry.source, Math.max(0, columns - 2 - (5 + width(name) + 1)))
     const room = Math.max(0, columns - 5 - width(name) - pad - width(right) - 4)
     row.push(span(" ".repeat(pad)), span(cutTo(entry.description, room), on ? T0 : T3))
     out.push(rightAt(row, [span(right, on ? { fg: sourceColor(entry.source) } : T4)], columns - 2))
@@ -131,7 +113,7 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
  */
 export function mentionRows(app: App, files: string[], columns: number, rows = MENU_ROWS): Line[] {
   const typed = /@([^\s"]*)$/.exec(app.composer.beforeCursor())?.[1] ?? ""
-  const selected = Math.min(app.menuSelected, files.length - 1)
+  const selected = Math.max(0, Math.min(app.menuSelected, files.length - 1))
   const k = Math.max(1, Math.min(rows, files.length))
   const top = Math.max(0, Math.min(selected - k + 1, files.length - k))
   const count = ` ${files.length}${files.length >= 50 ? "+" : ""} file${files.length === 1 ? "" : "s"} `

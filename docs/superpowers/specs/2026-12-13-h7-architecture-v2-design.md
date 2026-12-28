@@ -121,7 +121,7 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `type` | Fields | `result` |
 |---|---|---|
 | `chats.list` | `cwd`, `scope: "here" \| "all"` | `{chats: [Chat]}` |
-| `session.open` | `session_id?`, `chat_id?`, `cwd` | `{session: SessionInfo, transcript: [Event], more: bool, seq}` (puts the window on thread `session_id` if the server holds it, else on chat `chat_id`'s thread, reopened if need be, else on a new thread in `cwd`; the window leaves the thread it was on. Only a `chat_id` that names no chat is `not_found`) |
+| `session.open` | `session_id?`, `chat_id?`, `cwd`, `full?` | `{session: SessionInfo, transcript: [Event], more: bool, seq}` (puts the window on thread `session_id` if the server holds it, else on chat `chat_id`'s thread, reopened if need be, else on a new thread in `cwd`; the window leaves the thread it was on. Only a `chat_id` that names no chat is `not_found`. A window that opens the thread it is on gets no transcript again, unless `full`) |
 | `session.detach` | `session_id` | `{}` (the window leaves the thread; it is on none) |
 | `session.close` | `session_id` | `{}` (ends it for good: its `claude` stops, its windows get `ended`) |
 | `session.send` | `session_id`, `text` | `{}` |

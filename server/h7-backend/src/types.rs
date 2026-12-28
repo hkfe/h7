@@ -1,5 +1,5 @@
-//! The values H7 hands a driver: the user's answer to an approval, and
-//! the images sent with a message.
+//! The values H7 hands a driver: the user's answer to an approval, the
+//! images sent with a message, and a plugin's one-off question.
 
 use serde_json::Value;
 
@@ -19,4 +19,15 @@ pub enum Approval {
 pub struct Image {
     pub media_type: String,
     pub data: String,
+}
+
+/// A one-off question a plugin asks a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    /// A model name or alias: `haiku`, `sonnet`, ...
+    pub model: String,
+    pub prompt: String,
+    /// About how long the answer may be; a CLI with no such limit cuts a
+    /// longer answer (at about four characters a token).
+    pub max_tokens: u32,
 }

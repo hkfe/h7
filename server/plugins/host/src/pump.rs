@@ -1,0 +1,572 @@
+//! One tokio task per incarnation: drains the VM's outbox into envelopes.
+//! It never appends. Timers and UI mounts (panels among them) and accents
+//! are incarnation timer letters (a mount's goes at once; the actor
+//! writes it, so a stale incarnation's never lands).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use h7_kernel::error::SendError;
+use h7_kernel::{Address, Body, Ctx, Envelope, Grant, Kind, Letter, MsgId};
+use h7_plugins_runtime::error::{BAD_ARGUMENT, UNAVAILABLE};
+use h7_plugins_runtime::future::Failure;
+use h7_plugins_runtime::outbox::{CallId, Outgoing};
+use h7_plugins_runtime::rt::{Entry, VmHandle};
+use h7_plugins_runtime::{bridge, exports, stream};
+use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::plugin::{InvokeReply, InvokeRequest};
+use h7_services_api::registry;
+use h7_services_api::rt::{self, ServiceError};
+use h7_warden::Refusal;
+use prost::Message;
+use tokio::sync::mpsc;
+
+use crate::actor::{Stamped, Wake};
+use crate::books::Books;
+use crate::first_use::{Answer, FirstUse};
+use crate::ui::UiChange;
+use crate::workspaces::{
+    AskFirst, Leave, PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg,
+};
+
+/// A call a plugin made without a consent it needs: asked the first time
+/// for a default plugin, else refused (`first_use`).
+pub const CONSENT_NEEDED: &str = "h7/consent_needed";
+
+/// What each letter the plugin sent waits for, by the letter's id.
+pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
+/// The incoming `plugin.invoke` calls this plugin serves: (caller, call id).
+pub(crate) type Answers = Arc<Mutex<HashMap<CallId, (Address, MsgId)>>>;
+
+/// Each entry names the address the letter went to: only a letter from
+/// that address settles it (review M3).
+#[derive(Debug, Clone)]
+pub(crate) enum Waiting {
+    Call {
+        id: CallId,
+        to: Address,
+    },
+    Stream {
+        id: CallId,
+        to: Address,
+    },
+    Invoke {
+        id: CallId,
+        to: Address,
+    },
+    Events {
+        service: &'static str,
+        event: &'static str,
+        to: Address,
+    },
+}
+
+impl Waiting {
+    /// The address the letter went to.
+    pub(crate) fn to(&self) -> &Address {
+        match self {
+            Waiting::Call { to, .. }
+            | Waiting::Stream { to, .. }
+            | Waiting::Invoke { to, .. }
+            | Waiting::Events { to, .. } => to,
+        }
+    }
+
+    /// Whether the plugin keeps it open until it cancels it: a stream or a
+    /// subscription, which the actor cancels when it stops (review M4).
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self, Waiting::Stream { .. } | Waiting::Events { .. })
+    }
+}
+
+pub(crate) struct PumpParts {
+    pub ctx: Ctx,
+    pub rx: mpsc::Receiver<Outgoing>,
+    pub pending: Pending,
+    pub answers: Answers,
+    pub vm: VmHandle,
+    pub books: Books,
+    pub name: String,
+    /// The incarnation's stamp: wake letters carry it (design D4).
+    pub inc: u64,
+    /// The node's workspaces and this plugin's grants for them (G6).
+    pub workspaces: Arc<dyn WorkspaceFinder>,
+    pub grants: Arc<WorkspaceGrants>,
+    /// The last UI wake's `seq` (see `Wake::Ui`).
+    pub ui: u64,
+    /// Asks the person for a default plugin's consent (`first_use`).
+    pub first_use: Arc<dyn FirstUse>,
+    /// The consents it may still be asked for.
+    pub ask_first: AskFirst,
+}
+
+/// Aborts its task on drop.
+pub(crate) struct Pump(tokio::task::JoinHandle<()>);
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Pump {
+    pub(crate) fn start(mut p: PumpParts) -> Pump {
+        Pump(tokio::spawn(async move {
+            // Calls held for the person's answer come back here with it.
+            let (held, mut answered) = mpsc::unbounded_channel();
+            loop {
+                tokio::select! {
+                    out = p.rx.recv() => match out {
+                        Some(out) => p.checked(out, None, &held).await,
+                        None => break,
+                    },
+                    Some((out, answer)) = answered.recv() => {
+                        p.checked(out, Some(answer), &held).await;
+                    }
+                }
+            }
+        }))
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The service actor for a schema service key: `<node>/svc/<key>`.
+pub(crate) fn svc_addr(ctx: &Ctx, key: &str) -> Option<Address> {
+    ctx.addr().node_address().child("svc", key).ok()
+}
+
+/// Where a call to `service` goes: its actor at `<node>/svc/<key>`, or,
+/// for `Thread:At(address)`, that address when its first kind is the
+/// service's key (`thread/<id>`, a subagent below it too). The Warden then
+/// checks the owner and the call's tool as for any other call (G4).
+/// `Err` is the code and the message the call fails with.
+pub(crate) fn call_addr(
+    ctx: &Ctx,
+    service: &str,
+    at: Option<&str>,
+) -> Result<Address, (&'static str, String)> {
+    let Some(at) = at else {
+        return svc_addr(ctx, service).ok_or_else(|| {
+            (
+                UNAVAILABLE.as_str(),
+                format!("{service} has no address on this node"),
+            )
+        });
+    };
+    let bad = |why: String| (BAD_ARGUMENT.as_str(), why);
+    let addr: Address = at
+        .parse()
+        .map_err(|e| bad(format!("{at:?} is not an address: {e}")))?;
+    // A thread or a thread under it (a subagent), never another actor
+    // inside one (its prompts): the first and the last kind are the service.
+    let first = addr.pairs().next().is_some_and(|(kind, _)| kind == service);
+    let last = addr.pairs().last().is_some_and(|(kind, _)| kind == service);
+    let fits = first && last;
+    if fits {
+        Ok(addr)
+    } else {
+        Err(bad(format!("{at} is not a {service} address")))
+    }
+}
+
+/// Another plugin's actor: `<node>/plugin/<name>`.
+pub(crate) fn plugin_addr(ctx: &Ctx, name: &str) -> Option<Address> {
+    ctx.addr().node_address().child("plugin", name).ok()
+}
+
+/// The code a failed send reports (spec 10.2): the gate's own, else
+/// `h7/unavailable`.
+pub(crate) fn code_of(e: &SendError) -> &'static str {
+    match e {
+        SendError::Refused { code, .. } => code,
+        _ => UNAVAILABLE.as_str(),
+    }
+}
+
+pub(crate) fn call_body(method: &str, args: Vec<u8>) -> Body {
+    Body::wire(
+        Call {
+            target: Some(Target::Method(method.into())),
+            args,
+        }
+        .encode_to_vec(),
+    )
+}
+
+/// A letter from the plugin. `call` and `stream_open` carry its grant (the
+/// shared one, so a renewed grant applies at once).
+pub(crate) fn letter(
+    ctx: &Ctx,
+    kind: Kind,
+    to: Address,
+    body: Body,
+    cause: Option<MsgId>,
+) -> Letter {
+    let mut letter = Envelope::new(kind, ctx.addr().clone(), to, body);
+    if matches!(kind, Kind::Call | Kind::StreamOpen) {
+        letter = letter.with_grant(ctx.grant());
+    }
+    if let Some(c) = cause {
+        letter = letter.caused_by(c);
+    }
+    letter
+}
+
+/// Sends `letter`, waiting out `Busy` (spec 10.1: waiting replaces
+/// refusing) up to `tries` times (`None`: no limit).
+pub(crate) async fn send_waiting(
+    ctx: &Ctx,
+    mut letter: Letter,
+    tries: Option<u32>,
+) -> Result<MsgId, SendError> {
+    let mut left = tries;
+    loop {
+        match ctx.send_letter(letter) {
+            Err(SendError::Busy {
+                retry_after,
+                letter: back,
+            }) if left != Some(0) => {
+                left = left.map(|n| n.saturating_sub(1));
+                tokio::time::sleep(retry_after).await;
+                letter = *back;
+            }
+            other => return other,
+        }
+    }
+}
+
+impl PumpParts {
+    /// Sends, with `waiting` recorded under the letter's id before the
+    /// first try, so a fast reply always finds it (no lock is held across
+    /// the send). A send that fails for good forgets it again.
+    async fn send(&self, letter: Letter, waiting: Option<Waiting>) -> Result<MsgId, SendError> {
+        let id = letter.id;
+        if let Some(w) = waiting {
+            lock(&self.pending).insert(id, w);
+        }
+        let sent = send_waiting(&self.ctx, letter, None).await;
+        if sent.is_err() {
+            lock(&self.pending).remove(&id);
+        }
+        sent
+    }
+
+    fn wake(&self, wake: Wake, after: Duration) {
+        let _ = self.ctx.timer_after(
+            after,
+            Body::local(Stamped {
+                inc: self.inc,
+                wake,
+            }),
+        );
+    }
+
+    /// A call that never left settles the VM's Future with its code.
+    fn failed(&self, id: CallId, code: &str, message: String) {
+        let err = ServiceError::new(code, message, "the plugin's log has the call that failed");
+        let bytes = rt::reply(Err(err)).encode_to_vec();
+        self.vm.post(move |vm| {
+            if let Some(vm) = vm {
+                let _ = vm.run(Entry::Event, |lua| bridge::reply(lua, id, &bytes));
+            }
+        });
+    }
+
+    /// The grant a call carries: the plugin's own, or for a call whose
+    /// schema needs a workspace, the plugin's grant for the workspace that
+    /// holds the folder the call names (G6). A call that names no folder
+    /// in a workspace keeps the plugin's own grant, which has none, so the
+    /// Warden refuses it `h7/no_workspace`. A call that needs write consent
+    /// though its schema asks for read (`threads.create`) is refused here.
+    fn call_grant(
+        &self,
+        service: &str,
+        method: &str,
+        request: &[u8],
+    ) -> Result<Option<Grant>, (&'static str, String)> {
+        let Some(info) = registry::method(service, method) else {
+            return Ok(None);
+        };
+        if matches!(info.requires.workspace, rt::Workspace::None) {
+            return Ok(None);
+        }
+        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.consents().write {
+            let r = Refusal::ReadOnly(format!("{service}.{method}"));
+            return Err((
+                r.code(),
+                format!(
+                    "{r}: {} may only read your workspaces; it was not allowed to change them when it was installed",
+                    self.name
+                ),
+            ));
+        }
+        let Some(folder) = folder_arg(service, method, request) else {
+            return Ok(None);
+        };
+        let Some(handle) = self.workspaces.find(Path::new(&folder)) else {
+            return Ok(None);
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.grants.grant(&handle, now).map(Some).map_err(|e| {
+            (
+                e.code(),
+                format!("{} could not get a grant for {handle}: {e}", self.name),
+            )
+        })
+    }
+
+    /// A stream that never opened ends with its code.
+    fn failed_stream(&self, id: CallId, code: &str, message: String) {
+        let f = Failure {
+            code: code.to_string(),
+            message,
+            next: "the plugin's log has the call that failed".to_string(),
+        };
+        self.vm.post(move |vm| {
+            if let Some(vm) = vm {
+                let _ = vm.run(Entry::Event, |lua| stream::end(lua, id, Some(f)));
+            }
+        });
+    }
+
+    /// Hands a mount or accent change to the actor, numbered.
+    fn ui_wake(&mut self, change: UiChange) {
+        self.ui += 1;
+        let seq = self.ui;
+        self.wake(Wake::Ui { seq, change }, Duration::ZERO);
+    }
+
+    fn no_route(&self, what: &str) -> String {
+        format!("{} cannot address {what}", self.name)
+    }
+
+    /// `out`, once it has the consents it needs. A default plugin's call
+    /// without one is held while the person is asked (the first time), and
+    /// comes back with their `answer`; any other is refused
+    /// `h7/consent_needed`.
+    async fn checked(
+        &mut self,
+        out: Outgoing,
+        answer: Option<Answer>,
+        held: &mpsc::UnboundedSender<(Outgoing, Answer)>,
+    ) {
+        let call = match &out {
+            Outgoing::Call {
+                id,
+                service,
+                method,
+                ..
+            } => Some((*id, *service, *method, false)),
+            Outgoing::Open {
+                id,
+                service,
+                method,
+                ..
+            } => Some((*id, *service, *method, true)),
+            _ => None,
+        };
+        let Some((id, service, method, stream)) = call else {
+            return self.one(out).await;
+        };
+        let Some(leave) = Leave::of_call(service, method) else {
+            return self.one(out).await;
+        };
+        match answer {
+            Some(Answer::Yes) => self.grants.allow(leave),
+            Some(Answer::No) => self.ask_first = self.ask_first.without(leave),
+            _ => {}
+        }
+        if self.grants.consents().has(leave) {
+            return self.one(out).await;
+        }
+        if answer.is_none() && self.ask_first.may(leave) {
+            let (first_use, name, held) =
+                (Arc::clone(&self.first_use), self.name.clone(), held.clone());
+            tokio::spawn(async move {
+                let answer = first_use.ask(&name, leave).await;
+                let _ = held.send((out, answer));
+            });
+            return;
+        }
+        let why = format!(
+            "{} needs your permission for {service}.{method}: {} It was not given",
+            self.name,
+            leave.sentence()
+        );
+        if stream {
+            self.failed_stream(id, CONSENT_NEEDED, why);
+        } else {
+            self.failed(id, CONSENT_NEEDED, why);
+        }
+    }
+
+    async fn one(&mut self, out: Outgoing) {
+        match out {
+            Outgoing::Call {
+                id,
+                service,
+                method,
+                request,
+                at,
+            } => {
+                let to = match call_addr(&self.ctx, service, at.as_deref()) {
+                    Ok(to) => to,
+                    Err((code, why)) => return self.failed(id, code, why),
+                };
+                let grant = match self.call_grant(service, method, &request) {
+                    Ok(g) => g,
+                    Err((code, why)) => return self.failed(id, code, why),
+                };
+                let mut l = letter(
+                    &self.ctx,
+                    Kind::Call,
+                    to.clone(),
+                    call_body(method, request),
+                    None,
+                );
+                if let Some(g) = grant {
+                    l = l.with_grant(g);
+                }
+                if let Err(e) = self.send(l, Some(Waiting::Call { id, to })).await {
+                    self.failed(id, code_of(&e), e.to_string());
+                }
+            }
+            Outgoing::Open {
+                id,
+                service,
+                method,
+                request,
+                at,
+            } => {
+                let to = match call_addr(&self.ctx, service, at.as_deref()) {
+                    Ok(to) => to,
+                    Err((code, why)) => return self.failed_stream(id, code, why),
+                };
+                let grant = match self.call_grant(service, method, &request) {
+                    Ok(g) => g,
+                    Err((code, why)) => return self.failed_stream(id, code, why),
+                };
+                let mut l = letter(
+                    &self.ctx,
+                    Kind::StreamOpen,
+                    to.clone(),
+                    call_body(method, request),
+                    None,
+                );
+                if let Some(g) = grant {
+                    l = l.with_grant(g);
+                }
+                if let Err(e) = self.send(l, Some(Waiting::Stream { id, to })).await {
+                    self.failed(id, code_of(&e), e.to_string());
+                }
+            }
+            Outgoing::Close { id } => {
+                let open = {
+                    let mut pending = lock(&self.pending);
+                    let m = pending.iter().find_map(|(m, w)| {
+                        matches!(w, Waiting::Stream { id: s, .. } if *s == id).then_some(*m)
+                    });
+                    m.and_then(|m| match pending.remove(&m) {
+                        Some(Waiting::Stream { to, .. }) => Some((m, to)),
+                        _ => None,
+                    })
+                };
+                if let Some((m, to)) = open {
+                    let l = letter(&self.ctx, Kind::Cancel, to, Body::wire(Vec::new()), Some(m));
+                    let _ = send_waiting(&self.ctx, l, None).await;
+                }
+            }
+            Outgoing::Subscribe { service, event } => {
+                let body = call_body("subscribe", event.as_bytes().to_vec());
+                let why = match svc_addr(&self.ctx, service) {
+                    Some(to) => {
+                        let l = letter(&self.ctx, Kind::StreamOpen, to.clone(), body, None);
+                        let w = Waiting::Events { service, event, to };
+                        match self.send(l, Some(w)).await {
+                            Ok(_) => return,
+                            Err(e) => format!("{}: {e}", code_of(&e)),
+                        }
+                    }
+                    None => self.no_route(service),
+                };
+                self.books.with(&self.name, |b| {
+                    b.write(
+                        h7_plugins_runtime::faults::Level::Warn,
+                        &format!("could not subscribe to {service}.{event}: {why}"),
+                    )
+                });
+            }
+            Outgoing::Invoke {
+                id,
+                plugin,
+                function,
+                args,
+                depth,
+            } => {
+                let body = call_body(
+                    "invoke",
+                    InvokeRequest {
+                        function,
+                        args,
+                        depth,
+                    }
+                    .encode_to_vec(),
+                );
+                let (code, message) = match plugin_addr(&self.ctx, &plugin) {
+                    Some(to) => {
+                        let l = letter(&self.ctx, Kind::Call, to.clone(), body, None);
+                        match self.send(l, Some(Waiting::Invoke { id, to })).await {
+                            Ok(_) => return,
+                            Err(e) => (code_of(&e), e.to_string()),
+                        }
+                    }
+                    None => (UNAVAILABLE.as_str(), self.no_route(&plugin)),
+                };
+                let f = Failure {
+                    code: code.to_string(),
+                    message,
+                    next: String::new(),
+                };
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| exports::answered(lua, id, Err(f)));
+                    }
+                });
+            }
+            // Only Task 16's dependency check asks for exports.
+            Outgoing::Exports { .. } => {}
+            Outgoing::Timer { id, after } => {
+                if let Some(clock) = crate::clock::of(self.ctx.addr()) {
+                    clock.armed(after);
+                }
+                self.wake(Wake::Timer(id), after);
+            }
+            Outgoing::Mount { id, mount } => self.ui_wake(UiChange::Mount { id, mount }),
+            Outgoing::Accent { id, accent } => self.ui_wake(UiChange::Accent { id, accent }),
+            Outgoing::Answer { id, result } => {
+                let Some((from, cause)) = lock(&self.answers).remove(&id) else {
+                    return;
+                };
+                let reply = match result {
+                    Ok(json) => rt::reply(Ok(InvokeReply { result: json }.encode_to_vec())),
+                    Err(e) => rt::reply(Err(ServiceError::new(&e.code, e.message, e.next))),
+                };
+                let l = letter(
+                    &self.ctx,
+                    Kind::Reply,
+                    from,
+                    Body::wire(reply.encode_to_vec()),
+                    Some(cause),
+                );
+                let _ = send_waiting(&self.ctx, l, None).await;
+            }
+        }
+    }
+}

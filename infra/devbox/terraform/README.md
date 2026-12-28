@@ -7,12 +7,13 @@ VM boots.
 ## What it makes
 
 - Resource group in East US (`eastus`), where the F-series v6 quota is.
-- VNet and subnet with an NSG that denies all inbound traffic. Outbound goes
-  through a NAT gateway, which owns the only public IP. The box's NIC has no
-  public IP. Access is only over Tailscale.
+- VNet and subnet with an NSG that denies all inbound traffic. The box's NIC
+  has a Standard public IP for outbound traffic only: Standard IPs accept no
+  inbound traffic unless an NSG rule allows it, and none does. Access is only
+  over Tailscale.
 - The VM (`Standard_F32as_v6` by default: AMD, 32 physical cores with no
   SMT, 128 GB; Generation 2 and NVMe disks only) with a system-assigned
-  identity, a disposable OS disk and a persistent Premium SSD data disk on
+  identity, a disposable OS disk and a persistent Standard SSD data disk on
   LUN 1 (NixOS mounts it at `/srv/devbox`). The data disk has
   `prevent_destroy`.
 - Two custom roles, both assigned on the VM only:
@@ -21,7 +22,8 @@ VM boots.
     `deallocate` and `read` the VM, including its instance view (power
     state).
 - The whole Tailscale policy: only the listed users reach `tag:devbox`, only
-  on SSH (port 22 and Tailscale SSH as `builder`). Plus a reusable,
+  on SSH (port 22 and Tailscale SSH as `builder`; `tailscale_admin_login`
+  alone may also log in as `admin`, after a Tailscale re-auth). Plus a reusable,
   preauthorized auth key tagged `tag:devbox`.
 - A monthly budget on the resource group with email alerts (80% actual,
   100% forecast).
@@ -164,7 +166,14 @@ Why these:
   `-refresh=false` (it compares the change with the last applied state and
   reads nothing in Azure, Entra ID or Tailscale, so it gets placeholder
   Tailscale credentials) and `-lock=false` (a reader cannot take the blob
-  lease). Any workflow run on a pull request in this repo can get this
+  lease). The Tailscale provider checks the tailnet policy with the
+  Tailscale API in every plan, so with the placeholders `tailscale.tf`
+  leaves the policy unknown: the plan always shows `tailscale_acl.tailnet`
+  as an update, and the sensitive output `tailscale_policy` shows whether
+  the policy really changes. The plan also shows the start/stop app's
+  `owners` changing to the plan identity: `identity.tf` makes the identity
+  that runs Terraform the owner, and the apply job runs as the deploy
+  identity, which already is. Any workflow run on a pull request in this repo can get this
   token, so it gets nothing that can change anything. It can read the state,
   which holds the box's host key, its Tailscale auth key and the start/stop
   secret: the same secrets the owner and Bressie10 can already decrypt from

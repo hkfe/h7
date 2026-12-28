@@ -1,0 +1,12 @@
+{
+  "problems": [
+    "error h7/layout ~CHANGELOG.md is missing",
+    "error h7/layout ~notes.txt is not part",
+    "error h7/layout ~docs is not part",
+    "error h7/layout ~src/lib/ is a subfolder",
+    "error h7/layout ~src/data.json is not part",
+    "error h7/layout ~tests/helper.luau is not part",
+    "error h7/layout ~tests/snapshots/shot.png is not part",
+    "error h7/layout ~assets/notes.md is not part"
+  ]
+}

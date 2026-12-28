@@ -1,0 +1,22 @@
+schema = 3
+name = "manager"
+version = "0.7.0"
+description = "The Plugins panel: every plugin, its state, its problems and its log"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["plugins"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+plugins = { version = "^1.0", why = "lists every plugin, its state and its log" }
+
+# The panel is there from the start.
+[load]
+eager = true
+
+[commands.manager]
+description = "Read the plugins again, in the Plugins panel: /manager [log <name>]"

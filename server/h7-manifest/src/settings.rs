@@ -29,6 +29,8 @@ pub struct Setting {
     pub renamed_from: Option<String>,
     /// For a secret string: the only hosts its value is sent to.
     pub hosts: Vec<String>,
+    /// Schema 3: a repo's `.h7/config.toml` may set it for its folder.
+    pub folder: bool,
 }
 
 /// What a setting holds.
@@ -76,7 +78,39 @@ pub struct Pattern {
     pub regex: regex_lite::Regex,
 }
 
+impl Setting {
+    /// Whether only a `Maybe` getter may read it: optional with no
+    /// default, so it can be unset.
+    pub fn needs_maybe(&self) -> bool {
+        self.optional && self.default.is_none()
+    }
+
+    /// The getter a plugin reads it with (`apis/settings`): its kind's,
+    /// as `Maybe<getter>` when it [needs one](Self::needs_maybe). Any
+    /// `Maybe` getter of its kind reads it too.
+    pub fn getter(&self) -> String {
+        let base = self.kind.getter();
+        if self.needs_maybe() {
+            format!("Maybe{base}")
+        } else {
+            base.to_string()
+        }
+    }
+}
+
 impl Kind {
+    /// The Settings getter that reads this kind, without `Maybe`: `Bool`,
+    /// `Number` (int, float), `String` (string, enum, path, model) or
+    /// `List`.
+    pub fn getter(&self) -> &'static str {
+        match self {
+            Kind::Bool => "Bool",
+            Kind::Int { .. } | Kind::Float { .. } => "Number",
+            Kind::List { .. } => "List",
+            Kind::String { .. } | Kind::Enum { .. } | Kind::Path { .. } | Kind::Model => "String",
+        }
+    }
+
     /// The `type` of the kind, as a manifest writes it.
     pub fn name(&self) -> &'static str {
         match self {

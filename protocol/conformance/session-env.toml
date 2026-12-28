@@ -1,0 +1,31 @@
+# Protocol 7: a new thread keeps the variables of session.open's `env`
+# the server allows, and /info says so; a window that attaches later
+# with another shell's does not change them.
+name = "session-env"
+fake_claude = "text.jsonl"
+clients = ["a", "b"]
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK", env = { VIRTUAL_ENV = "/venv-a", GITHUB_TOKEN = "secret" } }
+expect = { type = "ok", result = { session = { session_id = "*" } } }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "command.run", session_id = "$sid", cwd = "$WORK", name = "info", args = "" }
+expect = { type = "ui", piece = { kind = "notice", text = "Python: venv /venv-a" } }
+
+[[step]]
+expect = { type = "ui", piece = { kind = "notice", text = "kept: VIRTUAL_ENV" } }
+
+[[step]]
+client = "b"
+send = { type = "session.open", session_id = "$sid", cwd = "", env = { VIRTUAL_ENV = "/venv-b" } }
+expect = { type = "ok", result = { session = { session_id = "$sid" } } }
+
+[[step]]
+client = "b"
+send = { type = "command.run", session_id = "$sid", cwd = "$WORK", name = "info", args = "" }
+expect = { type = "ui", piece = { kind = "notice", text = "Python: venv /venv-a" } }
+
+[assert]
+never = [{ type = "error" }]

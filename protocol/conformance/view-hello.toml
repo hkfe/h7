@@ -1,0 +1,56 @@
+# Protocol 8: a client that declares `view` (and what it draws) is
+# granted it; one that does not say what it draws is not, nor is one on a
+# protocol-7 connection even with a valid `view`, and a view request there
+# is refused. A debug client is read-only, so it is never granted `view`,
+# and (with `errors.v2`) its view request is `forbidden`.
+name = "view-hello"
+clients = ["a", "b", "c", "d"]
+
+[client.a]
+no_hello = true
+
+[client.b]
+no_hello = true
+
+[client.c]
+no_hello = true
+
+[client.d]
+no_hello = true
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 8, min_protocol = 6, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { components = ["Text", "Row"], surfaces = ["segment", "float"], anim = false, color = "256", min_columns = 50 } } }
+expect = { type = "hello_ok", protocol = 8, caps = ["view"] }
+
+[[step]]
+client = "b"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.4.0", declaration = { kind = "qa", name = "h7-qa", version = "0.4.0", caps = ["view", "lanes"], instance = "0123456789abcdee", view = { components = ["Text"], surfaces = ["segment"] } } }
+expect = { type = "hello_ok", protocol = 7, caps = ["lanes"] }
+expect_absent = ["caps.1"]
+
+[[step]]
+client = "b"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+[[step]]
+client = "b"
+send = { type = "view.resync", view = "git/branch#w1" }
+expect = { type = "error", code = "bad_request" }
+
+[[step]]
+client = "c"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view", "lanes"], instance = "0123456789abcded" } }
+expect = { type = "hello_ok", protocol = 8, caps = ["lanes"] }
+expect_absent = ["caps.1"]
+
+[[step]]
+client = "d"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-debug", version = "0.5.0", declaration = { kind = "debug", name = "h7-debug", version = "0.5.0", caps = ["view", "errors.v2", "debug"], instance = "0123456789abcdec", view = { components = ["Text"], surfaces = ["segment"] } } }
+expect = { type = "hello_ok", protocol = 8, caps = { "$all" = ["errors.v2", "debug"] } }
+expect_absent = ["caps.2"]
+
+[[step]]
+client = "d"
+send = { type = "view.size", window = 1, columns = 120, rows = 40 }
+expect = { type = "error", code = "forbidden" }

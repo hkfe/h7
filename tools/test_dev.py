@@ -173,7 +173,7 @@ class PluginTest(Temp):
     def registry(self):
         root = self.tmp / "repo"
         for name, default in (("chats", True), ("extra", False)):
-            folder = root / "plugin-registry" / name
+            folder = root / "plugins" / name
             folder.mkdir(parents=True)
             (folder / "plugin.toml").write_text(f'name = "{name}"\ndefault = {"true" if default else "false"}\n')
             (folder / "init.luau").write_text("return 1\n")
@@ -195,7 +195,7 @@ class PluginTest(Temp):
         (home / "scripts" / "lock.json").write_text("{}")
         copied = dev.sync_plugin(root, home, "chats")
         self.assertEqual(copied, ["plugin.toml"])
-        (root / "plugin-registry" / "chats" / "init.luau").write_text("return 2\n")
+        (root / "plugins" / "chats" / "init.luau").write_text("return 2\n")
         self.assertEqual(dev.sync_plugin(root, home, "chats"), ["init.luau"])
         self.assertEqual((seeded / "init.luau").read_text(), "return 2\n")
         # What the server keeps there stays.
@@ -207,7 +207,7 @@ class PluginTest(Temp):
 class ChangedTest(Temp):
     def test_only_the_plugins_whose_files_changed(self):
         root = self.tmp
-        reg = root / "plugin-registry"
+        reg = root / "plugins"
         a, b, c = (str(reg / n / "init.lua") for n in ("a", "b", "c"))
         before = {a: (1.0, 1), b: (1.0, 1), c: (1.0, 1)}
         now = {a: (2.0, 1), b: (1.0, 1), str(reg / "d" / "x.lua"): (1.0, 1)}
@@ -257,7 +257,7 @@ class WatcherTest(Temp):
         root = self.tmp / "repo"
         (root / "server" / "x" / "src").mkdir(parents=True)
         (root / "protocol").mkdir()
-        (root / "plugin-registry").mkdir()
+        (root / "plugins").mkdir()
         (root / "Cargo.toml").write_text("")
         home = self.tmp / "home"
         home.mkdir()

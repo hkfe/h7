@@ -1,0 +1,12 @@
+schema = 3
+name = "store-migration"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+storage = "^2.0"
+
+[storage.stores.titles]
+scope = "global"
+version = 3
+schema = "any"

@@ -1,0 +1,23 @@
+schema = 3
+name = "usage"
+version = "0.7.1"
+description = "/usage [days]: tokens and costs by day and model, from your stored chats and H7's threads"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["insight"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+history = { version = "^1.0", scopes = ["usage"], why = "reads token counts of your stored chats (no text)" }
+usage = { version = "^1.0", why = "reads the tokens and costs the agents reported for H7's threads" }
+
+# The panel is there from the start; nothing is read until asked.
+[load]
+eager = true
+
+[commands.usage]
+description = "Tokens and costs by day and model, in the Usage panel: /usage [days]"

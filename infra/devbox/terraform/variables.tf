@@ -34,9 +34,9 @@ variable "os_disk_size_gb" {
 }
 
 variable "data_disk_size_gb" {
-  description = "Persistent Premium SSD data disk, mounted at /srv/devbox. 128 GB (P10) is enough: the scheduler removes old slot target dirs when free space runs low."
+  description = "Persistent Standard SSD data disk, mounted at /srv/devbox. 512 GB (E20): eight busy slots filled 128 GB to 180 GB, and there are 16. Growing it is an in-place update and NixOS grows the file system at the next boot; shrinking means replacing the disk (its contents are lost)."
   type        = number
-  default     = 128
+  default     = 512
 }
 
 variable "admin_username" {
@@ -112,13 +112,21 @@ variable "first_switch_deadline_minutes" {
 }
 
 variable "tailscale_users" {
-  description = "Tailscale logins allowed to reach the box: the owner and Bressie10."
+  description = "Tailscale logins allowed to reach the box (some are personal email addresses)."
   type        = list(string)
+  # The repo is public and so are its Actions logs: never print these in a plan.
+  sensitive = true
 
   validation {
     condition     = length(var.tailscale_users) > 0
     error_message = "List at least one Tailscale login."
   }
+}
+
+variable "tailscale_admin_login" {
+  description = "The one Tailscale login that may SSH into the box as `admin` (passwordless sudo) for emergency maintenance. The owner's public GitHub login, so not a secret; contributors in tailscale_users only get `builder`."
+  type        = string
+  default     = "hkfe@github"
 }
 
 variable "tailscale_hostname" {
@@ -136,7 +144,7 @@ variable "tailscale_key_expiry_days" {
 variable "budget_amount" {
   description = "Monthly budget for the devbox resource group, in the billing currency."
   type        = number
-  default     = 150
+  default     = 250
 }
 
 variable "budget_alert_emails" {

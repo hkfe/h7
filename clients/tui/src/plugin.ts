@@ -1,19 +1,26 @@
-// `h7 plugin <command>`: runs the Python install handler (`tools/h7pkg`),
-// the same engine as `/plugin` in the server. Both find Python the same
-// way: `py -3`, then `python3`, then `python` on PATH, trying the
-// `WindowsApps` aliases last (Microsoft Store Python and the Python
-// install manager live there, next to the stubs that only point to the
-// Store and fail when run), and taking the first that runs and is
-// Python 3.9 or later.
+// `h7 plugin <command>`. On H7 0.6 the server manages plugins (its plugins
+// service): `list`, `install`, `update`, `remove`, `reload` and `log` run
+// `/plugin <command>` over this window's link to the home's server, as in a
+// window, and an install's question is asked on this terminal
+// (`runOnServer`). `search` and `info` read the registry with the Python
+// handler (`tools/h7pkg`), which finds Python as `/plugin` in 0.5 did:
+// `py -3`, then `python3`, then `python` on PATH, trying the `WindowsApps`
+// aliases last (Microsoft Store Python and the Python install manager live
+// there, next to the stubs that only point to the Store and fail when run),
+// and taking the first that runs and is Python 3.9 or later.
 //
-// `reset-defaults` needs no Python: the default plugins ship in
-// h7-server, so it runs `h7-server seed --reset`.
+// 0.5's plugin authoring and seeding commands (`reset-defaults`, `new`,
+// `check`, `tools`, `dev`, `play`, `pack`, `publish`, `consent`) ran the 0.5
+// h7-server; H7 0.6.0 has no server side for them, so they say so.
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
 import { delimiter, dirname, join } from "node:path"
 
+import { createInterface } from "node:readline/promises"
+
 import { h7Home } from "./connection/address"
+import type { Request, UiMessage } from "./connection/port"
 import { serverPath } from "./connection/start"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */
@@ -27,7 +34,7 @@ export const NO_PYTHON =
   "h7 plugin needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
   "Install it from https://www.python.org/downloads/ or the Microsoft Store and try again; " +
   "if it is installed, check that it is on PATH or that its app execution aliases are turned on in Windows settings. " +
-  "The default plugins work without it, and so does `h7 plugin reset-defaults`."
+  "Only `h7 plugin search` and `h7 plugin info` need it."
 
 export interface Python {
   program: string
@@ -105,17 +112,203 @@ function serverVersion(server: string): string | undefined {
   return done.status === 0 ? done.stdout.trim().split(/\s+/).pop() : undefined
 }
 
-/** Runs `h7 plugin <argv>`; returns the exit code. Output goes to this terminal. */
-export function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
+/** `h7 plugin` commands the H7 0.6 server runs: `/plugin <command>` over the link. */
+export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "remove", "reload", "log"]
+/** `h7 plugin` commands the Python handler runs: registry reads, no server. */
+export const PKG_VERBS: readonly string[] = ["search", "info"]
+/** `h7 plugin` commands the h7-server binary runs itself (`h7-server plugin <command>`), with no server running. */
+export const CLI_VERBS: readonly string[] = ["test", "new", "check", "pack", "publish", "defaults"]
+
+export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]
+       h7 plugin search <words> | info <name>
+       h7 plugin test [dir] [--json] [-k <text>]
+       h7 plugin new <name> [--dir <parent>] | check [--json] [--strict] [dir...]
+       h7 plugin pack [dir] [--out <dir>] [--json] | publish [dir] --dry-run [--out <dir>]
+       h7 plugin defaults [--json] | reset-defaults [name...]`
+
+/** 0.5 `h7 plugin` commands H7 0.6.0 does not have, and what to use instead. */
+export const REPLACED: Readonly<Record<string, string>> = {
+  tools: "h7 plugin check runs no Luau tools in 0.6, so there is nothing to install",
+  dev: "put the plugin folder in <H7 home>/plugins/<name>, then h7 plugin reload <name> after each change",
+  play: "h7 plugin test runs a plugin's specs; there is no playground in 0.6",
+  consent: "h7 plugin install <name> asks for what the plugin needs, on this terminal or in a window",
+  migrate: "every official plugin is schema 3; h7 plugin check says what a plugin needs",
+}
+
+/** What `h7 plugin <verb>` says for a 0.5 command H7 0.6.0 does not have. */
+export function notIn06(verb: string): string {
+  const instead = REPLACED[verb]
+  return instead === undefined
+    ? `h7 plugin ${verb} is not a command.\n${PLUGIN_USAGE}`
+    : `h7 plugin ${verb} is not in H7 0.6.0: ${instead}.`
+}
+
+/** The link `h7 plugin` runs `/plugin` over (an SdkServer; tests give fakes). */
+export interface PluginLink {
+  request(r: Request): Promise<unknown>
+  onUi(handler: (message: UiMessage) => void): void
+  close(): void
+}
+
+export interface PluginDeps {
+  env?: NodeJS.ProcessEnv
+  /** Links to the home's server as the command line's client (`tui-1-cli`), starting it when none runs. */
+  open?: (home: string, env: NodeJS.ProcessEnv) => Promise<PluginLink>
+  /** Asks a question on this terminal: the chosen option's index, or null (no answer here). */
+  ask?: (question: string, options: string[], signal: AbortSignal) => Promise<number | null>
+  out?: (text: string) => void
+  err?: (text: string) => void
+  /** Runs a program on this terminal: its exit code (tests give a fake). */
+  run?: (program: string, args: string[], env: NodeJS.ProcessEnv) => number
+}
+
+/** Runs `program` with this terminal's input and output: its exit code, or the error that stopped it starting. */
+function runHere(program: string, args: string[], env: NodeJS.ProcessEnv): number {
+  const done = spawnSync(program, args, { stdio: "inherit", windowsHide: true, env })
+  if (done.error) throw done.error
+  return done.status ?? 1
+}
+
+/** `h7 plugin <verb> ...` as `h7-server plugin <verb> ...`: the server binary runs it, no server needs to run. Returns the exit code. */
+export function runServerCli(argv: string[], env: NodeJS.ProcessEnv = process.env, deps: PluginDeps = {}): number {
   const server = serverPath(env)
-  if (argv[0] === "reset-defaults") {
-    if (!existsSync(server)) {
-      process.stderr.write(`h7: h7-server not found at ${server} (set H7_SERVER)\n`)
+  const run = deps.run ?? runHere
+  try {
+    return run(server, ["plugin", ...argv], { ...env, H7_HOME: h7Home(env) })
+  } catch (error) {
+    ;(deps.err ?? ((t: string) => void process.stderr.write(`${t}\n`)))(
+      `h7: could not run ${server}: ${(error as Error).message} (set H7_SERVER to the h7-server binary)`,
+    )
+    return 1
+  }
+}
+
+/** The SDK codes a request fails with when the link to the server closes under it. */
+const LINK_CLOSED: ReadonlySet<string> = new Set(["h7/sdk_closed", "h7/sdk_reconnected"])
+
+function codeOf(e: unknown): string | undefined {
+  const details = (e as { details?: { code?: unknown } } | null)?.details
+  const code = typeof details?.code === "string" ? details.code : (e as { code?: unknown } | null)?.code
+  return typeof code === "string" ? code : undefined
+}
+
+/** Asks on this terminal; with no terminal there is no one to ask here. */
+async function askHere(question: string, options: string[], signal: AbortSignal): Promise<number | null> {
+  if (!process.stdin.isTTY) return null
+  const rl = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    const choices = options.map((o, i) => `${i + 1}) ${o}`).join("  ")
+    for (;;) {
+      const answer = (await rl.question(`${question}\n${choices}\n> `, { signal })).trim().toLowerCase()
+      const n = Number.parseInt(answer, 10)
+      if (n >= 1 && n <= options.length) return n - 1
+      const named = options.findIndex((o) => o.toLowerCase() === answer)
+      if (named >= 0) return named
+    }
+  } catch {
+    // Answered somewhere else, or the terminal closed.
+    return null
+  } finally {
+    rl.close()
+  }
+}
+
+/**
+ * `h7 plugin <verb> ...` on the home's H7 0.6 server: runs `/plugin <verb>
+ * ...` as the command line's own client, `tui-1-cli` beside the window
+ * `tui-1`, so an open window keeps its link (starting the server when none runs),
+ * prints what it says, and asks a plugin install's question here (a window
+ * may answer it too: the first answer wins). Returns the exit code.
+ */
+export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promise<number> {
+  const env = deps.env ?? process.env
+  const out = deps.out ?? ((text: string) => void process.stdout.write(`${text}\n`))
+  const err = deps.err ?? ((text: string) => void process.stderr.write(`${text}\n`))
+  const home = h7Home(env)
+  const open =
+    deps.open ??
+    (async (h: string, e: NodeJS.ProcessEnv) => {
+      const sdk = await import("./connection/sdk/identity")
+      const log = join(h, "server.log")
+      // As the command line's own client, so an open window keeps its link;
+      // as the window on a server that reads clients.toml only at start.
+      try {
+        return await sdk.openSdk(h, { env: sdk.cliEnv(e), log, maxRedials: 0 })
+      } catch (error) {
+        if (!sdk.refusedUnpaired(error)) throw error
+        return sdk.openSdk(h, { env: e, log, maxRedials: 0 })
+      }
+    })
+  const ask = deps.ask ?? askHere
+  const { COMMAND_UI } = await import("./connection/sdk/server")
+  let link: PluginLink
+  try {
+    link = await open(home, env)
+  } catch (error) {
+    err(`h7: cannot reach h7-server: ${(error as Error).message}`)
+    return 1
+  }
+  const asking = new Map<string, AbortController>()
+  link.onUi((m) => {
+    const piece = m.piece
+    if (piece.kind === "notice" && m.ui_id.startsWith(COMMAND_UI)) return out(piece.text)
+    // Only a service's prompt (a plugin install's question), not a thread's.
+    if (piece.kind === "pick" && /\/svc\/[^/]+\/prompt\//.test(m.ui_id)) {
+      const stop = new AbortController()
+      asking.set(m.ui_id, stop)
+      void ask(
+        piece.title,
+        piece.options.map((o) => o.label),
+        stop.signal,
+      ).then((value) => {
+        asking.delete(m.ui_id)
+        if (value === null) {
+          if (!stop.signal.aborted) err("h7: answer it in an H7 window: this terminal cannot ask")
+          return
+        }
+        link.request({ type: "ui.reply", ui_id: m.ui_id, value } as Request).catch((e) => err(`h7: ${(e as Error).message}`))
+      })
+      return
+    }
+    if (piece.kind === "answered") asking.get(piece.ui_id)?.abort()
+  })
+  try {
+    const ran = (await link.request({ type: "command.run", cwd: process.cwd(), name: "plugin", args: argv.join(" ") } as Request)) as { handled?: boolean }
+    if (ran.handled === false) {
+      err("h7: this h7-server has no /plugin command")
       return 1
     }
-    const done = spawnSync(server, ["seed", "--reset", ...argv.slice(1)], { stdio: "inherit", windowsHide: true, env })
-    return done.status ?? 1
+    return 0
+  } catch (error) {
+    const code = codeOf(error)
+    if (code !== undefined && LINK_CLOSED.has(code)) {
+      err("h7: the link to h7-server closed before /plugin finished (did the server stop?): see server.log, or run /plugin in an H7 window")
+      return 1
+    }
+    err(`h7: ${(error as Error).message}${code && code.startsWith("h7/") ? ` [${code}]` : ""}`)
+    return 1
+  } finally {
+    for (const stop of asking.values()) stop.abort()
+    link.close()
   }
+}
+
+/** Runs `h7 plugin <argv>`; returns the exit code. Output goes to this terminal. */
+export async function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process.env, deps: PluginDeps = {}): Promise<number> {
+  const verb = argv[0]
+  if (verb === undefined || verb === "help" || verb === "--help" || verb === "-h") {
+    ;(deps.out ?? console.log)(PLUGIN_USAGE)
+    return 0
+  }
+  if (SERVER_VERBS.includes(verb)) return runOnServer(argv, { env, ...deps })
+  if (CLI_VERBS.includes(verb)) return runServerCli(argv, env, deps)
+  // 0.5's reset-defaults: the 0.6 server's `plugin defaults --reset`.
+  if (verb === "reset-defaults") return runServerCli(["defaults", "--reset", ...argv.slice(1)], env, deps)
+  if (!PKG_VERBS.includes(verb)) {
+    ;(deps.err ?? ((t: string) => void process.stderr.write(`${t}\n`)))(notIn06(verb))
+    return 1
+  }
+  const server = serverPath(env)
   const python = findPython(env.PATH ?? env.Path)
   if (!python) {
     process.stderr.write(`${NO_PYTHON}\n`)
@@ -126,8 +319,6 @@ export function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process.env):
     process.stderr.write("h7: the plugin handler (h7pkg) is missing: it belongs next to h7, or set H7_PKG to its folder\n")
     return 1
   }
-  // A home H7 never ran in gets its default plugins first, as at a server start.
-  if (existsSync(server)) spawnSync(server, ["seed"], { stdio: "ignore", windowsHide: true, env })
   const version = serverVersion(server)
   const done = spawnSync(python.program, [...python.args, "-I", "-B", handler, ...argv], {
     stdio: "inherit",

@@ -1,0 +1,10 @@
+name = "Model"
+key = "model"
+version = "2.0.0"
+stability = "stable"
+set = "power"
+sensitivity = "powerful"
+plain = "Asks AI models questions with your account (it may cost you money or usage)"
+# Today: h7.complete (headless claude, no tools). Owner decision: any model,
+# no cap; usage is recorded per plugin and shown in /usage.
+primitive = "h7_core::Completion via h7-server (exists); per-plugin usage ledger to build"

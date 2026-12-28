@@ -1,0 +1,21 @@
+{
+ "about": "Shared row id cases: the server's chat_rows (h7-server, after its log settles streamed deltas) and the TUI's Transcript.entryIds must both give `ids` for `events`. Plugins decorate rows by these ids.",
+ "events": [
+  {"kind": "user", "text": "a"},
+  {"kind": "text", "text": "first"},
+  {"kind": "tool_call", "id": "t1", "name": "Bash", "input": {"command": "ls"}},
+  {"kind": "tool_result", "id": "t1", "output": "", "is_error": false},
+  {"kind": "notice", "text": "n", "level": "info"},
+  {"kind": "turn_ended", "usage": {}, "cost_usd": 0, "duration_ms": 1, "context_used": 1, "context_window": 2},
+  {"kind": "user", "text": "b"},
+  {"kind": "text_delta", "text": "half "},
+  {"kind": "text_delta", "text": "an answer"},
+  {"kind": "turn_ended", "usage": {}, "cost_usd": 0, "duration_ms": 1, "context_used": 1, "context_window": 2},
+  {"kind": "user", "text": "c"},
+  {"kind": "text_delta", "text": "cut"},
+  {"kind": "ended", "reason": "claude exited"},
+  {"kind": "user", "text": "d"},
+  {"kind": "text", "text": "last"}
+ ],
+ "ids": ["user:1", "assistant:1", "t1", "notice:1", "user:2", "assistant:2", "user:3", "assistant:3", "notice:2", "user:4", "assistant:4"]
+}

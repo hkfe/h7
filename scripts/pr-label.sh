@@ -60,14 +60,10 @@ while IFS= read -r path; do
         clients/tui/*) add area:tui ;;
         clients/*) add area:clients ;;
         protocol/*) add area:protocol ;;
-        server/h7-lua/* | server/h7-server/src/plugins.rs | server/h7-server/src/builtin.luau | \
-            server/h7-server/tests/plugins.rs | plugin-registry/*)
-            add area:plugins ;;
-        server/h7-server/src/backend/claude* | server/h7-server/tests/fixtures/*claude*)
-            add area:backend-claude ;;
-        server/h7-server/src/backend/codex* | server/h7-server/tests/fixtures/*codex*)
-            add area:backend-codex ;;
-        server/h7-server/*) add area:server ;;
+        plugins/*) add area:plugins ;;
+        server/h7-claude/* | server/backends/claude/*) add area:backend-claude ;;
+        server/h7-codex/* | server/backends/codex/*) add area:backend-codex ;;
+        server/server-06/*) add area:server ;;
         devtools/*) add area:devtools ;;
         packaging/* | HomebrewFormula/*) add area:install ;;
         .github/* | scripts/*) add area:ci ;;

@@ -1,0 +1,8 @@
+name = "Tasks"
+key = "tasks"
+version = "2.0.0"
+stability = "stable"
+set = "plugin"
+sensitivity = "basic"
+plain = "Runs timers and background tasks"
+primitive = "server/h7-lua/src/task.rs (exists: tasks, futures, wall caps)"

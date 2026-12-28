@@ -3,7 +3,8 @@
 The second origin of builds next to ``source``. ``latest(channel)`` asks
 the Releases API (no token: 60 requests an hour per address) which
 release is newest (see ``CHANNELS``: tagged releases, the rolling
-``nightly`` release of staging, or a pull request's ``preview-pr-<N>``); ``stage(release, target, folder, say)`` downloads that
+``nightly`` release of staging, ``nightly-v2`` of the v2 branch, or a pull
+request's ``preview-pr-<N>``); ``stage(release, target, folder, say)`` downloads that
 release's archive for this platform and ``SHA256SUMS``, checks the
 archive's SHA-256, and unpacks it into ``folder``, returning the folder
 that holds h7, h7-server, h7pkg/ and h7up/. Everything after that (moving
@@ -29,8 +30,9 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
+from . import ui
 from .core import Failure, Say
 
 REPO = "hkfe/h7"
@@ -61,11 +63,15 @@ TARGETS = {
 #: Which releases ``h7 update`` takes (``--channel``). ``stable``: releases
 #: only; ``pre``: pre-releases (``0.3.0-rc.1``) too (``--pre``);
 #: ``nightly``: the rolling release ``nightly``, built from staging every
-#: night (``nightly.yml``), or a newer stable release. One more,
+#: night (``nightly.yml``), or a newer stable release; ``nightly-v2``: the
+#: same for the rolling release ``nightly-v2``, built from the ``v2``
+#: branch (0.5.0 work, until it merges into staging). One more,
 #: ``pr:<N>`` (``--pr N``), follows the preview builds of pull request N,
 #: the rolling release ``preview-pr-<N>`` (``preview.yml``).
-CHANNELS = ("stable", "pre", "nightly")
-NIGHTLY_TAG = "nightly"
+CHANNELS = ("stable", "pre", "nightly", "nightly-v2")
+#: The rolling channels: each is a release of the same tag, built from a
+#: branch every night.
+NIGHTLY_TAGS = ("nightly", "nightly-v2")
 
 
 def preview_tag(number: int) -> str:
@@ -86,9 +92,9 @@ def channel_of(version: str, following: Optional[str]) -> str:
     """The channel a build of ``version`` belongs to, for the one in use
     after ``h7 update --rollback``: a nightly or preview build's own, else
     the stable or pre channel that was followed."""
-    m = re.search(r"-(nightly|pr)\.(?:([1-9][0-9]*)\.)?", version)
-    if m and m.group(1) == "nightly":
-        return "nightly"
+    m = re.search(r"-(nightly-v2|nightly|pr)\.(?:([1-9][0-9]*)\.)?", version)
+    if m and m.group(1) in NIGHTLY_TAGS:
+        return m.group(1)
     if m and m.group(2):
         return f"pr:{m.group(2)}"
     return following if following in ("stable", "pre") else "stable"
@@ -190,8 +196,9 @@ class Release:
 
 
 def pick(releases: list[Release], channel: str) -> Optional[Release]:
-    """The newest tagged release the channel takes (``nightly`` takes the
-    stable ones here; ``Releases.latest`` adds the nightly build)."""
+    """The newest tagged release the channel takes (``nightly`` and
+    ``nightly-v2`` take the stable ones here; ``Releases.latest`` adds the
+    nightly build)."""
     if channel not in CHANNELS:
         raise Failure(f"unknown channel {channel!r} (known: {', '.join(CHANNELS)})")
     taken = [r for r in releases if not r.draft and (channel == "pre" or not r.prerelease)]
@@ -293,22 +300,29 @@ class Releases:
                     "To go back to the releases: h7 update --channel stable"
                 )
             return found
-        if channel != NIGHTLY_TAG:
+        if channel not in NIGHTLY_TAGS:
             return pick(self.all(), channel)
         # A stable release made since the last nightly is newer than it.
-        candidates = [r for r in (pick(self.all(), "stable"), self.tagged(NIGHTLY_TAG)) if r]
+        candidates = [r for r in (pick(self.all(), "stable"), self.tagged(channel)) if r]
         return max(candidates, key=lambda r: version_key(r.version), default=None)
 
-    def download(self, url: str, to: Path) -> str:
-        """Writes ``url`` to ``to``; returns its SHA-256."""
+    def download(self, url: str, to: Path, progress: Optional[Callable[[int, Optional[int]], None]] = None) -> str:
+        """Writes ``url`` to ``to``; returns its SHA-256. ``progress`` hears
+        the bytes so far and the total (None when the server does not say)."""
         digest = hashlib.sha256()
+        got = 0
         with self._open(url, "application/octet-stream") as response, open(to, "wb") as f:
+            length = response.headers.get("Content-Length") if response.headers else None
+            total = int(length) if length and length.isdigit() else None
             while True:
-                chunk = response.read(1 << 20)
+                chunk = response.read(1 << 18)
                 if not chunk:
                     break
                 digest.update(chunk)
                 f.write(chunk)
+                got += len(chunk)
+                if progress is not None:
+                    progress(got, total)
         return digest.hexdigest()
 
     def stage(self, release: Release, target: str, folder: Path, say: Say) -> Path:
@@ -326,16 +340,16 @@ class Releases:
         expected = parse_sums(sums_file.read_text(encoding="utf-8", errors="replace")).get(name)
         if not expected:
             raise Failure(f"SHA256SUMS of release {release.tag} does not list {name}")
-        say(f"downloading {name}")
+        say(ui.step(f"downloading {name}", "Downloading", name, "Downloaded"))
         archive = folder / name
-        got = self.download(url, archive)
+        got = self.download(url, archive, ui.progress_of(say))
         if got != expected:
             archive.unlink()
             raise Failure(
                 f"{name} is not the file release {release.tag} lists: its SHA-256 is {got}, "
                 f"SHA256SUMS says {expected}. Nothing was installed; try again later."
             )
-        say(f"checked its SHA-256 ({got[:12]}...)")
+        say(ui.check(f"checked its SHA-256 ({got[:12]}...)", "Verified SHA-256", got[:12]))
         inner = unpack_build(archive, folder / "unpacked")
         archive.unlink()
         return inner

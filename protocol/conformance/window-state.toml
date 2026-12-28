@@ -1,0 +1,73 @@
+# The window.state capability: a window says its terminal's focus and how
+# long since its last key or click. It names the window by its
+# `hello_ok.conn`, as view.size does: another window is not_found. Without
+# the capability it is refused; a debug client (read-only, no window)
+# never gets it.
+name = "window-state"
+clients = ["a", "b", "d"]
+
+[client.a]
+no_hello = true
+
+[client.b]
+no_hello = true
+
+[client.d]
+no_hello = true
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["window.state"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 8, caps = ["window.state"] }
+save = { A = "conn" }
+
+[[step]]
+client = "a"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+[[step]]
+client = "a"
+send = { type = "window.state", window = "$A", idle_ms = 0 }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+send = { type = "window.state", window = "$A", focused = false }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+send = { type = "window.state", window = "$A", focused = true, idle_ms = 2500 }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+send = { type = "window.state", window = 9223372036854775807, focused = true }
+expect = { type = "error", code = "not_found", message = "~no window" }
+
+[[step]]
+client = "b"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", instance = "0123456789abcdee" } }
+expect = { type = "hello_ok", protocol = 8 }
+save = { B = "conn" }
+
+[[step]]
+client = "b"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+[[step]]
+client = "b"
+send = { type = "window.state", window = "$B", focused = false }
+expect = { type = "error", code = "bad_request", message = "~window.state" }
+
+# b's window is connected, but it is not a's.
+[[step]]
+client = "a"
+send = { type = "window.state", window = "$B", focused = false }
+expect = { type = "error", code = "not_found", message = "~no window" }
+
+[[step]]
+client = "d"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-debug", version = "0.5.0", declaration = { kind = "debug", name = "h7-debug", version = "0.5.0", caps = ["window.state", "debug"], instance = "0123456789abcdec" } }
+expect = { type = "hello_ok", protocol = 8, caps = ["debug"] }
+expect_absent = ["caps.1"]

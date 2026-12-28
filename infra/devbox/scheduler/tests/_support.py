@@ -20,8 +20,10 @@ class TempBox(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.tmp = Path(self._dir.name)
-        self.paths = Paths(root=self.tmp / "srv", run=self.tmp / "run")
+        # tmp stands in for /tmp, so no test sweeps the real one.
+        self.paths = Paths(root=self.tmp / "srv", run=self.tmp / "run", tmp=self.tmp / "tmp")
         self.paths.ensure()
+        self.paths.tmp.mkdir()
 
     def tearDown(self):
         self._dir.cleanup()
@@ -31,8 +33,10 @@ class AsyncTempBox(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.tmp = Path(self._dir.name)
-        self.paths = Paths(root=self.tmp / "srv", run=self.tmp / "run")
+        # tmp stands in for /tmp, so no test sweeps the real one.
+        self.paths = Paths(root=self.tmp / "srv", run=self.tmp / "run", tmp=self.tmp / "tmp")
         self.paths.ensure()
+        self.paths.tmp.mkdir()
 
     def tearDown(self):
         self._dir.cleanup()
@@ -46,6 +50,11 @@ def config(**overrides):
         timeout_secs=3600,
         sccache_max_gb=100,
         disk_floor_gb=80,
+        disk_target_gb=120,
+        slot_target_max_gb=25,
+        size_check_secs=600,
+        maintenance_secs=60,
+        tmp_max_age_hours=6,
         backend="cargo",
     )
     values.update(overrides)

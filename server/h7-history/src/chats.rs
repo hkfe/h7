@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::transcript::{each_line, user_text};
+use crate::transcript::{each_line, lines_while, user_text};
 use crate::{is_project_folder, project_key};
 
 /// What the chat list shows about one chat.
@@ -61,13 +61,63 @@ pub fn list_folder_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
 
 /// The chat with session id `id`, in any project. Found even with no user
 /// message to title it (the lists leave such a chat out): it is titled by
-/// its id, and its folder is unknown.
+/// its id, and its folder is unknown. An id that is not a plain file name
+/// (empty, or with `/`, `\`, `:` or `..`) finds nothing, so no caller can
+/// reach a file outside the projects folder.
 pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
+    summarize(&chat_file(claude_dir, id)?, false, true)
+}
+
+/// The file of chat `id`, in any project (see [`find_chat`]).
+fn chat_file(claude_dir: &Path, id: &str) -> Option<PathBuf> {
+    if !is_chat_id(id) {
+        return None;
+    }
     let name = format!("{id}.jsonl");
     subdirs(&claude_dir.join("projects"))
         .map(|project| project.join(&name))
         .find(|path| path.is_file())
-        .and_then(|path| summarize(&path, false, true))
+}
+
+/// The folder chat `id` ran in and when its file last changed, as
+/// [`find_chat`] gives them. Without its title: a title may come anywhere
+/// in the file, so `find_chat` reads all of a chat that changed, and this
+/// only its start, however long the chat is.
+pub fn chat_place(claude_dir: &Path, id: &str) -> Option<(Option<PathBuf>, SystemTime)> {
+    let path = chat_file(claude_dir, id)?;
+    let modified = fs::metadata(&path).ok()?.modified().ok()?;
+    Some((
+        read_folder(BufReader::new(File::open(&path).ok()?)),
+        modified,
+    ))
+}
+
+/// The folder a chat ran in: read up to its first user message.
+fn read_folder(reader: impl BufRead) -> Option<PathBuf> {
+    let mut titles = Titles::default();
+    let mut cwd = None;
+    let _ = lines_while(reader, |line| {
+        titles.read(line, &mut cwd);
+        titles.first_message.is_none()
+    });
+    cwd
+}
+
+/// Whether Claude has stored chat `id`, in any folder: one look in each
+/// project, no listing, nothing read. An id that is not a plain file
+/// name has none (see [`find_chat`]).
+pub fn has_chat(claude_dir: &Path, id: &str) -> bool {
+    if !is_chat_id(id) {
+        return false;
+    }
+    let name = format!("{id}.jsonl");
+    subdirs(&claude_dir.join("projects")).any(|project| project.join(&name).is_file())
+}
+
+/// A chat id is a plain file name: it cannot climb out of a project
+/// folder or replace it with an absolute path.
+fn is_chat_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '\\', ':']) && !id.contains("..")
 }
 
 /// The ids of every chat stored in Claude's folder, in any folder: one
@@ -195,7 +245,9 @@ impl Titles {
             "summary" => self.summary = self.summary.take().or(text(&value["summary"])),
             "user" if self.first_message.is_none() && value["isSidechain"] != true => {
                 if let Some(message) = user_text(&value) {
-                    self.first_message = Some(message);
+                    // What the user typed, not the chips that went with it.
+                    let typed = crate::context::split_context(&message).1;
+                    self.first_message = Some(typed.to_owned());
                     *cwd = value["cwd"].as_str().map(PathBuf::from);
                 } else if !self.any_user && value["isMeta"] != true {
                     *cwd = value["cwd"].as_str().map(PathBuf::from);
@@ -270,4 +322,39 @@ fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A long chat, and how much of it was read.
+    struct Counted<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+
+    impl io::Read for Counted<'_> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            let n = io::Read::read(&mut self.0, into)?;
+            self.1.set(self.1.get() + n);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_chat_s_folder_is_read_from_its_start() {
+        let mut chat = String::from(
+            "{\"type\":\"summary\",\"summary\":\"s\"}\n\
+             {\"type\":\"user\",\"cwd\":\"/work\",\"message\":{\"content\":\"hi\"}}\n",
+        );
+        for _ in 0..20_000 {
+            chat.push_str(
+                "{\"type\":\"user\",\"cwd\":\"/x\",\"message\":{\"content\":\"more\"}}\n",
+            );
+        }
+        let read = std::cell::Cell::new(0);
+        let folder = read_folder(BufReader::new(Counted(chat.as_bytes(), &read)));
+        assert_eq!(folder, Some(PathBuf::from("/work")));
+        assert!(read.get() < 64 * 1024, "{} of {}", read.get(), chat.len());
+    }
 }

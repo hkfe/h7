@@ -1,0 +1,16 @@
+# fork
+
+## 0.6.0
+
+- Runs on H7 0.6: the copy is the thread's own fork call (`Thread:At(thread):Fork`).
+- The new thread is not opened in the window: plugins cannot drive a window on 0.6. Pick it in the chat list.
+- The fork takes the whole conversation; forking at the focused transcript row is not on 0.6.
+
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: the spec's transcript and thread are typed. No change in behaviour.
+
+## 0.5.0
+
+- Plugin API v2: `/fork` goes through Input, Chat and Windows.
+- In transcript mode, `/fork` forks at the focused row.

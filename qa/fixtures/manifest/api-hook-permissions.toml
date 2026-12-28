@@ -9,7 +9,3 @@ api = "^1.0"
 
 [permissions]
 guard = "blocks messages that paste secrets"
-context = "adds the git status to each message"
-prompt = true
-alter = "adds --dry-run to risky commands"
-steer = "keeps Claude going until the tests pass"

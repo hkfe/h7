@@ -1,0 +1,5 @@
+{
+  "problems": [
+    "error h7/layout ~src/exports.luau is only for a plugin with [exports]"
+  ]
+}

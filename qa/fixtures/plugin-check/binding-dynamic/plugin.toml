@@ -1,0 +1,13 @@
+schema = 3
+name = "binding-dynamic"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+input = "^2.0"
+
+[commands.a]
+description = "A"
+
+[commands.b]
+description = "B"

@@ -1,4 +1,5 @@
-"""Create a plugin, run its tests and refresh its Luau definitions."""
+"""Run a plugin's tests, check it or create one (h7-server does these), and
+refresh its Luau definitions."""
 
 from __future__ import annotations
 
@@ -7,40 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import core, templates
-
-# Keep in step with RESERVED in server/h7-manifest/src/lib.rs.
-RESERVED = {
-    "allowed", "disabled", "dev", "h7", "core", "plugins", "registry",
-    "settings", "lock", "builtin", "channel", "manager-core", "claude",
-}
-
-
-def new(name: str, directory: str, template: str, editor: str | None) -> Path:
-    if not core.NAME.fullmatch(name):
-        raise core.Failure(
-            f"invalid plugin name {name!r}: start with a lowercase letter and use"
-            " at most 40 lowercase letters, digits and dashes"
-        )
-    if name in RESERVED:
-        raise core.Failure(f"plugin name {name!r} is reserved by H7")
-    parent = Path(directory)
-    target = parent / name
-    if target.is_symlink() or (target.exists() and target.resolve().parent != parent.resolve()):
-        raise core.Failure(f"{target} is a link; make the plugin in a real folder")
-    # On a case-insensitive disk, `Foo` would pass for `foo`.
-    if target.exists() and name not in os.listdir(parent):
-        raise core.Failure(f"{target} exists with a different case")
-    target.mkdir(parents=True, exist_ok=True)
-    if any(target.iterdir()):
-        raise core.Failure(f"{target} is not empty")
-    for rel, text in templates.files(name, template, editor).items():
-        path = target / rel
-        path.parent.mkdir(exist_ok=True)
-        with path.open("x", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-    return target
-
+from . import core
 
 def copy_types(home: Path, path: str) -> Path:
     source = home / "types" / "h7.d.luau"
@@ -63,19 +31,25 @@ def copy_types(home: Path, path: str) -> Path:
     return target
 
 
-def run_tests(server: str | None, path: str) -> tuple[int, list[str]]:
-    return run_server(server, "test", [path])
+#: Commands the H7 0.6 server has no side for, and what to do instead.
+NOT_IN_06 = {
+    "migrate": "every official plugin is schema 3; H7 0.5's h7 plugin migrate ports an older one",
+    "reset-defaults": "run h7 plugin reset-defaults (h7-server plugin defaults --reset), which brings removed defaults back",
+}
 
 
-def run_server(server: str | None, verb: str, paths: list[str]) -> tuple[int, list[str]]:
-    """``h7 plugin <verb>``: ``h7-server plugin-<verb> <paths>``, its output
-    and exit code passed through."""
+def as_paths(paths: list[str]) -> list[str]:
+    """A path that looks like an option is a path: ``./-x``."""
+    return [os.path.join(".", p) if p.startswith("-") else p for p in paths]
+
+
+def run_server(server: str | None, verb: str, args: list[str]) -> tuple[int, list[str]]:
+    """``h7 plugin <verb>``: ``h7-server <args>``, its output and exit code
+    passed through."""
     if not server:
         raise core.Failure(f"h7 plugin {verb} needs H7_SERVER set to the h7-server executable")
-    # A path that looks like an option is a path: `./-x`.
-    paths = [os.path.join(".", p) if p.startswith("-") else p for p in paths]
     done = subprocess.run(
-        [server, f"plugin-{verb}", *paths],
+        [server, *args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -1,0 +1,5 @@
+# Shared errors: any service's call may name them.
+[errors.conflict]
+doc = "Someone else changed it first."
+message = "it changed while you edited it"
+next = "reload it and try again"

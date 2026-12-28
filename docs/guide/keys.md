@@ -10,7 +10,8 @@ description: The keys of the input, the chat, approvals and the command menu.
 
 | Key | What it does |
 | --- | --- |
-| Enter | send |
+| Enter | send (while Claude works, it is queued) |
+| Ctrl+Enter | steer: add it to the running turn while the main agent waits on an approval, where the CLI takes that; else it goes first in the queue. It needs a terminal that reports Ctrl+Enter apart from Enter (the kitty keyboard protocol); in one that does not, Ctrl+Enter makes a new line |
 | Shift+Enter, Ctrl+J | a new line |
 | Up, Down | recall what you sent |
 | Esc | stop the turn |
@@ -28,7 +29,8 @@ Pasting or dropping an image file adds it as a chip; any other file goes in as `
 | Ctrl+R | the chat list |
 | PageUp, PageDown, Ctrl+Up, Ctrl+Down, the wheel | scroll |
 | Ctrl+End | back to the bottom |
-| Ctrl+O, a click | unfold tools |
+| Ctrl+O | the newest tool's whole input and output in the pager (an approval's, when one waits); Left and Right step through the tools |
+| Alt+O, a click | unfold tools |
 | drag | select and copy chat text (Shift+drag: the terminal's own selection) |
 | Ctrl+B | the threads list |
 | Ctrl+T | the plan |
@@ -38,6 +40,8 @@ On the home screen, Up, Down and Enter open a recent chat.
 
 ## Commands
 
-`/` opens the command menu: H7's own (`/clear`, `/model <name>`, `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`, `/help`, `/quit` and `/version`), your plugins', your Claude commands and skills, and the CLI's own, such as `/compact`. Anything H7 does not know goes to Claude as typed. When a plugin's command has the same name as a Claude command (a plugin's `/usage` and Claude Code's), the menu lists both: typed, the name runs the plugin's; pick Claude's row (with Enter, or Tab to add arguments) and it goes to Claude.
+`/` opens the command menu: H7's own (`/clear`, `/model <name>`, `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`, `/info`, `/help`, `/quit` and `/version`), your plugins', your Claude commands and skills, and the CLI's own, such as `/compact`. A name H7 and your plugins do not have goes to Claude. When one of H7's or a plugin's commands has the same name as a Claude command (`/clear`, a plugin's `/usage`), the menu lists Claude's as `/claude:name`: typed, `/usage` runs the plugin's, and `/claude:usage` sends Claude `/usage`. `/claude:name` works for any Claude command, typed or picked, arguments included, unless something is itself named `claude:name` (a skill, say): then that runs, and Claude's row is listed as `/name`, to pick. H7's `/help`, `/quit`, `/version` and `/plugin` stand in for Claude's: `/claude:help` and the like are refused, not sent.
+
+With an older h7-server, which gives no `claude:` names, Claude's row is listed under the plugin's with the same name: pick it (with Enter, or Tab to add arguments) and it goes to Claude.
 
 `/version` shows H7's version, the system and the chat's model, mode and state: paste it into a bug report.

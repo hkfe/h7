@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Catalog, Driver, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Catalog, Driver, Event, Image, Launch, McpServer};
 use serde_json::{Value, json};
 
 use crate::{CodexBackend, CodexDriver};
@@ -420,9 +420,7 @@ fn interrupt_drops_every_message_queued_before_the_thread_exists() {
     for _ in 0..2 {
         assert_eq!(
             next(&events),
-            Event::Notice {
-                text: "Interrupted before it was sent.".into()
-            }
+            Event::notice("Interrupted before it was sent.".into())
         );
         assert!(matches!(
             next(&events),
@@ -570,7 +568,7 @@ fn approvals_h7_cannot_show_are_declined_without_opening_a_prompt() {
             server.read(),
             json!({"id":id, "result":{"decision":"decline"}})
         );
-        assert!(matches!(next(&events), Event::Notice { text }
+        assert!(matches!(next(&events), Event::Notice { text, .. }
             if text.contains("declined") && text.contains(what) && text.contains("because")));
         assert_eq!(
             driver
@@ -636,7 +634,7 @@ fn a_different_policy_or_reviewer_ends_the_session_before_sending() {
             let mut response = Server::open_response(&open);
             response["result"][field] = json!(actual);
             server.send(response);
-            assert!(matches!(next(&events), Event::Notice { text }
+            assert!(matches!(next(&events), Event::Notice { text, .. }
                 if text.contains(field) && text.contains(actual)));
             assert!(matches!(next(&events), Event::Ended { .. }));
             assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
@@ -693,7 +691,7 @@ fn a_missing_or_wider_sandbox_ends_the_session_before_sending() {
             let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
             let event = next(&events);
             assert!(
-                matches!(&event, Event::Notice { text }
+                matches!(&event, Event::Notice { text, .. }
                 if text.contains("ending session: expected sandbox")
                     && text.contains(&format!("got {} ", sandbox["type"]))
                     && !text.contains("/home/me")),
@@ -738,7 +736,7 @@ fn startup_failure_reports_the_error_and_ends_the_session() {
     server.initialize();
     let open = server.request("thread/start");
     server.send(json!({"id":open["id"], "error":{"code":-32001, "message":"cannot start"}}));
-    assert!(matches!(next(&events), Event::Notice { text } if text.contains("cannot start")));
+    assert!(matches!(next(&events), Event::Notice { text, .. } if text.contains("cannot start")));
     assert!(matches!(next(&events), Event::Ended { .. }));
 }
 
@@ -815,6 +813,51 @@ fn stop_and_drop_close_stdin_even_while_waiting_for_initialize() {
     }
 }
 
+fn h7_server() -> McpServer {
+    McpServer {
+        command: "/opt/h7/h7-server".into(),
+        args: vec!["mcp".into(), "--thread".into(), "t1".into()],
+        env: [("H7_MCP_TOKEN".to_owned(), "secret".to_owned())].into(),
+        config_file: None,
+    }
+}
+
+#[test]
+fn h7s_mcp_server_goes_in_the_thread_config_on_start_and_resume_only_once_gated() {
+    // Its tool calls would skip H7's gate, so it stays off until gated.
+    let h7 = if crate::MCP_GATED {
+        json!({"mcp_servers.h7": {
+            "command": "/opt/h7/h7-server",
+            "args": ["mcp", "--thread", "t1"],
+            "env": {"H7_MCP_TOKEN": "secret"},
+        }})
+    } else {
+        Value::Null
+    };
+    for (resume, method) in [(None, "thread/start"), (Some("th"), "thread/resume")] {
+        let (_driver, events, mut server) = start(&Launch {
+            resume: resume.map(String::from),
+            mcp: Some(h7_server()),
+            ..Launch::default()
+        });
+        server.initialize();
+        let open = server.request(method);
+        assert_eq!(open["params"]["config"], h7, "{method}");
+        server.opened(&open);
+        assert!(matches!(next(&events), Event::Started { .. }));
+    }
+}
+
+#[test]
+fn a_launch_without_h7s_server_sends_no_config() {
+    let (_driver, events, mut server) = start(&Launch::default());
+    server.initialize();
+    let open = server.request("thread/start");
+    assert!(open["params"].get("config").is_none(), "{open}");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+}
+
 #[test]
 fn each_mode_maps_to_its_approval_policy_and_sandbox() {
     let table = [
@@ -868,7 +911,7 @@ fn auto_is_refused_and_a_launch_in_it_starts_in_default() {
         mode: Some("auto".into()),
         ..Launch::default()
     });
-    assert!(matches!(next(&events), Event::Notice { text }
+    assert!(matches!(next(&events), Event::Notice { text, .. }
         if text.contains("no auto mode") && text.contains("default")));
     server.initialize();
     let open = server.request("thread/start");

@@ -1,87 +1,14 @@
 import { expect, test } from "bun:test"
 
-import { BUILTINS } from "../mock/server"
-import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
-import { exactAt, grouped } from "../src/ui/menu"
-import type { Command } from "../src/protocol"
+import { exactAt, exactOnly, parseCommand, query } from "../src/state/menu"
 
-const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({
-  name,
-  description: "does things",
-  source,
-  runs: true,
-  ...extra,
-})
-
-test("every entry says where it comes from", () => {
-  const all = [
-    command("quit", "h7"),
-    command("hello", "script", { detail: "hello.luau" }),
-    command("compact", "claude"),
-    command("tidy", "skill", { detail: "user" }),
-    command("commit", "user"),
-    command("deploy", "project"),
-    command("acme:lint", "plugin"),
-  ]
-  expect(all.map((c) => tag(c, all))).toEqual([
-    "h7",
-    "script · hello.luau",
-    "claude",
-    "skill · user",
-    "user",
-    "project",
-    "plugin",
-  ])
-})
-
-test("a shared name lists both and marks the one that runs", () => {
-  const all = [
-    command("clear", "h7"),
-    command("clear", "claude", { runs: false }),
-    command("review", "skill", { detail: "user" }),
-    command("review", "project", { runs: false }),
-    command("model", "h7"),
-  ]
-  expect(all.map((c) => tag(c, all))).toEqual([
-    "h7 · runs",
-    "claude · shadowed",
-    "skill · user · runs",
-    "project · shadowed",
-    "h7",
-  ])
-})
-
-// #684: a plugin's /usage took the name of Claude Code's, which could not be reached.
-test("a Claude command a plugin's takes the name of is reached by picking it; one H7's takes is not", () => {
-  const all = [
-    command("clear", "h7"),
-    command("usage", "script", { detail: "usage" }),
-    command("clear", "claude", { runs: false }),
-    command("usage", "claude", { runs: false }),
-    command("review", "skill", { detail: "user" }),
-    command("review", "project", { runs: false }),
-  ]
-  expect(all.map((c) => toClaude(c, all))).toEqual([false, false, false, true, false, false])
-  expect(all.map((c) => tag(c, all))).toEqual([
-    "h7 · runs",
-    "script · usage · runs",
-    "claude · shadowed",
-    "claude · pick to run",
-    "skill · user · runs",
-    "project · shadowed",
-  ])
-})
+const named = (...names: string[]) => names.map((name) => ({ name }))
 
 test("the menu shows only while typing the first word", () => {
   expect(query("/mo")).toBe("mo")
   expect(query("/")).toBe("")
   expect(query("/model haiku")).toBeUndefined()
   expect(query("hello")).toBeUndefined()
-})
-
-test("filter puts prefix matches first", () => {
-  const all = [...BUILTINS, command("commit-model", "user")]
-  expect(filter(all, "MOD").map((c) => c.name)).toEqual(["model", "mode", "commit-model"])
 })
 
 test("a command line splits into name and args", () => {
@@ -92,13 +19,16 @@ test("a command line splits into name and args", () => {
   expect(parseCommand("/")).toBeUndefined()
 })
 
-test("a name typed in full is highlighted first, even after a longer one or in a later group", () => {
-  const all = [command("model", "plugin"), command("mode", "plugin"), command("foo-bar", "skill"), command("foo", "claude")]
-  const mode = grouped(filter(all, "mode"), "mode")
-  expect(mode.map((c) => c.name)).toEqual(["mode", "model"])
-  expect(exactAt(mode, "mode")).toBe(0)
-  const foo = grouped(filter(all, "foo"), "foo")
-  expect(foo.map((c) => c.name)).toEqual(["foo-bar", "foo"])
-  expect(exactAt(foo, "FOO")).toBe(1)
-  expect(exactAt(foo, "fo")).toBe(0)
+test("a name typed in full is highlighted, in the same case first", () => {
+  const rows = named("model", "mode", "claude:Review", "claude:review")
+  expect(exactAt(rows, "mode")).toBe(1)
+  expect(exactAt(rows, "MODE")).toBe(1)
+  expect(exactAt(rows, "mo")).toBe(0)
+  // Listed for a description first, the row whose name starts with what is typed is highlighted.
+  expect(exactAt(named("plugin", "resume"), "res")).toBe(1)
+  expect(exactAt(named("plugin", "help"), "zz")).toBe(0)
+  expect(exactAt(rows, "claude:review")).toBe(3)
+  expect(exactOnly(rows, "claude:review")).toBe(3)
+  // Only the same case is highlighted when none would be: the server matches names in the same case.
+  expect(exactOnly(rows, "claude:REVIEW")).toBe(-1)
 })

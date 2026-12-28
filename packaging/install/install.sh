@@ -96,13 +96,13 @@ case $width in '' | *[!0-9]*) width=80 ;; esac
 [ "$width" -ge 40 ] || width=40
 [ "$width" -le 96 ] || width=96
 
-# The ember palette (plugin-registry/themes): 24-bit where the terminal says
+# The ember palette (plugins/themes): 24-bit where the terminal says
 # it has it, else the nearest of the 256 colours.
 E=$(printf '\033')
 if [ "$color" = 1 ]; then
     case ${COLORTERM:-} in
         truecolor | 24bit)
-            c_accent="${E}[38;2;255;143;64m" c_text="${E}[38;2;236;236;236m" c_body="${E}[38;2;204;204;204m"
+            c_accent="${E}[38;2;255;106;31m" c_text="${E}[38;2;236;236;236m" c_body="${E}[38;2;204;204;204m"
             c_dim="${E}[38;2;140;140;140m" c_faint="${E}[38;2;95;95;95m" c_ok="${E}[38;2;163;207;138m"
             c_err="${E}[38;2;239;122;104m" c_warn="${E}[38;2;255;208;138m"
             ;;
@@ -751,7 +751,7 @@ Nothing was installed. Try again later; if it happens again, report it at https:
     if grep -q 'installed already' "$tmp/h7up.log"; then what="$version was installed already"; else what="installed h7 $version"; fi
     [ "${plugins:-0}" = 0 ] || what="$what, $plugins default plugins"
     done_step ok "$what"
-    grep '^warning:' "$tmp/h7up.log" | grep -v 'h7-server seed' | while IFS= read -r l; do note "$l" "$c_warn"; done
+    grep '^warning:' "$tmp/h7up.log" | while IFS= read -r l; do note "$l" "$c_warn"; done
 }
 
 if [ "$from_source" = 1 ]; then
@@ -824,9 +824,9 @@ title="H7 $version is installed"
     [ -z "$hint" ] || printf 'terminals\t%s\n' "$hint"
     printf '\n'
     if [ "$no_path" = 1 ] || { [ "$add_path" = 0 ] && [ "$path_there" = 0 ]; }; then
-        printf 'start\t%s/h7 (it needs Claude Code, signed in)\n' "$(shown "$bin")"
+        printf 'start\t%s/h7 (it needs an agent CLI such as Claude Code, signed in)\n' "$(shown "$bin")"
     else
-        printf 'h7\tstart H7 (it needs Claude Code, signed in)\n'
+        printf 'h7\tstart H7 (it needs an agent CLI such as Claude Code, signed in)\n'
     fi
     printf 'h7 update\tupdate it, on the same channel\n'
     printf 'uninstall\trun this installer with --uninstall\n'

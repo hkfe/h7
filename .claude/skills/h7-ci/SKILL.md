@@ -10,7 +10,8 @@ description: Read why an H7 CI job failed from the evidence it keeps (server log
 - CI is the test runner: do not run cargo builds or tests locally to find out why a job failed. Read what the job kept.
 - Never re-run a job blind: say what failed first. A test that passes on a retry is flaky, and the report job lists it.
 - Never use the admin bypass to merge past a red `ci` check.
-- No attribution lines in commits or pull requests.
+- Commits and pull requests end with the h7-agent co-author line and no
+  other attribution (AGENTS.md).
 
 ## Where the evidence is
 
@@ -44,4 +45,4 @@ h7-server debug chrome %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl -
 
 ## Reproduce
 
-Write the failing case as an h7-qa scenario when you can (the `h7-qa` skill), and push it so CI runs it. The scenario commit goes first, then the fix.
+For 0.6 crates, follow the bug-fix rule in docs/contributing/testing.md: a test only when the bug broke a rule that matters and nothing guards it, written for the rule, not the reproducer.

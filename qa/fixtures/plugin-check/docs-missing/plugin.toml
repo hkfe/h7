@@ -1,0 +1,19 @@
+schema = 3
+name = "docs-missing"
+version = "0.2.0"
+description = "A check fixture"
+
+[services]
+input = "^2.0"
+settings = "^2.0"
+
+[commands.wt]
+description = "Opens a worktree"
+
+[keys.threads]
+keys = ["ctrl+b"]
+description = "Shows the threads"
+
+[settings.flag]
+type = "bool"
+default = true

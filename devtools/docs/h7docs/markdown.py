@@ -2,7 +2,8 @@
 (Python 3.9).
 
 Blocks: ATX headings (# to ####, each with an id), paragraphs, fenced code
-blocks (``` with an optional language; ```commands is a list of commands,
+blocks (``` with an optional language: the first word after it, the rest
+of the line ignored; ```commands is a list of commands,
 one per line, each followed by two or more spaces and what it does, and
 becomes a `dl class="commands"`) and indented ones (four spaces,
 after a blank line), unordered (- or *) and ordered (1.) lists one level
@@ -47,7 +48,7 @@ ImageFn = Callable[[str], Optional[Image]]
 PHONE = "(max-width: 719px)"
 
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
-_FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
+_FENCE = re.compile(r"^```\s*(\S*)")
 _ULIST = re.compile(r"^[-*]\s+(.*)$")
 _OLIST = re.compile(r"^\d+[.)]\s+(.*)$")
 _RULE = re.compile(r"^(?:-{3,}|\*{3,})\s*$")

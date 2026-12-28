@@ -41,34 +41,18 @@ resource "azurerm_subnet_network_security_group_association" "box" {
   network_security_group_id = azurerm_network_security_group.box.id
 }
 
-# Outbound only: package downloads, GitHub, Tailscale. The NAT gateway owns
-# the only public IP; the box itself has none.
-resource "azurerm_public_ip" "nat" {
-  name                = "${var.name_prefix}-nat-ip"
+# Outbound only: package downloads, GitHub, Tailscale. The box has its own
+# Standard public IP, which replaces a NAT gateway that cost about 30 EUR a
+# month. Standard public IPs accept no inbound traffic unless an NSG rule
+# allows it, and the NSG above denies all of it, so the box still has no
+# open port. It also lets Tailscale connect peers directly.
+resource "azurerm_public_ip" "box" {
+  name                = "${var.name_prefix}-ip"
   location            = azurerm_resource_group.devbox.location
   resource_group_name = azurerm_resource_group.devbox.name
   allocation_method   = "Static"
   sku                 = "Standard"
   tags                = local.tags
-}
-
-resource "azurerm_nat_gateway" "devbox" {
-  name                    = "${var.name_prefix}-nat"
-  location                = azurerm_resource_group.devbox.location
-  resource_group_name     = azurerm_resource_group.devbox.name
-  sku_name                = "Standard"
-  idle_timeout_in_minutes = 10
-  tags                    = local.tags
-}
-
-resource "azurerm_nat_gateway_public_ip_association" "devbox" {
-  nat_gateway_id       = azurerm_nat_gateway.devbox.id
-  public_ip_address_id = azurerm_public_ip.nat.id
-}
-
-resource "azurerm_subnet_nat_gateway_association" "box" {
-  subnet_id      = azurerm_subnet.box.id
-  nat_gateway_id = azurerm_nat_gateway.devbox.id
 }
 
 resource "azurerm_network_interface" "box" {
@@ -82,5 +66,6 @@ resource "azurerm_network_interface" "box" {
     name                          = "internal"
     subnet_id                     = azurerm_subnet.box.id
     private_ip_address_allocation = "Dynamic"
+    public_ip_address_id          = azurerm_public_ip.box.id
   }
 }

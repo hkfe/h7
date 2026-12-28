@@ -1,0 +1,14 @@
+name = "Windows"
+key = "windows"
+version = "2.0.0"
+stability = "stable"
+set = "extra"
+sensitivity = "basic"
+plain = "Sees which H7 windows are open and what they show"
+# Today: h7.clients, h7.window, ctx.window (h7-server hub.rs clients/windows).
+# To build: the clients/windows part of the hub split (audit top-10 #8), the
+# per-window focus/idle values the notifications plugin already reads ad hoc.
+primitive = "server/h7-server/src/hub.rs clients+windows (partial; split out per audit #8)"
+
+[scopes.drive]
+plain = "Switches a window to another thread, opens a subagent or puts text in its input"

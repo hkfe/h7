@@ -1,0 +1,12 @@
+schema = 2
+name = "hook-steer"
+version = "0.1.0"
+description = "Contract fixture"
+authors = ["h7"]
+
+[h7]
+api = "^1.0"
+
+[permissions]
+guard = "blocks messages that paste secrets"
+steer = "keeps the agent going until the tests pass"

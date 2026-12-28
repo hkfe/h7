@@ -1,0 +1,6 @@
+{
+  "valid": true,
+  "normalized": {
+    "commands.x-note.description": "a real command in schema 2"
+  }
+}

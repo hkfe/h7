@@ -27,11 +27,11 @@ send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", versi
 expect = { type = "hello_ok", protocol = 7, caps = ["ui.screen"] }
 expect_absent = ["caps.1"]
 
-# A newer client that still speaks 7 is served 7.
+# A newer client is served the highest protocol both speak.
 [[step]]
 client = "newer"
 send = { type = "hello", protocol = 9, min_protocol = 7, client = "h7-tui", version = "9.0.0", declaration = { kind = "tui", name = "h7-tui", version = "9.0.0", caps = [], instance = "00112233aabbccdd" } }
-expect = { type = "hello_ok", protocol = 7 }
+expect = { type = "hello_ok", protocol = 8 }
 
 [[step]]
 client = "newer"

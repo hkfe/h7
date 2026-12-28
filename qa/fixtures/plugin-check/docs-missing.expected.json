@@ -1,0 +1,7 @@
+{
+  "problems": [
+    "error h7/docs @keys.threads",
+    "error h7/docs @settings.flag",
+    "error h7/docs @version"
+  ]
+}

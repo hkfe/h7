@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use h7_acp::AcpDriver;
-use h7_backend::{Approval, Driver, Event, Launch};
+use h7_backend::{Approval, Driver, Event, Launch, McpServer};
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -472,4 +472,41 @@ fn updates_of_another_session_are_ignored() {
             text: "mine".into()
         }
     );
+}
+
+#[test]
+fn h7s_mcp_server_goes_in_session_new_and_session_load_only_once_gated() {
+    let h7 = McpServer {
+        command: "/opt/h7/h7-server".into(),
+        args: vec!["mcp".into(), "--thread".into(), "t1".into()],
+        env: [("H7_MCP_TOKEN".to_owned(), "secret".to_owned())].into(),
+        config_file: None,
+    };
+    // Its tool calls would skip H7's gate, so it stays off until gated.
+    let expected = if h7_acp::MCP_GATED {
+        json!([{
+            "name": "h7",
+            "command": "/opt/h7/h7-server",
+            "args": ["mcp", "--thread", "t1"],
+            "env": [{"name": "H7_MCP_TOKEN", "value": "secret"}],
+        }])
+    } else {
+        json!([])
+    };
+    for (resume, method) in [(None, "session/new"), (Some("s1"), "session/load")] {
+        let mut with = launch();
+        with.resume = resume.map(String::from);
+        with.mcp = Some(h7.clone());
+        let (_driver, events, mut agent) = start(&with);
+        agent.handshake(resume.is_some());
+        let open = agent.expect(method);
+        assert_eq!(open["params"]["mcpServers"], expected, "{method}");
+        let result = if resume.is_some() {
+            Value::Null
+        } else {
+            json!({"sessionId": "s1"})
+        };
+        agent.reply(&open, result);
+        until(&events, |e| matches!(e, Event::Started { .. }));
+    }
 }

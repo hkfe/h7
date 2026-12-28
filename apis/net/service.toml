@@ -1,0 +1,14 @@
+name = "Net"
+key = "net"
+version = "2.0.0"
+stability = "stable"
+set = "capability"
+sensitivity = "sensitive"
+plain = "Connects to {hosts}"
+primitive = "server/h7-lua/src/http.rs (exists: host checks, redirects, private-address guard)"
+
+# Parameterised scope: plugin.toml `net = { version = "^2.0", hosts = [...], why = "..." }`.
+# Host rules are contract.md's: bare host = https:443, *.sub wildcard, full origin for loopback/private.
+[params.hosts]
+type = "hosts"
+required = true

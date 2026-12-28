@@ -1,0 +1,9 @@
+{
+  "valid": true,
+  "normalized": {
+    "services.fs.read": [
+      "$home/.config/demo",
+      "$data"
+    ]
+  }
+}

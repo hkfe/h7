@@ -5,6 +5,11 @@ tests. Agents keep working on their own machines; only `cargo check`,
 `test`, `clippy`, `build`, `bun test` and Python test runs go to the box.
 Output streams back live and the exit code is unchanged.
 
+New here, as a contributor or an agent? Start with [ONBOARDING.md](ONBOARDING.md):
+`python tools/devbox setup` does the rest. The owner's tasks (adding and
+removing people, rotating secrets, approving deploys, the budget) are in
+[ADMIN.md](ADMIN.md).
+
 It exists because many parallel `cargo` builds froze and then crashed the
 owner's PC. The design is in
 `docs/superpowers/specs/2026-12-23-h7-devbox-design.md`.
@@ -23,11 +28,12 @@ owner's PC. The design is in
 4. The command runs as the unprivileged user `builder`, which cannot read
    any secret. Output streams back. If the connection drops, the job keeps
    running and `devbox` reattaches.
-5. After 30 minutes with no queued or running job, the box deallocates
+5. After 5 minutes with no queued or running job, the box deallocates
    itself. Stuck jobs are killed after 60 minutes.
 
-There is no public IP and no inbound rule. Only devices the Tailscale policy
-allows (the owner's and Bressie10's) can reach the box.
+There is no inbound rule: the box's public IP is for outbound traffic only.
+Only the Tailscale logins in the
+`DEVBOX_TAILSCALE_USERS` secret can reach the box ([ADMIN.md](ADMIN.md)).
 
 ## Layout
 
@@ -59,17 +65,12 @@ Done once, before the first apply:
 
 The budget alert is in Terraform (`budget_amount`, `budget_alert_emails`).
 
-## Bressie10's setup
+## Contributors' setup
 
-Bressie10 needs no Azure account.
-
-1. Accept the Tailscale invite and install Tailscale. Check that the device
-   shows up in the tailnet.
-2. Install sops and age. Bressie10's age key is already a recipient, so
-   `client.yaml` decrypts once the owner has merged it.
-3. Install Python 3 and git. Create the `devbox` config (below) with the
-   four values the owner sends from `terraform output`.
-4. Run `devbox status`. It should print the VM's power state.
+Contributors need no Azure account. [ONBOARDING.md](ONBOARDING.md) covers
+it: they send the owner their Tailscale login and age public key, the
+owner adds them ([ADMIN.md](ADMIN.md)), and `devbox setup` checks and
+configures the rest.
 
 ## First apply
 
@@ -97,8 +98,11 @@ that waits for the owner's approval. The exact steps are in
 
 ## Using `devbox`
 
-`devbox` is a Python module in `tools/` (standard library only). Run it from
-an H7 checkout. In PowerShell:
+`devbox` is a Python module in `tools/` (standard library only).
+`python tools/devbox setup --install-shim` installs a `devbox` command and
+checks everything ([ONBOARDING.md](ONBOARDING.md)); `devbox doctor` runs
+the checks alone. Without the command, run it from an H7 checkout. In
+PowerShell:
 
 ```powershell
 $env:PYTHONPATH = "$PWD\tools"; python -m devbox status
@@ -166,6 +170,8 @@ devbox run --backend justrust -- cargo build --workspace
 devbox run --timeout 1200 -- cargo clippy --workspace --all-targets
 devbox run --fallback-local -- cargo check
 devbox logs <job_id>   # a job's log from the start, following it until it ends
+devbox setup     # configure and check this machine, start the box, run a test job
+devbox doctor    # the same checks, changing nothing
 ```
 
 `run` prints `devbox: job <job_id>` first, then queue positions while it
@@ -212,12 +218,77 @@ Start the command with `cargo` when it is a cargo command: the justrust
 backend swaps only a leading `cargo`. Many agents can call the wrapper at
 once; the box queues them and holds jobs back when memory is low.
 
+## Disk and cleanup
+
+The data disk (`/srv/devbox`, 512 GB, about 500 GB usable) holds the mirror, sccache
+(trimmed to `sccache_max_gb`) and each slot's checkout and `target/` dir.
+A slot's `target/` can reach 20 to 30 GB after release builds, fuzzing or
+stress runs, so busy slots can fill the disk. The scheduler cleans
+up on its own; all of it lives in `scheduler/devbox_scheduler/cleanup.py`.
+
+- **When it runs.** A maintenance check every `maintenance_secs` (60),
+  whether the queue is empty or every slot is busy; right after a job
+  finishes, when free disk is under the floor; and before a job starts,
+  when free disk is under the floor. Only one cleanup runs at a time, in a
+  worker thread, and no job starts until it is done.
+- **Watermarks.** Under `disk_floor_gb` (30) free, idle slots' `target/`
+  dirs are removed, least recently used first, until `disk_target_gb` (60)
+  is free or no idle one is left. A slot with a running job is never
+  touched, and no running job is ever killed. A slot that lost its
+  `target/` builds from sccache next time.
+- **Size cap.** An idle slot whose `target/` is over `slot_target_max_gb`
+  (25) is removed even when the disk is fine. Sizes are measured every
+  `size_check_secs` (600), busy slots too; 0 turns the cap off.
+- **Slot cleaning.** With a long queue no slot is ever idle, so the steps
+  above alone free nothing. A slot is put in the `cleaning` state, before
+  any job can take it, when its job ends and: its `target/` was over the
+  cap at the last size check, or free disk is under the floor, or an admin
+  ran `devbox-job clean <slot>`. Its `target/` is renamed into
+  `/srv/devbox/trash` (instant), the slot goes back to work, and one
+  low-priority background thread deletes the trash. When the disk is low,
+  every slot is busy and none is marked yet, the busy slot with the
+  largest `target/` is marked `clean-pending`. `devbox-job clean <slot>`
+  on a busy slot marks it `clean-pending`; its job is never stopped.
+- **Emergency.** Under a third of the floor (10 GB), the scheduler logs an
+  `EMERGENCY` line with what it freed, removes every idle `target/` and
+  sweeps `/tmp` at once.
+- **Temp.** Every 30 minutes, top-level entries in `/tmp` (on the OS disk)
+  that `builder` owns go once nothing anywhere inside them changed for
+  `tmp_max_age_hours` (6), nor since the oldest running job started.
+  Symlinks are not followed, entries it cannot read and trees holding a
+  socket (tmux, ssh-agent) stay, and other users' entries are left alone.
+- **Job dirs.** Finished jobs lose their bundle and patch at once; job dirs
+  older than 7 days, or beyond the newest 200, are pruned.
+- **Broken git.** When a mirror fetch fails, the scheduler removes empty
+  files under its `objects/` and `refs/` and `*.lock` files older than 5
+  minutes (what a crash mid-write leaves), retries, and if it still fails
+  moves the mirror to `mirror.git.broken` and clones it again (putting the
+  old one back if that clone fails too); a slot checkout that fails on git
+  corruption is removed and cloned again from the mirror, never its
+  `target/`. Each step is a `devbox: heal:` line in the job log and the
+  journal.
+
+Each cleanup that removed something prints one line to the scheduler's
+journal (`journalctl -u devbox-scheduler`) with what went, the space freed
+and free disk before and after. `devbox status` and
+`devbox-job status --json` show `last_cleanup` (`at`, `removed`,
+`freed_gb`, `reason`, `pending`) next to `free_disk_gb`, `disk_floor_gb` and
+`disk_target_gb`; a low-disk or emergency pass is recorded even when it
+freed nothing. Each slot entry has a `state` (`idle`, `busy`,
+`clean-pending`, `cleaning`), and `trash` and `cleanings` list deletes in
+flight and recent slot cleanings. The dashboard shows cleaning slots in
+the slot strip and the slot timeline. The settings are `devbox.scheduler.settings` in
+`nixos/modules/scheduler.nix`.
+
 ## Cost
 
-- About 10 to 30 USD a month while the VM is off (the data disk, the state
-  storage, the NAT gateway's IP).
-- About 1.2 to 1.6 USD per running hour for the VM.
-- The box deallocates itself after 30 minutes idle, and a stuck job cannot
+- About 56 EUR a month while the VM is off: the 128 GB Premium OS disk
+  (P10, about 18 EUR), the 512 GB Standard SSD data disk (E20, about 35 EUR)
+  and the public IP (about 3.40 EUR). Azure list prices for eastus; the
+  subscription bills in EUR.
+- 1.99 EUR per running hour for the VM (Standard_F32as_v6).
+- The budget (`budget_amount`, 250 EUR a month) covers about 3 hours a day.
+- The box deallocates itself after 5 minutes idle, and a stuck job cannot
   keep it awake past 60 minutes. As a backstop it also deallocates after 12
   hours up, busy or not (`devbox.idleStop.maxUptimeSeconds`). Run
   `devbox down` when you know you are done.

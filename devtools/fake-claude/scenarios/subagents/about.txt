@@ -1,0 +1,1 @@
+A subagent batch: the Task tool starts subagents and they report back.

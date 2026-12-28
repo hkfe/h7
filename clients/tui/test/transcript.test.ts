@@ -3,12 +3,20 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import type { Event } from "../src/protocol"
+import { withView } from "../mock/view"
+import type { Event, ToolKind } from "../src/model"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
-import { cellsOf } from "../src/ui/blend"
-import { outcome, stripAnsi, toolSummary, toolVerb } from "../src/view/tools"
-import { Transcript } from "../src/view/transcript"
+import { cellsOf } from "../src/view/blend"
+import { kindColour, outcome, stripAnsi, toolView } from "../src/view/tools"
+import { Transcript as Bare } from "../src/view/transcript"
+
+/** A transcript fed as h7-server feeds one: tool calls carry their views. */
+class Transcript extends Bare {
+  override apply(event: Event, now?: number) {
+    return super.apply(withView(event, this.cwd), now)
+  }
+}
 
 const strings = (lines: Line[]) => lines.map((l) => plain(l).trimEnd())
 /** Leaders squeezed to `…` so rows read at any width. */
@@ -128,6 +136,87 @@ describe("transcript", () => {
     const rows = texts([{ kind: "user", text }], "", 80, true)
     expect(rows.length).toBe(12)
     expect(rows[11]).toBe(you("row 12"))
+  })
+
+  test("a running tool's output split mid-line across deltas stays one line, and none are counted as dropped", () => {
+    const t = new Transcript()
+    t.apply(bash("1", "cargo test"), 1000)
+    for (const text of ["Compi", "ling a\nCompiling", " b\n", "Running", " tests"]) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+    const tool = (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool
+    expect(tool.live).toEqual(["Compiling a", "Compiling b", "Running tests"])
+    expect(tool.liveCut).toBeUndefined()
+    for (let i = 0; i < 25; i++) t.apply({ kind: "tool_output", id: "1", text: i % 2 ? `${i}\n` : `part ${i} ` }, 1200)
+    // The first two end the open line; then 11 lines and one still open: 15 lines, none dropped.
+    expect(tool.live).toHaveLength(15)
+    expect(tool.live?.[2]).toBe("Running testspart 0 1")
+    expect(tool.liveCut).toBeUndefined()
+  })
+
+  test("a line ended at 64K: the newline that ends it, sent apart, adds no line, and more output starts a new one", () => {
+    const t = new Transcript()
+    t.apply(bash("1", "cat big"), 1000)
+    const long = "x".repeat(64 * 1024)
+    t.apply({ kind: "tool_output", id: "1", text: long }, 1200)
+    t.apply({ kind: "tool_output", id: "1", text: "\n" }, 1200)
+    t.apply({ kind: "tool_output", id: "1", text: "next\n" }, 1200)
+    const tool = (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool
+    expect(tool.live).toEqual([long, "next"])
+    const more = new Transcript()
+    more.apply(bash("1", "cat big"), 1000)
+    more.apply({ kind: "tool_output", id: "1", text: long }, 1200)
+    more.apply({ kind: "tool_output", id: "1", text: "tail\n" }, 1200)
+    const other = (more.items.find((i) => i.kind === "tool") as Extract<(typeof more.items)[number], { kind: "tool" }>).tool
+    expect(other.live).toEqual([long, "tail"])
+  })
+
+  test("a line past 64K breaks at the same places however its parts came", () => {
+    const live = (chunks: string[]) => {
+      const t = new Transcript()
+      t.apply(bash("1", "cat big"), 1000)
+      for (const text of chunks) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+      return (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool.live
+    }
+    const whole = "y".repeat(64 * 1024 + 4)
+    const one = live([whole])
+    expect(one).toEqual(["y".repeat(64 * 1024), "yyyy"])
+    expect(live([whole.slice(0, 64 * 1024), whole.slice(64 * 1024)])).toEqual(one)
+    expect(live([whole.slice(0, 10), whole.slice(10)])).toEqual(one)
+    expect(live([`${whole}\nnext`])).toEqual([...one!, "next"])
+    // A character of two UTF-16 units at the break stays whole, on the next line.
+    const emoji = `${"y".repeat(64 * 1024 - 1)}😀z`
+    const broken = live([emoji])
+    expect(broken).toEqual(["y".repeat(64 * 1024 - 1), "😀z"])
+    expect(live([emoji.slice(0, 64 * 1024 - 1), emoji.slice(64 * 1024 - 1)])).toEqual(broken)
+    expect(live([emoji.slice(0, 10), emoji.slice(10)])).toEqual(broken)
+  })
+
+  test("from a server without output.delta, each tool_output is whole lines", () => {
+    // A new client and an older server: the ACP server sent the whole content each time.
+    const t = new Transcript("", () => false)
+    t.apply(bash("1", "build"), 1000)
+    for (const text of ["working", "working 50%", "a\nb\n"]) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+    const tool = (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool
+    expect(tool.live).toEqual(["working", "working 50%", "a", "b"])
+    // With it, the second goes on with the first.
+    const d = new Transcript("", () => true)
+    d.apply(bash("1", "build"), 1000)
+    for (const text of ["working", " 50%"]) d.apply({ kind: "tool_output", id: "1", text }, 1200)
+    expect((d.items.find((i) => i.kind === "tool") as Extract<(typeof d.items)[number], { kind: "tool" }>).tool.live).toEqual(["working 50%"])
+  })
+
+  test("with output.delta, a lone \\r redraws the open line instead of adding to it", () => {
+    const live = (chunks: string[]) => {
+      const t = new Transcript("", () => true)
+      t.apply(bash("1", "build"), 1000)
+      for (const text of chunks) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+      return (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool.live
+    }
+    expect(live(["working 10%", "\rworking 50%", "\rworking 90%"])).toEqual(["working 90%"])
+    // A return at the end waits for the text that takes the line's place.
+    expect(live(["10%\r", "50%\r", "90%"])).toEqual(["90%"])
+    expect(live(["10%\r", "\n", "done\n"])).toEqual(["10%", "done"])
+    expect(live(["a\r\nb\n"])).toEqual(["a", "b"])
+    expect(live(["start\n10%\r20%\r30%\ndone"])).toEqual(["start", "30%", "done"])
   })
 
   test("a running tool: a spinner in its kind's colour, how long it has run, and the last three lines it printed", () => {
@@ -318,10 +407,10 @@ describe("transcript", () => {
     expect(strings(t.rows(80).lines)).toEqual([" ▸ thought for 4s", "", h7("ok")])
     t.label("th1", "reading argv")
     const folded = t.rows(80).lines
-    expect(strings(folded)[0]).toBe(" ▸ thought for 4s about reading argv")
+    expect(strings(folded)[0]).toBe(" ▸ thought for 4s · reading argv")
     expect(folded[0]!.find((s) => s.text === "▸")?.style?.fg).toBe("think")
     expect(strings(t.rows(80, { expanded: (i) => i === 0 }).lines)).toEqual([
-      " − thought for 4s about reading argv",
+      " − thought for 4s · reading argv",
       "   │ First idea.",
       "   │ Second idea.",
       "",
@@ -331,6 +420,19 @@ describe("transcript", () => {
     expect(texts([{ kind: "thinking", id: "x", text: "", duration_ms: 6000 }])).toEqual([" · thought for 6s"])
     // A stored chat: no time.
     expect(texts([{ kind: "thinking", id: "x", text: "hmm" }])).toEqual([" ▸ thought"])
+  })
+
+  test("a finished thought's line ends in its first words while the setting shows them; a script's label wins", () => {
+    let on = true
+    const t = new Transcript("", () => true, () => false, () => on)
+    t.apply({ kind: "thinking_delta", text: "I need to parse argv" }, 1000)
+    expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([])
+    t.apply({ kind: "thinking", id: "th1", text: "I need to parse argv first. Then the flags.", duration_ms: 2000 }, 3000)
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s · parse argv first")
+    on = false
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s")
+    t.label("th1", "reading argv")
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s · reading argv")
   })
 
   test("a streaming answer shows only what has been revealed, and is not cached", () => {
@@ -351,25 +453,58 @@ describe("transcript", () => {
     expect(lines[lines.length - 1]![1]!.style?.fg).toBe("err")
   })
 
-  test("tools read with their verbs", () => {
-    const title = (name: string, input: unknown) => {
-      const t = toolVerb(name, input, "/w")
-      return `${t.verb} ${t.target}`.trim()
-    }
-    expect(title("Write", { file_path: "/w/a.txt" })).toBe("Write a.txt")
-    expect(title("Glob", { pattern: "**/*.rs" })).toBe("Search **/*.rs")
-    expect(title("WebFetch", { url: "https://x.dev" })).toBe("Fetch https://x.dev")
-    expect(title("Task", { description: "look around" })).toBe("Task look around")
-    expect(title("TodoWrite", { todos: [{ status: "completed" }, { status: "pending" }] })).toBe("Todos 1/2 done")
-    expect(title("AskUserQuestion", { questions: [{ question: "Which one?" }] })).toBe("Asked Which one?")
-    expect(title("NewTool", { n: 1 })).toBe('NewTool {"n":1}')
-    expect(title("mcp__github__get_issue", { n: 1 })).toBe('github:get_issue {"n":1}')
+  test("a notice of several lines shows each on rows of its own", () => {
+    const t = new Transcript()
+    t.apply({ kind: "notice", text: "kept:\nfirst\nsecond", level: "warn" })
+    t.apply({ kind: "notice", text: "one\ntwo", level: "info" })
+    expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([" ! kept:", "   first", "   second", " one", " two"])
   })
 
-  test("long or structured inputs are summarized on one line", () => {
-    expect(toolSummary("Bash", { command: "a\nb" })).toBe("a …")
-    expect(toolSummary("Custom", { x: 1 })).toBe('{"x":1}')
-    expect(toolSummary("Custom", {})).toBe("")
+  // The owner's /plugin in 0.5.0: its help came one notice a line, and a
+  // blank row after each spread it down the whole screen.
+  test("notices of one level in a row sit together, without blank rows", () => {
+    const t = new Transcript()
+    t.apply({ kind: "notice", text: "Options:", level: "info" })
+    t.apply({ kind: "notice", text: "  --ref REF   The branch or tag", level: "info" })
+    t.apply({ kind: "notice", text: "  --force     Replace or remove", level: "info" })
+    t.apply({ kind: "notice", text: "manager is turned off", level: "warn" })
+    t.apply({ kind: "notice", text: "dispatch hit an error", level: "warn" })
+    t.apply({ kind: "text", text: "Hello" })
+    t.apply({ kind: "notice", text: "after", level: "info" })
+    expect(strings(t.rows(80).lines)).toEqual([
+      " Options:",
+      "   --ref REF   The branch or tag",
+      "   --force     Replace or remove",
+      "",
+      " ! manager is turned off",
+      " ! dispatch hit an error",
+      "",
+      " • Hello",
+      "",
+      " after",
+    ])
+  })
+
+  test("a tool reads as the server's view says, coloured by its kind", () => {
+    const t = new Transcript()
+    const view = { kind: "run", verb: "Run", target: "cargo test", summary: "Run cargo test" } as const
+    t.apply({ kind: "tool_call", id: "t1", name: "Bash", input: { command: "cargo test" }, view })
+    t.apply({ kind: "tool_result", id: "t1", output: "ok", is_error: false })
+    const { lines } = t.rows(60)
+    const line = lines.find((l) => plain(l).includes("cargo test"))!
+    expect(plain(line)).toStartWith(" ● Run cargo test")
+    expect(line.find((s) => s.text === "●")?.style?.fg).toBe("run")
+  })
+
+  test("a tool of another kind is coloured as an MCP one", () => {
+    expect(toolView("Odd", { kind: "other", verb: "Odd", target: "", summary: "Odd" })).toEqual({ kind: "other", verb: "Odd", target: "", summary: "Odd" })
+    expect(kindColour("other")).toBe("mcp")
+    expect(kindColour("look")).toBe("look")
+    expect(kindColour("teleport" as ToolKind)).toBe("mcp")
+  })
+
+  test("a tool without a view (an older server) reads as its name", () => {
+    expect(toolView("Bash")).toEqual({ kind: "other", verb: "Bash", target: "", summary: "Bash" })
   })
 
   test("escape sequences are stripped from output", () => {
@@ -584,4 +719,21 @@ describe("markdown tables", () => {
     expect(show(60).length).toBeGreaterThan(0)
     expect(markdownLines("a | b", 40).map((l) => plain(l))).toEqual(["a | b"])
   })
+})
+
+test("a tool's mark changes with each output, past the 20 lines it shows", () => {
+  const t = new Transcript()
+  t.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "watch" } })
+  for (let i = 0; i < 25; i++) t.apply({ kind: "tool_output", id: "1", text: "tick\n" })
+  const before = t.marks()
+  t.apply({ kind: "tool_output", id: "1", text: "tick\n" })
+  expect(t.marks()).not.toEqual(before)
+})
+
+test("a thought's mark changes when it finishes, its text the same", () => {
+  const t = new Transcript()
+  t.apply({ kind: "thinking_delta", text: "an idea" }, 1000)
+  const before = t.marks()
+  t.apply({ kind: "thinking", id: "th1", text: "an idea", duration_ms: 1000 }, 2000)
+  expect(t.marks()).not.toEqual(before)
 })

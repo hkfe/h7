@@ -48,6 +48,21 @@ on:
         type: boolean
         required: false
         default: true
+      artifact-prefix:
+        description: "Put before the artifact names (<prefix>h7-<target>), so two builds in one run do not collide. nightly-branch.yml gives '<tag>-'."
+        type: string
+        required: false
+        default: ""
+      targets:
+        description: "all: every target. pr: x86_64 Linux and Windows only (ci.yml, for an ordinary pull request)."
+        type: string
+        required: false
+        default: all
+      save-cache:
+        description: "Save the build caches (from staging only). nightly-branch.yml turns it off for other branches: a scheduled run's ref is staging whatever it builds."
+        type: boolean
+        required: false
+        default: true
     outputs:
       version:
         description: "The version in the archive names, e.g. 0.2.0"
@@ -67,24 +82,13 @@ jobs:
       matrix:
         # Linux: h7-server is built with cargo zigbuild against glibc 2.28
         # (Debian 10, RHEL 8, Ubuntu 20.04 and newer), not the runner's,
-        # and the smoke test checks that floor.
-        include:
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            server_target: x86_64-unknown-linux-gnu.2.28
-            glibc: "2.28"
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-            server_target: aarch64-unknown-linux-gnu.2.28
-            glibc: "2.28"
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
+        # and the smoke test checks that floor. `targets: pr` builds the
+        # x86_64 Windows and Linux targets; `all` builds those two plus
+        # arm64 Windows, arm64 Linux and both Macs.
+        include: >-
+          ${{ fromJSON(inputs.targets == 'pr' &&
+          '[{"target":"x86_64-pc-windows-msvc","os":"windows-latest"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest","server_target":"x86_64-unknown-linux-gnu.2.28","glibc":"2.28"}]' ||
+          '[{"target":"x86_64-pc-windows-msvc","os":"windows-latest"},{"target":"aarch64-pc-windows-msvc","os":"windows-11-arm"},{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest","server_target":"x86_64-unknown-linux-gnu.2.28","glibc":"2.28"},{"target":"aarch64-unknown-linux-gnu","os":"ubuntu-24.04-arm","server_target":"aarch64-unknown-linux-gnu.2.28","glibc":"2.28"},{"target":"aarch64-apple-darwin","os":"macos-latest"},{"target":"x86_64-apple-darwin","os":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -141,13 +145,19 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: build-${{ matrix.target }}
-          # Saved only from staging (see ci.yml's rust job).
-          save-if: ${{ github.ref == 'refs/heads/staging' }}
+          # Saved only from staging (see ci.yml's rust job), and not when
+          # a caller builds another branch from a staging run (save-cache).
+          # format(): a run by hand has no inputs, and null == false.
+          save-if: ${{ github.ref == 'refs/heads/staging' && format('{0}', inputs.save-cache) != 'false' }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
+          # Pushes only: setup-node saves its npm cache from every run that
+          # misses, and each pull request's copy (about 80 MB a system) is
+          # readable by that pull request alone and evicted the branches'
+          # Rust caches. npm ci without it takes about 20 s more.
+          cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: clients/tui/package-lock.json
 
       - name: cargo zigbuild
@@ -221,7 +231,8 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
           out=package
           mkdir -p "$out/$name"
-          cp "dist/h7$exe" "dist/h7-server$exe" "$out/$name/"
+          cp "dist/h7$exe" "dist/h7-server$exe" "dist/fake-claude$exe" "$out/$name/"
+          cp -R dist/scenarios "$out/$name/scenarios"
           cp -R dist/h7pkg "$out/$name/h7pkg"
           cp -R dist/h7up "$out/$name/h7up"
           cp LICENSE "$out/$name/"
@@ -234,6 +245,9 @@ jobs:
                       next to itself, or at H7_SERVER
           h7pkg/      the plugin install handler (needs Python 3.9+)
           h7up/       the updater behind h7 update (Python 3.9+)
+          fake-claude, scenarios/
+                      a stand-in for Claude with scripted sessions, for
+                      h7 plugin play (a playground for plugin authors)
 
           Keep these together, and put this folder on your PATH.
 
@@ -295,7 +309,7 @@ jobs:
         # A release, a push, the nightly and `preview` pull requests.
         if: inputs.upload != false
         with:
-          name: h7-${{ matrix.target }}
+          name: ${{ inputs.artifact-prefix }}h7-${{ matrix.target }}
           path: package/*
           if-no-files-found: error
           # Already compressed.

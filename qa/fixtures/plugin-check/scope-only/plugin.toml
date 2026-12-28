@@ -1,0 +1,12 @@
+schema = 3
+name = "scope-only"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+input = "^2.0"
+agents = { version = "^2.0", scopes = ["start"] }
+sessions = { version = "^2.0", scopes = ["drive", "bypass"] }
+
+[commands.go]
+description = "Go"

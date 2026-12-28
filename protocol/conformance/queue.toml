@@ -1,0 +1,98 @@
+# Protocol 7: a message sent while a turn runs is queued in the server.
+# Every window sees it in the thread's record, and `session.queue` edits
+# it against its rev (server/h7-server/tests/kept.rs has the restart).
+# Another protocol-7 window hears every change; a protocol-6 client gets
+# no queue, in replies or in pushes.
+name = "queue"
+fake_claude = "approval_allow.jsonl"
+clients = ["a", "b", "old"]
+
+[client.old]
+protocol = 6
+
+[[step]]
+client = "a"
+send = { type = "session.open", cwd = "$WORK" }
+expect = { type = "ok", result = { session = { session_id = "*" } } }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+client = "a"
+send = { type = "session.send", session_id = "$sid", text = "write it" }
+
+[[step]]
+client = "a"
+expect = { type = "event", session_id = "$sid", event = { kind = "approval_needed" } }
+
+# Listed as soon as the send is answered.
+[[step]]
+client = "a"
+send = { type = "session.send", session_id = "$sid", text = "then the docs" }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [{ session_id = "$sid", queued = [{ rev = 1, text = "then the docs" }] }] } }
+save = { qid = "result.sessions.0.queued.0.id" }
+
+[[step]]
+client = "a"
+send = { type = "session.queue", session_id = "$sid", item = "$qid", rev = 1, op = { kind = "edit", text = "then the README" } }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+send = { type = "session.queue", session_id = "$sid", item = "$qid", rev = 1, op = { kind = "withdraw" } }
+expect = { type = "error", code = "bad_request" }
+
+[[step]]
+client = "a"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [{ session_id = "$sid", queued = [{ id = "$qid", rev = 2, text = "then the README" }] }] } }
+
+[[step]]
+client = "old"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [{ session_id = "$sid" }] } }
+expect_absent = ["result.sessions.0.queued"]
+
+# Another window hears the edit.
+[[step]]
+client = "b"
+expect = { type = "sessions_changed", sessions = [{ session_id = "$sid", queued = [{ id = "$qid", rev = 2, text = "then the README" }] }] }
+
+# `get` reads an item whole (a long text is listed by its start).
+[[step]]
+client = "a"
+send = { type = "session.queue", session_id = "$sid", item = "$qid", rev = 2, op = { kind = "get" } }
+expect = { type = "ok", result = { rev = 2, text = "then the README" } }
+
+# The old client opens the thread: its record has no queue.
+[[step]]
+client = "old"
+send = { type = "session.open", session_id = "$sid", cwd = "$WORK" }
+expect = { type = "ok", result = { session = { session_id = "$sid" } } }
+expect_absent = ["result.session.queued"]
+
+[[step]]
+client = "a"
+send = { type = "session.queue", session_id = "$sid", item = "$qid", rev = 2, op = { kind = "edit", text = "then the tests" } }
+expect = { type = "ok" }
+
+[[step]]
+client = "b"
+expect = { type = "sessions_changed", sessions = [{ session_id = "$sid", queued = [{ id = "$qid", rev = 3, text = "then the tests" }] }] }
+
+# Its pushes have none either: the thread it is on, then news. Matched
+# in that order, the news came after it opened the thread, while the
+# queue held a message (an earlier push would have no queue anyway).
+[[step]]
+client = "old"
+expect = { type = "event", session_id = "$sid", event = { kind = "session_updated", session = { session_id = "$sid" } } }
+expect_absent = ["event.session.queued"]
+
+[[step]]
+client = "old"
+expect = { type = "sessions_changed", sessions = [{ session_id = "$sid" }] }
+expect_absent = ["sessions.0.queued"]

@@ -28,7 +28,7 @@ All new files live under `infra/devbox/`, except the CLI, which lives in `tools/
 
 | Path | Purpose |
 |---|---|
-| `infra/devbox/terraform/` | Azure: resource group, VM, VNet with no public IP, persistent data disk, start/stop service principal, the box's managed identity, budget alert. Tailscale: tailnet ACL and the box's auth key. State in a small Azure storage account. |
+| `infra/devbox/terraform/` | Azure: resource group, VM, VNet with an outbound-only public IP, persistent data disk, start/stop service principal, the box's managed identity, budget alert. Tailscale: tailnet ACL and the box's auth key. State in a small Azure storage account. |
 | `infra/devbox/nixos/` | A Nix flake with the box's whole OS: Tailscale, pinned toolchains (Rust from `rust-toolchain.toml`, bun, Python), sccache, the build scheduler, idle auto-stop, disk cleanup. |
 | `infra/devbox/secrets/` | sops files encrypted to the owner's and Bressie10's age keys (and the box's host key where it needs them): start/stop credentials, Tailscale auth key. |
 | `tools/devbox/` | Python CLI: `devbox up`, `status`, `down`, `run <cmd>`, `logs <job>`. Works from Git Bash on Windows and on macOS. |
@@ -38,7 +38,7 @@ All new files live under `infra/devbox/`, except the CLI, which lives in `tools/
 
 - Region: Azure East US (`eastus`), where the quota is approved. VM: `Standard_F32as_v6`, 32 AMD cores with no SMT and 128 GB RAM (Generation 2, NVMe disks only), Linux, NixOS.
 - OS disk is disposable and rebuilt from the flake. A persistent Premium SSD data disk holds the repo mirror, per-slot checkouts and target folders, and the sccache cache.
-- No public IP, no inbound rules. Reachable only over Tailscale, and only by devices the ACL allows (the owner's and Bressie10's).
+- No inbound rules: the box's Standard public IP is for outbound traffic only. Reachable only over Tailscale, and only by devices the ACL allows (the owner's and Bressie10's).
 - NixOS applies its own configuration from the repo (`nixos-rebuild` against the flake). Nobody needs Nix on Windows.
 
 ## How a build travels
@@ -72,7 +72,7 @@ The scheduler's build command is pluggable. The default is stock cargo (the tool
 - **The box does not start** (capacity, quota, credentials): `devbox` gives up after a timeout and says why; `devbox run --fallback-local` falls back to one local slot (2 jobs, live memory check) or tells the agent to push and let CI build. It never falls back to unlimited local builds.
 - **The connection drops:** the job keeps running; the client reattaches to the same job and reads the rest of the output.
 - **Stuck jobs:** killed after a hard limit (60 minutes by default) and reported, so they cannot keep the box awake.
-- **Disk pressure:** the oldest slot target folders are removed and sccache is trimmed to a set size before new jobs are accepted.
+- **Disk pressure:** under a floor, idle slots' target folders are removed, least recently used first, until free disk is back at a higher target; sccache is trimmed to a set size. The scheduler also checks every minute, caps each idle target folder's size, sweeps old `/tmp` entries, and in an emergency removes every idle target folder. Running jobs are never touched (see "Disk and cleanup" in `infra/devbox/README.md`).
 
 ## Cost guards
 

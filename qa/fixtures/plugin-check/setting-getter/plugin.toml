@@ -1,0 +1,45 @@
+schema = 3
+name = "setting-getter"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+settings = "^2.0"
+secrets = "^2.0"
+
+[settings.flag]
+type = "bool"
+default = true
+folder = true
+
+[settings.token]
+type = "string"
+optional = true
+
+[settings.mode]
+type = "enum"
+values = ["a", "b"]
+default = "a"
+
+[settings.quiet]
+type = "bool"
+optional = true
+
+[settings.limit]
+type = "int"
+optional = true
+
+[settings.words]
+type = "list"
+item = "string"
+optional = true
+
+[settings.greet]
+type = "string"
+optional = true
+default = "hi"
+
+[settings.key]
+type = "string"
+optional = true
+secret = true

@@ -1,0 +1,40 @@
+// H7 ProtoWire envelope (spec section 5). One envelope for every message:
+// actor to actor, client to server, server to server.
+//
+// Numbering rules: field numbers are never reused; new fields are optional.
+syntax = "proto3";
+package h7.protowire.v1;
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_CALL = 1;
+  KIND_REPLY = 2;
+  KIND_EVENT = 3;
+  KIND_STREAM_OPEN = 4;
+  KIND_STREAM_CHUNK = 5;
+  KIND_STREAM_CLOSE = 6;
+  KIND_ACK = 7;
+  KIND_BUSY = 8;
+  KIND_CANCEL = 9;
+}
+
+message Envelope {
+  // ProtoWire version.
+  uint32 ver = 1;
+  Kind kind = 2;
+  // 128-bit time-ordered message id, 16 bytes big-endian. Retries reuse it;
+  // receivers dedupe on it.
+  bytes id = 3;
+  // h7:// addresses.
+  string from = 4;
+  string to = 5;
+  // A Biscuit token, or a reference to one already presented on this link.
+  oneof grant {
+    bytes grant_token = 6;
+    uint64 grant_ref = 7;
+  }
+  // Id of the message that caused this one (16 bytes), empty for none.
+  bytes cause = 8;
+  // Protobuf message generated from the schema.
+  bytes payload = 9;
+}

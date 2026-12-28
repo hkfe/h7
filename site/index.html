@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>H7: a full-screen terminal app for Claude Code</title>
-<meta name="description" content="H7 is a full-screen terminal app for Claude Code. It runs the claude CLI you already have behind one server per machine: chats outlive the window, every thread is in one list, approvals show the real command, and plugins are Luau files you can read.">
+<title>H7: a full-screen terminal app for your coding agents</title>
+<meta name="description" content="H7 is a full-screen terminal app for the coding agents you already use, such as Claude Code, Codex, Gemini CLI or OpenCode. It runs the real CLI behind one server per machine: chats outlive the window, every thread is in one list, approvals show the real command, and plugins are Luau files you can read.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
-<link rel="stylesheet" href="/style.css?v=b61a274c52">
+<link rel="stylesheet" href="/style.css?v=1e33595d9b">
 <link rel="stylesheet" href="/landing.css?v=38682f7c19">
 <script src="/site.js?v=452b294fc9" defer></script>
 </head>
@@ -27,25 +27,25 @@
 
   <section class="hero wrap" aria-labelledby="title">
     <p class="label">Preview · MIT · Linux,&nbsp;macOS,&nbsp;Windows</p>
-    <h1 id="title">A full-screen terminal app for Claude Code.</h1>
-    <p class="lede">H7 runs the <code>claude</code> CLI you already have, behind one server per machine.
+    <h1 id="title">A full-screen terminal app for your coding agents.</h1>
+    <p class="lede">H7 runs the agent CLI you already have, such as Claude Code, Codex, Gemini CLI or OpenCode, behind one server per machine.
       Chats keep going when you close the window, every thread is in one list,
-      and when Claude wants to run something you see the command first.</p>
+      and when the agent wants to run something you see the command first.</p>
 
     <section class="install" aria-labelledby="install-title">
       <h2 id="install-title" class="sr-only">Install</h2>
       <div class="cmd">
-        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>staging/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.sh | sh</span></code>
-        <button type="button" class="copy button" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
+        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://<wbr>h7.adam.lol/<wbr><span class="nowrap">install.sh | sh</span></code>
+        <button type="button" class="copy button" data-copy="curl -fsSL https://h7.adam.lol/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
       </div>
       <details class="windows">
         <summary>On Windows, in PowerShell</summary>
         <div class="cmd">
-          <code><span class="prompt" aria-hidden="true">&gt; </span>irm https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>staging/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.ps1 | iex</span></code>
-          <button type="button" class="copy button" data-copy="irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex" aria-label="Copy the install command for Windows" hidden>Copy</button>
+          <code><span class="prompt" aria-hidden="true">&gt; </span>irm https://<wbr>h7.adam.lol/<wbr><span class="nowrap">install.ps1 | iex</span></code>
+          <button type="button" class="copy button" data-copy="irm https://h7.adam.lol/install.ps1 | iex" aria-label="Copy the install command for Windows" hidden>Copy</button>
         </div>
       </details>
-      <p class="note">Needs Claude Code, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
+      <p class="note">Needs at least one agent CLI, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
       <p class="status" role="status" aria-live="polite"></p>
     </section>
 
@@ -66,14 +66,15 @@
   <section class="point wrap" aria-labelledby="p-claude">
     <div class="grid">
       <div class="span-4">
-        <p class="label">~/.claude</p>
-        <h2 id="p-claude">It runs the Claude Code you already have</h2>
+        <p class="label">your agent</p>
+        <h2 id="p-claude">It runs the agent you already have</h2>
       </div>
       <div class="span-8 prose">
-        <p>Underneath, H7 starts the <code>claude</code> CLI you have installed and signed in. Your settings,
+        <p>Underneath, H7 starts the agent CLI you have installed and signed in: Claude Code as it is, or Codex, Gemini CLI, OpenCode or another ACP agent once you turn it on (those are experimental).
+          With Claude Code, your settings,
           <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code>,
           <code>.claude/settings.local.json</code> or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it.</p>
-        <p>It keeps no copy of your chats, unless you let <code>/search</code> index them (<code>/search purge</code> deletes the index). It lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
+        <p>It keeps no copy of your chats, unless you let <code>/search</code> index them (<code>/search purge</code> deletes the index). With Claude Code, it lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
           any Claude Code chat, and Claude Code&rsquo;s <code>/resume</code> sees H7&rsquo;s. There is nothing to migrate,
           and nothing to undo if you stop using it.</p>
         <dl class="commands">
@@ -137,9 +138,11 @@
           and the screensaver, and set the theme. They ship inside <code>h7-server</code>, which copies them to <code>~/.h7/scripts</code> on first run,
           one folder each, for you to edit or delete. The server reloads a file when it changes; a script error shows
           in the chat and never stops H7.</p>
-        <p>More are in the registry (<code>h7 plugin search</code>). A plugin that wants to run programs, ask a model
-          or start sessions says so, and H7 asks you once.</p>
-        <p><a href="/docs/guide/plugins">The plugins guide</a></p>
+        <p>More are in the <a href="https://h7.adam.lol/plugins">plugin library</a>, and in <code>/plugins</code> inside H7.
+          Each plugin lists the services it uses, such as running programs, asking a model or starting sessions, and H7
+          shows that list before you install it.</p>
+        <p><a href="/docs/guide/plugins">The plugins guide</a> · <a href="https://h7.adam.lol/plugins">The plugin library</a> ·
+          <a href="/docs/plugins">Writing plugins</a></p>
       </div>
       <figure class="span-7 code-figure">
 <pre tabindex="0" aria-label="branch() from git/init.luau"><code>local function branch(folder: string): string?

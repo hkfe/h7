@@ -1,0 +1,1 @@
+{"valid": true, "normalized": {"schema": 3, "name": "autotitle", "services.chat.scopes": ["read", "write"], "storage.quota": 262144, "storage.stores.titles.scope": "thread", "storage.stores.titles.version": 2, "storage.stores.titles.record": true}}

@@ -7,43 +7,57 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 
-from . import core, scaffold, templates
+from . import core, scaffold
 
 USAGE = """\
 h7 plugin <command> [options]
 
   search [text]          List registry plugins, or those matching text
   info <name>            Show a plugin's details
-  install <name>...      Install plugins and what they need
-  update [name...]       Update registry plugins (all without names)
+  install <name>...      Install plugins and what they need from the signed
+                         index, checking their signatures; first asks you
+                         to allow what needs your consent (h7-server runs it)
+  update [name...]       Update registry plugins from the signed index (all
+                         without names; h7-server runs it)
+  consent <name>...      Allow what installed plugins ask for that an
+                         install left out (it shows the install prompt)
   remove <name>...       Remove plugins and keep their data by default
                          A removed default plugin stays removed
   list                   List installed plugins
-  reset-defaults [name...]
-                         Bring the default plugins back as H7 ships them
-  new <name>             Create a plugin in a new or empty folder
-  test [path]            Run a plugin's tests (default: current folder)
-  check [path...]        Check plugin folders' manifests without running
-                         them (default: current folder)
+  new <name> [--dir PATH]
+                         Create a plugin in a new or empty folder
+                         (h7-server plugin new runs it)
+  check [path...]        Check plugin folders without running them:
+                         manifest, layout, lint, docs and whether this H7
+                         can start them (default: current folder;
+                         h7-server plugin check runs it)
+  test [path] [-k TEXT]  Run a plugin's tests/*.spec.luau headless, only the
+                         cases whose name contains TEXT with -k (default:
+                         current folder; h7-server plugin test runs it)
   types [path]           Copy H7's Luau definitions into .h7-types/
+  pack [path] [--out DIR] [--json]
+                         Build a plugin's registry tarball, named by its
+                         SHA-256 (the same files give the same hash;
+                         h7-server plugin pack runs it)
+  publish [path] --dry-run [--out DIR]
+                         Write the build and its index.json entry, as the
+                         registry's publish does (h7-server plugin publish)
 
 Options:
-  --registry PATH|URL    Use this registry instead of GitHub's
+  --registry PATH|URL    Use this registry instead of the default one (for
+                         install and update: a mirror of the signed index)
   --ref REF              The h7 branch or tag to read the registry from
-  --force                Replace or remove plugins even if you edited them
+                         (search and info)
+  --force                Remove plugins even if you edited them
+  --yes                  With install and update, allow what they ask for
+                         without asking
   --purge                With remove, delete plugin data even if you already
                          removed the plugin. If H7 is running, it deletes
                          the data on its next read or write.
   --dev                  Reserved (no effect in this version)
-
-Options for new:
-  --template minimal|ui|hook
-                         Start with a command (default), a list or a hook
-                         (for h7.http, declare hosts under [permissions] network)
-  --dir PATH             Create the plugin under PATH (default: current folder)
-  --editor vscode        Configure luau-lsp for VS Code
 """
 
 
@@ -54,17 +68,24 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--registry")
     p.add_argument("--ref")
     p.add_argument("--force", action="store_true")
+    p.add_argument("-y", "--yes", action="store_true")
     p.add_argument("--purge", action="store_true")
-    p.add_argument("--template", choices=templates.TEMPLATES, default="minimal")
-    p.add_argument("--dir", default=".")
-    p.add_argument("--editor", choices=["vscode"])
+    p.add_argument("--with", dest="features")
+    p.add_argument("--dir")
+    p.add_argument("--fix", action="store_true")
+    p.add_argument("--no-fetch", dest="no_fetch", action="store_true")
     p.add_argument("--dev", action="store_true")
+    p.add_argument("--update", action="store_true")
+    p.add_argument("-k", dest="pattern")
     p.add_argument("-h", "--help", action="store_true")
     return p
 
 
-def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[str]]:
-    """Runs a command; returns its exit code and output lines."""
+def run(
+    argv: list[str], env: dict[str, str] | None = None, interactive: bool = False
+) -> tuple[int, list[str]]:
+    """Runs a command; returns its exit code and output lines.
+    ``interactive``: there is a terminal to ask the user in."""
     env = dict(os.environ) if env is None else env
     try:
         # Options may come anywhere: `remove --purge name` as `remove name --purge`.
@@ -78,6 +99,9 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
     # argparse accepts long option prefixes. Deletion needs an explicit opt-in.
     if args.purge and "--purge" not in argv:
         return 2, ["spell out --purge to delete plugin data"]
+    if args.yes and args.command not in ("install", "update", "consent"):
+        return 2, ["--yes is only for h7 plugin install, update and consent"]
+    args.interactive = interactive
     try:
         if args.command in WRITES:
             with core.exclusive(core.h7_home(env)):
@@ -97,25 +121,50 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
     """Runs one command; what the registry has to say (such as which ref it
     read) comes first."""
     # Local projects don't depend on the installed plugins or their lockfile.
+    server = env.get("H7_SERVER")
+    if args.command == "consent":
+        if not args.names:
+            return 2, ["usage: h7 plugin consent <name>... [--yes]"]
+        return consent(server, args.names, args.yes, env)
     if args.command == "new":
-        if len(args.names) != 1:
-            return 2, [
-                "usage: h7 plugin new <name> [--template minimal|ui|hook] [--dir PATH] [--editor vscode]"
-            ]
-        folder = scaffold.new(args.names[0], args.dir, args.template, args.editor)
-        return 0, [f"created {folder}"]
+        if len(args.names) != 1 or args.fix:
+            return 2, ["usage: h7 plugin new <name> [--dir PATH]"]
+        if args.features is not None:
+            # H7 0.6's new writes one starting plugin (a command and a notice).
+            return 2, ["h7 plugin new has no --with in H7 0.6: it writes one starting plugin"]
+        forward = ["plugin", "new", *args.names]
+        if args.dir is not None:
+            forward += ["--dir", args.dir]
+        return scaffold.run_server(server, "new", forward)
     if args.command == "check":
-        options = args.dir != "." or args.editor or args.template != "minimal"
-        if options:
+        if args.dir is not None or args.features is not None:
             return 2, ["usage: h7 plugin check [path...]"]
-        return scaffold.run_server(env.get("H7_SERVER"), "check", args.names or ["."])
-    if args.command in ("test", "types"):
-        options = args.dir != "." or args.editor or args.template != "minimal"
+        if args.fix or args.no_fetch:
+            # The Luau tool stages (and their fixes) are not in H7 0.6.
+            return 2, ["--fix and --no-fetch are not in H7 0.6: h7 plugin check runs no Luau tools"]
+        paths = scaffold.as_paths(args.names or ["."])
+        return scaffold.run_server(server, "check", ["plugin", "check", *paths])
+    if args.command == "test":
+        options = args.dir is not None or args.features is not None or args.fix or args.no_fetch
         if len(args.names) > 1 or options:
-            return 2, [f"usage: h7 plugin {args.command} [path]"]
+            return 2, ["usage: h7 plugin test [path] [-k TEXT]"]
+        if args.update:
+            return 2, ["--update is not in H7 0.6: plugin specs have no snapshots"]
+        forward = ["plugin", "test", *scaffold.as_paths(args.names or ["."])]
+        if args.pattern is not None:
+            forward += ["-k", args.pattern]
+        return scaffold.run_server(server, "test", forward)
+    if args.command in scaffold.NOT_IN_06:
+        return 1, [f"error: h7 plugin {args.command} is not in H7 0.6: {scaffold.NOT_IN_06[args.command]}"]
+    if args.no_fetch and args.command != "check":
+        return 2, ["--no-fetch is only for h7 plugin check"]
+    if (args.update or args.pattern is not None) and args.command != "test":
+        return 2, ["--update and -k are only for h7 plugin test"]
+    if args.command == "types":
+        options = args.dir is not None or args.features is not None or args.fix
+        if len(args.names) > 1 or options:
+            return 2, ["usage: h7 plugin types [path]"]
         path = args.names[0] if args.names else "."
-        if args.command == "test":
-            return scaffold.run_tests(env.get("H7_SERVER"), path)
         target = scaffold.copy_types(core.h7_home(env), path)
         return 0, [f"copied {target}"]
 
@@ -127,11 +176,11 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
             located.append(core.Registry.locate(home.path, args.registry, args.ref, env))
         return located[0]
 
-    code, lines = command(args, home, registry, env.get("H7_VERSION"), env.get("H7_SERVER"))
+    code, lines = command(args, home, registry, env.get("H7_VERSION"), env.get("H7_SERVER"), env)
     return code, (located[0].notes if located else []) + lines
 
 
-def command(args, home: core.Home, registry, version, server) -> tuple[int, list[str]]:
+def command(args, home: core.Home, registry, version, server, env=None) -> tuple[int, list[str]]:
     command, names = args.command, args.names
     try:
         if command == "search":
@@ -146,19 +195,33 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
             if not names:
                 return 2, ["usage: h7 plugin install <name>..."]
             lines = core.install(
-                names, registry(), home, force=args.force, h7_version=version, server=server
+                names,
+                registry(),
+                home,
+                force=args.force,
+                h7_version=version,
+                server=server,
+                ask=getattr(args, "interactive", False),
+                yes=args.yes,
             )
             return 0, lines or ["nothing to do: already installed"]
         if command == "update":
             return 0, core.update(
-                names, registry(), home, force=args.force, h7_version=version, server=server
+                names,
+                registry(),
+                home,
+                force=args.force,
+                h7_version=version,
+                server=server,
+                ask=getattr(args, "interactive", False),
+                yes=args.yes,
             )
         if command == "remove":
             if not names:
                 return 2, ["usage: h7 plugin remove <name>... [--purge]"]
             return 0, core.remove(names, home, force=args.force, purge=args.purge)
         if command == "list":
-            return 0, core.listing(home)
+            return 0, core.listing(home, env)
         if command == "reset-defaults":
             return 0, core.reset_defaults(names, server, force=args.force, home=home.path)
     except core.Failure as e:
@@ -166,6 +229,19 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
     except OSError as e:
         return 1, [f"error: {e}"]
     return 2, [f"unknown command: {command}", "", USAGE.rstrip()]
+
+
+def consent(server: str | None, names: list[str], yes: bool, env: dict[str, str]) -> tuple[int, list[str]]:
+    """``h7 plugin consent``: ``h7-server plugin consent``, on this
+    terminal (it asks y/N)."""
+    if not server or not os.path.exists(server):
+        return 1, ["error: h7 plugin consent needs H7_SERVER set to the h7-server executable"]
+    done = subprocess.run(
+        [server, "plugin", "consent", *(["--yes"] if yes else []), *names],
+        env={**env, "H7_HOME": str(core.h7_home(env))},
+        creationflags=core.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+    return done.returncode, []
 
 
 def run_json(stdin, stdout, env: dict[str, str] | None = None) -> int:
@@ -205,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    code, lines = run(argv)
+    code, lines = run(argv, interactive=sys.stdin.isatty())
     out = sys.stderr if code else sys.stdout
     for line in lines:
         print(line, file=out)

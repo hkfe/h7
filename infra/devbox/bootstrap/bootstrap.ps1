@@ -479,7 +479,6 @@ $variables = [ordered]@{
   TFSTATE_CONTAINER           = $StateContainer
   TFSTATE_KEY                 = $StateKey
   DEVBOX_TAILSCALE_TAILNET    = $TailscaleTailnet
-  DEVBOX_TAILSCALE_USERS      = (ConvertTo-Json -Compress -InputObject @($TailscaleUsers))
   DEVBOX_ADMIN_SSH_PUBLIC_KEY = $adminSshPublicKey
 }
 foreach ($name in $variables.Keys) {
@@ -489,6 +488,10 @@ foreach ($name in $variables.Keys) {
 
 # ---------------------------------------------------------------------------
 Write-Step 'GitHub secrets'
+# The logins are a secret, not a variable, because some are email addresses
+# and Actions prints step env in the public log; secrets are masked there.
+Set-GhValue -Kind secret -Name 'DEVBOX_TAILSCALE_USERS' -Value (ConvertTo-Json -Compress -InputObject @($TailscaleUsers))
+Write-Done 'DEVBOX_TAILSCALE_USERS (repository secret)'
 Set-GhValue -Kind secret -Name 'DEVBOX_BUDGET_ALERT_EMAILS' -Value (ConvertTo-Json -Compress -InputObject @($BudgetAlertEmails))
 Write-Done 'DEVBOX_BUDGET_ALERT_EMAILS (repository secret)'
 

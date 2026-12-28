@@ -8,9 +8,11 @@ import os
 import re
 import secrets
 import signal
+import stat
 import subprocess
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .config import BACKENDS, MIRROR_URL
 
@@ -94,11 +96,60 @@ def base_rev(base):
     return base[len("origin/"):] if base.startswith("origin/") else base
 
 
+def mirror_create_steps(paths):
+    return [["git", "clone", "--mirror", "--quiet", MIRROR_URL, str(paths.mirror)]]
+
+
 def mirror_steps(paths):
-    mirror = str(paths.mirror)
     if not paths.mirror.exists():
-        return [["git", "clone", "--mirror", "--quiet", MIRROR_URL, mirror]]
-    return [["git", "-C", mirror, "fetch", "--quiet", "--prune", "origin"]]
+        return mirror_create_steps(paths)
+    return [["git", "-C", str(paths.mirror), "fetch", "--quiet", "--prune", "origin"]]
+
+
+STALE_LOCK_SECS = 5 * 60
+
+# What git prints when a repository, not the network or the request, is
+# broken: empty or truncated objects and refs, a bad index, stale locks.
+_CORRUPT = re.compile(
+    r"is empty|bad object|corrupt|badRefContent|reference broken|invalid index-pack output"
+    r"|unable to read|loose object|inflate|bad index file|index file smaller"
+    r"|not a git repository|did not send all necessary objects|\.lock': File exists",
+    re.IGNORECASE,
+)
+
+
+def looks_corrupt(output):
+    return bool(_CORRUPT.search(output or ""))
+
+
+def heal_git_dir(git_dir, now=None, lock_age=STALE_LOCK_SECS):
+    """Removes what a crash mid-write leaves in a git dir: empty files under
+    objects/ and refs/ (an empty loose object or ref file is never valid),
+    and *.lock files older than lock_age seconds, there or at the top.
+    Returns the removed paths."""
+    git_dir = Path(git_dir)
+    now = time.time() if now is None else now
+    candidates = [p for p in git_dir.glob("*.lock")]
+    for sub in ("objects", "refs"):
+        top = git_dir / sub
+        if top.is_dir():
+            candidates.extend(top.rglob("*"))
+    removed = []
+    for path in candidates:
+        try:
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if path.suffix == ".lock":
+                broken = now - st.st_mtime > lock_age
+            else:
+                broken = st.st_size == 0
+            if broken:
+                path.unlink()
+                removed.append(path)
+        except OSError:
+            continue
+    return removed
 
 
 def slot_steps(paths, slot, job_dir, base, bundle, patch):

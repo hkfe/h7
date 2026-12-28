@@ -1,0 +1,8 @@
+{
+  "problems": [
+    "error h7/store_migration @storage.stores.titles.version",
+    "error h7/store_migration src/init.luau:5",
+    "error h7/store_migration src/init.luau:6",
+    "error h7/store_undeclared src/init.luau:7"
+  ]
+}

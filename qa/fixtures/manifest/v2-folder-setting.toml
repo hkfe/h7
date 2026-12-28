@@ -1,0 +1,10 @@
+schema = 2
+name = "demo"
+version = "0.1.0"
+description = "d"
+[h7]
+api = "^1"
+[settings.a]
+type = "bool"
+default = true
+folder = true

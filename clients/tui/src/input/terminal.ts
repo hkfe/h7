@@ -26,6 +26,7 @@ export function fromTerminal(event: KeyEvent): Key {
   if (event.name === "linefeed") return char("\n")
   const name = NAMES[event.name]
   if (name) return { name, ...mods }
+  if (/^f([1-9]|1[0-2])$/.test(event.name)) return { name: event.name as KeyName, ...mods }
   if (event.name === "space") return char(" ", mods)
   if (!event.ctrl && !event.meta && [...event.sequence].length === 1 && !/\p{Cc}/u.test(event.sequence)) {
     return char(event.sequence, mods)

@@ -142,14 +142,16 @@ pkgs.testers.runNixOSTest {
         box.succeed(as_builder("sh -c 'mkdir /srv/devbox/scratch && rmdir /srv/devbox/scratch'"))
 
     with subtest("toolchains are on builder's PATH"):
-        for tool in ["git", "sccache", "bun", "python3.12", "rustup", "cargo", "cc"]:
+        for tool in ["git", "sccache", "bun", "python3.12", "rustup", "cargo", "cc", "Xvfb", "xvfb-run", "xdotool"]:
             box.succeed(as_builder(f"sh -c 'command -v {tool}'"))
 
     with subtest("the scheduler config has exactly the shared keys"):
         cfg = json.loads(box.succeed("cat /etc/devbox/scheduler.json"))
         assert set(cfg) == {
             "slots", "jobs_per_slot", "mem_floor_gb", "timeout_secs",
-            "sccache_max_gb", "disk_floor_gb", "backend",
+            "sccache_max_gb", "disk_floor_gb", "disk_target_gb",
+            "slot_target_max_gb", "size_check_secs", "maintenance_secs",
+            "tmp_max_age_hours", "backend",
         }, cfg
         assert cfg["slots"] == 2 and cfg["backend"] == "cargo", cfg
 
@@ -171,6 +173,15 @@ pkgs.testers.runNixOSTest {
         assert "builder" in out.splitlines(), out
         code, out = box.execute(as_builder("devbox-job run --base main -- sh -c 'exit 3'"))
         assert code == 3, (code, out)
+
+    with subtest("a job finds the libraries Tauri links"):
+        for lib in ["webkit2gtk-4.1", "gtk+-3.0", "libsoup-3.0", "librsvg-2.0"]:
+            box.succeed(as_builder(f"devbox-job run --base main -- pkg-config --exists --print-errors {lib}"))
+        # pkg-config finding them is not enough: the linker must too.
+        box.succeed(as_builder(
+            "devbox-job run --base main -- sh -c "
+            "'echo \"int main(void) { return 0; }\" | cc -x c - -o \"$(mktemp)\" $(pkg-config --libs webkit2gtk-4.1 gtk+-3.0)'"
+        ))
 
     with subtest("first boot without user data: a key on the data disk, secrets locked"):
         box.wait_for_unit("devbox-identity.service")

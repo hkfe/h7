@@ -1,0 +1,12 @@
+name = "Exec"
+key = "exec"
+version = "2.0.0"
+stability = "stable"
+set = "capability"
+sensitivity = "powerful"
+plain = "Runs these programs on your computer: {programs}"
+primitive = "h7.run in server/h7-lua/src/api.rs + h7-server job.rs (exists)"
+
+[params.programs]
+type = "programs"
+required = true

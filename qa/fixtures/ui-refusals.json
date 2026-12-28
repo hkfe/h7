@@ -1,0 +1,49 @@
+{
+  "about": "UI calls and what H7 says to each. h7-server's views.rs tests run every case on the real UI table; h7-lua's harness_ui.rs runs them on the H7Test mock. Both must give the same answer. A case runs as Luau with UI (the service) and S (a session, { Id = \"s1\" }) in scope. error is what the call raises (the whole message after the code), or null when the call is taken: the real host, with no server behind it, may then say h7/unavailable.",
+  "cases": [
+    { "name": "segment takes a table", "code": "UI:Segment(\"x\")", "error": "h7/bad_argument: UI:Segment takes a table: UI:Segment({ Id = \"x\", Bar = \"status\", Render = ... })" },
+    { "name": "segment needs an Id", "code": "UI:Segment({ Bar = \"status\", Render = function() end })", "error": "h7/bad_argument: SegmentSpec.Id: error converting Lua nil to String (expected string or number)" },
+    { "name": "segment needs a Bar", "code": "UI:Segment({ Id = \"a\", Render = function() end })", "error": "h7/bad_argument: SegmentSpec.Bar: error converting Lua nil to String (expected string or number)" },
+    { "name": "segment Order is a number", "code": "UI:Segment({ Id = \"a\", Bar = \"status\", Order = true, Render = function() end })", "error": "h7/bad_argument: SegmentSpec.Order: error converting Lua boolean to f64 (expected number or string coercible to number)" },
+    { "name": "segment Bar is a bar", "code": "UI:Segment({ Id = \"a\", Bar = \"side\", Render = function() end })", "error": "h7/bad_argument: Bar \"side\" is one of top, status, composer.left, composer.right, winbar" },
+    { "name": "segment on a bar", "code": "UI:Segment({ Id = \"a\", Bar = \"composer.right\", Order = 2, Render = function() end })", "error": null },
+
+    { "name": "decorate takes a table", "code": "UI:Decorate(7)", "error": "h7/bad_argument: UI:Decorate takes a table: UI:Decorate({ Id = \"x\", Rows = \"tool\", Place = \"below\", Render = ... })" },
+    { "name": "decoration Id is not empty", "code": "UI:Decorate({ Id = \"\", Rows = \"tool\", Place = \"below\", Render = function() end })", "error": "h7/bad_argument: DecorationSpec.Id \"\" cannot name a view" },
+    { "name": "decoration Id has no slash", "code": "UI:Decorate({ Id = \"a/b\", Rows = \"tool\", Place = \"below\", Render = function() end })", "error": "h7/bad_argument: DecorationSpec.Id \"a/b\" cannot name a view" },
+    { "name": "decoration Id has no bar", "code": "UI:Decorate({ Id = \"a|b\", Rows = \"tool\", Place = \"below\", Render = function() end })", "error": "h7/bad_argument: DecorationSpec.Id \"a|b\" cannot name a view" },
+    { "name": "decoration Id is at most 64", "code": "UI:Decorate({ Id = string.rep(\"a\", 65), Rows = \"tool\", Place = \"below\", Render = function() end })", "error": "h7/bad_argument: DecorationSpec.Id \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" cannot name a view" },
+    { "name": "decoration Rows is a kind or a list", "code": "UI:Decorate({ Id = \"d\", Rows = 3, Place = \"below\", Render = function() end })", "error": "h7/bad_argument: DecorationSpec.Rows is a row kind or a list of them" },
+    { "name": "decoration needs a Place", "code": "UI:Decorate({ Id = \"d\", Rows = \"tool\", Render = function() end })", "error": "h7/bad_argument: DecorationSpec.Place: error converting Lua nil to String (expected string or number)" },
+    { "name": "decoration Place is a place", "code": "UI:Decorate({ Id = \"d\", Rows = \"tool\", Place = \"above\", Render = function() end })", "error": "h7/bad_argument: place \"above\" is not one of replace, below, label, gutter" },
+    { "name": "decoration is on some row", "code": "UI:Decorate({ Id = \"d\", Rows = {}, Place = \"below\", Render = function() end })", "error": "h7/bad_argument: it is on no kind of row" },
+    { "name": "decoration not on custom rows", "code": "UI:Decorate({ Id = \"d\", Rows = \"custom\", Place = \"below\", Render = function() end })", "error": "h7/bad_argument: decorations on custom rows are not drawn yet" },
+    { "name": "decoration not on batches", "code": "UI:Decorate({ Id = \"d\", Rows = { \"tool\", \"batch\" }, Place = \"below\", Render = function() end })", "error": "h7/bad_argument: folded batches are the client's: decorate their tool rows" },
+    { "name": "decoration row kind is known", "code": "UI:Decorate({ Id = \"d\", Rows = \"image\", Place = \"below\", Render = function() end })", "error": "h7/bad_argument: row kind \"image\" is not one of user, assistant, thinking, tool, notice, custom" },
+    { "name": "decoration tool kind is known", "code": "UI:Decorate({ Id = \"d\", Rows = \"tool\", ToolKinds = { \"run\", \"bash\" }, Place = \"below\", Render = function() end })", "error": "h7/bad_argument: tool kind \"bash\" is not one of run, look, edit, create, web, agent, plan, mcp, other" },
+    { "name": "decoration on tool rows", "code": "UI:Decorate({ Id = \"d\", Rows = { \"tool\", \"thinking\" }, ToolKinds = { \"run\" }, Place = \"gutter\", Render = function() end })", "error": null },
+
+    { "name": "custom row needs a session", "code": "UI:InsertRow(nil, { Id = \"r\", Render = function() end })", "error": "h7/bad_argument: UI:InsertRow takes a Session" },
+    { "name": "custom row session has an Id", "code": "UI:InsertRow({}, { Id = \"r\", Render = function() end })", "error": "h7/bad_argument: UI:InsertRow takes a Session" },
+    { "name": "custom row takes a table", "code": "UI:InsertRow(S, 5)", "error": "h7/bad_argument: UI:InsertRow takes a table: UI:InsertRow(session, { Id = \"x\", Render = ... })" },
+    { "name": "custom row Id names a view", "code": "UI:InsertRow(S, { Id = \"a#b\", Render = function() end })", "error": "h7/bad_argument: CustomRowSpec.Id \"a#b\" cannot name a view" },
+    { "name": "custom row needs Render", "code": "UI:InsertRow(S, { Id = \"r\" })", "error": "h7/bad_argument: CustomRowSpec.Render: error converting Lua nil to function" },
+    { "name": "custom row After is a string", "code": "UI:InsertRow(S, { Id = \"r\", After = {}, Render = function() end })", "error": "h7/bad_argument: CustomRowSpec.After: error converting Lua table to String (expected string or number)" },
+    { "name": "custom row", "code": "UI:InsertRow(S, { Id = \"r\", After = \"u1\", Render = function() end })", "error": null },
+
+    { "name": "toast level is known", "code": "UI:Toast(nil, \"hi\", \"loud\")", "error": "h7/bad_argument: UI:Toast's level is \"info\", \"warn\" or \"error\", not \"loud\"" },
+    { "name": "notice needs a session", "code": "UI:Notice(nil, \"hi\")", "error": "h7/bad_argument: UI:Notice takes a Session" },
+    { "name": "notice level is known", "code": "UI:Notice(S, \"hi\", \"debug\")", "error": "h7/bad_argument: UI:Notice's level is \"info\", \"warn\" or \"error\", not \"debug\"" },
+    { "name": "notice", "code": "UI:Notice(S, \"hi\", \"warn\")", "error": null },
+
+    { "name": "float takes a table", "code": "UI:Float(nil)", "error": "h7/bad_argument: UI:Float takes a table: UI:Float({ Id = \"x\", Render = ... })" },
+    { "name": "float Id names a view", "code": "UI:Float({ Id = \"\", Render = function() end })", "error": "h7/bad_argument: FloatSpec.Id \"\" cannot name a view" },
+    { "name": "float Width is a number", "code": "UI:Float({ Id = \"f\", Width = \"wide\", Render = function() end })", "error": "h7/bad_argument: FloatSpec.Width: error converting Lua string to u32 (expected number or string coercible to number)" },
+    { "name": "float", "code": "UI:Float({ Id = \"f\", Width = 40, Render = function() end })", "error": null },
+    { "name": "screen Id names a view", "code": "UI:Screen({ Id = \"a/b\", Render = function() end })", "error": "h7/bad_argument: ScreenSpec.Id \"a/b\" cannot name a view" },
+    { "name": "split Id names a view", "code": "UI:Split({ Id = \"#\", Side = \"right\", Size = 40, Render = function() end })", "error": "h7/bad_argument: SplitSpec.Id \"#\" cannot name a view" },
+    { "name": "split Side is a side", "code": "UI:Split({ Id = \"p\", Side = \"top\", Size = 40, Render = function() end })", "error": "h7/bad_argument: SplitSpec.Side is \"left\", \"right\" or \"bottom\", not \"top\"" },
+    { "name": "split Size is above 0", "code": "UI:Split({ Id = \"p\", Side = \"left\", Size = 0, Render = function() end })", "error": "h7/bad_argument: SplitSpec.Size is a number of columns, or a fraction below 1, not 0" },
+    { "name": "split", "code": "UI:Split({ Id = \"p\", Side = \"bottom\", Size = 0.3, Render = function() end })", "error": null }
+  ]
+}

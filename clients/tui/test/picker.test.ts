@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 
-import type { Chat, PickOption } from "../src/protocol"
+import type { Chat, PickOption } from "../src/model"
 import { Picker, ago, chatPicker } from "../src/state/picker"
 import { Questions } from "../src/state/questions"
 import { box } from "../src/ui/box"
 import { questionBox } from "../src/ui/cards"
-import { pickerBox } from "../src/ui/picker"
+import { pickerBox, sameFolder } from "../src/ui/picker"
 import { plain, span, width } from "../src/view/text"
 
 const chat = (id: string, title: string): Chat => ({ id, title, cwd: "/work/demo", updated_at: Date.now(), pinned: false })
@@ -93,19 +93,52 @@ test("a cut question has no Other", () => {
   expect(q.answers).toEqual({ "Where?": "here" })
 })
 
-test("a consent question too wide for the border is shown in full at 80 columns", () => {
-  const title =
-    "Let the evil plugin start Claude sessions in the background with your Claude account? They may run any tool without asking you."
-  const options: PickOption[] = [{ label: "Allow", description: "it may start them from now on" }, { label: "Don't allow" }]
-  const state = { kind: "pick" as const, uiId: "u1", title, picker: new Picker(options, () => true) }
-  const rows = pickerBox(state, "/work", 80).map((row) => plain(row))
-  expect(rows.every((row) => width(row) === 80)).toBe(true)
-  const body = rows
-    .slice(1, -1)
-    .map((row) => row.slice(2, -2).trim())
-    .join(" ")
-  expect(body).toContain(title)
-  expect(body.indexOf(title)).toBeLessThan(body.indexOf("1. Allow"))
+test.if(process.platform === "win32")("the chats in the shown folder are under one `(here)` heading, however each spells it", () => {
+  const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
+  const chats = [at("C:\\code\\repo.worktrees\\feat-x"), at("C:\\code\\repo.worktrees\\feat-x\\"), at("C:\\code\\feat-y")]
+  const state = { kind: "chats" as const, picker: chatPicker(chats) }
+  for (const cwd of ["C:/code/repo.worktrees/feat-x", "C:\\code\\.\\repo.worktrees\\..\\repo.worktrees\\feat-x"]) {
+    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row).slice(2, -2).replace(/^❯/, "").trim())
+    expect(rows.slice(1, 6).map((r) => r.replace(/\s{2,}.*$/, ""))).toEqual(["C:/code/repo.worktrees/feat-x (here)", "C:\\code\\repo.worktrees\\feat-x", "C:\\code\\repo.worktrees\\feat-x\\", "C:/code/feat-y", "C:\\code\\feat-y"])
+  }
+})
+
+// The server ranks a window folder's chats first with `.` and `..` tidied away: they are `here` too.
+test.if(process.platform !== "win32")("the chats in the shown folder are under one `(here)` heading, with `.` and `..` in its spelling", () => {
+  const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
+  const chats = [at("/code/work"), at("/code/work/"), at("/code/other")]
+  const state = { kind: "chats" as const, picker: chatPicker(chats) }
+  for (const cwd of ["/code/work", "/code/./work/../work"]) {
+    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row).slice(2, -2).replace(/^❯/, "").trim())
+    expect(rows.slice(1, 6).map((r) => r.replace(/\s{2,}.*$/, ""))).toEqual(["/code/work (here)", "/code/work", "/code/work/", "/code/other", "/code/other"])
+  }
+})
+
+test("folders are the same as each system spells them", () => {
+  expect(sameFolder("C:\\code\\repo\\", "c:/code/repo", "win32")).toBe(true)
+  expect(sameFolder("C:\\", "c:/", "win32")).toBe(true)
+  // A share is not a folder on the current drive.
+  expect(sameFolder("\\\\host\\share\\repo", "//HOST/share/repo/", "win32")).toBe(true)
+  expect(sameFolder("\\\\host\\share\\repo", "\\host\\share\\repo", "win32")).toBe(false)
+  expect(sameFolder("/work/a/", "/work/a", "linux")).toBe(true)
+  // `.` and `..` go, as the server tidies a folder; `..` at the root stays there.
+  expect(sameFolder("/work/../work", "/work", "linux")).toBe(true)
+  expect(sameFolder("/work/./a/b/..", "/work/a", "darwin")).toBe(true)
+  expect(sameFolder("/..", "/", "linux")).toBe(true)
+  expect(sameFolder("C:\\work\\..\\work\\.", "c:/work", "win32")).toBe(true)
+  expect(sameFolder("C:\\..", "C:\\", "win32")).toBe(true)
+  expect(sameFolder("\\\\host\\share\\x\\..\\repo", "//host/share/repo", "win32")).toBe(true)
+  expect(sameFolder("../a", "a", "linux")).toBe(false)
+  expect(sameFolder("/work/a/..", "/work/b/..", "linux")).toBe(true)
+  // On Unix a backslash is part of a name, case counts, and `/` is a folder.
+  expect(sameFolder("/work/a\\b", "/work/a/b", "linux")).toBe(false)
+  expect(sameFolder("/Work/a", "/work/a", "linux")).toBe(false)
+  expect(sameFolder("/", "", "linux")).toBe(false)
+  expect(sameFolder("/", "/", "linux")).toBe(true)
+  expect(sameFolder("", "", "linux")).toBe(false)
+  // macOS: `/` separates, and case does not count.
+  expect(sameFolder("/Users/Me/Repo/", "/users/me/repo", "darwin")).toBe(true)
+  expect(sameFolder("/work/a\\b", "/work/a/b", "darwin")).toBe(false)
 })
 
 test("a box title wider than the border is cut, not dropped", () => {
@@ -178,4 +211,10 @@ test("a multi-select answer typed into Other keeps the ticked options", () => {
   for (const c of "D") q.type(c)
   expect(q.type("enter")).toBe("submit")
   expect(q.answers).toEqual({ "Which?": "A, C, D" })
+})
+
+test("the picker groups chats by folder, the window's folder first, each other folder where its first chat is", () => {
+  const at = (id: string, cwd: string): Chat => ({ id, title: id, cwd, updated_at: 0, pinned: false })
+  const chats = [at("a", "/x"), at("b", "/here"), at("c", "/y"), at("d", "/x"), at("e", "/here")]
+  expect(chatPicker(chats, "/here").items.map((c) => c.id)).toEqual(["b", "e", "a", "d", "c"])
 })

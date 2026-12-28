@@ -1,0 +1,7 @@
+schema = 3
+name = "service-undeclared"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+log = "^2.0"

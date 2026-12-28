@@ -1,0 +1,4 @@
+schema = 3
+name = "layout-no-tests"
+version = "0.1.0"
+description = "A check fixture"

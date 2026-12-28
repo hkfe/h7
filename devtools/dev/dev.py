@@ -25,7 +25,7 @@ What it does:
     ``Cargo.lock`` rebuilds the server. A failed build keeps the old
     server. A good one replaces it, but only once no turn runs and no
     approval waits (it polls; ``dev.py stop`` then a new run forces it);
-  - a change to a default plugin in ``plugin-registry/`` is copied into the
+  - a change to a default plugin in ``plugins/`` is copied into the
     dev home's ``scripts/``, and the server reloads it by itself. An edited
     default asks for its permissions again, as any edited plugin does.
 - What it does goes to ``<home>/dev.log`` (``dev.py logs -f``), not to the
@@ -58,9 +58,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 
-#: What a change rebuilds the server for.
-SERVER_SOURCES = ("protocol", "server")
-SERVER_FILES = ("Cargo.toml", "Cargo.lock")
+#: What a change rebuilds the server for (the toolchain files are embedded).
+SERVER_SOURCES = ("protocol", "server", "tools/plugin-toolchain")
+SERVER_FILES = ("Cargo.toml", "Cargo.lock", "tools/plugin-toolchain.toml")
 
 #: How often the watcher looks, and how long a change must settle.
 POLL = 1.0
@@ -656,7 +656,7 @@ def snapshot(paths: Iterable[Path]) -> Dict[str, Tuple[float, int]]:
 def default_plugins(root: Path) -> List[str]:
     """The registry plugins whose ``plugin.toml`` says ``default = true``."""
     names = []
-    registry = root / "plugin-registry"
+    registry = root / "plugins"
     for manifest in sorted(registry.glob("*/plugin.toml")):
         text = manifest.read_text(encoding="utf-8", errors="replace")
         if re.search(r"(?m)^\s*default\s*=\s*true\s*$", text):
@@ -668,7 +668,7 @@ def sync_plugin(root: Path, home: Path, name: str) -> List[str]:
     """Copies plugin ``name``'s changed files from the registry into the dev
     home's ``scripts/<name>/``, only if that folder is there (the server
     seeded it). Removes nothing. The files it copied."""
-    source = root / "plugin-registry" / name
+    source = root / "plugins" / name
     target = home / "scripts" / name
     if not target.is_dir() or not source.is_dir():
         return []
@@ -696,7 +696,7 @@ def sync_plugin(root: Path, home: Path, name: str) -> List[str]:
 def changed_plugins(root: Path, before: dict, now: dict) -> List[str]:
     """The registry plugins with a file added, changed or removed between
     two snapshots."""
-    registry = root / "plugin-registry"
+    registry = root / "plugins"
     names = set()
     for path in set(before) ^ set(now) | {p for p in now if p in before and before[p] != now[p]}:
         try:
@@ -726,7 +726,7 @@ class Watcher:
         return [self.root / p for p in SERVER_SOURCES] + [self.root / f for f in SERVER_FILES]
 
     def plugin_paths(self) -> List[Path]:
-        return [self.root / "plugin-registry" / name for name in self.plugins]
+        return [self.root / "plugins" / name for name in self.plugins]
 
     def swap(self) -> None:
         """After a good build: waits for no live turn, then restarts,

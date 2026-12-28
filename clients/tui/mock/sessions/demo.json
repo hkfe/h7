@@ -24,7 +24,7 @@
     }
   ],
   "commands": [
-    { "name": "clear", "description": "Clear the conversation", "source": "claude", "runs": false },
+    { "name": "claude:clear", "description": "Clear the conversation", "source": "claude", "runs": true, "sends": "clear" },
     { "name": "compact", "description": "Compact the conversation", "source": "claude", "runs": true },
     { "name": "deploy", "description": "Deploy to staging", "source": "project", "runs": true },
     { "name": "tidy", "description": "Tidy up imports", "source": "skill", "detail": "user", "runs": true }

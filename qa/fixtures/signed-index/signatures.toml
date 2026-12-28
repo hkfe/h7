@@ -1,0 +1,10 @@
+# Offline counter-signatures of Official builds (design spec 9.1), made
+# with `python tools/sign_plugin.py countersign`. The plugins-publish job
+# adds each build to the index when its hash matches. Never edit by hand.
+
+[[build]]
+name = "hello"
+version = "1.0.0"
+sha256 = "18192fff46c03cd3168910236c9e27a9e80cf7c8146bf972f4f3a6f5fdabd01b"
+key = "release-test"
+signature = "b5e4a542ea760c38922253e071e52a232cd44735d1a715082c9cc5a3ef83957098cc6182864189903daac5258aaf2b19c6112d88c65801e0a3c5780d271a930b"

@@ -1,7 +1,17 @@
 # The whole tailnet policy. Only the listed users (the owner and Bressie10)
 # may reach the box, and only on SSH. The box is tagged, so it can start no
 # connections of its own. Members keep access to their own devices.
+#
+# Everyone listed may SSH as `builder`. Only tailscale_admin_login may SSH
+# as `admin` (passwordless sudo), for emergency maintenance, and only after
+# a recent Tailscale re-auth (`check`, default period 12 hours).
 locals {
+  tailscale_ssh_users = distinct(concat(var.tailscale_users, [var.tailscale_admin_login]))
+
+  tailscale_contributors = [
+    for user in var.tailscale_users : user if user != var.tailscale_admin_login
+  ]
+
   tailscale_policy = {
     tagOwners = {
       "tag:devbox" = ["autogroup:admin"]
@@ -10,7 +20,7 @@ locals {
     acls = [
       {
         action = "accept"
-        src    = var.tailscale_users
+        src    = local.tailscale_ssh_users
         dst    = ["tag:devbox:22"]
       },
       {
@@ -27,19 +37,56 @@ locals {
         dst    = ["tag:devbox"]
         users  = ["builder"]
       },
+      {
+        action = "check"
+        src    = [var.tailscale_admin_login]
+        dst    = ["tag:devbox"]
+        users  = ["admin"]
+      },
     ]
 
     tests = [
-      for user in var.tailscale_users : {
+      for user in local.tailscale_ssh_users : {
         src    = user
         accept = ["tag:devbox:22"]
       }
     ]
+
+    # Tailscale rejects the policy if these fail: the owner gets admin
+    # (after a check), contributors only builder.
+    sshTests = concat(
+      [
+        {
+          src   = var.tailscale_admin_login
+          dst   = ["tag:devbox"]
+          check = ["admin"]
+        },
+      ],
+      [
+        for user in local.tailscale_contributors : {
+          src    = user
+          dst    = ["tag:devbox"]
+          accept = ["builder"]
+          deny   = ["admin", "root"]
+        }
+      ],
+    )
   }
+
+  tailscale_acl = jsonencode(local.tailscale_policy)
+
+  # The pull request plan (devbox-deploy, job plan) has placeholder Tailscale
+  # credentials. The provider checks the policy with the Tailscale API in
+  # every plan, even with -refresh=false, unless the policy is unknown. So
+  # there the policy is left unknown (timestamp() is unknown in a plan): the
+  # ACL always shows as an update, and output tailscale_policy shows whether
+  # the policy really changes. The apply job has the real OAuth client and
+  # checks the policy as before.
+  tailscale_plan_only = var.tailscale_oauth_client_id == "plan-has-no-tailscale-access"
 }
 
 resource "tailscale_acl" "tailnet" {
-  acl = jsonencode(local.tailscale_policy)
+  acl = local.tailscale_plan_only ? "${local.tailscale_acl}${substr(timestamp(), 0, 0)}" : local.tailscale_acl
   # The first apply replaces whatever policy the tailnet had.
   overwrite_existing_content = true
 }

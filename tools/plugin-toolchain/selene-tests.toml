@@ -1,0 +1,15 @@
+# H7's selene config for a plugin's tests/*.spec.luau: selene.toml plus the
+# test harness's globals (h7test.yml, spec §13.5). Run selene with
+# `--config` set to this file on tests/ only.
+std = "h7+h7test"
+
+[lints]
+unused_variable = "deny"
+unscoped_variables = "deny"
+# selene knows Luau's \u{...} and \z escapes only under its roblox std, so
+# it flags valid ones. Luau's own parser (the types stage, luau-lsp)
+# refuses an escape that does not exist.
+bad_string_escape = "allow"
+
+[config.unscoped_variables]
+ignore_pattern = "^$"
