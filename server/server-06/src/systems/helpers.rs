@@ -62,8 +62,17 @@ pub struct PlanLimits {
     store: Arc<Store>,
     /// Each thread's backend, from its `thread.created`.
     backend_of: Mutex<HashMap<String, String>>,
-    /// backend id -> (limited, reset or hold-until ms, report time ms).
-    last: Mutex<BTreeMap<String, (bool, Option<u64>, u64)>>,
+    /// The last report by backend id.
+    last: Mutex<BTreeMap<String, Report>>,
+}
+
+/// One backend's last plan limits report.
+#[derive(Clone, Copy)]
+struct Report {
+    limited: bool,
+    resets_at_ms: Option<u64>,
+    /// When it was reported (its log entry's time).
+    at_ms: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,10 +92,15 @@ impl PlanLimits {
     /// earlier one, an older one is ignored.
     pub fn seen(&self, backend: &str, ev: &t::LimitsEvent, at_ms: u64) {
         let mut last = lock(&self.last);
-        if last.get(backend).is_some_and(|(_, _, seen)| *seen > at_ms) {
+        if last.get(backend).is_some_and(|r| r.at_ms > at_ms) {
             return;
         }
-        last.insert(backend.to_owned(), (ev.limited, ev.resets_at_ms, at_ms));
+        let report = Report {
+            limited: ev.limited,
+            resets_at_ms: ev.resets_at_ms,
+            at_ms,
+        };
+        last.insert(backend.to_owned(), report);
     }
 
     /// When `backend`'s hit limit resets, if it is hit at `now_ms`: its last
@@ -94,10 +108,12 @@ impl PlanLimits {
     /// the report) has not come.
     pub fn limited_until(&self, backend: &str, now_ms: u64) -> Option<u64> {
         let last = lock(&self.last);
-        let (limited, resets, seen) = last.get(backend).copied()?;
+        let r = last.get(backend).copied()?;
         let hold = u64::try_from(UNKNOWN_RESET.as_millis()).unwrap_or(u64::MAX);
-        let until = resets.unwrap_or_else(|| seen.saturating_add(hold));
-        (limited && now_ms < until).then_some(until)
+        let until = r
+            .resets_at_ms
+            .unwrap_or_else(|| r.at_ms.saturating_add(hold));
+        (r.limited && now_ms < until).then_some(until)
     }
 
     /// The backend of `thread`: remembered, else from its first entry.
