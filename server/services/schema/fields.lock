@@ -918,6 +918,7 @@ log_files = 9
 log_size_mb = 8
 mailbox = 3
 plugin_agents = 6
+process_pool = 10
 sync_window_ms = 7
 warm_threads = 2
 
@@ -931,6 +932,7 @@ log_files = "u32"
 log_size_mb = "u32"
 mailbox = "u32"
 plugin_agents = "u32"
+process_pool = "u32?"
 sync_window_ms = "u32"
 warm_threads = "u32"
 
