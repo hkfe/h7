@@ -4,20 +4,20 @@
 use std::fmt::Write as _;
 
 /// How much a dialog shows of a folder, a title or a rule, in characters.
-pub(super) const FOLDER: usize = 300;
+pub(crate) const FOLDER: usize = 300;
 /// What a new line takes of the room.
-pub(super) const LINE: usize = 50;
+pub(crate) const LINE: usize = 50;
 
 /// A text as a dialog shows it.
-pub(super) struct Shown {
-    pub(super) text: String,
-    pub(super) cut: bool,
+pub(crate) struct Shown {
+    pub(crate) text: String,
+    pub(crate) cut: bool,
 }
 
 /// `text` in at most about `room` characters, every line of it after a bar,
 /// so none passes for the dialog's own words. What is too long keeps its
 /// start and its end, and says how much is missing between.
-pub(super) fn quoted(text: &str, room: usize) -> Shown {
+pub(crate) fn quoted(text: &str, room: usize) -> Shown {
     let bar = |text: &str| format!("│ {}", text.replace('\n', "\n│ "));
     let (whole, len) = take(text.chars(), room);
     if len == text.len() {
@@ -42,7 +42,7 @@ pub(super) fn quoted(text: &str, room: usize) -> Shown {
 }
 
 /// `text` on one line, cut at its end.
-pub(super) fn inline(text: &str, room: usize) -> String {
+pub(crate) fn inline(text: &str, room: usize) -> String {
     let (head, len) = take(text.chars(), room);
     let mut line = head.concat().replace('\n', "<U+000A>");
     let missing = text[len..].chars().count();

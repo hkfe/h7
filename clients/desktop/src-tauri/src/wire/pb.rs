@@ -230,6 +230,19 @@ pub fn select_values(request: &[u8]) -> Result<Vec<&str>, Bad> {
     Ok(out)
 }
 
+/// The value `catalog.select` gives option `key`, if it gives one.
+pub fn select_option<'a>(request: &'a [u8], key: &str) -> Result<Option<&'a str>, Bad> {
+    let mut out = None;
+    for (field, value) in fields(request)? {
+        if let (4, Value::Bytes(entry)) = (field, value)
+            && text_at(entry, 1)? == key
+        {
+            out = Some(text_at(entry, 2)?);
+        }
+    }
+    Ok(out)
+}
+
 fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
         // Truncation is the point: the low seven bits.
@@ -400,6 +413,8 @@ mod tests {
         put_bytes(&mut req, 1, b"h7://o/n/thread/1");
         put_bytes(&mut req, 4, &entry);
         assert_eq!(select_values(&req).unwrap(), vec!["plan"]);
+        assert_eq!(select_option(&req, "mode").unwrap(), Some("plan"));
+        assert_eq!(select_option(&req, "effort").unwrap(), None);
     }
 
     #[test]
