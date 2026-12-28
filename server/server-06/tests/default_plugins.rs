@@ -62,10 +62,6 @@ const HELD: &[(&str, &str)] = &[
         "plugin UI has no animation presets: motion is the clients' own on 0.6",
     ),
     ("status", "the status line is the clients' own on 0.6"),
-    (
-        "thinking",
-        "needs transcript decorations, thread events and helper completions",
-    ),
     ("worktrees", "needs a workspace for plugins"),
 ];
 
