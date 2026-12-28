@@ -259,9 +259,12 @@ mod tests {
         false
     }
 
+    /// A stream is a terminal, its environment, and whether VT works.
+    type Case = (bool, &'static [(&'static str, &'static str)], fn() -> bool);
+
     #[test]
     fn plain_where_nothing_should_be_drawn() {
-        let cases: [(bool, &'static [(&'static str, &'static str)], fn() -> bool); 7] = [
+        let cases: [Case; 7] = [
             (false, &[], yes),
             (true, &[("NO_COLOR", "1")], yes),
             (true, &[("TERM", "dumb")], yes),
