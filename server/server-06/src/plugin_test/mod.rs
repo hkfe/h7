@@ -75,6 +75,44 @@ impl Report {
 
     /// The text report: one `ok`/`not ok` line per case, then the totals.
     pub fn text(&self) -> String {
+        self.render(&crate::term::Term::PLAIN)
+    }
+
+    /// [`Report::text`], or on a terminal (`t`) a check or a cross per
+    /// case, the messages under the failed ones, and the counts in colour.
+    pub fn render(&self, t: &crate::term::Term) -> String {
+        if !t.rich {
+            return self.plain();
+        }
+        let mut out = String::new();
+        for t_case in &self.tests {
+            match &t_case.message {
+                None => out.push_str(&t.ok("", &t_case.name, "")),
+                Some(m) => {
+                    out.push_str(&t.fail("", &t_case.name, ""));
+                    for line in m.lines() {
+                        out.push('\n');
+                        out.push_str(&format!("      {line}"));
+                    }
+                }
+            }
+            out.push('\n');
+        }
+        let failed = format!("{} failed", self.failed);
+        out.push_str(&format!(
+            "\n  {}{}{}\n",
+            t.green(&format!("{} passed", self.passed)),
+            t.grey(" \u{00b7} "),
+            if self.failed > 0 {
+                t.red(&failed)
+            } else {
+                t.grey(&failed)
+            }
+        ));
+        out
+    }
+
+    fn plain(&self) -> String {
         let mut out = String::new();
         for (i, t) in self.tests.iter().enumerate() {
             let n = i + 1;

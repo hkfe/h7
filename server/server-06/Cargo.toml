@@ -79,6 +79,10 @@ tokio-tungstenite.workspace = true
 toml.workspace = true
 tracing.workspace = true
 
+# Colour on a Windows console (src/term.rs turns on VT processing).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [build-dependencies]
 toml.workspace = true
 

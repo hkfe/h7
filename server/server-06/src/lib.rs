@@ -25,6 +25,7 @@ pub mod selftest;
 pub mod serve;
 pub mod stop;
 pub mod systems;
+pub mod term;
 pub mod wiredump;
 
 use args::Command;
