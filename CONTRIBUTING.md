@@ -217,8 +217,8 @@ target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
 ```
 
 CI's `qa` job runs both folders on Windows and Linux whenever the server,
-h7-qa or a scenario changes, and on macOS too when the change can differ
-there (see [CI](#ci)). `--json` prints one line per scenario, with the failing step, what it
+h7-qa or a scenario changes, and on macOS too on pushes, release pull
+requests and with the `ci:macos` label (see [CI](#ci)). `--json` prints one line per scenario, with the failing step, what it
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
@@ -343,22 +343,27 @@ depend on them (`.github/scripts/affected.py`); a change to
 tests them all. The TUI always runs all its tests: they are fast.
 | docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
 
-On a pull request, `rust`, `qa` and `snap` run on macOS only when the
-change can behave differently there: a build, toolchain, packaging or
-updater input (`Cargo.toml`, `Cargo.lock`, `build.rs`, `scripts/build*`,
+On a pull request, `rust` runs on Linux only, and `qa` and `snap` on
+Linux and Windows. The Windows leg of `rust` and the macOS legs of
+`rust`, `qa` and `snap` run on a pull request into `master` or from a
+`release/` branch, or with the `ci:windows` or `ci:macos` label
+(`ci:full` runs both). Every push to `staging`, `master` or `v2` runs all
+three systems for the jobs it runs, so each merge is checked on Windows
+and macOS right after it lands, and the nightly (`nightly.yml`) starts a
+full CI run on `staging` and `core-0.6`. A change that can behave
+differently on another system (a build, toolchain, packaging or updater
+input such as `Cargo.toml`, `Cargo.lock`, `build.rs`, `scripts/build*`,
 `rust-toolchain.toml`, `.cargo/`, `.config/nextest.toml`, `packaging/`,
-`HomebrewFormula/`, `install.py`, `tools/h7up/`, `ci.yml`, `changes.py`),
-a diff that branches on the platform (`cfg(unix)`, `cfg!(windows)`,
-`target_os`, `std::os::`, `libc::`, `process.platform`, `sys.platform`
-and the like, in its changed or context lines), a source file named for
-processes, pipes, sockets, signals, locks or file watching, a pull
-request into `master` or from a `release/` branch, or the `ci:full` or
-`ci:macos` label. The plan's summary says whether macOS runs (`macos`)
-and the `changes` job's log says why. The `python` job runs on Windows
-only when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
-`tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
-tests read changes. A push runs every system for the jobs it runs, so
-staging still checks macOS and Windows for what each merge changed.
+`HomebrewFormula/`, `install.py`, `tools/h7up/`, `ci.yml` or
+`changes.py`; a diff that branches on the platform, such as `cfg(unix)`,
+`cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`
+or `sys.platform`; a source file named for processes, pipes, sockets,
+signals, locks or file watching) gets a notice in the plan naming the
+labels: add one and re-run to test it before the merge. The `python` job
+runs on Windows only when Python code changes (`.py`, `.cmd`, `.ps1`,
+`tools/h7up/`, `tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when
+only what its tests read changes. The required check is `ci` alone, so a
+pull request never waits for a Windows or macOS check.
 
 A push to `staging` or `v2` runs the jobs its paths need, as a pull
 request does (the publish gates, `plugins`, run on pull requests only;

@@ -15,6 +15,10 @@ name: CI
 # require: it passes when every job that had to run passed (a job skipped as
 # irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
 #
+# A pull request runs `rust` on Linux only (unless labelled `ci:windows`,
+# `ci:macos` or `ci:full`, or a release one); each push to staging, master
+# or v2 runs Windows and macOS too, right after the merge.
+#
 # Release and back-merge branches are pushed with GITHUB_TOKEN, which starts
 # no pull_request runs, so the release workflows start this one with
 # `gh workflow run` (workflow_dispatch).
@@ -72,6 +76,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
       coverage: ${{ steps.plan.outputs.coverage }}
+      windows: ${{ steps.plan.outputs.windows }}
       macos: ${{ steps.plan.outputs.macos }}
       python_windows: ${{ steps.plan.outputs.python_windows }}
       rust_packages: ${{ steps.packages.outputs.packages }}
@@ -90,7 +95,7 @@ jobs:
           gh api --paginate "repos/$REPO/pulls/$PR/files" > "$RUNNER_TEMP/files.json"
           jq -r '.[] | .filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
           # The diff's hunks, and the files it sends none for (too large):
-          # whether the change touches platform code (the macOS legs).
+          # whether the change touches platform code (a notice in the plan).
           jq -r '.[] | .patch // empty' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
           jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           # Read now, not from the event: a re-run sees labels added since.
@@ -200,9 +205,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: releases ship for it (build.yml). On a pull request only
-        # when the plan says it can differ there (`macos`, changes.py).
-        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
+        # Linux always. Windows (`windows`) and macOS (`macos`, releases
+        # ship for it) on pushes and full runs, and on a pull request only
+        # when it is a release one or labelled (changes.py, "The legs").
+        os: >-
+          ${{ fromJSON(format('["ubuntu-latest"{0}{1}]',
+          needs.changes.outputs.windows == 'true' && ',"windows-latest"' || '',
+          needs.changes.outputs.macos == 'true' && ',"macos-latest"' || '')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
