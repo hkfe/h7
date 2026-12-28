@@ -312,7 +312,7 @@ export function openWindow(mock: MockServer, clock: Clock, id?: string, { narrow
 export async function openSdkWindow(clock: Clock, titles: readonly FakeThread[], open?: number, { narrow = false } = {}) {
   const { gw, threads } = await sdkGateway(titles)
   const calls: string[] = []
-  const ports = fakePorts(calls)
+  const ports = fakePorts(calls, gw)
   const client = await fakeClient(gw)
   const w = await mount(async () => new SdkServer(client, ports, decoders), clock, open === undefined ? undefined : threads[open - 1], narrow)
   return { ...w, gw, ports: ports as Ports, calls, threads }

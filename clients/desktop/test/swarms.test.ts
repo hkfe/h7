@@ -42,7 +42,7 @@ async function on(gw: FakeGateway): Promise<App> {
   const before = links.splice(0)
   for (const link of before) link.close()
   if (before.length > 0) await gw.drop()
-  const link = new SdkServer(await fakeClient(gw), fakePorts([]), decoders)
+  const link = new SdkServer(await fakeClient(gw), fakePorts([], gw), decoders)
   links.push(link)
   const app = new App(link, noNative)
   await app.enter()
@@ -136,4 +136,18 @@ test("a window that takes over knows the swarms", async () => {
   expect(swarmRows(next)).toEqual([])
   next.takeOver(old)
   expect(swarmRows(next)).toEqual(threads)
+})
+
+test("opening a thread in another folder redraws the sidebar, which may show that folder only", async () => {
+  const { gw, threads } = await sdkGateway([
+    { title: "a", cwd: "/a" },
+    { title: "b", cwd: "/b" },
+  ])
+  const app = await on(gw)
+  let rows: string[] = []
+  app.threads.watch.on(() => (rows = app.threads.side("folder").threads.flatMap((group) => group.rows.map((row) => row.key))))
+  for (const [i, cwd] of ["/a", "/b"].entries()) {
+    await app.session.open({ session_id: threads[i]!, cwd, title: "" })
+    await waitFor(() => rows.length === 1 && rows[0] === threads[i], `only ${cwd}`)
+  }
 })
