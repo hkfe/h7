@@ -30,3 +30,5 @@ mod secrets;
 mod service;
 mod settings;
 mod ui;
+mod warden;
+mod workspaces;

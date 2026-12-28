@@ -22,6 +22,7 @@ mod offers;
 mod pair;
 mod plugin_cmd;
 mod plugin_settings;
+mod plugin_test;
 mod plugins;
 mod scrub;
 mod scrub_props;
