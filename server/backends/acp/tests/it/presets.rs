@@ -66,7 +66,7 @@ fn opencode_starts_with_acp_and_its_installed_program() {
     let spec = backend.driver(&start).unwrap().launch().unwrap();
     assert_eq!(spec.program, PathBuf::from("opencode"));
     assert_eq!(spec.args, ["acp"]);
-    assert!(spec.hint.unwrap().contains("opencode-ai"));
+    assert!(spec.hint.unwrap().contains("@opencode/cli"));
 }
 
 #[test]

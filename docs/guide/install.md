@@ -111,8 +111,8 @@ H7 is not tied to one agent. Each thread runs on a backend, the agent CLI that d
 | --- | --- | --- | --- |
 | Claude Code | `claude --version` | run `claude` once | `npm install -g @anthropic-ai/claude-code` |
 | Codex | `codex --version` | `codex login` | `npm install -g @openai/codex` |
-| Gemini CLI | `gemini --version` | run `gemini` once | `npm install -g @google/gemini-cli` |
-| OpenCode | `opencode --version` | `opencode auth login` | `npm install -g opencode-ai` |
+| Gemini CLI | `gemini --version` | run `gemini` once and pick Sign in with Google, or set `GEMINI_API_KEY` | `npm install -g @google/gemini-cli` |
+| OpenCode | `opencode --version` | `opencode auth login` | `npm install -g @opencode/cli` |
 
 Each agent's own site has other ways to install it. What H7 can do with each one differs, and some are turned on in `config.toml` first: the notes below say which, and [Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md) has the details.
 

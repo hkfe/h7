@@ -824,9 +824,9 @@ title="H7 $version is installed"
     [ -z "$hint" ] || printf 'terminals\t%s\n' "$hint"
     printf '\n'
     if [ "$no_path" = 1 ] || { [ "$add_path" = 0 ] && [ "$path_there" = 0 ]; }; then
-        printf 'start\t%s/h7 (it needs Claude Code, signed in)\n' "$(shown "$bin")"
+        printf 'start\t%s/h7 (it needs an agent CLI such as Claude Code, signed in)\n' "$(shown "$bin")"
     else
-        printf 'h7\tstart H7 (it needs Claude Code, signed in)\n'
+        printf 'h7\tstart H7 (it needs an agent CLI such as Claude Code, signed in)\n'
     fi
     printf 'h7 update\tupdate it, on the same channel\n'
     printf 'uninstall\trun this installer with --uninstall\n'
