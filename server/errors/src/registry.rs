@@ -170,8 +170,8 @@ pub const BUILTIN: &[ErrorSpec] = &[
     // The server binary's codes (h7_server_06::error::codes).
     ErrorSpec {
         code: Code::new("h7/server_usage"),
-        title: "h7-server-06 was given arguments it does not know",
-        next: "run h7-server-06 --help for the commands",
+        title: "h7-server was given arguments it does not know",
+        next: "run h7-server --help for the commands",
         doc: "The server binary's command line did not parse.",
     },
     ErrorSpec {
@@ -191,8 +191,8 @@ pub const BUILTIN: &[ErrorSpec] = &[
     ErrorSpec {
         code: Code::new("h7/pair_invalid"),
         title: "The pairing is not valid",
-        next: "give a client name and its 64-hex public key: h7-server-06 pair <name> <key>",
-        doc: "h7-server-06 pair or unpair got a bad name, key, tool list or isolation level, or \
+        next: "give a client name and its 64-hex public key: h7-server pair <name> <key>",
+        doc: "h7-server pair or unpair got a bad name, key, tool list or isolation level, or \
               clients.toml could not be read or written.",
     },
     ErrorSpec {

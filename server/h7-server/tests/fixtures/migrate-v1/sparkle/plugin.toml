@@ -1,6 +1,0 @@
-name = "sparkle"
-version = "0.1.0"
-description = "Text that glints: spans for other plugins, built on motion"
-author = "h7"
-requires = ["motion"]
-min_h7 = "0.2.0"
