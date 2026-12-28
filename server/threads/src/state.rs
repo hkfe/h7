@@ -118,6 +118,19 @@ pub struct ThreadState {
     /// The send queue, as the last `thread.queue` left it.
     #[serde(default)]
     pub queue: Queue,
+    /// The mode the thread runs in (`thread.mode_changed`, else the one
+    /// it was created with).
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The reasoning effort (`thread.effort_changed`); `None` is the
+    /// backend's default.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The thread moved to another backend and that backend has no
+    /// session yet: its first message carries the conversation so far
+    /// (the handoff). Cleared when the new session starts.
+    #[serde(default)]
+    pub handoff: bool,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -220,6 +233,9 @@ impl ThreadState {
             pinned: false,
             turn_seq: 0,
             queue: Queue::default(),
+            mode: None,
+            effort: None,
+            handoff: false,
         }
     }
 
@@ -243,6 +259,12 @@ impl ThreadState {
                 .is_ok(),
             thread::QUEUE => pb::thread::QueueEvent::decode(payload)
                 .map(|e| self.queue = Queue::from_event(&e))
+                .is_ok(),
+            thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
+                .map(|e| self.swapped(e))
+                .is_ok(),
+            thread::EFFORT_CHANGED => pb::thread::EffortChangedEvent::decode(payload)
+                .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
                 .is_ok(),
             thread::TIER => {
                 let tier = pb::thread::TierEvent::decode(payload)
@@ -331,6 +353,7 @@ impl ThreadState {
         let title = e.title.unwrap_or_default();
         self.title = title.clone();
         self.model = e.model.clone();
+        self.mode = e.mode.clone();
         self.status = Status::Idle;
         self.created = Some(Created {
             kind,
@@ -347,6 +370,23 @@ impl ThreadState {
             fork_session: e.fork_session.filter(|s| !s.is_empty()),
         });
         true
+    }
+
+    /// A swap: `created` now names the backend the thread runs on, with
+    /// the swap's model and mode (what every later start reads), and the
+    /// old backend's session is gone. The effort goes back to default.
+    fn swapped(&mut self, e: pb::thread::BackendSwappedEvent) {
+        if let Some(c) = &mut self.created {
+            c.backend = e.backend;
+            c.model = e.model.clone();
+            c.mode = e.mode.clone();
+            c.fork_session = None;
+        }
+        self.model = e.model;
+        self.mode = e.mode;
+        self.effort = None;
+        self.session_id = None;
+        self.handoff = true;
     }
 
     fn child_spawned(&mut self, payload: &[u8]) -> bool {
@@ -395,6 +435,7 @@ impl ThreadState {
         match fact {
             Fact::SessionStarted { session_id, model } => {
                 self.session_id = Some(session_id);
+                self.handoff = false;
                 if !model.is_empty() {
                     self.model = Some(model);
                 }
@@ -423,6 +464,7 @@ impl ThreadState {
                 }
             }
             Fact::ModelChanged { model } => self.model = Some(model),
+            Fact::ModeChanged { mode } => self.mode = Some(mode),
             Fact::AgentStarted {
                 child,
                 parent,

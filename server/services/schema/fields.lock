@@ -520,7 +520,9 @@ help = 3
 id = 1
 kind = 4
 label = 2
+list = 11
 reason = 9
+secret = 12
 source = 10
 value = 6
 
@@ -534,7 +536,9 @@ help = "string"
 id = "string"
 kind = "OptionKind"
 label = "string"
+list = "bool?"
 reason = "string?"
+secret = "bool?"
 source = "string"
 value = "string?"
 
@@ -3448,6 +3452,20 @@ body = "string"
 kind = "string"
 title = "string"
 
+[messages."h7.svc.thread.BackendSwappedEvent".live]
+backend = 1
+from = 2
+mode = 4
+model = 3
+
+[messages."h7.svc.thread.BackendSwappedEvent".retired]
+
+[messages."h7.svc.thread.BackendSwappedEvent".types]
+backend = "string"
+from = "string"
+mode = "string?"
+model = "string?"
+
 [messages."h7.svc.thread.ChildDoneEvent".live]
 child = 1
 status = 2
@@ -3567,6 +3585,14 @@ model = "string?"
 parent = "address?"
 title = "string?"
 workspace = "string?"
+
+[messages."h7.svc.thread.EffortChangedEvent".live]
+effort = 1
+
+[messages."h7.svc.thread.EffortChangedEvent".retired]
+
+[messages."h7.svc.thread.EffortChangedEvent".types]
+effort = "string"
 
 [messages."h7.svc.thread.FileDiffEvent".live]
 after = 3
@@ -4806,6 +4832,8 @@ context_tokens = 12
 context_window = 13
 cost_micro_usd = 14
 cwd = 15
+effort = 19
+mode = 18
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4827,6 +4855,8 @@ context_tokens = "u64?"
 context_window = "u64?"
 cost_micro_usd = "u64?"
 cwd = "string?"
+effort = "string?"
+mode = "string?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
@@ -4846,6 +4876,8 @@ context_tokens = 12
 context_window = 13
 cost_micro_usd = 14
 cwd = 15
+effort = 19
+mode = 18
 model = 10
 phases_done = 4
 phases_total = 5
@@ -4866,6 +4898,8 @@ context_tokens = "u64?"
 context_window = "u64?"
 cost_micro_usd = "u64?"
 cwd = "string?"
+effort = "string?"
+mode = "string?"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"

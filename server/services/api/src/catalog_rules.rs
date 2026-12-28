@@ -233,6 +233,15 @@ fn is_source(source: &str) -> bool {
 
 /// Whether `value` is allowed for an option of `kind`.
 fn fits(option: &CatalogOption, kind: OptionKind, value: &str) -> bool {
+    // A list: one item per line, each fitting the kind.
+    if option.list == Some(true) {
+        return value.split('\n').all(|item| fits_one(option, kind, item));
+    }
+    fits_one(option, kind, value)
+}
+
+/// One value fits `kind` (and, for a choice, is one of the choices).
+fn fits_one(option: &CatalogOption, kind: OptionKind, value: &str) -> bool {
     match kind {
         OptionKind::Choice => option.choices.iter().any(|c| c.value == value),
         OptionKind::Toggle => value == "true" || value == "false",

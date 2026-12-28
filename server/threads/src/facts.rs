@@ -38,6 +38,9 @@ pub enum Fact {
     ModelChanged {
         model: String,
     },
+    ModeChanged {
+        mode: String,
+    },
     AgentStarted {
         child: Address,
         parent: Address,
@@ -106,6 +109,9 @@ impl RecordFacts for JsonFacts {
             }
             backend::MODEL_CHANGED => Some(Fact::ModelChanged {
                 model: text("model")?,
+            }),
+            backend::MODE_CHANGED => Some(Fact::ModeChanged {
+                mode: text("mode")?,
             }),
             backend::AGENT_STARTED => Some(Fact::AgentStarted {
                 child: addr("child")?,
@@ -222,6 +228,10 @@ impl RecordFacts for SchemaFacts {
             stored::MODEL_CHANGED => {
                 let e: t::ModelChangedEvent = decode(payload)?;
                 Some(Fact::ModelChanged { model: e.model })
+            }
+            stored::MODE_CHANGED => {
+                let e: t::ModeChangedEvent = decode(payload)?;
+                Some(Fact::ModeChanged { mode: e.mode })
             }
             stored::AGENT_STARTED => {
                 let e: t::AgentStartedEvent = decode(payload)?;

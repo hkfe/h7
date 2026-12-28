@@ -59,9 +59,17 @@ function matches(node: Address, pattern: string, address: string): boolean {
   const full = pattern.startsWith("h7://") ? pattern : `${node}/${pattern}`
   if (full.endsWith("/**")) {
     const base = full.slice(0, -3)
-    return address === base || address.startsWith(`${base}/`)
+    if (!base.includes("*")) return address === base || address.startsWith(`${base}/`)
+    // A wildcard before the trailing **: the base matches segment by segment.
+    const segs = address.split("/")
+    const want = base.split("/")
+    return segs.length >= want.length && want.every((w, i) => w === "*" || w === segs[i])
   }
-  return address === full
+  if (!full.includes("*")) return address === full
+  // `*` stands for exactly one segment, as the gateway's tree patterns do.
+  const segs = address.split("/")
+  const want = full.split("/")
+  return segs.length === want.length && want.every((w, i) => w === "*" || w === segs[i])
 }
 
 export class FakeGateway {

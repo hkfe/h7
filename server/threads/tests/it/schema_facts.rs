@@ -111,6 +111,15 @@ fn twins() -> Vec<(&'static str, Vec<u8>, &'static str, serde_json::Value)> {
             json!({"model": "x"}),
         ),
         (
+            stored::MODE_CHANGED,
+            t::ModeChangedEvent {
+                mode: "plan".into(),
+            }
+            .encode_to_vec(),
+            backend::MODE_CHANGED,
+            json!({"mode": "plan"}),
+        ),
+        (
             stored::AGENT_STARTED,
             t::AgentStartedEvent {
                 child: CHILD.into(),

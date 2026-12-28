@@ -23,7 +23,7 @@ use tokio::sync::OnceCell;
 use crate::ThreadError;
 use crate::codes;
 use crate::pool::{PoolKey, Prestart, Prestarted, ProcessPool};
-use crate::session::{HeatRequest, HotSession, SessionHost};
+use crate::session::{BackendState, HeatRequest, HotSession, SessionHost};
 
 /// How long the version check of a CLI may run.
 pub const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -363,6 +363,20 @@ impl SessionHost for BackendHost {
         self.factories
             .get(backend)
             .is_some_and(|f| f.manifest().capabilities.fork)
+    }
+
+    fn manifest(&self, backend: &str) -> Option<BackendManifest> {
+        self.factories.get(backend).map(|f| f.manifest().clone())
+    }
+
+    fn backend_state(&self, backend: &str) -> BackendState {
+        if self.factories.contains_key(backend) {
+            BackendState::On
+        } else if let Some(why) = self.off.get(backend) {
+            BackendState::Off(why.clone())
+        } else {
+            BackendState::Missing
+        }
     }
 
     fn heat(

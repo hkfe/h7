@@ -284,6 +284,11 @@ pub struct ThreadActor {
     /// A message went to the session and its turn has not ended: the
     /// next one waits in the queue (`queue.rs`).
     pub(crate) asked: bool,
+    /// A setting the running session takes only at launch (an effort on
+    /// Claude, a mode a backend cannot switch live) changed: the next
+    /// message restarts the session, resuming it, before it is sent (as
+    /// 0.5 did). Memory only: after a restart no session runs.
+    pub(crate) relaunch: bool,
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
@@ -338,6 +343,7 @@ impl ThreadActor {
             forks: BTreeMap::new(),
             sent_seq: 0,
             asked: false,
+            relaunch: false,
         }
     }
 
@@ -501,13 +507,20 @@ impl ThreadActor {
         {
             self.warm = None;
         }
-        let (start, fresh) = match (&self.warm, &self.state.session_id) {
+        // A warm state of the backend the thread moved from (a snapshot
+        // older than the swap) is not resumed on the new one.
+        if self
+            .warm
+            .as_ref()
+            .is_some_and(|w| w.start.backend != created.backend)
+        {
+            self.warm = None;
+        }
+        let (mut start, fresh) = match (&self.warm, &self.state.session_id) {
             (Some(w), _) => (w.resume_start(), false),
             (None, Some(id)) => {
                 let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
                 s.resume = Some(id.clone());
-                s.model = self.state.model.clone().or(created.model.clone());
-                s.mode = created.mode.clone();
                 (s, false)
             }
             // A fork's first heat forks the session it was made from.
@@ -515,17 +528,22 @@ impl ThreadActor {
                 let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
                 s.resume = created.fork_session.clone();
                 s.fork = true;
-                s.model = created.model.clone();
-                s.mode = created.mode.clone();
                 (s, false)
             }
-            (None, None) => {
-                let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
-                s.model = created.model.clone();
-                s.mode = created.mode.clone();
-                (s, true)
-            }
+            (None, None) => (
+                SessionStart::new(created.backend.clone(), created.cwd.clone()),
+                true,
+            ),
         };
+        // The log's model, mode and effort win over the warm state's: a
+        // change made while the thread was not running is only there.
+        if let Some(model) = self.state.model.clone().or(created.model.clone()) {
+            start.model = Some(model);
+        }
+        if let Some(mode) = self.state.mode.clone().or(created.mode.clone()) {
+            start.mode = Some(mode);
+        }
+        start.effort = self.state.effort.clone();
         let (tx, rx) = mpsc::channel(TAP_CAPACITY);
         // A clone: a failed heat must not lose the warm state.
         let req = HeatRequest {
@@ -816,6 +834,16 @@ impl ThreadActor {
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
         self.sent_seq = 0;
+        self.relaunch_now(ctx).await?;
+        // The first message to a backend the thread moved to carries the
+        // conversation so far.
+        let mut say = say;
+        if self.state.handoff
+            && self.state.session_id.is_none()
+            && let Some(handoff) = self.handoff_text().await?
+        {
+            say.text = format!("{handoff}{}", say.text);
+        }
         if let Err(e) = self.heat(ctx).await {
             return Ok(ThreadReply::failed(&e));
         }
@@ -866,6 +894,82 @@ impl ThreadActor {
                 .map_or(0, |e| e.entry.seq),
             _ => 0,
         }
+    }
+
+    /// A setting the session takes only at launch changed: between turns,
+    /// stop it (its warm state kept) so the next heat resumes the same
+    /// chat with the setting. Not while a turn or a mirrored subagent
+    /// runs: stopping would kill it; the change waits for the next
+    /// message after they end.
+    async fn relaunch_now(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        if !self.relaunch || self.hot.is_none() {
+            self.relaunch = false;
+            return Ok(());
+        }
+        let subagents = self
+            .state
+            .children
+            .values()
+            .any(|c| c.mirrored && c.done.is_none());
+        if self.state.turn_open || subagents {
+            return Ok(());
+        }
+        self.relaunch = false;
+        self.cool(ctx, "setting").await
+    }
+
+    /// The swap handoff (`handoff.rs`) from this thread's log: the
+    /// person's messages and the agent's texts, in turns.
+    async fn handoff_text(&self) -> Result<Option<String>, ActorFault> {
+        use crate::handoff::Turn;
+        use crate::kinds::backend::stored;
+        let mut turns: Vec<Turn> = Vec::new();
+        let (mut seq, mut hash) = (0, h7_kernel::genesis_hash(&self.me));
+        loop {
+            let got = self
+                .deps
+                .store
+                .logs()
+                .catch_up(&self.me, seq, hash, 512)
+                .await
+                .map_err(|e| fault(codes::THREAD_STATE, e))?;
+            let CatchUp::Entries { entries, more } = got else {
+                return Ok(None);
+            };
+            for item in &entries {
+                let payload = item.entry.payload.as_ref();
+                match item.entry.kind.as_str() {
+                    stored::USER_MESSAGE => {
+                        if let Ok(e) = pb::thread::UserMessageEvent::decode(payload) {
+                            turns.push(Turn {
+                                user: Some(e.text),
+                                replies: Vec::new(),
+                            });
+                        }
+                    }
+                    stored::TEXT => {
+                        if let Ok(e) = pb::thread::TextEvent::decode(payload)
+                            && !e.text.is_empty()
+                        {
+                            if turns.is_empty() {
+                                turns.push(Turn::default());
+                            }
+                            if let Some(t) = turns.last_mut() {
+                                t.replies.push(e.text);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(last) = entries.last() {
+                (seq, hash) = (last.entry.seq, last.hash);
+            }
+            if !more || entries.is_empty() {
+                break;
+            }
+        }
+        Ok(crate::handoff::build(&turns))
     }
 
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to

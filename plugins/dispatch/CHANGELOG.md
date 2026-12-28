@@ -1,5 +1,9 @@
 # dispatch
 
+## 0.6.1
+
+- Specs only: a run H7 will not make is no longer expected to show as a Warden refusal; with first-use consent (#1749) it can fail before the Warden sees it. No change in behaviour.
+
 ## 0.6.0
 
 - Runs on H7 0.6. The model call is `Backends:Complete`. The agent is a new thread (`Threads:Create`, then `Thread:At(t):SetMode` and `Send`), and its run is read from its log at each turn's end. Records are kept in the plugin's store.

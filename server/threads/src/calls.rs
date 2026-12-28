@@ -1,9 +1,11 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
 //! at its own address over the wire: `init`, `send`, `steer`,
 //! `interrupt`, `approve`, `answer_question`, `close`, `rename`, `pin`,
-//! `fork` and the send queue's `queue_edit`, `queue_withdraw`,
-//! `queue_move` and `queue_send_now` (`queue.rs`). The Warden has checked
-//! each call's tool (`thread:init`, `thread:send`, `thread:control`, ...)
+//! `fork`, the send queue's `queue_edit`, `queue_withdraw`, `queue_move`
+//! and `queue_send_now` (`queue.rs`), and the settings `set_model`,
+//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`). The Warden
+//! has checked each call's tool (`thread:init`, `thread:send`,
+//! `thread:control`, ...)
 //! before it gets here. Prompt replies keep their own path (`approve.rs`).
 
 use std::collections::BTreeMap;
@@ -31,7 +33,7 @@ use crate::signals::TierEvent;
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 14] = [
+const SERVED: [&str; 18] = [
     "init",
     "send",
     "steer",
@@ -46,6 +48,10 @@ const SERVED: [&str; 14] = [
     "queue_withdraw",
     "queue_move",
     "queue_send_now",
+    "set_model",
+    "set_mode",
+    "set_effort",
+    "swap_backend",
 ];
 
 /// The media type of an image a client sent, from its first bytes: the
@@ -113,7 +119,7 @@ pub fn clean_title(text: &str) -> String {
         .collect()
 }
 
-fn ok(reply: Vec<u8>) -> Option<Body> {
+pub(crate) fn ok(reply: Vec<u8>) -> Option<Body> {
     Some(Body::wire(
         pb::common::Reply {
             result: Some(pb::common::reply::Result::Ok(reply)),
@@ -123,7 +129,7 @@ fn ok(reply: Vec<u8>) -> Option<Body> {
     ))
 }
 
-fn failed(e: rt::ServiceError) -> Option<Body> {
+pub(crate) fn failed(e: rt::ServiceError) -> Option<Body> {
     Some(Body::wire(
         pb::common::Reply {
             result: Some(pb::common::reply::Result::Error(e.into())),
@@ -150,7 +156,7 @@ impl ThreadActor {
         }))
     }
 
-    fn not_created(&self) -> Option<Body> {
+    pub(crate) fn not_created(&self) -> Option<Body> {
         failed(coded(&ThreadError::NotCreated {
             addr: self.me.clone(),
         }))
@@ -241,6 +247,22 @@ impl ThreadActor {
             },
             "queue_send_now" => match pb::thread::QueueSendNowRequest::decode(args) {
                 Ok(req) => self.queue_send_now(ctx, letter, &req.id, req.rev).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_model" => match pb::thread::SetModelRequest::decode(args) {
+                Ok(req) => self.set_model(ctx, letter.id, &req.model).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_mode" => match pb::thread::SetModeRequest::decode(args) {
+                Ok(req) => self.set_mode(ctx, letter.id, &req.mode).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_effort" => match pb::thread::SetEffortRequest::decode(args) {
+                Ok(req) => self.set_effort(ctx, letter.id, &req.effort).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
+                Ok(req) => self.swap_backend(ctx, letter.id, req).await,
                 Err(e) => Ok(bad_request(e)),
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),
@@ -723,7 +745,7 @@ impl ThreadActor {
             title,
             backend: created.backend.clone(),
             model: self.state.model.clone().or(created.model.clone()),
-            mode: created.mode.clone(),
+            mode: self.state.mode.clone().or(created.mode.clone()),
             cwd: created.cwd.clone(),
             background: false,
             mirrored: false,
