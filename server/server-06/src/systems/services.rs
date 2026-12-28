@@ -128,7 +128,9 @@ impl h7_svc_tools::ToolRunner for NoRunner {
 struct SavedSettings {
     files: TomlSettings,
     home: PathBuf,
-    subs: Arc<Subscriptions>,
+    /// Weak, as in the config service: the Warden's classifier holds the
+    /// catalog, and the bus holds the router.
+    subs: Weak<Subscriptions>,
     /// `svc/config`: where the event comes from.
     config: Address,
 }
@@ -154,8 +156,9 @@ impl PluginSettings for SavedSettings {
             plugin: plugin.to_owned(),
             rev,
         };
-        self.subs
-            .publish(&self.config, "plugin_settings_saved", &ev.encode_to_vec());
+        if let Some(subs) = self.subs.upgrade() {
+            subs.publish(&self.config, "plugin_settings_saved", &ev.encode_to_vec());
+        }
         Ok(())
     }
 }
@@ -302,7 +305,7 @@ impl ServicesSystem {
                 Arc::new(SavedSettings {
                     files: TomlSettings::new(at.home.to_path_buf()),
                     home: at.home.to_path_buf(),
-                    subs: subs.clone(),
+                    subs: Arc::downgrade(&subs),
                     config: config_at,
                 }),
                 Some(hook),
@@ -340,7 +343,7 @@ impl ServicesSystem {
             Arc::new(h7_svc_notices::Notices::new(store.clone())),
             Arc::new(
                 h7_svc_config::Configuration::new(config, at.home.to_path_buf(), store.clone())
-                    .with_subs(subs),
+                    .with_subs(&subs),
             ),
             Arc::new(h7_svc_tools::Tools::new(store.clone(), Arc::new(NoRunner))),
             Arc::new(h7_svc_secrets::Secrets::new(

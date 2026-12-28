@@ -10,7 +10,7 @@
 //! 10's plugin host) learn of it.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use h7_config::Source;
 use h7_kernel::{Address, Hash, MsgId};
@@ -149,7 +149,7 @@ struct Save {
     actor: Address,
     cause: MsgId,
     taint: u32,
-    subs: Option<Arc<Subscriptions>>,
+    subs: Weak<Subscriptions>,
 }
 
 impl Save {
@@ -190,9 +190,9 @@ impl Save {
             rev: rev.clone(),
         };
         let kind = "config.plugin_settings_saved";
-        match &subs {
+        match subs.upgrade() {
             Some(subs) => {
-                append_and_publish(&store, subs, &log, &actor, kind, &ev, Some(cause), taint).await
+                append_and_publish(&store, &subs, &log, &actor, kind, &ev, Some(cause), taint).await
             }
             None => append_event(&store, &log, &actor, kind, &ev, Some(cause), taint).await,
         }
@@ -211,8 +211,10 @@ pub struct Configuration {
     /// save's own task, so an aborted call still holds it until its write
     /// and event are done. Saves are rare and human-paced.
     write: Arc<Mutex<()>>,
-    /// Where `plugin_settings_saved` is sent; `None` only logs it.
-    subs: Option<Arc<Subscriptions>>,
+    /// Where `plugin_settings_saved` is sent; none only logs it. Weak:
+    /// the bus holds the router, and the Warden's classifier holds this
+    /// service, so a strong one would keep the kernel and the store alive.
+    subs: Weak<Subscriptions>,
 }
 
 impl Configuration {
@@ -222,14 +224,14 @@ impl Configuration {
             home,
             store,
             write: Arc::new(Mutex::new(())),
-            subs: None,
+            subs: Weak::new(),
         }
     }
 
     /// Also sends each `plugin_settings_saved` to the node's subscribers.
     #[must_use]
-    pub fn with_subs(mut self, subs: Arc<Subscriptions>) -> Configuration {
-        self.subs = Some(subs);
+    pub fn with_subs(mut self, subs: &Arc<Subscriptions>) -> Configuration {
+        self.subs = Arc::downgrade(subs);
         self
     }
 

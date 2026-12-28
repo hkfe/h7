@@ -44,10 +44,9 @@ pub struct Loaded {
 pub fn load(m: &Manifest, home: Option<&Path>) -> Loaded {
     let mut warnings = Vec::new();
     let saved = match home.map(|h| read_table(&file_of(h, &m.name))) {
-        Some(Ok(t)) => t,
-        Some(Err(why)) => {
-            warnings.push(why);
-            toml::Table::new()
+        Some((t, why)) => {
+            warnings.extend(why);
+            t
         }
         None => toml::Table::new(),
     };
@@ -69,35 +68,32 @@ pub fn load(m: &Manifest, home: Option<&Path>) -> Loaded {
     Loaded { values, warnings }
 }
 
-/// The saved table; a missing file is empty. The error is a log line that
-/// never repeats the file's text (settings can hold tokens).
-fn read_table(file: &Path) -> Result<toml::Table, String> {
+/// The saved table, and a log line when it cannot be used (the table is
+/// then empty, so every default holds). A missing file is empty with no
+/// line. The line never repeats the file's text (settings can hold tokens).
+fn read_table(file: &Path) -> (toml::Table, Option<String>) {
+    let empty = |why: String| {
+        (
+            toml::Table::new(),
+            Some(format!("settings.toml {why}; using the defaults")),
+        )
+    };
     let opened = match std::fs::File::open(file) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(toml::Table::new()),
-        Err(e) => {
-            return Err(format!(
-                "settings.toml could not be read ({e}); using the defaults"
-            ));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (toml::Table::new(), None),
+        Err(e) => return empty(format!("could not be read ({e})")),
     };
     let mut text = String::new();
     if let Err(e) = opened.take(MAX_SETTINGS + 1).read_to_string(&mut text) {
-        return Err(format!(
-            "settings.toml could not be read ({e}); using the defaults"
-        ));
+        return empty(format!("could not be read ({e})"));
     }
     if text.len() as u64 > MAX_SETTINGS {
-        return Err(format!(
-            "settings.toml is over the {MAX_SETTINGS} byte limit; using the defaults"
-        ));
+        return empty(format!("is over the {MAX_SETTINGS} byte limit"));
     }
-    text.parse::<toml::Table>().map_err(|e| {
-        format!(
-            "settings.toml is not valid TOML: {}; using the defaults",
-            e.message()
-        )
-    })
+    match text.parse::<toml::Table>() {
+        Ok(t) => (t, None),
+        Err(e) => empty(format!("is not valid TOML: {}", e.message())),
+    }
 }
 
 /// A checked TOML value as the plugin reads it; a list's items as text.
