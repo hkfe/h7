@@ -224,6 +224,16 @@ pub(crate) struct Refused {
     pub code: String,
 }
 
+/// Writes `<home>/plugins/<name>/settings.toml`.
+fn save_settings(home: &Path, name: &str, settings: &toml::Table) -> std::io::Result<()> {
+    let file = h7_plugins_host::settings::file_of(home, name);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = toml::to_string(settings).map_err(std::io::Error::other)?;
+    std::fs::write(file, text)
+}
+
 /// Keeps every refusal the Warden audits.
 struct RefusalAudit(Arc<Mutex<Vec<Refused>>>);
 
@@ -554,7 +564,14 @@ pub(crate) enum Answer {
 impl Node {
     /// Starts a fake H7 whose one dev plugin is `dir` (named `name`), with
     /// the clock at `now` (Unix ms).
-    pub(crate) fn start(dir: &Path, name: &str, now: u64) -> Result<Node, NodeError> {
+    /// Starts a fake H7 running the plugin in `dir`, its clock at `now`
+    /// (Unix ms) and `settings` saved in its settings file.
+    pub(crate) fn start(
+        dir: &Path,
+        name: &str,
+        now: u64,
+        settings: &toml::Table,
+    ) -> Result<Node, NodeError> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .start_paused(true)
@@ -572,13 +589,18 @@ impl Node {
             clock: Arc::clone(&clock),
             name: name.to_string(),
         };
-        let parts = rt.block_on(Self::boot(dir.to_path_buf(), name, clock));
+        let parts = rt.block_on(Self::boot(dir.to_path_buf(), name, clock, settings));
         node.rt = Some(rt);
         node.parts = Some(parts?);
         Ok(node)
     }
 
-    async fn boot(dir: PathBuf, name: &str, clock: Arc<TestClock>) -> Result<Parts, NodeError> {
+    async fn boot(
+        dir: PathBuf,
+        name: &str,
+        clock: Arc<TestClock>,
+        settings: &toml::Table,
+    ) -> Result<Parts, NodeError> {
         let home = tempfile::tempdir().map_err(NodeError::Home)?;
         let n = NODES.fetch_add(1, Ordering::Relaxed);
         let node = Address::new("you", &format!("test-{n}"))?;
@@ -655,6 +677,9 @@ impl Node {
         let guard = h7_plugins_host::clock::install(&node, plugin_clock);
         let registry = home.path().join("registry");
         std::fs::create_dir_all(home.path().join("plugins")).map_err(NodeError::Home)?;
+        if !settings.is_empty() {
+            save_settings(home.path(), name, settings).map_err(NodeError::Home)?;
+        }
         std::fs::create_dir_all(&registry).map_err(NodeError::Home)?;
         let version = env!("CARGO_PKG_VERSION");
         let ui = Arc::new(TreeUi::default());
@@ -795,6 +820,11 @@ impl Parts {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
+    }
+
+    /// Saves `settings` as the plugin's settings file, as `catalog.set` does.
+    pub(crate) fn save_settings(&self, name: &str, settings: &toml::Table) -> std::io::Result<()> {
+        save_settings(self._home.path(), name, settings)
     }
 
     /// The plugin's own log, oldest first.

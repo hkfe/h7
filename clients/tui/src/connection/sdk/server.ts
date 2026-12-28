@@ -15,10 +15,6 @@ import {
   accents,
   type MountView,
   mounts,
-  type PanelElementView,
-  type PanelView,
-  panels,
-  pressPanelButton,
   sendUiEvent,
   type UiEvent,
   type ReplicaNode,
@@ -28,8 +24,9 @@ import {
 
 import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
 import { entrySeqs } from "../../view/transcript"
-import type { Attached, BackendState, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
+import type { Attached, BackendState, CatalogCommand, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
+import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
 import { toServerError } from "./errors"
 import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
@@ -94,7 +91,6 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
-  private readonly panelsFns = new Set<() => void>()
   private readonly mountsFns = new Set<() => void>()
   private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly updateFns = new Set<(version: string | undefined) => void>()
@@ -137,6 +133,8 @@ export class SdkServer implements LinkedServer {
   private updateShown: string | undefined
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
+  /** The TUI's own `/` commands (/model, /backend, /clear...), run before commands.run. */
+  private readonly builtins: BuiltinCommands
 
   constructor(
     private readonly client: H7Client,
@@ -150,6 +148,12 @@ export class SdkServer implements LinkedServer {
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.builtins = new BuiltinCommands({
+      catalog: this.catalog,
+      ports,
+      thread: (address) => this.node(address),
+      ui: (m) => this.ui(m),
+    })
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
@@ -173,6 +177,11 @@ export class SdkServer implements LinkedServer {
         for (const fn of this.goneFns) fn(e)
       }),
     )
+  }
+
+  /** The commands this window runs itself (/model, /backend, /clear...), for the `/` menu and /help. */
+  localCommands(): readonly CatalogCommand[] {
+    return TUI_COMMANDS
   }
 
   /** catalog.select: a pick from the catalog's lists for `thread`. */
@@ -232,19 +241,6 @@ export class SdkServer implements LinkedServer {
   /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
   stopIfIdle(): Promise<void> {
     return this.stopServer(true)
-  }
-
-  /** The plugins' panels, from the plugins' tree. */
-  panels(): PanelView[] {
-    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? panels(t.replica) : []))
-  }
-
-  onPanels(handler: () => void): void {
-    this.panelsFns.add(handler)
-  }
-
-  pressPanelButton(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean> {
-    return pressPanelButton(this.client, panel, button, this.shown)
   }
 
   threadUsage(thread: string): ThreadUsage | undefined {
@@ -363,11 +359,13 @@ export class SdkServer implements LinkedServer {
       case "sessions.list":
         return { sessions: this.sessions() }
       case "command.run": {
+        if (await this.builtins.run(r.name, r.args, r.session_id, r.cwd)) return { handled: true }
         const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
         if (ran.handled) this.commandRan(ran, r.session_id)
         return { handled: ran.handled }
       }
       case "ui.reply": {
+        if (await this.builtins.reply(r.ui_id, r.value)) return {}
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
       }
@@ -673,9 +671,6 @@ export class SdkServer implements LinkedServer {
         this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
       }
     }
-    // A Panel node, or a plugin whose restart dropped its panels.
-    const isPanel = (a: string) => a.includes("/panel/") || /\/plugin\/[^/]+$/.test(a)
-    if (c.full || [...c.changed].some(isPanel) || [...c.removed].some(isPanel)) for (const fn of this.panelsFns) fn()
     // A Mount or Accent node, or a plugin whose stop dropped them.
     const isUi = (a: string) => /\/plugin\/[^/]+(\/(ui|accent)\/[^/]+)?$/.test(a)
     if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()

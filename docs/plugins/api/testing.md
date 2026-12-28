@@ -102,7 +102,7 @@ Since 2.0.
 function Node(self, path: string?): {[string]: any}?
 ```
 
-The properties of the plugin's state node, or of one below it ("panel/usage"); nil when there is none.
+The properties of the plugin's state node, or of one below it ("ui/usage"); nil when there is none.
 
 Since 2.0.
 
@@ -173,6 +173,34 @@ function Reload(self): ()
 ```
 
 Reload the plugin, as /plugin reload does.
+
+Since 2.0.
+
+### `H7TestHarness:SetSetting`
+
+```luau
+function SetSetting(self, key: string, value: any): ()
+```
+
+Save a setting as the person does (nil removes it). Before Start it is saved when the plugin starts; after, the plugin gets the new value and Settings.Changed fires.
+
+Since 2.0.
+
+```luau
+function SetSetting(self, key: string, value: any, folder: string?): ()
+```
+
+Settings, as config.toml would set them; with folder, as that folder's .h7/config.toml would (Settings:For).
+
+Since 2.0.
+
+### `H7TestHarness:Options`
+
+```luau
+function Options(self): {H7TestOption}
+```
+
+The plugin's settings as clients list them, with their saved values.
 
 Since 2.0.
 
@@ -325,16 +353,6 @@ Presence: PresenceMock
 ```
 
 The Presence mock.
-
-Since 2.0.
-
-### `H7TestHarness:SetSetting`
-
-```luau
-function SetSetting(self, key: string, value: any, folder: string?): ()
-```
-
-Settings, as config.toml would set them; with folder, as that folder's .h7/config.toml would (Settings:For).
 
 Since 2.0.
 
@@ -1139,7 +1157,7 @@ Since 2.0.
 export type H7TestPanel = { Title: string?, Elements: { { [string]: any } } }
 ```
 
-A panel (spec 9.6) as clients see it.
+A panel (spec 9.6) as clients see it: the listed screen mount "panel.<id>". Each element is its node (see H7TestMount) with Id and Kind ("text", "list", "table", "progress", "form" or "button"); a button's words are its Label.
 
 Since 2.0.
 
@@ -1174,5 +1192,24 @@ export type H7TestAccent = {
 ```
 
 A palette or words accent (spec 9.6) as clients see it. Kind is "palette" or "words"; each colour is { Tone, Color }.
+
+Since 2.0.
+
+### `H7TestOption`
+
+```luau
+export type H7TestOption = {
+	Id: string,
+	Label: string,
+	Help: string,
+	Kind: string,
+	Choices: { { Value: string, Label: string, Help: string } },
+	Value: string?,
+	Default: string?,
+	Enabled: boolean,
+}
+```
+
+One of the plugin's settings as clients list it: a catalog Option. Kind is "toggle", "number", "text" or "choice"; Value and Default are strings ("true", "15", the text or the choice).
 
 Since 2.0.

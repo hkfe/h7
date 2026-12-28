@@ -103,6 +103,7 @@ fn a_created_thread_gets_its_node() {
     assert_eq!(get(&m, at, "title"), Some(&Value::from("fix")));
     assert_eq!(get(&m, at, "status"), Some(&Value::from("idle")));
     assert_eq!(get(&m, at, "backend"), Some(&Value::from("claude")));
+    assert_eq!(get(&m, at, "cwd"), Some(&Value::from("/w")));
     assert_eq!(get(&m, at, "model"), Some(&Value::from("opus")));
     assert_eq!(get(&m, at, "tier"), Some(&Value::from("warm")));
     assert_eq!(get(&m, at, "updated_ms"), Some(&Value::Time(77)));
@@ -129,6 +130,7 @@ fn a_created_workflow_has_a_name_and_no_model() {
         None,
         "backend is a Thread prop only"
     );
+    assert_eq!(get(&m, at, "cwd"), None, "cwd is a Thread prop only");
 }
 
 #[test]
