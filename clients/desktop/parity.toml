@@ -168,6 +168,7 @@
 "event:thread.approval" = "gap: not triaged yet"
 "event:thread.approval_cancelled" = "gap: not triaged yet"
 "event:thread.approval_needed" = "gap: not triaged yet"
+"event:thread.backend_swapped" = "gap: not triaged yet"
 "event:thread.child_done" = "gap: not triaged yet"
 "event:thread.child_spawned" = "gap: not triaged yet"
 "event:thread.closed" = "gap: not triaged yet"

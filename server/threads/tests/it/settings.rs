@@ -236,3 +236,136 @@ async fn a_change_the_running_session_refuses_is_the_calls_error() {
     let s = state(&r, &t).await;
     assert_ne!(s.model.as_deref(), Some("refused"));
 }
+
+/// `swap_backend`: `Ok(swapped)`, or the error's code and next step.
+async fn swap(
+    r: &mut Rig,
+    t: &Address,
+    backend: &str,
+    model: Option<&str>,
+) -> Result<bool, (String, String)> {
+    let args = pb::thread::SwapBackendRequest {
+        backend: backend.into(),
+        model: model.map(Into::into),
+    };
+    let body = r
+        .call_body(t, call("swap_backend", args.encode_to_vec()))
+        .await;
+    let reply = pb::common::Reply::decode(body.as_wire().expect("a wire reply").as_ref()).unwrap();
+    match reply.result.expect("a result") {
+        pb::common::reply::Result::Ok(b) => Ok(pb::thread::SwapBackendReply::decode(b.as_slice())
+            .unwrap()
+            .swapped),
+        pb::common::reply::Result::Error(e) => Err((e.code, e.next)),
+    }
+}
+
+/// Writes what a session records of one exchange.
+async fn exchange(r: &Rig, t: &Address, user: &str, agent: &str) {
+    use bytes::Bytes;
+    use h7_kernel::store::{ActorStore, NewEntry};
+    let entries = [
+        (
+            stored::USER_MESSAGE,
+            pb::thread::UserMessageEvent {
+                text: user.into(),
+                images: 0,
+            }
+            .encode_to_vec(),
+        ),
+        (
+            stored::TEXT,
+            pb::thread::TextEvent { text: agent.into() }.encode_to_vec(),
+        ),
+    ];
+    for (kind, payload) in entries {
+        let e = NewEntry::new(t.clone(), kind, Bytes::from(payload));
+        r.host.store.append(t, &e).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_swap_moves_the_thread_and_its_first_message_there_carries_the_conversation() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/20");
+    created_on(&mut r, &t, "launch").await;
+    set(&mut r, &t, "mode", "default").await.unwrap();
+    set(&mut r, &t, "effort", "high").await.unwrap();
+    turn(&mut r, &t, "one").await;
+    exchange(&r, &t, "fix the parser", "done: the parser is fixed").await;
+    assert_eq!(swap(&mut r, &t, "turn", Some("gpt")).await, Ok(true));
+    assert_eq!(
+        r.host.seen.stops.load(Ordering::SeqCst),
+        1,
+        "the old session stops"
+    );
+    assert!(r.kinds(&t).await.contains(&tk::BACKEND_SWAPPED.to_string()));
+    turn(&mut r, &t, "now the tests").await;
+    let start = last_start(&r);
+    assert_eq!(
+        (
+            start.backend.as_str(),
+            start.resume.as_deref(),
+            start.model.as_deref(),
+            start.mode.as_deref(),
+            start.effort.as_deref()
+        ),
+        ("turn", None, Some("gpt"), Some("default"), None)
+    );
+    let sent = r.host.seen.inputs.lock().unwrap().last().cloned().unwrap();
+    assert!(sent.starts_with("<h7-handoff>\n"), "{sent}");
+    assert!(sent.contains("User: fix the parser"), "{sent}");
+    assert!(sent.contains("Agent: done: the parser is fixed"), "{sent}");
+    assert!(sent.ends_with("</h7-handoff>\n\nnow the tests"), "{sent}");
+}
+
+#[tokio::test]
+async fn a_mode_that_could_allow_more_is_not_carried() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/21");
+    let ThreadMsg::Create(mut c) = create("x") else {
+        panic!("a create")
+    };
+    c.backend = "launch".into();
+    c.mode = Some("auto".into());
+    r.call(&t, ThreadMsg::Create(c)).await;
+    assert_eq!(swap(&mut r, &t, "turn", None).await, Ok(true));
+    let s = state(&r, &t).await;
+    assert_eq!((s.mode, s.model), (None, None));
+}
+
+#[tokio::test]
+async fn a_swap_to_the_backend_the_thread_is_on_only_changes_the_model() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/22");
+    created_on(&mut r, &t, "launch").await;
+    assert_eq!(swap(&mut r, &t, "launch", Some("m2")).await, Ok(false));
+    assert_eq!(swap(&mut r, &t, "launch", None).await, Ok(false));
+    let s = state(&r, &t).await;
+    assert_eq!(s.model.as_deref(), Some("m2"));
+    assert!(!r.kinds(&t).await.contains(&tk::BACKEND_SWAPPED.to_string()));
+}
+
+#[tokio::test]
+async fn a_swap_the_server_cannot_run_is_refused_with_how_to_fix_it() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/23");
+    created_on(&mut r, &t, "launch").await;
+    let (code, next) = swap(&mut r, &t, "offbackend", None).await.unwrap_err();
+    assert_eq!(code, "h7/thread_session_failed");
+    assert!(
+        next.contains("enabled = true under [backends.offbackend]"),
+        "{next}"
+    );
+    for (backend, code) in [
+        ("missing", "h7/thread_session_failed"),
+        (" ", "h7/bad_argument"),
+    ] {
+        let got = swap(&mut r, &t, backend, None).await.unwrap_err();
+        assert_eq!(got.0, code, "{backend:?}");
+    }
+    let none = a("h7://you/laptop/thread/24");
+    let got = swap(&mut r, &none, "turn", None).await.unwrap_err();
+    assert_eq!(got.0, "h7/thread_not_created");
+    assert!(!r.kinds(&t).await.contains(&tk::BACKEND_SWAPPED.to_string()));
+}

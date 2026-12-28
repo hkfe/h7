@@ -122,6 +122,11 @@ pub struct ThreadState {
     /// backend's default.
     #[serde(default)]
     pub effort: Option<String>,
+    /// The thread moved to another backend and that backend has no
+    /// session yet: its first message carries the conversation so far
+    /// (the handoff). Cleared when the new session starts.
+    #[serde(default)]
+    pub handoff: bool,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -225,6 +230,7 @@ impl ThreadState {
             turn_seq: 0,
             mode: None,
             effort: None,
+            handoff: false,
         }
     }
 
@@ -245,6 +251,9 @@ impl ThreadState {
                 .is_ok(),
             thread::PINNED => pb::thread::PinnedEvent::decode(payload)
                 .map(|e| self.pinned = e.pinned)
+                .is_ok(),
+            thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
+                .map(|e| self.swapped(e))
                 .is_ok(),
             thread::EFFORT_CHANGED => pb::thread::EffortChangedEvent::decode(payload)
                 .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
@@ -355,6 +364,23 @@ impl ThreadState {
         true
     }
 
+    /// A swap: `created` now names the backend the thread runs on, with
+    /// the swap's model and mode (what every later start reads), and the
+    /// old backend's session is gone. The effort goes back to default.
+    fn swapped(&mut self, e: pb::thread::BackendSwappedEvent) {
+        if let Some(c) = &mut self.created {
+            c.backend = e.backend;
+            c.model = e.model.clone();
+            c.mode = e.mode.clone();
+            c.fork_session = None;
+        }
+        self.model = e.model;
+        self.mode = e.mode;
+        self.effort = None;
+        self.session_id = None;
+        self.handoff = true;
+    }
+
     fn child_spawned(&mut self, payload: &[u8]) -> bool {
         let Ok(e) = pb::thread::ChildSpawnedEvent::decode(payload) else {
             return false;
@@ -401,6 +427,7 @@ impl ThreadState {
         match fact {
             Fact::SessionStarted { session_id, model } => {
                 self.session_id = Some(session_id);
+                self.handoff = false;
                 if !model.is_empty() {
                     self.model = Some(model);
                 }

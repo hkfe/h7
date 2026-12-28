@@ -15,7 +15,9 @@ pub mod thread {
     /// The reasoning effort a thread runs with (`set_effort`); no backend
     /// reports it, so only the thread actor writes it.
     pub const EFFORT_CHANGED: &str = "thread.effort_changed";
-    pub const ALL: [&str; 10] = [
+    /// The thread moved to another backend (`swap_backend`).
+    pub const BACKEND_SWAPPED: &str = "thread.backend_swapped";
+    pub const ALL: [&str; 11] = [
         CREATED,
         TITLED,
         TIER,
@@ -26,6 +28,7 @@ pub mod thread {
         RENAMED,
         PINNED,
         EFFORT_CHANGED,
+        BACKEND_SWAPPED,
     ];
 }
 
@@ -97,6 +100,8 @@ pub mod backend {
         pub const AGENT_PROGRESS: &str = "thread.agent_progress";
         pub const AGENT_USAGE: &str = "thread.agent_usage";
         pub const USER_MESSAGE: &str = "thread.user_message";
+        /// The agent's text (no fact: read only by the swap handoff).
+        pub const TEXT: &str = "thread.text";
         pub const MODE_CHANGED: &str = "thread.mode_changed";
         pub const ALL: [&str; 17] = [
             SESSION_STARTED,

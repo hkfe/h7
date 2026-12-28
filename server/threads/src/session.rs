@@ -38,6 +38,17 @@ pub trait HotSession: Send + Sync + 'static {
     -> BoxFuture<'static, Result<WarmState, ThreadError>>;
 }
 
+/// Whether a thread can move to a backend (`swap_backend`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackendState {
+    /// The server runs it (or the host cannot tell: the start will).
+    On,
+    /// The server has it but `config.toml` leaves it off: how to turn it on.
+    Off(String),
+    /// The server has no backend by that name.
+    Missing,
+}
+
 pub trait SessionHost: Send + Sync + 'static {
     fn heat(
         &self,
@@ -58,6 +69,13 @@ pub trait SessionHost: Send + Sync + 'static {
     fn manifest(&self, backend: &str) -> Option<BackendManifest> {
         let _ = backend;
         None
+    }
+
+    /// Whether `backend` runs here, is off, or is missing. A host that
+    /// does not know says `On`, and the next start tells.
+    fn backend_state(&self, backend: &str) -> BackendState {
+        let _ = backend;
+        BackendState::On
     }
 }
 

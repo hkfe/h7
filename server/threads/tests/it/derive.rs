@@ -428,6 +428,25 @@ fn a_mode_and_an_effort_set_a_thread_only_and_a_default_effort_unsets_it() {
 }
 
 #[test]
+fn a_swap_sets_the_backend_and_resets_model_mode_and_effort() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let at = "h7://you/laptop/thread/1";
+    let swapped = pb::thread::BackendSwappedEvent {
+        backend: "codex".into(),
+        from: "claude".into(),
+        model: Some("gpt".into()),
+        mode: None,
+    }
+    .encode_to_vec();
+    let m = run(&d, &t, thread::BACKEND_SWAPPED, swapped);
+    assert_eq!(get(&m, at, "backend"), Some(&Value::from("codex")));
+    assert_eq!(get(&m, at, "model"), Some(&Value::from("gpt")));
+    assert_eq!(get(&m, at, "mode"), Some(&Value::Null));
+    assert_eq!(get(&m, at, "effort"), Some(&Value::Null));
+}
+
+#[test]
 fn the_set_is_ordered_and_covers_every_kind_once() {
     let ds = derivers(Arc::new(JsonFacts));
     assert_eq!(ds.len(), 2);

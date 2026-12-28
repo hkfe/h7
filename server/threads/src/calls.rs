@@ -1,9 +1,9 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
 //! at its own address over the wire: `rename`, `pin`, `fork`, and the
-//! settings `set_model`, `set_mode` and `set_effort` (`settings.rs`). The
-//! Warden has checked each call's tool (`thread:edit`, `thread:fork`,
-//! `thread:control`) before it gets here. Prompt replies keep their own
-//! path (`approve.rs`).
+//! settings `set_model`, `set_mode`, `set_effort` and `swap_backend`
+//! (`settings.rs`). The Warden has checked each call's tool
+//! (`thread:edit`, `thread:fork`, `thread:control`) before it gets here.
+//! Prompt replies keep their own path (`approve.rs`).
 
 use h7_kernel::{ActorFault, Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
@@ -20,13 +20,14 @@ use crate::msg::{CreateThread, ForkOf, ThreadKind, ThreadMsg, ThreadReply};
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 6] = [
+const SERVED: [&str; 7] = [
     "rename",
     "pin",
     "fork",
     "set_model",
     "set_mode",
     "set_effort",
+    "swap_backend",
 ];
 
 /// A fork waiting for the new thread's answer.
@@ -143,6 +144,10 @@ impl ThreadActor {
             },
             "set_effort" => match pb::thread::SetEffortRequest::decode(args) {
                 Ok(req) => self.set_effort(ctx, letter.id, &req.effort).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
+                Ok(req) => self.swap_backend(ctx, letter.id, req).await,
                 Err(e) => Ok(bad_request(e)),
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),

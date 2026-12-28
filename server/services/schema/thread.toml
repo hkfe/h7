@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.2.0"
+version = "1.3.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -310,6 +310,12 @@ doc = "The reasoning effort changed (set_effort). Empty means the backend's defa
 visibility = "replicated"
 log = true
 fields = { effort = { n = 1, type = "string" } }
+
+[events.backend_swapped]
+doc = "The thread moved to another backend (swap_backend). Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far."
+visibility = "replicated"
+log = true
+fields = { backend = { n = 1, type = "string" }, from = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, mode = { n = 4, type = "string?" } }
 
 [events.goal]
 doc = "A goal condition's state."
