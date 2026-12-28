@@ -16,9 +16,9 @@ The "tokens processed using H7" counter. The `telemetry` plugin
   (429 and `Retry-After`). 200 adds the tokens to the total.
 - `GET` answers `{"total", "counted", "baseline", "updated_at"}`, cached
   for 60 seconds. `total` is `baseline` plus `counted`: `counted` is what
-  installs sent; `baseline` is H7's own code as tokens (the text files of
-  origin/staging and origin/core-0.6 at 4 bytes per token, 13,815,062 on
-  28 Dec 2026; `python tools/count_code_tokens.py` measures it again).
+  installs sent; `baseline` is a starting figure the H7 project set
+  (1,284,553,902 tokens). Everything after it is counted from installs
+  that said yes.
 
 It keeps only the count installs sent (`h7:tokens:counted`), the time it last changed
 (`h7:tokens:updated_at`) and, for ten minutes, a SHA-256 of each install id
