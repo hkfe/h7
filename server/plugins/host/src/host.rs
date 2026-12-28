@@ -35,7 +35,7 @@ use h7_kernel::{
     AddrPattern, Address, AddressError, Grant, Kernel, KernelError, PatternError, Presence,
 };
 use h7_plugins_runtime::error::DEP_MISSING;
-use h7_plugins_runtime::faults::{LogLine, next_step};
+use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::plugins::PluginInfo;
@@ -393,6 +393,8 @@ impl PluginHost {
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
             workspaces: Arc::clone(&cfg.workspaces),
+            secrets_file: Some(cfg.home.join("secrets.toml")),
+            settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -515,6 +517,47 @@ impl PluginHost {
             self.ensure_plugin(name).await?;
         }
         Ok(())
+    }
+
+    /// `name`'s settings file was saved (`config.plugin_settings_saved`):
+    /// a running `name` reads the new values in place and
+    /// `Settings.Changed` fires, or it reloads when a changed setting is
+    /// declared `reload = true`. Each saved value not used writes a
+    /// warning to its log. A plugin that is not running reads the file
+    /// when it starts.
+    pub async fn settings_saved(&self, name: &str) {
+        let s = &self.0;
+        let Some(spec) = s.spec(name) else { return };
+        if spec.manifest.settings.is_empty() {
+            return;
+        }
+        let book = Arc::clone(&s.shared.settings);
+        let (home, manifest) = (book.home().map(Path::to_path_buf), spec.manifest.clone());
+        let Ok(loaded) =
+            tokio::task::spawn_blocking(move || crate::settings::load(&manifest, home.as_deref()))
+                .await
+        else {
+            return;
+        };
+        let Some(changed) = book.differ(name, &loaded.values) else {
+            return;
+        };
+        s.shared.books.with(name, |b| {
+            for w in &loaded.warnings {
+                b.write(Level::Warn, w);
+            }
+        });
+        let reload =
+            (spec.manifest.settings.iter()).any(|st| st.reload && changed.contains(&st.key));
+        if reload {
+            if let Err(e) = self.reload(name).await {
+                tracing::warn!(plugin = %name, error = %e, "reloading a plugin for its settings failed");
+            }
+            return;
+        }
+        if let Some((inc, ctx)) = book.apply(name, &loaded.values) {
+            crate::actor::wake_settings(&ctx, inc);
+        }
     }
 
     /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a

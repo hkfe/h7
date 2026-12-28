@@ -1863,6 +1863,7 @@ dependencies = [
  "h7-services-host",
  "h7-statetree",
  "h7-store",
+ "h7-svc-secrets",
  "h7-warden",
  "mlua",
  "prost",
@@ -2245,10 +2246,13 @@ dependencies = [
  "h7-identity",
  "h7-services-api",
  "h7-services-host",
+ "h7-store",
+ "h7-svc-secrets",
  "prost",
  "reqwest 0.12.28",
  "tokio",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -2302,6 +2306,7 @@ dependencies = [
  "h7-warden",
  "prost",
  "tokio",
+ "toml",
  "zeroize",
 ]
 

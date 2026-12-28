@@ -2,7 +2,8 @@
 //! `list`, `log`, `reload`, `install`, `update`, `remove`, the prompt
 //! desk's `reply`, the event-trigger subscriptions of lazy plugins
 //! (decisions 10 and 12), and the `started` and `stopped` subscriptions
-//! of others.
+//! of others, and its own subscription to `config.plugin_settings_saved`
+//! (each save gives the running plugin its new `Settings` values).
 //!
 //! `list`, `log`, `reply` and subscriptions answer inside `handle`.
 //! `reload`, `install`, `update` and `remove` wait on a park, a start or a
@@ -27,7 +28,8 @@ use h7_errors::Coded;
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{ActorFault, Address, Behaviour, Body, Ctx, Kind, Letter, MsgId};
 use h7_plugins_runtime::faults::{Level, LogLine};
-use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::common::{Call, Event, call::Target};
+use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest,
     ReadOnlyRequest, ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
@@ -67,6 +69,7 @@ impl h7_kernel::Factory for Factory {
         Box::new(PluginsServiceActor {
             state: Arc::clone(&self.0),
             opens: HashMap::new(),
+            settings: None,
         })
     }
 }
@@ -83,7 +86,13 @@ pub struct PluginsServiceActor {
     /// Our own opens, by id: one per (service, event) (Task 18 keeps one
     /// subscription per subscriber, service and event).
     opens: HashMap<MsgId, Waiting>,
+    /// Our `config.plugin_settings_saved` subscription: its open and the
+    /// config service's address.
+    settings: Option<(MsgId, Address)>,
 }
+
+/// The config event that tells of a saved settings file.
+const SETTINGS_SAVED: &str = "plugin_settings_saved";
 
 /// The body's bytes: wire bytes, or a local prost value.
 fn bytes_of<T: Message + Default + 'static>(body: &Body) -> Option<Vec<u8>> {
@@ -286,6 +295,41 @@ impl PluginsServiceActor {
         }
     }
 
+    /// Follows `config.plugin_settings_saved` for as long as `svc/plugins`
+    /// runs. Without it a plugin still reads a saved value when it starts.
+    fn subscribe_settings(&mut self, ctx: &Ctx) {
+        let Ok(config) = self.state.node.child("svc", "config") else {
+            return;
+        };
+        let call = Call {
+            target: Some(Target::Method("subscribe".into())),
+            args: SETTINGS_SAVED.as_bytes().to_vec(),
+        };
+        let open = ctx.letter(
+            config.clone(),
+            Kind::StreamOpen,
+            Body::wire(call.encode_to_vec()),
+        );
+        let id = open.id;
+        match ctx.send_letter(open) {
+            Ok(_) => self.settings = Some((id, config)),
+            Err(e) => tracing::warn!(
+                error = %e,
+                "plugins read saved settings only when they start: the config subscription failed"
+            ),
+        }
+    }
+
+    /// A settings file was saved: its plugin, if running, gets the values.
+    fn on_settings_saved(&self, letter: &Letter) {
+        let saved = bytes_of::<Event>(&letter.payload)
+            .and_then(|b| Event::decode(b.as_slice()).ok())
+            .and_then(|e| PluginSettingsSavedEvent::decode(e.body.as_slice()).ok());
+        let Some(saved) = saved else { return };
+        let host = self.host();
+        tokio::spawn(async move { host.settings_saved(&saved.plugin).await });
+    }
+
     /// A `subscribe` open: `started` and `stopped` of the plugins.
     fn on_open(&self, ctx: &Ctx, letter: &Letter) {
         let st = &self.state;
@@ -329,6 +373,14 @@ impl PluginsServiceActor {
     /// subscribes itself once it runs.
     fn on_event(&mut self, ctx: &Ctx, letter: &Letter) {
         let Some(open) = letter.cause else { return };
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|(id, from)| *id == open && *from == letter.from)
+        {
+            self.on_settings_saved(letter);
+            return;
+        }
         // Only the service we subscribed to fires the trigger.
         match self.opens.get(&open) {
             Some(w) if w.service == letter.from => {}
@@ -362,6 +414,13 @@ impl PluginsServiceActor {
     /// The service refused or ended one of our trigger subscriptions.
     fn on_close(&mut self, letter: &Letter) {
         let Some(open) = letter.cause else { return };
+        if self.settings.as_ref().is_some_and(|(id, _)| *id == open) {
+            self.settings = None;
+            tracing::warn!(
+                "the config service ended the settings subscription; plugins read saved settings when they start"
+            );
+            return;
+        }
         let Some(w) = self.opens.remove(&open) else {
             return;
         };
@@ -613,6 +672,7 @@ impl Behaviour for PluginsServiceActor {
             ctx.set_grant(self.state.grant.clone());
             self.opens.clear();
             self.subscribe_triggers(ctx);
+            self.subscribe_settings(ctx);
             Ok(())
         })
     }

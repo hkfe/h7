@@ -8,10 +8,16 @@ export const SERVICE = "plugins";
 
 /** Replicated state-tree nodes: path patterns and child node types. */
 export const NODES = {
+  Accent: { path: "accent/{id}", children: [] },
+  Mount: { path: "ui/{id}", children: [] },
   Panel: { path: "panel/{id}", children: [] },
-  Plugin: { path: "plugin/{name}", children: ["Panel"] },
+  Plugin: { path: "plugin/{name}", children: ["Panel", "Mount", "Accent"] },
 } as const;
 
+export type AccentView = pb.AccentView;
+export const AccentViewSchema = pb.AccentViewSchema;
+export type MountView = pb.MountView;
+export const MountViewSchema = pb.MountViewSchema;
 export type PanelView = pb.PanelView;
 export const PanelViewSchema = pb.PanelViewSchema;
 export type PluginView = pb.PluginView;

@@ -265,7 +265,16 @@ impl Installer {
         if moved {
             move_aside(&target, &trash).map_err(|e| failed(name, e))?;
         }
-        lock.plugins.remove(name);
+        // A default the person removes stays removed: the server would
+        // otherwise install it again at its next start.
+        if lock
+            .plugins
+            .remove(name)
+            .is_some_and(|e| e.source == lockfile::FROM_DEFAULTS)
+            && !lock.removed.iter().any(|r| r == name)
+        {
+            lock.removed.push(name.to_string());
+        }
         if let Err(e) = lockfile::write(&self.home, &lock) {
             if moved {
                 let _ = std::fs::rename(&trash, &target);

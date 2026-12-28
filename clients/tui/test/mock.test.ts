@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 
 import { MockServer } from "../mock/server"
 import type { ServerError } from "../src/connection/port"
-import type { SessionInfo } from "../src/protocol"
+import type { SessionInfo } from "../src/model"
 import { demo, waitFor } from "./helpers"
 
 async function mock() {

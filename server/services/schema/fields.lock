@@ -2033,6 +2033,7 @@ body = 4
 headers = 3
 max_bytes = 6
 method = 1
+secret_headers = 7
 timeout_ms = 5
 url = 2
 
@@ -2043,8 +2044,23 @@ body = "bytes?"
 headers = "list<Header>"
 max_bytes = "u64?"
 method = "string"
+secret_headers = "list<SecretHeader>"
 timeout_ms = "u32?"
 url = "string"
+
+[messages."h7.svc.net.SecretHeader".live]
+after = 4
+before = 3
+key = 2
+name = 1
+
+[messages."h7.svc.net.SecretHeader".retired]
+
+[messages."h7.svc.net.SecretHeader".types]
+after = "string"
+before = "string"
+key = "string"
+name = "string"
 
 [messages."h7.svc.notices.ClearReply".live]
 cleared = 1
@@ -2266,6 +2282,72 @@ name = 1
 [messages."h7.svc.plugin.PluginStoppedDetails".types]
 name = "string"
 
+[messages."h7.svc.plugin.PluginUiUnknownDetails".live]
+kind = 4
+mount = 2
+name = 1
+path = 3
+
+[messages."h7.svc.plugin.PluginUiUnknownDetails".retired]
+
+[messages."h7.svc.plugin.PluginUiUnknownDetails".types]
+kind = "string"
+mount = "string"
+name = "string"
+path = "string"
+
+[messages."h7.svc.plugin.UiEventReply".live]
+handled = 1
+
+[messages."h7.svc.plugin.UiEventReply".retired]
+
+[messages."h7.svc.plugin.UiEventReply".types]
+handled = "bool"
+
+[messages."h7.svc.plugin.UiEventRequest".live]
+kind = 3
+mount = 1
+path = 2
+thread = 5
+value = 4
+
+[messages."h7.svc.plugin.UiEventRequest".retired]
+
+[messages."h7.svc.plugin.UiEventRequest".types]
+kind = "string"
+mount = "string"
+path = "string"
+thread = "address?"
+value = "string"
+
+[messages."h7.svc.plugins.AccentNode".live]
+colors = 3
+kind = 1
+label = 2
+words = 4
+
+[messages."h7.svc.plugins.AccentNode".retired]
+
+[messages."h7.svc.plugins.AccentNode".types]
+colors = "list<UiColor>"
+kind = "AccentKind"
+label = "string"
+words = "list<string>"
+
+[messages."h7.svc.plugins.AccentView".live]
+colors = 3
+kind = 1
+label = 2
+words = 4
+
+[messages."h7.svc.plugins.AccentView".retired]
+
+[messages."h7.svc.plugins.AccentView".types]
+colors = "list<UiColor>"
+kind = "AccentKind"
+label = "string"
+words = "list<string>"
+
 [messages."h7.svc.plugins.InstallReply".live]
 version = 1
 
@@ -2323,6 +2405,46 @@ name = 1
 
 [messages."h7.svc.plugins.LogRequest".types]
 name = "string"
+
+[messages."h7.svc.plugins.MountNode".live]
+at = 6
+nodes = 7
+order = 4
+show = 2
+slot = 1
+target = 5
+title = 3
+
+[messages."h7.svc.plugins.MountNode".retired]
+
+[messages."h7.svc.plugins.MountNode".types]
+at = "u64"
+nodes = "list<UiNode>"
+order = "f64"
+show = "UiShow"
+slot = "UiSlot"
+target = "string"
+title = "string"
+
+[messages."h7.svc.plugins.MountView".live]
+at = 6
+nodes = 7
+order = 4
+show = 2
+slot = 1
+target = 5
+title = 3
+
+[messages."h7.svc.plugins.MountView".retired]
+
+[messages."h7.svc.plugins.MountView".types]
+at = "u64"
+nodes = "list<UiNode>"
+order = "f64"
+show = "UiShow"
+slot = "UiSlot"
+target = "string"
+title = "string"
 
 [messages."h7.svc.plugins.PanelElement".live]
 args = 13
@@ -2591,6 +2713,114 @@ code = "string"
 message = "string"
 name = "string"
 restarts = "u32"
+
+[messages."h7.svc.plugins.UiColor".live]
+color = 2
+tone = 1
+
+[messages."h7.svc.plugins.UiColor".retired]
+
+[messages."h7.svc.plugins.UiColor".types]
+color = "string"
+tone = "string"
+
+[messages."h7.svc.plugins.UiItem".live]
+depth = 4
+detail = 3
+id = 1
+label = 2
+tone = 5
+
+[messages."h7.svc.plugins.UiItem".retired]
+
+[messages."h7.svc.plugins.UiItem".types]
+depth = "u32"
+detail = "string"
+id = "string"
+label = "string"
+tone = "string"
+
+[messages."h7.svc.plugins.UiNode".live]
+cells = 25
+chart = 23
+columns = 16
+component = 3
+depth = 2
+detail = 11
+events = 6
+fallback = 5
+items = 14
+key = 4
+label = 10
+language = 12
+legend = 26
+multiline = 22
+on = 19
+options = 28
+path = 1
+pixels = 27
+placeholder = 13
+ratio = 20
+rows = 17
+selected = 15
+series = 24
+submit = 29
+text = 7
+title = 9
+tone = 8
+value = 18
+vertical = 21
+
+[messages."h7.svc.plugins.UiNode".retired]
+
+[messages."h7.svc.plugins.UiNode".types]
+cells = "list<string>"
+chart = "string"
+columns = "list<string>"
+component = "UiComponent"
+depth = "u32"
+detail = "string"
+events = "list<string>"
+fallback = "string"
+items = "list<UiItem>"
+key = "string"
+label = "string"
+language = "string"
+legend = "list<UiItem>"
+multiline = "bool"
+on = "bool"
+options = "list<string>"
+path = "string"
+pixels = "bool"
+placeholder = "string"
+ratio = "f64"
+rows = "list<UiRow>"
+selected = "string"
+series = "list<UiSeries>"
+submit = "string"
+text = "string"
+title = "string"
+tone = "string"
+value = "f64"
+vertical = "bool"
+
+[messages."h7.svc.plugins.UiRow".live]
+cells = 1
+
+[messages."h7.svc.plugins.UiRow".retired]
+
+[messages."h7.svc.plugins.UiRow".types]
+cells = "list<string>"
+
+[messages."h7.svc.plugins.UiSeries".live]
+label = 1
+values = 2
+
+[messages."h7.svc.plugins.UiSeries".retired]
+
+[messages."h7.svc.plugins.UiSeries".types]
+label = "string"
+values = "list<f64>"
 
 [messages."h7.svc.plugins.UpdateReply".live]
 updated = 1
@@ -3167,6 +3397,7 @@ backend = 2
 background = 11
 chain = 12
 cwd = 4
+fork_session = 14
 forked_from = 7
 from_seq = 8
 kind = 9
@@ -3184,6 +3415,7 @@ backend = "string"
 background = "bool?"
 chain = "list<bytes>"
 cwd = "string"
+fork_session = "string?"
 forked_from = "address?"
 from_seq = "u64?"
 kind = "string?"
@@ -3601,6 +3833,16 @@ text = 1
 
 [messages."h7.svc.thread.ThinkingEvent".types]
 text = "string"
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".live]
+thread = 1
+why = 2
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".retired]
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".types]
+thread = "string"
+why = "string"
 
 [messages."h7.svc.thread.ThreadClosedDetails".live]
 thread = 1
@@ -4261,6 +4503,7 @@ backend = 6
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 session_id = 8
 status = 2
 tier = 9
@@ -4275,6 +4518,7 @@ backend = "string"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 session_id = "string"
 status = "string"
 tier = "string?"
@@ -4287,6 +4531,7 @@ backend = 6
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 status = 2
 tier = 9
 title = 1
@@ -4300,6 +4545,7 @@ backend = "string"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 status = "string"
 tier = "string?"
 title = "string"
@@ -4496,6 +4742,66 @@ since_day = 1
 [messages."h7.svc.usage.DaysRequest".types]
 since_day = "string?"
 
+[messages."h7.svc.usage.PluginBook".live]
+rows = 1
+
+[messages."h7.svc.usage.PluginBook".retired]
+
+[messages."h7.svc.usage.PluginBook".types]
+rows = "list<PluginUsage>"
+
+[messages."h7.svc.usage.PluginCalledEvent".live]
+cost_usd = 5
+input_tokens = 3
+model = 2
+output_tokens = 4
+plugin = 1
+
+[messages."h7.svc.usage.PluginCalledEvent".retired]
+
+[messages."h7.svc.usage.PluginCalledEvent".types]
+cost_usd = "f64?"
+input_tokens = "u64"
+model = "string"
+output_tokens = "u64"
+plugin = "string"
+
+[messages."h7.svc.usage.PluginUsage".live]
+calls = 4
+cost_usd = 7
+day = 1
+input_tokens = 5
+model = 3
+output_tokens = 6
+plugin = 2
+
+[messages."h7.svc.usage.PluginUsage".retired]
+
+[messages."h7.svc.usage.PluginUsage".types]
+calls = "u32"
+cost_usd = "f64"
+day = "string"
+input_tokens = "u64"
+model = "string"
+output_tokens = "u64"
+plugin = "string"
+
+[messages."h7.svc.usage.PluginsReply".live]
+rows = 1
+
+[messages."h7.svc.usage.PluginsReply".retired]
+
+[messages."h7.svc.usage.PluginsReply".types]
+rows = "list<PluginUsage>"
+
+[messages."h7.svc.usage.PluginsRequest".live]
+since_day = 1
+
+[messages."h7.svc.usage.PluginsRequest".retired]
+
+[messages."h7.svc.usage.PluginsRequest".types]
+since_day = "string?"
+
 [messages."h7.svc.usage.UsageBook".live]
 rows = 1
 
@@ -4653,6 +4959,12 @@ show = 1
 
 [enums."h7.svc.commands.Action".retired]
 
+[enums."h7.svc.plugins.AccentKind".live]
+palette = 1
+words = 2
+
+[enums."h7.svc.plugins.AccentKind".retired]
+
 [enums."h7.svc.plugins.PanelElementKind".live]
 button = 6
 form = 5
@@ -4662,6 +4974,48 @@ table = 3
 text = 1
 
 [enums."h7.svc.plugins.PanelElementKind".retired]
+
+[enums."h7.svc.plugins.UiComponent".live]
+badge = 13
+button = 17
+chart = 14
+code = 8
+divider = 16
+form = 21
+grid = 15
+input = 20
+list = 10
+markdown = 7
+progress = 12
+row = 2
+scroll = 4
+select = 19
+split = 3
+stack = 1
+table = 9
+tabs = 5
+text = 6
+toggle = 18
+tree = 11
+
+[enums."h7.svc.plugins.UiComponent".retired]
+
+[enums."h7.svc.plugins.UiShow".live]
+idle = 3
+listed = 1
+now = 2
+
+[enums."h7.svc.plugins.UiShow".retired]
+
+[enums."h7.svc.plugins.UiSlot".live]
+card = 6
+decoration = 5
+screen = 1
+sidebar = 2
+status = 3
+toast = 4
+
+[enums."h7.svc.plugins.UiSlot".retired]
 
 [enums."h7.svc.thread.AgentKind".live]
 peer = 4
