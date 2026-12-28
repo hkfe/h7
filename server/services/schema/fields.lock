@@ -2362,6 +2362,100 @@ name = 1
 [messages."h7.svc.plugins.LogRequest".types]
 name = "string"
 
+[messages."h7.svc.plugins.PanelElement".live]
+args = 13
+columns = 6
+command = 12
+detail = 10
+id = 1
+items = 5
+kind = 2
+label = 8
+options = 11
+rows = 7
+text = 3
+tone = 4
+value = 9
+
+[messages."h7.svc.plugins.PanelElement".retired]
+
+[messages."h7.svc.plugins.PanelElement".types]
+args = "string"
+columns = "list<string>"
+command = "string"
+detail = "string"
+id = "string"
+items = "list<PanelItem>"
+kind = "PanelElementKind"
+label = "string"
+options = "list<string>"
+rows = "list<PanelRow>"
+text = "string"
+tone = "string"
+value = "f64"
+
+[messages."h7.svc.plugins.PanelItem".live]
+detail = 2
+label = 1
+
+[messages."h7.svc.plugins.PanelItem".retired]
+
+[messages."h7.svc.plugins.PanelItem".types]
+detail = "string"
+label = "string"
+
+[messages."h7.svc.plugins.PanelNode".live]
+elements = 2
+title = 1
+
+[messages."h7.svc.plugins.PanelNode".retired]
+
+[messages."h7.svc.plugins.PanelNode".types]
+elements = "list<PanelElement>"
+title = "string"
+
+[messages."h7.svc.plugins.PanelRemovedEvent".live]
+id = 2
+name = 1
+
+[messages."h7.svc.plugins.PanelRemovedEvent".retired]
+
+[messages."h7.svc.plugins.PanelRemovedEvent".types]
+id = "string"
+name = "string"
+
+[messages."h7.svc.plugins.PanelRow".live]
+cells = 1
+
+[messages."h7.svc.plugins.PanelRow".retired]
+
+[messages."h7.svc.plugins.PanelRow".types]
+cells = "list<string>"
+
+[messages."h7.svc.plugins.PanelSetEvent".live]
+elements = 4
+id = 2
+name = 1
+title = 3
+
+[messages."h7.svc.plugins.PanelSetEvent".retired]
+
+[messages."h7.svc.plugins.PanelSetEvent".types]
+elements = "list<PanelElement>"
+id = "string"
+name = "string"
+title = "string"
+
+[messages."h7.svc.plugins.PanelView".live]
+elements = 2
+title = 1
+
+[messages."h7.svc.plugins.PanelView".retired]
+
+[messages."h7.svc.plugins.PanelView".types]
+elements = "list<PanelElement>"
+title = "string"
+
 [messages."h7.svc.plugins.PluginDeclinedDetails".live]
 name = 1
 
@@ -4568,6 +4662,16 @@ quit = 2
 show = 1
 
 [enums."h7.svc.commands.Action".retired]
+
+[enums."h7.svc.plugins.PanelElementKind".live]
+button = 6
+form = 5
+list = 2
+progress = 4
+table = 3
+text = 1
+
+[enums."h7.svc.plugins.PanelElementKind".retired]
 
 [enums."h7.svc.thread.AgentKind".live]
 peer = 4

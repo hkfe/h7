@@ -98,14 +98,20 @@ impl Drafts {
                 };
             };
             let mut count = 1;
-            let mut bytes = text.len() as u64;
+            let size = text.len() as u64;
+            let (mut bytes, mut before) = (size, None);
             for (other, path) in kept(&own.folder)? {
+                let kept = fs::metadata(path)?.len();
                 if other != name {
                     count += 1;
-                    bytes += fs::metadata(path)?.len();
+                    bytes += kept;
+                } else {
+                    before = Some(kept);
                 }
             }
-            if count > MAX_DRAFTS || bytes > MAX_BYTES {
+            // One that takes no more than it did always goes.
+            let grows = before.is_none_or(|before| size > before);
+            if grows && (count > MAX_DRAFTS || bytes > MAX_BYTES) {
                 return Err(no("too many drafts are kept already"));
             }
             write(&path, text)
@@ -155,7 +161,8 @@ impl Own {
 }
 
 /// Moves the drafts of windows that are gone into `own`, the newest of each
-/// name. An older one stays for a later window: no words are lost.
+/// name, as many as one window may have. The others stay for a later
+/// window: no words are lost.
 fn take_over(all: &Path, own: &Path) -> io::Result<()> {
     let mut gone = Vec::new();
     let mut drafts = Vec::new();
@@ -171,18 +178,23 @@ fn take_over(all: &Path, own: &Path) -> io::Result<()> {
             continue;
         }
         for (name, path) in kept(&folder)? {
-            let changed = fs::metadata(&path).and_then(|file| file.modified());
-            drafts.push((changed.unwrap_or(SystemTime::UNIX_EPOCH), name, path));
+            let file = fs::metadata(&path);
+            let size = file.as_ref().map_or(0, fs::Metadata::len);
+            let changed = file.and_then(|file| file.modified());
+            drafts.push((changed.unwrap_or(SystemTime::UNIX_EPOCH), name, path, size));
         }
         gone.push((folder, lock));
     }
     drafts.sort_by_key(|draft| std::cmp::Reverse(draft.0));
-    let mut has = HashSet::new();
-    for (_, name, path) in drafts {
-        if has.len() < MAX_DRAFTS && !has.contains(&name) {
-            fs::rename(&path, own.join(format!("{PREFIX}{name}{SUFFIX}")))?;
-            has.insert(name);
+    let (mut seen, mut count, mut bytes) = (HashSet::new(), 0, 0);
+    for (_, name, path, size) in drafts {
+        // An older one never comes in place of a newer that has no room.
+        if !seen.insert(name.clone()) || count == MAX_DRAFTS || bytes + size > MAX_BYTES {
+            continue;
         }
+        fs::rename(&path, own.join(format!("{PREFIX}{name}{SUFFIX}")))?;
+        count += 1;
+        bytes += size;
     }
     for (folder, lock) in gone {
         if kept(&folder)?.is_empty() {
@@ -409,6 +421,48 @@ mod tests {
         let large = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_SEND - 100));
         let took = (0..10).filter(|n| drafts.keep(&format!("c{n}"), Some(&large)).is_ok());
         assert_eq!(took.count(), 5);
+    }
+
+    #[test]
+    fn a_window_takes_over_no_more_than_it_may_have_and_can_still_save() {
+        let home = tempfile::tempdir().unwrap();
+        let large = |c: &str| format!(r#"{{"text":"{}"}}"#, c.repeat(MAX_SEND - 100));
+        // Two windows at once, each with less than the most.
+        let (first, second) = (window(home.path()), window(home.path()));
+        for n in 0..4 {
+            first.keep(&format!("a{n}"), Some(&large("a"))).unwrap();
+            second.keep(&format!("b{n}"), Some(&large("b"))).unwrap();
+        }
+        drop((first, second));
+        let next = window(home.path());
+        let took = next.load().unwrap();
+        assert_eq!(took.len(), 5);
+        assert!(next.keep("more", Some(&large("c"))).is_err());
+        next.keep("more", Some(HI)).unwrap();
+        // What had no room is there once there is some.
+        for draft in &took {
+            next.keep(&draft.name, None).unwrap();
+        }
+        drop(next);
+        let last = window(home.path()).load().unwrap();
+        assert_eq!(last.len(), 4);
+        assert!(last.iter().all(|d| !took.contains(d)));
+    }
+
+    #[test]
+    fn with_too_much_kept_a_draft_may_still_get_smaller() {
+        let home = tempfile::tempdir().unwrap();
+        let drafts = window(home.path());
+        drafts.keep("c", Some(r#"{"text":"long"}"#)).unwrap();
+        // As a window of an earlier H7 may have left it.
+        let own = drafts.own.lock().unwrap().as_ref().unwrap().folder.clone();
+        let file = File::create(own.join("draft-old.json")).unwrap();
+        file.set_len(MAX_BYTES).unwrap();
+        assert!(drafts.keep("c", Some(r#"{"text":"longer"}"#)).is_err());
+        assert!(drafts.keep("new", Some(HI)).is_err());
+        drafts.keep("c", Some(HI)).unwrap();
+        drafts.keep("old", Some(HI)).unwrap();
+        drafts.keep("new", Some(HI)).unwrap();
     }
 
     #[test]
