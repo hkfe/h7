@@ -139,6 +139,9 @@ pub fn registry() -> Result<Registry, ServerError> {
 /// error registry and, when asked, starts tracing.
 pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
     let backup = check_home(home)?;
+    // Before config.toml is read: plugin settings live only in their own
+    // files (`crate::plugin_settings`).
+    let settings_moved = crate::plugin_settings::move_out_of_config(home);
     let log_dir = home.join("logs");
     std::fs::create_dir_all(&log_dir).map_err(|e| ServerError::start("the home folder", e))?;
     let config = Config::load(home).map_err(|e| ServerError::Coded(e.into()))?;
@@ -156,6 +159,12 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
     };
     if let Some(at) = &backup {
         tracing::info!(backup = %at.display(), "moved the H7 0.5 files of this home into a backup folder");
+    }
+    for plugin in &settings_moved.moved {
+        tracing::info!(%plugin, "moved the plugin's settings from config.toml to plugins/<name>/settings.toml");
+    }
+    for why in &settings_moved.left {
+        tracing::warn!("{why}");
     }
     Ok(Booted {
         home: home.to_path_buf(),

@@ -14,6 +14,7 @@ pub mod import05;
 pub mod node;
 pub mod offers;
 pub mod pair;
+pub mod plugin_settings;
 pub mod scrub;
 pub mod selftest;
 pub mod serve;
