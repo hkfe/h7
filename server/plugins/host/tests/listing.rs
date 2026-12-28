@@ -96,7 +96,8 @@ fn a_list_or_a_secret_setting_is_left_out() {
     let l = of(
         "[settings.words]\ntype = \"list\"\nitem = \"string\"\ndefault = []\n\
          [settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
-         [settings.on]\ntype = \"bool\"\ndefault = false\n",
+         [settings.on]\ntype = \"bool\"\ndefault = false\n\
+         [services]\nsecrets = \"^2.0\"\n",
     );
     let ids: Vec<&str> = l.options.iter().map(|o| o.id.as_str()).collect();
     assert_eq!(ids, ["on"]);
