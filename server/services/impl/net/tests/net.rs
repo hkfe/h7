@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use h7_identity::Level;
+use h7_identity::{Level, Tools};
 use h7_services_api::pb::net as n;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
@@ -523,4 +523,198 @@ async fn a_wildcard_tool_allows_names_under_its_domain_only() {
     ] {
         assert_eq!(gate(url).await, "h7/net_host_not_allowed", "{url}");
     }
+}
+
+/// A response that redirects to `to` with `status`.
+fn redirect(status: u16, to: &str) -> String {
+    format!("HTTP/1.1 {status} Moved\r\nlocation: {to}\r\ncontent-length: 0\r\n\r\n")
+}
+
+/// Answers its connections with `responses` in turn (the last one again
+/// after that) and sends what each asked.
+async fn serve_in_turn(responses: Vec<String>) -> (u16, mpsc::UnboundedReceiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut turn = 0;
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let seen = read_request(&mut sock).await;
+            let _ = tx.send(seen);
+            let response = &responses[turn.min(responses.len() - 1)];
+            turn += 1;
+            let _ = sock.write_all(response.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    (port, rx)
+}
+
+const OK_THERE: &str = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nthere";
+
+/// Plugin `w`'s request with a cookie, a plain header, a typed body and
+/// its secret `token` as `X-Token`.
+fn plugin_post(url: String) -> n::RequestRequest {
+    let mut req = get(url, None);
+    req.method = "POST".into();
+    req.body = Some(b"payload".to_vec());
+    req.headers.push(header("Cookie", "c=1"));
+    req.headers.push(header("Content-Type", "text/plain"));
+    req.headers.push(header("X-Plain", "kept"));
+    req.secret_headers.push(secret("X-Token", "token"));
+    req
+}
+
+async fn plugin_call(
+    net: &Net,
+    ctx: &CallCtx,
+    req: n::RequestRequest,
+) -> Result<n::RequestReply, (String, String)> {
+    unary(net.dispatch(ctx, "request", &req.encode_to_vec()))
+        .await
+        .map(|b| n::RequestReply::decode(b.as_slice()).unwrap())
+        .map_err(|e| (e.code, e.message))
+}
+
+/// A plugin's request follows a redirect within the origin as on 0.5: a
+/// 307 keeps the method, the body and every header, its secret included.
+/// `url` is the URL that answered.
+#[tokio::test]
+async fn a_plugin_follows_a_redirect_within_the_origin_with_its_headers() {
+    let (port, mut seen) = serve_in_turn(vec![redirect(307, "/b?q=1"), OK_THERE.into()]).await;
+    let env = TestEnv::new();
+    let net = Net::new().with_secrets(plugin_secrets(&env));
+    let ctx = plugin_ctx(&env, "w");
+    let r = plugin_call(
+        &net,
+        &ctx,
+        plugin_post(format!("http://127.0.0.1:{port}/a")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (r.status, r.body.as_slice(), r.url),
+        (200, &b"there"[..], format!("http://127.0.0.1:{port}/b?q=1"))
+    );
+    let _first = seen.recv().await.unwrap();
+    let asked = seen.recv().await.unwrap().to_ascii_lowercase();
+    assert!(asked.starts_with("post /b?q=1 "), "{asked}");
+    for kept in [
+        "x-token: bearer fake-w-token",
+        "cookie: c=1",
+        "content-type: text/plain",
+        "x-plain: kept",
+        "payload",
+    ] {
+        assert!(asked.contains(kept), "{kept} not in {asked}");
+    }
+}
+
+/// A hop to another origin (here another port) drops Authorization,
+/// Cookie and every secret header, whatever the secret's setting allows,
+/// and a 303 turns the POST into a GET without a body.
+#[tokio::test]
+async fn a_redirect_to_another_origin_drops_credentials_and_secrets() {
+    let (last, mut at_last) = serve_seen(OK_THERE).await;
+    let to = format!("http://127.0.0.1:{last}/c");
+    let (first, mut at_first) = serve_in_turn(vec![redirect(303, &to)]).await;
+    let env = TestEnv::new();
+    let net = Net::new().with_secrets(plugin_secrets(&env));
+    let ctx = plugin_ctx(&env, "w");
+    let mut req = plugin_post(format!("http://127.0.0.1:{first}/a"));
+    req.headers.push(header("Authorization", "Basic plain"));
+    let r = plugin_call(&net, &ctx, req).await.unwrap();
+    assert_eq!((r.status, r.url), (200, to));
+    let asked_first = at_first.recv().await.unwrap().to_ascii_lowercase();
+    assert!(
+        asked_first.contains("x-token: bearer fake-w-token"),
+        "{asked_first}"
+    );
+    let asked = at_last.recv().await.unwrap().to_ascii_lowercase();
+    assert!(asked.starts_with("get /c "), "{asked}");
+    assert!(asked.contains("x-plain: kept"), "{asked}");
+    for gone in [
+        "fake-w-token",
+        "x-token",
+        "cookie",
+        "authorization",
+        "content-type",
+        "payload",
+    ] {
+        assert!(!asked.contains(gone), "{gone} in {asked}");
+    }
+}
+
+/// Every hop passes the host gate again: a redirect to a host the grant
+/// does not allow is refused before anything is sent to it.
+#[tokio::test]
+async fn a_redirect_to_an_ungranted_host_is_refused() {
+    let env = TestEnv::new();
+    let ctx = plugin_ctx(&env, "w");
+    for to in ["http://example.invalid/", "ftp://127.0.0.1/"] {
+        let (port, _seen) = serve_in_turn(vec![redirect(302, to)]).await;
+        let e = plugin_call(
+            &Net::new(),
+            &ctx,
+            get(format!("http://127.0.0.1:{port}/"), None),
+        )
+        .await
+        .unwrap_err();
+        let want = if to.starts_with("ftp") {
+            "h7/net_bad_url"
+        } else {
+            "h7/net_host_not_allowed"
+        };
+        assert_eq!(e.0, want, "{to}");
+    }
+}
+
+/// Every hop passes the private-address rule again: a grant that names
+/// 127.0.0.1 and allows the rest through all tools reaches 127.0.0.1, but
+/// not a loopback, private or metadata address it is redirected to.
+#[tokio::test]
+async fn a_redirect_to_a_private_address_is_refused() {
+    let (never, accepted) = count_accepts().await;
+    let env = TestEnv::new();
+    let mut limits = env.limits(Level::I0, &["*"], false);
+    limits.tools = Tools::all_and(["net:127.0.0.1"]);
+    let ctx = env.ctx("plugin/w", limits);
+    for to in [
+        format!("http://localhost:{never}/"),
+        format!("http://[::1]:{never}/"),
+        "http://169.254.169.254/latest/meta-data/".to_string(),
+        "http://10.0.0.1/".to_string(),
+    ] {
+        let (port, _seen) = serve_in_turn(vec![redirect(302, &to)]).await;
+        let e = plugin_call(
+            &Net::new(),
+            &ctx,
+            get(format!("http://127.0.0.1:{port}/"), None),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.0, "h7/net_private_address", "{to}");
+    }
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+}
+
+/// At most 5 redirects, as on 0.5.
+#[tokio::test]
+async fn a_plugin_follows_at_most_five_redirects() {
+    let (port, mut seen) = serve_in_turn(vec![redirect(302, "/again")]).await;
+    let env = TestEnv::new();
+    let e = plugin_call(
+        &Net::new(),
+        &plugin_ctx(&env, "w"),
+        get(format!("http://127.0.0.1:{port}/"), None),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.0, "h7/net_failed");
+    assert!(e.1.contains("more than 5 redirects"), "{}", e.1);
+    let mut asked = 0;
+    while seen.try_recv().is_ok() {
+        asked += 1;
+    }
+    assert_eq!(asked, 6);
 }

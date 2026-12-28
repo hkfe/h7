@@ -155,6 +155,7 @@ fn a_request_table_sends_the_positional_call_and_answers_the_05_response() {
             ],
             body: br#"{"ok":true,"list":[1,2]}"#.to_vec(),
             truncated: false,
+            url: "https://api.example.com/v2".into(),
         }),
     );
     assert_eq!(outcome(&mut vm), (Some(201), None));
@@ -174,7 +175,7 @@ fn a_request_table_sends_the_positional_call_and_answers_the_05_response() {
             "application/json".into(),
             "a=1, b=2".into(),
             r#"{"ok":true,"list":[1,2]}"#.into(),
-            "https://api.example.com/v1".into(),
+            "https://api.example.com/v2".into(),
             true,
             2
         )
@@ -198,6 +199,7 @@ fn json_on_a_body_that_is_not_json_is_nil_and_h7_json() {
             headers: vec![],
             body: b"not json".to_vec(),
             truncated: false,
+            url: String::new(),
         }),
     );
     assert_eq!(outcome(&mut vm), (Some(200), None));
@@ -227,6 +229,7 @@ fn a_cut_body_fails_with_net_too_large_and_service_codes_become_05_codes() {
             headers: vec![],
             body: b"abcd".to_vec(),
             truncated: true,
+            url: String::new(),
         }),
     );
     assert_eq!(outcome(&mut vm), (None, Some("h7/net_too_large".into())));
@@ -280,6 +283,7 @@ fn post_sends_its_body_and_the_positional_form_keeps_the_06_reply() {
             headers: vec![],
             body: vec![],
             truncated: false,
+            url: String::new(),
         }),
     );
     assert_eq!(outcome(&mut vm), (Some(204), None));
@@ -298,6 +302,7 @@ fn post_sends_its_body_and_the_positional_form_keeps_the_06_reply() {
             headers: vec![header("A", "b")],
             body: b"x".to_vec(),
             truncated: true,
+            url: String::new(),
         }),
     );
     assert_eq!(outcome(&mut vm), (Some(200), None));
