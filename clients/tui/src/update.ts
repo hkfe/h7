@@ -22,7 +22,7 @@ import type { Request } from "./connection/port"
 import type { Identity } from "./connection/sdk/identity"
 import { h7Code, linkToStop, type StopDeps, stopOutcome } from "./connection/stop"
 import { findPython, repoTool } from "./plugin"
-import type { SessionInfo, SessionsListResult } from "./protocol"
+import type { SessionInfo, SessionsListResult } from "./model"
 
 /** How often a waiting update looks at the threads. */
 export const IDLE_POLL_MS = 500
@@ -167,7 +167,7 @@ class Gone extends Error {}
 export async function stopWhenIdle(
   home: string,
   version?: string,
-  deps: Pick<StopDeps, "env" | "listens"> & { connect?: (id: Identity) => Promise<IdleLink>; sleep?: (ms: number) => Promise<void>; say?: (text: string) => void } = {},
+  deps: Pick<StopDeps, "env" | "listens" | "pair"> & { connect?: (id: Identity) => Promise<IdleLink>; sleep?: (ms: number) => Promise<void>; say?: (text: string) => void } = {},
 ): Promise<{ code: number; text: string }> {
   const sdk = await import("./connection/sdk/identity")
   const linked = await linkToStop<IdleLink>(home, deps.connect ?? ((i) => sdk.connectSdk(i, { maxRedials: 0 })), deps)

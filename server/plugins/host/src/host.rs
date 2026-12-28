@@ -392,6 +392,7 @@ impl PluginHost {
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
             ui: Arc::clone(&cfg.ui),
+            secrets_file: Some(cfg.home.join("secrets.toml")),
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.

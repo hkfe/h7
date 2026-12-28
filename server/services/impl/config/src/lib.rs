@@ -34,6 +34,7 @@ pub const KEYS: &[&str] = &[
     "limits.sync_window_ms",
     "limits.log_size_mb",
     "limits.log_files",
+    "limits.process_pool",
     "isolation.default",
     "isolation.swarm_workers",
     "isolation.max",

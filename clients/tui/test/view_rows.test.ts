@@ -7,7 +7,7 @@ import { expect, test } from "bun:test"
 import { join } from "node:path"
 
 import { withView } from "../mock/view"
-import type { Event, ViewNode, ViewSurface } from "../src/protocol"
+import type { Event, ViewNode, ViewSurface } from "../src/model"
 import { GUARD_MS, pendingCalls } from "../src/state/app"
 import type { Card } from "../src/state/cards"
 import { frameText, screen } from "../src/ui/screen"

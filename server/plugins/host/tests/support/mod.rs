@@ -295,6 +295,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         about,
         grant_lifetime,
         ui: ui.clone(),
+        secrets_file: None,
         settings: Arc::default(),
     });
     kernel.register_with(

@@ -25,4 +25,15 @@ export class UsageClient {
     const reply = await this.transport.call(SERVICE, "days", toBinary(pb.DaysRequestSchema, create(pb.DaysRequestSchema, request)));
     return fromBinary(pb.DaysReplySchema, reply);
   }
+
+  /** Plugins' helper calls by day, plugin and model from since_day (YYYY-MM-DD) on, oldest first. Needs `usage:read`. Errors: h7/usage_failed. */
+  async plugins(request: MessageInitShape<typeof pb.PluginsRequestSchema>): Promise<pb.PluginsReply> {
+    const reply = await this.transport.call(SERVICE, "plugins", toBinary(pb.PluginsRequestSchema, create(pb.PluginsRequestSchema, request)));
+    return fromBinary(pb.PluginsReplySchema, reply);
+  }
+
+  /** A plugin's helper call ran (backends.complete), with the tokens it used. model is empty when the backend did not say. */
+  onPluginCalled(fn: (event: pb.PluginCalledEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "plugin_called", (payload) => fn(fromBinary(pb.PluginCalledEventSchema, payload)));
+  }
 }
