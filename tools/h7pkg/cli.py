@@ -34,6 +34,9 @@ h7 plugin <command> [options]
                          manifest, layout, lint, docs and whether this H7
                          can start them (default: current folder;
                          h7-server plugin check runs it)
+  test [path] [-k TEXT]  Run a plugin's tests/*.spec.luau headless, only the
+                         cases whose name contains TEXT with -k (default:
+                         current folder; h7-server plugin test runs it)
   types [path]           Copy H7's Luau definitions into .h7-types/
   pack [path] [--out DIR] [--json]
                          Build a plugin's registry tarball, named by its
@@ -141,6 +144,16 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
             return 2, ["--fix and --no-fetch are not in H7 0.6: h7 plugin check runs no Luau tools"]
         paths = scaffold.as_paths(args.names or ["."])
         return scaffold.run_server(server, "check", ["plugin", "check", *paths])
+    if args.command == "test":
+        options = args.dir is not None or args.features is not None or args.fix or args.no_fetch
+        if len(args.names) > 1 or options:
+            return 2, ["usage: h7 plugin test [path] [-k TEXT]"]
+        if args.update:
+            return 2, ["--update is not in H7 0.6: plugin specs have no snapshots"]
+        forward = ["plugin", "test", *scaffold.as_paths(args.names or ["."])]
+        if args.pattern is not None:
+            forward += ["-k", args.pattern]
+        return scaffold.run_server(server, "test", forward)
     if args.command in scaffold.NOT_IN_06:
         return 1, [f"error: h7 plugin {args.command} is not in H7 0.6: {scaffold.NOT_IN_06[args.command]}"]
     if args.no_fetch and args.command != "check":
