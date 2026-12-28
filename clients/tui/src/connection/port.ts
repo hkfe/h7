@@ -1,5 +1,5 @@
 // The port between the TUI's state and whatever serves it: the requests
-// and messages of the TUI's model (src/protocol.ts) and the Server
+// and messages of the TUI's model (src/model.ts) and the Server
 // interface the App depends on. SdkServer (src/connection/sdk/server.ts)
 // serves it over H7 0.6.0; the mock server serves it in tests.
 
@@ -19,8 +19,8 @@ import type {
   UiKeyResult,
   UiLoadResult,
   ViewEventResult,
-} from "../protocol"
-import type { Catalog, Command as CatalogCommand } from "@h7/client"
+} from "../model"
+import type { Catalog, Command as CatalogCommand, PanelElementView, PanelView } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -46,7 +46,7 @@ export type ClipboardHandler = (request: ClipboardRequest) => ClipboardAnswer | 
 type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 
 /** A request as the caller writes it: the client adds the `id`. */
-export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
+export type Request = Omit_<ClientMessage, "id">
 export type EventMessage = Extract<ServerMessage, { type: "event" }>
 export type UiMessage = Extract<ServerMessage, { type: "ui" }>
 export type ChatsChangedMessage = Extract<ServerMessage, { type: "chats_changed" }>
@@ -83,9 +83,6 @@ export interface Results {
   "server.stop": Record<string, never>
   "server.update_ready": Record<string, never>
   "backends.list": BackendsListResult
-  "debug.tap": Record<string, never>
-  "debug.untap": { tapping: boolean }
-  "debug.state": Record<string, unknown>
   "view.event": ViewEventResult
   "view.resync": Record<string, never>
   "view.size": Record<string, never>
@@ -165,6 +162,12 @@ export interface Server {
   onUpdate?(handler: (version: string | undefined) => void): void
   /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
   onClipboard?(handler: ClipboardHandler): void
+  /** The plugins' panels (spec 9.6), by plugin and then id; older or fake servers have none. */
+  panels?(): PanelView[]
+  /** A panel was set or removed. */
+  onPanels?(handler: () => void): void
+  /** Runs a panel button's command on the panel's own plugin; true when the plugin ran it. */
+  pressPanelButton?(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean>
   /** What waits on the server's limits (rate buckets, spawns, helpers), when it changes; older or fake servers may not have it. */
   onLimits?(handler: (waits: number) => void): void
   /** Plugin views (protocol 8); older or fake servers send none. */

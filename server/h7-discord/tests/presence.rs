@@ -324,7 +324,7 @@ fn without_an_app_id_it_never_connects_and_says_how_to_set_one() {
     assert!(
         presence
             .describe()
-            .contains("client_id under [plugins.discord]"),
+            .contains("client_id in plugins/discord/settings.toml"),
         "{}",
         presence.describe()
     );

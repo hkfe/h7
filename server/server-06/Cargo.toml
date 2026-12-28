@@ -66,6 +66,7 @@ prost.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "signal"] }
 tokio-tungstenite.workspace = true
@@ -73,6 +74,7 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-services-host = { path = "../services/host", features = ["testing"] }
 h7-test-support = { workspace = true, features = ["proptest"] }
 h7-wire = { path = "../wire", features = ["testing"] }

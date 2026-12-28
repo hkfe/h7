@@ -3,7 +3,7 @@
 // the server's events send what a real server sends. The TUI itself never
 // reads tool names: it shows the view.
 
-import type { Event, ToolView } from "../src/protocol"
+import type { Event, ToolView } from "../src/model"
 
 type Input = Record<string, unknown>
 
