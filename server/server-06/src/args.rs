@@ -43,18 +43,18 @@ pub enum Command {
 
 pub const USAGE: &str = "\
 usage:
-  h7-server-06 [serve] [--home <dir>] [--listen <scheme:addr>]...
+  h7-server [serve] [--home <dir>] [--listen <scheme:addr>]...
                                          serve until Ctrl-C (default: the local pipe and ws:127.0.0.1:7457)
-  h7-server-06 --help | --version
-  h7-server-06 check [--home <dir>]      check the home and config.toml, then exit
-  h7-server-06 pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
+  h7-server --help | --version
+  h7-server check [--home <dir>]         check the home and config.toml, then exit
+  h7-server pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
                                          let a client key link as client/<name>;
                                          * leaves out logs:read (/log): add it, *,logs:read
-  h7-server-06 unpair <name> [--home <dir>]
+  h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
-  h7-server-06 wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
+  h7-server wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
                                          ProtoWire frames (file or stdin) as JSON lines
-  h7-server-06 --self-test <dir>         serve <dir>/home on a pipe of its own, dial it, stop";
+  h7-server --self-test <dir>            serve <dir>/home on a pipe of its own, dial it, stop";
 
 fn usage(why: impl Into<String>) -> ServerError {
     ServerError::Usage(why.into())

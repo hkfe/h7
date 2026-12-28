@@ -1,4 +1,4 @@
-//! `h7-server-06 wire dump`: ProtoWire frames from a capture file (or
+//! `h7-server wire dump`: ProtoWire frames from a capture file (or
 //! stdin), one canonical JSON line per envelope on stdout (spec 5, 10.3).
 //!
 //! Each line is Plan 1A's canonical JSON of the envelope plus a `payload`
@@ -111,7 +111,7 @@ impl Dumper {
                 Ok(json) => Some(json),
                 Err(e) => {
                     eprintln!(
-                        "h7-server-06 wire dump: cannot read the service descriptors ({e}); every payload prints as null"
+                        "h7-server wire dump: cannot read the service descriptors ({e}); every payload prints as null"
                     );
                     None
                 }

@@ -210,7 +210,7 @@ jobs:
           echo "H7_SDK_BUN=$bun" >> "$GITHUB_ENV"
       - name: Build the tests
         run: |
-          cargo nextest run --locked --workspace --exclude h7-e2e --features h7-server/testkit \
+          cargo nextest run --locked --workspace --exclude h7-e2e \
             --profile nightly --no-run
       # --run-ignored all: the #[ignore = "nightly"] tests and every other
       # test, the property tests at PROPTEST_CASES. This job runs one hash
@@ -218,7 +218,7 @@ jobs:
       - name: Every test, many property cases
         run: |
           set -uo pipefail
-          run=(cargo nextest run --locked --workspace --exclude h7-e2e --features h7-server/testkit
+          run=(cargo nextest run --locked --workspace --exclude h7-e2e
                --run-ignored all --profile nightly --partition "$PARTITION")
           if [ "$SMOKE" != true ]; then
             "${run[@]}"
