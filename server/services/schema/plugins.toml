@@ -2,12 +2,42 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.0.0"
+version = "1.1.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
 fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." } }
+
+[enums.PanelElementKind]
+doc = "The fixed kinds of a panel element (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
+values = { text = 1, list = 2, table = 3, progress = 4, form = 5, button = 6 }
+
+[types.PanelItem]
+doc = "One entry of a list element."
+fields = { label = { n = 1, type = "string" }, detail = { n = 2, type = "string" } }
+
+[types.PanelRow]
+doc = "One row of a table element: its cells, in column order."
+fields = { cells = { n = 1, type = "list<string>" } }
+
+[types.PanelElement]
+doc = "One panel element (spec 9.6). Only the fields of its kind are set."
+
+[types.PanelElement.fields]
+id = { n = 1, type = "string", doc = "Unique in its panel." }
+kind = { n = 2, type = "PanelElementKind" }
+text = { n = 3, type = "string", doc = "text: the words." }
+tone = { n = 4, type = "string", doc = "text: normal, dim, ok, warn or error. A meaning, not a colour." }
+items = { n = 5, type = "list<PanelItem>", doc = "list: its entries." }
+columns = { n = 6, type = "list<string>", doc = "table: the header labels." }
+rows = { n = 7, type = "list<PanelRow>", doc = "table: the rows." }
+label = { n = 8, type = "string", doc = "progress and button: the label." }
+value = { n = 9, type = "f64", doc = "progress: 0 to 1." }
+detail = { n = 10, type = "string", doc = "progress: the words after the bar." }
+options = { n = 11, type = "list<string>", doc = "form: ids of the plugin's own catalog Options." }
+command = { n = 12, type = "string", doc = "button: one of the plugin's own commands." }
+args = { n = 13, type = "string", doc = "button: the command's arguments." }
 
 [types.LogLine]
 doc = "One line of a plugin's log."
@@ -72,6 +102,18 @@ visibility = "replicated"
 log = true
 fields = { name = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, cause = { n = 4, type = "string" }, restarts = { n = 5, type = "u32", doc = "Stops since the last revive." } }
 
+[events.panel_set]
+doc = "A plugin set one of its panels, whole (UI:SetPanel). The plugin host writes it to the plugin's own log."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, id = { n = 2, type = "string" }, title = { n = 3, type = "string" }, elements = { n = 4, type = "list<PanelElement>" } }
+
+[events.panel_removed]
+doc = "A plugin removed one of its panels (UI:RemovePanel)."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
+
 [errors.plugin_unknown]
 doc = "No plugin has that name."
 message = "no plugin is named {name}"
@@ -94,6 +136,7 @@ fields = { name = { n = 1, type = "string" } }
 doc = "One plugin, as clients see it."
 path = "plugin/{name}"
 visibility = "replicated"
+children = ["Panel"]
 
 [nodes.Plugin.props]
 version = { n = 1, type = "string", visibility = "replicated" }
@@ -103,3 +146,12 @@ restarts = { n = 4, type = "u32", visibility = "replicated" }
 code = { n = 5, type = "string", visibility = "replicated" }
 message = { n = 6, type = "string", visibility = "replicated" }
 cause = { n = 7, type = "string", visibility = "replicated" }
+
+[nodes.Panel]
+doc = "One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all."
+path = "panel/{id}"
+visibility = "replicated"
+
+[nodes.Panel.props]
+title = { n = 1, type = "string", visibility = "replicated" }
+elements = { n = 2, type = "list<PanelElement>", visibility = "replicated" }

@@ -27,10 +27,9 @@ Inside H7 the command is `/plugin install discord`. The first time the plugin sh
 
 ## Privacy
 
-Set these under `[plugins.discord]` in `config.toml`:
+Set these in `~/.h7/plugins/discord/settings.toml` (H7 0.6 keeps each plugin's settings in its own file; a `[plugins.discord]` table left in `config.toml` moves there at the next start):
 
 ```toml
-[plugins.discord]
 show_title = false     # the chat's name (yours or autotitle's), never its first message
 show_folder = false    # the chat's folder name
 show_action = false    # the program or file's name: "Running cargo" or "Edit lib.rs", not "Running Bash" (never arguments, URLs, searches or folders)
@@ -40,8 +39,6 @@ model_images = []      # model art your app has: "opus", "sonnet", "haiku"
 ```
 
 Or type `/plugin settings discord` in the app to edit them in a form.
-
-The old `[discord]` table still works for any key that `[plugins.discord]` does not set, until H7 0.5; `/plugin info discord` names each key read from it.
 
 With the defaults, Discord shows `Coding with Claude` and the tool (`Running Bash`), never a title, a path or a command.
 
@@ -53,14 +50,11 @@ H7 uses the `h7.dev` Discord app by default. To show your own name and art inste
 2. Under **General Information**, upload [`docs/brand/h7-logo-1024.png`](brand/h7-logo-1024.png) as the **App Icon**.
 3. Under **Rich Presence → Art Assets**, upload [`docs/brand/h7-logo-512.png`](brand/h7-logo-512.png) with the key `h7`. This is the large image.
 4. Optionally, upload model art with the keys `opus`, `sonnet` and `haiku`. Then list those keys in `model_images`.
-5. Copy the **Application ID** from **General Information** into `config.toml`:
+5. Copy the **Application ID** from **General Information** into `~/.h7/plugins/discord/settings.toml`:
 
    ```toml
-   [plugins.discord]
    client_id = "123456789012345678"
    ```
-
-   Or, from a shell: `h7-server config set plugins.discord.client_id '"123456789012345678"'`.
 
 The plugin passes `client_id` to H7 with each update (`app_id` in `h7.presence.set`), so you don't need to restart H7. If the setting is missing or empty, H7 uses the `h7.dev` app.
 

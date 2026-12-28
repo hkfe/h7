@@ -11,7 +11,7 @@ export const NOT_RUNNING = "h7-server is not running"
 const STOPPED: ReadonlySet<string> = new Set(["h7/sdk_closed", "h7/sdk_reconnected"])
 
 /** The H7 code of a failed request: a ServerError keeps it in `details`, an H7Error has it as `code`. */
-function h7Code(error: unknown): string | undefined {
+export function h7Code(error: unknown): string | undefined {
   if (error instanceof ServerError) return (error.details as { code?: unknown } | undefined)?.code as string | undefined
   const code = (error as { code?: unknown } | null)?.code
   return typeof code === "string" && code.startsWith("h7/") ? code : undefined

@@ -3,8 +3,9 @@ import { EventEmitter } from "node:events"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { DEFAULT_WIRE, H7Error } from "@h7/client"
+import { Address, DEFAULT_WIRE, H7Error } from "@h7/client"
 import { dialEndpoint } from "@h7/client/node"
+import { FakeGateway } from "@h7/client/testing"
 
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
@@ -26,6 +27,7 @@ import {
 import { portsOver } from "../src/connection/sdk/ports"
 import { connectOrStart, nothingListens, serverPath06 } from "../src/connection/start"
 import { NOT_RUNNING, stopServer } from "../src/connection/stop"
+import { writeHome06 } from "./sdk_fakes"
 
 const temp = () => mkdtempSync(join(tmpdir(), "h7-tui-sdk-"))
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
@@ -47,12 +49,53 @@ test("before a server wrote node.toml the identity is 'nothing listens'; after, 
   const h = temp()
   const early = await loadIdentity(h, {}).catch((e: unknown) => e)
   expect(nothingListens(early)).toBe(true)
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h)
   await prepareClient(h, "win-2", noPair)
   const id = await loadIdentity(h, { H7_CLIENT_NAME: "win-2" })
   expect(id.node.toString()).toBe("h7://you/laptop")
   expect(id.client.toString()).toBe("h7://you/laptop/client/win-2")
   expect(id.signer.publicKey.length).toBe(32)
+})
+
+test("node.toml without the node's key in identity/known.toml is still 'nothing listens'", async () => {
+  const h = temp()
+  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  await prepareClient(h, "tui-1", noPair)
+  const early = await loadIdentity(h, {}).catch((e: unknown) => e)
+  expect(nothingListens(early)).toBe(true)
+})
+
+test("the identity carries the node's key from identity/known.toml, and a keyring without it is h7/sdk_node_key", async () => {
+  const h = temp()
+  const key = new Uint8Array(32).fill(9)
+  writeHome06(h, key)
+  await prepareClient(h, "tui-1", noPair)
+  const id = await loadIdentity(h, {})
+  expect(id.server.node.toString()).toBe("h7://you/laptop")
+  expect(id.server.key).toEqual(key)
+  writeFileSync(join(h, "identity", "known.toml"), `[[key]]\npetname = "desk"\nkind = "node"\npublic = "${"09".repeat(32)}"\n`)
+  const e = await loadIdentity(h, {}).catch((x: unknown) => x)
+  expect((e as H7Error).code).toBe("h7/sdk_node_key")
+  expect(nothingListens(e)).toBe(false)
+})
+
+test("a server on the endpoint with another key is refused with the SDK's words, and no server is started", async () => {
+  const h = temp()
+  const gw = await FakeGateway.create(Address.parse("h7://you/laptop"))
+  // The home's node key is not the key of the server that answers.
+  writeHome06(h, new Uint8Array(32).fill(9))
+  let started = false
+  const e = await openSdk(h, {
+    env: { H7_ENDPOINT: "mem:" },
+    pair: noPair,
+    start: () => void (started = true),
+    dial: gw.dial,
+  }).catch((x: unknown) => x)
+  expect(started).toBe(false)
+  const cause = (e as Error).cause as H7Error
+  expect(cause.code).toBe("h7/sdk_wrong_server")
+  expect((e as Error).message).toBe(`${cause.message}\n${cause.next}`)
+  expect(gw.attaches).toBe(0)
 })
 
 test("a node.toml that names no owner and node is an error, not 'nothing listens'", async () => {
@@ -132,9 +175,9 @@ test("a refusal on a retry after the start is kept as the cause", async () => {
   expect((e as Error).cause).toBe(refused)
 })
 
-test("a port with no 0.6 service (stop) says so instead of pretending", async () => {
+test("a port with no 0.6 service (plugin views) says so instead of pretending", async () => {
   const ports = portsOver(undefined as never)
-  const e = await ports.stop().catch((x: unknown) => x)
+  const e = await ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 }).catch((x: unknown) => x)
   expect(e).toBeInstanceOf(ServerError)
   expect((e as ServerError).code).toBe("unavailable")
   expect(((e as ServerError).details as { code?: string }).code).toBe(UNBOUND)
@@ -148,7 +191,7 @@ test("first run: the key is paired before the server starts, and node.toml is re
     pair: async (name) => void steps.push(`pair ${name}`),
     start: () => {
       steps.push("start")
-      writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+      writeHome06(h)
     },
     // The started server does not know the key: the one case a restart fixes.
     dial: async () => {
@@ -162,7 +205,7 @@ test("first run: the key is paired before the server starts, and node.toml is re
 
 test("a server that refuses a key paired before shows the SDK's own refusal text", async () => {
   const h = temp()
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h)
   const { signer } = await prepareClient(h, "tui-1", noPair)
   writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${hex(signer.publicKey)}"\n`)
   let started = false
@@ -189,7 +232,7 @@ test("h7 stop with no 0.6 server on the home says nothing runs", async () => {
 /** A home with node.toml and a paired tui-1 key, so stopServer links to it. */
 async function home06(): Promise<string> {
   const h = temp()
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h)
   await prepareClient(h, "tui-1", noPair)
   return h
 }
@@ -236,7 +279,7 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
 
 test("h7 stop: node.toml there but no key for this window is not 'not running' when a 0.6 server listens", async () => {
   const h = temp()
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h)
   const seen: string[] = []
   const up = await stopServer(h, {
     env: {},
@@ -282,7 +325,7 @@ test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail
   const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
-      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read"])
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop"])
       env = opts.env
       return child as never
     },
