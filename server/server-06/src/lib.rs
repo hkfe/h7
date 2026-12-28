@@ -17,6 +17,7 @@ pub mod pair;
 pub mod scrub;
 pub mod selftest;
 pub mod serve;
+pub mod stop;
 pub mod systems;
 pub mod wiredump;
 

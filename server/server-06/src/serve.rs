@@ -34,6 +34,7 @@ use crate::clients::{ClientForward, RouterLink, ToClients, ToGateway, system_clo
 use crate::error::ServerError;
 use crate::import05;
 use crate::node::Core;
+use crate::stop::StopSwitch;
 use crate::systems::{self, ChainClassify, System, SystemCtx};
 
 pub mod ws;
@@ -41,6 +42,9 @@ pub mod ws;
 /// The loopback WebSocket port a default `serve` listens on.
 pub const WS_PORT: u16 = 7457;
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
+/// How long `serve` lets the reply to a `stop` call go out before it
+/// closes the links.
+const STOP_REPLY_GRACE: Duration = Duration::from_millis(200);
 
 /// The pipe endpoint (named so it never meets a 0.5 server's) and loopback WebSocket.
 ///
@@ -207,6 +211,8 @@ pub struct Server {
     home: PathBuf,
     /// The provider probes still running; aborted by `stop`.
     probes: Vec<JoinHandle<()>>,
+    /// Flipped by the commands service's `stop` call.
+    stop_switch: StopSwitch,
 }
 
 impl Server {
@@ -224,6 +230,7 @@ impl Server {
         public: bool,
     ) -> Result<Server, ServerError> {
         let (systems, services) = systems::with_services(&booted);
+        let stop_switch = booted.stop.clone();
         // The store and its lock first; systems' parts see the open store (decision 8).
         let core = Core::open(&booted, |at, parts| {
             systems.iter().try_for_each(|s| s.parts(at, parts))
@@ -258,6 +265,7 @@ impl Server {
             catalog: services.catalog(),
             home: core.home.clone(),
             probes: Vec::new(),
+            stop_switch,
         };
         drop(services);
         let ctx = SystemCtx {
@@ -403,6 +411,11 @@ impl Server {
         Ok(())
     }
 
+    /// What a client's `stop` call (`h7 stop`) flips; `serve` waits on it.
+    pub fn stop_switch(&self) -> &StopSwitch {
+        &self.stop_switch
+    }
+
     /// Fills the catalog's providers: each of `engines` starts once in the
     /// background with no prompt and reports its models and commands (see
     /// [`crate::offers`]). `serve` passes the build's backends; tests pass
@@ -507,9 +520,10 @@ async fn stop_signal() {
     }
 }
 
-/// Boots with tracing (before the runtime, Plan 11a), serves until Ctrl-C,
-/// stops, and drops the trace guard only after the runtime is gone (its
-/// blocking OTLP client must not be dropped on a runtime worker).
+/// Boots with tracing (before the runtime, Plan 11a), serves until Ctrl-C
+/// (or SIGTERM, or a client's `stop` call), stops, and drops the trace
+/// guard only after the runtime is gone (its blocking OTLP client must not
+/// be dropped on a runtime worker).
 pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result<(), ServerError> {
     let home = resolve_home(home.as_deref());
     let mut booted = boot(&home, true)?;
@@ -528,7 +542,14 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result
         for ep in &server.endpoints {
             println!("listening on {ep}");
         }
-        stop_signal().await;
+        let switch = server.stop_switch().clone();
+        tokio::select! {
+            _ = stop_signal() => {}
+            _ = switch.wait() => {
+                // The `stop` call's reply is on its way: let it out first.
+                tokio::time::sleep(STOP_REPLY_GRACE).await;
+            }
+        }
         server.stop().await;
         Ok(())
     });
