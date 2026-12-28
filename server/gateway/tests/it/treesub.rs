@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod replica_model;
-mod tree_support;
+use crate::replica_model;
+use crate::tree_support;
 
 use h7_gateway::treesub::{TreeBatch, TreeOpen, TreeSub};
 use h7_kernel::{Address, Hash};

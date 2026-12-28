@@ -14,7 +14,7 @@ use h7_plugins_runtime::outbox::{CallId, Outbox, Outgoing};
 use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 use h7_plugins_runtime::{future, tasks};
 
-const TASKS_D_LUAU: &str = include_str!("../types/Tasks.d.luau");
+const TASKS_D_LUAU: &str = include_str!("../../types/Tasks.d.luau");
 
 fn vm() -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
     vm_with(Budgets::default(), None)

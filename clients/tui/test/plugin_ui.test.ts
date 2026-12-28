@@ -432,6 +432,17 @@ test("every motion preset moves on the frame clock, and holds still under reduce
   }
 })
 
+test("the motion.reduced setting holds the window's animations still, and turning it off lets them move", async () => {
+  w = await sdkWorld()
+  const reduced = (value?: string) =>
+    toBinary(OptionSchema, create(OptionSchema, { id: "motion.reduced", label: "Reduced motion", kind: OptionKind.TOGGLE, enabled: true, default: "false", source: "builtin", ...(value ? { value } : {}) }))
+  expect(w.app.motion.reduced).toBe(false)
+  w.gw.set(CATALOG, "Catalog", "settings", [reduced("true")])
+  await changedUntil(w.app, () => w!.app.motion.reduced)
+  w.gw.set(CATALOG, "Catalog", "settings", [reduced()])
+  await changedUntil(w.app, () => !w!.app.motion.reduced)
+})
+
 test("a text with no motion is still", () => {
   const root = uiTree([fromBinary(UiNodeSchema, node({ path: "", depth: 0, component: C.TEXT, text: "plain" }))])!
   const animator = new Animator()

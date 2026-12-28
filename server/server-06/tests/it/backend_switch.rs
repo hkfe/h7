@@ -4,7 +4,7 @@
 //! other backend off until its table says `enabled = true`; an off backend
 //! is offered disabled and never started. Fake engines only.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

@@ -4,8 +4,7 @@
 //! writes only with the consent the person gave at install. A workspace
 //! call carries a grant for the workspace that holds its folder.
 
-mod registry;
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::sync::Arc;

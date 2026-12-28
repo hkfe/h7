@@ -15,7 +15,7 @@
 //! on sleeps: a hang shows as the job's timeout.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod gateway_support;
+use crate::gateway_support;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

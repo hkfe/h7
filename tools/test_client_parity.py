@@ -84,6 +84,9 @@ values = { text = 1, button = 2 }
 
 [enums.UiSlot]
 values = { screen = 1 }
+
+[enums.UiMotion]
+values = { spin = 1 }
 """
 
 # The action registry format the schema track names: [actions.<name>]
@@ -152,7 +155,7 @@ class LedgerTest(unittest.TestCase):
             ("OptionKind values", {"options.toml": OPTIONS}, ["option-kind:choice", "option-kind:toggle"]),
             ("actions", {"ui.toml": UI}, ["action:ui.open_palette"]),
             ("PanelElementKind values", {"panels.toml": PANELS}, ["panel:button", "panel:text"]),
-            ("UiComponent and UiSlot values", {"toolkit.toml": UI_TOOLKIT}, ["slot:screen", "ui:button", "ui:text"]),
+            ("UiComponent, UiSlot and UiMotion values", {"toolkit.toml": UI_TOOLKIT}, ["motion:spin", "slot:screen", "ui:button", "ui:text"]),
             (
                 "files together, sorted",
                 {"notes.toml": NOTES, "errors.toml": SHARED_ERRORS, "options.toml": OPTIONS},

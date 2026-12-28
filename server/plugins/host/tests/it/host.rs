@@ -3,8 +3,7 @@
 //! The plugin host (Plan 10 Task 16): start, broken manifests, holds,
 //! reload, log and the restarter.
 
-mod registry;
-mod support;
+use crate::support;
 
 use h7_kernel::Presence;
 use h7_kernel::budget::RestartPolicy;

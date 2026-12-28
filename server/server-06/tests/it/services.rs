@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-mod support;
+use crate::support;
 
 use bytes::Bytes;
 use h7_errors::Coded;
@@ -229,11 +229,12 @@ async fn every_schema_service_answers_a_paired_client_on_a_running_server() {
 }
 
 /// H7's own settings follow the catalog's rules, so none is left out, and
-/// the thinking summary clients read is one of them.
+/// the thinking summary and reduced motion clients read are among them.
 #[test]
 fn the_builtin_settings_are_published_whole() {
-    use h7_server_06::systems::services::{THINKING_SUMMARY, builtins};
+    use h7_server_06::systems::services::{MOTION_REDUCED, THINKING_SUMMARY, builtins};
     use h7_services_api::catalog_rules::{Place, partition_options};
+    use h7_services_api::pb::catalog::OptionKind;
     let settings = builtins().settings;
     let (kept, faults) = partition_options(settings.clone(), Place::Settings);
     assert!(faults.is_empty(), "{faults:?}");
@@ -242,4 +243,7 @@ fn the_builtin_settings_are_published_whole() {
     let values: Vec<&str> = summary.choices.iter().map(|c| c.value.as_str()).collect();
     assert_eq!(values, ["visible", "off"]);
     assert_eq!(summary.default.as_deref(), Some("visible"));
+    let reduced = kept.iter().find(|o| o.id == MOTION_REDUCED).unwrap();
+    assert_eq!(reduced.kind, OptionKind::Toggle as i32);
+    assert_eq!(reduced.default.as_deref(), Some("false"));
 }
