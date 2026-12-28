@@ -301,6 +301,20 @@ async fn a_thread_action_at_an_address_that_is_not_a_thread_fails_with_bad_argum
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_thread_action_at_an_actor_inside_a_thread_fails_with_bad_argument() {
+    let fx = start(&["act"]);
+    let inside = "h7://you/laptop/thread/t1/prompt/p1";
+    let seen = support::record(&fx.kernel, inside, Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    fx.kernel
+        .router()
+        .send(command("act", "rename", inside))
+        .unwrap();
+    state_is(&fx, "act", "the failure", |s| s == "failed h7/bad_argument").await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing left the plugin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exports_between_plugins_pass_a_real_tool_check_and_wake_a_lazy_library() {
     // plugin:invoke is in every plugin grant (review C1); lib is lazy and
     // wakes on the invoke letter (decision 12).
