@@ -27,3 +27,4 @@ mod manifest_services;
 mod manifest_types_gen;
 mod packages_verify;
 mod service;
+mod settings;
