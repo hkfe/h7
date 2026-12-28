@@ -31,13 +31,12 @@ def copy_types(home: Path, path: str) -> Path:
     return target
 
 
-def run_tests(
-    server: str | None, path: str, update: bool = False, pattern: str | None = None
-) -> tuple[int, list[str]]:
-    flags = ["--update"] if update else []
-    if pattern is not None:
-        flags += ["-k", pattern]
-    return run_server(server, "test", ["plugin-test", *as_paths([path]), *flags])
+#: Commands the H7 0.6 server has no side for, and what to do instead.
+NOT_IN_06 = {
+    "test": "there is no 0.6 plugin test harness yet; h7 plugin check checks a plugin without running it",
+    "migrate": "every official plugin is schema 3; H7 0.5's h7 plugin migrate ports an older one",
+    "reset-defaults": "H7 installs the default plugins it can run when it starts, and a removed one stays removed",
+}
 
 
 def as_paths(paths: list[str]) -> list[str]:
