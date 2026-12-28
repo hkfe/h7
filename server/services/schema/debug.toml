@@ -19,7 +19,7 @@ fields = { version = { n = 1, type = "string", doc = "h7-server's version." }, p
 
 [calls.tap]
 doc = "Streams records as they happen, from now on, until the caller cancels or its link goes down. The envelopes that carry records are never recorded, so taps cannot feed each other."
-args = { logs = { n = 1, type = "bool", doc = "Also stream server.log lines." }, include_self = { n = 2, type = "bool", doc = "Also the caller's own link (left out unless set)." } }
+args = { logs = { n = 1, type = "bool", doc = "Also stream server.log lines." }, include_self = { n = 2, type = "bool", doc = "Also the caller's own link (left out unless set)." }, kinds = { n = 3, type = "list<string>", doc = "Kinds that come only when named, as they can come many times a second: `backend` (each line a backend process reads or prints, as `backend_in`, `backend_out` and `backend_err` records) and `plugin` (each plugin entry: its time and fault)." } }
 returns = { record = { n = 1, type = "Record" } }
 stream = true
 requires = { tool = "debug:tap" }
