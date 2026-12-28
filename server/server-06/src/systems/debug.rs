@@ -58,7 +58,7 @@ pub enum Event {
     Envelope {
         dir: TapDir,
         peer: Address,
-        env: Envelope,
+        env: Box<Envelope>,
     },
     Link(Address),
     Unlink(Address),
@@ -133,7 +133,7 @@ impl DebugHub {
                 hub.publish(|| Event::Envelope {
                     dir,
                     peer: peer.addr.clone(),
-                    env: env.clone(),
+                    env: Box::new(env.clone()),
                 });
             }
         })
@@ -705,7 +705,7 @@ mod tests {
             hub.publish(move || Event::Envelope {
                 dir: TapDir::In,
                 peer,
-                env,
+                env: Box::new(env),
             });
         }
         hub.publish(|| Event::Unlink(me.clone()));
