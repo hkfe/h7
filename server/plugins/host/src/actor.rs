@@ -86,6 +86,9 @@ pub struct Shared {
     pub about: About,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// `<home>/secrets.toml`, where the plugins' secret settings are
+    /// (`None` in tests: every secret setting reads as unset).
+    pub secrets_file: Option<PathBuf>,
     /// Each running plugin's `Settings` values, and the home their files
     /// are read from.
     pub settings: Arc<SettingsBook>,
@@ -350,6 +353,13 @@ impl PluginActor {
         let (outbox, rx) = Outbox::channel(OUTBOX);
         let mut budgets = self.shared.budgets;
         budgets.heap = heap_of(m.load.memory);
+        // A dev folder's plugin gets no secrets: the file is the person's,
+        // by plugin name, and a folder can bring a plugin of any name.
+        let secrets_file = match spec.origin {
+            Origin::Registry => self.shared.secrets_file.clone(),
+            Origin::Dev => None,
+        };
+        let secret_settings = crate::secrets::settings_for(m, secrets_file);
         let ui_fn: bridge::LocalFn = Arc::new(ui::ui_table);
         let input_fn: bridge::LocalFn = Arc::new(ui::input_table);
         let tasks_fn: bridge::LocalFn = Arc::new(tasks::tasks_table);
@@ -358,6 +368,14 @@ impl PluginActor {
             ("Input", input_fn),
             ("Tasks", tasks_fn),
             ("Plugins", exports::plugins_local(deps)),
+            (
+                "Secrets",
+                h7_plugins_runtime::secrets::secrets_local(secret_settings.clone()),
+            ),
+            (
+                "Net",
+                h7_plugins_runtime::secrets::net_local(secret_settings),
+            ),
             (
                 "Settings",
                 h7_plugins_runtime::settings::local(Arc::clone(&values)),

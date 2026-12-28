@@ -141,3 +141,17 @@ fn a_plugin_that_fits_this_h7_has_no_fit_problem() {
     let checked = &check_dirs(std::slice::from_ref(&dir), true, &this_h7())[0];
     assert!(!checked.failed(), "{:?}", checked.problems);
 }
+
+#[test]
+fn defaults_reset_takes_names_and_a_home() {
+    assert!(matches!(
+        p(&["plugin", "defaults", "--reset", "--home", "h", "motion"]),
+        Ok(Command::Plugin(PluginCommand::ResetDefaults { home: Some(h), names }))
+            if h == Path::new("h") && names == ["motion"]
+    ));
+    assert!(matches!(
+        p(&["plugin", "defaults", "--reset"]),
+        Ok(Command::Plugin(PluginCommand::ResetDefaults { home: None, names })) if names.is_empty()
+    ));
+    assert!(p(&["plugin", "defaults", "--reset", "--force"]).is_err());
+}
