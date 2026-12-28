@@ -19,7 +19,7 @@ spec.loader.exec_module(changes)
 
 def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=(), diffed=False):
     result = changes.plan(event, files, labels, ref, defaults, read_by_rust, diffed=diffed)
-    return {key for key in changes.KEYS if key not in changes.LEGS and result[key]}
+    return {key for key in changes.KEYS if key not in changes.LEGS + changes.FLAGS and result[key]}
 
 
 def pushed(files, ref="refs/heads/staging"):
@@ -247,7 +247,7 @@ class PlanTest(unittest.TestCase):
 
     def test_full_events_run_everything(self):
         # `plugins` gates the changed plugins: a full run lists none.
-        every = set(changes.KEYS) - {"coverage", "plugins"} - set(changes.LEGS)
+        every = set(changes.KEYS) - {"coverage", "plugins"} - set(changes.LEGS) - set(changes.FLAGS)
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
             self.assertEqual(runs([], event=event), every, event)
         self.assertEqual(runs(["README.md"], labels=["ci:full"]), every - {"upload"})
@@ -522,6 +522,44 @@ class LegsTest(unittest.TestCase):
                      "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
             with self.subTest(path=path):
                 self.assertIn("python_windows", legs([path]))
+
+
+class SyncTest(unittest.TestCase):
+    """The core-0.6 sync pull request plans nothing without `ci:sync`, and
+    its gate then fails."""
+
+    def plan(self, labels=(), head="core-0.6", base="staging", event="pull_request"):
+        return changes.plan(event, ["server/threads/src/lib.rs", "Cargo.lock"], labels, "", (), (), base, head)
+
+    def test_the_sync_plans_nothing_without_the_label(self):
+        result = self.plan()
+        self.assertTrue(result["sync"])
+        self.assertEqual([key for key in changes.KEYS if key != "sync" and result[key]], [])
+        self.assertFalse(result["full"])
+
+    def test_the_label_runs_it_like_any_pull_request(self):
+        result = self.plan(labels=["ci:sync"])
+        self.assertFalse(result["sync"])
+        self.assertTrue(result["rust"])
+
+    def test_other_heads_and_events_are_not_syncs(self):
+        self.assertFalse(self.plan(head="fix/thing")["sync"])
+        self.assertTrue(self.plan(head="fix/thing")["rust"])
+        self.assertFalse(self.plan(event="push")["sync"])
+
+    def test_the_gate_fails_an_unlabelled_sync(self):
+        problems = changes.gate(needs({"sync": "true", "rust": "false"}, rust="skipped"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("ci:sync", problems[0])
+        self.assertEqual(changes.gate(needs({"sync": "false", "rust": "false"}, rust="skipped")), [])
+
+    def test_the_jobs_outside_the_plan_skip_an_unlabelled_sync(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for job in ["test-rules", "client-parity"]:
+            start = ci.index(f"\n  {job}:\n")
+            body = ci[start:ci.index("\n    steps:", start)]
+            self.assertIn("github.head_ref != 'core-0.6'", body, job)
+            self.assertIn("'ci:sync'", body, job)
 
 
 class PlatformHintTest(unittest.TestCase):

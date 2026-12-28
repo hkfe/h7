@@ -38,6 +38,9 @@ concurrency:
 
 jobs:
   shellcheck:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync`: core-0.6's own push runs test those commits.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -50,6 +53,9 @@ jobs:
         run: dash -n packaging/install/install.sh
 
   scripts:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync`: core-0.6's own push runs test those commits.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
     name: scripts (${{ matrix.os }})
     strategy:
       fail-fast: false

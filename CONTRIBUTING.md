@@ -348,6 +348,13 @@ code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`, `tools/h7pkg/`,
 changes. The required check is `ci` alone, so a pull request never waits
 for a Windows or macOS check.
 
+The sync pull request (`core-0.6` into another branch, such as #1406)
+runs no pull request workflow unless it is labelled `ci:sync`: each push
+to `core-0.6` is tested by its own push run, and a full run of the sync on
+every system took a fifth of all CI time. Its `ci` check fails until the
+label is added, so before merging the sync add `ci:sync` and push (or
+re-run `ci`) for one full run.
+
 A push to `staging`, `core-0.6` or `v2` runs the jobs its paths need, as a pull
 request does (the publish gates, `plugins`, run on pull requests only;
 the build only for a build input, since the nightly builds anyway). Its

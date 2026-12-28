@@ -76,6 +76,7 @@ jobs:
       coverage: ${{ steps.plan.outputs.coverage }}
       windows: ${{ steps.plan.outputs.windows }}
       macos: ${{ steps.plan.outputs.macos }}
+      sync: ${{ steps.plan.outputs.sync }}
       python_windows: ${{ steps.plan.outputs.python_windows }}
       rust_packages: ${{ steps.packages.outputs.packages }}
     steps:
@@ -756,6 +757,8 @@ jobs:
   # devtools/test-rules/enforced.txt and are warnings elsewhere. Runs on
   # every pull request: it needs no build and takes seconds.
   test-rules:
+    # Not on the core-0.6 sync pull request without `ci:sync` (changes.py).
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
     name: test-rules
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1019,6 +1022,8 @@ jobs:
   # mode or command lists. Always runs (no changes filter): a schema-only
   # change can leave a mark stale, and the job takes seconds.
   client-parity:
+    # Not on the core-0.6 sync pull request without `ci:sync` (changes.py).
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
     name: client-parity
     runs-on: ubuntu-latest
     timeout-minutes: 5
