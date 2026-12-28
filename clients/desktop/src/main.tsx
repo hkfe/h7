@@ -15,8 +15,9 @@ import { watchPresence } from "./ui/presence"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
-// A dropped connection comes back the way the first came: @h7/client
-// redials through the core, which starts the server if none listens.
+// The first link starts the server if none listens. A dropped connection
+// comes back through @h7/client's redials, which only find one; after them
+// the window offers to start it.
 const start: Start = new Start(
   () => connectWire(undefined, (programs) => start.lacking(programs)),
   (link) => {

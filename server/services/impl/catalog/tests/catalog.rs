@@ -11,7 +11,7 @@ use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
-use h7_svc_catalog::{Builtins, Catalog, TomlSettings};
+use h7_svc_catalog::{Builtins, Catalog, PluginOffer, TomlSettings};
 use prost::Message;
 
 struct Fixture {
@@ -510,4 +510,152 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
         f.call(&t, "set", set("nope", "1")).await.unwrap_err(),
         "h7/catalog_unknown_option"
     );
+}
+
+fn offer(commands: &[&str], options: Vec<CatOption>) -> PluginOffer {
+    PluginOffer {
+        commands: commands.iter().map(|n| cmd(n)).collect(),
+        options,
+    }
+}
+
+fn offers(list: Vec<(&str, PluginOffer)>) -> BTreeMap<String, PluginOffer> {
+    list.into_iter().map(|(n, o)| (n.to_string(), o)).collect()
+}
+
+fn ids_and_sources(settings: &[CatOption]) -> Vec<(&str, &str)> {
+    settings
+        .iter()
+        .map(|o| (o.id.as_str(), o.source.as_str()))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_offer_lists_commands_and_settings_under_the_plugin_source() {
+    let f = fixture(Builtins::default());
+    let dir = f.env.home().join("plugins/usage");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.toml"), "days = \"7\"\n").unwrap();
+    f.svc
+        .offer_plugins(offers(vec![(
+            "usage",
+            offer(&["/usage"], vec![text("days")]),
+        )]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    assert_eq!(
+        names_and_sources(&merged.commands),
+        [("usage", "plugin:usage")]
+    );
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(ids_and_sources(&s.settings), [("days", "plugin:usage")]);
+    assert_eq!(value_of(&s.settings, "days"), Some("7"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_host_offer_takes_out_plugins_it_does_not_name() {
+    let f = fixture(Builtins::default());
+    let gone = f.plugin("gone");
+    f.call(&gone, "set_plugin_commands", plugin_commands(&["old"]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_plugins(offers(vec![("kept", offer(&["new"], Vec::new()))]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    assert_eq!(
+        names_and_sources(&merged.commands),
+        [("new", "plugin:kept")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_host_offer_rewrites_only_the_plugins_whose_offer_changed() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_plugins(offers(vec![
+            ("own", offer(&["a"], Vec::new())),
+            ("other", offer(&["b"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    // `own` replaces its manifest commands with a call of its own.
+    let own = f.plugin("own");
+    f.call(&own, "set_plugin_commands", plugin_commands(&["live"]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_plugins(offers(vec![("own", offer(&["a"], Vec::new()))]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    assert_eq!(
+        names_and_sources(&merged.commands),
+        [("live", "plugin:own")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unchanged_host_offer_writes_nothing() {
+    let f = fixture(Builtins::default());
+    let o = || offers(vec![("usage", offer(&["usage"], vec![toggle("on")]))]);
+    f.svc.offer_plugins(o()).await.unwrap();
+    let before = f.log().await.len();
+    f.svc.offer_plugins(o()).await.unwrap();
+    assert_eq!(f.log().await.len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_offered_entry_is_left_out_and_the_rest_is_kept() {
+    let f = fixture(Builtins::default());
+    let no_choices = CatOption {
+        id: "pick".into(),
+        label: "Pick".into(),
+        kind: OptionKind::Choice as i32,
+        enabled: true,
+        ..Default::default()
+    };
+    f.svc
+        .offer_plugins(offers(vec![
+            (
+                "good",
+                offer(&["go", "go", " "], vec![no_choices, toggle("on")]),
+            ),
+            ("Not A Name", offer(&["bad"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    assert_eq!(names_and_sources(&merged.commands), [("go", "plugin:good")]);
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(ids_and_sources(&s.settings), [("on", "plugin:good")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_source_names_who_offers_a_command() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help")],
+        settings: Vec::new(),
+    });
+    f.svc
+        .offer_plugins(offers(vec![(
+            "usage",
+            offer(&["usage", "help"], Vec::new()),
+        )]))
+        .await
+        .unwrap();
+    for (typed, source) in [
+        ("usage", Some("plugin:usage")),
+        ("/usage", Some("plugin:usage")),
+        ("help", Some("builtin")),
+        ("nobody", None),
+    ] {
+        assert_eq!(
+            f.svc.command_source(typed).await.unwrap().as_deref(),
+            source,
+            "{typed}"
+        );
+    }
 }

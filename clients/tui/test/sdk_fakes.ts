@@ -6,6 +6,11 @@
 import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { FakeGateway } from "@h7/client/testing"
 
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { nodeFile } from "../src/connection/sdk/identity"
+import { tuiAddressOf } from "../src/connection/sdk/ports"
 import type { LimitsEvent } from "../src/connection/port"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
@@ -14,6 +19,17 @@ import { App } from "../src/state/app"
 
 export const NODE = Address.parse("h7://you/laptop")
 export const T1 = "h7://you/laptop/thread/1"
+
+/**
+ * A home as a 0.6 server leaves it at start: node.toml naming NODE, and
+ * identity/known.toml listing `key` as the node's key.
+ */
+export function writeHome06(home: string, key: Uint8Array = new Uint8Array(32).fill(7)): void {
+  writeFileSync(nodeFile(home), 'owner = "you"\nnode = "laptop"\n')
+  mkdirSync(join(home, "identity"), { recursive: true })
+  const hex = Array.from(key, (b) => b.toString(16).padStart(2, "0")).join("")
+  writeFileSync(join(home, "identity", "known.toml"), `[[key]]\npetname = "laptop"\nkind = "node"\npublic = "${hex}"\n`)
+}
 
 export const decoders: Decoders = {
   decode: (e) => {
@@ -70,6 +86,8 @@ export async function fakeClient(gw: FakeGateway): Promise<H7Client> {
     signer: await signerFromSeed(newSeed()),
     dial: gw.dial,
     wire: { redialInitialMs: 5, redialMaxMs: 20 },
+    // As connect() does: a call named by a whole address (a plugin's) goes there.
+    addressOf: tuiAddressOf(NODE),
   })
 }
 

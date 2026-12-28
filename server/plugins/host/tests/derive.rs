@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use h7_kernel::{Address, LogEntry};
 use h7_plugins_host::derive::{KINDS, PluginDeriver};
-use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{
+    PanelElement, PanelElementKind, PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent,
+};
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Op, Tx};
 use h7_statetree::traits::TreeRead;
@@ -211,5 +213,131 @@ fn a_log_that_is_not_a_plugins_is_an_address_error_with_no_ops() {
     assert!(
         tx.into_ops().is_empty(),
         "svc/plugins' subtree is untouched"
+    );
+}
+
+fn panel(id: &str) -> Address {
+    plugin().child("panel", id).unwrap()
+}
+
+fn panel_set(name: &str, id: &str) -> LogEntry {
+    let e = PanelSetEvent {
+        name: name.into(),
+        id: id.into(),
+        title: "Sync".into(),
+        elements: vec![PanelElement {
+            id: "state".into(),
+            kind: PanelElementKind::Text as i32,
+            text: "up to date".into(),
+            tone: "ok".into(),
+            ..PanelElement::default()
+        }],
+    };
+    entry("plugins.panel_set", e.encode_to_vec())
+}
+
+fn panel_removed(name: &str, id: &str) -> LogEntry {
+    let e = PanelRemovedEvent {
+        name: name.into(),
+        id: id.into(),
+    };
+    entry("plugins.panel_removed", e.encode_to_vec())
+}
+
+#[test]
+fn panel_set_sets_the_panel_node_title_and_encoded_elements() {
+    let tree = Tree::default();
+    let mut tx = Tx::new(&tree);
+    PluginDeriver
+        .derive(&plugin(), &panel_set("manager", "status"), &mut tx)
+        .unwrap();
+    let element = PanelElement {
+        id: "state".into(),
+        kind: PanelElementKind::Text as i32,
+        text: "up to date".into(),
+        tone: "ok".into(),
+        ..PanelElement::default()
+    };
+    assert_eq!(
+        tx.into_ops(),
+        vec![
+            Op::Set {
+                addr: panel("status"),
+                prop: "title".into(),
+                value: Value::from("Sync"),
+            },
+            Op::Set {
+                addr: panel("status"),
+                prop: "elements".into(),
+                value: Value::List(vec![Value::Bytes(element.encode_to_vec().into())]),
+            },
+        ]
+    );
+}
+
+#[test]
+fn panel_removed_removes_the_panel_node() {
+    let tree = Tree::default();
+    let mut tx = Tx::new(&tree);
+    PluginDeriver
+        .derive(&plugin(), &panel_removed("manager", "status"), &mut tx)
+        .unwrap();
+    assert_eq!(
+        tx.into_ops(),
+        vec![Op::Remove {
+            addr: panel("status")
+        }]
+    );
+}
+
+#[test]
+fn a_panel_event_for_another_plugin_is_refused_with_no_ops() {
+    for e in [
+        panel_set("other", "status"),
+        panel_removed("other", "status"),
+    ] {
+        let tree = Tree::default();
+        let mut tx = Tx::new(&tree);
+        let err = PluginDeriver.derive(&plugin(), &e, &mut tx).unwrap_err();
+        assert!(matches!(err, DeriveError::Payload { .. }), "{err:?}");
+        assert!(tx.into_ops().is_empty());
+    }
+}
+
+#[test]
+fn a_panel_id_that_is_not_one_segment_is_an_address_error() {
+    for e in [panel_set("manager", "a/b"), panel_removed("manager", "")] {
+        let tree = Tree::default();
+        let mut tx = Tx::new(&tree);
+        let err = PluginDeriver.derive(&plugin(), &e, &mut tx).unwrap_err();
+        assert!(matches!(err, DeriveError::Address(_)), "{err:?}");
+        assert!(tx.into_ops().is_empty());
+    }
+}
+
+#[test]
+fn a_start_removes_the_last_incarnations_panels() {
+    let mut tree = Tree::default();
+    tree.0.insert(
+        (panel("status").to_string(), "title".into()),
+        Value::from("Sync"),
+    );
+    let mut tx = Tx::new(&tree);
+    let e = entry(
+        "plugins.started",
+        StartedEvent {
+            name: "manager".into(),
+            version: "1.2.0".into(),
+            runs: "home".into(),
+        }
+        .encode_to_vec(),
+    );
+    PluginDeriver.derive(&plugin(), &e, &mut tx).unwrap();
+    let ops = tx.into_ops();
+    assert_eq!(ops[0], Op::Remove { addr: plugin() }, "the subtree goes");
+    assert!(
+        ops.iter()
+            .all(|op| !matches!(op, Op::Set { addr, .. } if *addr == panel("status"))),
+        "the panel is not set again: {ops:?}"
     );
 }

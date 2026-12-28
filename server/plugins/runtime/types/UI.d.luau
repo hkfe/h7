@@ -1,8 +1,9 @@
 --!strict
--- UI and Input: a plugin's surfaces and its commands and keys (spec 9.3,
--- 12). Plugins run on the server only: a surface's Render builds a view
--- tree, the server sends it, and every client draws the same tree. When a
--- value changes the surface renders again, and only what changed goes out.
+-- UI and Input: a plugin's surfaces, its panels (spec 9.6) and its
+-- commands and keys (spec 9.3, 12). Plugins run on the server only: a
+-- surface's Render builds a view tree, the server sends it, and every
+-- client draws the same tree. When a value changes the surface renders
+-- again, and only what changed goes out.
 -- Component props marked CanBeState take live values. Colours are Tokens and
 -- animations Presets (apis/theme/Theme.d.luau); Scope, ReadValue, Value,
 -- CanBeState and Handle are in apis/_shared/Core.d.luau.
@@ -312,11 +313,74 @@ export type SurfaceHandle = {
 	Refresh: (self: SurfaceHandle) -> (),
 }
 
+--- A panel element's kind (spec 9.6). The set is fixed: clients choose
+--- how each kind looks.
+--- @since 2.0
+export type PanelElementKind = "text" | "list" | "table" | "progress" | "form" | "button"
+
+--- What a text element means. A meaning, not a colour.
+--- @since 2.0
+export type PanelTone = "normal" | "dim" | "ok" | "warn" | "error"
+
+--- One entry of a list element.
+--- @since 2.0
+export type PanelItem = {
+	Label: string,
+	Detail: string?,
+}
+
+--- One panel element. Set Id, Kind and only the fields of that kind; any
+--- other field is refused.
+---   text      Text; Tone (default "normal")
+---   list      Items (at most 256)
+---   table     Columns (at most 16); Rows (at most 256), one cell per column
+---   progress  Value from 0 to 1; Label; Detail
+---   form      Options: ids of the plugin's own catalog Options (at most 64)
+---   button    Label; Command, one of the plugin's own commands, registered
+---             with Input:Command before the panel is set; Args
+--- Id is A-Z a-z 0-9 - _ . ~ (at most 64 bytes), unique in its panel. A
+--- string is at most 4096 bytes.
+--- @since 2.0
+export type PanelElement = {
+	Id: string,
+	Kind: PanelElementKind,
+	Text: string?,
+	Tone: PanelTone?,
+	Items: { PanelItem }?,
+	Columns: { string }?,
+	Rows: { { string } }?,
+	Label: string?,
+	Value: number?,
+	Detail: string?,
+	Options: { string }?,
+	Command: string?,
+	Args: string?,
+}
+
+--- A whole panel. At most 256 bytes of Title, 64 elements, and 128 KiB of
+--- strings in all.
+--- @since 2.0
+export type PanelSpec = {
+	Title: string,
+	--- Shown top to bottom.
+	Elements: { PanelElement },
+}
+
 --- @since 2.0
 declare extern type UI with
 	--- A surface every client draws.
 	--- @since 2.0
 	function Surface(self, spec: SurfaceSpec): SurfaceHandle
+
+	--- Shows panel `id` (one address segment, as for a surface Id) with
+	--- this title and these elements, replacing the last one set for `id`.
+	--- Set the whole panel again on every change: only a panel that differs
+	--- from the last one goes out. A plugin has at most 32 panels.
+	--- @since 2.0
+	function SetPanel(self, id: string, panel: PanelSpec)
+	--- Takes panel `id` down. An id with no panel does nothing.
+	--- @since 2.0
+	function RemovePanel(self, id: string)
 
 	--- Components. Call them with a dot: UI.Text{ Text = "hi" }.
 	--- @since 2.0

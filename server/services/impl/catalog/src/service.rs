@@ -38,6 +38,15 @@ pub struct Builtins {
     pub settings: Vec<CatOption>,
 }
 
+/// What one plugin's manifest offers (spec 9.5): its commands and its
+/// settings as Options. The catalog sets each one's source to
+/// `plugin:<name>` and fills the values from the plugin's settings file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginOffer {
+    pub commands: Vec<c::Command>,
+    pub options: Vec<CatOption>,
+}
+
 pub struct Catalog {
     store: Arc<Store>,
     log: Address,
@@ -50,6 +59,9 @@ pub struct Catalog {
     /// One write at a time, from reading the book to its last entry, so two
     /// changes never merge against the same old book.
     write: Mutex<()>,
+    /// What the plugin host offered last ([`Catalog::offer_plugins`]);
+    /// `None` until its first offer. Changed only under `write`.
+    offered: std::sync::Mutex<Option<BTreeMap<String, PluginOffer>>>,
 }
 
 /// Who a write is for: the call's cause, taint and caller, or the server.
@@ -79,6 +91,43 @@ fn bare(mut cmd: c::Command) -> c::Command {
         cmd.name = name.to_owned();
     }
     cmd
+}
+
+/// `offer` as plugin `name`'s contribution: sources set, values cleared,
+/// and what may not be published left out with a warning.
+fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
+    let source = format!("plugin:{name}");
+    let mut names = BTreeSet::new();
+    let commands = offer
+        .commands
+        .into_iter()
+        .map(bare)
+        .filter(|cmd| {
+            let ok = !cmd.name.trim().is_empty() && names.insert(cmd.name.clone());
+            if !ok {
+                tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "command {:?} is left out: its name is empty or repeated", cmd.name);
+            }
+            ok
+        })
+        .map(|mut cmd| {
+            cmd.source = source.clone();
+            cmd
+        })
+        .collect();
+    let options = offer
+        .options
+        .into_iter()
+        .map(|mut o| {
+            o.source = source.clone();
+            o.value = None;
+            o
+        })
+        .collect();
+    let (options, faults) = partition_options(options, Place::Settings);
+    for f in faults {
+        tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "a setting is left out: {f}");
+    }
+    PluginOffer { commands, options }
 }
 
 /// A publishing fault as the call error the schema names.
@@ -151,6 +200,7 @@ impl Catalog {
             files,
             hook,
             write: Mutex::new(()),
+            offered: std::sync::Mutex::new(None),
         })
     }
 
@@ -336,6 +386,101 @@ impl Catalog {
             .await?;
         }
         self.republish(&origin).await
+    }
+
+    /// The plugin host's offers: every plugin it can start, by name, with
+    /// what its manifest offers. The server's own entry point (spec 9.5),
+    /// so the name is the host's, not a caller's. A command with no name
+    /// or a name already listed, and a malformed Option, are left out with
+    /// a warning; a name that is not a plugin name is left out whole.
+    ///
+    /// The first offer replaces every plugin contribution in the log: a
+    /// plugin no longer offered is taken out. Later offers write only the
+    /// plugins whose offer changed since the last one, so a plugin's own
+    /// `set_plugin_commands` or `set_plugin_options` stays until its
+    /// manifest offer changes. The merged lists are written again once,
+    /// when they changed.
+    pub async fn offer_plugins(
+        &self,
+        offers: BTreeMap<String, PluginOffer>,
+    ) -> Result<(), ServiceError> {
+        let offers: BTreeMap<String, PluginOffer> = offers
+            .into_iter()
+            .filter(|(name, _)| {
+                let ok = valid_plugin(name);
+                if !ok {
+                    tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "not a plugin name: its commands and settings are left out");
+                }
+                ok
+            })
+            .map(|(name, offer)| {
+                let offer = cleaned(&name, offer);
+                (name, offer)
+            })
+            .collect();
+        let _one = self.write.lock().await;
+        let before = self
+            .offered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let book = self.book().await?;
+        let mut names: BTreeSet<String> = offers.keys().cloned().collect();
+        match &before {
+            Some(b) => names.extend(b.keys().cloned()),
+            None => {
+                names.extend(book.plugin_commands.keys().cloned());
+                names.extend(book.plugin_options.keys().cloned());
+            }
+        }
+        let origin = self.server();
+        let none = PluginOffer::default();
+        for name in names {
+            let want = offers.get(&name).unwrap_or(&none);
+            let last = before.as_ref().map(|b| b.get(&name).unwrap_or(&none));
+            if last == Some(want) {
+                continue;
+            }
+            let has_commands = book
+                .plugin_commands
+                .get(&name)
+                .map_or(&[][..], |p| p.commands.as_slice());
+            if has_commands != want.commands.as_slice() {
+                let ev = c::PluginCommandsSetEvent {
+                    plugin: name.clone(),
+                    commands: want.commands.clone(),
+                };
+                self.append("plugin_commands_set", &ev, &origin).await?;
+            }
+            let has_options = book
+                .plugin_options
+                .get(&name)
+                .map_or(&[][..], |p| p.options.as_slice());
+            if has_options != want.options.as_slice() {
+                let ev = c::PluginOptionsSetEvent {
+                    plugin: name.clone(),
+                    options: want.options.clone(),
+                };
+                self.append("plugin_options_set", &ev, &origin).await?;
+            }
+        }
+        *self
+            .offered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(offers);
+        self.republish(&origin).await
+    }
+
+    /// Who offers the command `name` in the merged commands list (a leading
+    /// `/` is ignored): `builtin`, `plugin:<name>` or `skill:<provider>`.
+    pub async fn command_source(&self, name: &str) -> Result<Option<String>, ServiceError> {
+        let name = name.strip_prefix('/').unwrap_or(name);
+        let book = self.book().await?;
+        Ok(book
+            .commands
+            .iter()
+            .find(|cmd| cmd.name == name)
+            .map(|cmd| cmd.source.clone()))
     }
 
     /// The caller's plugin name; anyone else is refused.
