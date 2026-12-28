@@ -110,12 +110,15 @@ mod tests {
 
     use super::*;
 
+    /// An entry as the test's sink saw it: its name, outcome and fault.
+    type Seen = (String, &'static str, Option<String>);
+
     /// The only test that sets the process-wide sink; other tests' VMs may
     /// run entries meanwhile, so only this plugin's count.
     #[test]
     fn entries_reach_the_sink_with_their_outcome_and_none_while_it_is_off() {
         const PLUGIN: &str = "fake_entry_tap_plugin";
-        let got: Arc<Mutex<Vec<(String, &'static str, Option<String>)>>> = Arc::default();
+        let got: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let keep = got.clone();
         emit::<()>(PLUGIN, "event", "event", false, Duration::ZERO, &Ok(()));
         set_sink(Some(Arc::new(move |e: &EntryRun<'_>| {
