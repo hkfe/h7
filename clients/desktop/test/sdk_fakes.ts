@@ -66,6 +66,7 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
     answer: none,
     interrupt: async () => void calls.push("interrupt"),
     queue: async () => ({}),
+    swapBackend: async (thread, backend) => void calls.push(`swap ${thread} ${backend}`),
     select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
     runCommand: async () => ({ handled: true }),

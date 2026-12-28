@@ -262,6 +262,10 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     select: async (req) => {
       await catalog.select(req)
     },
+    swapBackend: async (address, backend) => {
+      const { swapped } = await thread(address).swapBackend({ backend })
+      if (!swapped) throw new ServerError("unavailable", "the agent was not changed")
+    },
     set: async (id, value) => {
       await catalog.set({ id, value })
     },

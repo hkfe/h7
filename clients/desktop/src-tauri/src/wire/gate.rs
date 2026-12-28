@@ -87,6 +87,8 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         // The chats Claude Code stored itself: to list and to read.
         (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
         (["svc", "catalog"], Target::Method(m)) => m == "select",
+        // Of a whole chat only, never of a subagent.
+        (["thread", _], Target::Method("swap_backend")) => true,
         // A thread, or a subagent's thread below it.
         (["thread", _, ..], Target::Method(m)) => matches!(
             m,
@@ -214,6 +216,11 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
                 &named(env.to),
             )))
         }
+        // backend = 1; always asked, also for the agent it runs on.
+        (["thread", _], Target::Method("swap_backend")) => read("agent", 1).map(|to| {
+            let from = seen.asks.backend(env.to);
+            Verdict::Confirm(lasting::agent(env.to, from, to, &named(env.to)))
+        }),
         (["thread", ..], Target::Method("close")) if !seen.threads.contains(env.to) => {
             Ok(refuse("the app closes only a thread this window has open"))
         }
@@ -289,30 +296,51 @@ fn confirm(asked: Result<Option<Question>, String>) -> Verdict {
     }
 }
 
-/// `catalog.select`: never the mode without approvals, and a mode that
-/// asks less only after the user's yes.
+/// `catalog.select`: never the mode without approvals; a mode that asks
+/// less, or another coding agent, only after the user's yes.
 fn select(payload: &[u8], asks: &Asks) -> Verdict {
-    /// The values it gives, its mode and its thread (thread = 1).
-    fn read(request: &[u8]) -> Result<(Vec<&str>, Option<&str>, &str), pb::Bad> {
-        let values = pb::select_values(request)?;
-        let mode = pb::select_option(request, MODE)?;
-        Ok((values, mode, pb::text_at(request, 1)?))
+    /// What a select gives: its options' values, its mode, its thread
+    /// (thread = 1) and its provider (provider = 2, empty for none).
+    struct Pick<'a> {
+        values: Vec<&'a str>,
+        mode: Option<&'a str>,
+        thread: &'a str,
+        provider: &'a str,
     }
-    match pb::args(payload).and_then(read) {
-        Err(pb::Bad(why)) => refuse(format!("an unreadable select: {why}")),
-        Ok((values, ..)) if values.iter().any(|v| v.eq_ignore_ascii_case(NO_APPROVALS)) => {
-            refuse("the app never sets the mode without approvals")
-        }
-        Ok((_, Some(mode), thread)) => {
-            let (title, folder) = asks.named(thread);
-            let named = lasting::thread_named(title, folder);
-            match lasting::mode(thread, mode, &named) {
-                Some(asked) => Verdict::Confirm(asked),
-                None => Verdict::Pass,
-            }
-        }
-        Ok(_) => Verdict::Pass,
+    fn read(request: &[u8]) -> Result<Pick<'_>, pb::Bad> {
+        Ok(Pick {
+            values: pb::select_values(request)?,
+            mode: pb::select_option(request, MODE)?,
+            thread: pb::text_at(request, 1)?,
+            provider: pb::text_at(request, 2)?,
+        })
     }
+    let pick = match pb::args(payload).and_then(read) {
+        Err(pb::Bad(why)) => return refuse(format!("an unreadable select: {why}")),
+        Ok(pick) => pick,
+    };
+    let Pick {
+        values,
+        mode,
+        thread,
+        provider,
+    } = pick;
+    if values.iter().any(|v| v.eq_ignore_ascii_case(NO_APPROVALS)) {
+        return refuse("the app never sets the mode without approvals");
+    }
+    let named = || {
+        let (title, folder) = asks.named(thread);
+        lasting::thread_named(title, folder)
+    };
+    let looser = mode.and_then(|mode| lasting::mode(thread, mode, &named()));
+    let from = asks.backend(thread);
+    if provider.is_empty() || provider == from {
+        return looser.map_or(Verdict::Pass, Verdict::Confirm);
+    }
+    if looser.is_some() {
+        return refuse("the agent and the mode are changed one at a time");
+    }
+    Verdict::Confirm(lasting::agent(thread, from, provider, &named()))
 }
 
 #[cfg(test)]
@@ -410,7 +438,6 @@ mod tests {
             ("svc/exec", "run"),
             ("svc/files", "write"),
             ("svc/secrets", "get"),
-            ("thread/7", "swap_backend"),
             ("gateway/main", "nothing"),
         ] {
             assert!(
@@ -448,6 +475,60 @@ mod tests {
             let looser = call(kind::CALL, &to, 1, "select", &entry(mode));
             assert!(matches!(looser, Verdict::Confirm(_)), "{mode}");
         }
+    }
+
+    #[test]
+    fn another_agent_waits_for_the_user_s_yes() {
+        let thread = format!("{NODE}/thread/7");
+        let to = format!("{NODE}/svc/catalog");
+        let (mut seen, now) = (Seen::default(), Instant::now());
+        let pick = |seen: &Seen, provider: &str| {
+            let args = strings(&[(1, &thread), (2, provider), (3, "m")]);
+            call_seen(kind::CALL, &to, 1, "select", &args, seen)
+        };
+        // Not known what it runs on: asked.
+        assert!(matches!(pick(&seen, "claude"), Verdict::Confirm(_)));
+        let made = [(2, "claude"), (4, "/w")];
+        hear(
+            &mut seen.asks,
+            &entry(&thread, "thread.created", &made),
+            now,
+        );
+        assert_eq!(pick(&seen, "claude"), Verdict::Pass);
+        assert_eq!(pick(&seen, ""), Verdict::Pass);
+        let Verdict::Confirm(asked) = pick(&seen, "codex") else {
+            panic!("not asked");
+        };
+        assert_eq!(asked.title, "Go on with Codex in this chat?");
+        assert!(asked.text.contains("/w") && asked.text.contains("Claude Code no longer"));
+        // Moved: now the way back is the change.
+        let moved = [(1, "codex"), (2, "claude")];
+        hear(
+            &mut seen.asks,
+            &entry(&thread, "thread.backend_swapped", &moved),
+            now,
+        );
+        assert_eq!(pick(&seen, "codex"), Verdict::Pass);
+        assert!(matches!(pick(&seen, "claude"), Verdict::Confirm(_)));
+        // Not with a looser mode in the same call.
+        let mut args = strings(&[(1, &thread), (2, "claude")]);
+        let mode = strings(&[(1, "mode"), (2, "auto")]);
+        crate::wire::pb::put_bytes(&mut args, 4, &mode);
+        assert!(matches!(
+            call_seen(kind::CALL, &to, 1, "select", &args, &seen),
+            Verdict::Refuse(_)
+        ));
+    }
+
+    #[test]
+    fn a_direct_swap_is_asked_about_and_never_a_subagent_s() {
+        let swap = |to: &str| {
+            let args = strings(&[(1, "codex")]);
+            let to = format!("{NODE}/{to}");
+            call_seen(kind::CALL, &to, 1, "swap_backend", &args, &Seen::default())
+        };
+        assert!(matches!(swap("thread/7"), Verdict::Confirm(q) if q.title.contains("Codex")));
+        assert!(matches!(swap("thread/7/agent/a1"), Verdict::Refuse(_)));
     }
 
     #[test]

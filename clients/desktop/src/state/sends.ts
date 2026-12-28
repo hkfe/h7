@@ -10,7 +10,7 @@ import type { Command, Event, Queued, SessionInfo } from "../protocol"
 import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
 import { modeOf, parseCommand, routeOf } from "./complete"
-import { pickModel } from "./models"
+import { pickAgent, pickModel } from "./models"
 import { pluginOf } from "./surfaces"
 import { label } from "./threads"
 import { Watch } from "./watch"
@@ -189,6 +189,12 @@ export class Sends {
             const mode = modeOf(route.args)
             if (mode) this.app.asks.setMode(mode)
             else this.app.modeAsked.changed()
+            return
+          }
+          // On H7 0.6 no plugin has it either.
+          if (this.on06 && route.own === undefined && route.name === "backend") {
+            this.forget(f)
+            if (this.app.session.info?.session_id === session_id) pickAgent(this.app)
             return
           }
           if (route.own === undefined && route.name === "model" && route.args === "") {

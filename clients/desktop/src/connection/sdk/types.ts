@@ -58,6 +58,8 @@ export interface Ports {
   queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
   /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
+  /** thread.swap_backend: the thread goes on with another coding agent, on its own default model. */
+  swapBackend(thread: string, backend: string): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>

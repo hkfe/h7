@@ -45,9 +45,15 @@ export interface PickRow extends Entry {
   inUse: boolean
 }
 
+/** What a list is of; the agents' is the catalog's only. */
+type Title = "model" | "effort" | "agent"
+
+/** The agents a thread can go on with in place; the server moves a thread to no other. */
+const IN_PLACE = ["claude", "codex"]
+
 /** The list as it can be chosen from. */
 export interface PickList {
-  title: "model" | "effort"
+  title: Title
   items: PickRow[]
   /** The index of the selected item; -1 when none can be. */
   at: number
@@ -74,7 +80,7 @@ export function pickList(view: View): PickList | undefined {
   const [title, list, ...more] = view.tree.c ?? []
   const said = title?.p.text
   if (!view.view.startsWith(MODEL_FLOAT) || view.tree.t !== "Column" || more.length > 0) return undefined
-  if (title?.t !== "Text" || (said !== "model" && said !== "effort") || list?.t !== "List") return undefined
+  if (title?.t !== "Text" || (said !== "model" && said !== "effort" && (said !== "agent" || view.view !== CATALOG_FLOAT)) || list?.t !== "List") return undefined
   const items = entriesOf(list.p.items).map((entry) => rowOf(entry, list.c?.[entry.index]))
   if (items.some((item) => MODES.includes(item.id.toLowerCase()))) return undefined
   return { title: said, items, at: selectedAt(items, list.p.selected) }
@@ -97,7 +103,7 @@ interface Row {
 }
 
 /** The list float of `title`, as the models plugin draws it: a number, the label (the current one bold), what it is, `(current)`. */
-export function listTree(title: "model" | "effort", rows: readonly Row[], current: string | undefined): ViewNode {
+export function listTree(title: Title, rows: readonly Row[], current: string | undefined): ViewNode {
   const text = (said: string, color: string, more: object = {}): ViewNode => ({ t: "Text", p: { text: said, color, ...more } })
   const row = ({ id, label, help }: Row, i: number): ViewNode => {
     const now = id === current
@@ -114,6 +120,17 @@ export function modelRows(catalog: Catalog, thread: string): (Row & { model: Mod
     .models({ thread })
     .filter((model) => !model.hidden && model.enabled)
     .map((model) => ({ id: `${model.provider}/${model.id}`, label: model.label || model.id, help: model.help, model }))
+}
+
+/** The agents a thread can be moved to, in the catalog's order, each off one with how to turn it on. */
+export function agentRows(catalog: Catalog, current: string): (Row & { enabled: boolean })[] {
+  return catalog
+    .providers()
+    .filter(({ id }) => IN_PLACE.includes(id))
+    .map(({ id, label, enabled, reason }) => {
+      const help = id === current ? "" : enabled ? "takes over this chat from your next message" : `off: ${reason ?? "turn it on in config.toml's [backends]"}`
+      return { id, label: label || id, help, enabled }
+    })
 }
 
 /** The efforts of `model`, as its effort Option lists them; none when it has no such Option. */
@@ -199,7 +216,7 @@ export class ModelPicker {
   }
 
   /** Opens the catalog's list of `title` for the thread shown, over any list open (H7 0.6). */
-  openCatalog(title: "model" | "effort", rows: readonly Row[], current: string | undefined) {
+  openCatalog(title: Title, rows: readonly Row[], current: string | undefined) {
     const thread = this.app.session.info?.session_id
     if (thread === undefined) return
     this.thread = thread
@@ -249,7 +266,7 @@ export class ModelPicker {
   }
 
   /** Sets what was chosen in the catalog's list; after a model with efforts, their list opens. */
-  private async chooseInCatalog(title: "model" | "effort", id: string): Promise<void> {
+  private async chooseInCatalog(title: Title, id: string): Promise<void> {
     const { link } = this.app
     const thread = this.thread
     const catalog = link.catalog
@@ -258,6 +275,16 @@ export class ModelPicker {
     const still = () => this.opened === mine && this.chosen && this.float?.view === CATALOG_FLOAT
     try {
       if (!catalog || !link.select || thread === undefined) throw new Error("the server lists no models")
+      if (title === "agent") {
+        const now = catalog.selection(thread)?.provider ?? ""
+        const agent = agentRows(catalog, now).find((one) => one.id === id)
+        if (!agent) throw new Error("the list has changed")
+        if (!agent.enabled) throw new Error(`${agent.label} is ${agent.help}`)
+        // The core asks the user first. What was done, the server says in the thread.
+        if (id !== now) await link.swapAgent!(thread, id)
+        if (still()) this.close()
+        return
+      }
       if (title === "model") {
         const row = modelRows(catalog, thread).find((one) => one.id === id)
         if (!row) throw new Error("the list has changed")
@@ -290,6 +317,16 @@ export class ModelPicker {
     // It fails when the float has just gone: then it is closed.
     this.app.link.request({ type: "view.event", view: view.view, node: [], event: "key", value: "esc", rev: view.rev }).catch(() => {})
   }
+}
+
+/** Opens the list of coding agents this thread can go on with (`/backend`). */
+export function pickAgent(app: App): void {
+  const { info } = app.session
+  const { catalog } = app.link
+  if (!info || !catalog) return
+  const now = catalog.selection(info.session_id)?.provider ?? ""
+  if (!IN_PLACE.includes(now)) return app.tells.tell("A chat on this agent cannot change it: only one on Claude Code or Codex can", "warn")
+  app.models.openCatalog("agent", agentRows(catalog, now), now)
 }
 
 /** Opens the list (`/model`). It never rejects: a failure is told. */
