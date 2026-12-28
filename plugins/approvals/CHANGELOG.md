@@ -1,5 +1,10 @@
 # approvals
 
+## 0.6.0
+
+- Runs on H7 0.6: each deny and ask entry is a rule of the Approvals service, which H7's gate applies itself. The plugin no longer answers each approval.
+- Removed: `offer_scopes` (0.6 has no way for a plugin to limit "don't ask again"), and the `!` gutter mark with its toast.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: `Match.offer` takes and gives the scope names H7 offers; the gutter mark's local no longer shadows the deny list. No change in behaviour.

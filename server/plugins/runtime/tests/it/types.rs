@@ -63,6 +63,13 @@ fn the_plugin_net_request_is_the_generated_one_without_secret_headers() {
         "types/Net.d.luau must declare:\n{plugin}"
     );
     assert!(NET_D_LUAU.contains("Value: string | Secret,"));
+    // 0.5's forms beside it.
+    for line in [
+        "function Request(self, req: NetRequestTable): Future<NetResponse>",
+        "function Get(self, url: string, headers: { read [string]: string | Secret }?): Future<NetResponse>",
+    ] {
+        assert!(NET_D_LUAU.lines().any(|l| l.trim() == line), "{line}");
+    }
     // The generated reply type it names is still there.
     assert!(generated.contains("export type NetRequestReply = {"));
 }

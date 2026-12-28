@@ -11,7 +11,7 @@
 // list or tree, enter activates its row; typing edits an input and enter
 // submits it; esc closes.
 
-import type { MountView, UiEvent, UiNodeView } from "@h7/client"
+import type { MountView, UiEvent, UiNodeView, UiSlot } from "@h7/client"
 import { uiNodeAt } from "@h7/client"
 import type { Key } from "../input/key"
 
@@ -24,8 +24,26 @@ export type UiStep =
 
 const NONE: UiStep = { kind: "none" }
 
+/** How many rows a page key scrolls. */
+const PAGE = 10
+
 /** The stop of a form's submit button. */
 export const SUBMIT = "#submit"
+
+/** How the alt+l list names a slot. */
+export const SLOT_NAMES: Record<UiSlot, string> = { screen: "Screen", sidebar: "Sidebar", status: "Status", toast: "Toast", decoration: "Decoration", card: "Card" }
+
+/** The paths of the scroll nodes from the root down to `path`, outermost first. */
+export function scrollsAbove(root: UiNodeView | undefined, path: string): string[] {
+  const out: string[] = []
+  let n = root
+  const steps = path.split("#")[0]!.split(".").filter((p) => p !== "")
+  for (let i = 0; n && i <= steps.length; i++) {
+    if (n.component === "scroll" && n.path !== path) out.push(n.path)
+    if (i < steps.length) n = n.children[Number(steps[i])]
+  }
+  return out
+}
 
 /**
  * The focus stops of a tree, top to bottom: inputs that answer an event
@@ -92,6 +110,10 @@ export class MountFocus {
   note: { text: string; error: boolean } | undefined
   /** The first row of the body shown, when it is taller than the window. */
   top = 0
+  /** The first row each scroll node shows, by path. */
+  readonly scrolls = new Map<string, number>()
+  /** Whether the next draw scrolls the focus into view: a page key turns it off until the focus moves. */
+  follow = true
 
   /** Takes the mount's tree again: a focus on a stop that is gone moves to the first one left. */
   adopt(mount: MountView): string[] {
@@ -102,6 +124,7 @@ export class MountFocus {
 
   private moveTo(stop: string | undefined) {
     if (stop === this.focus) return
+    this.follow = true
     // What was typed and the row picked go with the focus: the plugin's value shows again.
     if (this.focus !== undefined) {
       this.drafts.delete(this.focus)
@@ -131,7 +154,12 @@ export class MountFocus {
     }
     if (key.name === "tab") return step(key.shift ? -1 : 1)
     if (key.name === "pageup" || key.name === "pagedown") {
-      this.top = Math.max(0, this.top + (key.name === "pageup" ? -10 : 10))
+      // The innermost scroll the focus is in moves; else the whole body.
+      const by = key.name === "pageup" ? -PAGE : PAGE
+      const scroll = this.focus === undefined ? undefined : scrollsAbove(mount.root, this.focus).pop()
+      if (scroll !== undefined) this.scrolls.set(scroll, Math.max(0, (this.scrolls.get(scroll) ?? 0) + by))
+      else this.top = Math.max(0, this.top + by)
+      this.follow = false
       return NONE
     }
     const focus = this.focus

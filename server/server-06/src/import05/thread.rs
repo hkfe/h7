@@ -4,7 +4,7 @@
 //! rules and pins. Nothing derived is written: the thread actor, the index
 //! and the state tree fold these entries as they fold a live log.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use h7_backend_contract::{EventBody, Level};
@@ -236,6 +236,8 @@ fn record_kind(body: &RecordBody) -> Option<&'static str> {
 /// Appends entries with times that never go back.
 struct Writer {
     me: Address,
+    /// The thread's folder: tool calls show their paths relative to it.
+    cwd: PathBuf,
     at: u64,
     out: Vec<ImportEntry>,
 }
@@ -256,7 +258,7 @@ impl Writer {
     fn record(&mut self, at: Option<u64>, body: &RecordBody) -> Result<(), ImportError> {
         let codec = SchemaCodec::new();
         let kind = record_kind(body).ok_or(ImportError::LiveOnly)?;
-        let payload = codec.encode_as(kind, body)?;
+        let payload = codec.encode_in(kind, body, &self.cwd)?;
         self.push(at, codec.kind(kind), payload.to_vec());
         Ok(())
     }
@@ -318,6 +320,7 @@ pub fn build(
         .unwrap_or(ctx.now_ms);
     let mut w = Writer {
         me: me.clone(),
+        cwd: old.cwd.clone(),
         at: start,
         out: Vec::new(),
     };

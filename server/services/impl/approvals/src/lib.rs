@@ -1,21 +1,31 @@
 //! The approvals service: approval rules as a log at the service's own
-//! address, folded when read. The gate that applies them is Plan 9's.
+//! address, folded when read. The thread gate applies the deny and ask
+//! rules ([`rules_in`], G8); kept rules allow.
+//!
+//! The person (I0 clients) adds and removes any rule. A plugin (I1) adds
+//! only deny and ask rules, which can only narrow what the gate allows,
+//! and removes only the rules it added.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use h7_kernel::MsgId;
+use h7_identity::Level;
+use h7_kernel::{Address, MsgId};
 use h7_services_api::approvals::{self, ApprovalsService};
 use h7_services_api::errors::ApprovalsError;
 use h7_services_api::pb::approvals as a;
 use h7_services_api::rt;
 use h7_services_host::own_log::{append_event, folded};
-use h7_services_host::{CallCtx, Hosted};
+use h7_services_host::{CallCtx, Hosted, denied};
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
 use prost::Message;
 use tokio::sync::Mutex;
 
+/// The longest tool and pattern a rule may have: the gate weighs every
+/// pattern against every request.
+const MAX_TOOL: usize = 256;
+const MAX_PATTERN: usize = 1024;
 const ADDED: &str = "approvals.rule_added";
 const REMOVED: &str = "approvals.rule_removed";
 /// The redb key of the folded rules (with the position they were folded to).
@@ -48,6 +58,35 @@ impl Approvals {
             .map_err(ApprovalsError::Other)?
             .rules)
     }
+}
+
+/// The rules in the log at `log` that apply in `folder`: most specific
+/// folder first and global rules last, newest first among rules of one
+/// depth. `rules_for` answers with it, and the thread gate reads it.
+pub async fn rules_in(
+    store: &Store,
+    log: &Address,
+    folder: &Path,
+) -> Result<Vec<a::Rule>, rt::ServiceError> {
+    let mut rules: Vec<a::Rule> = folded(store, log, FOLDED, apply)
+        .await?
+        .rules
+        .into_iter()
+        .filter(|r| applies(r, folder))
+        .collect();
+    rules.reverse();
+    rules.sort_by_key(|r| std::cmp::Reverse(depth(r)));
+    Ok(rules)
+}
+
+/// A caller below I0 (a plugin) may only narrow: no allow rules.
+fn narrows_only(ctx: &CallCtx, decision: &str) -> Result<(), ApprovalsError> {
+    if ctx.runs_as() > Level::I0 && decision == "allow" {
+        return Err(ApprovalsError::Other(denied(
+            "a plugin adds only deny and ask rules; allow rules are the person's",
+        )));
+    }
+    Ok(())
 }
 
 /// The rules a run of entries leaves, in order added.
@@ -139,6 +178,11 @@ fn check(req: &a::AddRuleRequest) -> Result<(), ApprovalsError> {
     if req.tool.trim().is_empty() || req.pattern.is_empty() {
         return Err(bad("tool and pattern are not empty"));
     }
+    if req.tool.chars().count() > MAX_TOOL || req.pattern.chars().count() > MAX_PATTERN {
+        return Err(bad(
+            "tool is at most 256 characters and pattern at most 1024",
+        ));
+    }
     if let Some(folder) = req.folder.as_deref() {
         let folder = Path::new(folder);
         if !folder.is_absolute() {
@@ -172,17 +216,9 @@ impl ApprovalsService<CallCtx> for Approvals {
         req: a::RulesForRequest,
     ) -> rt::BoxFuture<'a, Result<a::RulesForReply, ApprovalsError>> {
         Box::pin(async move {
-            let folder = Path::new(&req.folder);
-            let mut rules: Vec<a::Rule> = self
-                .rules(ctx)
-                .await?
-                .into_iter()
-                .filter(|r| applies(r, folder))
-                .collect();
-            // Newest first among rules of one depth, then most specific folder
-            // first and global rules last (the sort is stable).
-            rules.reverse();
-            rules.sort_by_key(|r| std::cmp::Reverse(depth(r)));
+            let rules = rules_in(&self.store, ctx.service(), Path::new(&req.folder))
+                .await
+                .map_err(ApprovalsError::Other)?;
             Ok(a::RulesForReply { rules })
         })
     }
@@ -194,6 +230,7 @@ impl ApprovalsService<CallCtx> for Approvals {
     ) -> rt::BoxFuture<'a, Result<a::AddRuleReply, ApprovalsError>> {
         Box::pin(async move {
             check(&req)?;
+            narrows_only(ctx, &req.decision)?;
             let folder = req
                 .folder
                 .as_deref()
@@ -243,8 +280,14 @@ impl ApprovalsService<CallCtx> for Approvals {
     ) -> rt::BoxFuture<'a, Result<a::RemoveRuleReply, ApprovalsError>> {
         Box::pin(async move {
             let _write = self.writes.lock().await;
-            if !self.rules(ctx).await?.iter().any(|r| r.id == req.id) {
+            let rules = self.rules(ctx).await?;
+            let Some(rule) = rules.iter().find(|r| r.id == req.id) else {
                 return Ok(a::RemoveRuleReply { removed: false });
+            };
+            if ctx.runs_as() > Level::I0 && rule.by != ctx.caller().to_string() {
+                return Err(ApprovalsError::Other(denied(
+                    "a plugin removes only the rules it added",
+                )));
             }
             append_event(
                 &self.store,

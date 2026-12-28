@@ -140,6 +140,12 @@ export type Attached = (reply: SessionResult) => void
  * reported them. protocol.ts is generated from the 0.5 crate, which has no
  * such event, so the TUI's own port types it.
  */
+/**
+ * A backend as backends.list says it: whether threads may run on it
+ * (unset: on), whether config.toml must turn it on, and how, when it is off.
+ */
+export type BackendState = { id: string; name: string; enabled?: boolean; experimental?: boolean; why?: string }
+
 export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean }
 
 /**
@@ -187,6 +193,8 @@ export interface Server {
   sendUiEvent?(mount: MountView, event: UiEvent): Promise<boolean>
   /** What waits on the server's limits (rate buckets, spawns, helpers), when it changes; older or fake servers may not have it. */
   onLimits?(handler: (waits: number) => void): void
+  /** Every backend and whether it is on (backends.list); older or fake servers may not have it. */
+  backends?(): Promise<BackendState[]>
   /** Plugin views (protocol 8); older or fake servers send none. */
   onView?(handler: (message: ViewMessage) => void): void
   /** The SDK catalog, as the server writes it: models and their options, commands, settings, each thread's selection. */
