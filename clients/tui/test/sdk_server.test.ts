@@ -469,6 +469,7 @@ test("notice.clear with no notice the server can clear clears nothing", async ()
   await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
   expect(await server.request({ type: "notice.clear" })).toEqual({ cleared: false })
   expect(calls).toEqual([])
+})
 
 test("a thread's Context nodes are its chips, sent again when one goes", async () => {
   const { gw, server } = await setup()
