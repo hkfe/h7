@@ -38,7 +38,7 @@ async function on(mock: MockServer, native: Partial<Native> = {}): Promise<App> 
 async function sdkOn(native: Partial<Native> = {}, ...threads: FakeThread[]) {
   const { gw, threads: ids } = await sdkGateway(threads)
   const calls: string[] = []
-  const ports: Ports = fakePorts(calls)
+  const ports: Ports = fakePorts(calls, gw)
   const link = new SdkServer(await fakeClient(gw), ports, decoders)
   links.push(link)
   const app = new App(link, { ...noNative, ...native })
@@ -64,12 +64,14 @@ test("the folders to choose from: the latest used first, each once, no plugin's"
 })
 
 test("one Windows folder written two ways is one, two folders that differ by case elsewhere are two", async () => {
-  const mock = new MockServer()
-  mock.thread({ cwd: "C:\\Work\\Api", since_ms: 4 })
-  mock.thread({ cwd: "c:/work/api/", since_ms: 3 })
-  mock.thread({ cwd: "/work/Api", since_ms: 2 })
-  mock.thread({ cwd: "/work/api", since_ms: 1 })
-  const app = await on(mock)
+  const { app } = await sdkOn(
+    {},
+    { title: "a", cwd: "C:\\Work\\Api", updated_ms: 4 },
+    { title: "b", cwd: "c:/work/api/", updated_ms: 3 },
+    { title: "c", cwd: "/work/Api", updated_ms: 2 },
+    { title: "d", cwd: "/work/api", updated_ms: 1 },
+  )
+  await waitFor(() => app.folders.list().length === 3, "the folders from the logs")
   expect(app.folders.list()).toEqual(["C:\\Work\\Api", "/work/Api", "/work/api"])
 })
 
@@ -89,13 +91,12 @@ test("a Windows folder's chats are its own however it is written, and its thread
 })
 
 test("once all is listed, work in another window does not move where the next thread starts", async () => {
-  const mock = new MockServer()
-  mock.thread({ cwd: "/work/mine", since_ms: 10 })
-  const other = mock.thread({ cwd: "/work/other", since_ms: 5 })
-  const app = await on(mock)
+  const { app, gw, ids } = await sdkOn({}, { title: "mine", cwd: "/work/mine", updated_ms: 10 }, { title: "other", cwd: "/work/other", updated_ms: 5 })
+  const other = ids[1]!
   await app.threads.loadChats()
+  await waitFor(() => app.folders.list().length === 2, "the folders from the logs")
   expect(app.folders.current()).toBe("/work/mine")
-  mock.update(other, { since_ms: 20 })
+  gw.set(other, "Thread", "updated_ms", 20, other)
   await waitFor(() => app.threads.get(other)?.since_ms === 20)
   expect(app.folders.current()).toBe("/work/mine")
   expect(app.folders.list()).toEqual(["/work/mine", "/work/other"])
