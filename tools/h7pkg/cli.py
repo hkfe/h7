@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 
-from . import core, scaffold
+from . import core, look, scaffold
 
 USAGE = """\
 h7 plugin <command> [options]
@@ -283,6 +283,6 @@ def main(argv: list[str] | None = None) -> int:
             pass
     code, lines = run(argv, interactive=sys.stdin.isatty())
     out = sys.stderr if code else sys.stdout
-    for line in lines:
-        print(line, file=out)
+    # Colour on a terminal, the lines as they are otherwise (look.py).
+    look.show(argv[0] if argv else None, lines, out)
     return code
