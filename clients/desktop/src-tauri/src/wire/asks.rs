@@ -127,11 +127,13 @@ impl Asks {
             self.threads.retain(|_, t| !t.open.is_empty());
         }
         let thread = self.threads.entry(thread.to_owned()).or_default();
+        // Taken first: an ask in front before a log sent again from #1 is
+        // not new when it is in front again.
+        let before = thread.front().map(str::to_owned);
         // From #1 again: what is open is told again.
         if pb::uint_at(batch, 4).unwrap_or_default() != 0 {
             thread.open.clear();
         }
-        let before = thread.front().map(str::to_owned);
         for (field, value) in entries {
             let (2, Value::Bytes(entry)) = (field, value) else {
                 continue;
