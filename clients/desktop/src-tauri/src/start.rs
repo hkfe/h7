@@ -49,6 +49,17 @@ fn find_server(
     home: &Path,
     beside: Option<&Path>,
 ) -> Result<PathBuf, OpenError> {
+    find_server_named(set, home, beside, &["h7-server"])
+}
+
+/// `find_server` for the first of `names` found in each place: the
+/// installed H7's, then beside this executable.
+pub(crate) fn find_server_named(
+    set: Option<PathBuf>,
+    home: &Path,
+    beside: Option<&Path>,
+    names: &[&str],
+) -> Result<PathBuf, OpenError> {
     if let Some(path) = set {
         // A bare name (no folder) is looked up on PATH.
         if path.components().count() > 1 && !path.is_file() {
@@ -65,14 +76,16 @@ fn find_server(
         }
         return Ok(path);
     }
-    let name = format!("h7-server{}", std::env::consts::EXE_SUFFIX);
+    let names: Vec<String> = (names.iter())
+        .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        .collect();
     let installed = fs::read_to_string(home.join("current"))
         .ok()
         .map(|version| version.trim().to_string())
         .filter(|version| !version.is_empty())
-        .map(|version| home.join("versions").join(version).join(&name));
-    let beside = beside.map(|dir| dir.join(&name));
-    (installed.into_iter().chain(beside))
+        .map(|version| home.join("versions").join(version));
+    (installed.into_iter().chain(beside.map(Path::to_path_buf)))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|path| path.is_file())
         .ok_or_else(|| {
             OpenError::failed(format!(
@@ -160,11 +173,18 @@ fn keep_own_output() {
 }
 
 /// A server that was started: why it exited, once it has.
-struct Started {
+pub(crate) struct Started {
     exit: Arc<OnceLock<String>>,
 }
 
-fn start(mut command: Command) -> Result<Started, OpenError> {
+impl Started {
+    /// Why it exited; none while it runs.
+    pub(crate) fn exited(&self) -> Option<&String> {
+        self.exit.get()
+    }
+}
+
+pub(crate) fn start(mut command: Command) -> Result<Started, OpenError> {
     let path = PathBuf::from(command.get_program());
     let cannot = |e: io::Error| OpenError::failed(format!("cannot start {}: {e}", path.display()));
     #[cfg(windows)]
@@ -196,7 +216,7 @@ fn exited(status: ExitStatus) -> String {
 
 /// The last line of the server's log, without its time, if it was written
 /// since `since`.
-fn last_log_line(log: &Path, since: SystemTime) -> Option<String> {
+pub(crate) fn last_log_line(log: &Path, since: SystemTime) -> Option<String> {
     let mut file = fs::File::open(log).ok()?;
     let meta = file.metadata().ok()?;
     // An older line is an earlier server's: this one exited before it wrote.
@@ -226,7 +246,7 @@ fn nothing_listens(error: &io::Error) -> bool {
 
 /// A connect error, said plainly: a pipe the app may not open belongs to a
 /// server started as administrator (or by another user).
-fn connect_error(error: &io::Error, endpoint: &Path) -> OpenError {
+pub(crate) fn connect_error(error: &io::Error, endpoint: &Path) -> OpenError {
     let at = endpoint.display();
     if error.kind() == io::ErrorKind::PermissionDenied {
         return OpenError::new(
