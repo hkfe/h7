@@ -18,9 +18,11 @@ pub const RECORD_FAILED: &str = "h7/backend_record_failed";
 /// A backend's CLI is older than the oldest version H7 supports, or printed
 /// no version H7 can read.
 pub const VERSION: &str = "h7/backend_version";
+/// A helper call (a short one-off model call) ran but gave no answer.
+pub const HELPER_FAILED: &str = "h7/helper_failed";
 
 /// Every code above.
-pub const ALL: [&str; 7] = [
+pub const ALL: [&str; 8] = [
     SPAWN_FAILED,
     EXITED,
     RPC_ERROR,
@@ -28,4 +30,5 @@ pub const ALL: [&str; 7] = [
     INPUT_REFUSED,
     RECORD_FAILED,
     VERSION,
+    HELPER_FAILED,
 ];
