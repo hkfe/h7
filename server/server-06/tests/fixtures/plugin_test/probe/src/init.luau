@@ -24,6 +24,28 @@ Input:Command("panel", function()
 	})
 end)
 
+Input:Command("mount", function()
+	UI:Mount({
+		Id = "count",
+		Slot = "sidebar",
+		Title = "Count",
+		Render = function()
+			return UI.Stack({
+				Children = {
+					UI.Text({ Text = tostring(Count:Get()), Tone = "ok" }),
+					UI.Button({ Text = "Add", OnPress = function()
+						Count:Set(Count:Get() + 1)
+					end }),
+				},
+			})
+		end,
+	})
+end)
+
+Input:Command("palette", function()
+	UI:Palette("night", { Label = "Night", Colors = { accent = "#5fb3e8", ok = "#7fd1b0" } })
+end)
+
 Input:Command("words", function()
 	UI:Words("busy", { Label = "Busy", Words = { "probing", "poking" } })
 end)

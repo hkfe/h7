@@ -116,6 +116,26 @@ A panel of the plugin's, or nil.
 
 Since 2.0.
 
+### `H7TestHarness:Mount`
+
+```luau
+function Mount(self, id: string): H7TestMount?
+```
+
+Mount `id` of the plugin's (UI:Mount), or nil.
+
+Since 2.0.
+
+### `H7TestHarness:Accent`
+
+```luau
+function Accent(self, id: string): H7TestAccent?
+```
+
+Palette or words accent `id` of the plugin's, or nil.
+
+Since 2.0.
+
 ### `H7TestHarness:Status`
 
 ```luau
@@ -1120,5 +1140,39 @@ export type H7TestPanel = { Title: string?, Elements: { { [string]: any } } }
 ```
 
 A panel (spec 9.6) as clients see it.
+
+Since 2.0.
+
+### `H7TestMount`
+
+```luau
+export type H7TestMount = {
+	Slot: string?,
+	Show: string?,
+	Title: string,
+	Order: number,
+	Target: string,
+	At: number,
+	Problem: string,
+	Nodes: { { [string]: any } },
+}
+```
+
+A plugin UI mount (spec 9.6) as clients see it. Slot and Show are names ("sidebar", "listed"; Show nil when not set); Problem is why the latest draw failed, "" when it drew; Nodes is the tree in pre-order, each node with Path, Depth, Component ("text"), Text, Tone, Motion, Events and the rest of its component's fields.
+
+Since 2.0.
+
+### `H7TestAccent`
+
+```luau
+export type H7TestAccent = {
+	Kind: string?,
+	Label: string,
+	Colors: { { Tone: string, Color: string } },
+	Words: { string },
+}
+```
+
+A palette or words accent (spec 9.6) as clients see it. Kind is "palette" or "words"; each colour is { Tone, Color }.
 
 Since 2.0.
