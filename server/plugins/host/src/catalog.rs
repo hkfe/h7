@@ -24,8 +24,9 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
 /// official-tier plugins manage plugins, and tiers are parked; and
-/// `logs:read` (all of server.log) is only for the owner's own window.
-pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read"];
+/// `logs:read` (all of server.log) and `server:stop` (`h7 stop`) are only
+/// for the owner's own window.
+pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read", "server:stop"];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
 /// schema service: declaring one grants no tool and is not refused, so
