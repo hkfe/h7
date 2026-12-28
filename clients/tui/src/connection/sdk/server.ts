@@ -15,10 +15,6 @@ import {
   accents,
   type MountView,
   mounts,
-  type PanelElementView,
-  type PanelView,
-  panels,
-  pressPanelButton,
   sendUiEvent,
   type UiEvent,
   type ReplicaNode,
@@ -95,7 +91,6 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
-  private readonly panelsFns = new Set<() => void>()
   private readonly mountsFns = new Set<() => void>()
   private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly updateFns = new Set<(version: string | undefined) => void>()
@@ -246,19 +241,6 @@ export class SdkServer implements LinkedServer {
   /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
   stopIfIdle(): Promise<void> {
     return this.stopServer(true)
-  }
-
-  /** The plugins' panels, from the plugins' tree. */
-  panels(): PanelView[] {
-    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? panels(t.replica) : []))
-  }
-
-  onPanels(handler: () => void): void {
-    this.panelsFns.add(handler)
-  }
-
-  pressPanelButton(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean> {
-    return pressPanelButton(this.client, panel, button, this.shown)
   }
 
   threadUsage(thread: string): ThreadUsage | undefined {
@@ -689,9 +671,6 @@ export class SdkServer implements LinkedServer {
         this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
       }
     }
-    // A Panel node, or a plugin whose restart dropped its panels.
-    const isPanel = (a: string) => a.includes("/panel/") || /\/plugin\/[^/]+$/.test(a)
-    if (c.full || [...c.changed].some(isPanel) || [...c.removed].some(isPanel)) for (const fn of this.panelsFns) fn()
     // A Mount or Accent node, or a plugin whose stop dropped them.
     const isUi = (a: string) => /\/plugin\/[^/]+(\/(ui|accent)\/[^/]+)?$/.test(a)
     if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()

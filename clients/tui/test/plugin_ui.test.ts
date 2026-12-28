@@ -86,7 +86,7 @@ test("a listed screen is in the alt+l list; enter opens it on its first input, e
   expect(w.app.browserMount()?.address).toBe(M)
   expect(focus(w)).toBe("1")
   press(w.app, "escape")
-  expect(w.app.panelBrowser?.shown).toBeUndefined()
+  expect(w.app.uiBrowser?.shown).toBeUndefined()
   expect(w.app.browserMount()).toBeUndefined()
 })
 
@@ -268,7 +268,7 @@ test("a sidebar mount with an input is in the alt+l list; enter gives it the key
   await mount(w, SIDE, UiSlot.SIDEBAR, SIDE_NODES, { title: "Side" })
   const got = events(w)
   openListed(w)
-  expect(w.app.panelBrowser).toBeUndefined()
+  expect(w.app.uiBrowser).toBeUndefined()
   expect(w.app.inlineMount).toBe(SIDE)
   expect(focus(w, SIDE)).toBe("0")
   press(w.app, "enter")
