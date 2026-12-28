@@ -55,6 +55,7 @@ struct Built {
     hosted: Vec<Arc<dyn Hosted>>,
     followers: Vec<Arc<Follower>>,
     catalog: Arc<Catalog>,
+    book: Arc<WorkspaceBook>,
 }
 
 /// What `start` registered and spawned, for `stop` to undo.
@@ -231,6 +232,12 @@ impl ServicesSystem {
             .unwrap_or_default()
     }
 
+    /// The workspace book, once `parts` opened it: plugins call into the
+    /// person's workspaces through it (G6).
+    pub fn workspaces(&self) -> Option<Arc<WorkspaceBook>> {
+        self.built.get().map(|b| b.book.clone())
+    }
+
     /// The catalog service, once `parts` built it: the server offers each
     /// backend's provider through it.
     pub fn catalog(&self) -> Option<Arc<Catalog>> {
@@ -277,7 +284,7 @@ impl ServicesSystem {
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
         let hosted: Vec<Arc<dyn Hosted>> = vec![
-            Arc::new(h7_svc_workspace::Workspace::new(book)),
+            Arc::new(h7_svc_workspace::Workspace::new(book.clone())),
             Arc::new(h7_svc_files::Files),
             Arc::new(h7_svc_exec::Exec),
             Arc::new(h7_svc_git::Git),
@@ -315,6 +322,7 @@ impl ServicesSystem {
             hosted,
             followers: vec![search_feed, usage_feed],
             catalog,
+            book,
         })
     }
 }

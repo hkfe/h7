@@ -53,6 +53,7 @@ use crate::manifest::{self, Manifest};
 use crate::packages::install::{InstallError, Installer};
 use crate::packages::keys::Keys;
 use crate::packages::{Source, lockfile};
+use crate::workspaces::WorkspaceFinder;
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
 pub const MANIFEST_INVALID: Code = Code::new("h7/manifest_invalid");
@@ -104,6 +105,9 @@ pub struct PluginHostConfig {
     pub policy: RestartPolicy,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// The node's workspace book: plugins read in the person's
+    /// workspaces, and write with consent (G6).
+    pub workspaces: Arc<dyn WorkspaceFinder>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +392,7 @@ impl PluginHost {
             life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
+            workspaces: Arc::clone(&cfg.workspaces),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -988,6 +993,7 @@ fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec
         manifest: m,
         origin,
         tier,
+        write: false,
     };
     if let Err(e) = load_of(&spec) {
         return Err(broken(

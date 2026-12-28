@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_identity::{Level, Limits, Tools, mint};
+use h7_kernel::WorkspaceRef;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
@@ -27,11 +28,13 @@ use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{INDEX_URL, Web};
+use h7_plugins_host::workspaces::{NoWorkspaces, WorkspaceFinder};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_host::now_ms;
 use h7_services_host::subscribe::Subscriptions;
 use h7_statetree::derive::Derivers;
 use h7_svc_catalog::{Catalog, PluginOffer};
+use h7_svc_workspace::WorkspaceBook;
 use h7_warden::Classify;
 use tokio::sync::watch;
 
@@ -44,6 +47,15 @@ use crate::node::Core;
 /// `svc/plugins` -> the `plugins` schema; `plugin/<name>/...` -> the `plugin` schema.
 pub const PLUGINS_CLASSIFY: SchemaClassify =
     SchemaClassify::new(&[Route::Svc("plugins"), Route::Kind("plugin", "plugin")]);
+
+/// The workspace book as the plugin host looks a folder up in it (G6).
+struct BookFinder(Arc<WorkspaceBook>);
+
+impl WorkspaceFinder for BookFinder {
+    fn find(&self, path: &std::path::Path) -> Option<WorkspaceRef> {
+        self.0.handle_for(path)
+    }
+}
 
 /// Lua workers per host (Plan 10's default).
 const WORKERS: usize = 2;
@@ -179,6 +191,10 @@ impl PluginsSystem {
             subs: self.subs.clone(),
             policy: RestartPolicy::plugin(),
             grant_lifetime: GRANT_LIFETIME,
+            workspaces: match self.services.as_ref().and_then(|s| s.workspaces()) {
+                Some(book) => Arc::new(BookFinder(book)),
+                None => Arc::new(NoWorkspaces),
+            },
         };
         let host = PluginHost::start(ctx.kernel, cfg)
             .await

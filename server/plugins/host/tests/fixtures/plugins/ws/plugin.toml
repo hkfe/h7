@@ -1,0 +1,11 @@
+schema = 3
+name = "ws"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[services]
+git = { version = "^1" }
+threads = { version = "^1" }
+[load]
+eager = true
