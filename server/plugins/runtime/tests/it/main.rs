@@ -9,6 +9,7 @@ mod exports;
 mod faults;
 mod lazy;
 mod loader;
+mod net05;
 mod outbox;
 mod panels;
 mod profile;
