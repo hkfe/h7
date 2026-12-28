@@ -81,6 +81,7 @@ store-failure-output = true
 priority = 50
 filter = """
     binary(outbox)
+  | (package(h7-wire) & binary(it) & test(/^outbox::/))
   | (binary(threads) & test(=a_reply_carries_the_seq_live_events_follow))
   | (binary(plugins) & test(/^(plugin_installs_from_a_registry_and_the_plugin_loads|plugin_info_shows_the_plugins_health)$/))
   | (package(h7-store) & binary(it) & test(/^actor_store::(ten_thousand_cold_threads|flush_then_evict_evicts_during_a_sync_window|park_after_a_write_evicts_with_the_default_sync_window)$/))

@@ -2,7 +2,7 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.1.0"
+version = "1.2.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
@@ -38,6 +38,72 @@ detail = { n = 10, type = "string", doc = "progress: the words after the bar." }
 options = { n = 11, type = "list<string>", doc = "form: ids of the plugin's own catalog Options." }
 command = { n = 12, type = "string", doc = "button: one of the plugin's own commands." }
 args = { n = 13, type = "string", doc = "button: the command's arguments." }
+
+[enums.UiSlot]
+doc = "Where a plugin's mount shows (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
+values = { screen = 1, sidebar = 2, status = 3, toast = 4, decoration = 5, card = 6 }
+
+[enums.UiShow]
+doc = "When a screen mount shows: listed in the plugin UI list, now over the chat, or when the person is idle (a screensaver)."
+values = { listed = 1, now = 2, idle = 3 }
+
+[enums.UiComponent]
+doc = "The fixed components of a plugin UI tree (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
+values = { stack = 1, row = 2, split = 3, scroll = 4, tabs = 5, text = 6, markdown = 7, code = 8, table = 9, list = 10, tree = 11, progress = 12, badge = 13, chart = 14, grid = 15, divider = 16, button = 17, toggle = 18, select = 19, input = 20, form = 21 }
+
+[enums.AccentKind]
+doc = "What an accent offers (spec 9.6): a palette, or working-line words."
+values = { palette = 1, words = 2 }
+
+[types.UiItem]
+doc = "One entry of a list, tree, tabs or select node, or one legend entry of a grid (id is the cell's character)."
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, detail = { n = 3, type = "string" }, depth = { n = 4, type = "u32", doc = "tree: how deep, 0 at the top." }, tone = { n = 5, type = "string", doc = "normal, dim, accent, ok, warn or error; empty is normal." } }
+
+[types.UiRow]
+doc = "One row of a table node: its cells, in column order."
+fields = { cells = { n = 1, type = "list<string>" } }
+
+[types.UiSeries]
+doc = "One series of a chart node."
+fields = { label = { n = 1, type = "string" }, values = { n = 2, type = "list<f64>" } }
+
+[types.UiColor]
+doc = "One colour of a palette accent: the tone it is for and #rrggbb."
+fields = { tone = { n = 1, type = "string", doc = "normal, dim, accent, ok, warn, error, bg or border." }, color = { n = 2, type = "string" } }
+
+[types.UiNode]
+doc = "One node of a plugin UI tree (spec 9.6), in pre-order: depth says where it sits. Only the fields of its component are set."
+
+[types.UiNode.fields]
+path = { n = 1, type = "string", doc = "Child indices from the root joined by dots, \"\" for the root. Events name the node by it." }
+depth = { n = 2, type = "u32", doc = "0 for the root; a node's children follow it at depth + 1." }
+component = { n = 3, type = "UiComponent" }
+key = { n = 4, type = "string", doc = "The plugin's Key: keeps a node's identity across redraws." }
+fallback = { n = 5, type = "string", doc = "What a client without this component draws instead." }
+events = { n = 6, type = "list<string>", doc = "The event kinds the node answers: press, toggle, select, change, submit." }
+text = { n = 7, type = "string", doc = "text, markdown, code, badge, button, divider: the words; input: its value." }
+tone = { n = 8, type = "string", doc = "text, badge: normal, dim, accent, ok, warn or error. A meaning, not a colour." }
+title = { n = 9, type = "string", doc = "stack: a title over its children." }
+label = { n = 10, type = "string", doc = "progress, toggle, select, input: the label." }
+detail = { n = 11, type = "string", doc = "progress: the words after the bar." }
+language = { n = 12, type = "string", doc = "code: its language." }
+placeholder = { n = 13, type = "string", doc = "input: shown while it is empty." }
+items = { n = 14, type = "list<UiItem>", doc = "list, tree, tabs, select: the entries." }
+selected = { n = 15, type = "string", doc = "list, tree, tabs, select: the id of the selected entry." }
+columns = { n = 16, type = "list<string>", doc = "table: the header labels." }
+rows = { n = 17, type = "list<UiRow>", doc = "table: the rows." }
+value = { n = 18, type = "f64", doc = "progress: 0 to 1." }
+on = { n = 19, type = "bool", doc = "toggle: whether it is on." }
+ratio = { n = 20, type = "f64", doc = "split: the first child's share, 0 to 1; 0 is half." }
+vertical = { n = 21, type = "bool", doc = "split: one child over the other." }
+multiline = { n = 22, type = "bool", doc = "input: takes more than one line." }
+chart = { n = 23, type = "string", doc = "chart: line, bar or sparkline." }
+series = { n = 24, type = "list<UiSeries>", doc = "chart: the series." }
+cells = { n = 25, type = "list<string>", doc = "grid: one string per row, one character per cell; a space is empty." }
+legend = { n = 26, type = "list<UiItem>", doc = "grid: the tone of each character (id is the character)." }
+pixels = { n = 27, type = "bool", doc = "grid: draw each cell in the legend as a filled block, not as its character." }
+options = { n = 28, type = "list<string>", doc = "form: ids of the plugin's own catalog Options." }
+submit = { n = 29, type = "string", doc = "form: the submit label; empty when the form has none." }
 
 [types.LogLine]
 doc = "One line of a plugin's log."
@@ -136,7 +202,7 @@ fields = { name = { n = 1, type = "string" } }
 doc = "One plugin, as clients see it."
 path = "plugin/{name}"
 visibility = "replicated"
-children = ["Panel"]
+children = ["Panel", "Mount", "Accent"]
 
 [nodes.Plugin.props]
 version = { n = 1, type = "string", visibility = "replicated" }
@@ -155,3 +221,28 @@ visibility = "replicated"
 [nodes.Panel.props]
 title = { n = 1, type = "string", visibility = "replicated" }
 elements = { n = 2, type = "list<PanelElement>", visibility = "replicated" }
+
+[nodes.Mount]
+doc = "One of a plugin's UI mounts (spec 9.6), at plugin/<name>/ui/<id>: a tree of fixed components in a slot. Live state like presence: the plugin host writes it, it is never logged, and it goes when the plugin stops."
+path = "ui/{id}"
+visibility = "replicated"
+
+[nodes.Mount.props]
+slot = { n = 1, type = "UiSlot", visibility = "replicated" }
+show = { n = 2, type = "UiShow", visibility = "replicated" }
+title = { n = 3, type = "string", visibility = "replicated" }
+order = { n = 4, type = "f64", visibility = "replicated" }
+target = { n = 5, type = "string", visibility = "replicated", doc = "decoration, card: the thread (h7://...)." }
+at = { n = 6, type = "u64", visibility = "replicated", doc = "decoration: the entry seq it goes under; card: the entry it follows, 0 for the end." }
+nodes = { n = 7, type = "list<UiNode>", visibility = "replicated", coalesce = true }
+
+[nodes.Accent]
+doc = "One of a plugin's accents (spec 9.6), at plugin/<name>/accent/<id>: a named palette or working-line words the person can pick in a client. Live state like Mount."
+path = "accent/{id}"
+visibility = "replicated"
+
+[nodes.Accent.props]
+kind = { n = 1, type = "AccentKind", visibility = "replicated" }
+label = { n = 2, type = "string", visibility = "replicated" }
+colors = { n = 3, type = "list<UiColor>", visibility = "replicated" }
+words = { n = 4, type = "list<string>", visibility = "replicated" }

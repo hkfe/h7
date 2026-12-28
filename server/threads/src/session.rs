@@ -42,6 +42,13 @@ pub trait SessionHost: Send + Sync + 'static {
         &self,
         req: HeatRequest,
     ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>>;
+
+    /// Whether `backend` can start a session as a fork of another (its
+    /// manifest's `capabilities.fork`). A host that does not know says no.
+    fn can_fork(&self, backend: &str) -> bool {
+        let _ = backend;
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
