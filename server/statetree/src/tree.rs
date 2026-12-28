@@ -277,12 +277,29 @@ impl StateTree {
     }
 
     pub fn remove(&mut self, addr: &Address, src: Option<Src>) -> Vec<Change> {
+        self.remove_where(addr, src, |_| true)
+    }
+
+    /// `remove` for a log's remove op (a deriver's): the ephemeral nodes
+    /// below `addr` stay, as only their live writer may take them away. A
+    /// plugin's start removes its subtree, and its UI mounts (spec 9.6),
+    /// which the host may already have written, must survive that.
+    pub fn remove_logged(&mut self, addr: &Address, src: Src) -> Vec<Change> {
+        self.remove_where(addr, Some(src), |n| n.ty.lifetime == Lifetime::Derived)
+    }
+
+    fn remove_where(
+        &mut self,
+        addr: &Address,
+        src: Option<Src>,
+        takes: impl Fn(&Node) -> bool,
+    ) -> Vec<Change> {
         let base = addr.to_string();
         let keys: Vec<String> = self
             .nodes
             .range(base.clone()..)
             .take_while(|(k, _)| k.starts_with(&base))
-            .filter(|(_, n)| n.addr.is_within(addr))
+            .filter(|(_, n)| n.addr.is_within(addr) && takes(n))
             .map(|(k, _)| k.clone())
             .collect();
         let mut out = Vec::new();

@@ -1,5 +1,7 @@
 # models
 
+> Not a default on H7 0.6: model, effort and mode are catalog Options the TUI offers, with /model, /mode and /effort. This plugin is for H7 0.5.
+
 `/model` and `/mode`, with lists to choose from.
 
 - `/model`: the thread's models, the current one marked, and those that

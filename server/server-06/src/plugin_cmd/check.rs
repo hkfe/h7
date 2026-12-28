@@ -9,6 +9,8 @@ use h7_plugins_host::host::PLUGIN_API;
 use h7_plugins_host::manifest::{self, Level, Manifest, Problem};
 use semver::Version;
 
+use crate::term::Term;
+
 /// One folder's problems.
 #[derive(Debug)]
 pub struct Checked {
@@ -22,15 +24,33 @@ impl Checked {
         self.problems.iter().any(|p| p.level == Level::Error)
     }
 
-    /// One line per problem, or `ok <dir>`.
-    pub fn print(&self) {
-        let shown = self.dir.display();
-        for p in &self.problems {
-            println!("{shown}: {p}");
-        }
+    /// One line per problem, or `ok <dir>`; on a terminal (`t`), the
+    /// folder with a check or a cross and its problems under it.
+    pub fn render(&self, t: &Term) -> String {
+        let shown = self.dir.display().to_string();
         if self.problems.is_empty() {
-            println!("ok {shown}");
+            return t.ok(&format!("ok {shown}"), &shown, "no problems");
         }
+        let lines: Vec<String> = self
+            .problems
+            .iter()
+            .map(|p| t.detail(&format!("{shown}: {p}"), &p.to_string()))
+            .collect();
+        if !t.rich {
+            return lines.join("\n");
+        }
+        let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let errors = self
+            .problems
+            .iter()
+            .filter(|p| p.level == Level::Error)
+            .count();
+        let head = if errors > 0 {
+            t.fail("", &shown, &count(errors, "problem"))
+        } else {
+            t.warn("", &shown, &count(self.problems.len(), "warning"))
+        };
+        format!("{head}\n{}", lines.join("\n"))
     }
 }
 
@@ -149,4 +169,28 @@ pub fn to_json(checked: &[Checked]) -> serde_json::Value {
         })
         .collect();
     serde_json::Value::Array(folders)
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_with_no_problems_says_ok() {
+        let c = Checked {
+            dir: PathBuf::from("plugins/a"),
+            problems: Vec::new(),
+        };
+        assert_eq!(c.render(&Term::PLAIN), format!("ok {}", c.dir.display()));
+        let rich = Term {
+            rich: true,
+            truecolor: false,
+            unicode: true,
+        };
+        let shown = c.render(&rich);
+        assert!(
+            shown.contains('\u{2713}') && shown.contains("no problems"),
+            "{shown}"
+        );
+    }
 }

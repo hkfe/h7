@@ -15,11 +15,14 @@ import {
   endpointFor,
   endpointListens,
   isPaired,
+  LOCAL_TOOLS,
+  lacksNamed,
   loadIdentity,
   nodeFile,
   openSdk,
   PAIR_STDERR_MAX,
   pairLocal,
+  pairedIsolation,
   prepareClient,
   readNode,
   UNBOUND,
@@ -203,6 +206,37 @@ test("first run: the key is paired before the server starts, and node.toml is re
   expect((e as Error).message).toContain("run h7 stop, then open the window again")
 })
 
+test("first run also pairs h7 debug's own client, before the server starts", async () => {
+  const h = temp()
+  const steps: string[] = []
+  await openSdk(h, {
+    env: {},
+    pair: async (name) => void steps.push(`pair ${name}`),
+    pairDebug: async (name) => void steps.push(`pair ${name}`),
+    start: () => {
+      steps.push("start")
+      writeHome06(h)
+    },
+    dial: async () => {
+      throw new H7Error("h7/wire_not_admitted", "not admitted")
+    },
+  }).catch(() => {})
+  expect(steps.slice(0, 3)).toEqual(["pair tui-1", "pair tui-1-debug", "start"])
+})
+
+test("pairLocal pairs with the tools it is given", async () => {
+  const child = fakeChild()
+  const p = pairLocal("/h", "tui-1-debug", "ab", "/x/s", {}, {
+    tools: "gateway:attach,debug:tap",
+    spawn: (_cmd, args) => {
+      expect(args).toEqual(["pair", "tui-1-debug", "ab", "--tools", "gateway:attach,debug:tap"])
+      return child as never
+    },
+  })
+  child.emit("exit", 0)
+  await p
+})
+
 test("a server that refuses a key paired before shows the SDK's own refusal text", async () => {
   const h = temp()
   writeHome06(h)
@@ -256,7 +290,7 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
   const h = await home06()
   const run = async (outcome: unknown) => {
     const link = fakeLink(outcome)
-    const got = await stopServer(h, { env: {}, connect: async () => link })
+    const got = await stopServer(h, { env: {}, pair: noPair, connect: async () => link })
     expect(link.closed).toBe(true)
     return got
   }
@@ -277,12 +311,16 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
   expect((await run(new Error("odd"))).code).toBe(1)
 })
 
-test("h7 stop: node.toml there but no key for this window is not 'not running' when a 0.6 server listens", async () => {
+test("h7 stop: node.toml there but no client it can link as is not 'not running' when a 0.6 server listens", async () => {
   const h = temp()
   writeHome06(h)
   const seen: string[] = []
+  const noServerBinary = async () => {
+    throw new Error("cannot run h7-server pair")
+  }
   const up = await stopServer(h, {
     env: {},
+    pair: noServerBinary,
     listens: async (e) => {
       seen.push(e)
       return true
@@ -293,9 +331,9 @@ test("h7 stop: node.toml there but no key for this window is not 'not running' w
   })
   expect(seen).toEqual([endpointFor(h, {})])
   expect(up.code).toBe(1)
-  expect(up.text).toContain("this window cannot reach it")
+  expect(up.text).toContain("h7 cannot reach it: cannot run h7-server pair")
   // Nothing listens on the 0.6 endpoint: nothing runs.
-  expect(await stopServer(h, { env: {}, listens: async () => false })).toEqual({ code: 0, text: NOT_RUNNING })
+  expect(await stopServer(h, { env: {}, pair: noServerBinary, listens: async () => false })).toEqual({ code: 0, text: NOT_RUNNING })
   expect(await endpointListens(endpointFor(h, {}))).toBe(false)
 })
 
@@ -325,7 +363,7 @@ test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail
   const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
-      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop"])
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop", "--isolation", "I0"])
       env = opts.env
       return child as never
     },
@@ -347,4 +385,89 @@ test("pairLocal's failure message carries at most the last 4 KiB of stderr", asy
   expect(msg).toEndWith("END")
   expect(msg.length).toBeLessThan(PAIR_STDERR_MAX + 200)
   expect(msg).toContain("failed (3)")
+})
+
+test("a pairing with * that lacks a named-only tool is paired again; one narrowed by hand is not", () => {
+  const cases: [string[], boolean][] = [
+    [["*", "logs:read", "server:stop"], false],
+    [["*", "server:stop", "logs:read"], false],
+    // Paired before server:stop existed, or with the default *.
+    [["*", "logs:read"], true],
+    [["*"], true],
+    // Narrowed by hand: the owner's choice.
+    [["gateway:attach"], false],
+    [[], false],
+  ]
+  for (const [has, again] of cases) expect([has, lacksNamed(has, LOCAL_TOOLS)]).toEqual([has, again])
+})
+
+test("prepareClient pairs a window that has * but not server:stop again, with the window's tools", async () => {
+  const h = temp()
+  const pairs: string[] = []
+  const pair = async (name: string) => void pairs.push(name)
+  const { signer } = await prepareClient(h, "tui-1", noPair)
+  const key = hex(signer.publicKey)
+  writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read"]\nisolation = "I1"\n`)
+  expect((await prepareClient(h, "tui-1", pair)).paired).toBe(true)
+  writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\ntools = ["*", "logs:read", "server:stop"]\nisolation = "I0"\n`)
+  expect((await prepareClient(h, "tui-1", pair)).paired).toBe(false)
+  expect(pairs).toEqual(["tui-1"])
+})
+
+test("prepareClient pairs a window at I1 again at I0, and leaves a pairing narrowed by hand", async () => {
+  const h = temp()
+  const pairs: string[] = []
+  const pair = async (name: string) => void pairs.push(name)
+  const { signer } = await prepareClient(h, "tui-1", noPair)
+  const key = hex(signer.publicKey)
+  const all = `tools = ["*", "logs:read", "server:stop"]`
+  const cases: [string, boolean][] = [
+    // pair's default level, named or not: 0.6 windows paired before I0.
+    [`${all}\nisolation = "I1"`, true],
+    [all, true],
+    [`${all}\nisolation = "I0"`, false],
+    // Narrowed by hand: the owner's choice, at any level.
+    [`tools = ["gateway:attach"]\nisolation = "I1"`, false],
+  ]
+  for (const [lines, again] of cases) {
+    writeFileSync(clientsFile(h), `[[client]]\nname = "tui-1"\nkey = "${key}"\n${lines}\n`)
+    expect([lines, (await prepareClient(h, "tui-1", pair)).paired]).toEqual([lines, again])
+  }
+  expect(await pairedIsolation(h, "tui-1", key)).toBe("I1")
+})
+
+test("pairLocal pairs the window at I0", async () => {
+  const child = fakeChild()
+  const p = pairLocal("/h", "tui-1", "ab", "/x/s", {}, {
+    spawn: (_cmd, args) => {
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", LOCAL_TOOLS, "--isolation", "I0"])
+      return child as never
+    },
+  })
+  child.emit("exit", 0)
+  await p
+})
+
+test("h7 stop links as its own client, and as the window only when the server refuses that client", async () => {
+  const h = await home06()
+  const paired: string[] = []
+  const tried: string[] = []
+  const run = async (refuseCli: boolean) => {
+    tried.length = 0
+    return stopServer(h, {
+      env: {},
+      pair: async (name) => void paired.push(name),
+      connect: async (id) => {
+        tried.push(id.name)
+        if (refuseCli && id.name === "tui-1-cli") throw new H7Error("h7/wire_not_admitted", `${id.client} is not admitted`)
+        return fakeLink("ok")
+      },
+    })
+  }
+  expect(await run(false)).toEqual({ code: 0, text: "" })
+  expect(tried).toEqual(["tui-1-cli"])
+  expect(paired).toEqual(["tui-1-cli"])
+  // A server that reads clients.toml only at start does not know the new client yet.
+  expect(await run(true)).toEqual({ code: 0, text: "" })
+  expect(tried).toEqual(["tui-1-cli", "tui-1"])
 })

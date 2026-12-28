@@ -1,5 +1,12 @@
 # chats
 
+## 0.6.0
+
+- Runs on H7 0.6: rename and pin are calls to the thread (`Thread:At(thread)`).
+- `/clear` and `/resume` are gone: plugins cannot drive a window on 0.6.
+- An empty name no longer removes the name: H7 0.6 refuses an empty one.
+- `/rename` alone shows its field as a card on the thread.
+
 ## 0.5.0
 
 - Plugin API v2: the commands go through Input, Chat and Windows.

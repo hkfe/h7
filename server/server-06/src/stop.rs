@@ -57,11 +57,18 @@ const BUSY: [(&str, &str); 2] = [
 
 /// The server's [`Stopper`]: busy threads are read from the state tree
 /// (`thread/*` nodes whose `status` is running or waiting, as clients
-/// see them), a stop flips the switch.
+/// see them), a stop flips the switch, and a ready update is
+/// `update_ready` on the ephemeral `server/main` node ([`server_node`]).
 pub struct ServerStopper {
     switch: StopSwitch,
     replicator: Replicator,
     threads: AddrPattern,
+    server: Option<Address>,
+}
+
+/// `<node>/server/main`: the server's own node in the state tree.
+pub fn server_node(node: &Address) -> Option<Address> {
+    node.node_address().child("server", "main").ok()
 }
 
 impl ServerStopper {
@@ -74,6 +81,7 @@ impl ServerStopper {
             switch,
             replicator,
             threads,
+            server: server_node(node),
         }
     }
 }
@@ -102,5 +110,21 @@ impl Stopper for ServerStopper {
     fn stop(&self) {
         tracing::info!("a client asked the server to stop");
         self.switch.request();
+    }
+
+    fn update_ready(&self, version: &str) {
+        tracing::info!(
+            version,
+            "an update is ready; it switches once the threads are idle"
+        );
+        let Some(addr) = &self.server else {
+            return;
+        };
+        if let Err(e) =
+            self.replicator
+                .set_ephemeral(addr, "update_ready", Value::Str(version.to_string()))
+        {
+            tracing::warn!("cannot show the ready update: {e}");
+        }
     }
 }

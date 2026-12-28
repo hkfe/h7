@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-order: 7
+order: 8
 description: When H7 does not start, a window waits, a plugin fails, or you want to report a bug.
 ---
 

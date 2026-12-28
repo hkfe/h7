@@ -99,6 +99,15 @@ impl Client {
         panic!("no answer to {cause}");
     }
 
+    /// Every envelope the server has sent so far in answer to `cause`.
+    pub fn answers(&self, cause: MsgId) -> Vec<Envelope> {
+        self.got
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.cause == Some(cause))
+            .collect()
+    }
+
     /// Attaches, and waits until the gateway has answered the attach: until
     /// then the gateway knows no session for this client, and replies routed
     /// to it would be dropped.
@@ -138,6 +147,16 @@ pub async fn paired_server_with(
     seed: u8,
     tools: Option<&str>,
 ) -> (tempfile::TempDir, Server, Client) {
+    paired_server_installing(seed, tools, &[]).await
+}
+
+/// Like [`paired_server_with`], with the server installing `defaults` at
+/// its start, as a real one installs `defaults::EMBEDDED`.
+pub async fn paired_server_installing(
+    seed: u8,
+    tools: Option<&str>,
+    defaults: &'static [h7_server_06::defaults::Embedded],
+) -> (tempfile::TempDir, Server, Client) {
     let home = tempfile::tempdir().unwrap();
     let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
     pair(
@@ -145,7 +164,40 @@ pub async fn paired_server_with(
         &Pairing::new("tui-1", &key.public().to_hex(), tools, None).unwrap(),
     )
     .unwrap();
-    let booted = boot(home.path(), false).unwrap();
+    let mut booted = boot(home.path(), false).unwrap();
+    // The tests' plugins are their own: no default plugins unless asked.
+    booted.default_plugins = defaults;
+    start_paired(home, booted, key).await
+}
+
+/// A home with the local owner's window paired as the TUI pairs it (every
+/// tool, I0) and a server whose threads run on `engines` (fakes: no CLI
+/// starts), that window linked and attached.
+pub async fn paired_server_on(
+    seed: u8,
+    engines: Vec<Arc<dyn h7_threads::host::EngineFactory>>,
+) -> (tempfile::TempDir, Server, Client) {
+    let home = tempfile::tempdir().unwrap();
+    let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
+    let pairing = Pairing::new(
+        "tui-1",
+        &key.public().to_hex(),
+        Some("*,logs:read,server:stop"),
+        Some("I0"),
+    )
+    .unwrap();
+    pair(home.path(), &pairing).unwrap();
+    let mut booted = boot(home.path(), false).unwrap();
+    booted.default_plugins = &[];
+    booted.engines = Some(engines);
+    start_paired(home, booted, key).await
+}
+
+async fn start_paired(
+    home: tempfile::TempDir,
+    booted: h7_server_06::boot::Booted,
+    key: Keypair,
+) -> (tempfile::TempDir, Server, Client) {
     let server = Server::start(booted, vec![endpoint(home.path())])
         .await
         .unwrap();

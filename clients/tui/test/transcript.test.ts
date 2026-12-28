@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { withView } from "../mock/view"
-import type { Event, ToolKind } from "../src/protocol"
+import type { Event, ToolKind } from "../src/model"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
 import { cellsOf } from "../src/view/blend"
@@ -407,10 +407,10 @@ describe("transcript", () => {
     expect(strings(t.rows(80).lines)).toEqual([" ▸ thought for 4s", "", h7("ok")])
     t.label("th1", "reading argv")
     const folded = t.rows(80).lines
-    expect(strings(folded)[0]).toBe(" ▸ thought for 4s about reading argv")
+    expect(strings(folded)[0]).toBe(" ▸ thought for 4s · reading argv")
     expect(folded[0]!.find((s) => s.text === "▸")?.style?.fg).toBe("think")
     expect(strings(t.rows(80, { expanded: (i) => i === 0 }).lines)).toEqual([
-      " − thought for 4s about reading argv",
+      " − thought for 4s · reading argv",
       "   │ First idea.",
       "   │ Second idea.",
       "",
@@ -420,6 +420,19 @@ describe("transcript", () => {
     expect(texts([{ kind: "thinking", id: "x", text: "", duration_ms: 6000 }])).toEqual([" · thought for 6s"])
     // A stored chat: no time.
     expect(texts([{ kind: "thinking", id: "x", text: "hmm" }])).toEqual([" ▸ thought"])
+  })
+
+  test("a finished thought's line ends in its first words while the setting shows them; a script's label wins", () => {
+    let on = true
+    const t = new Transcript("", () => true, () => false, () => on)
+    t.apply({ kind: "thinking_delta", text: "I need to parse argv" }, 1000)
+    expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([])
+    t.apply({ kind: "thinking", id: "th1", text: "I need to parse argv first. Then the flags.", duration_ms: 2000 }, 3000)
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s · parse argv first")
+    on = false
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s")
+    t.label("th1", "reading argv")
+    expect(strings(t.rows(80).lines)[0]).toBe(" ▸ thought for 2s · reading argv")
   })
 
   test("a streaming answer shows only what has been revealed, and is not cached", () => {

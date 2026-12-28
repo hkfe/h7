@@ -108,8 +108,8 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 | `--t1` | `#cccccc` | body (12.2:1) |
 | `--t2` | `#8c8c8c` | captions, meta, footer (5.8:1) |
 | `--t3`, `--t4` | `#5f5f5f`, `#363636` | never text: ornaments, borders |
-| `--accent` | `#ff8f40` | focus ring, the current page, one primary action per view (8.6:1) |
-| `--accent-dim` | `#a8602e` | link underlines |
+| `--accent` | `#ff6a1f` | focus ring, the current page, one primary action per view (6.8:1) |
+| `--accent-dim` | `#a8562e` | link underlines |
 
 The accent is a signal, not a fill: no orange headings, no orange
 section backgrounds, no orange code, no gradients, no glows, no shadows.
@@ -167,7 +167,7 @@ hidden.
 | Supercharge your workflow with seamless multi-agent orchestration. | Close the terminal and the turn keeps going. Open the chat again, from one window or several, and it is still live. |
 | Enterprise-grade, secure approvals. | When Claude asks to run a tool, the input box turns into the question: `1` allows, `2` allows for the session, `n` says no. |
 | An infinitely extensible plugin ecosystem. | The right side of the status line, the threads list and the screensaver are Luau plugins. Edit them or turn them off. |
-| Get started in seconds! | `curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
+| Get started in seconds! | `curl -fsSL https://h7.adam.lol/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
 | Works with everything you already love. | It runs the real `claude` CLI, so your settings, `CLAUDE.md`, MCP servers, commands and skills apply. A folder that brings its own `.claude/settings.json` or `.mcp.json` gets only your user settings, and no MCP servers, until you trust it. |
 
 Banned words: supercharge, unleash, next-generation, seamless, effortless,

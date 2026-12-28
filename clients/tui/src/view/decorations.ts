@@ -3,7 +3,7 @@
 // A `replace` draws instead of the row's body, `below` under it, a
 // `label` after its first line and a `gutter` in the cell left of it.
 
-import type { Anim, ViewNode } from "../protocol"
+import type { Anim, ViewNode } from "../model"
 import { measure, renderView } from "./node"
 import type { RowDecorations, View, Views } from "./store"
 import { type Line, type Span, span } from "./text"

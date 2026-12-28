@@ -9,10 +9,11 @@ import { Signal } from "../signal.js"
  * - `unknown_option_kind`: an Option whose `kind` is not choice, toggle, text or number.
  * - `unknown_node`: a node type this client does not know (raised by the Replica for any node, the detail is the type name).
  * - `unknown_choice`: an Option whose `value` is not among its `choices` (raised by Option decoding).
- * - `bad_value`: a list item (an Option, a Command or a panel element) that cannot be decoded; it is skipped.
- * - `unknown_panel_element`: a panel element whose kind is not one this client knows (spec 9.6); it is kept as kind `unknown`.
+ * - `bad_value`: a list item (an Option, a Command or a UI node) that cannot be decoded; it is skipped.
+ * - `unknown_ui_component`: a plugin UI node whose component is not one this client knows (spec 9.6); it is kept as `unknown` and drawn as its fallback.
+ * - `unknown_ui_slot`: a plugin UI mount in a slot this client does not know (spec 9.6); it is left out.
  */
-export type ClientWarningKind = "unknown_option_kind" | "unknown_node" | "unknown_choice" | "bad_value" | "unknown_panel_element"
+export type ClientWarningKind = "unknown_option_kind" | "unknown_node" | "unknown_choice" | "bad_value" | "unknown_ui_component" | "unknown_ui_slot"
 
 export interface ClientWarning {
   readonly kind: ClientWarningKind

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.1
+
+- A spec on the 0.6 test harness checks that H7 grants both reads `/usage` makes. No change in behaviour.
+
+## 0.7.0
+
+- Runs on H7 0.6: the figures are a panel (`alt+l` in the TUI) instead of a screen with tabs, with buttons for 7, 30 and 90 days.
+- Stored chats by day and by model, as before. New: what the agents reported for H7's own threads, per model.
+- Not on 0.6 yet: costs per thread, plugins' model calls, and the plan's limit windows (each client shows limits itself).
+- Asks for the History `usage` scope only (`history:usage`, no chat text).
+
 ## 0.6.0
 
 - `/usage` opens at once and fills in as your chats are read; opened again, it starts with what it showed last. Before, it opened only after the read.

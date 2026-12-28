@@ -15,8 +15,29 @@ pub const ALL_TOOLS: &str = "*";
 /// Tools that `*` does not cover: a grant has one only when it names it.
 /// `logs:read` reads all of `server.log` (`/log`) and `server:stop` stops
 /// the server (`h7 stop`), so the local owner's window names them and a
-/// paired device does not get them by default.
-pub const NAMED_ONLY_TOOLS: &[&str] = &["logs:read", "server:stop"];
+/// paired device does not get them by default. `debug:tap` sees every
+/// envelope of every client link (`h7 debug`): only the owner's own debug
+/// client is paired with it. [`CONSENT_EXEC`] and [`CONSENT_GIT`] let a
+/// plugin make calls whose schema is I0: only a plugin the person
+/// consented for at install has one.
+pub const NAMED_ONLY_TOOLS: &[&str] = &[
+    "logs:read",
+    "server:stop",
+    "debug:tap",
+    CONSENT_EXEC,
+    CONSENT_GIT,
+];
+
+/// A plugin may run commands (`exec.run`) at I1: the person said so when
+/// they installed it (owner decision, 28 Dec).
+pub const CONSENT_EXEC: &str = "consent:exec";
+/// A plugin may fetch from git remotes and add worktrees (`git.fetch`,
+/// `git.add_worktree`) at I1: the person said so when they installed it.
+pub const CONSENT_GIT: &str = "consent:git";
+
+/// The start of a wildcard net tool, `net:*.<domain>`: any host under
+/// `<domain>` (see [`Tools::net_wildcard_covers`]).
+pub const NET_WILDCARD: &str = "net:*.";
 
 /// Whether `*` leaves `name` out (see [`NAMED_ONLY_TOOLS`]).
 pub fn is_named_only(name: &str) -> bool {
@@ -101,6 +122,32 @@ impl Tools {
             Tools::AllAnd(extra) => !is_named_only(name) || extra.contains(name),
             Tools::Only(names) => names.contains(name),
         }
+    }
+
+    /// Whether a named `net:*.<domain>` tool covers `host` (a lowercase
+    /// host as the net service names it): a name strictly under `domain`,
+    /// so never `domain` itself, never a lookalike such as
+    /// `evilexample.com` for `*.example.com`, and never an IP literal.
+    /// Only named tools count: `*` (every tool) already allows every
+    /// `net:<host>` by name.
+    pub fn net_wildcard_covers(&self, host: &str) -> bool {
+        let names = match self {
+            Tools::All => return false,
+            Tools::AllAnd(names) | Tools::Only(names) => names,
+        };
+        if host.starts_with('[') || host.parse::<std::net::IpAddr>().is_ok() {
+            return false;
+        }
+        names
+            .iter()
+            .filter_map(|t| t.strip_prefix(NET_WILDCARD))
+            .any(|domain| {
+                domain.contains('.')
+                    && !domain.contains('*')
+                    && host.len() > domain.len() + 1
+                    && host.ends_with(domain)
+                    && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+            })
     }
 
     pub fn meet(&self, other: &Tools) -> Tools {

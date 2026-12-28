@@ -230,7 +230,9 @@ async fn read_capped<R: AsyncRead + Unpin>(
 /// `watch` never takes `index.lock` from under an agent's own git; and
 /// messages are in English, which the not-a-repository and not-found
 /// checks read. Calls that run filter drivers or credential helpers
-/// (`add_worktree`, `fetch`) are I0 in the schema; the host enforces it.
+/// (`add_worktree`, `fetch`) are I0 in the schema, and I1 only for a
+/// plugin the person consented for at install (`consent:git`); the host
+/// enforces it.
 ///
 /// At I1 the caller can write any file outside a `.git` folder
 /// (`files.write` refuses `.git` parts), so it cannot author a normal
@@ -241,15 +243,38 @@ async fn read_capped<R: AsyncRead + Unpin>(
 /// config, which the repository cannot undo) makes git refuse a bare
 /// repository it was not pointed at; worktrees and submodules, found
 /// through a `.git` file, still work.
-async fn run(dir: &Path, args: &[&str]) -> Result<Output, GitError> {
+///
+/// For a plugin, discovery stops at its workspace
+/// (`GIT_CEILING_DIRECTORIES`, see [`Dir`]).
+async fn run(dir: &Dir, args: &[&str]) -> Result<Output, GitError> {
     new_enough().await?;
     spawn(Some(dir), args).await
 }
 
-async fn spawn(dir: Option<&Path>, args: &[&str]) -> Result<Output, GitError> {
+/// A folder the jail resolved, and for a plugin the folder above its
+/// workspace grant: git then looks for a repository from the folder up
+/// to the grant's root and never above it, so a plugin granted a
+/// subfolder of a repository cannot read or change that repository.
+/// The user's own threads and clients have no ceiling: a thread opened
+/// on a subfolder of a repository still sees that repository, as the
+/// agent CLIs do.
+#[derive(Debug, Clone)]
+struct Dir {
+    path: PathBuf,
+    ceiling: Option<PathBuf>,
+}
+
+impl std::ops::Deref for Dir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+async fn spawn(dir: Option<&Dir>, args: &[&str]) -> Result<Output, GitError> {
     let mut cmd = tokio::process::Command::new("git");
     if let Some(dir) = dir {
-        cmd.arg("-C").arg(plain(dir));
+        cmd.arg("-C").arg(plain(&dir.path));
     }
     cmd.args([
         "-c",
@@ -274,6 +299,15 @@ async fn spawn(dir: Option<&Path>, args: &[&str]) -> Result<Output, GitError> {
     for var in REPO_ENV {
         cmd.env_remove(var);
     }
+    match dir.and_then(|d| d.ceiling.as_deref()) {
+        // Forward slashes: git compares the ceiling with the paths it
+        // walks, which it writes that way on Windows too.
+        Some(ceiling) => cmd.env(
+            "GIT_CEILING_DIRECTORIES",
+            plain(ceiling).to_string_lossy().replace('\\', "/"),
+        ),
+        None => cmd.env_remove("GIT_CEILING_DIRECTORIES"),
+    };
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     // A program that cannot start is taken as git missing.
@@ -305,7 +339,7 @@ async fn spawn(dir: Option<&Path>, args: &[&str]) -> Result<Output, GitError> {
     })
 }
 
-async fn checked(dir: &Path, args: &[&str]) -> Result<String, GitError> {
+async fn checked(dir: &Dir, args: &[&str]) -> Result<String, GitError> {
     let out = run(dir, args).await?;
     if out.ok {
         Ok(out.stdout)
@@ -314,15 +348,25 @@ async fn checked(dir: &Path, args: &[&str]) -> Result<String, GitError> {
     }
 }
 
-fn folder(ctx: &CallCtx, path: &str, write: bool) -> Result<PathBuf, GitError> {
-    ctx.resolve_one(path, write).map_err(GitError::Other)
+fn folder(ctx: &CallCtx, path: &str, write: bool) -> Result<Dir, GitError> {
+    let path = ctx.resolve_one(path, write).map_err(GitError::Other)?;
+    let plugin = ctx.plugin_name().is_some();
+    let ceiling = match ctx.limits().workspace {
+        Some(_) if plugin => ctx
+            .workspace_root()
+            .map_err(GitError::Other)?
+            .parent()
+            .map(Path::to_path_buf),
+        _ => None,
+    };
+    Ok(Dir { path, ceiling })
 }
 
 fn bad(message: String) -> GitError {
     GitError::Other(bad_argument(message))
 }
 
-async fn status_at(dir: &Path) -> Result<Option<g::GitStatus>, GitError> {
+async fn status_at(dir: &Dir) -> Result<Option<g::GitStatus>, GitError> {
     let args = ["status", "--porcelain=v2", "--branch"];
     let out = run(dir, &args).await?;
     if out.ok {
@@ -335,7 +379,7 @@ async fn status_at(dir: &Path) -> Result<Option<g::GitStatus>, GitError> {
 }
 
 /// `git_not_repo` when `dir` is in no repository.
-async fn in_repo(dir: &Path, name: &str) -> Result<(), GitError> {
+async fn in_repo(dir: &Dir, name: &str) -> Result<(), GitError> {
     let args = ["rev-parse", "--git-dir"];
     let out = run(dir, &args).await?;
     if out.ok {
@@ -351,7 +395,7 @@ async fn in_repo(dir: &Path, name: &str) -> Result<(), GitError> {
 
 /// A branch name git takes and that cannot pass for an option or a
 /// revision expression.
-async fn branch_name(dir: &Path, name: &str) -> Result<(), GitError> {
+async fn branch_name(dir: &Dir, name: &str) -> Result<(), GitError> {
     let plain = !name.is_empty()
         && !name.starts_with('-')
         && !name.contains("..")
@@ -366,7 +410,7 @@ async fn branch_name(dir: &Path, name: &str) -> Result<(), GitError> {
 
 /// The full commit `from` names, read after `--end-of-options` so it
 /// cannot pass for an option; only that oid reaches `worktree add`.
-async fn revision(dir: &Path, from: &str) -> Result<String, GitError> {
+async fn revision(dir: &Dir, from: &str) -> Result<String, GitError> {
     let refuse = || bad(format!("{from:?} is not a revision here"));
     if from.trim().is_empty() || from.starts_with('-') {
         return Err(refuse());
@@ -404,9 +448,9 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 enum Watch {
-    Start(Result<PathBuf, GitError>),
+    Start(Result<Dir, GitError>),
     Next {
-        dir: PathBuf,
+        dir: Dir,
         last: Option<g::GitStatus>,
     },
     Done,

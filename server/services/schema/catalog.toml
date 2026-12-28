@@ -2,7 +2,7 @@
 [service]
 name = "Catalog"
 key = "catalog"
-version = "1.0.0"
+version = "1.2.0"
 doc = """
 What a person can pick: providers, models, their options, commands and settings.
 The server owns every list and writes all wording (labels, help, reasons);
@@ -41,6 +41,8 @@ default = { n = 7, type = "string?", doc = "The value used when none is set." }
 enabled = { n = 8, type = "bool", doc = "Whether the person can change it now." }
 reason = { n = 9, type = "string?", doc = "Why it is disabled; set exactly when enabled is false." }
 source = { n = 10, type = "string", doc = "Who offers it: builtin, plugin:<name> or provider:<id>." }
+list = { n = 11, type = "bool?", doc = "True for a list of values of its kind: value and default hold one item per line, in order, each fitting kind (a choice list's items are Choice values). Unset (and before 1.1) for one value." }
+secret = { n = 12, type = "bool?", doc = "True for a secret (a plugin's secret setting): its value is never in the catalog, so value is unset, and catalog.set refuses it: a client stores it with secrets.set_plugin (the plugin is source's name, the key is id). Unset (and before 1.1) for any other Option; disabled with a reason before 1.2." }
 
 [types.Command]
 doc = "One command a person can run from a client."

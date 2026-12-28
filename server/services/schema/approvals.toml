@@ -1,11 +1,11 @@
 #:schema ./schema.json
 # Approval rules (spec 16: the gate logic ports to the thread actor, which
-# reads rules_for). Rules are the log at svc/approvals: rule_added and
+# applies the deny and ask rules of rules_for; G8). Rules are the log at svc/approvals: rule_added and
 # rule_removed; the current set is folded from it.
 [service]
 name = "Approvals"
 key = "approvals"
-version = "1.0.0"
+version = "1.1.0"
 doc = "Rules that answer tool approvals."
 
 [types.Rule]
@@ -25,17 +25,17 @@ returns = { rules = { n = 1, type = "list<Rule>" } }
 requires = { tool = "approvals:read" }
 
 [calls.add_rule]
-doc = "Adds a rule."
+doc = "Adds a rule. A plugin (I1) adds only deny and ask rules."
 args = { tool = { n = 1, type = "string" }, pattern = { n = 2, type = "string" }, decision = { n = 3, type = "string" }, folder = { n = 4, type = "string?" } }
 returns = { rule = { n = 1, type = "Rule" } }
-requires = { tool = "approvals:write", isolation = "I0" }
+requires = { tool = "approvals:write", isolation = "I1" }
 errors = ["h7/approvals_bad_rule"]
 
 [calls.remove_rule]
-doc = "Removes a rule."
+doc = "Removes a rule. A plugin (I1) removes only the rules it added."
 args = { id = { n = 1, type = "string" } }
 returns = { removed = { n = 1, type = "bool" } }
-requires = { tool = "approvals:write", isolation = "I0" }
+requires = { tool = "approvals:write", isolation = "I1" }
 
 [events.rule_added]
 doc = "A rule was added."

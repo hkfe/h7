@@ -19,6 +19,7 @@ h7-services-api = { path = "../services/api" }
 h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
 h7-warden = { path = "../warden" }
+base64 = "0.22"
 bytes.workspace = true
 dashmap.workspace = true
 prost.workspace = true

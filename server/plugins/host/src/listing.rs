@@ -17,8 +17,7 @@ pub struct Listing {
     pub commands: Vec<Command>,
     /// `[settings]`, in file order (the order of the settings form).
     pub options: Vec<CatOption>,
-    /// The setting keys no Option kind can hold: lists, and secrets (a
-    /// secret's value lives in secrets.toml, never in the settings form).
+    /// The setting keys no Option kind can hold: a list of lists.
     pub left_out: Vec<String>,
 }
 
@@ -49,13 +48,72 @@ pub fn listing(m: &Manifest) -> Listing {
     }
 }
 
-/// `s` as a catalog Option: bool is a toggle, int and float a number, enum
-/// a choice, string, path and model text. A list or a secret has none.
+/// `s` as a catalog Option: bool is a toggle, int
+/// and float a number, enum a choice, string, path and model text. A list
+/// is its item's kind with `list` set; a list of lists has none. A secret
+/// is a text Option with `secret` set and no value: its value lives in
+/// `secrets.toml`, never in the catalog, and a client stores it with
+/// `secrets.set_plugin`.
 pub fn option(s: &Setting) -> Option<CatOption> {
+    let (kind, choices, list) = match &s.kind {
+        Kind::List { item, .. } => {
+            let (kind, choices) = one(item)?;
+            (kind, choices, true)
+        }
+        k => {
+            let (kind, choices) = one(k)?;
+            (kind, choices, false)
+        }
+    };
+    let label = if s.title.trim().is_empty() {
+        s.key.clone()
+    } else {
+        s.title.clone()
+    };
     if s.secret {
-        return None;
+        return Some(CatOption {
+            id: s.key.clone(),
+            label,
+            help: s.help.clone().unwrap_or_default(),
+            kind: OptionKind::Text as i32,
+            choices: Vec::new(),
+            value: None,
+            default: None,
+            enabled: true,
+            reason: None,
+            source: String::new(),
+            list: None,
+            secret: Some(true),
+        });
     }
-    let (kind, choices) = match &s.kind {
+    let default = s.default.as_ref().and_then(|v| match v {
+        toml::Value::Array(items) if list => items
+            .iter()
+            .map(text_of)
+            .collect::<Option<Vec<_>>>()
+            .map(|items| items.join("\n")),
+        v => text_of(v),
+    });
+    Some(CatOption {
+        id: s.key.clone(),
+        label,
+        help: s.help.clone().unwrap_or_default(),
+        kind: kind as i32,
+        choices,
+        value: None,
+        // An empty list has no items to show: no default.
+        default: default.filter(|d| !(list && d.is_empty())),
+        enabled: true,
+        reason: None,
+        source: String::new(),
+        list: list.then_some(true),
+        secret: None,
+    })
+}
+
+/// The Option kind (and choices) of one value of kind `k`; none for a list.
+fn one(k: &Kind) -> Option<(OptionKind, Vec<Choice>)> {
+    Some(match k {
         Kind::Bool => (OptionKind::Toggle, Vec::new()),
         Kind::Int { .. } | Kind::Float { .. } => (OptionKind::Number, Vec::new()),
         Kind::String { .. } | Kind::Path { .. } | Kind::Model => (OptionKind::Text, Vec::new()),
@@ -76,23 +134,6 @@ pub fn option(s: &Setting) -> Option<CatOption> {
             (OptionKind::Choice, choices)
         }
         Kind::List { .. } => return None,
-    };
-    let label = if s.title.trim().is_empty() {
-        s.key.clone()
-    } else {
-        s.title.clone()
-    };
-    Some(CatOption {
-        id: s.key.clone(),
-        label,
-        help: s.help.clone().unwrap_or_default(),
-        kind: kind as i32,
-        choices,
-        value: None,
-        default: s.default.as_ref().and_then(text_of),
-        enabled: true,
-        reason: None,
-        source: String::new(),
     })
 }
 

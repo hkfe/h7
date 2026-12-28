@@ -4,5 +4,5 @@ Input:Command("sync", function() end)
 Input:Command("hide", function() UI:RemovePanel("status") end)
 UI:SetPanel("status", { Title = "Sync", Elements = {
 	{ Id = "state", Kind = "text", Text = "up to date", Tone = "ok" },
-	{ Id = "now", Kind = "button", Label = "Sync now", Command = "sync" },
+	{ Id = "now", Kind = "button", Label = "Hide", Command = "hide" },
 } })

@@ -5,10 +5,8 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
+import { create, toBinary } from "@bufbuild/protobuf"
 import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
-import { CommandReplySchema, CommandRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
-import { PanelElementKind, PanelElementSchema } from "@h7/client/pb/h7/svc/plugins_pb"
 import { GATEWAY_REFUSALS } from "@h7/client/testing"
 
 import { char } from "../src/input/key"
@@ -105,6 +103,17 @@ test("prompt: choosing a pick sends one answer_prompt with that choice", async (
   expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
 })
 
+test("prompt: a default plugin's first-use consent shows as a pick and allow is one answer_prompt", async () => {
+  w = await sdkWorld()
+  const p = "h7://you/laptop/svc/plugins/prompt/consent-1"
+  w.gw.set(p, "Prompt", "status", "open")
+  w.gw.set(p, "Prompt", "question", "dispatch, a default plugin, asks for your permission. It may run commands on your machine.")
+  w.gw.set(p, "Prompt", "choices", ["allow", "deny"])
+  await untilApp(w.app, () => w!.app.picker?.kind === "pick" && w!.app.picker.uiId === p)
+  await choose(w)
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "allow"]])
+})
+
 test("prompt: a lost answer shows the server's message and next step once, and the pick closes", async () => {
   w = await sdkWorld()
   const p = await openPrompt(w)
@@ -168,12 +177,14 @@ async function onOpus(world: World, options: (typeof EFFORT & { value?: string }
   await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
 }
 
-test("catalog: the / menu is the catalog's commands", async () => {
+test("catalog: the / menu is the window's own commands, then the catalog's; a catalog row of an own name is left out", async () => {
   w = await sdkWorld()
-  w.gw.set(CATALOG, "Catalog", "commands", [toBinary(CommandSchema, create(CommandSchema, { name: "plan", description: "Make a plan", source: "builtin" }))])
-  await changedUntil(w.app, () => w!.app.commandList().length === 1)
+  const row = (name: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source: "plugin:x" }))
+  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model")])
+  await changedUntil(w.app, () => w!.app.commandList().some((c) => c.name === "plan"))
   type(w.app, "/")
-  expect(w.app.menu()!.map((c) => c.name)).toEqual(["plan"])
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "model", "effort", "mode", "backend", "plan"])
+  expect(w.app.menu()!.find((c) => c.name === "model")!.source).toBe("builtin")
 })
 
 test("catalog: an effort pick is catalog.select", async () => {
@@ -331,98 +342,6 @@ test("prompt: a free-text prompt answered elsewhere takes its card away", async 
   await changedUntil(w.app, () => w!.app.cards.length === 0)
 })
 
-// Plugin panels (spec 9.6): the list, a panel, its button and its form.
-const GIT_PANEL = "h7://you/laptop/plugin/git/panel/status"
-const panelElement = (e: MessageInitShape<typeof PanelElementSchema>) => toBinary(PanelElementSchema, create(PanelElementSchema, e))
-
-/** The git plugin's panel with a button and a form; the catalog has a setting of git's and one of another plugin's. */
-async function withPanel(world: World): Promise<void> {
-  world.gw.set(CATALOG, "Catalog", "settings", [
-    toBinary(OptionSchema, create(OptionSchema, { ...EFFORT, id: "git.remote", label: "Remote", source: "plugin:git" })),
-    toBinary(OptionSchema, create(OptionSchema, { ...EFFORT, id: "usage.window", label: "Window", source: "plugin:usage" })),
-  ])
-  world.gw.set(GIT_PANEL, "Panel", "title", "Git")
-  world.gw.set(GIT_PANEL, "Panel", "elements", [
-    panelElement({ id: "t", kind: PanelElementKind.TEXT, text: "clean" }),
-    panelElement({ id: "push", kind: PanelElementKind.BUTTON, label: "Push", command: "push", args: "origin" }),
-    panelElement({ id: "f", kind: PanelElementKind.FORM, options: ["git.remote", "usage.window"] }),
-  ])
-  await changedUntil(world.app, () => world.app.pluginPanels()[0]?.elements.length === 3 && world.app.formOptions(world.app.pluginPanels()[0]!, { kind: "form", id: "f", options: ["git.remote"] }).length === 1)
-}
-
-/** The panels key; Enter waits out the guard a new front has. */
-function openPanels(world: World): void {
-  press(world.app, char("l", { alt: true }))
-  world.advance(GUARD_MS)
-}
-
-test("panels: the panels key lists the plugins' panels, and enter opens one with its first button or form focused", async () => {
-  w = await sdkWorld()
-  await withPanel(w)
-  openPanels(w)
-  expect(w.app.panelBrowser?.shown).toBeUndefined()
-  press(w.app, "enter")
-  expect(w.app.panelBrowser).toMatchObject({ shown: GIT_PANEL, focus: "push" })
-})
-
-test("panels: enter on a button runs its command on the panel's own plugin", async () => {
-  w = await sdkWorld()
-  await withPanel(w)
-  const ran: string[] = []
-  w.gw.handle("git", "command", (args, from) => {
-    const r = fromBinary(CommandRequestSchema, args)
-    ran.push(`${from.toString().includes("/client/") ? "client" : "?"} ${r.name} ${r.args} ${r.thread}`)
-    return toBinary(CommandReplySchema, create(CommandReplySchema, { ran: true }))
-  })
-  openPanels(w)
-  press(w.app, "enter")
-  press(w.app, "enter")
-  await waitFor(() => ran.length === 1, "the command")
-  expect(ran).toEqual([`client push origin ${T1}`])
-})
-
-test("panels: a command the plugin did not run shows under the panel", async () => {
-  w = await sdkWorld()
-  await withPanel(w)
-  w.gw.handle("git", "command", () => toBinary(CommandReplySchema, create(CommandReplySchema, { ran: false })))
-  openPanels(w)
-  press(w.app, "enter")
-  press(w.app, "enter")
-  await changedUntil(w.app, () => w!.app.panelBrowser?.note !== undefined)
-  expect(w.app.panelBrowser?.note?.error).toBe(true)
-})
-
-test("panels: enter on a form opens the settings form with only the panel's own plugin's settings", async () => {
-  w = await sdkWorld()
-  await withPanel(w)
-  openPanels(w)
-  press(w.app, "enter")
-  press(w.app, "down")
-  press(w.app, "enter")
-  expect(w.app.settings?.form.options.map((o) => o.id)).toEqual(["git.remote"])
-})
-
-test("panels: a panel removed while shown goes back to the list", async () => {
-  w = await sdkWorld()
-  await withPanel(w)
-  openPanels(w)
-  press(w.app, "enter")
-  w.gw.remove(GIT_PANEL, "Panel")
-  await changedUntil(w.app, () => w!.app.pluginPanels().length === 0)
-  expect(w.app.panelBrowser?.shown).toBeUndefined()
-})
-
-test("panels: esc in a panel goes back to the list, and esc in the list closes the panels", async () => {
-  w = await sdkWorld()
-  await withPanel(w)
-  openPanels(w)
-  press(w.app, "enter")
-  press(w.app, "escape")
-  expect(w.app.panelBrowser).toMatchObject({ shown: undefined })
-  press(w.app, "escape")
-  expect(w.app.panelBrowser).toBeUndefined()
-})
-
 test("usage limits: the window keeps the account's limits as the thread's backend last reported them", async () => {
   w = await sdkWorld()
   expect(w.app.usageLimits).toBeUndefined()
@@ -434,10 +353,57 @@ test("usage limits: the window keeps the account's limits as the thread's backen
   expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: 1_800_000, limited: true })
 })
 
+test("thread usage: the window reads the shown thread's context and cost from its Thread node", async () => {
+  w = await sdkWorld()
+  expect(w.app.threadUsage()?.costUsd).toBeUndefined()
+  w.gw.set(T1, "Thread", "context_tokens", 46_000n, T1)
+  w.gw.set(T1, "Thread", "context_window", 200_000n, T1)
+  w.gw.set(T1, "Thread", "cost_micro_usd", 380_000n, T1)
+  await waitFor(() => w!.app.threadUsage()?.costUsd === 0.38, "the cost")
+  expect(w.app.threadUsage()).toEqual({ contextTokens: 46_000, contextWindow: 200_000, costUsd: 0.38 })
+})
+
 test("limits waits: the window keeps what waits on the server's Limits nodes", async () => {
   w = await sdkWorld()
   w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 3n)
   await waitFor(() => w!.app.serverWaits === 3, "3 waiting")
   w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 0n)
   await waitFor(() => w!.app.serverWaits === 0, "none waiting")
+})
+
+test("rename: the action puts /rename and the title in the input, and Enter is thread.rename", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.rename_thread")
+  expect(w.app.composer.text()).toStartWith("/rename ")
+  w.app.composer.clear()
+  type(w.app, "/rename the new name")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes(`rename ${T1} the new name`), "the rename")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("pin and fork: the actions are thread.pin and thread.fork on the open thread", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.pin_thread")
+  await waitFor(() => w!.calls.includes(`pin ${T1} true`), "the pin")
+  w.app.runAction("ui.fork_thread")
+  await waitFor(() => w!.calls.includes(`fork ${T1}`), "the fork")
+})
+
+test("clear notice: with nothing the server can clear, the action says so", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.clear_notice")
+  await waitFor(() => w!.app.toast?.text.includes("No notice") === true, "the toast")
+})
+
+test("update: the server node's update_ready is the status line's ready update, and h7 update sets it", async () => {
+  w = await sdkWorld()
+  const node = "h7://you/laptop/server/main"
+  w.gw.set(node, "Server", "update_ready", "0.6.1")
+  await untilApp(w.app, () => w!.app.updateReady === "0.6.1")
+  w.gw.set(node, "Server", "update_ready", undefined)
+  await untilApp(w.app, () => w!.app.updateReady === undefined)
+  // `h7 stop --when-idle --update` tells the server with commands.update_ready.
+  await w.server.request({ type: "server.update_ready", version: "0.6.2" })
+  expect(w.calls).toContain("update_ready 0.6.2")
 })

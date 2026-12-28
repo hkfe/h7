@@ -6,7 +6,7 @@ import { type ActionId, actionInfo, Capabilities } from "@h7/client"
 import { KeyEvent, parseKeypress } from "@opentui/core"
 
 import type { Script } from "../mock/server"
-import type { KeyBinding, UiPiece } from "../src/protocol"
+import type { KeyBinding, UiPiece } from "../src/model"
 import { GUARD_MS } from "../src/state/app"
 import { keyName } from "../src/state/keys"
 import { char } from "../src/input/key"

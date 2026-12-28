@@ -7,11 +7,13 @@ use h7_services_api::commands::CommandsService;
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::commands::{
     ListReply, ListRequest, LogReply, LogRequest, RunReply, RunRequest, StopReply, StopRequest,
+    UpdateReadyReply, UpdateReadyRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
 
 use crate::builtin::{self, About};
-use crate::parse::{Line, parse};
+use crate::parse::{Line, ParseError, parse};
+use crate::plugin_command::{self, PluginCommands};
 
 /// How a command reaches another service: by schema key and method, with
 /// the caller's own grant (the actor's call context implements it, Task 5),
@@ -24,6 +26,18 @@ pub trait Caller: Send + Sync {
         method: &'a str,
         args: Vec<u8>,
     ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>>;
+
+    /// Calls `method` of the plugin service at `plugin/<plugin>`, the same
+    /// way. A caller that reaches no plugin fails `h7/command_failed`.
+    fn call_plugin<'a>(
+        &'a self,
+        plugin: &'a str,
+        method: &'a str,
+        _args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        let what = format!("plugin/{plugin} {method}");
+        Box::pin(async move { Err(CommandsError::CommandFailed { what }.into()) })
+    }
 }
 
 /// A caller that reaches nothing: every call fails `h7/command_failed`.
@@ -50,12 +64,22 @@ pub trait Stopper: Send + Sync {
     /// Asks the server to stop. It must not stop before this call returns,
     /// so the reply can still go out.
     fn stop(&self);
+
+    /// Shows every client that `version` is ready to switch to (`h7
+    /// update`), until the server stops.
+    fn update_ready(&self, version: &str);
 }
+
+/// The most characters `update_ready` takes as a version.
+pub const VERSION_MAX: usize = 64;
 
 /// The commands service.
 pub struct Commands {
     about: About,
     log_dir: PathBuf,
+    /// Who offers the commands that are not built in; none: no plugin
+    /// command runs.
+    plugins: Option<Arc<dyn PluginCommands>>,
     stopper: Option<Arc<dyn Stopper>>,
 }
 
@@ -67,8 +91,15 @@ impl Commands {
         Commands {
             about,
             log_dir,
+            plugins: None,
             stopper: None,
         }
+    }
+
+    /// Runs a name the catalog lists for a plugin as that plugin's command.
+    pub fn with_plugins(mut self, plugins: Arc<dyn PluginCommands>) -> Commands {
+        self.plugins = Some(plugins);
+        self
     }
 
     /// What `stop` stops.
@@ -96,6 +127,30 @@ impl Commands {
         Ok(StopReply {})
     }
 
+    /// `update_ready`: `version` (trimmed) must be 1 to [`VERSION_MAX`]
+    /// characters with no control character.
+    pub fn show_update_ready(
+        &self,
+        req: &UpdateReadyRequest,
+    ) -> Result<UpdateReadyReply, CommandsError> {
+        let Some(stopper) = &self.stopper else {
+            return Err(CommandsError::CommandFailed {
+                what: "the server's update notice".to_string(),
+            });
+        };
+        let version = req.version.trim();
+        let count = version.chars().count();
+        if count == 0 || count > VERSION_MAX || version.chars().any(char::is_control) {
+            return Err(CommandsError::CommandUsage {
+                usage: format!(
+                    "update_ready takes the version: 1 to {VERSION_MAX} characters, no control characters"
+                ),
+            });
+        }
+        stopper.update_ready(version);
+        Ok(UpdateReadyReply {})
+    }
+
     pub fn about(&self) -> &About {
         &self.about
     }
@@ -110,7 +165,12 @@ impl Commands {
         req: RunRequest,
         caller: &C,
     ) -> Result<RunReply, CommandsError> {
-        match parse(&req.line).map_err(|e| e.into_error())? {
+        let line = match parse(&req.line) {
+            Ok(line) => line,
+            Err(ParseError::Unknown(typed)) => return self.run_plugin(req, typed, caller).await,
+            Err(e) => return Err(e.into_error()),
+        };
+        match line {
             Line::Help => Ok(builtin::help()),
             Line::Quit => Ok(builtin::quit()),
             Line::Version => Ok(builtin::version(
@@ -121,6 +181,27 @@ impl Commands {
             Line::Log(q) => crate::log::run(&q, caller).await.map(builtin::show),
             Line::Plugin(verb) => crate::plugin::run(verb, caller).await.map(builtin::show),
         }
+    }
+
+    /// A name that is not built in: the plugin the catalog lists for it
+    /// runs it, else it is `h7/command_unknown`.
+    async fn run_plugin<C: Caller + ?Sized>(
+        &self,
+        req: RunRequest,
+        typed: String,
+        caller: &C,
+    ) -> Result<RunReply, CommandsError> {
+        let unknown = || CommandsError::CommandUnknown {
+            name: typed.clone(),
+        };
+        let (Some(plugins), Some((name, args))) = (&self.plugins, plugin_command::split(&req.line))
+        else {
+            return Err(unknown());
+        };
+        let Some(plugin) = plugins.owner(&name).await else {
+            return Err(unknown());
+        };
+        plugin_command::run(caller, &plugin, &name, args, req.thread.clone()).await
     }
 }
 
@@ -160,5 +241,14 @@ impl<C: Caller + ?Sized> CommandsService<C> for Commands {
         req: StopRequest,
     ) -> BoxFuture<'a, Result<StopReply, CommandsError>> {
         Box::pin(async move { self.stop_server(&req) })
+    }
+
+    /// Shows the update as ready; the Warden has already checked `server:stop`.
+    fn update_ready<'a>(
+        &'a self,
+        _ctx: &'a C,
+        req: UpdateReadyRequest,
+    ) -> BoxFuture<'a, Result<UpdateReadyReply, CommandsError>> {
+        Box::pin(async move { self.show_update_ready(&req) })
     }
 }

@@ -385,7 +385,7 @@ pub fn hidden_token(token: &[u8]) -> String {
 /// The service an address names: the id of its last `svc` pair
 /// (`h7://o/n/svc/files` gives `files`), or `gateway` for the gateway
 /// (`h7://o/n/gateway/main`, Plan 8).
-fn service_of(addr: &Address) -> Option<&str> {
+pub(crate) fn service_of(addr: &Address) -> Option<&str> {
     addr.pairs()
         .filter(|(kind, _)| *kind == "svc")
         .map(|(_, id)| id)
