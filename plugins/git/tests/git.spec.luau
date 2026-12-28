@@ -43,4 +43,34 @@ describe("git on H7", function()
 		expect(transcripts):toBe(1)
 		expect(h:Status().Status):toBe("running")
 	end)
+
+	it("leaves the PR follower off by default", function()
+		local h = H7Test.new()
+		h:Stub("Threads", "List", { { Address = T1, HeadSeq = 1, UpdatedMs = 0 } })
+		h:Stub("Threads", "Transcript", created("/work/app"))
+		h:Start()
+		h:Advance(120000)
+		for _, r in h:Refused() do
+			expect(r.Action).never:toContain("exec")
+		end
+		expect(#h:Calls("Exec")):toBe(0)
+	end)
+
+	it("keeps running when H7 will not run gh for the follower", function()
+		local h = H7Test.new()
+		h:SetSetting("follow_pr", true)
+		h:Stub("Threads", "List", { { Address = T1, HeadSeq = 1, UpdatedMs = 0 } })
+		h:Stub("Threads", "Transcript", created("/work/app"))
+		h:Start()
+		h:Advance(120000)
+		local exec = 0
+		for _, r in h:Refused() do
+			if string.find(r.Action, "exec", 1, true) then
+				exec += 1
+			end
+		end
+		expect(exec >= 1):toBe(true)
+		expect(#h:Calls("Thread")):toBe(0)
+		expect(h:Status().Status):toBe("running")
+	end)
 end)
