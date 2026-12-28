@@ -2,7 +2,7 @@
 //! `debug:tap` reads it, and it sees what other clients send.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

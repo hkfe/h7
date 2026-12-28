@@ -12,6 +12,7 @@ mod backend_switch;
 mod boot;
 mod catalog_e2e;
 mod clients;
+mod debug;
 mod default_plugins;
 mod defaults;
 mod helpers;

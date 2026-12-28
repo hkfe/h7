@@ -29,3 +29,4 @@ mod packages_verify;
 mod secrets;
 mod service;
 mod settings;
+mod ui;
