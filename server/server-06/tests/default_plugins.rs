@@ -68,7 +68,10 @@ const HELD: &[(&str, &str)] = &[
         "needs transcript decorations, thread events and helper completions",
     ),
     ("usage", "not ported yet"),
-    ("working", "the working line is client-local on 0.6"),
+    (
+        "working",
+        "its 0.5 code calls UI:SetWorkingWords; the 0.6 port is #1684",
+    ),
     ("worktrees", "needs a workspace for plugins"),
 ];
 
