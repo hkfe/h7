@@ -1,7 +1,7 @@
 // Context chips as the state holds them: what one is called, and its
 // whole body in the pager. The box over the composer is drawn in \`ui/chips\`.
 
-import type { Chip } from "../protocol"
+import type { Chip } from "../model"
 import { Pager, type PageRow } from "./pager"
 
 /** What a chip is called: `git: PR #212 · 2 failing checks`. */

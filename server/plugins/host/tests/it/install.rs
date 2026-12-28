@@ -427,3 +427,30 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
     );
     assert_eq!(CHOICES, ["install", "cancel"]);
 }
+
+#[test]
+fn a_removed_default_is_listed_as_removed_and_a_registry_plugin_is_not() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut lock = lockfile::read(home.path()).unwrap();
+    for (name, source) in [("themes", lockfile::FROM_DEFAULTS), ("git", "registry")] {
+        std::fs::create_dir_all(home.path().join("plugins").join(name)).unwrap();
+        lock.plugins.insert(
+            name.into(),
+            lockfile::Entry {
+                version: "1.0.0".into(),
+                hash: String::new(),
+                source: source.into(),
+                requires: Vec::new(),
+                other: Default::default(),
+            },
+        );
+    }
+    lockfile::write(home.path(), &lock).unwrap();
+    let inst = installer(reg.path(), home.path(), Keys::default());
+    inst.remove("themes").unwrap();
+    inst.remove("git").unwrap();
+    let after = inst.installed().unwrap();
+    assert!(after.plugins.is_empty());
+    assert_eq!(after.removed, ["themes"]);
+}

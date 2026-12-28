@@ -22,7 +22,7 @@ import type { Request } from "./connection/port"
 import type { Identity } from "./connection/sdk/identity"
 import { h7Code, linkToStop, type StopDeps, stopOutcome } from "./connection/stop"
 import { findPython, repoTool } from "./plugin"
-import type { SessionInfo, SessionsListResult } from "./protocol"
+import type { SessionInfo, SessionsListResult } from "./model"
 
 /** How often a waiting update looks at the threads. */
 export const IDLE_POLL_MS = 500

@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import { viewOf, withView } from "../mock/view"
 import { char, ctrl, key } from "../src/input/key"
-import type { ClientMessage, Event } from "../src/protocol"
+import type { ClientMessage, Event } from "../src/model"
 import { GUARD_MS, keyReserved } from "../src/state/app"
 import { approvalBox } from "../src/ui/cards"
 import { Pager, approvalPage, markOf, serverCut, toolPage } from "../src/state/pager"
@@ -30,7 +30,7 @@ const bash = (output: string): Tool => ({ id: "t1", name: "Bash", input: { comma
 const serverCutOf = (start: string, left = 300) => `${start}${"z".repeat(256 - new TextEncoder().encode(start).length)}\n[${left} more bytes cut]`
 const view = (p: Pager, columns = 60, rows = 12) => p.view(columns, rows).map((l) => plain(l).trimEnd())
 
-function serverSays(w: World, event: import("../src/protocol").Event) {
+function serverSays(w: World, event: import("../src/model").Event) {
   const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
   // As h7-server sends it: a tool call or an approval with its view.
   app.event({ type: "event", session_id: w.app.session!.session_id, seq: Date.now(), event: withView(event, w.app.transcript.cwd) })

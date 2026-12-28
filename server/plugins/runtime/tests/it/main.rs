@@ -14,6 +14,7 @@ mod panels;
 mod profile;
 mod reactive;
 mod registered;
+mod secrets;
 mod signals;
 mod stdlib;
 mod tasks;

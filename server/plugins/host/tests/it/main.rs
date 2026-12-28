@@ -26,5 +26,6 @@ mod manifest_schema3;
 mod manifest_services;
 mod manifest_types_gen;
 mod packages_verify;
+mod secrets;
 mod service;
 mod settings;

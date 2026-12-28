@@ -227,3 +227,19 @@ async fn every_schema_service_answers_a_paired_client_on_a_running_server() {
     assert_ne!(e.code, "h7/unknown_method", "{e:?}");
     server.stop().await;
 }
+
+/// H7's own settings follow the catalog's rules, so none is left out, and
+/// the thinking summary clients read is one of them.
+#[test]
+fn the_builtin_settings_are_published_whole() {
+    use h7_server_06::systems::services::{THINKING_SUMMARY, builtins};
+    use h7_services_api::catalog_rules::{Place, partition_options};
+    let settings = builtins().settings;
+    let (kept, faults) = partition_options(settings.clone(), Place::Settings);
+    assert!(faults.is_empty(), "{faults:?}");
+    assert_eq!(kept, settings);
+    let summary = kept.iter().find(|o| o.id == THINKING_SUMMARY).unwrap();
+    let values: Vec<&str> = summary.choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(values, ["visible", "off"]);
+    assert_eq!(summary.default.as_deref(), Some("visible"));
+}

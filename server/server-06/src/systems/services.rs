@@ -40,10 +40,11 @@ use h7_threads::limits::HelperQueue;
 use h7_warden::{Action, Classify, budget_chain};
 use prost::Message;
 
-use super::helpers::{HELPER_SLOTS, QueuedHelper, helper_askers};
+use super::helpers::{HELPER_SLOTS, PlanLimits, QueuedHelper, helper_askers};
 use super::{System, SystemCtx, Tee, unknown};
 use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
+use h7_svc_usage::PluginLedger;
 
 /// Seconds a service grant lives. It is minted at every start, so a restart renews it.
 const GRANT_TTL_S: u64 = 10 * 365 * 24 * 3600;
@@ -212,10 +213,16 @@ pub fn backend_manifests() -> Result<Vec<BackendManifest>, ServerError> {
         .map_err(|e| ServerError::start("the codex backend", e))?;
     let acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
+    let gemini = h7_backend_acp::AcpBackend::gemini()
+        .map_err(|e| ServerError::start("the gemini backend", e))?;
+    let opencode = h7_backend_acp::AcpBackend::opencode()
+        .map_err(|e| ServerError::start("the opencode backend", e))?;
     Ok(vec![
         claude.manifest().clone(),
         codex.manifest().clone(),
         acp.manifest().clone(),
+        gemini.manifest().clone(),
+        opencode.manifest().clone(),
     ])
 }
 
@@ -314,7 +321,7 @@ impl ServicesSystem {
         self.subs.clone()
     }
 
-    /// The log followers of search and usage; the threads system chains
+    /// The log followers of search, usage and the helpers' plan limits; the threads system chains
     /// them into Plan 9's append hook.
     pub fn followers(&self) -> Vec<Arc<Follower>> {
         self.built
@@ -377,17 +384,29 @@ impl ServicesSystem {
         let backends = h7_backend_services::catalog(&backend_manifests()?);
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
+        let mut followers = vec![search_feed.clone(), usage_feed];
         let (budget_reader, helper): (
             Arc<dyn h7_svc_usage::BudgetReader>,
             Option<Arc<dyn h7_svc_backends::Helper>>,
         ) = match shared {
             Some(shared) => {
                 let vault = Arc::new(super::threads::vault(at.home)?);
+                let plan_limits = PlanLimits::new(store.clone());
+                followers.push(Follower::new(
+                    at.node.clone(),
+                    store.clone(),
+                    plan_limits.clone(),
+                ));
                 let helper = QueuedHelper::new(
                     shared.helpers.clone(),
                     helper_askers(vault, at.home.to_path_buf())?,
                     shared.budgets.clone(),
-                );
+                )
+                .with_plan_limits(plan_limits)
+                .with_ledger(Arc::new(
+                    PluginLedger::new(store.clone(), at.node)
+                        .map_err(|e| ServerError::start("the plugin usage ledger", e))?,
+                ));
                 (
                     Arc::new(GrantTokens(shared.budgets.clone())),
                     Some(Arc::new(helper)),
@@ -400,7 +419,9 @@ impl ServicesSystem {
             Arc::new(h7_svc_files::Files),
             Arc::new(h7_svc_exec::Exec),
             Arc::new(h7_svc_git::Git),
-            Arc::new(h7_svc_net::Net::new()),
+            Arc::new(
+                h7_svc_net::Net::new().with_secrets(at.home.join(super::threads::SECRETS_FILE)),
+            ),
             Arc::new(h7_svc_search::Search::new(
                 store.clone(),
                 search_feed.clone(),
@@ -428,14 +449,52 @@ impl ServicesSystem {
         ];
         Ok(Built {
             hosted,
-            followers: vec![search_feed, usage_feed],
+            followers,
             catalog,
         })
     }
 }
 
+/// The setting for what follows a finished thought's line in a client's
+/// chat (0.5's `thinking` plugin, now drawn by the clients themselves,
+/// spec 9.3): `visible`, the thought's first words, or `off`.
+pub const THINKING_SUMMARY: &str = "thinking.summary";
+
+/// The settings H7 itself offers: the ones clients read for what they draw.
+fn builtin_settings() -> Vec<cat::Option> {
+    let choice = |value: &str, label: &str, help: &str| cat::Choice {
+        value: value.to_owned(),
+        label: label.to_owned(),
+        help: help.to_owned(),
+    };
+    vec![cat::Option {
+        id: THINKING_SUMMARY.to_owned(),
+        label: "Thinking summary".to_owned(),
+        help: "What follows \"thought for 7s\" in the chat: the thought's first words, or nothing."
+            .to_owned(),
+        kind: cat::OptionKind::Choice as i32,
+        choices: vec![
+            choice(
+                "visible",
+                "The first words",
+                "The first words of the thought, as it said them.",
+            ),
+            choice(
+                "off",
+                "Only the duration",
+                "Only how long the model thought.",
+            ),
+        ],
+        value: None,
+        default: Some("visible".to_owned()),
+        enabled: true,
+        reason: None,
+        source: "builtin".to_owned(),
+    }]
+}
+
 /// What H7 itself offers the catalog: the built-in commands (spec 12), in
-/// `/help` order. No builtin settings yet.
+/// `/help` order, and its own settings.
 pub fn builtins() -> Builtins {
     let commands = h7_commands::builtin::COMMANDS
         .iter()
@@ -454,7 +513,7 @@ pub fn builtins() -> Builtins {
         .collect();
     Builtins {
         commands,
-        settings: Vec::new(),
+        settings: builtin_settings(),
     }
 }
 

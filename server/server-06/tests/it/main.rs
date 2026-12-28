@@ -8,9 +8,12 @@
 mod support;
 
 mod args;
+mod backend_switch;
 mod boot;
 mod catalog_e2e;
 mod clients;
+mod default_plugins;
+mod defaults;
 mod helpers;
 mod import05;
 mod node;
