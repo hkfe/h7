@@ -167,9 +167,7 @@ impl UiWriter {
             self.recent.pop_front();
         }
         while self.recent.len() < WRITES_PER_SECOND {
-            let Some((key, props)) = self.waiting.pop_first() else {
-                return None;
-            };
+            let (key, props) = self.waiting.pop_first()?;
             let Some(addr) = self.addr(&key) else {
                 continue;
             };
