@@ -8,7 +8,7 @@ import { expect, test } from "bun:test"
 
 import { MockServer } from "../mock/server"
 import { Link } from "../mock/link"
-import type { ViewNode } from "../src/protocol"
+import type { ViewNode } from "../src/model"
 import { App } from "../src/state/app"
 import { barSegments, statusLine, topLine } from "../src/ui/chrome"
 import { inputBox } from "../src/ui/composer"

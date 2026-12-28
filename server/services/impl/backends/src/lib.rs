@@ -8,7 +8,6 @@
 
 use std::sync::Arc;
 
-use h7_kernel::Address;
 use h7_services_api::backends::{self, BackendsService};
 use h7_services_api::errors::BackendsError;
 use h7_services_api::pb::backends as b;
@@ -45,11 +44,12 @@ impl Catalog for StaticCatalog {
     }
 }
 
-/// Runs one helper completion for `by`, the caller.
+/// Runs one helper completion for the caller of `ctx` (its address, and
+/// its grant, whose token budget the completion is charged to).
 pub trait Helper: Send + Sync + 'static {
     fn complete<'a>(
         &'a self,
-        by: &'a Address,
+        ctx: &'a CallCtx,
         req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>>;
 }
@@ -191,7 +191,7 @@ impl BackendsService<CallCtx> for Backends {
             // A blank system prompt is no system prompt (0.5 `model.rs`), so
             // a CLI-backed helper never passes an empty flag.
             req.system = req.system.filter(|s| !s.trim().is_empty());
-            helper.complete(ctx.caller(), req).await
+            helper.complete(ctx, req).await
         })
     }
 }

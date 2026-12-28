@@ -1,8 +1,8 @@
-//! Generates `clients/tui/src/protocol.ts` and
-//! `clients/desktop/src/protocol.ts` from the types here. Both hold the
-//! same text.
+//! Generates `clients/desktop/src/protocol.ts` from the types here. (The
+//! TUI's copy is now its own model, `clients/tui/src/model.ts`: it is on
+//! H7 0.6 and speaks no 0.5 protocol.)
 //!
-//! The test fails when a checked-in file is stale. To write both:
+//! The test fails when the checked-in file is stale. To write it:
 //! `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`.
 
 use std::fs;
@@ -13,10 +13,7 @@ use ts_rs::{Config, TS};
 use crate::*;
 
 /// The files written, from the repo root.
-const OUTPUTS: [&str; 2] = [
-    "clients/tui/src/protocol.ts",
-    "clients/desktop/src/protocol.ts",
-];
+const OUTPUTS: [&str; 1] = ["clients/desktop/src/protocol.ts"];
 
 const HEADER: &str = "\
 // The H7 protocol: the messages between the TUI and h7-server.

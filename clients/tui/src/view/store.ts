@@ -7,7 +7,7 @@
 // The ops are those of h7-protocol's `view::ops`: a path names a node by
 // child indices from the root, and the ops of one patch apply in order.
 
-import type { ServerMessage, ViewNode, ViewOp, ViewSurface } from "../protocol"
+import type { ServerMessage, ViewNode, ViewOp, ViewSurface } from "../model"
 
 export type ViewMessage = Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>
 

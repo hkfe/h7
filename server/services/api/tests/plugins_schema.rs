@@ -10,6 +10,7 @@ fn every_plugin_actor_call_has_its_tool() {
         ("key", "plugin:key"),
         ("invoke", "plugin:invoke"),
         ("exports", "plugin:exports"),
+        ("ui_event", "plugin:ui"),
     ] {
         assert_eq!(registry::method("plugin", m).unwrap().requires.tool, tool);
     }
@@ -84,4 +85,16 @@ fn the_messages_have_the_fields_the_host_fills() {
         ..Default::default()
     };
     assert_eq!(i.retry_ms, Some(30_000));
+}
+
+#[test]
+fn plugin_ui_mounts_and_accents_sit_under_the_plugin() {
+    for (node, path) in [("Mount", "ui/{id}"), ("Accent", "accent/{id}")] {
+        assert!(
+            registry::NODES
+                .iter()
+                .any(|n| n.service == "plugins" && n.node == node && n.path.ends_with(path)),
+            "{node}"
+        );
+    }
 }

@@ -232,6 +232,14 @@ pub trait CliDriver: Send + 'static {
 /// A CLI backend: a driver per session. Its manifest is `Backend::manifest`
 /// (Plan 6A), so a backend has exactly one.
 pub trait CliBackend: Backend + Send + Sync {
+    /// Fills in what a start needs from this machine before [`driver`]
+    /// runs, such as an agent's launch flags read from its `--help`. Most
+    /// backends need nothing: the start is returned as it came.
+    ///
+    /// [`driver`]: CliBackend::driver
+    fn prepare(&self, start: SessionStart) -> BoxFuture<'static, SessionStart> {
+        Box::pin(std::future::ready(start))
+    }
     fn driver(&self, start: &SessionStart) -> Result<Box<dyn CliDriver>, DriverError>;
     fn taint(&self) -> Arc<dyn TaintPolicy> {
         Arc::new(NoTaint)
