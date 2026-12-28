@@ -1,6 +1,6 @@
 ---
 title: Privacy
-order: 8
+order: 7
 description: The one thing H7 can send about you, only after you say yes, and how to stop it.
 ---
 
