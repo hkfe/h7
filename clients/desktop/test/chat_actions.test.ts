@@ -242,7 +242,7 @@ test("Rename in the menu of another chat opens it, with its title as a field", a
 test("a chat made outside H7 has no menu and no field for its name, and the commands say why", async () => {
   const w = await world()
   const stored = { id: "abc", title: "Plain", cwd: FOLDER, updated_at: 1, pinned: false }
-  w.ports.stored = { has: (id) => id === "abc", open: async () => ({ session: { ...sessionInfo("abc"), chat_id: "abc", title: "Plain" }, transcript: [] }) }
+  w.ports.stored = { has: (id) => id === "abc", thread: async () => undefined, open: async () => ({ session: { ...sessionInfo("abc"), chat_id: "abc", title: "Plain" }, transcript: [] }) }
   w.ports.listChats = async () => [stored]
   await w.app.threads.loadChats()
   expect(actionsOf(w.app, w.row("abc"))).toEqual([])

@@ -30,7 +30,7 @@ function transport(chats: string[], logs: Record<string, { kind: string; payload
     call: async (service: string, method: string) => {
       asked.push(`${service}.${method}`)
       if (method === "list" && service === "threads") return bin(ths.ListReplySchema, { threads: Object.keys(logs).map((address, i) => ({ address, headSeq: 1n, updatedMs: BigInt(i) })) })
-      if (refuse) throw new Error("no history")
+      if (refuse || method === "open") throw new Error("no history")
       if (method === "list") return bin(hs.ListReplySchema, { chats: chats.map((id) => ({ id, backend: "claude", title: `chat ${id}`, cwd: "/work", modifiedMs: 7n })) })
       return bin(hs.ReadReplySchema, { entries: [{ kind: "user", text: "hello" }, { kind: "tool_call", tool: "Bash", text: '{"command":"ls"}' }, { kind: "tool_result", text: "a.txt" }, { kind: "text", text: "one file" }] })
     },
@@ -112,4 +112,32 @@ test("a stored chat opens to be read, keeps what is written there, and gives way
   expect(app.session.info?.session_id).toBe(threads[0]!)
   await app.session.open({ chat_id: "outside", cwd: "/work", title: "chat outside" })
   expect(app.session.info?.session_id).toBe("outside")
+})
+
+test("a stored chat opens as the thread the server makes of it, and has one row", async () => {
+  const { gw } = await sdkGateway([])
+  const thread = "h7://you/laptop/thread/cli-claude-outside"
+  gw.set(thread, "Thread", "title", "chat outside", thread)
+  const calls: string[] = []
+  const stored = new Stored(transport(["outside"]).t)
+  stored.thread = async (id) => (calls.push(`made ${id}`), thread)
+  const server = new SdkServer(await fakeClient(gw), { ...fakePorts(calls, gw), stored, listChats: async () => stored.list(new Set()) }, decoders)
+  closers.push(() => server.close())
+  const app = new App(server, noNative)
+  await app.enter()
+  await waitFor(() => app.threads.get(thread) !== undefined, "the thread listed")
+  await app.threads.loadChats()
+  expect(archivedOf(app.threads.sessions, app.threads.chats ?? []).rows).toEqual([])
+  await server.request({ type: "session.open", chat_id: "outside", cwd: "/work" }, (reply) => expect(reply.session.session_id).toBe(thread))
+  expect(calls).toContain("made outside")
+  await app.session.open({ chat_id: "outside", cwd: "/work", title: "chat outside" })
+  expect(app.session.info?.session_id).toBe(thread)
+  expect(app.sends.blocked()).toBeUndefined()
+})
+
+test("a thread made of a stored chat hides it, its log not read for that", async () => {
+  const thread = "h7://you/laptop/thread/cli-claude-of-thread"
+  const { t, asked } = transport(["of-thread", "outside"], { [thread]: [created, text] })
+  expect((await portsOver(t).listChats("/work", "all")).map((chat) => chat.id)).toEqual([thread, "outside"])
+  expect(asked).toContain("log cli-claude-of-thread 1")
 })

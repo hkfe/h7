@@ -14,7 +14,7 @@ import { fakeModels, smokeChat } from "../scripts/smoke_chat"
 import type { ServerLink } from "../src/connection/link"
 import { connectWire } from "../src/connection/wire"
 import type { Decision } from "../src/model"
-import { ANSWER, smoke, SMOKE_MESSAGE, WRITTEN } from "../src/smoke"
+import { ANSWER, smoke, SMOKE_CHAT, SMOKE_MESSAGE, WRITTEN } from "../src/smoke"
 import { App } from "../src/state/app"
 import { pictured } from "../src/state/attachments"
 import { agentOutcome, callState, launched, pendingCalls } from "../src/state/calls"
@@ -1055,4 +1055,32 @@ staged("the mode changes once Claude says so, also in the middle of a turn", asy
   // Another window's change shows here too.
   await other.select(id, { options: { mode: "default" } })
   await until(() => mode() === "default", "the other window's mode")
+})
+
+staged("a chat made in Claude Code goes on as one thread, with what was said, in the chat Claude knows", async (stage) => {
+  const folder = smokeChat(stage.claude)
+  const app = await stage.window()
+  await app.threads.loadChats()
+  const row = () => app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)
+  const chat = row()!
+  // Another window lists it too, before it is a thread.
+  const other = await stage.other()
+  await other.request({ type: "chats.list", cwd: folder, scope: "all" })
+  await app.session.open({ chat_id: chat.id, cwd: chat.cwd, title: chat.title })
+  expect(app.session.problem).toBeUndefined()
+  const thread = app.session.info!.session_id
+  expect(thread).toStartWith("h7://")
+  expect(said(app, "user").length).toBeGreaterThan(0)
+  expect(app.sends.blocked()).toBeUndefined()
+
+  await app.link.request({ type: "session.send", session_id: thread, text: "go on", send_id: crypto.randomUUID() })
+  await until(() => !busy(app) && said(app, "assistant").some((text) => text.includes("lantern")), "the answer")
+  const args = JSON.parse(readFileSync(join(folder, "fake-claude.log"), "utf8").split("\n")[0]!) as string[]
+  expect(args[args.indexOf("--resume") + 1]).toBe(chat.id)
+
+  // Listed once, and the other window's row opens the same thread.
+  await app.threads.loadChats()
+  expect(row()?.id).not.toBe(chat.id)
+  const again = await other.request({ type: "session.open", chat_id: chat.id, cwd: chat.cwd })
+  expect(again.session.session_id).toBe(thread)
 })
