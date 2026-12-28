@@ -52,6 +52,16 @@ pub struct OpenAsk {
     pub agent: Option<String>,
 }
 
+/// A person's answer to an open ask, ready for the CLI.
+pub(crate) struct Said {
+    /// What the log keeps of it.
+    pub answer: Option<String>,
+    pub by: Option<String>,
+    pub input: Input,
+    /// A tool runs because of it.
+    pub allows: bool,
+}
+
 const READ_TOOLS: &[&str] = &["Read", "Grep", "Glob", "LS", "NotebookRead"];
 const WRITE_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
 const WEB_TOOLS: &[&str] = &["WebFetch", "WebSearch"];
@@ -693,6 +703,38 @@ impl ThreadActor {
         }
         self.answer(input).await;
         Ok(ok())
+    }
+
+    /// The open ask with the CLI's `request_id` and its prompt's id.
+    pub(crate) fn open_ask(&self, request_id: &str, question: bool) -> Option<(String, OpenAsk)> {
+        self.asks
+            .iter()
+            .find(|(_, ask)| ask.request_id == request_id && ask.question == question)
+            .map(|(id, ask)| (id.clone(), ask.clone()))
+    }
+
+    /// The Warden's word on an input a person edited.
+    pub(crate) fn check_edited(&self, tool: &str, input: &Value) -> Result<(), ToolRefusal> {
+        self.deps
+            .tools
+            .check_tool(&self.me, self.grant.as_ref(), tool, input, now_ms())
+    }
+
+    /// Closes the prompt `id` with a client's answer, in the log first (see
+    /// `prompt_reply`), then tells the CLI.
+    pub(crate) async fn answer_ask(
+        &mut self,
+        ctx: &Ctx,
+        id: &str,
+        said: Said,
+    ) -> Result<(), ActorFault> {
+        let (answer, by) = (said.answer.map(bounded), said.by.map(bounded));
+        self.close_prompt(ctx, id, ANSWERED, answer, by).await?;
+        if said.allows {
+            self.store_flush_before_tool().await;
+        }
+        self.answer(said.input).await;
+        Ok(())
     }
 }
 

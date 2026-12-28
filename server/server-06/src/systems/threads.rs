@@ -12,6 +12,9 @@ use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, Letter};
+use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::registry;
+use h7_services_host::HostClassify;
 use h7_services_host::follow::Follower;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
@@ -22,9 +25,12 @@ use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
+use h7_threads::msg::ThreadKind;
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
 use h7_warden::{Action, Classify, Vault};
+
+use prost::Message;
 
 use super::services::ServicesSystem;
 use super::{System, SystemCtx, Tee, unknown};
@@ -39,8 +45,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const SECRETS_FILE: &str = "secrets.toml";
 
 /// Thread letters (`ThreadMsg`) and placement calls (`PlacementMsg`), read
-/// from local bodies only: a client's envelope arrives as wire bytes and
-/// is never judged here, so it falls through as [`unknown()`].
+/// from local bodies only, and the thread service's calls to a thread's
+/// address, which need their schema tool (`thread:send`, ...). Anything
+/// else falls through as [`unknown()`].
 pub struct ThreadClassify;
 
 impl Classify<Body> for ThreadClassify {
@@ -51,8 +58,26 @@ impl Classify<Body> for ThreadClassify {
         if env.payload.get::<h7_placement::PlacementMsg>().is_some() {
             return Action::Call;
         }
-        unknown()
+        thread_call(env).unwrap_or_else(unknown)
     }
+}
+
+/// The tool a thread service call needs, when `env` is one. `init` is not:
+/// only the threads service makes a thread.
+fn thread_call(env: &Letter) -> Option<Action> {
+    ThreadKind::of(&env.to)?;
+    let call = match env.payload.as_wire() {
+        Some(bytes) => Call::decode(bytes.as_ref()).ok()?,
+        None => env.payload.get::<Call>()?.clone(),
+    };
+    let Some(Target::Method(method)) = call.target else {
+        return None;
+    };
+    if method == "init" {
+        return None;
+    }
+    registry::method("thread", &method)?;
+    Some(HostClassify::new().action(env))
 }
 
 /// One engine per CLI backend this build ships. The only place outside

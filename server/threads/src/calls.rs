@@ -1,8 +1,15 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
-//! at its own address over the wire: `rename`, `pin` and `fork`. The
-//! Warden has checked each call's tool (`thread:edit`, `thread:fork`)
-//! before it gets here. Prompt replies keep their own path (`approve.rs`).
+//! at its own address over the wire: `send`, `steer`, `interrupt`,
+//! `approve`, `answer_question`, `rename`, `pin` and `fork`. The Warden has
+//! checked each call's tool (`thread:send`, `thread:control`, ...) before
+//! it gets here. Prompt replies keep their own path (`approve.rs`).
 
+use std::collections::BTreeMap;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use h7_backend_contract::{Approval, Image};
+use h7_backend_runtime::Input;
 use h7_kernel::{ActorFault, Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
 use h7_services_api::{pb, rt};
@@ -10,15 +17,55 @@ use prost::Message;
 
 use crate::ThreadError;
 use crate::actor::ThreadActor;
+use crate::approve::{ALLOW, DENY, Said};
 use crate::codes;
 use crate::kinds::thread as tk;
-use crate::msg::{CreateThread, ForkOf, ThreadKind, ThreadMsg, ThreadReply};
+use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 
 /// Most characters of a title; a longer one is cut.
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 3] = ["rename", "pin", "fork"];
+const SERVED: [&str; 8] = [
+    "send",
+    "steer",
+    "interrupt",
+    "approve",
+    "answer_question",
+    "rename",
+    "pin",
+    "fork",
+];
+
+/// The media type of an image a client sent, from its first bytes: the
+/// call carries the bytes alone.
+fn media_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn bad_argument(what: &str, next: &'static str) -> Option<Body> {
+    failed(rt::ServiceError::new("h7/bad_argument", what, next))
+}
 
 /// A fork waiting for the new thread's answer.
 pub struct PendingFork {
@@ -112,6 +159,23 @@ impl ThreadActor {
         };
         let args = call.args.as_slice();
         match method.as_str() {
+            "send" => match pb::thread::SendRequest::decode(args) {
+                Ok(req) => self.send_call(ctx, letter, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "steer" => match pb::thread::SteerRequest::decode(args) {
+                Ok(req) => self.steer_call(ctx, letter, req.text).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "interrupt" => Ok(self.interrupt_call(letter).await),
+            "approve" => match pb::thread::ApproveRequest::decode(args) {
+                Ok(req) => self.approve_call(ctx, letter, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "answer_question" => match pb::thread::AnswerQuestionRequest::decode(args) {
+                Ok(req) => self.answer_call(ctx, letter, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
             "rename" => match pb::thread::RenameRequest::decode(args) {
                 Ok(req) => self.rename(ctx, &req.title).await,
                 Err(e) => Ok(bad_request(e)),
@@ -126,6 +190,199 @@ impl ThreadActor {
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),
         }
+    }
+
+    /// `thread.send`: logs the message, starts a turn or queues behind the
+    /// running one, and answers with the message's entry.
+    async fn send_call(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        req: pb::thread::SendRequest,
+    ) -> Result<Option<Body>, ActorFault> {
+        let mut images = Vec::with_capacity(req.images.len());
+        for bytes in &req.images {
+            let Some(media_type) = media_type(bytes) else {
+                return Ok(bad_argument(
+                    "an image is not a PNG, JPEG, GIF or WebP",
+                    "send the picture in one of those formats",
+                ));
+            };
+            images.push(Image {
+                media_type: media_type.to_owned(),
+                data: STANDARD.encode(bytes),
+            });
+        }
+        let say = Say {
+            text: req.text,
+            images,
+        };
+        Ok(match self.say_call(ctx, letter, say).await? {
+            Ok(seq) => ok(pb::thread::SendReply { seq }.encode_to_vec()),
+            Err(refused) => refused,
+        })
+    }
+
+    /// `thread.steer`: a message without images. Backends read one sent
+    /// during a turn as soon as they can.
+    async fn steer_call(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        text: String,
+    ) -> Result<Option<Body>, ActorFault> {
+        let say = Say {
+            text,
+            images: Vec::new(),
+        };
+        Ok(match self.say_call(ctx, letter, say).await? {
+            Ok(_) => ok(pb::thread::SteerReply {}.encode_to_vec()),
+            Err(refused) => refused,
+        })
+    }
+
+    /// A person's message: its entry's seq, or the refusal to answer with.
+    async fn say_call(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        say: Say,
+    ) -> Result<Result<u64, Option<Body>>, ActorFault> {
+        if say.text.trim().is_empty() && say.images.is_empty() {
+            return Ok(Err(bad_argument("the message is empty", "write a message")));
+        }
+        let (reply, seq) = self.on_person_say(ctx, say, letter.id).await?;
+        Ok(match reply {
+            ThreadReply::Failed { code, message } => Err(failed(rt::ServiceError::new(
+                code,
+                message,
+                codes::next_step(code),
+            ))),
+            _ => Ok(seq),
+        })
+    }
+
+    /// `thread.interrupt`: stops the running turn; with none, nothing.
+    async fn interrupt_call(&mut self, letter: &Letter) -> Option<Body> {
+        if self.state.created.is_none() {
+            return self.not_created();
+        }
+        if let Some(hot) = &self.hot
+            && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
+        {
+            return failed(coded(&ThreadError::Session {
+                addr: self.me.clone(),
+                code: e.code(),
+                source: ThreadError::source_of(e),
+            }));
+        }
+        ok(pb::thread::InterruptReply {}.encode_to_vec())
+    }
+
+    fn no_request(request_id: String) -> Option<Body> {
+        failed(rt::ServiceError::from(SvcError::ThreadNoRequest {
+            request_id,
+        }))
+    }
+
+    /// `thread.approve`: `allow` (with `edited_json`, that input instead,
+    /// which the Warden checks like the agent's own) or `deny`. It never
+    /// keeps a rule or changes the mode: those are the prompt's `always:`
+    /// answers and the catalog's.
+    async fn approve_call(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        req: pb::thread::ApproveRequest,
+    ) -> Result<Option<Body>, ActorFault> {
+        if self.state.created.is_none() {
+            return Ok(self.not_created());
+        }
+        if req.mode.as_deref().is_some_and(|m| !m.is_empty()) {
+            return Ok(bad_argument(
+                "an approval does not change the mode",
+                "approve without a mode, then choose the mode",
+            ));
+        }
+        let Some((id, ask)) = self.open_ask(&req.request_id, false) else {
+            return Ok(Self::no_request(req.request_id));
+        };
+        let approval = match (req.decision.as_str(), req.edited_json.as_deref()) {
+            (ALLOW, None) => Approval::Allow,
+            (ALLOW, Some(edited)) => {
+                let Ok(input) = serde_json::from_str::<serde_json::Value>(edited) else {
+                    return Ok(bad_argument(
+                        "edited_json is not JSON",
+                        "send the tool's whole input as JSON",
+                    ));
+                };
+                if let Err(refusal) = self.check_edited(&ask.tool, &input) {
+                    return Ok(failed(rt::ServiceError::new(
+                        refusal.code,
+                        refusal.reason,
+                        "change the input, or deny it",
+                    )));
+                }
+                Approval::AllowEdited(input)
+            }
+            (DENY, _) => Approval::Deny(match req.reason.filter(|r| !r.trim().is_empty()) {
+                Some(reason) => reason,
+                None => format!("{}: denied by {}", codes::APPROVAL_DENIED, letter.from),
+            }),
+            _ => {
+                return Ok(bad_argument(
+                    "decision is allow or deny",
+                    "answer allow or deny",
+                ));
+            }
+        };
+        let allows = !matches!(approval, Approval::Deny(_));
+        let said = Said {
+            answer: Some(req.decision),
+            by: Some(letter.from.to_string()),
+            input: Input::Approval {
+                request_id: ask.request_id,
+                approval,
+                mode: None,
+            },
+            allows,
+        };
+        self.answer_ask(ctx, &id, said).await?;
+        Ok(ok(pb::thread::ApproveReply {}.encode_to_vec()))
+    }
+
+    /// `thread.answer_question`: the answers by question, of the questions
+    /// that were asked.
+    async fn answer_call(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        req: pb::thread::AnswerQuestionRequest,
+    ) -> Result<Option<Body>, ActorFault> {
+        if self.state.created.is_none() {
+            return Ok(self.not_created());
+        }
+        let Some((id, ask)) = self.open_ask(&req.request_id, true) else {
+            return Ok(Self::no_request(req.request_id));
+        };
+        let answers: BTreeMap<String, String> = req.answers.into_iter().collect();
+        if let Some(other) = answers.keys().find(|q| !ask.questions.contains(q)) {
+            return Ok(bad_argument(
+                &format!("nobody asked {other:?}"),
+                "answer the questions as they were asked",
+            ));
+        }
+        let said = Said {
+            answer: Some(answers.values().cloned().collect::<Vec<_>>().join("\n")),
+            by: Some(letter.from.to_string()),
+            input: Input::Answer {
+                request_id: ask.request_id,
+                answers,
+            },
+            allows: false,
+        };
+        self.answer_ask(ctx, &id, said).await?;
+        Ok(ok(pb::thread::AnswerQuestionReply {}.encode_to_vec()))
     }
 
     /// `thread.rename`: logs `thread.renamed` (the title the tree shows).

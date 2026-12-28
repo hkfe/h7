@@ -266,6 +266,8 @@ pub struct ThreadActor {
     /// `Fork` letter sent to it (memory only: a restart drops them and
     /// the caller's call times out).
     pub(crate) forks: BTreeMap<MsgId, crate::calls::PendingFork>,
+    /// The entry of the last message a person sent.
+    person_seq: u64,
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
@@ -318,6 +320,7 @@ impl ThreadActor {
             reported: false,
             turn_done: None,
             forks: BTreeMap::new(),
+            person_seq: 0,
         }
     }
 
@@ -718,6 +721,30 @@ impl ThreadActor {
         say: Say,
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
+        self.say(ctx, say, cause, false).await
+    }
+
+    /// A message a person sent (`thread.send`): it is logged as
+    /// `thread.user_message` before the CLI gets it, and its seq returned
+    /// (0 when it was refused before that).
+    pub(crate) async fn on_person_say(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+        cause: MsgId,
+    ) -> Result<(ThreadReply, u64), ActorFault> {
+        self.person_seq = 0;
+        let reply = self.say(ctx, say, cause, true).await?;
+        Ok((reply, self.person_seq))
+    }
+
+    async fn say(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+        cause: MsgId,
+        person: bool,
+    ) -> Result<ThreadReply, ActorFault> {
         let Some(created) = &self.state.created else {
             return Ok(ThreadReply::failed(&ThreadError::NotCreated {
                 addr: self.me.clone(),
@@ -735,6 +762,19 @@ impl ThreadActor {
         }
         if let Err(e) = self.store_images(ctx, &say).await {
             return Ok(ThreadReply::failed(&e));
+        }
+        if person {
+            let ev = pb::thread::UserMessageEvent {
+                text: say.text.clone(),
+                images: u32::try_from(say.images.len()).unwrap_or(u32::MAX),
+            };
+            self.append(
+                ctx,
+                crate::kinds::backend::stored::USER_MESSAGE,
+                ev.encode_to_vec(),
+            )
+            .await?;
+            self.person_seq = self.state.head_seq;
         }
         let input = Input::User {
             text: say.text,

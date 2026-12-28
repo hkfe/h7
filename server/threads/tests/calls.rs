@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The thread service's calls a thread serves over the wire: rename, pin
-//! and fork (thread.toml).
+//! The thread service's calls a thread serves over the wire: send, steer,
+//! interrupt, approve, answer_question, rename, pin and fork (thread.toml).
 
 mod support;
 
+use h7_backend_contract::Approval;
 use h7_kernel::{Address, Body};
 use h7_services_api::pb;
 use h7_threads::kinds::thread as tk;
@@ -217,4 +218,174 @@ async fn a_fork_is_refused_with_a_coded_reason() {
         assert_eq!(e.code, code, "{t} at {at:?}: {}", e.message);
         assert!(!e.next.is_empty(), "{t}: a next step");
     }
+}
+
+/// `method` with `args`, from a client.
+async fn ask(
+    r: &mut Rig,
+    t: &Address,
+    method: &str,
+    args: impl Message,
+) -> Result<Vec<u8>, pb::common::ServiceError> {
+    result(r.call_body(t, call(method, args.encode_to_vec())).await)
+}
+
+fn message(text: &str) -> pb::thread::SendRequest {
+    pb::thread::SendRequest {
+        text: text.into(),
+        images: vec![],
+    }
+}
+
+fn approve(decision: &str) -> pb::thread::ApproveRequest {
+    pb::thread::ApproveRequest {
+        request_id: "r1".into(),
+        decision: decision.into(),
+        ..Default::default()
+    }
+}
+
+/// A new thread that waits for an answer to `text` (`ask:Bash`, `question`).
+async fn waiting(r: &mut Rig, id: &str, text: &str) -> Address {
+    let t = a(&format!("h7://you/laptop/thread/{id}"));
+    r.call(&t, create("x")).await;
+    ask(r, &t, "send", message(text)).await.unwrap();
+    for _ in 0..500 {
+        if r.kinds(&t).await.contains(&"tree.prompt_open".to_string()) {
+            return t;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("nothing was asked")
+}
+
+#[tokio::test]
+async fn send_logs_the_message_first_and_answers_with_its_entry() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s1");
+    let early = ask(&mut r, &t, "send", message("hi")).await.unwrap_err();
+    assert_eq!(early.code, h7_threads::codes::THREAD_NOT_CREATED);
+    r.call(&t, create("x")).await;
+    let empty = ask(&mut r, &t, "send", message(" ")).await.unwrap_err();
+    assert_eq!(empty.code, "h7/bad_argument");
+
+    let got = ask(&mut r, &t, "send", message("hi")).await.unwrap();
+    let seq = pb::thread::SendReply::decode(got.as_slice()).unwrap().seq;
+    let steer = pb::thread::SteerRequest {
+        text: "more".into(),
+    };
+    ask(&mut r, &t, "steer", steer).await.unwrap();
+    assert_eq!(*r.host.seen.inputs.lock().unwrap(), ["hi", "more"]);
+    let kinds = r.kinds(&t).await;
+    let at = usize::try_from(seq).unwrap() - 1;
+    assert_eq!(kinds[at], "thread.user_message", "{kinds:?}");
+    let turn = kinds.iter().position(|k| k == "turn_started").unwrap();
+    assert!(at < turn, "the message comes before its turn: {kinds:?}");
+}
+
+#[tokio::test]
+async fn an_image_needs_a_known_format() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s2");
+    r.call(&t, create("x")).await;
+    let mut req = message("look");
+    req.images = vec![b"\x89PNG\r\n\x1a\n".to_vec()];
+    ask(&mut r, &t, "send", req.clone()).await.unwrap();
+    req.images = vec![b"<svg/>".to_vec()];
+    let e = ask(&mut r, &t, "send", req).await.unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    assert_eq!(r.host.seen.inputs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_is_answered_once_and_closed_first() {
+    let mut r = rig().await;
+    let t = waiting(&mut r, "s3", "ask:Bash").await;
+    for bad in ["always:global", "yes", ""] {
+        let e = ask(&mut r, &t, "approve", approve(bad)).await.unwrap_err();
+        assert_eq!(e.code, "h7/bad_argument", "{bad:?}");
+    }
+    let mut mode = approve("allow");
+    mode.mode = Some("bypassPermissions".into());
+    let e = ask(&mut r, &t, "approve", mode).await.unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    assert!(r.host.seen.approvals.lock().unwrap().is_empty());
+
+    ask(&mut r, &t, "approve", approve("allow")).await.unwrap();
+    assert_eq!(
+        *r.host.seen.approvals.lock().unwrap(),
+        [("r1".to_string(), Approval::Allow)]
+    );
+    let head = usize::try_from(r.host.seen.approval_heads.lock().unwrap()[0]).unwrap();
+    let kinds = r.kinds(&t).await;
+    assert!(
+        kinds[..head].contains(&"tree.prompt_closed".to_string()),
+        "{kinds:?}"
+    );
+    let e = ask(&mut r, &t, "approve", approve("allow"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "h7/thread_no_request");
+}
+
+#[tokio::test]
+async fn an_edited_input_and_a_reason_reach_the_backend() {
+    let mut r = rig().await;
+    let t = waiting(&mut r, "s4", "ask:Bash").await;
+    let mut req = approve("allow");
+    req.edited_json = Some("{".into());
+    let e = ask(&mut r, &t, "approve", req.clone()).await.unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    req.edited_json = Some(r#"{"command":"ls"}"#.into());
+    ask(&mut r, &t, "approve", req).await.unwrap();
+
+    let t = waiting(&mut r, "s5", "ask:Bash").await;
+    let mut req = approve("deny");
+    req.reason = Some("not here".into());
+    ask(&mut r, &t, "approve", req).await.unwrap();
+    let got = r.host.seen.approvals.lock().unwrap().clone();
+    assert_eq!(
+        got[0].1,
+        Approval::AllowEdited(serde_json::json!({"command": "ls"}))
+    );
+    assert_eq!(got[1].1, Approval::Deny("not here".into()));
+}
+
+#[tokio::test]
+async fn a_question_takes_answers_to_what_was_asked() {
+    let mut r = rig().await;
+    let t = waiting(&mut r, "s6", "question").await;
+    let question = match support::fake_question() {
+        h7_backend_contract::EventBody::Question { questions, .. } => questions[0].question.clone(),
+        other => panic!("{other:?}"),
+    };
+    let answer = |q: &str| pb::thread::AnswerQuestionRequest {
+        request_id: "q1".into(),
+        answers: [(q.to_string(), "yes".to_string())].into_iter().collect(),
+    };
+    let mut wrong = approve("allow");
+    wrong.request_id = "q1".into();
+    let e = ask(&mut r, &t, "approve", wrong).await.unwrap_err();
+    assert_eq!(e.code, "h7/thread_no_request", "a question is not approved");
+    let e = ask(&mut r, &t, "answer_question", answer("other?"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    ask(&mut r, &t, "answer_question", answer(&question))
+        .await
+        .unwrap();
+    let got = r.host.seen.answers.lock().unwrap().clone();
+    assert_eq!(got[0].0, "q1");
+    assert_eq!(got[0].1[&question], "yes");
+}
+
+#[tokio::test]
+async fn interrupt_needs_a_thread_and_no_turn() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s7");
+    let none = pb::thread::InterruptRequest {};
+    let e = ask(&mut r, &t, "interrupt", none).await.unwrap_err();
+    assert_eq!(e.code, h7_threads::codes::THREAD_NOT_CREATED);
+    r.call(&t, create("x")).await;
+    ask(&mut r, &t, "interrupt", none).await.unwrap();
 }
