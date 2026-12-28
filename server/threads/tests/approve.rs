@@ -325,15 +325,15 @@ async fn a_plugin_hook_can_deny_but_never_allow() {
 struct DenyCargo;
 
 impl RulesSource for DenyCargo {
-    fn rules_for(&self, _folder: &Path) -> BoxFuture<'static, Vec<pb::approvals::Rule>> {
+    fn rules_for(&self, _folder: &Path) -> BoxFuture<'static, Option<Vec<pb::approvals::Rule>>> {
         Box::pin(async {
-            vec![pb::approvals::Rule {
+            Some(vec![pb::approvals::Rule {
                 id: "r".into(),
                 tool: "Bash".into(),
                 pattern: "cargo *".into(),
                 decision: "deny".into(),
                 ..pb::approvals::Rule::default()
-            }]
+            }])
         })
     }
 }
@@ -361,6 +361,31 @@ async fn an_approvals_deny_rule_denies_what_a_kept_rule_would_allow() {
         "{why}"
     );
     assert!(prompts(&r, &t).await.0.is_empty());
+}
+
+/// Rules that cannot be read.
+struct Unreadable;
+
+impl RulesSource for Unreadable {
+    fn rules_for(&self, _folder: &Path) -> BoxFuture<'static, Option<Vec<pb::approvals::Rule>>> {
+        Box::pin(async { None })
+    }
+}
+
+#[tokio::test]
+async fn unreadable_approvals_rules_ask_instead_of_letting_a_kept_rule_allow() {
+    let mut r = rig_with(|d| {
+        d.with_hooks(Arc::new(ApprovalRules::new(Arc::new(Unreadable))))
+            .with_kept(KeptRules::from_config(&["Bash(cargo test)".into()]).0)
+    })
+    .await;
+    let t = a("h7://you/laptop/thread/8");
+    r.call(&t, create("x")).await;
+    ask_and_wait(&mut r, &t, "Bash").await;
+    assert!(
+        r.host.seen.approvals.lock().unwrap().is_empty(),
+        "asked, not allowed"
+    );
 }
 
 #[tokio::test]

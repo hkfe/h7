@@ -304,15 +304,15 @@ struct ServiceRules {
 }
 
 impl RulesSource for ServiceRules {
-    fn rules_for(&self, folder: &Path) -> BoxFuture<'static, Vec<Rule>> {
+    fn rules_for(&self, folder: &Path) -> BoxFuture<'static, Option<Vec<Rule>>> {
         let (store, log, folder) = (self.store.clone(), self.log.clone(), folder.to_path_buf());
         Box::pin(async move {
             h7_svc_approvals::rules_in(&store, &log, &folder)
                 .await
-                .inspect_err(
-                    |e| tracing::warn!(code = %e.code, "the approvals rules could not be read"),
-                )
-                .unwrap_or_default()
+                .inspect_err(|e| {
+                    tracing::warn!(code = %e.code, "the approvals rules could not be read: asking")
+                })
+                .ok()
         })
     }
 }

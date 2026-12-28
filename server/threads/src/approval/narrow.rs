@@ -19,7 +19,9 @@
 //! - In a pattern, `*` is any run of characters (in a path, within one
 //!   folder), `**` any run across folders, `?` one character.
 //! - A Codex change whose files are not known is asked about when a file
-//!   rule could have matched it.
+//!   rule could have matched it, and so is any request whose rules cannot
+//!   be read, or whose pattern and subject are too big to weigh
+//!   ([`MAX_GLOB_CELLS`]): never passed.
 //!
 //! [`rules_for`](RulesSource::rules_for) gives a folder's rules, most
 //! specific folder first; every deny rule is tried before any ask rule.
@@ -41,9 +43,11 @@ pub const BY: &str = "approvals";
 
 /// Where the rules come from: the approvals service's log (server-06).
 pub trait RulesSource: Send + Sync + 'static {
-    /// The rules that apply in `folder`, most specific folder first. An
-    /// error is no rules: the gate still asks or allows as without them.
-    fn rules_for(&self, folder: &Path) -> BoxFuture<'static, Vec<ServiceRule>>;
+    /// The rules that apply in `folder`, most specific folder first;
+    /// `None` when they cannot be read, and then every request is asked
+    /// about (a deny rule that cannot be read must not let a kept rule
+    /// allow).
+    fn rules_for(&self, folder: &Path) -> BoxFuture<'static, Option<Vec<ServiceRule>>>;
 }
 
 /// The gate hook over a [`RulesSource`].
@@ -70,8 +74,10 @@ impl ApprovalHooks for ApprovalRules {
         let rules = self.source.rules_for(&req.cwd);
         let windows = self.windows;
         Box::pin(async move {
-            let rules = rules.await;
-            let answer = narrow(&rules, &req.tool, &req.input, &req.cwd, windows);
+            let answer = match rules.await {
+                Some(rules) => narrow(&rules, &req.tool, &req.input, &req.cwd, windows),
+                None => Narrow::Ask,
+            };
             Verdicts {
                 answers: vec![(BY.to_string(), answer, OfferChoice::default())],
                 ..Verdicts::default()
@@ -166,7 +172,15 @@ impl<'a> Call<'a> {
             }
         } else if tool == "WebFetch" {
             call.web = true;
-            call.subjects = text("url").and_then(|u| url_host(&u)).into_iter().collect();
+            // The host with its port, and without it: a rule for a host
+            // covers every port of it.
+            if let Some(host) = text("url").and_then(|u| url_host(&u)) {
+                let bare = host_without_port(&host);
+                call.subjects.push(host.clone());
+                if bare != host {
+                    call.subjects.push(bare);
+                }
+            }
         }
         call
     }
@@ -175,12 +189,24 @@ impl<'a> Call<'a> {
     /// whose files are not known, and a rule with a real pattern).
     fn matches(&self, rule: &ServiceRule, windows: bool) -> Option<bool> {
         let named = if self.tool == PATCH {
-            PATCH_AS.iter().any(|t| glob(&rule.tool, t, false))
+            let all: Vec<Option<bool>> = PATCH_AS
+                .iter()
+                .map(|t| glob(&rule.tool, t, false))
+                .collect();
+            if all.contains(&Some(true)) {
+                Some(true)
+            } else if all.contains(&None) {
+                None
+            } else {
+                Some(false)
+            }
         } else {
             glob(&rule.tool, self.tool, false)
         };
-        if !named {
-            return Some(false);
+        match named {
+            Some(true) => {}
+            Some(false) => return Some(false),
+            None => return None,
         }
         let every = matches!(rule.pattern.trim(), "" | "*" | "**");
         if every {
@@ -195,13 +221,16 @@ impl<'a> Call<'a> {
         } else if self.web {
             pattern = pattern.to_lowercase();
         }
-        if self.subjects.iter().any(|s| glob(&pattern, s, self.path)) {
-            return Some(true);
+        let mut unknown = self.tool == PATCH && self.subjects.is_empty();
+        for s in &self.subjects {
+            match glob(&pattern, s, self.path) {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                // Too big to weigh: asked about, never passed.
+                None => unknown = true,
+            }
         }
-        if self.tool == PATCH && self.subjects.is_empty() {
-            return None;
-        }
-        Some(false)
+        if unknown { None } else { Some(false) }
     }
 }
 
@@ -284,6 +313,16 @@ fn with_full(file: &str, cwd: &Path, windows: bool) -> Vec<String> {
     out
 }
 
+/// A host without its port (`[::1]:80` keeps its brackets).
+fn host_without_port(host: &str) -> String {
+    if let Some(v6) = host.strip_prefix('[') {
+        return v6
+            .split_once(']')
+            .map_or(host.to_string(), |(a, _)| format!("[{a}]"));
+    }
+    host.split(':').next().unwrap_or(host).to_string()
+}
+
 /// A URL's host, lowercased, with its port if it has one.
 fn url_host(url: &str) -> Option<String> {
     let (_, rest) = url.trim().split_once("://")?;
@@ -292,69 +331,55 @@ fn url_host(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Whether all of `text` matches glob `pat`. In a path, `*` and `?` stop
-/// at `/`, and a `**/` folder also matches no folder at all. Each
-/// (pattern, text) position is tried once, so many stars stay quick.
-pub fn glob(pat: &str, text: &str, path: bool) -> bool {
+/// The most (pattern, text) positions one glob match may weigh; past it
+/// the match is unknown, and the request is asked about.
+pub const MAX_GLOB_CELLS: usize = 1 << 22;
+
+/// Whether all of `text` matches glob `pat`; `None` when the pair is too
+/// big to weigh ([`MAX_GLOB_CELLS`]). In a path, `*` and `?` stop at `/`,
+/// and a `**/` folder also matches no folder at all. Worked out bottom up,
+/// one row per pattern position, so neither time nor stack grows past
+/// the table.
+pub fn glob(pat: &str, text: &str, path: bool) -> Option<bool> {
     let pat: Vec<char> = pat.chars().collect();
     let text: Vec<char> = text.chars().collect();
-    let mut memo = vec![None; (pat.len() + 1) * (text.len() + 2)];
-    Glob {
-        pat: &pat,
-        text: &text,
-        path,
-        memo: &mut memo,
+    let (np, nt) = (pat.len(), text.len());
+    if (np + 1).saturating_mul(nt + 1) > MAX_GLOB_CELLS {
+        return None;
     }
-    .from(0, 0)
-}
-
-struct Glob<'a> {
-    pat: &'a [char],
-    text: &'a [char],
-    path: bool,
-    memo: &'a mut [Option<bool>],
-}
-
-impl Glob<'_> {
-    fn from(&mut self, p: usize, t: usize) -> bool {
-        let key = p * (self.text.len() + 2) + t;
-        if let Some(known) = self.memo[key] {
-            return known;
-        }
-        let got = self.step(p, t);
-        self.memo[key] = Some(got);
-        got
-    }
-
-    fn step(&mut self, p: usize, t: usize) -> bool {
-        let (pat, text) = (self.pat, self.text);
-        let Some(&c) = pat.get(p) else {
-            return t == text.len();
-        };
-        let slash = |k: usize| text.get(k) == Some(&'/');
-        match c {
+    let slash = |k: usize| path && text.get(k) == Some(&'/');
+    // rows[p][t]: pat[p..] matches all of text[t..].
+    let mut rows = vec![vec![false; nt + 1]; np + 1];
+    rows[np][nt] = true;
+    for p in (0..np).rev() {
+        let mut row = vec![false; nt + 1];
+        match pat[p] {
             '*' if pat.get(p + 1) == Some(&'*') => {
                 let rest = p + 2;
-                let whole =
-                    self.path && (p == 0 || pat[p - 1] == '/') && pat.get(rest) == Some(&'/');
-                if whole && self.from(rest + 1, t) {
-                    return true;
+                let whole = path && (p == 0 || pat[p - 1] == '/') && pat.get(rest) == Some(&'/');
+                let mut any_rest = false;
+                for t in (0..=nt).rev() {
+                    any_rest |= rows[rest][t];
+                    row[t] = any_rest || (whole && rows[rest + 1][t]);
                 }
-                (t..=text.len()).any(|k| self.from(rest, k))
             }
             '*' => {
-                for k in t..=text.len() {
-                    if self.from(p + 1, k) {
-                        return true;
-                    }
-                    if self.path && slash(k) {
-                        return false;
-                    }
+                for t in (0..=nt).rev() {
+                    row[t] = rows[p + 1][t] || (t < nt && !slash(t) && row[t + 1]);
                 }
-                false
             }
-            '?' => t < text.len() && !(self.path && slash(t)) && self.from(p + 1, t + 1),
-            c => text.get(t) == Some(&c) && self.from(p + 1, t + 1),
+            '?' => {
+                for t in 0..nt {
+                    row[t] = !slash(t) && rows[p + 1][t + 1];
+                }
+            }
+            c => {
+                for t in 0..nt {
+                    row[t] = text[t] == c && rows[p + 1][t + 1];
+                }
+            }
         }
+        rows[p] = row;
     }
+    Some(rows[0][0])
 }

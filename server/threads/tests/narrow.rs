@@ -7,7 +7,7 @@ use std::path::Path;
 
 use h7_services_api::pb::approvals::Rule;
 use h7_threads::approval::gate::Narrow;
-use h7_threads::approval::narrow::{glob, narrow};
+use h7_threads::approval::narrow::{MAX_GLOB_CELLS, glob, narrow};
 use serde_json::{Value, json};
 
 fn rule(tool: &str, pattern: &str, decision: &str) -> Rule {
@@ -51,11 +51,39 @@ fn globs_match_as_0_5_did() {
         ("mcp__h7__*", "mcp__h7__git_status", false, true),
     ];
     for (pat, text, path, want) in rows {
-        assert_eq!(glob(pat, text, path), want, "{pat} on {text} (path {path})");
+        assert_eq!(
+            glob(pat, text, path),
+            Some(want),
+            "{pat} on {text} (path {path})"
+        );
     }
     // Many stars stay quick: each position is tried once.
     let stars = "*a".repeat(30);
-    assert!(!glob(&stars, &"b".repeat(200), false));
+    assert_eq!(glob(&stars, &"b".repeat(200), false), Some(false));
+}
+
+#[test]
+fn a_pair_too_big_to_weigh_is_asked_about_never_passed() {
+    let huge = "x".repeat(MAX_GLOB_CELLS);
+    assert_eq!(glob("*y*", &huge, false), None);
+    let rules = [rule("Bash", "*y*", "deny")];
+    assert_eq!(
+        says(&rules, "Bash", json!({ "command": huge })),
+        Narrow::Ask
+    );
+}
+
+#[test]
+fn a_host_rule_covers_every_port_of_the_host() {
+    let rules = [rule("WebFetch", "*.example.com", "deny")];
+    assert_eq!(
+        says(
+            &rules,
+            "WebFetch",
+            json!({"url": "https://a.example.com:8443/x"})
+        ),
+        deny("WebFetch(*.example.com)")
+    );
 }
 
 #[test]

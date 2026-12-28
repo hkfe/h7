@@ -22,6 +22,10 @@ use h7_store::store::Store;
 use prost::Message;
 use tokio::sync::Mutex;
 
+/// The longest tool and pattern a rule may have: the gate weighs every
+/// pattern against every request.
+const MAX_TOOL: usize = 256;
+const MAX_PATTERN: usize = 1024;
 const ADDED: &str = "approvals.rule_added";
 const REMOVED: &str = "approvals.rule_removed";
 /// The redb key of the folded rules (with the position they were folded to).
@@ -173,6 +177,11 @@ fn check(req: &a::AddRuleRequest) -> Result<(), ApprovalsError> {
     }
     if req.tool.trim().is_empty() || req.pattern.is_empty() {
         return Err(bad("tool and pattern are not empty"));
+    }
+    if req.tool.chars().count() > MAX_TOOL || req.pattern.chars().count() > MAX_PATTERN {
+        return Err(bad(
+            "tool is at most 256 characters and pattern at most 1024",
+        ));
     }
     if let Some(folder) = req.folder.as_deref() {
         let folder = Path::new(folder);
