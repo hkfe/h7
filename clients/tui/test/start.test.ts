@@ -52,19 +52,29 @@ describe("starting the server", () => {
   // A server that failed at once (a bad config.toml) was only seen as
   // `connect ENOENT` after the whole wait, its reason in a log nobody read.
   test("a server that exits says so at once, with its log's last line", async () => {
-    const log = join(mkdtempSync(join(tmpdir(), "h7-test-")), "server.log")
-    writeFileSync(log, "1700000000 h7-server 0.1 listening\n1700000001 cannot read the config: bad toml\n")
-    const began = Date.now()
-    const error = await connectOrStart({
-      address: "mem:none",
-      connect: () => Promise.reject(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" })),
-      log,
-      timeoutMs: 10_000,
-      start: () => ({ exited: () => "it exited with code 1" }),
-    }).catch((e) => e)
-    expect(String(error)).toContain("it exited with code 1: cannot read the config: bad toml")
-    expect(String(error)).toContain(log)
-    expect(Date.now() - began).toBeLessThan(5000)
+    const rows: [string, string][] = [
+      // 0.6's tracing lines (`<home>/logs/server.log`).
+      [
+        "2026-12-25T10:00:00.000001Z  INFO h7_server_06: h7-server 0.6.0 listening\n2026-12-25T10:00:01.000002Z ERROR h7_server_06: cannot read the config: bad toml\n",
+        "it exited with code 1: ERROR h7_server_06: cannot read the config: bad toml",
+      ],
+      ["1700000000 h7-server 0.1 listening\n1700000001 cannot read the config: bad toml\n", "it exited with code 1: cannot read the config: bad toml"],
+    ]
+    for (const [lines, said] of rows) {
+      const log = join(mkdtempSync(join(tmpdir(), "h7-test-")), "server.log")
+      writeFileSync(log, lines)
+      const began = Date.now()
+      const error = await connectOrStart({
+        address: "mem:none",
+        connect: () => Promise.reject(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" })),
+        log,
+        timeoutMs: 10_000,
+        start: () => ({ exited: () => "it exited with code 1" }),
+      }).catch((e) => e)
+      expect(String(error)).toContain(said)
+      expect(String(error)).toContain(log)
+      expect(Date.now() - began).toBeLessThan(5000)
+    }
   })
 
   // A spawn error was an 'error' event nobody listened to: an uncaught

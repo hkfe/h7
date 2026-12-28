@@ -68,6 +68,7 @@ prost-reflect.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 # `plugin test` makes a temporary home per fake H7.
 tempfile.workspace = true
 thiserror.workspace = true
@@ -78,6 +79,7 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-services-host = { path = "../services/host", features = ["testing"] }
 h7-test-support = { workspace = true, features = ["proptest"] }
 h7-wire = { path = "../wire", features = ["testing"] }

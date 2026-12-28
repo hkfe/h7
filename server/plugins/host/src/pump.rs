@@ -1,6 +1,8 @@
 //! One tokio task per incarnation: drains the VM's outbox into envelopes.
-//! It never appends. Timers are incarnation timer letters. Views are
-//! dropped: no node holds them since the parity design (no server-described UI).
+//! It never appends. Timers and panels are incarnation timer letters (a
+//! panel's goes at once; the actor appends it, so a stale incarnation's
+//! never lands). Views are dropped: no node holds them since the parity
+//! design (no server-described UI; panels, spec 9.6, are the exception).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -78,6 +80,8 @@ pub(crate) struct PumpParts {
     pub name: String,
     /// The incarnation's stamp: wake letters carry it (design D4).
     pub inc: u64,
+    /// The last panel wake's `seq` (see `Wake::Panel`).
+    pub panels: u64,
 }
 
 /// Aborts its task on drop.
@@ -341,6 +345,11 @@ impl PumpParts {
             // The parity design has no server-described UI: clients draw
             // the catalog's commands and settings, so no node holds a view.
             Outgoing::View(_) => {}
+            Outgoing::Panel { id, panel } => {
+                self.panels += 1;
+                let seq = self.panels;
+                self.wake(Wake::Panel { id, seq, panel }, Duration::ZERO);
+            }
             Outgoing::Answer { id, result } => {
                 let Some((from, cause)) = lock(&self.answers).remove(&id) else {
                     return;

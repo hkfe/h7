@@ -32,6 +32,9 @@ export interface LogRecord {
   payload: Uint8Array
 }
 
+/** What a built-in command did: shown as a notice (`show`), or the window quits or shows its help. */
+export type CommandRan = CommandRunResult & { text?: string; action?: "show" | "quit" | "help" }
+
 export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
   open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
@@ -48,8 +51,10 @@ export interface Ports {
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
-  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
-  stop(): Promise<void>
+  /** commands.run; a handled command brings what to show (`text`) and what the window does (`action`). */
+  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRan>
+  /** commands.stop; with ifIdle the server stops only when no thread is busy (else h7/command_threads_busy). */
+  stop(ifIdle?: boolean): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void

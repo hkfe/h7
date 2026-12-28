@@ -47,6 +47,7 @@
 "call:commands.list" = "gap: not triaged yet"
 "call:commands.log" = "gap: not triaged yet"
 "call:commands.run" = "gap: not triaged yet"
+"call:commands.stop" = "gap: not triaged yet"
 "call:config.get" = "gap: not triaged yet"
 "call:config.plugin_settings" = "gap: not triaged yet"
 "call:config.save_plugin_settings" = "gap: not triaged yet"
