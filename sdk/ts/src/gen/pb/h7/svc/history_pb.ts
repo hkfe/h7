@@ -487,7 +487,7 @@ export const History: GenService<{
     output: typeof ScanReplySchema;
   },
   /**
-   * Tokens by day and model since since_ms, from the CLI's own files.
+   * Tokens by day and model since since_ms, from the CLI's own files: counts only, no chat text, so it has its own tool (0.5's usage scope).
    *
    * @generated from rpc h7.svc.history.History.Usage
    */
