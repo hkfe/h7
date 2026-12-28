@@ -4,6 +4,14 @@
 -- are copied from the h7:GetService overloads h7-services-gen writes for the
 -- real schema (luau/Global.d.luau). tests/types.rs fails when one is missing.
 
+--- A service reached at one actor's own address (bridge::ADDRESSED): its
+--- only function picks the actor, and the generated table it returns makes
+--- the calls there: Thread:At(thread):Rename("notes").
+--- @since 2.0
+declare extern type ThreadAt with
+	function At(self, address: string): Thread
+end
+
 declare extern type H7 with
 	--- The service named. Fails with h7/service_undeclared when the schema has
 	--- the service but plugin.toml [services] does not declare it; nil when no
@@ -40,7 +48,7 @@ declare extern type H7 with
 	function GetService(self, name: "Prompt"): Prompt
 	function GetService(self, name: "Search"): Search
 	function GetService(self, name: "Storage"): Storage
-	function GetService(self, name: "Thread"): Thread
+	function GetService(self, name: "Thread"): ThreadAt
 	function GetService(self, name: "Threads"): Threads
 	function GetService(self, name: "Tools"): Tools
 	function GetService(self, name: "Tree"): Tree
