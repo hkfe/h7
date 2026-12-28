@@ -15,6 +15,14 @@ use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use crate::bridge::LocalFn;
 use crate::error::{SERVICE_UNDECLARED, bad_argument, thrown};
 
+/// `key` is not one of `plugin`'s `secret = true` settings.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{plugin} has no secret setting {key:?}: declare it with secret = true in plugin.toml")]
+pub struct NotSecret {
+    pub plugin: String,
+    pub key: String,
+}
+
 /// What the host tells about a plugin's secret settings.
 #[derive(Clone)]
 pub struct SecretSettings {
@@ -23,7 +31,7 @@ pub struct SecretSettings {
     /// a plugin that gets no secrets). `Err` (a message) when `key` is not
     /// one of the plugin's secret settings.
     #[allow(clippy::type_complexity)]
-    pub stored: Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>,
+    pub stored: Arc<dyn Fn(&str) -> Result<Option<String>, NotSecret> + Send + Sync>,
     /// Whether secret setting `key` may go to `url` (its `hosts`).
     pub allows: Arc<dyn Fn(&str, &str) -> bool + Send + Sync>,
 }
@@ -75,7 +83,7 @@ pub fn secrets_local(settings: SecretSettings) -> LocalFn {
             };
             let key = key.to_str()?.to_string();
             match stored(&key) {
-                Err(why) => Err(bad_argument(why)),
+                Err(why) => Err(bad_argument(why.to_string())),
                 Ok(None) => Ok(Value::Nil),
                 Ok(Some(stored)) => lua
                     .create_userdata(Secret {

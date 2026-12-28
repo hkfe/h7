@@ -38,7 +38,12 @@ fn get_finds_only_its_own_set_secret_settings() {
     // Set for another plugin only: unset here.
     assert_eq!((s.stored)("cdn").unwrap(), None);
     // Not a secret setting, or not a setting at all.
-    assert!((s.stored)("plain").unwrap_err().contains("secret = true"));
+    assert!(
+        (s.stored)("plain")
+            .unwrap_err()
+            .to_string()
+            .contains("secret = true")
+    );
     assert!((s.stored)("nope").is_err());
     // No file (a dev plugin, or no home): every secret is unset.
     let none = settings_for(&manifest("weather"), None);

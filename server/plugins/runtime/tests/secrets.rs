@@ -11,7 +11,7 @@ use h7_plugins_runtime::bridge::{self, LocalFn};
 use h7_plugins_runtime::future;
 use h7_plugins_runtime::outbox::{Outbox, Outgoing};
 use h7_plugins_runtime::rt::{Budgets, Entry, Vm, VmConfig};
-use h7_plugins_runtime::secrets::{SecretSettings, net_local, secrets_local};
+use h7_plugins_runtime::secrets::{NotSecret, SecretSettings, net_local, secrets_local};
 use h7_services_api::pb::net as n;
 use prost::Message;
 
@@ -22,7 +22,10 @@ fn settings() -> SecretSettings {
         stored: Arc::new(|key: &str| match key {
             "token" => Ok(Some("token".to_string())),
             "unset" => Ok(None),
-            other => Err(format!("no secret setting {other:?}")),
+            other => Err(NotSecret {
+                plugin: "p".into(),
+                key: other.into(),
+            }),
         }),
         allows: Arc::new(|key: &str, url: &str| {
             key == "token" && url.starts_with("https://api.example.com/")

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use h7_plugins_runtime::secrets::SecretSettings;
+use h7_plugins_runtime::secrets::{NotSecret, SecretSettings};
 
 use crate::manifest::Manifest;
 use crate::manifest::hosts::{host_covered, normalize_host};
@@ -49,11 +49,12 @@ pub fn settings_for(m: &Manifest, file: Option<PathBuf>) -> SecretSettings {
         }
     };
     let find_stored = find.clone();
-    let stored = move |key: &str| -> Result<Option<String>, String> {
+    let stored = move |key: &str| -> Result<Option<String>, NotSecret> {
         let Some(s) = find_stored(key) else {
-            return Err(format!(
-                "{plugin} has no secret setting {key:?}: declare it with secret = true in plugin.toml"
-            ));
+            return Err(NotSecret {
+                plugin: plugin.clone(),
+                key: key.to_string(),
+            });
         };
         let Some(file) = &file else {
             return Ok(None);
