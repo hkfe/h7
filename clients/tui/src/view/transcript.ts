@@ -18,7 +18,7 @@
 //
 //  • Done. hello.py reads a name.
 
-import type { Event } from "../protocol"
+import type { Event } from "../model"
 import { markdownLines } from "./markdown"
 import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "./text"
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"

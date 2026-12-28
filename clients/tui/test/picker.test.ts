@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import type { Chat, PickOption } from "../src/protocol"
+import type { Chat, PickOption } from "../src/model"
 import { Picker, ago, chatPicker } from "../src/state/picker"
 import { Questions } from "../src/state/questions"
 import { box } from "../src/ui/box"
