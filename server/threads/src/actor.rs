@@ -266,6 +266,11 @@ pub struct ThreadActor {
     /// `Fork` letter sent to it (memory only: a restart drops them and
     /// the caller's call times out).
     pub(crate) forks: BTreeMap<MsgId, crate::calls::PendingFork>,
+    /// A setting the running session takes only at launch (an effort on
+    /// Claude, a mode a backend cannot switch live) changed: the next
+    /// message restarts the session, resuming it, before it is sent (as
+    /// 0.5 did). Memory only: after a restart no session runs.
+    pub(crate) relaunch: bool,
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
@@ -318,6 +323,7 @@ impl ThreadActor {
             reported: false,
             turn_done: None,
             forks: BTreeMap::new(),
+            relaunch: false,
         }
     }
 
@@ -481,13 +487,11 @@ impl ThreadActor {
         {
             self.warm = None;
         }
-        let (start, fresh) = match (&self.warm, &self.state.session_id) {
+        let (mut start, fresh) = match (&self.warm, &self.state.session_id) {
             (Some(w), _) => (w.resume_start(), false),
             (None, Some(id)) => {
                 let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
                 s.resume = Some(id.clone());
-                s.model = self.state.model.clone().or(created.model.clone());
-                s.mode = created.mode.clone();
                 (s, false)
             }
             // A fork's first heat forks the session it was made from.
@@ -495,17 +499,22 @@ impl ThreadActor {
                 let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
                 s.resume = created.fork_session.clone();
                 s.fork = true;
-                s.model = created.model.clone();
-                s.mode = created.mode.clone();
                 (s, false)
             }
-            (None, None) => {
-                let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
-                s.model = created.model.clone();
-                s.mode = created.mode.clone();
-                (s, true)
-            }
+            (None, None) => (
+                SessionStart::new(created.backend.clone(), created.cwd.clone()),
+                true,
+            ),
         };
+        // The log's model, mode and effort win over the warm state's: a
+        // change made while the thread was not running is only there.
+        if let Some(model) = self.state.model.clone().or(created.model.clone()) {
+            start.model = Some(model);
+        }
+        if let Some(mode) = self.state.mode.clone().or(created.mode.clone()) {
+            start.mode = Some(mode);
+        }
+        start.effort = self.state.effort.clone();
         let (tx, rx) = mpsc::channel(TAP_CAPACITY);
         // A clone: a failed heat must not lose the warm state.
         let req = HeatRequest {
@@ -730,6 +739,7 @@ impl ThreadActor {
                 what,
             }));
         }
+        self.relaunch_now(ctx).await?;
         if let Err(e) = self.heat(ctx).await {
             return Ok(ThreadReply::failed(&e));
         }
@@ -757,6 +767,28 @@ impl ThreadActor {
             busy: true,
         });
         Ok(ThreadReply::Accepted)
+    }
+
+    /// A setting the session takes only at launch changed: between turns,
+    /// stop it (its warm state kept) so the next heat resumes the same
+    /// chat with the setting. Not while a turn or a mirrored subagent
+    /// runs: stopping would kill it; the change waits for the next
+    /// message after they end.
+    async fn relaunch_now(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        if !self.relaunch || self.hot.is_none() {
+            self.relaunch = false;
+            return Ok(());
+        }
+        let subagents = self
+            .state
+            .children
+            .values()
+            .any(|c| c.mirrored && c.done.is_none());
+        if self.state.turn_open || subagents {
+            return Ok(());
+        }
+        self.relaunch = false;
+        self.cool(ctx, "setting").await
     }
 
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to

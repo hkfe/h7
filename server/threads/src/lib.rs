@@ -23,6 +23,7 @@ pub mod limits;
 pub mod msg;
 pub mod pool;
 pub mod session;
+pub mod settings;
 pub mod signals;
 pub mod spawnq;
 pub mod state;

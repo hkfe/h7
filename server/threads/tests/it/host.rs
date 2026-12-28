@@ -553,6 +553,7 @@ fn the_thread_reads_the_kinds_plan_6b_writes() {
         m::AGENT_PROGRESS,
         m::AGENT_USAGE,
         m::USER_MESSAGE,
+        m::MODE_CHANGED,
     ];
     assert_eq!(backend::ALL, theirs);
 }

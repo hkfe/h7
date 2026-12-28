@@ -1,7 +1,9 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
-//! at its own address over the wire: `rename`, `pin` and `fork`. The
-//! Warden has checked each call's tool (`thread:edit`, `thread:fork`)
-//! before it gets here. Prompt replies keep their own path (`approve.rs`).
+//! at its own address over the wire: `rename`, `pin`, `fork`, and the
+//! settings `set_model`, `set_mode` and `set_effort` (`settings.rs`). The
+//! Warden has checked each call's tool (`thread:edit`, `thread:fork`,
+//! `thread:control`) before it gets here. Prompt replies keep their own
+//! path (`approve.rs`).
 
 use h7_kernel::{ActorFault, Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
@@ -18,7 +20,14 @@ use crate::msg::{CreateThread, ForkOf, ThreadKind, ThreadMsg, ThreadReply};
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 3] = ["rename", "pin", "fork"];
+const SERVED: [&str; 6] = [
+    "rename",
+    "pin",
+    "fork",
+    "set_model",
+    "set_mode",
+    "set_effort",
+];
 
 /// A fork waiting for the new thread's answer.
 pub struct PendingFork {
@@ -55,7 +64,7 @@ pub fn clean_title(text: &str) -> String {
         .collect()
 }
 
-fn ok(reply: Vec<u8>) -> Option<Body> {
+pub(crate) fn ok(reply: Vec<u8>) -> Option<Body> {
     Some(Body::wire(
         pb::common::Reply {
             result: Some(pb::common::reply::Result::Ok(reply)),
@@ -65,7 +74,7 @@ fn ok(reply: Vec<u8>) -> Option<Body> {
     ))
 }
 
-fn failed(e: rt::ServiceError) -> Option<Body> {
+pub(crate) fn failed(e: rt::ServiceError) -> Option<Body> {
     Some(Body::wire(
         pb::common::Reply {
             result: Some(pb::common::reply::Result::Error(e.into())),
@@ -92,7 +101,7 @@ impl ThreadActor {
         }))
     }
 
-    fn not_created(&self) -> Option<Body> {
+    pub(crate) fn not_created(&self) -> Option<Body> {
         failed(coded(&ThreadError::NotCreated {
             addr: self.me.clone(),
         }))
@@ -122,6 +131,18 @@ impl ThreadActor {
             },
             "fork" => match pb::thread::ForkRequest::decode(args) {
                 Ok(req) => Ok(self.fork(ctx, letter, req)),
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_model" => match pb::thread::SetModelRequest::decode(args) {
+                Ok(req) => self.set_model(ctx, letter.id, &req.model).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_mode" => match pb::thread::SetModeRequest::decode(args) {
+                Ok(req) => self.set_mode(ctx, letter.id, &req.mode).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_effort" => match pb::thread::SetEffortRequest::decode(args) {
+                Ok(req) => self.set_effort(ctx, letter.id, &req.effort).await,
                 Err(e) => Ok(bad_request(e)),
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),
@@ -223,7 +244,7 @@ impl ThreadActor {
             title,
             backend: created.backend.clone(),
             model: self.state.model.clone().or(created.model.clone()),
-            mode: created.mode.clone(),
+            mode: self.state.mode.clone().or(created.mode.clone()),
             cwd: created.cwd.clone(),
             background: false,
             mirrored: false,

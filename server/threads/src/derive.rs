@@ -22,13 +22,15 @@ use crate::msg::ThreadKind;
 /// 3: `thread.renamed` sets the title, `thread.pinned` sets `pinned`.
 /// 4: a Thread's context and cost (`context_tokens`, `context_window`,
 /// `cost_micro_usd`) from its turn ends.
-pub const RULES: u32 = 4;
+/// 5: a Thread's `mode` and `effort` (`thread.mode_changed`,
+/// `thread.effort_changed`, and the mode it was created with).
+pub const RULES: u32 = 5;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them.
-pub const THREAD_KINDS: [&str; 37] = [
+pub const THREAD_KINDS: [&str; 40] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -38,6 +40,7 @@ pub const THREAD_KINDS: [&str; 37] = [
     thread::CHILD_SPAWNED,
     thread::CHILD_DONE,
     thread::IMAGES,
+    thread::EFFORT_CHANGED,
     backend::SESSION_STARTED,
     backend::TURN_STARTED,
     backend::TURN_ENDED,
@@ -52,6 +55,7 @@ pub const THREAD_KINDS: [&str; 37] = [
     backend::AGENT_ENDED,
     backend::AGENT_PROGRESS,
     backend::AGENT_USAGE,
+    backend::MODE_CHANGED,
     stored::SESSION_STARTED,
     stored::TURN_STARTED,
     stored::TURN_ENDED,
@@ -66,6 +70,7 @@ pub const THREAD_KINDS: [&str; 37] = [
     stored::AGENT_ENDED,
     stored::AGENT_PROGRESS,
     stored::AGENT_USAGE,
+    stored::MODE_CHANGED,
 ];
 
 const LIMITS_KINDS: [&str; 1] = [limits::CHANGED];
@@ -153,6 +158,12 @@ impl ThreadDeriver {
             Fact::ModelChanged { model } => {
                 if has_model(me) {
                     tx.set(me, "model", model);
+                }
+            }
+            // Only a Thread node has `mode` (tree.toml).
+            Fact::ModeChanged { mode } => {
+                if is_thread {
+                    tx.set(me, "mode", mode);
                 }
             }
             Fact::AgentStarted {
@@ -247,6 +258,22 @@ impl Deriver for ThreadDeriver {
                 }
                 if let Some(model) = e.model.filter(|_| has_model(me)) {
                     tx.set(me, "model", model);
+                }
+                if let Some(mode) = e.mode.filter(|m| is_thread && !m.is_empty()) {
+                    tx.set(me, "mode", mode);
+                }
+            }
+            thread::EFFORT_CHANGED => {
+                let e = pb::thread::EffortChangedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has `effort`; empty is the default.
+                if is_thread {
+                    let effort = if e.effort.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Str(e.effort)
+                    };
+                    tx.set(me, "effort", effort);
+                    tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
             }
             thread::TITLED => {

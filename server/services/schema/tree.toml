@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.1.0"
+version = "1.2.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -83,6 +83,10 @@ pinned = { n = 11, type = "bool?", visibility = "replicated" }
 context_tokens = { n = 12, type = "u64?", visibility = "replicated" }
 context_window = { n = 13, type = "u64?", visibility = "replicated" }
 cost_micro_usd = { n = 14, type = "u64?", visibility = "replicated", coalesce = true }
+# The mode and the reasoning effort the thread runs with (thread.mode_changed,
+# thread.effort_changed). Unset effort means the backend's default.
+mode = { n = 15, type = "string?", visibility = "replicated" }
+effort = { n = 16, type = "string?", visibility = "replicated" }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."

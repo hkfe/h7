@@ -365,6 +365,10 @@ impl SessionHost for BackendHost {
             .is_some_and(|f| f.manifest().capabilities.fork)
     }
 
+    fn manifest(&self, backend: &str) -> Option<BackendManifest> {
+        self.factories.get(backend).map(|f| f.manifest().clone())
+    }
+
     fn heat(
         &self,
         req: HeatRequest,

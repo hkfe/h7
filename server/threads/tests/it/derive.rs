@@ -404,6 +404,30 @@ fn a_rename_sets_the_title_and_a_pin_sets_pinned_on_a_thread_only() {
 }
 
 #[test]
+fn a_mode_and_an_effort_set_a_thread_only_and_a_default_effort_unsets_it() {
+    let d = ThreadDeriver::new(Arc::new(h7_threads::facts::SchemaFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let ag = a("h7://you/laptop/thread/1/agent/2");
+    let at = "h7://you/laptop/thread/1";
+    let mode = pb::thread::ModeChangedEvent {
+        mode: "plan".into(),
+    }
+    .encode_to_vec();
+    let m = run(&d, &t, backend::stored::MODE_CHANGED, mode.clone());
+    assert_eq!(get(&m, at, "mode"), Some(&Value::from("plan")));
+    let effort = |e: &str| pb::thread::EffortChangedEvent { effort: e.into() }.encode_to_vec();
+    let m = run(&d, &t, thread::EFFORT_CHANGED, effort("high"));
+    assert_eq!(get(&m, at, "effort"), Some(&Value::from("high")));
+    let m = run(&d, &t, thread::EFFORT_CHANGED, effort(""));
+    assert_eq!(get(&m, at, "effort"), Some(&Value::Null));
+    // tree.toml gives only a Thread node `mode` and `effort`.
+    let sub = "h7://you/laptop/thread/1/agent/2";
+    let m = run(&d, &ag, backend::stored::MODE_CHANGED, mode);
+    assert_eq!(get(&m, sub, "mode"), None);
+    assert!(run(&d, &ag, thread::EFFORT_CHANGED, effort("high")).is_empty());
+}
+
+#[test]
 fn the_set_is_ordered_and_covers_every_kind_once() {
     let ds = derivers(Arc::new(JsonFacts));
     assert_eq!(ds.len(), 2);
