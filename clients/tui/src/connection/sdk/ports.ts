@@ -8,7 +8,7 @@
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, type H7Client, serviceAddress } from "@h7/client"
+import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
@@ -222,8 +222,18 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     interrupt: async (address) => {
       await thread(address).interrupt({})
     },
-    // 0.6 queues sends on the server and has no edit or move.
-    queue: unbound("editing the send queue"),
+    // thread.queue_*: each names the rev this window saw. A whole message
+    // is in the tree (Thread.queued), so SdkServer answers `get` itself.
+    queue: async (address, item, rev, op) => {
+      const th = thread(address)
+      const at = { id: item, rev: BigInt(rev) }
+      if (op.kind === "edit") await th.queueEdit({ ...at, text: op.text })
+      else if (op.kind === "withdraw") await th.queueWithdraw(at)
+      else if (op.kind === "move") await th.queueMove({ ...at, to: op.to })
+      else if (op.kind === "send_now") await th.queueSendNow(at)
+      else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
+      return {}
+    },
     control: async (address, what, value) => {
       const th = thread(address)
       if (what === "model") await th.setModel({ model: value })
@@ -237,6 +247,10 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     set: async (id, value) => {
       await catalog.set({ id, value })
     },
+    rename: (address, title) => renameThread(t, address, title),
+    pin: (address, pinned) => pinThread(t, address, pinned),
+    fork: (address, title) => forkThread(t, address, title ? { title } : {}),
+    clearNotice: (address) => clearNotice(t, address),
     runCommand: async (req) => {
       try {
         const ran = await commands.run({

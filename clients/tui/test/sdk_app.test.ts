@@ -103,6 +103,17 @@ test("prompt: choosing a pick sends one answer_prompt with that choice", async (
   expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
 })
 
+test("prompt: a default plugin's first-use consent shows as a pick and allow is one answer_prompt", async () => {
+  w = await sdkWorld()
+  const p = "h7://you/laptop/svc/plugins/prompt/consent-1"
+  w.gw.set(p, "Prompt", "status", "open")
+  w.gw.set(p, "Prompt", "question", "dispatch, a default plugin, asks for your permission. It may run commands on your machine.")
+  w.gw.set(p, "Prompt", "choices", ["allow", "deny"])
+  await untilApp(w.app, () => w!.app.picker?.kind === "pick" && w!.app.picker.uiId === p)
+  await choose(w)
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "allow"]])
+})
+
 test("prompt: a lost answer shows the server's message and next step once, and the pick closes", async () => {
   w = await sdkWorld()
   const p = await openPrompt(w)
@@ -358,6 +369,31 @@ test("limits waits: the window keeps what waits on the server's Limits nodes", a
   await waitFor(() => w!.app.serverWaits === 3, "3 waiting")
   w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 0n)
   await waitFor(() => w!.app.serverWaits === 0, "none waiting")
+})
+
+test("rename: the action puts /rename and the title in the input, and Enter is thread.rename", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.rename_thread")
+  expect(w.app.composer.text()).toStartWith("/rename ")
+  w.app.composer.clear()
+  type(w.app, "/rename the new name")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes(`rename ${T1} the new name`), "the rename")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("pin and fork: the actions are thread.pin and thread.fork on the open thread", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.pin_thread")
+  await waitFor(() => w!.calls.includes(`pin ${T1} true`), "the pin")
+  w.app.runAction("ui.fork_thread")
+  await waitFor(() => w!.calls.includes(`fork ${T1}`), "the fork")
+})
+
+test("clear notice: with nothing the server can clear, the action says so", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.clear_notice")
+  await waitFor(() => w!.app.toast?.text.includes("No notice") === true, "the toast")
 })
 
 test("update: the server node's update_ready is the status line's ready update, and h7 update sets it", async () => {

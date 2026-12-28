@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{EventBody, codes};
+use crate::{EventBody, ModeSpec, codes};
 
 /// One model a provider offers.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -97,6 +97,55 @@ pub fn effort_option(choices: Vec<OptionChoice>, default: Option<String>) -> Opt
         choices,
         default,
     })
+}
+
+/// The id of the mode option, the same for every provider.
+pub const MODE: &str = "mode";
+
+/// The mode option of a backend whose provider reports no modes of its
+/// own (Claude Code, Codex): its manifest's modes, in order, without
+/// those marked `bypass` (they need the person's consent, which no client
+/// asks for). `default` is the mode named `default`, if any. `None` when
+/// no mode is left, so no backend guesses one.
+pub fn mode_option(modes: &[ModeSpec]) -> Option<ModelOption> {
+    let choices: Vec<OptionChoice> = modes
+        .iter()
+        .filter(|m| !m.bypass)
+        .map(|m| OptionChoice {
+            value: m.id.clone(),
+            label: m.name.clone(),
+            help: m.description.clone(),
+        })
+        .collect();
+    let default = choices
+        .iter()
+        .find(|c| c.value == "default")
+        .map(|c| c.value.clone());
+    (!choices.is_empty()).then(|| ModelOption {
+        id: MODE.into(),
+        label: "Mode".into(),
+        help: "What the agent may do without asking.".into(),
+        kind: OptionKind::Choice,
+        choices,
+        default,
+    })
+}
+
+/// `models` with `option` added to each model that has no option of its
+/// id (a provider's own report wins).
+pub fn with_option(models: Vec<ProviderModel>, option: Option<ModelOption>) -> Vec<ProviderModel> {
+    let Some(option) = option else {
+        return models;
+    };
+    models
+        .into_iter()
+        .map(|mut m| {
+            if !m.options.iter().any(|o| o.id == option.id) {
+                m.options.push(option.clone());
+            }
+            m
+        })
+        .collect()
 }
 
 /// A slash command the provider offers.
