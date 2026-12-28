@@ -358,11 +358,11 @@ fn a_refused_tree_names_the_node_and_field_and_keeps_the_last_good_one() {
             "bytes of text",
         ),
         (
-            format!(r#"UI.Grid({{ Cells = Many({}, function() return "#" end) }})"#, grid + 1),
+            format!(r##"UI.Grid({{ Cells = Many({}, function() return "#" end) }})"##, grid + 1),
             "rows",
         ),
         (
-            format!(r#"UI.Grid({{ Cells = {{ string.rep("#", {}) }} }})"#, grid + 1),
+            format!(r##"UI.Grid({{ Cells = {{ string.rep("#", {}) }} }})"##, grid + 1),
             "Cells[1]",
         ),
     ];
