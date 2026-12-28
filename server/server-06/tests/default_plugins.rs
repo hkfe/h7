@@ -53,13 +53,11 @@ const HELD: &[(&str, &str)] = &[
         "groups",
         "needs a workspace for plugins; grouping is in the clients' threads list",
     ),
-    ("manager", "not ported yet"),
     (
         "models",
         "model, effort and mode are catalog Options on 0.6",
     ),
     ("motion", "animation timings are client-local on 0.6"),
-    ("notifications", "not ported yet"),
     ("saver", "a full-window screen is client-local on 0.6"),
     ("status", "the status line is the clients' own on 0.6"),
     ("themes", "palettes are client-local on 0.6"),
@@ -67,7 +65,6 @@ const HELD: &[(&str, &str)] = &[
         "thinking",
         "needs transcript decorations, thread events and helper completions",
     ),
-    ("usage", "not ported yet"),
     ("working", "the working line is client-local on 0.6"),
     ("worktrees", "needs a workspace for plugins"),
 ];
