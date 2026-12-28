@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.3.0"
+version = "1.4.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -62,7 +62,7 @@ fields = { id = { n = 1, type = "string" } }
 doc = "A thread."
 path = "thread/{id}"
 visibility = "replicated"
-children = ["Agent", "Workflow", "Prompt", "Notice"]
+children = ["Agent", "Workflow", "Prompt", "Notice", "Context"]
 
 [nodes.Thread.props]
 title = { n = 1, type = "string", visibility = "replicated" }
@@ -90,6 +90,17 @@ cwd = { n = 15, type = "string?", visibility = "replicated" }
 # thread.effort_changed). Unset effort means the backend's default.
 mode = { n = 16, type = "string?", visibility = "replicated" }
 effort = { n = 17, type = "string?", visibility = "replicated" }
+
+[nodes.Context]
+doc = "A context chip the thread's next message takes (thread.attach_context)."
+path = "context/{id}"
+visibility = "replicated"
+
+[nodes.Context.props]
+title = { n = 1, type = "string", visibility = "replicated" }
+# text, diff or log: how a client's pager shows the body.
+kind = { n = 2, type = "string", visibility = "replicated" }
+body = { n = 3, type = "string", visibility = "replicated" }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."

@@ -17,7 +17,11 @@ pub mod thread {
     pub const EFFORT_CHANGED: &str = "thread.effort_changed";
     /// The thread moved to another backend (`swap_backend`).
     pub const BACKEND_SWAPPED: &str = "thread.backend_swapped";
-    pub const ALL: [&str; 11] = [
+    /// A context chip was added (`attach_context`).
+    pub const CONTEXT_ATTACHED: &str = "thread.context_attached";
+    /// A context chip was removed or sent.
+    pub const CONTEXT_REMOVED: &str = "thread.context_removed";
+    pub const ALL: [&str; 13] = [
         CREATED,
         TITLED,
         TIER,
@@ -29,6 +33,8 @@ pub mod thread {
         PINNED,
         EFFORT_CHANGED,
         BACKEND_SWAPPED,
+        CONTEXT_ATTACHED,
+        CONTEXT_REMOVED,
     ];
 }
 

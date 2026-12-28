@@ -1,7 +1,8 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
 //! at its own address over the wire: `rename`, `pin`, `fork`, and the
 //! settings `set_model`, `set_mode`, `set_effort` and `swap_backend`
-//! (`settings.rs`). The Warden has checked each call's tool
+//! (`settings.rs`), and the context chips `attach_context` and
+//! `remove_context` (`context.rs`). The Warden has checked each call's tool
 //! (`thread:edit`, `thread:fork`, `thread:control`) before it gets here.
 //! Prompt replies keep their own path (`approve.rs`).
 
@@ -20,7 +21,7 @@ use crate::msg::{CreateThread, ForkOf, ThreadKind, ThreadMsg, ThreadReply};
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 7] = [
+const SERVED: [&str; 9] = [
     "rename",
     "pin",
     "fork",
@@ -28,6 +29,8 @@ const SERVED: [&str; 7] = [
     "set_mode",
     "set_effort",
     "swap_backend",
+    "attach_context",
+    "remove_context",
 ];
 
 /// A fork waiting for the new thread's answer.
@@ -148,6 +151,14 @@ impl ThreadActor {
             },
             "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
                 Ok(req) => self.swap_backend(ctx, letter.id, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "attach_context" => match pb::thread::AttachContextRequest::decode(args) {
+                Ok(req) => self.attach_context(ctx, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "remove_context" => match pb::thread::RemoveContextRequest::decode(args) {
+                Ok(req) => self.remove_context(ctx, &req.id).await,
                 Err(e) => Ok(bad_request(e)),
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),

@@ -218,6 +218,7 @@
 "node:plugins.Panel" = "gap: the desktop renderer is not built yet"
 "node:plugins.Plugin" = "gap: not triaged yet"
 "node:tree.Agent" = "gap: not triaged yet"
+"node:tree.Context" = "gap: not triaged yet"
 "node:tree.Limits" = "gap: not triaged yet"
 "node:tree.Notice" = "gap: not triaged yet"
 "node:tree.Presence" = "gap: not triaged yet"

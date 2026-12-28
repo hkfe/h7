@@ -22,7 +22,7 @@ use h7_threads::state::ThreadState;
 use prost::Message;
 use support::{Rig, a, create, rig};
 
-fn call(method: &str, args: Vec<u8>) -> Body {
+pub(crate) fn call(method: &str, args: Vec<u8>) -> Body {
     Body::wire(
         pb::common::Call {
             target: Some(pb::common::call::Target::Method(method.into())),
@@ -57,7 +57,7 @@ async fn set(r: &mut Rig, t: &Address, what: &str, value: &str) -> Result<(), St
     }
 }
 
-async fn created_on(r: &mut Rig, t: &Address, backend: &str) {
+pub(crate) async fn created_on(r: &mut Rig, t: &Address, backend: &str) {
     let ThreadMsg::Create(mut c) = create("x") else {
         panic!("a create")
     };
@@ -69,7 +69,7 @@ async fn created_on(r: &mut Rig, t: &Address, backend: &str) {
 }
 
 /// Sends one message and waits for its turn to end.
-async fn turn(r: &mut Rig, t: &Address, text: &str) {
+pub(crate) async fn turn(r: &mut Rig, t: &Address, text: &str) {
     let ended = |r: &Rig| {
         r.tiers
             .0
@@ -89,7 +89,7 @@ async fn turn(r: &mut Rig, t: &Address, text: &str) {
     r.until("the turn to end", || ended(r) > before).await;
 }
 
-async fn state(r: &Rig, t: &Address) -> ThreadState {
+pub(crate) async fn state(r: &Rig, t: &Address) -> ThreadState {
     let mut s = ThreadState::new(t);
     let got = r
         .store

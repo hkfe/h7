@@ -69,7 +69,7 @@ pub fn efforts(manifest: &BackendManifest) -> Vec<String> {
 impl ThreadActor {
     /// The thread's creation, or the answer for a thread that cannot
     /// change its settings: not created, or a mirrored subagent.
-    fn settable(&self) -> Result<Created, Option<Body>> {
+    pub(crate) fn settable(&self) -> Result<Created, Option<Body>> {
         let Some(created) = self.state.created.clone() else {
             return Err(self.not_created());
         };

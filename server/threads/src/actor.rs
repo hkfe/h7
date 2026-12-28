@@ -749,9 +749,11 @@ impl ThreadActor {
             }));
         }
         self.relaunch_now(ctx).await?;
+        // The chips go before the text; they go once the session has it.
+        let (chips, text) = self.take_chips(&say.text);
+        let mut say = Say { text, ..say };
         // The first message to a backend the thread moved to carries the
         // conversation so far.
-        let mut say = say;
         if self.state.handoff
             && self.state.session_id.is_none()
             && let Some(handoff) = self.handoff_text().await?
@@ -780,6 +782,7 @@ impl ThreadActor {
             };
             return Ok(ThreadReply::failed(&err));
         }
+        self.chips_sent(ctx, &chips).await?;
         self.deps.tiers.tier(TierEvent::Busy {
             thread: self.me.clone(),
             busy: true,

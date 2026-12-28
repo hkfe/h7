@@ -127,6 +127,12 @@ pub struct ThreadState {
     /// (the handoff). Cleared when the new session starts.
     #[serde(default)]
     pub handoff: bool,
+    /// The context chips the next message takes, oldest first.
+    #[serde(default)]
+    pub chips: Vec<crate::context::Chip>,
+    /// The highest chip id given so far.
+    #[serde(default)]
+    pub chip_seq: u64,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -255,6 +261,12 @@ impl ThreadState {
             thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
                 .map(|e| self.swapped(e))
                 .is_ok(),
+            thread::CONTEXT_ATTACHED => pb::thread::ContextAttachedEvent::decode(payload)
+                .map(|e| self.chip_attached(e))
+                .is_ok(),
+            thread::CONTEXT_REMOVED => pb::thread::ContextRemovedEvent::decode(payload)
+                .map(|e| self.chips.retain(|c| c.id != e.id))
+                .is_ok(),
             thread::EFFORT_CHANGED => pb::thread::EffortChangedEvent::decode(payload)
                 .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
                 .is_ok(),
@@ -367,6 +379,16 @@ impl ThreadState {
     /// A swap: `created` now names the backend the thread runs on, with
     /// the swap's model and mode (what every later start reads), and the
     /// old backend's session is gone. The effort goes back to default.
+    fn chip_attached(&mut self, e: pb::thread::ContextAttachedEvent) {
+        let Some(chip) = e.chip else { return };
+        if let Ok(n) = chip.id.parse::<u64>() {
+            self.chip_seq = self.chip_seq.max(n);
+        }
+        if !self.chips.iter().any(|c| c.id == chip.id) {
+            self.chips.push(chip.into());
+        }
+    }
+
     fn swapped(&mut self, e: pb::thread::BackendSwappedEvent) {
         if let Some(c) = &mut self.created {
             c.backend = e.backend;
