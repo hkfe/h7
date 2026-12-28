@@ -217,6 +217,39 @@ pub fn command(spec: &LaunchSpec, vault: &Vault) -> Result<tokio::process::Comma
     Ok(cmd)
 }
 
+/// What `program --help` prints (stdout, then stderr), run in `cwd` with
+/// `env`; `None` when it cannot start, fails to finish, or takes longer
+/// than `timeout` (then its whole process tree is stopped).
+pub async fn help_text(
+    program: &Path,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+    timeout: Duration,
+) -> Option<String> {
+    let path = effective_path(env);
+    let resolved = resolve_program(program, path.as_deref(), cfg!(windows)).ok()?;
+    // A path is resolved as it is: a missing file stops here, unstarted.
+    if !resolved.is_file() {
+        return None;
+    }
+    let mut cmd = base(&resolved, &["--help".to_owned()], env);
+    cmd.current_dir(cwd).stdin(Stdio::null());
+    let child = cmd.spawn().ok()?;
+    let tree = ProcessTree::of(&child);
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(out)) => Some(format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            tree.kill();
+            None
+        }
+    }
+}
+
 /// A started backend process and its pipes. Never formatted (no `Debug`).
 pub struct Spawned {
     pub child: Child,

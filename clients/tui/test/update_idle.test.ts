@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -12,14 +12,15 @@ import { H7Error } from "@h7/client"
 import { MockServer } from "../mock/server"
 import { type Request, ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
-import { nodeFile, prepareClient } from "../src/connection/sdk/identity"
+import { prepareClient } from "../src/connection/sdk/identity"
 import { NOT_RUNNING } from "../src/connection/stop"
-import type { SessionInfo } from "../src/protocol"
+import type { SessionInfo } from "../src/model"
 import { App } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { busyLines, type IdleServer, stopWhenIdle, waitIdleAndStop } from "../src/update"
 import { plain } from "../src/view/text"
 import { demo, waitFor } from "./helpers"
+import { writeHome06 } from "./sdk_fakes"
 
 const thread = (over: Partial<SessionInfo>): SessionInfo => ({
   session_id: "s1",
@@ -120,7 +121,7 @@ test("a window says an update is ready while h7 update waits, and stops saying i
 /** A home with node.toml and a paired tui-1 key, so stopWhenIdle links to it. */
 async function home06(): Promise<string> {
   const h = mkdtempSync(join(tmpdir(), "h7-idle-"))
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h)
   await prepareClient(h, "tui-1", async () => {})
   return h
 }
@@ -151,20 +152,35 @@ function fakeIdle(threads: SessionInfo[][], stop: unknown | "closed" = "closed")
 test("h7 stop --when-idle on 0.6: waits for the busy thread, then stops; the link closing is the stop", async () => {
   const h = await home06()
   const link = fakeIdle([[thread({ busy: true })], [thread({})]])
-  const out = await stopWhenIdle(h, "0.6.1", { env: {}, connect: async () => link, sleep: async () => {}, say: () => {} })
+  const out = await stopWhenIdle(h, "0.6.1", { env: {}, pair: async () => {}, connect: async () => link, sleep: async () => {}, say: () => {} })
   expect(out).toEqual({ code: 0, text: "" })
   expect(link.asked).toEqual(["server.update_ready", "sessions.list", "sessions.list", "server.stop"])
   expect(link.closed).toBe(true)
 })
 
+test("h7 stop --when-idle on 0.6: a thread that got busy as it stopped keeps the server running, and the wait goes on", async () => {
+  const h = await home06()
+  const link = fakeIdle([[thread({})]])
+  let tries = 0
+  const stopIfIdle = async () => {
+    link.asked.push("stop if idle")
+    // The first time a turn started after the look; the second the link closes as the server stops.
+    if (tries++ === 0) throw new ServerError("unavailable", "the server keeps running: a: a turn is running", false, undefined, { code: "h7/command_threads_busy" })
+    throw toServerError(H7Error.sdk("h7/sdk_closed", "the link closed"))
+  }
+  const out = await stopWhenIdle(h, undefined, { env: {}, pair: async () => {}, connect: async () => ({ ...link, stopIfIdle }), sleep: async () => {}, say: () => {} })
+  expect(out).toEqual({ code: 0, text: "" })
+  expect(link.asked).toEqual(["sessions.list", "stop if idle", "sessions.list", "stop if idle"])
+})
+
 test("h7 stop --when-idle on 0.6: a server that does not stop fails, and a link that goes is done", async () => {
   const h = await home06()
   const refused = fakeIdle([[thread({})]], new ServerError("unavailable", "stopping the server is not in H7 0.6.0"))
-  const out = await stopWhenIdle(h, undefined, { env: {}, connect: async () => refused, sleep: async () => {}, say: () => {} })
+  const out = await stopWhenIdle(h, undefined, { env: {}, pair: async () => {}, connect: async () => refused, sleep: async () => {}, say: () => {} })
   expect(out.code).toBe(1)
   expect(out.text).toStartWith("h7: h7-server did not stop:")
   const going = fakeIdle([[thread({ busy: true })]])
-  const gone = await stopWhenIdle(h, undefined, { env: {}, connect: async () => going, sleep: async () => going.go(), say: () => {} })
+  const gone = await stopWhenIdle(h, undefined, { env: {}, pair: async () => {}, connect: async () => going, sleep: async () => going.go(), say: () => {} })
   expect(gone).toEqual({ code: 0, text: "" })
   expect(going.asked).not.toContain("server.stop")
 })

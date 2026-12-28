@@ -9,13 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use h7_backend_contract::{EventBody, ProviderCommand, ProviderModel};
+use h7_backend_contract::{EventBody, ProviderCommand, ProviderModel, mode_option, with_option};
 use h7_backend_runtime::{SessionEvent, SessionStart};
 use h7_backend_services::offers::{provider_down, provider_set};
 use h7_svc_catalog::Catalog;
 use h7_threads::ThreadError;
 use h7_threads::host::EngineFactory;
 use tokio::task::JoinHandle;
+
+use crate::backend_switch::Switches;
 use tokio::time::Instant;
 
 /// How long a backend may take, from its start, to list its models.
@@ -113,6 +115,8 @@ pub async fn offer(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, c
             if models.is_empty() {
                 tracing::warn!(backend = %id, "the backend listed no models");
             }
+            // Modes from the manifest where the provider reports none.
+            let models = with_option(models, mode_option(&manifest.modes));
             provider_set(id, label, order, models, commands)
         }
         Probed::Down(why) => {
@@ -125,6 +129,17 @@ pub async fn offer(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, c
     }
 }
 
+/// Offers a backend `config.toml` leaves off: disabled, with how to turn
+/// it on, and never started (0.5 listed it the same way).
+pub async fn offer_off(catalog: &Catalog, factory: &dyn EngineFactory, order: u32) {
+    let manifest = factory.manifest();
+    let (id, label) = (&manifest.backend.id, &manifest.backend.name);
+    let report = provider_down(id, label, order, Switches::off_reason(id));
+    if let Err(e) = catalog.offer_provider(report).await {
+        tracing::warn!(backend = %id, "the catalog did not take the provider: {e}");
+    }
+}
+
 /// One background probe per backend, in parallel; provider order is the
 /// backends' order. The caller aborts the tasks when it stops.
 pub fn offer_all(
@@ -132,11 +147,31 @@ pub fn offer_all(
     engines: Vec<Arc<dyn EngineFactory>>,
     cwd: PathBuf,
 ) -> Vec<JoinHandle<()>> {
+    offer_switched(catalog, engines, cwd, None)
+}
+
+/// [`offer_all`], but a backend `switches` leaves off is offered disabled
+/// ([`offer_off`]) instead of probed. `None` probes every one.
+pub fn offer_switched(
+    catalog: Arc<Catalog>,
+    engines: Vec<Arc<dyn EngineFactory>>,
+    cwd: PathBuf,
+    switches: Option<Switches>,
+) -> Vec<JoinHandle<()>> {
     (0u32..)
         .zip(engines)
         .map(|(order, factory)| {
             let (catalog, cwd) = (catalog.clone(), cwd.clone());
-            tokio::spawn(async move { offer(&catalog, factory.as_ref(), order, &cwd).await })
+            let on = switches
+                .as_ref()
+                .is_none_or(|s| s.enabled(&factory.manifest().backend.id));
+            tokio::spawn(async move {
+                if on {
+                    offer(&catalog, factory.as_ref(), order, &cwd).await;
+                } else {
+                    offer_off(&catalog, factory.as_ref(), order).await;
+                }
+            })
         })
         .collect()
 }

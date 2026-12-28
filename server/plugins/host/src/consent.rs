@@ -25,6 +25,16 @@ pub struct Ask {
     pub tools: Vec<String>,
     /// The dependencies installed with it, as `name version (tier)`.
     pub dependencies: Vec<String>,
+    /// The plugins of this install that would change files in the
+    /// person's workspaces (G6); every plugin reads them. Saying install
+    /// lets them, and the lock records it until the person takes it back.
+    pub writes: Vec<String>,
+    /// The plugins of this install that would run the programs they
+    /// declare on the person's machine (`consent:exec`).
+    pub runs: Vec<String>,
+    /// The plugins of this install that would fetch from git remotes and
+    /// add worktrees (`consent:git`).
+    pub git_remotes: Vec<String>,
 }
 
 impl Ask {
@@ -42,7 +52,24 @@ impl Ask {
                 self.dependencies.join(", ")
             ));
         }
+        self.say(&mut q, &self.writes, "change files in your workspaces");
+        self.say(&mut q, &self.runs, "run commands on your machine");
+        self.say(
+            &mut q,
+            &self.git_remotes,
+            "fetch from git remotes and add worktrees",
+        );
         q
+    }
+
+    /// "It may <what>." when only the plugin asked for does, else "These
+    /// may <what>: a, b."
+    fn say(&self, q: &mut String, who: &[String], what: &str) {
+        match who {
+            [] => {}
+            [one] if *one == self.name => q.push_str(&format!(" It may {what}.")),
+            many => q.push_str(&format!(" These may {what}: {}.", many.join(", "))),
+        }
     }
 }
 

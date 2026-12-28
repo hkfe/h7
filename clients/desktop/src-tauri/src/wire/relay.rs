@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
@@ -73,14 +73,14 @@ impl Wire {
     }
 
     /// An envelope from the server: its welcome and proof are kept, to
-    /// check before the core signs.
+    /// check before the core signs; after the handshake, what it puts in
+    /// front of the user.
     fn on_server(&self, bytes: &[u8]) -> bool {
-        {
+        if let Ok(env) = pb::envelope(bytes) {
             let mut state = self.state();
-            if !state.linked
-                && let Ok(env) = pb::envelope(bytes)
-                && env.to == HANDSHAKE
-            {
+            if state.linked {
+                state.seen.asks.heard(&env, Instant::now());
+            } else if env.to == HANDSHAKE {
                 if state.welcome.is_none() {
                     state.welcome = Some(env.payload.to_vec());
                 } else if state.proof.is_none() {
@@ -113,7 +113,7 @@ impl Wire {
         if env.kind == kind::ACK && state.ours.remove(env.cause) {
             return Ok(());
         }
-        let verdict = gate::check(&self.node, &env, &state.seen);
+        let verdict = gate::check(&self.node, &env, &state.seen, Instant::now());
         let (code, said) = match verdict {
             Verdict::Pass => {
                 if let Some(thread) = gate::follows(&self.node, &env) {
@@ -623,6 +623,27 @@ mod tests {
         // Its ack of that reply goes nowhere.
         let ack = env(kind::ACK, 6, &format!("{NODE}/svc/exec"), reply.id, &[]);
         wire.on_page(ack).unwrap();
+        assert_eq!(sent(&mut rx), 0);
+    }
+
+    #[test]
+    fn an_answer_waits_for_what_the_server_put_up_a_second_ago() {
+        let temp = tempfile::tempdir().unwrap();
+        let (wire, mut rx, _) = wire(temp.path());
+        handshake(&wire);
+        assert_eq!(sent(&mut rx), 2);
+        let thread = format!("{NODE}/thread/7");
+        let mut args = Vec::new();
+        put_bytes(&mut args, 1, b"r1");
+        put_bytes(&mut args, 2, b"allow");
+        let mut approve = Vec::new();
+        put_bytes(&mut approve, 1, b"approve");
+        put_bytes(&mut approve, 2, &args);
+        let up = crate::wire::asks::tests::log(&thread, &[("thread.approval_needed", "r1")], false);
+        assert!(wire.on_server(&up));
+        // At once: too soon.
+        wire.on_page(env(kind::CALL, 4, &thread, &[], &approve))
+            .unwrap();
         assert_eq!(sent(&mut rx), 0);
     }
 

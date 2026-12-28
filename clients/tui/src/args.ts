@@ -17,10 +17,10 @@ export const USAGE = `Chat with Claude Code in a terminal UI.
 
 Usage: h7 [--resume [ID] | --continue]
        h7 stop [--when-idle]
-       h7 plugin <search|info|install|update|remove|list|reset-defaults|new|check|tools|dev|play> ...
+       h7 plugin <list|install|update|remove|reload|log|search|info> ...
        h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]
        h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
-       h7 debug [state | clients | view FILE] [filters] [--out FILE]
+       h7 debug [state | clients | view FILE | stats FILE | chrome FILE] [filters] [--out FILE]
        h7 dev [stop | status | logs | restart] [--name N] [--no-tui] [--no-watch]
 
   --resume [ID]   Continue a chat by its id; without an id, pick one

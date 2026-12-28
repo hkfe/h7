@@ -4,6 +4,8 @@ order: 1
 description: Make a plugin with a command and a status segment, test it, and run it in H7.
 ---
 
+> On H7 0.6 a plugin shows things with `UI:Mount` in a slot (`status`, `toast`, `sidebar` and more), not with `UI:Segment` or `UI:Toast`: see [Reactive UI](reactive-ui.md) and [Migrating](migrating.md) (From the 0.5 UI). This walkthrough still shows the 0.5 calls, and moves to 0.6 with the 0.6 test harness.
+
 This guide builds `turns`: a `/turns` command that says how many turns the current thread has finished, and a status segment that shows the same count. It takes about ten minutes.
 
 ## Make the folder

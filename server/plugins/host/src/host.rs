@@ -32,26 +32,30 @@ use h7_identity::Keypair;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{
-    AddrPattern, Address, AddressError, Grant, Kernel, KernelError, PatternError, Presence,
+    AddrPattern, Address, AddressError, Ctx, Grant, Kernel, KernelError, PatternError, Presence,
 };
 use h7_plugins_runtime::error::DEP_MISSING;
-use h7_plugins_runtime::faults::{LogLine, next_step};
+use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::plugins::PluginInfo;
 use h7_services_host::subscribe::Subscriptions;
 use semver::Version;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 use crate::actor::{
     Appended, Life, NEEDS_MIGRATE, Origin, PLUGIN_UNKNOWN, PluginFactory, PluginSpec, Shared,
 };
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
+use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest};
-use crate::packages::install::{InstallError, Installer};
+use crate::packages::install::{
+    EXEC, EXEC_RUN, GIT, GIT_REMOTE, InstallError, Installer, WORKSPACE, WRITE,
+};
 use crate::packages::keys::Keys;
 use crate::packages::{Source, lockfile};
+use crate::workspaces::{AskFirst, Consents, Leave, Leaves, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
 pub const MANIFEST_INVALID: Code = Code::new("h7/manifest_invalid");
@@ -103,6 +107,12 @@ pub struct PluginHostConfig {
     pub policy: RestartPolicy,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// The node's workspace book: plugins read in the person's
+    /// workspaces, and write with consent (G6).
+    pub workspaces: Arc<dyn WorkspaceFinder>,
+    /// Where the plugins' UI mounts and accents go: the state tree's
+    /// ephemeral nodes (spec 9.6).
+    pub ui: Arc<dyn crate::ui::UiSink>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -158,8 +168,13 @@ pub(crate) struct Broken {
     pub tier: &'static str,
 }
 
-/// The prompts an install waits on, by prompt id (first answer wins).
-pub(crate) type Asks = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
+/// Every plugin the host can start, eager, lazy and stopped ones (not the
+/// broken ones), with what its manifest offers the catalog, by name.
+pub type Listings = Arc<BTreeMap<String, Listing>>;
+
+/// The prompts an install or a first-use consent waits on, by prompt id
+/// (first answer wins), with the choice that means yes.
+pub(crate) type Asks = Arc<Mutex<HashMap<String, (&'static str, oneshot::Sender<bool>)>>>;
 
 pub(crate) struct HostState {
     pub kernel: Weak<Kernel>,
@@ -184,6 +199,9 @@ pub(crate) struct HostState {
     /// Lives here, not in the actor, so a prompt still settles after a
     /// `svc/plugins` restart.
     pub asks: Asks,
+    /// `svc/plugins`' context once it started: first-use prompts open in
+    /// its log (`first_use`).
+    pub svc_ctx: Mutex<Option<Ctx>>,
     /// The restarter's pending wakes: one per plugin.
     pub waking: Mutex<HashSet<String>>,
     /// Held by `reload`, `adopt` and `forget` for their whole run.
@@ -193,6 +211,9 @@ pub(crate) struct HostState {
     /// Set once `PluginHost::start` has started the eager plugins: a
     /// plugin made eager after that is started by whoever made it eager.
     pub ready: AtomicBool,
+    /// The plugins' catalog listings, sent again on every change of the
+    /// specs (start, reload, install, update, remove).
+    pub listings: watch::Sender<Listings>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -300,6 +321,28 @@ impl HostState {
         out
     }
 
+    /// Sends the listings of the current specs to [`PluginHost::listings`]'s
+    /// receivers, when they changed.
+    fn send_listings(&self) {
+        let now: BTreeMap<String, Listing> = read(&self.shared.specs)
+            .values()
+            .map(|s| {
+                let l = listing(&s.manifest);
+                if !l.left_out.is_empty() {
+                    tracing::debug!(plugin = %s.name, settings = ?l.left_out, "settings no catalog option kind can hold are not listed");
+                }
+                (s.name.clone(), l)
+            })
+            .collect();
+        self.listings.send_if_modified(|old| {
+            if **old == now {
+                return false;
+            }
+            *old = Arc::new(now);
+            true
+        });
+    }
+
     fn notice_broken(&self, b: &Broken) {
         notice_broken(&self.notices, &self.node, b);
     }
@@ -317,6 +360,7 @@ impl HostState {
                 write(&self.broken).insert(name.to_string(), *b);
             }
         }
+        self.send_listings();
     }
 }
 
@@ -345,6 +389,7 @@ impl PluginHost {
         for b in found.broken.values() {
             notice_broken(&cfg.notices, &cfg.node, b);
         }
+        let first_use = Arc::new(crate::first_use::FirstUseDesk::default());
         let shared = Arc::new(Shared {
             owner: cfg.owner.clone(),
             key: Arc::clone(&cfg.key),
@@ -357,6 +402,11 @@ impl PluginHost {
             life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
+            workspaces: Arc::clone(&cfg.workspaces),
+            ui: Arc::clone(&cfg.ui),
+            secrets_file: Some(cfg.home.join("secrets.toml")),
+            settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
+            first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -380,11 +430,15 @@ impl PluginHost {
             grant: cfg.grant,
             subs: cfg.subs,
             asks: Arc::default(),
+            svc_ctx: Mutex::default(),
             waking: Mutex::default(),
             manage: tokio::sync::Mutex::new(()),
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
+            listings: watch::Sender::new(Arc::default()),
         });
+        first_use.attach(&state);
+        state.send_listings();
         state.recompute_eager();
         kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
         kernel.register(
@@ -410,6 +464,13 @@ impl PluginHost {
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
         Ok(host)
+    }
+
+    /// The catalog listings of every plugin the host can start, now and on
+    /// each change. The sender lives as long as the host: `changed()` fails
+    /// once the host is gone.
+    pub fn listings(&self) -> watch::Receiver<Listings> {
+        self.0.listings.subscribe()
     }
 
     /// Every plugin, broken ones too, by name.
@@ -446,9 +507,16 @@ impl PluginHost {
             .ok_or_else(|| HostError::Unknown(name.to_string()))?;
         let addr = s.plugin_addr(name)?;
         let kernel = s.kernel()?;
+        // The lock again: the person may have taken their consents back.
+        let leaves = match origin {
+            Origin::Registry => tiers_of(&s.home)
+                .get(name)
+                .map_or_else(Leaves::default, |(_, l)| *l),
+            _ => Leaves::default(),
+        };
         let fresh = {
             let dir = dir.clone();
-            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier))
+            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, leaves))
                 .await
                 .map_err(std::io::Error::other)?
         };
@@ -467,6 +535,47 @@ impl PluginHost {
             self.ensure_plugin(name).await?;
         }
         Ok(())
+    }
+
+    /// `name`'s settings file was saved (`config.plugin_settings_saved`):
+    /// a running `name` reads the new values in place and
+    /// `Settings.Changed` fires, or it reloads when a changed setting is
+    /// declared `reload = true`. Each saved value not used writes a
+    /// warning to its log. A plugin that is not running reads the file
+    /// when it starts.
+    pub async fn settings_saved(&self, name: &str) {
+        let s = &self.0;
+        let Some(spec) = s.spec(name) else { return };
+        if spec.manifest.settings.is_empty() {
+            return;
+        }
+        let book = Arc::clone(&s.shared.settings);
+        let (home, manifest) = (book.home().map(Path::to_path_buf), spec.manifest.clone());
+        let Ok(loaded) =
+            tokio::task::spawn_blocking(move || crate::settings::load(&manifest, home.as_deref()))
+                .await
+        else {
+            return;
+        };
+        let Some(changed) = book.differ(name, &loaded.values) else {
+            return;
+        };
+        s.shared.books.with(name, |b| {
+            for w in &loaded.warnings {
+                b.write(Level::Warn, w);
+            }
+        });
+        let reload =
+            (spec.manifest.settings.iter()).any(|st| st.reload && changed.contains(&st.key));
+        if reload {
+            if let Err(e) = self.reload(name).await {
+                tracing::warn!(plugin = %name, error = %e, "reloading a plugin for its settings failed");
+            }
+            return;
+        }
+        if let Some((inc, ctx)) = book.apply(name, &loaded.values) {
+            crate::actor::wake_settings(&ctx, inc);
+        }
     }
 
     /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a
@@ -538,9 +647,13 @@ impl PluginHost {
                 continue;
             }
             let dir = s.home.join("plugins").join(name);
-            let tier = tiers.get(name).copied().unwrap_or(UNVERIFIED);
+            let (tier, leaves) = tiers
+                .get(name)
+                .copied()
+                .unwrap_or((UNVERIFIED, Leaves::default()));
             let fresh =
-                tokio::task::spawn_blocking(move || read_one(&dir, Origin::Registry, tier)).await;
+                tokio::task::spawn_blocking(move || read_one(&dir, Origin::Registry, tier, leaves))
+                    .await;
             let fresh = match fresh {
                 Ok(f) => f.and_then(|spec| renamed(name, spec)),
                 Err(e) => {
@@ -568,6 +681,22 @@ impl PluginHost {
                 tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
             }
         }
+    }
+
+    /// Takes back what the person let an installed plugin do: change
+    /// files in their workspaces (G6), run commands, fetch from git
+    /// remotes. It holds until a `reload`, which reads the lock again and
+    /// makes its next workspace grants read-only, with no consent tool.
+    pub(crate) async fn take_write(&self, name: &str) -> Result<(), InstallError> {
+        let (state, who) = (Arc::clone(&self.0), name.to_string());
+        tokio::task::spawn_blocking(move || state.installer.read_only(&who))
+            .await
+            .unwrap_or_else(|e| {
+                Err(InstallError::Failed {
+                    name: name.to_string(),
+                    why: e.to_string(),
+                })
+            })
     }
 
     /// Removes an installed plugin: out of the specs, parked, then its
@@ -619,6 +748,7 @@ impl PluginHost {
             if let Some(b) = broken {
                 write(&s.broken).insert(name.to_string(), b);
             }
+            s.send_listings();
             s.recompute_eager();
             if s.is_eager(name)
                 && let Err(err) = self.ensure_plugin(name).await
@@ -627,6 +757,7 @@ impl PluginHost {
             }
             return Err(e);
         }
+        s.send_listings();
         if !parks {
             return Ok(());
         }
@@ -776,7 +907,9 @@ struct Found {
 const UNVERIFIED: &str = "unverified";
 
 /// The tier of each installed plugin, from its lock entry.
-fn tiers_of(home: &Path) -> BTreeMap<String, &'static str> {
+/// Each installed plugin's tier, and whether the person let it change
+/// files in their workspaces (G6), from the lock.
+fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Leaves)> {
     let lock = match lockfile::read(home) {
         Ok(lock) => lock,
         Err(e) => {
@@ -793,9 +926,57 @@ fn tiers_of(home: &Path) -> BTreeMap<String, &'static str> {
                 Some("community") => "community",
                 _ => UNVERIFIED,
             };
-            (name.clone(), tier)
+            let is =
+                |key: &str, value: &str| e.other.get(key).and_then(|v| v.as_str()) == Some(value);
+            let consents = Consents {
+                write: is(WORKSPACE, WRITE),
+                exec: is(EXEC, EXEC_RUN),
+                git: is(GIT, GIT_REMOTE),
+            };
+            // A default plugin was never asked at install: it is asked the
+            // first time it needs a consent, unless it said no before.
+            let default = e.source == lockfile::FROM_DEFAULTS;
+            let ask_first = AskFirst {
+                exec: default && !e.other.contains_key(EXEC),
+                git: default && !e.other.contains_key(GIT),
+            };
+            (
+                name.clone(),
+                (
+                    tier,
+                    Leaves {
+                        consents,
+                        ask_first,
+                    },
+                ),
+            )
         })
         .collect()
+}
+
+/// Records the person's answer to a default plugin's first-use prompt in
+/// the lock, and in the plugin's spec for its next start.
+pub(crate) async fn record_first_use(
+    state: &Arc<HostState>,
+    plugin: &str,
+    leave: Leave,
+    answer: crate::first_use::Answer,
+) -> Result<(), InstallError> {
+    let yes = answer == crate::first_use::Answer::Yes;
+    let (st, who) = (Arc::clone(state), plugin.to_string());
+    tokio::task::spawn_blocking(move || st.installer.first_use(&who, leave, yes))
+        .await
+        .map_err(|e| InstallError::Failed {
+            name: plugin.to_string(),
+            why: e.to_string(),
+        })??;
+    if let Some(spec) = write(&state.shared.specs).get_mut(plugin) {
+        if yes {
+            spec.consents = spec.consents.with(leave);
+        }
+        spec.ask_first = spec.ask_first.without(leave);
+    }
+    Ok(())
 }
 
 /// The plugin folders in `<home>/plugins` (no dot names, no files).
@@ -837,11 +1018,26 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     };
     for dir in installed_dirs(home)? {
         let folder = folder_name(&dir);
-        let tier = tiers.get(&folder).copied().unwrap_or(UNVERIFIED);
-        put(read_one(&dir, Origin::Registry, tier));
+        let (tier, leaves) = tiers
+            .get(&folder)
+            .copied()
+            .unwrap_or((UNVERIFIED, Leaves::default()));
+        // Consent is the lock entry's, so it holds only for the plugin
+        // that entry names: a folder whose manifest names another plugin
+        // reads only.
+        put(
+            read_one(&dir, Origin::Registry, tier, leaves).map(|mut spec| {
+                if spec.name != folder {
+                    spec.consents = Consents::default();
+                    spec.ask_first = AskFirst::default();
+                }
+                spec
+            }),
+        );
     }
+    // A dev plugin was never installed, so never consented to: it reads.
     for dir in dev {
-        put(read_one(dir, Origin::Dev, UNVERIFIED));
+        put(read_one(dir, Origin::Dev, UNVERIFIED, Leaves::default()));
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
@@ -899,7 +1095,12 @@ fn folder_name(dir: &Path) -> String {
 
 /// One plugin folder: its spec, or why it is broken (boxed: a `Broken`
 /// is far larger than the usual error).
-fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec, Box<Broken>> {
+fn read_one(
+    dir: &Path,
+    origin: Origin,
+    tier: &'static str,
+    leaves: Leaves,
+) -> Result<PluginSpec, Box<Broken>> {
     let broken = |name: String, version: String, code: Code, message: String| {
         Box::new(Broken {
             name,
@@ -946,6 +1147,8 @@ fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec
         manifest: m,
         origin,
         tier,
+        consents: leaves.consents,
+        ask_first: leaves.ask_first,
     };
     if let Err(e) = load_of(&spec) {
         return Err(broken(

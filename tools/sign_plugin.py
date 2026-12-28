@@ -4,7 +4,8 @@
     python tools/sign_plugin.py publish --packed DIR --plugins DIR --registry FILE --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --out DIR
         [--signatures FILE] [--previous DIR]
-        [--stable-version V --stable-apis DIR] [--next-version V --next-apis DIR]
+        [--stable-version V --stable-apis DIR [--stable-schema DIR]]
+        [--next-version V --next-apis DIR [--next-schema DIR]]
         [--released DIR] [--summary FILE]
     python tools/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
@@ -32,9 +33,10 @@ version not published yet is added:
   (the latest stable H7's ``keys.toml``) it is also held while that H7 does
   not trust its key for the official tier, as after a key rotation;
 - a build whose ``[services]`` the latest stable H7 (``--stable-apis``, the
-  ``apis/`` of its tag) cannot satisfy is held as "waits for H7 x.y", where
-  x.y is ``--next-version`` when its ``apis/`` (``--next-apis``) satisfies
-  them. An official one is also listed in ``pending.json`` when it has no
+  ``apis/`` of its tag, or ``--stable-schema``, its
+  ``server/services/schema/``) cannot satisfy is held as "waits for H7 x.y",
+  where x.y is ``--next-version`` when its services (``--next-apis`` or
+  ``--next-schema``) satisfy them. An official one is also listed in ``pending.json`` when it has no
   counter-signature yet, or one ``--keys`` does not accept, so it can be
   counter-signed before that release.
 - a build that needs a plugin which was published and then removed is
@@ -51,7 +53,14 @@ H7 will not install a build without them. A build that uses services gets
 an ``h7`` range that starts at the oldest stable H7 from which every stable
 release offers them, since H7 does not check services itself. The stable
 releases are ``--released``: one folder per version (``0.5.0/``), holding
-that tag's ``apis/``. Without it the floor is ``--stable-version``.
+that tag's ``apis/`` and, from H7 0.6, its ``schema/``. Without it the floor
+is ``--stable-version``.
+
+An H7 whose tag has the service schema (0.6 and later) offers exactly the
+services its schema declares, plus the local tables every 0.6 plugin gets
+without a version check (``LOCAL_KEYS``): its ``apis/`` (the 0.5 vocabulary,
+still in the tree) is not read for it, as the 0.6 host checks ``[services]``
+against the schema only.
 
 Held builds are listed under ``held`` in the index (H7 ignores the key; the
 site shows it) and tried again on the next run. A version published before
@@ -246,7 +255,7 @@ class Key:
 
 
 def parse_keys(text: str) -> dict[str, Key]:
-    """A ``keys.toml`` (server/h7-server/src/pkg/keys.toml), by key id."""
+    """A ``keys.toml`` (server/plugins/host/src/packages/keys.toml), by key id."""
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
@@ -367,6 +376,13 @@ def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
 # ---------------------------------------------------------------- services
 
 
+# The 0.6 host's local tables: a manifest may still list them, and the host
+# accepts any version (server/plugins/host/src/catalog.rs LOCAL_KEYS).
+LOCAL_KEYS = ("input", "tasks", "ui")
+# What an H7 offers for a local key: any requirement matches it.
+ANY_VERSION = "*"
+
+
 @dataclass(frozen=True)
 class Offer:
     """An H7's version and the service versions it offers, from its apis/."""
@@ -375,8 +391,12 @@ class Offer:
     services: dict[str, str]
 
     @staticmethod
-    def read(version: str | None, apis: Path | None) -> "Offer":
-        services: dict[str, str] = {}
+    def read(version: str | None, apis: Path | None, schema: Path | None = None) -> "Offer":
+        """From ``schema`` (``server/services/schema/``) when it declares any
+        service, else from ``apis``."""
+        services = Offer.from_schema(schema)
+        if services:
+            return Offer(version, services)
         if apis is not None and apis.is_dir():
             for path in sorted(apis.glob("*/service.toml")):
                 try:
@@ -389,17 +409,40 @@ class Offer:
         return Offer(version, services)
 
     @staticmethod
+    def from_schema(schema: Path | None) -> dict[str, str]:
+        """The services a 0.6 schema folder declares (``[service]`` key and
+        version of each ``*.toml``), plus ``LOCAL_KEYS``; empty without one."""
+        services: dict[str, str] = {}
+        if schema is None or not schema.is_dir():
+            return services
+        for path in sorted(schema.glob("*.toml")):
+            try:
+                data = tomllib.loads(path.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError as e:
+                raise SignError(f"schema/{path.name}: {e}") from None
+            service = data.get("service")
+            if isinstance(service, dict) and "key" in service and "version" in service:
+                services[str(service["key"]).lower()] = str(service["version"])
+        if services:
+            for key in LOCAL_KEYS:
+                services.setdefault(key, ANY_VERSION)
+        return services
+
+    @staticmethod
     def released(folder: Path | None) -> list["Offer"]:
-        """Each stable H7 in ``folder``: ``<version>/apis/``."""
+        """Each stable H7 in ``folder``: ``<version>/apis/`` and, from 0.6,
+        ``<version>/schema/``."""
         if folder is None or not folder.is_dir():
             return []
-        return [Offer.read(d.name, d / "apis") for d in sorted(folder.iterdir()) if d.is_dir()]
+        return [Offer.read(d.name, d / "apis", d / "schema") for d in sorted(folder.iterdir()) if d.is_dir()]
 
     def missing(self, wanted: dict[str, str]) -> dict[str, str]:
         """The services in ``wanted`` (key: requirement) it cannot satisfy."""
         out = {}
         for key, req in wanted.items():
             have = self.services.get(key.lower())
+            if have == ANY_VERSION:
+                continue
             if have is None or not semver.Req.parse(req).matches(semver.Version.parse(have)):
                 out[key] = req
         return out
@@ -1206,8 +1249,10 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     p.add_argument("--previous", type=Path)
     p.add_argument("--stable-version")
     p.add_argument("--stable-apis", type=Path)
+    p.add_argument("--stable-schema", type=Path)
     p.add_argument("--next-version")
     p.add_argument("--next-apis", type=Path)
+    p.add_argument("--next-schema", type=Path)
     p.add_argument("--released", type=Path)
     p.add_argument("--stable-keys", type=Path)
     p.add_argument("--out", type=Path, required=True)
@@ -1232,8 +1277,8 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
             report = publish(
                 packed=args.packed, sources=args.plugins, registry=args.registry, signatures=args.signatures,
                 previous=args.previous, keys=read_keys(args.keys), key_id=args.key_id, seed=_seed(args),
-                stable=Offer.read(args.stable_version, args.stable_apis),
-                next=Offer.read(args.next_version, args.next_apis), out=args.out,
+                stable=Offer.read(args.stable_version, args.stable_apis, args.stable_schema),
+                next=Offer.read(args.next_version, args.next_apis, args.next_schema), out=args.out,
                 released=Offer.released(args.released),
                 stable_keys=read_keys(args.stable_keys) if args.stable_keys else None,
             )

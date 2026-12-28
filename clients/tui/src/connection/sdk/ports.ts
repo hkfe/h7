@@ -8,13 +8,14 @@
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, type H7Client, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Chat, SendResult } from "../../protocol"
+import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../../version"
-import { ServerError } from "../port"
+import { type BackendState, ServerError } from "../port"
 import type { Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
@@ -63,6 +64,13 @@ export interface ClientInfo {
   version: string
 }
 
+/** commands.Action as the window acts on it (0 and unknown values show the text). */
+function commandAction(action: commandsPb.Action): "show" | "quit" | "help" {
+  if (action === commandsPb.Action.QUIT) return "quit"
+  if (action === commandsPb.Action.HELP) return "help"
+  return "show"
+}
+
 function unbound(what: string): () => Promise<never> {
   return async () => {
     throw new ServerError("unavailable", `${what} is not in H7 0.6.0`, false, undefined, { code: UNBOUND })
@@ -107,20 +115,33 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
+  const secrets = new secretsSvc.SecretsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
-  let firstBackend: Promise<string> | undefined
+  let listed: Promise<BackendState[]> | undefined
 
-  /** The backend a new thread starts on: the first the server lists, read once. */
-  const backendId = (): Promise<string> => {
-    firstBackend ??= backends.list({}).then((r) => {
-      const id = r.backends[0]?.id
-      if (!id) throw new ServerError("unavailable", "no backend is installed")
-      return id
-    })
-    // A failed read is tried again on the next open.
-    firstBackend.catch(() => (firstBackend = undefined))
-    return firstBackend
+  /** The backends the server lists, whether each is on, read once. */
+  const backendStates = (): Promise<BackendState[]> => {
+    listed ??= backends.list({}).then((r) =>
+      r.backends.map((b) => ({
+        id: b.id,
+        name: b.name,
+        ...(b.enabled === undefined ? {} : { enabled: b.enabled }),
+        ...(b.experimental === undefined ? {} : { experimental: b.experimental }),
+        ...(b.why ? { why: b.why } : {}),
+      })),
+    )
+    // A failed read is tried again on the next call.
+    listed.catch(() => (listed = undefined))
+    return listed
+  }
+
+  /** The backend a new thread starts on: the first the server lists that is on (unset is on). */
+  const backendId = async (): Promise<string> => {
+    const all = await backendStates()
+    const id = all.find((b) => b.enabled !== false)?.id
+    if (!id) throw new ServerError("unavailable", all.length > 0 ? "no backend is on" : "no backend is installed")
+    return id
   }
 
   /** One thread as a Chat from its first entry (thread.created); undefined when it cannot be read. */
@@ -154,6 +175,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
       return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
+    backends: backendStates,
     open: async (req) => {
       if (req.thread) return openThread(req.thread)
       if (req.chatId) {
@@ -161,7 +183,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
       }
       // env has no 0.6 field: a thread's environment is its workspace's.
-      const r = await threads.create({ cwd: req.cwd, backend: await backendId() })
+      const r = await threads.create({ cwd: req.cwd, backend: req.backend ?? (await backendId()), ...(req.title ? { title: req.title } : {}) })
       return { thread: r.thread }
     },
     // SdkServer stops following the log; 0.6 keeps no attach count.
@@ -201,30 +223,60 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     interrupt: async (address) => {
       await thread(address).interrupt({})
     },
-    // 0.6 queues sends on the server and has no edit or move.
-    queue: unbound("editing the send queue"),
+    // thread.queue_*: each names the rev this window saw. A whole message
+    // is in the tree (Thread.queued), so SdkServer answers `get` itself.
+    queue: async (address, item, rev, op) => {
+      const th = thread(address)
+      const at = { id: item, rev: BigInt(rev) }
+      if (op.kind === "edit") await th.queueEdit({ ...at, text: op.text })
+      else if (op.kind === "withdraw") await th.queueWithdraw(at)
+      else if (op.kind === "move") await th.queueMove({ ...at, to: op.to })
+      else if (op.kind === "send_now") await th.queueSendNow(at)
+      else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
+      return {}
+    },
+    control: async (address, what, value) => {
+      const th = thread(address)
+      if (what === "model") await th.setModel({ model: value })
+      else if (what === "effort") await th.setEffort({ effort: value })
+      else await th.setMode({ mode: value })
+    },
+    swapBackend: async (address, backend) => (await thread(address).swapBackend({ backend })).swapped,
     select: async (req) => {
       await catalog.select(req)
     },
     set: async (id, value) => {
       await catalog.set({ id, value })
     },
+    setSecret: async (plugin, key, value) => {
+      await secrets.setPlugin({ plugin, key, value })
+    },
+    rename: (address, title) => renameThread(t, address, title),
+    pin: (address, pinned) => pinThread(t, address, pinned),
+    fork: (address, title) => forkThread(t, address, title ? { title } : {}),
+    clearNotice: (address) => clearNotice(t, address),
     runCommand: async (req) => {
       try {
-        await commands.run({
+        const ran = await commands.run({
           line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
           ...(req.thread ? { thread: req.thread } : {}),
           client: { kind: "tui", name: info.name, version: info.version, os: process.platform, arch: process.arch },
         })
-        return { handled: true }
+        return { handled: true, text: ran.text, action: commandAction(ran.action) }
       } catch (e) {
         // Not a built-in: the App sends the line to the thread.
         if (codeOf(e) === "h7/command_unknown") return { handled: false }
         throw e
       }
     },
-    // No 0.6 service stops the node yet.
-    stop: unbound("stopping the server"),
+    // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
+    stop: async (ifIdle = false) => {
+      await commands.stop({ ifIdle })
+    },
+    // h7 update: every window's status line says the version is ready. Needs server:stop too.
+    updateReady: async (version) => {
+      await commands.updateReady({ version })
+    },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.

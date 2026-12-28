@@ -16,5 +16,5 @@ bun="$here/node_modules/.bin/bun"
 if [ ! -e "$bun" ] && [ -e "$bun.exe" ]; then bun="$bun.exe"; fi
 export H7_SDK_BUN="$bun"
 cd "$root"
-cargo test -p h7-gateway --test sdk_ts -- --include-ignored --nocapture
+cargo test -p h7-gateway --test it sdk_ts:: -- --include-ignored --nocapture
 echo "e2e: sdk/ts against h7-gateway ok"

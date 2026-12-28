@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Runs on H7 0.6: it hears the threads' log entries, reads them with `threads.transcript`, asks the helper model with `backends.complete`, and renames the thread at its own address.
+- Loads at start (eager) instead of on a thread's first message.
+- A rename to a title autotitle did not give is yours: H7 0.6 logs every rename the same way, so autotitle tells them apart by the title it gave.
+- The once-per-run notice for failed titles and the store-full warning are gone: failures go to its log.
+
 ## 0.5.5
 
 - An answer that talks to you ("I can't open those files") is no longer taken for a title.
