@@ -83,7 +83,7 @@ export interface TrustPick extends Sent {
 export const MODES = ["default", "plan", "acceptEdits", "auto"] as const
 export type Mode = (typeof MODES)[number]
 
-/** Those the core asks about in a system dialog (the 0.5 link). */
+/** Those the core asks about in a system dialog. */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
 
 /** The model Option a thread's mode is on H7 0.6 (the SDK's `ui.pick_mode` target). */
@@ -533,7 +533,8 @@ export class Asks {
     }
     const why = this.notNow()
     if (why) return put({ to, stage: "open", said: why })
-    const sent: ModeChange = { to, stage: "sending" }
+    // The core asks first for a mode that asks less, as on 0.5.
+    const sent: ModeChange = { to, stage: LOOSER.includes(to) && this.link.dialogs !== false ? "dialog" : "sending" }
     put(sent)
     const done = (said?: Refusal) => {
       if (this.changes?.change === sent) put({ to, stage: "open", said })
@@ -569,11 +570,10 @@ export function refusal(error: Error): Refusal {
   if (code === "not_found" || message.startsWith("nothing waits for this answer")) return { kind: "gone", text: "It was answered in another window, or withdrawn." }
   if (message.includes("less than a second")) return { kind: "early", text: "That was too soon to count: read it, then answer again." }
   if (message.startsWith("declined")) return { kind: "declined", text: "You said no in the system's dialog: nothing was changed." }
-  if (code === "busy") {
-    if (message.startsWith("another dialog")) return { kind: "busy", text: "Another system dialog is open: answer that one first." }
-    if (message.startsWith("too many dialogs")) return { kind: "busy", text: "Too many dialogs were declined: wait a moment, then try again." }
-    return { kind: "busy", text: `Not now: ${message}` }
-  }
+  // On 0.6 the core says these as a refusal.
+  if (message.startsWith("another dialog")) return { kind: "busy", text: "Another system dialog is open: answer that one first." }
+  if (message.startsWith("too many dialogs")) return { kind: "busy", text: "Too many dialogs were declined: wait a moment, then try again." }
+  if (code === "busy") return { kind: "busy", text: `Not now: ${message}` }
   if (message.startsWith("what the user said yes to")) return { kind: "refused", text: "It changed while the system's dialog was open: read it, then answer again." }
   if (message.includes("more than can be shown")) return { kind: "large", text: "This edit is too long for the system's dialog to show whole: make it shorter, or edit it in the terminal window." }
   return { kind: "refused", text: `Not taken: ${message}` }

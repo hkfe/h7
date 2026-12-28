@@ -1,19 +1,25 @@
 // Unsent drafts on disk (state/drafts.ts and the composer), with a disk
 // that does as src-tauri/src/drafts.rs: a window that starts has what the
-// last one left.
+// last one left. On H7 0.6 over the SDK's FakeGateway, but for what only
+// the 0.5 link has: a chat whose id changes, a thread closed under the
+// window, two windows on one server at once.
 
 import { afterEach, expect, test } from "bun:test"
 
+import type { FakeGateway } from "@h7/client/testing"
+
 import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { Link, type ServerLink } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
+import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { DraftsOnDisk } from "../src/state/drafts"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
+import { decoders, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
 
-const links: Link[] = []
+const links: ServerLink[] = []
 afterEach(() => {
   for (const link of links.splice(0)) link.close()
 })
@@ -60,32 +66,56 @@ async function window(mock: MockServer, disk: Disk) {
   return { app, open, box: () => app.composer.draft.text, close: () => app.composer.flush().then(() => app.link.close()) }
 }
 
+/** A FakeGateway with these threads; its addresses are the chats' ids. */
+async function gateway(...titles: string[]) {
+  const { gw, threads } = await sdkGateway(titles)
+  return { gw, ids: Object.fromEntries(titles.map((title, i) => [title, threads[i]!])) }
+}
+
+/** A window on H7 0.6. The FakeGateway takes one connection at a time: close the one before first. */
+async function sdkWindow(gw: FakeGateway, disk: Disk) {
+  const link = new SdkServer(await fakeClient(gw), fakePorts([]), decoders)
+  links.push(link)
+  const app = new App(link, disk.native)
+  await app.enter()
+  const open = async (id: string) => {
+    await waitFor(() => app.threads.get(id) !== undefined, "the thread listed")
+    await app.session.open({ session_id: id, cwd: "/w", title: "" })
+  }
+  const close = async () => {
+    await app.composer.flush()
+    link.close()
+    await gw.drop()
+  }
+  return { app, open, box: () => app.composer.draft.text, close }
+}
+
 const RED = { kind: "image", mark: "[Image #1]", image: { media_type: "image/png", data: "cmVk" } } as const
 
 test("the next window has each draft where it was, with its pictures, and one that was sent or cleared is gone", async () => {
   const disk = new Disk()
-  const mock = server("a", "b", "d")
-  const first = await window(mock, disk)
+  const { gw, ids } = await gateway("a", "b", "d")
+  const first = await sdkWindow(gw, disk)
   first.app.composer.type("for a new thread")
-  for (const id of ["a", "b", "d"]) {
-    await first.open(id)
-    first.app.composer.type(`[Image #1] ${id}`, [RED])
+  for (const name of ["a", "b", "d"]) {
+    await first.open(ids[name]!)
+    first.app.composer.type(`[Image #1] ${name}`, [RED])
   }
   await first.app.composer.flush()
-  expect(disk.texts).toEqual({ _home: "for a new thread", "c-a": "[Image #1] a", "c-b": "[Image #1] b", "c-d": "[Image #1] d" })
+  expect(disk.texts).toEqual({ _home: "for a new thread", [ids.a!]: "[Image #1] a", [ids.b!]: "[Image #1] b", [ids.d!]: "[Image #1] d" })
   await first.app.composer.enter()
-  await first.open("b")
+  await first.open(ids.b!)
   first.app.composer.type("")
   await waitFor(() => disk.files.size === 2, "two gone")
   await first.close()
 
-  const next = await window(mock, disk)
+  const next = await sdkWindow(gw, disk)
   expect(next.box()).toBe("for a new thread")
-  await next.open("a")
+  await next.open(ids.a!)
   expect(next.app.composer.draft).toEqual({ text: "[Image #1] a", chips: [RED] })
-  await next.open("b")
+  await next.open(ids.b!)
   expect(next.box()).toBe("")
-  await next.open("d")
+  await next.open(ids.d!)
   expect(next.box()).toBe("")
 })
 
@@ -117,7 +147,7 @@ test("a draft waits on disk until its chat is open again, in whatever thread, an
 test("what was written for a thread the server did not keep is for a new thread again", async () => {
   const disk = new Disk()
   disk.files.set("s9", JSON.stringify({ draft: { text: "first words", chips: [] }, session_id: "s9", label: "" }))
-  expect((await window(server("a"), disk)).box()).toBe("first words")
+  expect((await sdkWindow((await gateway("a")).gw, disk)).box()).toBe("first words")
 })
 
 test("a message whose thread was closed is brought back by Up in the next window too, until it is sent", async () => {
@@ -142,7 +172,7 @@ test("a message whose thread was closed is brought back by Up in the next window
 
 test("typing writes after a pause and not at every key, what goes is taken off at once", async () => {
   const disk = new Disk()
-  const { app } = await window(server(), disk)
+  const { app } = await sdkWindow((await gateway()).gw, disk)
   for (const text of ["h", "he", "hel", "hello"]) app.composer.type(text)
   await Bun.sleep(50)
   expect(disk.writes).toBe(0)
@@ -181,7 +211,7 @@ test("a file that is damaged or of a newer version stays as it is, and a full di
   const disk = new Disk()
   const odd = ["{", "[]", '{"draft":{"text":1,"chips":[]},"label":""}', '{"draft":{"text":"a","chips":[{"kind":"video","mark":"x"}]},"label":""}', '{"draft":{"text":"a","chips":[]},"label":"","chat_id":"other"}']
   odd.forEach((text, i) => disk.files.set(`c${i}`, text))
-  const { app, box } = await window(server(), disk)
+  const { app, box } = await sdkWindow((await gateway()).gw, disk)
   expect(box()).toBe("")
   app.composer.type("hi")
   await app.composer.flush()

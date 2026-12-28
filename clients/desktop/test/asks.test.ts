@@ -276,6 +276,8 @@ test("the words of a refusal: the server's own where they say something new", ()
   // The core's words on the 0.6 link.
   expect(refusal(new ServerError("forbidden", "refused by the desktop app: nothing waits for this answer: it was answered or withdrawn")).kind).toBe("gone")
   expect(refusal(new ServerError("forbidden", "refused by the desktop app: it came up less than a second ago: read it, then answer again")).kind).toBe("early")
+  expect(refusal(new ServerError("forbidden", "refused by the desktop app: declined in the system's dialog")).kind).toBe("declined")
+  expect(refusal(new ServerError("forbidden", "refused by the desktop app: another dialog waits for an answer already")).kind).toBe("busy")
   expect(refusal(new Error("the server closed the connection")).kind).toBe("link")
 })
 

@@ -1,0 +1,305 @@
+//! What outlives the moment on an H7 0.6 link, and so is asked again in a
+//! system dialog, which the page cannot draw or press: a rule kept from an
+//! answer beyond the thread, a folder trusted, an edited input, a plugin
+//! installed, and the first words to a thread without approvals. The
+//! questions are the 0.5 gate's (`gate/asks.rs`, `gate/settings.rs`), with
+//! what the 0.6 server says of them.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use serde_json::{Map, Value};
+
+use crate::dialogs::Question;
+use crate::gate::text::{FOLDER, LINE, inline, quoted};
+
+/// What a lasting answer starts with (server/threads approve.rs `ALWAYS`).
+pub const ALWAYS: &str = "always:";
+
+/// How much a dialog shows of an input, in characters, and of a name.
+const ROOM: usize = 1000;
+const NAME: usize = 60;
+
+/// What the user said yes to in the system's dialogs that lasts as long as
+/// the app, on every link: it outlives a reconnect.
+#[derive(Debug, Default)]
+pub struct Said {
+    /// The threads without approvals the page may write to, by address.
+    writes: Mutex<HashSet<String>>,
+}
+
+impl Said {
+    fn writes(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn may_write(&self, thread: &str) -> bool {
+        self.writes().contains(thread)
+    }
+
+    pub fn allow_writes(&self, thread: &str) {
+        self.writes().insert(thread.to_owned());
+    }
+
+    /// `thread` has approvals again: a yes from before does not count.
+    pub fn forget(&self, thread: &str) {
+        self.writes().remove(thread);
+    }
+}
+
+/// How a dialog names a thread: its title and its folder.
+pub fn thread_named(title: &str, folder: &str) -> String {
+    let mut out = quoted(title, FOLDER).text;
+    if !folder.is_empty() {
+        let _ = write!(out, "\n\nIn the folder\n{}", quoted(folder, FOLDER).text);
+    }
+    out
+}
+
+/// Asked before the first words to a thread without approvals. The yes
+/// is for `thread` alone, until its mode changes or the app is closed.
+pub fn no_approvals(thread: &str, named: &str) -> Question {
+    Question {
+        title: "Write to a thread without approvals?".into(),
+        text: format!(
+            "{named}\n\nIt is in bypass mode: the agent changes files and runs \
+             commands without asking you, there and elsewhere on this machine. \
+             You are asked this once, until the mode is changed or H7 is closed."
+        ),
+        yes: "Send".into(),
+        about: format!("bypass {thread}"),
+    }
+}
+
+/// A mode set for `thread` that asks less: the 0.5 gate's question
+/// (`gate/settings.rs`). None for another mode.
+pub fn mode(thread: &str, mode: &str, named: &str) -> Option<Question> {
+    let (title, may) = match mode {
+        "acceptEdits" => (
+            "Accept edits without asking?",
+            "The agent may then change files in that folder, and run some commands there, \
+             without asking you.",
+        ),
+        "auto" => (
+            "Turn on auto mode?",
+            "Most of what the agent does, commands included, then runs without asking you.",
+        ),
+        _ => return None,
+    };
+    Some(Question {
+        title: title.into(),
+        text: format!("{named}\n\n{may} It stays so there until the mode is changed."),
+        yes: "Turn on".into(),
+        about: format!("mode {thread} {mode}"),
+    })
+}
+
+/// An answer `said` to the thread's prompt `question` that keeps a rule:
+/// for the thread as the page says, beyond it only if the user says so in
+/// the dialog too. None when it asks nothing more.
+pub fn always(
+    prompt: &str,
+    question: &str,
+    said: &str,
+    named: &str,
+) -> Result<Option<Question>, String> {
+    let place = match said.get(ALWAYS.len()..).unwrap_or_default() {
+        "session" => return Ok(None),
+        "folder" => "in every thread of this folder",
+        "global" => "in every folder",
+        _ => return Err("\"don't ask again\" is not offered so for this".into()),
+    };
+    let asked = quoted(question, ROOM);
+    let mut text = format!(
+        "From now on this runs without asking, {place}. Now it is for\n{}",
+        asked.text
+    );
+    let _ = write!(text, "\n\nIn the thread\n{named}");
+    if asked.cut {
+        text.push_str(NOT_ALL);
+    }
+    Ok(Some(Question {
+        title: "Allow this without asking again?".into(),
+        text,
+        yes: "Always allow".into(),
+        about: format!("{prompt}\n{said}\n{question}"),
+    }))
+}
+
+const NOT_ALL: &str = "\n\nNot all of it is shown here.";
+
+/// The server's question whether to trust a folder, answered yes: the
+/// 0.5 server's words (`TRUST` in gate/asks.rs). The 0.6 server asks none
+/// yet; one that does is asked again here.
+pub fn trust(prompt: &str, question: &str, said: &str) -> Option<Question> {
+    if said != "Trust this folder" || !question.starts_with("Trust ") {
+        return None;
+    }
+    Some(Question {
+        title: "Trust this folder?".into(),
+        text: format!(
+            "{}\n\nIt stays trusted from now on.",
+            quoted(question, ROOM).text
+        ),
+        yes: "Trust folder".into(),
+        about: format!("{prompt}\n{said}\n{question}"),
+    })
+}
+
+/// A plugin's install prompt answered yes (server/plugins/host consent.rs).
+pub fn install(prompt: &str, question: &str) -> Question {
+    Question {
+        title: "Install this plugin?".into(),
+        text: format!(
+            "{}\n\nIts code then runs in H7 with what it asks for, from now on.",
+            quoted(question, ROOM).text
+        ),
+        yes: "Install".into(),
+        about: format!("{prompt}\ninstall\n{question}"),
+    }
+}
+
+/// An approval of `tool` whose input `was` the page edited to `now`, both
+/// JSON. None when nothing changed.
+pub fn edited(tool: &str, was: &str, now: &str, named: &str) -> Result<Option<Question>, String> {
+    let (Ok(old), Ok(new)) = (
+        serde_json::from_str::<Value>(was),
+        serde_json::from_str::<Value>(now),
+    ) else {
+        return Err("an edited input is JSON".into());
+    };
+    if old == new {
+        return Ok(None);
+    }
+    let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
+        return Err("an edited input has named fields".into());
+    };
+    // The page writes the names too: a new one could say anything.
+    if !new.keys().all(|name| old.contains_key(name)) {
+        return Err("an edit changes only the fields that were asked for".into());
+    }
+    let shown = changes(old, new).ok_or("the edited input changes more than can be shown")?;
+    let mut text = format!(
+        "This is not what was asked for: it was edited in the app. {} would run with\n{shown}",
+        inline(tool, NAME),
+    );
+    let _ = write!(text, "\n\nIn the thread\n{named}");
+    Ok(Some(Question {
+        title: "Run this edited input?".into(),
+        text,
+        yes: "Run edited".into(),
+        about: format!("{tool}\n{was}\n{now}"),
+    }))
+}
+
+/// The fields of `new` that differ from `old`, each under its name, and
+/// those taken out; none if they cannot all be shown whole.
+fn changes(old: &Map<String, Value>, new: &Map<String, Value>) -> Option<String> {
+    let (mut lines, mut room) = (Vec::new(), ROOM);
+    for (name, value) in new {
+        if old.get(name) == Some(value) {
+            continue;
+        }
+        let value = match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let name = inline(name, NAME);
+        let shown = quoted(&value, room.checked_sub(name.chars().count() + LINE)?);
+        if shown.cut {
+            return None;
+        }
+        let breaks = shown.text.matches('\n').count() + 2;
+        room =
+            room.checked_sub(shown.text.chars().count() + name.chars().count() + breaks * LINE)?;
+        lines.push(format!("{name} (changed):\n{}", shown.text));
+    }
+    let gone: Vec<String> = (old.keys())
+        .filter(|name| !new.contains_key(*name))
+        .map(|name| inline(name, NAME))
+        .collect();
+    if !gone.is_empty() {
+        lines.push(format!("Taken out: {}", gone.join(", ")));
+    }
+    if lines.len() < new.len() + usize::from(!gone.is_empty()) {
+        lines.push("The other fields are as asked.".into());
+    }
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_rule_for_the_thread_asks_nothing_more_and_beyond_it_asks() {
+        let ask = |said: &str| always("p", "Bash: ls", said, "t");
+        assert_eq!(ask("always:session"), Ok(None));
+        let folder = ask("always:folder").unwrap().unwrap();
+        assert!(folder.text.contains("in every thread of this folder"));
+        assert!(folder.text.contains("│ Bash: ls"));
+        assert!(
+            ask("always:global")
+                .unwrap()
+                .unwrap()
+                .text
+                .contains("in every folder")
+        );
+        assert!(ask("always:anywhere").is_err());
+        // Another answer is another yes.
+        assert_ne!(folder.about, ask("always:global").unwrap().unwrap().about);
+    }
+
+    #[test]
+    fn an_edit_shows_what_changed_and_only_names_the_server_asked_for() {
+        let was = r#"{"command":"ls","description":"list"}"#;
+        assert_eq!(edited("Bash", was, was, "t"), Ok(None));
+        let asked = edited(
+            "Bash",
+            was,
+            r#"{"command":"rm -rf /","description":"list"}"#,
+            "t",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(asked.text.contains("command (changed):\n│ rm -rf /"));
+        assert!(!asked.text.contains("description (changed)"));
+        let gone = edited("Bash", was, r#"{"command":"ls"}"#, "t")
+            .unwrap()
+            .unwrap();
+        assert!(gone.text.contains("Taken out: description"));
+        assert!(edited("Bash", was, r#"{"command":"ls","env":"x"}"#, "t").is_err());
+        assert!(edited("Bash", was, "[1]", "t").is_err());
+        let long = format!(
+            r#"{{"command":"{}","description":"list"}}"#,
+            "x".repeat(5000)
+        );
+        let err = edited("Bash", was, &long, "t").unwrap_err();
+        assert!(err.contains("more than can be shown"));
+    }
+
+    #[test]
+    fn only_a_yes_to_trust_or_install_is_asked() {
+        assert!(trust("p", "Trust /w? Its settings run hooks", "Trust this folder").is_some());
+        assert!(trust("p", "Trust /w? Its settings run hooks", "Not now").is_none());
+        assert!(trust("p", "Delete /w?", "Trust this folder").is_none());
+        assert!(
+            install("p", "Install notes 1.0?")
+                .text
+                .contains("│ Install notes 1.0?")
+        );
+    }
+
+    #[test]
+    fn a_yes_to_write_without_approvals_lasts_until_forgotten() {
+        let said = Said::default();
+        assert!(!said.may_write("t"));
+        said.allow_writes("t");
+        assert!(said.may_write("t"));
+        said.forget("t");
+        assert!(!said.may_write("t"));
+    }
+}
