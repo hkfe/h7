@@ -155,13 +155,23 @@ function toolsOf(block: string): string[] {
  * nothing.
  */
 export async function pairedTools(home: string, name: string, keyHex: string): Promise<string[] | undefined> {
+  const block = await pairedBlock(home, name, keyHex)
+  return block === undefined ? undefined : toolsOf(block)
+}
+
+/** The isolation level of that `[[client]]` (the server's default, I1, when it names none), or undefined when there is none. */
+export async function pairedIsolation(home: string, name: string, keyHex: string): Promise<string | undefined> {
+  const block = await pairedBlock(home, name, keyHex)
+  return block === undefined ? undefined : (field(block, "isolation") ?? "I1").toUpperCase()
+}
+
+async function pairedBlock(home: string, name: string, keyHex: string): Promise<string | undefined> {
   const text = await readFile(clientsFile(home), "utf8").catch(() => "")
   const key = keyHex.toLowerCase()
-  const block = text
+  return text
     .split(/^\s*\[\[client\]\]\s*$/m)
     .slice(1)
     .find((b) => field(b, "name") === name && field(b, "key")?.toLowerCase() === key)
-  return block === undefined ? undefined : toolsOf(block)
 }
 
 /** Whether clients.toml has a `[[client]]` with this name and this key. */
@@ -185,19 +195,22 @@ export function lacksNamed(has: readonly string[], wanted: string): boolean {
 /**
  * Makes the client's key when missing, and pairs it when clients.toml does
  * not list it. A pairing with `*` that lacks one of `tools`' named-only
- * tools (a window paired before `server:stop` existed) is paired again,
- * with `tools`: the server reads clients.toml again at the next link.
+ * tools (a window paired before `server:stop` existed), or that is not at
+ * `isolation` (a window paired before it ran at LOCAL_ISOLATION), is
+ * paired again: the server reads clients.toml again at the next link.
  */
 export async function prepareClient(
   home: string,
   name: string,
   pair: Pair,
   tools: string = LOCAL_TOOLS,
+  isolation: string | undefined = tools === LOCAL_TOOLS ? LOCAL_ISOLATION : undefined,
 ): Promise<{ signer: Signer; created: boolean; paired: boolean }> {
   const { signer, created } = await ensureClientKey(home, name)
   const key = hex(signer.publicKey)
   const has = await pairedTools(home, name, key)
-  if (has !== undefined && !lacksNamed(has, tools)) return { signer, created, paired: false }
+  const stale = has !== undefined && has.includes("*") && isolation !== undefined && (await pairedIsolation(home, name, key)) !== isolation
+  if (has !== undefined && !lacksNamed(has, tools) && !stale) return { signer, created, paired: false }
   await pair(name, key)
   return { signer, created, paired: true }
 }
@@ -211,6 +224,8 @@ export interface PairOptions {
   timeoutMs?: number
   /** `--tools` (default LOCAL_TOOLS, the window's). */
   tools?: string
+  /** `--isolation` (default LOCAL_ISOLATION when `tools` is the window's default, else the server's). */
+  isolation?: string
   /** node:child_process spawn; tests inject a fake child. */
   spawn?: (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; stdio: ["ignore", "ignore", "pipe"]; windowsHide: boolean }) => ChildProcess
 }
@@ -222,6 +237,13 @@ export interface PairOptions {
  * server.
  */
 export const LOCAL_TOOLS = "*,logs:read,server:stop"
+
+/**
+ * The local owner's window pairs at I0, as 0.5 ran: its threads may work
+ * in any folder it opens (threads.create in a folder no workspace holds).
+ * A device paired by hand keeps the server's default, I1.
+ */
+export const LOCAL_ISOLATION = "I0"
 
 /**
  * `h7 debug` links as its own client beside the window (two links as one
@@ -236,7 +258,7 @@ export function debugName(window: string): string {
 }
 
 /**
- * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop` on this home,
+ * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop --isolation I0` on this home,
  * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
  * is killed and named).
  */
@@ -249,7 +271,9 @@ export function pairLocal(
   opts: PairOptions = {},
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = (opts.spawn ?? spawn)(server, ["pair", name, keyHex, "--tools", opts.tools ?? LOCAL_TOOLS], {
+    const isolation = opts.isolation ?? (opts.tools === undefined ? LOCAL_ISOLATION : undefined)
+    const args = ["pair", name, keyHex, "--tools", opts.tools ?? LOCAL_TOOLS, ...(isolation ? ["--isolation", isolation] : [])]
+    const child = (opts.spawn ?? spawn)(server, args, {
       env: { ...env, H7_HOME: home },
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
