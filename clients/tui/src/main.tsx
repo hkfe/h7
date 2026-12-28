@@ -9,6 +9,7 @@ import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { runBug } from "./bug"
+import { cliStyle, errorLine, infoLine, okLine } from "./cli_style"
 import { h7Home } from "./connection/address"
 import { runDebug } from "./debug"
 import { CLIENT_VERSION } from "./version"
@@ -134,10 +135,12 @@ async function stop(args: Extract<Args, { kind: "stop" }>) {
   // The home's 0.6 server; --when-idle waits until no thread runs a turn or waits for an answer.
   const { code, text } = args.whenIdle ? await stopWhenIdle(h7Home(), args.update) : await stopServer(h7Home())
   if (code === 0) {
-    if (text) console.log(text)
+    const style = cliStyle(process.stdout)
+    if (text) console.log(infoLine(style, text))
+    else if (style.rich) console.log(okLine(style, "Stopped h7-server"))
     return
   }
-  process.stderr.write(`${text}\n`)
+  process.stderr.write(`${errorLine(cliStyle(process.stderr), text)}\n`)
   process.exit(code)
 }
 
@@ -168,6 +171,6 @@ async function main() {
 }
 
 main().catch(async (error: Error) => {
-  process.stderr.write(`h7: ${error.message}\n`)
+  process.stderr.write(`${errorLine(cliStyle(process.stderr), `h7: ${error.message}`)}\n`)
   process.exit(1)
 })
