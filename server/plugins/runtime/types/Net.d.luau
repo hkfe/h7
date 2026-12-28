@@ -29,8 +29,8 @@ export type NetRequestTable = {
 	Body: (string | JsonObject | JsonArray)?,
 	--- Default 30000; at most 60000 (a larger value is cut to it).
 	TimeoutMs: number?,
-	--- The largest body to accept. Default 8 MiB; a larger body fails with
-	--- h7/net_too_large (the net service may cut lower, at 4 MiB).
+	--- The largest body to accept. Default 8 MiB, at most 32 MiB (a larger
+	--- value is cut to it); a larger body fails with h7/net_too_large.
 	MaxBytes: number?,
 }
 
@@ -56,8 +56,8 @@ declare extern type Net with
 	--- @tool net:request
 	--- @since 2.0
 	function Request(self, req: NetRequestTable): Future<NetResponse>
-	--- Sends one HTTP request; the body is cut at max_bytes (default and
-	--- maximum 4 MiB). A Secret header value goes out by name: the net
+	--- Sends one HTTP request; the body is cut at max_bytes (default 8
+	--- MiB, at most 32 MiB). A Secret header value goes out by name: the net
 	--- service puts in the value, for this plugin only, and marks the
 	--- header sensitive.
 	--- Errors: h7/net_host_not_allowed, h7/net_private_address,

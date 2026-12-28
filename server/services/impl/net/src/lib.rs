@@ -28,8 +28,10 @@ use h7_services_host::{CallCtx, Hosted, bad_argument, internal};
 use reqwest::header::{HeaderName, HeaderValue};
 use zeroize::Zeroizing;
 
-/// The most body a reply carries, and the default for `max_bytes`.
-pub const MAX_BODY: u64 = 4 * 1024 * 1024;
+/// The body a reply carries when the call names no `max_bytes`, and the
+/// most it may name (0.5's limits: 8 MiB, at most 32 MiB).
+pub const DEFAULT_BODY: u64 = 8 << 20;
+pub const MAX_BODY: u64 = 32 << 20;
 
 /// `timeout_ms` when the call names none, and the most it may name.
 const DEFAULT_TIMEOUT_MS: u32 = 30_000;
@@ -39,6 +41,11 @@ const MAX_TIMEOUT_MS: u32 = 120_000;
 /// `MAX_TIMEOUT_MS` and at least 1 ms (0 would fail every call at once).
 fn timeout_of(asked: Option<u32>) -> u32 {
     asked.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, MAX_TIMEOUT_MS)
+}
+
+/// The body a call keeps: `max_bytes` or the default, at most `MAX_BODY`.
+fn body_limit(asked: Option<u64>) -> u64 {
+    asked.unwrap_or(DEFAULT_BODY).min(MAX_BODY)
 }
 
 /// Runs `fut` for at most `ms`; `None` when the time ran out.
@@ -492,8 +499,7 @@ impl NetService<CallCtx> for Net {
                     value: String::from_utf8_lossy(v.as_bytes()).into_owned(),
                 })
                 .collect();
-            let max = usize::try_from(req.max_bytes.unwrap_or(MAX_BODY).min(MAX_BODY))
-                .unwrap_or(usize::MAX);
+            let max = usize::try_from(body_limit(req.max_bytes)).unwrap_or(usize::MAX);
             let mut body = Vec::new();
             let mut truncated = false;
             while let Some(chunk) = resp.chunk().await.map_err(failed)? {
@@ -537,7 +543,7 @@ impl Hosted for Net {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{MAX_TIMEOUT_MS, host_of, shown, timeout_of, within};
+    use super::{MAX_BODY, MAX_TIMEOUT_MS, body_limit, host_of, shown, timeout_of, within};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -546,6 +552,15 @@ mod tests {
         assert_eq!(timeout_of(Some(0)), 1);
         assert_eq!(timeout_of(Some(300)), 300);
         assert_eq!(timeout_of(Some(u32::MAX)), MAX_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn body_limits_are_0_5_s() {
+        assert_eq!(body_limit(None), 8 << 20);
+        assert_eq!(body_limit(Some(2)), 2);
+        assert_eq!(body_limit(Some(20 << 20)), 20 << 20);
+        assert_eq!(body_limit(Some(u64::MAX)), MAX_BODY);
+        assert_eq!(MAX_BODY, 32 << 20);
     }
 
     #[tokio::test]
