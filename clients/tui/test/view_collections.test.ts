@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { ViewNode } from "../src/protocol"
+import type { ViewNode } from "../src/model"
 import { collectionPaths, viewKey } from "../src/view/collections"
 import { measure, nodeAt, renderView } from "../src/view/node"
 import { type Line, plain } from "../src/view/text"

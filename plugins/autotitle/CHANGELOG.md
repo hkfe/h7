@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0
+
+- Runs on H7 0.6: it hears the threads' log entries, reads them with `threads.transcript`, asks the helper model with `backends.complete`, and renames the thread at its own address.
+- Loads at start (eager) instead of on a thread's first message.
+- A rename to a title autotitle did not give is yours: H7 0.6 logs every rename the same way, so autotitle tells them apart by the title it gave.
+- The once-per-run notice for failed titles and the store-full warning are gone: failures go to its log.
+
+## 0.5.5
+
+- An answer that talks to you ("I can't open those files") is no longer taken for a title.
+
+## 0.5.4
+
+- A title check that H7 stops for running too long, as it can on a busy computer, is made again a second later. Before, no
+  chat got a title again until H7 restarted.
+
 ## 0.5.3
 
 - One title call at a time for all chats together. On load it caught up every open chat at once, and H7 refused the calls

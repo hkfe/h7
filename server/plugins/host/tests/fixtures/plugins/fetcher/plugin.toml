@@ -1,0 +1,10 @@
+schema = 3
+name = "fetcher"
+version = "1.0.0"
+description = "test"
+[exports]
+version = "1.0.0"
+[services]
+git = { version = "^1", scopes = ["read", "write"] }
+[load]
+eager = true

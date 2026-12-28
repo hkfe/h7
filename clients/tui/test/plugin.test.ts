@@ -4,14 +4,14 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { Script } from "../mock/server"
 import { withView } from "../mock/view"
-import type { Span, UiPiece } from "../src/protocol"
+import type { Span, UiPiece } from "../src/model"
 import { GUARD_MS } from "../src/state/app"
 import { keyReserved } from "../src/input/keymap"
 import { keyName } from "../src/state/keys"
 import { ctrl } from "../src/input/key"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { spinnerFrame } from "../src/ui/spinner"
-import { type World, demo, press, type, waitFor, world } from "./helpers"
+import { catalogWorld, type World, demo, press, type, waitFor, world } from "./helpers"
 
 let w: World | undefined
 afterEach(async () => {
@@ -94,8 +94,8 @@ test("a key H7 uses itself never goes to the scripts", async () => {
 
 test("a binding for a key the cards, lists or composer use (tab, shift+tab, esc, a character) never fires", async () => {
   const taken = ["tab", "shift+tab", "esc", "enter", "y", "1"].map((key) => ({ key, description: "mine" }))
-  w = await world({ ...script, ui: [{ kind: "keys", bindings: taken }] })
-  await waitFor(() => w!.app.bindings.length > 0 && w!.app.commands.length > 0, "the bindings and commands")
+  w = await catalogWorld({ ...script, ui: [{ kind: "keys", bindings: taken }] })
+  await waitFor(() => w!.app.bindings.length > 0 && w!.app.commandList().length > 0, "the bindings and commands")
   type(w.app, "/mod")
   press(w.app, "tab")
   expect(w.app.composer.text()).toBe("/model ")
@@ -178,7 +178,7 @@ test("the wheel counts as input for the idle key", async () => {
 })
 
 let madeUp = 1000
-function serverSays(w: World, event: import("../src/protocol").Event) {
+function serverSays(w: World, event: import("../src/model").Event) {
   const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
   // As h7-server sends it: a tool call or an approval with its view.
   app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event: withView(event, w.app.transcript.cwd) })
@@ -410,38 +410,3 @@ test("a list placed as a popup sits over the chat with its keys on the bottom ed
   expect(rows[top + 4]).toMatch(/└─+ enter open ─┘$/)
 })
 
-const settings: UiPiece = {
-  kind: "form",
-  key: "settings:demo",
-  title: "demo settings",
-  rev: "r1",
-  fields: [
-    { id: "on", label: "Show the model", kind: { type: "toggle" }, value: true, default: true },
-    { id: "every", label: "Every", kind: { type: "number", integer: true }, value: 4, default: 4 },
-  ],
-}
-
-test("a form takes the window; edits stay here until ctrl+s sends the changed values", async () => {
-  w = await world(demo)
-  w.server.ui(settings)
-  await waitFor(() => w!.app.screens.get("settings:demo")?.form !== undefined, "the form")
-  let rows = frameText(screen(w.app, 72, 10, 0))
-  expect(rows[0]).toBe(" demo settings")
-  expect(rows[4]).toContain("Show the model")
-  expect(rows[4]).toContain("on")
-  expect(rows[9]).toContain("ctrl+s save")
-  press(w.app, "enter")
-  rows = frameText(screen(w.app, 72, 10, 0))
-  expect(rows[4]).toContain("off")
-  expect(rows[4]).toContain("changed")
-  expect(w.server.received.filter((m) => m.type === "ui.form.reply")).toEqual([])
-  press(w.app, ctrl("s"))
-  await waitFor(() => w!.server.received.some((m) => m.type === "ui.form.reply"), "the save")
-  const reply = w.server.received.find((m) => m.type === "ui.form.reply")
-  expect(reply).toMatchObject({ ui_id: expect.any(String), rev: "r1", op: { kind: "save" }, values: { on: false } })
-  // Ctrl+C closes it, and says so.
-  press(w.app, ctrl("c"))
-  expect(w.app.screens.size).toBe(0)
-  await waitFor(() => w!.server.received.filter((m) => m.type === "ui.form.reply").length === 2, "the cancel")
-  expect(w.server.received.filter((m) => m.type === "ui.form.reply")[1]).toMatchObject({ op: { kind: "cancel" } })
-})

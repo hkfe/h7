@@ -354,7 +354,7 @@ fn run(
 /// The command that asks `program` in `cwd`, without the variables that
 /// mark a nested Claude. An npm `claude.cmd` never runs a `node` the
 /// folder holds.
-fn command(program: &Path, cwd: &Path, args: Vec<String>) -> Command {
+pub(crate) fn command(program: &Path, cwd: &Path, args: Vec<String>) -> Command {
     let mut command = Command::new(program);
     h7_backend::proc::no_folder_programs(&mut command, program);
     command

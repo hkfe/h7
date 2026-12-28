@@ -206,6 +206,13 @@ impl Def {
     }
 }
 
+include!(concat!(env!("OUT_DIR"), "/schema_keys.rs"));
+
+/// Whether `key` is a 0.6 schema service (`server/services/schema`).
+pub(crate) fn is_schema_key(key: &str) -> bool {
+    SCHEMA_KEYS.binary_search(&key).is_ok()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

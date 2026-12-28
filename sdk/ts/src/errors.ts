@@ -15,6 +15,11 @@ export const SDK_ERRORS = {
   "h7/sdk_reconnected": { message: "the stream ended with its connection", next: "nothing to do: the client opens it again" },
   "h7/sdk_not_attached": { message: "not attached to the gateway yet", next: "wait for the attach to finish" },
   "h7/sdk_key": { message: "the client key could not be read", next: "pair this client (h7 pair) so its key file exists" },
+  "h7/sdk_wrong_server": {
+    message: "the server is not the H7 node this client expects",
+    next: "another program may hold the endpoint: stop it (h7 stop), start the H7 server and connect again; if the node's key changed, check identity/known.toml",
+  },
+  "h7/sdk_node_key": { message: "the node's key could not be read", next: "start the H7 server once on this home, so it writes identity/known.toml" },
 } as const
 
 export type SdkCode = keyof typeof SDK_ERRORS
@@ -41,4 +46,27 @@ export class H7Error extends Error {
     const known = SDK_ERRORS[code]
     return new H7Error(code, detail ? `${known.message}: ${detail}` : known.message, { next: known.next })
   }
+}
+
+/**
+ * The text a client shows for the server's words: the message and, when not
+ * empty, its `next` on its own line. A next step the message already ends
+ * with is shown once. Empty when the server sent no words, so the client
+ * shows nothing. Clients add no words of their own (design section 3).
+ */
+export function serverText(words: { readonly message: string; readonly next: string }): string {
+  const message = words.message.trimEnd()
+  const next = words.next.trim()
+  if (!next || message.endsWith(next)) return message
+  if (!message) return next
+  return `${message}\n${next}`
+}
+
+/** Any thrown value as a coded error; a non-H7 value gets `fallback` and keeps its text as the cause. Internal, not exported from the package. */
+export function asH7(e: unknown, fallback: SdkCode = "h7/sdk_closed"): H7Error {
+  if (e instanceof H7Error) return e
+  const text = e instanceof Error ? `${e.name}: ${e.message}` : e === undefined ? "" : String(e)
+  const known = SDK_ERRORS[fallback]
+  const message = e instanceof Error ? `${known.message}: ${e.message}` : known.message
+  return new H7Error(fallback, message, { next: known.next, cause: text })
 }

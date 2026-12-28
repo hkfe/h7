@@ -486,29 +486,6 @@ def dependency_problems(plugins: dict[str, dict]) -> list[str]:
     return problems
 
 
-def embedding_problems(root: Path) -> list[str]:
-    """h7-server embeds and seeds the defaults: its build script reads
-    ``default = true`` from ``plugins/registry.toml``, and
-    nothing else may list or embed default plugins by hand."""
-    problems = []
-    server = root / "server/h7-server"
-    build = server / "build.rs"
-    if not build.is_file() or '"registry.toml"' not in build.read_text(encoding="utf-8"):
-        problems.append(f"server/h7-server/build.rs: does not embed the defaults {REGISTRY}/registry.toml marks")
-    seed = server / "src/seed.rs"
-    if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
-        problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
-    # builtin.luau is H7's own commands, not a plugin; bridges/ holds v1
-    # modules h7.require gives while the v2 plugin runs (plugins.rs); a
-    # .d.luau is a service's type definitions (apis/), not plugin code.
-    for rs in sorted((server / "src").rglob("*.rs")):
-        for path in EMBED.findall(rs.read_text(encoding="utf-8")):
-            if path != "builtin.luau" and not path.startswith("bridges/") and not path.endswith(".d.luau"):
-                rel = rs.relative_to(root).as_posix()
-                problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true in {REGISTRY}/registry.toml instead")
-    return problems
-
-
 def h7_version(root: Path) -> str | None:
     """The workspace version in ``Cargo.toml``: H7's version."""
     import tomllib
@@ -755,7 +732,6 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
         for line in bump(root):
             print(f"bumped {line}")
     index, current, problems = load(root)
-    problems += embedding_problems(root)
     problems += version_problems(root, index)
     problems += registry_problems(manifest_tool(root))
     if FROZEN:

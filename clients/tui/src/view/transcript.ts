@@ -14,14 +14,21 @@
 //  ● Edit hello.py ……………………………………………………………………………… +2 −1
 //    │   5 -  print('hello')
 //
-//  ▸ thought for 4s about reading argv
+//  ▸ thought for 4s · reading argv
 //
 //  • Done. hello.py reads a name.
 
-import type { Event } from "../protocol"
+import type { Event } from "../model"
 import { markdownLines } from "./markdown"
 import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "./text"
+import { thoughtWords } from "./thought"
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
+
+/**
+ * The seq of the thread log entry each event came from, as the SDK server
+ * read it: plugin UI decorations and cards (spec 9.6) name entries by seq.
+ */
+export const entrySeqs = new WeakMap<Event, number>()
 
 export type Item =
   /** `context`: the sources of the context chips that went with it, as tags under it. */
@@ -38,7 +45,11 @@ export type Item =
       ms?: number
     }
   | { kind: "tool"; tool: Tool }
-  | { kind: "notice"; text: string; level: "info" | "warn" | "error" }
+  /**
+   * A notice; `id` is the server's (its Notice node), and `resolved` is set
+   * once the server removed it: it then shows plain, as an info line.
+   */
+  | { kind: "notice"; text: string; level: "info" | "warn" | "error"; id?: string; resolved?: boolean }
   /** Lines shown as they are (help). */
   | { kind: "info"; lines: Line[] }
   /** What the user answered a subagent: `◆ agent 2 · name   approved <what> ……… 1 · by you`. */
@@ -169,6 +180,9 @@ function markOf(item: Item): string {
 /** What an item is, from its mark (see `markOf`). */
 export const markKind = (mark: string) => mark.slice(0, mark.lastIndexOf("#"))
 
+/** How a thought's own words come in (0.5's thinking plugin faded them in). */
+const FADE_IN: Style = { anim: { preset: "fade_in" } }
+
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
 
@@ -181,6 +195,8 @@ export class Transcript {
   changes = 0
   /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
   private own = new WeakSet<Item>()
+  /** The seq of the log entry that made each item, when known (`entrySeqs`). */
+  private seqs = new WeakMap<Item, number>()
 
   /**
    * `cwd`: the folder paths are shown relative to. `delta`: the server
@@ -188,15 +204,37 @@ export class Transcript {
    * (`output.delta`); else each event is whole lines, as before.
    * `working`: the subagent a tool call started still runs or waits (a
    * background one's call is answered at once, while it works on).
+   * `words`: a finished thought's line ends in its first words (the
+   * `thinking.summary` setting), when no script labelled it.
    */
   constructor(
     public cwd = "",
     private delta: () => boolean = () => true,
     private working: (id: string) => boolean = () => false,
+    private words: () => boolean = () => false,
   ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
+    const before = this.items.length
+    this.applyEvent(event, now)
+    const seq = entrySeqs.get(event)
+    if (seq !== undefined) for (let i = before; i < this.items.length; i++) this.seqs.set(this.items[i]!, seq)
+  }
+
+  /**
+   * The item of log entry `seq`: the last one an entry up to it made;
+   * undefined when none did.
+   */
+  itemAtSeq(seq: number): number | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const s = this.seqs.get(this.items[i]!)
+      if (s !== undefined && s <= seq) return i
+    }
+    return undefined
+  }
+
+  private applyEvent(event: Event, now?: number) {
     // The server's last item: a notice of the window's own after a reply
     // still streaming does not cut it in two.
     const last = this.lastServer()
@@ -363,15 +401,35 @@ export class Transcript {
     return undefined
   }
 
+  /** A finished thought's own words, faded in, when the setting shows them. */
+  private ownLabel(item: Extract<Item, { kind: "thinking" }>): Label | undefined {
+    if (!item.done || !this.words()) return undefined
+    const text = thoughtWords(item.text)
+    return text ? { text, style: FADE_IN } : undefined
+  }
+
   /** A script's label for thought `id`; empty text removes it. */
   label(id: string, text: string, style?: Style) {
     if (text) this.labels.set(id, style ? { text, style } : { text })
     else this.labels.delete(id)
   }
 
-  notice(text: string, level: "info" | "warn" | "error" = "info") {
+  notice(text: string, level: "info" | "warn" | "error" = "info", id?: string) {
     this.changes++
-    this.ownPush({ kind: "notice", text, level })
+    this.ownPush({ kind: "notice", text, level, ...(id === undefined ? {} : { id }) })
+  }
+
+  /** The server removed notice `id`: each item of it shows as resolved. True when one was shown. */
+  resolveNotice(id: string): boolean {
+    let found = false
+    for (const item of this.items) {
+      if (item.kind === "notice" && item.id === id && !item.resolved) {
+        item.resolved = true
+        found = true
+      }
+    }
+    if (found) this.changes++
+    return found
   }
 
   info(lines: Line[]) {
@@ -687,7 +745,7 @@ export class Transcript {
   private itemRows(i: number, columns: number, open: boolean, options: RowOptions): Line[] {
     const item = this.items[i]!
     const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
-    const label = item.kind === "thinking" && item.id ? this.labels.get(item.id) : undefined
+    const label = item.kind === "thinking" && item.id ? (this.labels.get(item.id) ?? this.ownLabel(item)) : undefined
     const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}`
     let cached = this.cache.get(item)
     const keep = finished(item) && shown === undefined
@@ -787,8 +845,9 @@ export function itemLines(
     case "tool":
       return toolRows(item.tool, cwd, columns, open, spinner, now, waits)
     case "notice": {
-      const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
-      const warn = item.level === "warn"
+      // A notice the server resolved shows plain, as an info line.
+      const error = !item.resolved && (item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not"))
+      const warn = !item.resolved && item.level === "warn"
       // Each of its lines on rows of its own (a draft it shows has several).
       const lines = item.text.split(/\r\n?|\n/)
       if (!error && !warn) return lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]]))
@@ -856,7 +915,7 @@ export function userLines(text: string, columns: number, open = false): Line[] {
 
 /**
  * A thought: nothing while it runs (the working line under the chat says
- * Claude is thinking, once); then `▸ thought for 4s about <label>`, or
+ * Claude is thinking, once); then `▸ thought for 4s · <label>`, or
  * `· thought for 6s` when Claude kept it to itself; open, its text on a
  * rail.
  */
@@ -871,7 +930,7 @@ function thinkingLines(
   const text = item.text.trim()
   if (!item.done) return []
   const secs = item.ms !== undefined ? ` for ${Math.max(1, Math.round(item.ms / 1000))}s` : ""
-  const about: Line = label ? [span(" about ", T3), span(label.text, { ...T3, ...label.style })] : []
+  const about: Line = label ? [span(" · ", T4), span(label.text, { ...T3, ...label.style })] : []
   if (!text) return [[span("·", T4), span(" "), span(`thought${secs}`, T3)]]
   const head: Line = [span(open ? "−" : "▸", { fg: "think" }), span(" "), span(`thought${secs}`, T3), ...about]
   if (!open) return [head]
