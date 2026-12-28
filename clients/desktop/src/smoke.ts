@@ -128,7 +128,9 @@ async function handle(app: App, hands: SmokeHands, text: SmokeOptions["text"], w
   if (!hands.click("button.model")) throw new Error("no button for the model")
   await wait(() => app.models.float !== undefined || app.tells.now !== undefined, "the list of models did not open")
   if (!app.models.float) throw new Error(app.tells.now?.text)
-  await wait(says("opus"), "the list of models is not in the page")
+  // On H7 0.6 a model shows under the label the server gives it.
+  const label = app.link.catalog?.models().find((model) => model.id === "opus")?.label || "opus"
+  await wait(says(label), "the list of models is not in the page")
   hands.press("Escape")
   await wait(() => text(DIALOG) === undefined, "Esc did not close the list of models")
   return `${copy}, models listed`

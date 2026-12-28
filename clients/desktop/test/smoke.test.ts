@@ -154,7 +154,7 @@ test("a font that does not load fails it, with the reason", async () => {
 })
 
 /** A window that does what the real one does; `broken` leaves one thing out. */
-function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list"; models?: string; seen?: boolean; drawn?: boolean } = {}) {
+function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list"; models?: string; seen?: boolean; drawn?: boolean; label?: string } = {}) {
   const { broken, seen = true } = options
   let dialog: string | undefined
   let notice: string | undefined
@@ -166,6 +166,7 @@ function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "co
     tells,
     native: { zoom: async (percent: number) => void (broken !== "size" && (width = (1200 * 100) / percent)) },
     models,
+    ...(options.label === undefined ? {} : { link: { catalog: { models: () => [{ id: "opus", label: options.label }] } } }),
     session: { problem: undefined, info: undefined, page: { transcript: { items: [], notice: (text: string) => void (notice = text) } } },
   })
   const hands: SmokeHands = {
@@ -200,6 +201,11 @@ test("it opens and closes the panels, copies a line and lists the models", async
   expect((await handled({ seen: false, drawn: false })).detail).toEndWith('reply "not drawn in a hidden window"')
   // One that can be seen must show it.
   expect(await handled({ drawn: false })).toMatchObject({ ok: false, detail: expect.stringContaining("the message is not in the page") })
+})
+
+test("on H7 0.6 it looks for the model under the server's label", async () => {
+  expect(await handled({ label: "opus" })).toMatchObject({ ok: true })
+  expect(await handled({ label: "Opus 5.6" })).toEqual({ ok: false, detail: "the list of models is not in the page" })
 })
 
 test("a list of models that does not come fails it, with the reason", async () => {
