@@ -2,22 +2,24 @@
 //! read-only view of what the server does. Each `debug.tap` stream gets
 //! every envelope in and out of the client links, clients linking and
 //! leaving, and, when asked, the lines `server.log` gets. `debug.clients`
-//! lists the clients linked now. Both need `debug:tap`, a named-only tool
-//! (`*` does not cover it) that no plugin is ever granted.
+//! lists the clients linked now, `debug.state` the server too. All need
+//! `debug:tap`, a named-only tool (`*` does not cover it) that no plugin
+//! is ever granted. Each link a client makes gets a number, from 1.
 //!
 //! Nothing is built while nobody taps: the wire's hooks return at once
 //! when no stream reads. An envelope prints as `wire dump` prints it, so
 //! grant tokens, the payloads that carry a grant and the args of a vault
-//! call never leave the server; a body is cut to [`MAX_BODY`]. The links
-//! of the clients that tap are left out (else each record sent to one
-//! would be a record for it or another tap, without end); their linking
-//! and leaving is kept, and a stream ends when its own link goes down.
+//! call never leave the server; a body is cut to [`MAX_BODY`]. The stream
+//! chunks the debug service sends are never recorded (else each record
+//! sent to a tap would be a record for it or another tap, without end); a
+//! stream leaves out its own link unless asked (`include_self`), and ends
+//! when that link goes down.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -58,10 +60,18 @@ pub enum Event {
     Envelope {
         dir: TapDir,
         peer: Address,
+        link: u64,
         env: Box<Envelope>,
     },
-    Link(Address),
-    Unlink(Address),
+    Link(Address, u64),
+    Unlink(Address, u64),
+}
+
+/// A link up now: its number and since when (unix ms).
+#[derive(Clone, Copy)]
+struct LinkInfo {
+    link: u64,
+    since: u64,
 }
 
 /// An [`Event`] and when it happened (unix ms).
@@ -78,6 +88,13 @@ pub struct DebugHub {
     tappers: Mutex<Vec<Address>>,
     wire: Mutex<Option<WireNode>>,
     log: PathBuf,
+    /// The links up now, by client.
+    links: Mutex<HashMap<Address, LinkInfo>>,
+    next_link: AtomicU64,
+    /// This server, for `debug.state`.
+    home: PathBuf,
+    node: Mutex<Option<Address>>,
+    started: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,15 +102,30 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl DebugHub {
-    /// `log_dir`: where `server.log` is.
-    pub fn new(log_dir: &Path) -> Arc<DebugHub> {
+    /// `log_dir`: where `server.log` is; `home`: the server's home.
+    pub fn new(log_dir: &Path, home: &Path) -> Arc<DebugHub> {
         Arc::new(DebugHub {
             tx: broadcast::channel(CAPACITY).0,
             readers: AtomicUsize::new(0),
             tappers: Mutex::new(Vec::new()),
             wire: Mutex::new(None),
             log: log_dir.join(LOG_FILE),
+            links: Mutex::new(HashMap::new()),
+            next_link: AtomicU64::new(1),
+            home: home.to_path_buf(),
+            node: Mutex::new(None),
+            started: now_ms(),
         })
+    }
+
+    /// The node this server is, for `debug.state`.
+    pub fn set_node(&self, node: Address) {
+        *lock(&self.node) = Some(node);
+    }
+
+    /// The number of `peer`'s link up now; 0 when none is.
+    fn link_of(&self, peer: &Address) -> u64 {
+        lock(&self.links).get(peer).map_or(0, |l| l.link)
     }
 
     /// The wire node whose links `debug.clients` lists.
@@ -112,46 +144,51 @@ impl DebugHub {
         }));
     }
 
-    /// Whether `peer` is the link of a client that taps now.
-    fn taps(&self, peer: &Address) -> bool {
-        lock(&self.tappers).iter().any(|t| t.is_within(peer))
-    }
-
-    /// The wire's tap: every envelope but acks, busies and those of the
-    /// links that tap. It holds the hub weakly, so the wire node and the
-    /// hub never keep each other alive.
+    /// The wire's tap: every envelope but acks, busies and the stream
+    /// chunks the debug service sends (the records themselves). It holds
+    /// the hub weakly, so the wire node and the hub never keep each other
+    /// alive.
     pub fn peer_tap(self: &Arc<DebugHub>) -> PeerTap {
         let hub = Arc::downgrade(self);
         Arc::new(move |peer: &Peer, dir: TapDir, env: &Envelope| {
-            if matches!(env.kind, Kind::Ack | Kind::Busy) {
+            if matches!(env.kind, Kind::Ack | Kind::Busy) || carries_records(env) {
                 return;
             }
             if let Some(hub) = hub.upgrade()
                 && hub.readers.load(Ordering::Relaxed) > 0
-                && !hub.taps(&peer.addr)
             {
+                let link = hub.link_of(&peer.addr);
                 hub.publish(|| Event::Envelope {
                     dir,
                     peer: peer.addr.clone(),
+                    link,
                     env: Box::new(env.clone()),
                 });
             }
         })
     }
 
-    /// The wire's link-up hook.
+    /// The wire's link-up hook: numbers the link, even while nobody taps.
     pub fn link_up(self: &Arc<DebugHub>) -> LinkUpFn {
         let hub = Arc::downgrade(self);
         Arc::new(move |peer: &Peer| {
             if let Some(hub) = hub.upgrade() {
-                hub.publish(|| Event::Link(peer.addr.clone()));
+                let link = hub.next_link.fetch_add(1, Ordering::Relaxed);
+                let info = LinkInfo {
+                    link,
+                    since: now_ms(),
+                };
+                lock(&hub.links).insert(peer.addr.clone(), info);
+                hub.publish(|| Event::Link(peer.addr.clone(), link));
             }
         })
     }
 
-    /// Called from the wire's link-down hook.
+    /// Called from the wire's link-down hook. A peer's links come up and
+    /// go down in turn (one wire task each), so its address is the key.
     pub fn link_down(&self, peer: &Peer) {
-        self.publish(|| Event::Unlink(peer.addr.clone()));
+        let link = lock(&self.links).remove(&peer.addr).map_or(0, |l| l.link);
+        self.publish(|| Event::Unlink(peer.addr.clone(), link));
     }
 
     /// A reader for a stream whose caller is `me`.
@@ -173,13 +210,60 @@ impl DebugHub {
             .as_ref()
             .map(WireNode::linked)
             .unwrap_or_default();
-        let mut out: Vec<d::LinkedClient> = peers.into_iter().map(linked_client).collect();
+        let links = lock(&self.links).clone();
+        let mut out: Vec<d::LinkedClient> = peers
+            .into_iter()
+            .map(|p| {
+                let info = links.get(&p.addr).copied();
+                linked_client(p, info)
+            })
+            .collect();
         out.sort_by(|a, b| a.address.cmp(&b.address));
         out
     }
+
+    /// This server, for `debug.state`.
+    pub fn server_info(&self) -> d::ServerInfo {
+        let mut tappers: Vec<String> = lock(&self.tappers)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        tappers.sort();
+        d::ServerInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            pid: std::process::id(),
+            started: self.started,
+            home: self.home.display().to_string(),
+            node: lock(&self.node)
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            tappers,
+        }
+    }
 }
 
-fn linked_client(p: Peer) -> d::LinkedClient {
+/// A stream chunk from the debug service: what carries records to a tap.
+fn carries_records(env: &Envelope) -> bool {
+    env.kind == Kind::StreamChunk && service_of(&env.from) == Some("debug")
+}
+
+/// The thread an address is or is within: `h7://o/n/thread/3` for
+/// `h7://o/n/thread/3/...`; `None` when it is no thread's.
+pub fn thread_of(addr: &Address) -> Option<String> {
+    let text = addr.to_string();
+    let at = text.find("/thread/")?;
+    let rest = &text[at + "/thread/".len()..];
+    let id = rest.split('/').next().filter(|id| !id.is_empty())?;
+    Some(format!("{}/thread/{id}", &text[..at]))
+}
+
+/// The thread an envelope goes to or comes from, if either is one.
+fn thread_of_env(env: &Envelope) -> Option<String> {
+    thread_of(&env.to).or_else(|| thread_of(&env.from))
+}
+
+fn linked_client(p: Peer, info: Option<LinkInfo>) -> d::LinkedClient {
     let kind = match p.kind {
         PeerKind::Client => "client",
         PeerKind::Node => "node",
@@ -190,6 +274,8 @@ fn linked_client(p: Peer) -> d::LinkedClient {
         kind: kind.to_string(),
         version: p.ver,
         features: p.features.into_iter().collect(),
+        link: info.map(|i| i.link),
+        since: info.map(|i| i.since),
     }
 }
 
@@ -367,6 +453,8 @@ fn record(at: u64, kind: &str, client: String, name: String, body: String) -> d:
         client,
         name,
         body,
+        link: None,
+        thread: None,
     }
 }
 
@@ -374,6 +462,8 @@ fn record(at: u64, kind: &str, client: String, name: String, body: String) -> d:
 struct Reader {
     sub: Subscribed,
     me: Address,
+    /// Its own link's records too.
+    include_self: bool,
     dumper: Dumper,
     log: Option<LogTail>,
     tick: Option<tokio::time::Interval>,
@@ -382,7 +472,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(sub: Subscribed, me: Address, log: Option<LogTail>) -> Reader {
+    fn new(sub: Subscribed, me: Address, include_self: bool, log: Option<LogTail>) -> Reader {
         let tick = log.as_ref().map(|_| {
             let mut t = tokio::time::interval(LOG_EVERY);
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -391,6 +481,7 @@ impl Reader {
         Reader {
             sub,
             me,
+            include_self,
             dumper: Dumper::new(DumpOptions::default()),
             log,
             tick,
@@ -405,37 +496,44 @@ impl Reader {
     }
 
     fn render(&mut self, t: &Tapped) -> Option<d::Record> {
-        match &t.event {
-            Event::Envelope { peer, .. } | Event::Link(peer) | Event::Unlink(peer)
-                if self.mine(peer) =>
-            {
-                if matches!(t.event, Event::Unlink(_)) {
-                    self.done = true;
-                }
-                None
+        let peer = match &t.event {
+            Event::Envelope { peer, .. } | Event::Link(peer, _) | Event::Unlink(peer, _) => peer,
+        };
+        if self.mine(peer) {
+            if matches!(t.event, Event::Unlink(..)) {
+                self.done = true;
             }
-            Event::Envelope { dir, peer, env } => {
+            if !self.include_self || self.done {
+                return None;
+            }
+        }
+        match &t.event {
+            Event::Envelope {
+                dir,
+                peer,
+                link,
+                env,
+            } => {
                 let kind = match dir {
                     TapDir::In => "in",
                     TapDir::Out => "out",
                 };
                 let body = shape_body(&self.dumper.line(env));
-                Some(record(t.at, kind, peer.to_string(), name_of(env), body))
+                let mut r = record(t.at, kind, peer.to_string(), name_of(env), body);
+                r.link = (*link > 0).then_some(*link);
+                r.thread = thread_of_env(env);
+                Some(r)
             }
-            Event::Link(peer) => Some(record(
-                t.at,
-                "link",
-                peer.to_string(),
-                String::new(),
-                String::new(),
-            )),
-            Event::Unlink(peer) => Some(record(
-                t.at,
-                "unlink",
-                peer.to_string(),
-                String::new(),
-                String::new(),
-            )),
+            Event::Link(peer, link) | Event::Unlink(peer, link) => {
+                let kind = if matches!(t.event, Event::Link(..)) {
+                    "link"
+                } else {
+                    "unlink"
+                };
+                let mut r = record(t.at, kind, peer.to_string(), String::new(), String::new());
+                r.link = (*link > 0).then_some(*link);
+                Some(r)
+            }
         }
     }
 
@@ -515,7 +613,12 @@ impl DebugService<CallCtx> for DebugTap {
         req: d::TapRequest,
     ) -> rt::BoxStream<'a, Result<d::TapReply, DebugError>> {
         let log = req.logs.then(|| LogTail::at_end(self.hub.log.clone()));
-        let reader = Reader::new(self.hub.subscribe(ctx.caller()), ctx.caller().clone(), log);
+        let reader = Reader::new(
+            self.hub.subscribe(ctx.caller()),
+            ctx.caller().clone(),
+            req.include_self.unwrap_or(false),
+            log,
+        );
         Box::pin(futures_util::stream::unfold(reader, |mut r| async move {
             let record = r.next().await?;
             Some((
@@ -534,6 +637,18 @@ impl DebugService<CallCtx> for DebugTap {
     ) -> rt::BoxFuture<'a, Result<d::ClientsReply, DebugError>> {
         let clients = self.hub.linked();
         Box::pin(async move { Ok(d::ClientsReply { clients }) })
+    }
+
+    fn state<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        _req: d::StateRequest,
+    ) -> rt::BoxFuture<'a, Result<d::StateReply, DebugError>> {
+        let reply = d::StateReply {
+            server: Some(self.hub.server_info()),
+            clients: self.hub.linked(),
+        };
+        Box::pin(async move { Ok(reply) })
     }
 }
 
@@ -562,7 +677,7 @@ pub struct DebugSystem {
 
 impl DebugSystem {
     pub fn new(booted: &Booted) -> DebugSystem {
-        let hub = DebugHub::new(&booted.log_dir);
+        let hub = DebugHub::new(&booted.log_dir, &booted.home);
         DebugSystem {
             svc: Arc::new(DebugTap::new(hub.clone())),
             hub,
@@ -589,6 +704,7 @@ impl System for DebugSystem {
     fn start<'a>(&'a self, ctx: &'a SystemCtx<'a>) -> BoxFuture<'a, Result<(), ServerError>> {
         Box::pin(async move {
             // It calls no other actor.
+            self.hub.set_node(ctx.core.node.clone());
             let grant = service_grant(ctx.core, &[])?;
             let cfg = HostConfig::new(ctx.core.warden.clone(), grant);
             let addr = register(ctx.kernel, &ctx.core.node, self.svc.clone(), Arc::new(cfg))
@@ -692,23 +808,50 @@ mod tests {
         assert_eq!(tail.read_new(), ["rotated"]);
     }
 
+    fn hub_in(dir: &tempfile::TempDir) -> Arc<DebugHub> {
+        DebugHub::new(dir.path(), dir.path())
+    }
+
+    fn peer(addr: &Address) -> Peer {
+        use h7_identity::{KeyKind, Keypair};
+        Peer {
+            kind: PeerKind::Client,
+            addr: addr.clone(),
+            node: a("h7://o/n"),
+            key: Keypair::from_seed(KeyKind::Client, &[7; 32]).public(),
+            ver: 1,
+            features: Default::default(),
+            offered: Default::default(),
+        }
+    }
+
+    fn chunk_from_debug(to: &Address) -> Envelope {
+        Envelope::new(
+            Kind::StreamChunk,
+            a("h7://o/n/svc/debug"),
+            to.clone(),
+            Bytes::new(),
+        )
+    }
+
     #[tokio::test]
     async fn a_stream_leaves_out_its_own_link_and_ends_when_it_goes_down() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = DebugHub::new(dir.path());
+        let hub = hub_in(&dir);
         let me = a("h7://o/n/client/tui-1-debug");
         let other = a("h7://o/n/client/tui-1");
-        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), None);
+        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), false, None);
         let env = call("h7://o/n/svc/commands", "run");
         for peer in [me.clone(), other.clone()] {
             let env = env.clone();
             hub.publish(move || Event::Envelope {
                 dir: TapDir::In,
                 peer,
+                link: 1,
                 env: Box::new(env),
             });
         }
-        hub.publish(|| Event::Unlink(me.clone()));
+        hub.publish(|| Event::Unlink(me.clone(), 1));
         let first = reader.next().await.unwrap();
         assert_eq!(
             (first.kind.as_str(), first.client.as_str()),
@@ -720,38 +863,110 @@ mod tests {
         );
     }
 
-    /// Two taps never feed each other: the wire tap leaves out the links
-    /// of every client that taps, not only a stream's own.
     #[tokio::test]
-    async fn the_wire_tap_leaves_out_every_tapping_link() {
-        use h7_identity::{KeyKind, Keypair};
+    async fn a_stream_that_asks_for_its_own_link_gets_it() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = DebugHub::new(dir.path());
+        let hub = hub_in(&dir);
+        let me = a("h7://o/n/client/tui-1-debug");
+        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), true, None);
+        let env = call("h7://o/n/svc/debug", "clients");
+        hub.publish(|| Event::Envelope {
+            dir: TapDir::In,
+            peer: me.clone(),
+            link: 4,
+            env: Box::new(env),
+        });
+        hub.publish(|| Event::Unlink(me.clone(), 4));
+        let first = reader.next().await.unwrap();
+        assert_eq!(
+            (first.client.as_str(), first.name.as_str(), first.link),
+            ("h7://o/n/client/tui-1-debug", "call debug.clients", Some(4))
+        );
+        assert!(reader.next().await.is_none());
+    }
+
+    /// Two taps never feed each other: the chunks that carry records are
+    /// never recorded, whoever gets them; a tapper's other envelopes are.
+    #[tokio::test]
+    async fn the_records_a_tap_gets_are_never_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
         let (a_addr, b_addr) = (a("h7://o/n/client/a-debug"), a("h7://o/n/client/b-debug"));
-        let mut reader_a = Reader::new(hub.subscribe(&a_addr), a_addr.clone(), None);
+        let mut reader_a = Reader::new(hub.subscribe(&a_addr), a_addr.clone(), false, None);
         let _reader_b = hub.subscribe(&b_addr);
-        let key = Keypair::from_seed(KeyKind::Client, &[7; 32]).public();
-        let peer = |addr: &Address| Peer {
-            kind: PeerKind::Client,
-            addr: addr.clone(),
-            node: a("h7://o/n"),
-            key,
-            ver: 1,
-            features: Default::default(),
-            offered: Default::default(),
-        };
         let tap = hub.peer_tap();
-        let env = call("h7://o/n/svc/commands", "run");
-        tap(&peer(&b_addr), TapDir::Out, &env);
-        tap(&peer(&a("h7://o/n/client/tui-1")), TapDir::In, &env);
+        tap(&peer(&b_addr), TapDir::Out, &chunk_from_debug(&b_addr));
+        tap(
+            &peer(&b_addr),
+            TapDir::In,
+            &call("h7://o/n/svc/debug", "clients"),
+        );
         let first = reader_a.next().await.unwrap();
-        assert_eq!(first.client, "h7://o/n/client/tui-1");
+        assert_eq!(
+            (first.client.as_str(), first.name.as_str()),
+            ("h7://o/n/client/b-debug", "call debug.clients")
+        );
+    }
+
+    #[tokio::test]
+    async fn each_link_gets_the_next_number_and_records_name_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
+        let me = a("h7://o/n/client/tui-1-debug");
+        let tui = a("h7://o/n/client/tui-1");
+        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), false, None);
+        let up = hub.link_up();
+        up(&peer(&tui));
+        hub.link_down(&peer(&tui));
+        up(&peer(&tui));
+        hub.peer_tap()(&peer(&tui), TapDir::In, &call("h7://o/n/thread/3", "send"));
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            let r = reader.next().await.unwrap();
+            got.push((r.kind, r.link, r.thread));
+        }
+        assert_eq!(
+            got,
+            [
+                ("link".to_string(), Some(1), None),
+                ("unlink".to_string(), Some(1), None),
+                ("link".to_string(), Some(2), None),
+                (
+                    "in".to_string(),
+                    Some(2),
+                    Some("h7://o/n/thread/3".to_string())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_thread_is_found_in_an_address_within_it() {
+        assert_eq!(
+            thread_of(&a("h7://o/n/thread/3/agent/x")).as_deref(),
+            Some("h7://o/n/thread/3")
+        );
+        assert_eq!(thread_of(&a("h7://o/n/svc/threads")), None);
+    }
+
+    #[test]
+    fn the_state_names_the_server_and_who_taps() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
+        hub.set_node(a("h7://o/n"));
+        let me = a("h7://o/n/client/tui-1-debug");
+        let _sub = hub.subscribe(&me);
+        let info = hub.server_info();
+        assert_eq!(info.pid, std::process::id());
+        assert_eq!(info.node, "h7://o/n");
+        assert_eq!(info.tappers, ["h7://o/n/client/tui-1-debug"]);
+        assert!(info.started > 0);
     }
 
     #[test]
     fn nothing_is_built_while_nobody_taps() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = DebugHub::new(dir.path());
+        let hub = hub_in(&dir);
         hub.publish(|| panic!("built an event with no reader"));
     }
 }
