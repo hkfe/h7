@@ -11,6 +11,7 @@ mod actor;
 mod approval;
 mod approve;
 mod budgets;
+mod calls;
 mod children;
 mod codes;
 mod derive;
