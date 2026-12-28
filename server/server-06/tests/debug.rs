@@ -13,7 +13,9 @@ use h7_server_06::pair::{Pairing, pair};
 use h7_server_06::serve::Server;
 use h7_services_api::pb::commands::ListRequest;
 use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
-use h7_services_api::pb::debug::{ClientsReply, ClientsRequest, Record, TapReply, TapRequest};
+use h7_services_api::pb::debug::{
+    ClientsReply, ClientsRequest, Record, StateReply, StateRequest, TapReply, TapRequest,
+};
 use prost::Message;
 use support::{Client, endpoint};
 
@@ -92,12 +94,17 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
     let ReplyResult::Ok(bytes) = reply(&listed.payload) else {
         panic!("debug.clients failed: {listed:?}")
     };
-    let mut addresses: Vec<String> = ClientsReply::decode(bytes.as_slice())
-        .unwrap()
-        .clients
-        .into_iter()
-        .map(|c| c.address)
-        .collect();
+    let clients = ClientsReply::decode(bytes.as_slice()).unwrap().clients;
+    let window_link = clients
+        .iter()
+        .find(|c| c.address == window.me.to_string())
+        .map(|c| c.link)
+        .unwrap();
+    assert!(
+        window_link > 0 && clients.iter().all(|c| c.since > 0),
+        "{clients:?}"
+    );
+    let mut addresses: Vec<String> = clients.into_iter().map(|c| c.address).collect();
     addresses.sort();
     let mut want = [tapper.me.to_string(), window.me.to_string()];
     want.sort();
@@ -108,7 +115,7 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
             Kind::StreamOpen,
             &svc,
             "tap",
-            TapRequest { logs: false }.encode_to_vec(),
+            TapRequest::default().encode_to_vec(),
         )
         .await;
     // The stream opens a moment after the open is sent: call until it sees one.
@@ -137,5 +144,21 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
         got.iter().all(|r| r.client != me.to_string()),
         "the tap showed its own link: {got:?}"
     );
+    let call = got.iter().find(|r| r.name == "call commands.list").unwrap();
+    assert_eq!(call.link, window_link, "{call:?}");
+
+    // The state names this server and the stream that taps.
+    let state = tapper
+        .call(&svc, "state", StateRequest {}.encode_to_vec())
+        .await;
+    let ReplyResult::Ok(bytes) = reply(&state.payload) else {
+        panic!("debug.state failed: {state:?}")
+    };
+    let state = StateReply::decode(bytes.as_slice()).unwrap();
+    let info = state.server.unwrap();
+    assert_eq!(info.node, server.node.to_string());
+    assert_eq!(info.pid, std::process::id());
+    assert_eq!(info.tappers, [me.to_string()]);
+    assert_eq!(state.clients.len(), 2);
     server.stop().await;
 }
