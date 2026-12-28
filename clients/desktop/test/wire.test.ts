@@ -106,6 +106,7 @@ test("the / menu lists the catalog's commands in its order; one of each name run
     // The page's own (state/sends.ts runs them), but for one the server has.
     { name: "resume", description: "Open another chat", source: "h7", runs: true },
     { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true },
+    { name: "backend", description: "Carry on in this chat with another coding agent", source: "h7", runs: true },
     { name: "mode", description: "Choose what is asked before it is done", source: "h7", runs: true },
   ])
 })
