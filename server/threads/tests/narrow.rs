@@ -134,7 +134,7 @@ fn a_file_rule_matches_the_path_as_given_and_from_the_threads_folder() {
     };
     assert_eq!(
         says(
-            &[full.clone()],
+            std::slice::from_ref(&full),
             "Edit",
             json!({"file_path": "secrets/key.pem"})
         ),
