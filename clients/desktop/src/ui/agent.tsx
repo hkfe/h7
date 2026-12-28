@@ -5,7 +5,7 @@ import { createMemo, For, Show } from "solid-js"
 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
-import { taskList } from "../state/tasks"
+import { taskList, wasStopped } from "../state/tasks"
 import { oneLine, straight } from "../view/unseen"
 import { tokens } from "../view/words"
 import { type Todo, TodoLine } from "./tasks"
@@ -48,8 +48,8 @@ function Facts(props: { agent: Agent }) {
           </ul>
         </Show>
         <Show when={result()}>
-          <p class="agent-result" data-state={props.agent.state}>
-            <b>{props.agent.state === "failed" ? "Failed" : "Result"}</b> {result()}
+          <p class="agent-result" data-state={wasStopped(props.agent) ? "stopped" : props.agent.state}>
+            <b>{wasStopped(props.agent) ? "Stopped" : props.agent.state === "failed" ? "Failed" : "Result"}</b> {result()}
           </p>
         </Show>
       </div>

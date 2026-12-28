@@ -196,3 +196,33 @@ fn the_command_line_parses() {
     assert!(p(&["unpair"]).is_err());
     assert!(p(&["unpair", "tui-1", "extra"]).is_err());
 }
+
+#[test]
+fn pairings_made_at_once_are_all_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..8).map(|n| format!("client-{n}")).collect();
+    std::thread::scope(|scope| {
+        for (n, name) in names.iter().enumerate() {
+            let home = home.path();
+            scope.spawn(move || {
+                let seed = u8::try_from(n + 1).unwrap();
+                let p = Pairing::new(name, &key_hex(seed), None, None).unwrap();
+                pair(home, &p).unwrap();
+            });
+        }
+    });
+    let text = std::fs::read_to_string(home.path().join(FILE)).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    let listed: Vec<&str> = table["client"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    for name in &names {
+        assert!(
+            listed.contains(&name.as_str()),
+            "{name} was lost: {listed:?}"
+        );
+    }
+}

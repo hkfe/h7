@@ -9,6 +9,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{State, WebviewWindow};
 use tokio::sync::oneshot;
 
+use crate::account;
 use crate::address::Address;
 use crate::app::{Smoke, VERSION, say};
 use crate::bridge::{self, CAUGHT_UP, Declared, HelloOk, Links, Page};
@@ -117,6 +118,7 @@ pub async fn open(
     let link = links
         .add(page_load, client, page)
         .ok_or_else(|| OpenError::failed("the page that asked for the link is gone"))?;
+    links.is_window(link, hello.conn);
     Ok(Opened { link, hello, lacks })
 }
 
@@ -206,6 +208,14 @@ fn factor(percent: u32) -> Result<f64, OpenError> {
 #[tauri::command]
 pub fn zoom(window: WebviewWindow, percent: u32) -> Result<(), OpenError> {
     (window.set_zoom(factor(percent)?)).map_err(|e| OpenError::failed(e.to_string()))
+}
+
+/// The user's first name, for the sidebar; "" when it is not known. It is
+/// neither logged nor sent on.
+#[tauri::command]
+pub async fn account_name() -> String {
+    // The system may ask a directory server for it.
+    (tauri::async_runtime::spawn_blocking(account::first_name).await).unwrap_or_default()
 }
 
 /// The page's report under `--smoke`; does nothing otherwise.

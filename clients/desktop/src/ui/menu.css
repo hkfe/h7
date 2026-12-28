@@ -9,9 +9,9 @@
   z-index: 3;
   bottom: calc(100% + 6px);
   left: 0;
-  width: 340px;
+  width: 480px;
   max-width: calc(100vw - 16px);
-  padding: 6px;
+  padding: 4px;
   overflow: hidden auto;
   border: 1px solid var(--color-t4);
   border-radius: var(--radius-md);
@@ -34,13 +34,15 @@
   position: relative;
   display: block;
   width: 100%;
-  padding: 6px 32px 6px 10px;
+  padding: 4px 32px 4px 12px;
   border-radius: var(--radius-sm);
   color: var(--color-t0);
 }
 
 .menu-item:focus {
   background: var(--color-selected);
+  /* Drawn in high contrast, which takes the background away. */
+  outline-color: transparent;
 }
 
 .menu-item:focus .menu-label {
@@ -55,7 +57,7 @@
 .menu-item[aria-checked="true"]::after {
   content: "";
   position: absolute;
-  top: 9px;
+  top: 7px;
   right: 14px;
   width: 4px;
   height: 8px;

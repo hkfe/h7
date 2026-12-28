@@ -79,7 +79,7 @@ pub fn is_old_home(home: &Path) -> Result<bool, ServerError> {
 /// Readies a home for 0.6 (spec 13, first start of 0.6.0): a home a 0.5
 /// server wrote has its 0.5 files moved into a backup folder (never
 /// deleted), so the two never mix. Returns that folder when it made one.
-/// The 0.5 threads are not imported (no importer yet).
+/// `serve` then imports the backup (`crate::import05`).
 pub fn check_home(home: &Path) -> Result<Option<PathBuf>, ServerError> {
     if !is_old_home(home)? {
         return Ok(None);

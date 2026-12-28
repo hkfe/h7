@@ -8,11 +8,16 @@ import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Result
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
 import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
-import type { Decoders, Ports } from "./types"
+import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
-/** `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words. */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**"]
+/**
+ * `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words;
+ * and `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first).
+ */
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*"]
+/** The ui id prefix of what a built-in command said (`commandRan`). */
+export const COMMAND_UI = "h7:command:"
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
@@ -86,6 +91,8 @@ export class SdkServer implements LinkedServer {
   /** Free-text prompts shown as a question card, by address (each is its own request id). */
   private readonly textPrompts = new Set<string>()
   private readonly notices = new Set<string>()
+  /** How many built-in commands said something: each its own ui id. */
+  private commands = 0
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
   private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
   private readonly stops: (() => void)[] = []
@@ -279,8 +286,11 @@ export class SdkServer implements LinkedServer {
       }
       case "sessions.list":
         return { sessions: this.sessions() }
-      case "command.run":
-        return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+      case "command.run": {
+        const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+        if (ran.handled) this.commandRan(ran, r.session_id)
+        return { handled: ran.handled }
+      }
       case "ui.reply": {
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
@@ -458,6 +468,20 @@ export class SdkServer implements LinkedServer {
     const thread = threadOf(address)
     this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
     return {}
+  }
+
+  /**
+   * What a built-in command said, in the window that ran it: `/quit` quits,
+   * `/help` shows the window's help, anything else its text as a notice in
+   * the thread it ran in (nothing when it said nothing).
+   */
+  private commandRan(ran: CommandRan, thread?: string): void {
+    const ui_id = `${COMMAND_UI}${++this.commands}`
+    if (ran.action === "quit" || ran.action === "help") {
+      this.ui({ type: "ui", ui_id, piece: { kind: "action", name: ran.action }, ...(thread ? { session_id: thread } : {}) })
+      return
+    }
+    if (ran.text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: ran.text, level: "info" }, ...(thread ? { session_id: thread } : {}) })
   }
 
   /** The server's words as a notice in this window, with no thread: nothing when it sent none. */

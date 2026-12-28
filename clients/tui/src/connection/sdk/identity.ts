@@ -218,7 +218,7 @@ export async function connectSdk(
 /** The window's whole first-run-safe connect: key, pairing, start, identity. */
 export async function openSdk(
   home: string,
-  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; dial?: DialFn } = {},
+  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; dial?: DialFn; maxRedials?: number } = {},
 ): Promise<SdkServer> {
   const env = opts.env ?? process.env
   const name = clientName(env)
@@ -231,7 +231,8 @@ export async function openSdk(
       server,
       start: opts.start ?? ((path) => startDetached(path, ["serve"])),
       ...(opts.log ? { log: opts.log } : {}),
-      connect: async () => connectSdk(await loadIdentity(home, env), dial ? { dial } : {}),
+      connect: async () =>
+        connectSdk(await loadIdentity(home, env), { ...(dial ? { dial } : {}), ...(opts.maxRedials === undefined ? {} : { maxRedials: opts.maxRedials }) }),
     })
   } catch (e) {
     // A refusal on a retry after the start comes as the cause of "could not reach".

@@ -1,5 +1,114 @@
-/* The plugins' views: floats, screens and what decorates a row.
-   daily.css has the models' list and the float around it. */
+/* The plugins' views: floats, screens and what decorates a row, and the
+   models' list. daily.css has the float around them. */
+
+/* The models' list */
+
+.model-room > .float {
+  width: max-content;
+  min-width: 240px;
+  max-width: min(100%, 560px);
+  padding: 4px;
+}
+
+/* The columns are the list's, so that all rows line up. */
+.pick {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  column-gap: 12px;
+  font: var(--text-sm) / 20px var(--font-sans);
+  cursor: default;
+}
+
+/* The row the keys are on shows where they are. */
+.pick:focus-visible {
+  outline: 0;
+}
+
+.pick-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+}
+
+.pick-row:hover {
+  background: var(--color-faint);
+}
+
+.pick-row[aria-selected="true"] {
+  background: var(--color-selected);
+  box-shadow: inset 2px 0 var(--color-accent);
+  color: var(--color-t1);
+}
+
+.pick-n {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.pick-name {
+  color: var(--color-t0);
+}
+
+.pick-name,
+.pick-about {
+  overflow-wrap: anywhere;
+}
+
+.pick-tick {
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  color: var(--color-accent);
+}
+
+.pick-head {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  padding: 6px 12px 2px;
+  border-top: 1px solid var(--color-hair);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.model-room .float-foot {
+  margin-top: 4px;
+  padding: 4px 4px 0 12px;
+  border-top: 1px solid var(--color-hair);
+}
+
+.model-room .float-foot > .button {
+  height: 24px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: none;
+  color: var(--color-t2);
+}
+
+.model-room .float-foot > .button:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+/* No scroll bar: rows and lines keep one edge, and the row cut in the middle says that there is more (model.tsx). */
+.model-room .float-view {
+  scrollbar-width: none;
+}
+
+/* A narrow window has the words under the name. */
+@media (max-width: 480px) {
+  .pick {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .pick-about {
+    grid-row: 2;
+    grid-column: 2;
+  }
+}
 
 /* Surfaces */
 
@@ -66,7 +175,7 @@
 /* Right under the top bar; a low window gives a screen that room too (daily.css). */
 @media (min-height: 441px) {
   .surface-room:has(> .screen) {
-    top: 48px;
+    top: 40px;
   }
 }
 

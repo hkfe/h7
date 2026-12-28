@@ -7,6 +7,8 @@
 import type { Link } from "../connection/link"
 import type { Native } from "../connection/native"
 import type { Command } from "../protocol"
+import { MODES } from "./asks"
+import { notHere, ownOf } from "./plugins"
 import { Watch } from "./watch"
 
 /** Where the composer writes: a thread, or on the home screen the folder of the next one. */
@@ -53,7 +55,7 @@ export interface Replacement {
 export type Route =
   | { kind: "send" }
   /** One of H7's commands: `command.run`; if the server says it is not its, it is sent. */
-  | { kind: "run"; name: string; args: string }
+  | { kind: "run"; name: string; args: string; /** The user's own plugin or script that has it. */ own?: string }
   /** Not from this window: the words stay. */
   | { kind: "refused"; why: string }
 
@@ -69,7 +71,7 @@ const GROUPS: Record<Command["source"], string> = {
 }
 const ORDER = Object.keys(GROUPS)
 
-/** The H7 commands that work here, and whether they take words after them. */
+/** H7's own commands that work here (`gate/settings.rs`; those of the user's plugins all do), and whether they take words after them. */
 const HERE: Record<string, "none" | "some"> = {
   clear: "none",
   resume: "none",
@@ -84,13 +86,18 @@ const HERE: Record<string, "none" | "some"> = {
   wt: "some",
   // What it does to the thread is said, and asked, in its list only.
   backend: "none",
+  // The app's own list of modes, never the plugin's, which has bypass mode.
+  mode: "some",
+  plugin: "some",
+  plugins: "some",
+  dispatch: "some",
 }
 
 /** Commands H7 runs itself; the others are Claude Code's. */
 const ours = (command: Command) => command.source === "h7" || command.source === "script"
 
 /** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what needs no thread. */
-const offered = (command: Command, home: boolean) => !ours(command) || (Object.hasOwn(HERE, command.name) && (!home || command.name === "resume"))
+const offered = (command: Command, home: boolean) => !ours(command) || ((Object.hasOwn(HERE, command.name) || ownOf(command) !== undefined) && (!home || (command.name === "resume" && ownOf(command) === undefined)))
 
 /** Where it comes from: the plugin (`chats` of `chats/src/init.luau`), else `source · detail`. */
 function origin({ source, detail }: Command): string {
@@ -161,6 +168,12 @@ export function parseCommand(text: string): { name: string; args: string } | und
   return match ? { name: match[1]!, args: (match[2] ?? "").trim() } : undefined
 }
 
+/** The mode `/mode word` sets, in any case as in the TUI; none that the app may not set. */
+export const modeOf = (word: string) => MODES.find((mode) => mode.toLowerCase() === word.toLowerCase())
+
+const noMode = (word: string) =>
+  word.toLowerCase() === "bypasspermissions" ? "The app never turns approvals off: bypass mode is for the terminal window only" : `The mode is one of ${MODES.join(", ")}`
+
 /**
  * What is done with `text`, by the server's list. A name nobody has is
  * text: `/usr/bin is full`. `home`: there is no thread yet, so of H7's
@@ -171,9 +184,13 @@ export function routeOf(text: string, commands: readonly Command[], home = false
   const runs = parsed && commands.find((command) => command.runs && command.name === parsed.name)
   if (!parsed || !runs || !ours(runs)) return { kind: "send" }
   const { name, args } = parsed
+  const own = ownOf(runs)
   const words = Object.hasOwn(HERE, name) ? HERE[name] : undefined
-  if (words === undefined) return { kind: "refused", why: `/${name} runs in the terminal window only` }
+  if (own === undefined && words === undefined) return { kind: "refused", why: `/${name} runs in the terminal window only` }
   if (home && !offered(runs, home)) return { kind: "refused", why: `/${name} needs a thread: write a message first` }
+  if (own !== undefined) return { kind: "run", name, args, own }
+  const why = name === "plugin" ? notHere(args) : name === "mode" && args !== "" && modeOf(args) === undefined ? noMode(args) : undefined
+  if (why !== undefined) return { kind: "refused", why }
   if (words === "none" && args !== "") return { kind: "refused", why: `/${name} takes nothing after it` }
   return { kind: "run", name, args }
 }
