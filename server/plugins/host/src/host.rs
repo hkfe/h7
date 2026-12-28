@@ -357,6 +357,7 @@ impl PluginHost {
             life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
+            secrets_file: Some(cfg.home.join("secrets.toml")),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
