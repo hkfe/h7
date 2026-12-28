@@ -14,13 +14,14 @@
 //  ● Edit hello.py ……………………………………………………………………………… +2 −1
 //    │   5 -  print('hello')
 //
-//  ▸ thought for 4s about reading argv
+//  ▸ thought for 4s · reading argv
 //
 //  • Done. hello.py reads a name.
 
 import type { Event } from "../model"
 import { markdownLines } from "./markdown"
 import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "./text"
+import { thoughtWords } from "./thought"
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
 export type Item =
@@ -173,6 +174,9 @@ function markOf(item: Item): string {
 /** What an item is, from its mark (see `markOf`). */
 export const markKind = (mark: string) => mark.slice(0, mark.lastIndexOf("#"))
 
+/** How a thought's own words come in (0.5's thinking plugin faded them in). */
+const FADE_IN: Style = { anim: { preset: "fade_in" } }
+
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
 
@@ -192,11 +196,14 @@ export class Transcript {
    * (`output.delta`); else each event is whole lines, as before.
    * `working`: the subagent a tool call started still runs or waits (a
    * background one's call is answered at once, while it works on).
+   * `words`: a finished thought's line ends in its first words (the
+   * `thinking.summary` setting), when no script labelled it.
    */
   constructor(
     public cwd = "",
     private delta: () => boolean = () => true,
     private working: (id: string) => boolean = () => false,
+    private words: () => boolean = () => false,
   ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
@@ -365,6 +372,13 @@ export class Transcript {
       if (item.kind === "tool" && item.tool.id === id) return item.tool
     }
     return undefined
+  }
+
+  /** A finished thought's own words, faded in, when the setting shows them. */
+  private ownLabel(item: Extract<Item, { kind: "thinking" }>): Label | undefined {
+    if (!item.done || !this.words()) return undefined
+    const text = thoughtWords(item.text)
+    return text ? { text, style: FADE_IN } : undefined
   }
 
   /** A script's label for thought `id`; empty text removes it. */
@@ -704,7 +718,7 @@ export class Transcript {
   private itemRows(i: number, columns: number, open: boolean, options: RowOptions): Line[] {
     const item = this.items[i]!
     const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
-    const label = item.kind === "thinking" && item.id ? this.labels.get(item.id) : undefined
+    const label = item.kind === "thinking" && item.id ? (this.labels.get(item.id) ?? this.ownLabel(item)) : undefined
     const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}`
     let cached = this.cache.get(item)
     const keep = finished(item) && shown === undefined
@@ -874,7 +888,7 @@ export function userLines(text: string, columns: number, open = false): Line[] {
 
 /**
  * A thought: nothing while it runs (the working line under the chat says
- * Claude is thinking, once); then `▸ thought for 4s about <label>`, or
+ * Claude is thinking, once); then `▸ thought for 4s · <label>`, or
  * `· thought for 6s` when Claude kept it to itself; open, its text on a
  * rail.
  */
@@ -889,7 +903,7 @@ function thinkingLines(
   const text = item.text.trim()
   if (!item.done) return []
   const secs = item.ms !== undefined ? ` for ${Math.max(1, Math.round(item.ms / 1000))}s` : ""
-  const about: Line = label ? [span(" about ", T3), span(label.text, { ...T3, ...label.style })] : []
+  const about: Line = label ? [span(" · ", T4), span(label.text, { ...T3, ...label.style })] : []
   if (!text) return [[span("·", T4), span(" "), span(`thought${secs}`, T3)]]
   const head: Line = [span(open ? "−" : "▸", { fg: "think" }), span(" "), span(`thought${secs}`, T3), ...about]
   if (!open) return [head]

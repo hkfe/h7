@@ -159,7 +159,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
+          # Pushes only: setup-node saves its npm cache from every run that
+          # misses, and each pull request's copy (about 80 MB a system) is
+          # readable by that pull request alone and evicted the branches'
+          # Rust caches. npm ci without it takes about 20 s more.
+          cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: clients/tui/package-lock.json
 
       - name: cargo zigbuild

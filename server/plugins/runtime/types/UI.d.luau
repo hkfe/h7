@@ -1,317 +1,248 @@
 --!strict
--- UI and Input: a plugin's surfaces, its panels (spec 9.6) and its
--- commands and keys (spec 9.3, 12). Plugins run on the server only: a
--- surface's Render builds a view tree, the server sends it, and every
--- client draws the same tree. When a value changes the surface renders
--- again, and only what changed goes out.
--- Component props marked CanBeState take live values. Colours are Tokens and
--- animations Presets (apis/theme/Theme.d.luau); Scope, ReadValue, Value,
--- CanBeState and Handle are in apis/_shared/Core.d.luau.
---
--- Collection props (List Items, Table Rows, Tree Nodes, Tabs Tabs) are
--- CanBeState of an item type with optional fields. Luau (luau-lsp 1.71.0)
--- does not push the item type into an inline literal through that union,
--- so annotate the items: a local typed { ListItem }, or each item cast
--- with `:: ListItem`.
+-- UI and Input: a plugin's mounts, accents and panels (spec 9.6) and its
+-- commands and keys (spec 12). Plugins run on the server only. A mount's
+-- Render builds a tree of fixed components; every client draws it in its
+-- own look. The plugin says what to show, never how: there are no
+-- colours, sizes, borders or positions, only a Tone that gives a meaning.
+-- When a value the Render read changes, it runs again, and the tree goes
+-- out only when it changed. Props marked CanBeState take live values.
+-- Scope, ReadValue, Value, CanBeState and Handle are in
+-- apis/_shared/Core.d.luau.
 
---- An element of a view tree. Opaque: only UI's components make one, so a
---- table literal is not a Node (apis/_fail/node-is-opaque.luau).
+--- An element of a tree. Opaque: only UI's components make one, so a
+--- table literal is not a Node.
 --- @since 2.0
 declare extern type Node with
 end
 
---- What a container accepts as children: nodes, or a live list of them
---- (from Scope:ForValues).
+--- What a layout component takes as children: nodes, or a live list of
+--- them (from Scope:ForValues).
 --- @since 2.0
 export type Children = { Node } | ReadValue<{ Node }>
 
+--- What a node means. The client picks the colour.
 --- @since 2.0
-export type Length = number | "fill" | "fit"
+export type Tone = "normal" | "dim" | "accent" | "ok" | "warn" | "error"
 
 --- Props every component takes.
 --- @since 2.0
 export type Common = {
-	--- Keeps a child's identity across redraws in a live list.
+	--- Keeps a node's identity across redraws (at most 128 bytes).
 	Key: string?,
+	--- false leaves the node out.
 	Visible: CanBeState<boolean>?,
-	Width: CanBeState<Length>?,
-	Height: CanBeState<Length>?,
-	--- Share spare room with siblings that also grow.
-	Grow: number?,
 	--- Text a client without this component draws instead.
 	Fallback: string?,
 }
 
+--- One entry of a list, tabs or select. Ids are unique in their node.
 --- @since 2.0
-export type TextStyle = {
-	Color: CanBeState<Token>?,
-	Bg: CanBeState<Token>?,
-	Bold: CanBeState<boolean>?,
-	Dim: CanBeState<boolean>?,
-	Italic: CanBeState<boolean>?,
-	Underline: CanBeState<boolean>?,
-	--- Runs on the client's frame clock; nil for none.
-	Anim: CanBeState<Preset?>?,
+export type Item = {
+	Id: string,
+	Label: string,
+	Detail: string?,
+	Tone: Tone?,
 }
 
+--- One entry of a tree: an item with nested children.
 --- @since 2.0
-export type TextProps = Common & TextStyle & {
-	Text: CanBeState<string>,
-	--- What happens when the text is wider than its room. Default "ellipsis".
-	Overflow: ("wrap" | "clip" | "ellipsis")?,
+export type TreeItem = {
+	Id: string,
+	Label: string,
+	Detail: string?,
+	Tone: Tone?,
+	Children: { TreeItem }?,
 }
 
+--- One series of a chart.
 --- @since 2.0
-export type StackProps = Common & {
+export type Series = { Label: string?, Values: { number } }
+
+--- Layout. Only these take Children.
+--- @since 2.0
+export type StackProps = Common & { Title: CanBeState<string>?, Children: Children }
+--- @since 2.0
+export type RowProps = Common & { Children: Children }
+--- Two children side by side, or one over the other.
+--- @since 2.0
+export type SplitProps = Common & {
+	--- The first child's share, 0 to 1. Default (0) is half.
+	Ratio: CanBeState<number>?,
+	Vertical: CanBeState<boolean>?,
 	Children: Children,
-	--- Cells between children.
-	Gap: number?,
-	Align: ("start" | "center" | "end")?,
 }
-
---- A bordered box.
 --- @since 2.0
-export type BoxProps = Common & {
-	Children: Children,
-	Title: CanBeState<string>?,
-	--- Shown at the right of the top edge.
-	Right: CanBeState<string>?,
-	--- Shown on the bottom edge.
-	Footer: CanBeState<string>?,
-	Border: ("round" | "single" | "none")?,
-	BorderColor: CanBeState<Token>?,
-	Bg: CanBeState<Token>?,
-	Padding: number?,
-}
-
---- One row of a List. Activating it (Enter, click) calls OnActivate.
---- @since 2.0
-export type ListItem = {
-	Id: string,
-	Content: Node,
-	Depth: number?,
-	--- Headings are skipped by the selection.
-	Heading: boolean?,
-	Dim: boolean?,
-}
-
---- @since 2.0
-export type ListProps = Common & {
-	Items: CanBeState<{ ListItem }>,
-	--- Two-way: the client moves it, the plugin may set it.
-	Selected: Value<string?>?,
-	OnActivate: ((id: string) -> ())?,
-	Empty: CanBeState<string>?,
-}
-
---- @since 2.0
-export type Column = {
-	Key: string,
-	Title: string?,
-	Align: ("left" | "right")?,
-	Min: number?,
-	Max: number?,
-	--- Takes a share of spare width.
-	Flex: boolean?,
-	--- Higher numbers drop first when the window is narrow; 0 never drops.
-	Drop: number?,
-}
-
---- @since 2.0
-export type TableRow = {
-	Id: string,
-	--- Read-only, so a typed { [string]: string } or { [string]: Node } is
-	--- accepted too.
-	Cells: { read [string]: Node | string },
-	Glyph: Node?,
-	Mark: Node?,
-	Depth: number?,
-	Heading: boolean?,
-	Dim: boolean?,
-}
-
---- @since 2.0
-export type TableProps = Common & {
-	Columns: { Column },
-	Rows: CanBeState<{ TableRow }>,
-	Selected: Value<string?>?,
-	OnActivate: ((id: string) -> ())?,
-	--- Show column titles. Default false.
-	Header: boolean?,
-	Empty: CanBeState<string>?,
-}
-
---- @since 2.0
-export type TreeNode = {
-	Id: string,
-	Content: Node,
-	Children: { TreeNode }?,
-}
-
---- @since 2.0
-export type TreeProps = Common & {
-	Nodes: CanBeState<{ TreeNode }>,
-	--- Ids of open nodes; two-way.
-	Open: Value<{ [string]: boolean }>?,
-	Selected: Value<string?>?,
-	OnActivate: ((id: string) -> ())?,
-}
-
---- @since 2.0
-export type Tab = { Id: string, Title: string, Badge: CanBeState<string?>? }
-
---- Tab and shift+tab move between tabs while the tabs have focus.
+export type ScrollProps = Common & { Children: Children }
+--- One child per tab, in order. Only the selected one needs content.
 --- @since 2.0
 export type TabsProps = Common & {
-	Tabs: CanBeState<{ Tab }>,
-	Selected: Value<string>,
-	--- The selected tab's content.
-	Content: CanBeState<Node>,
+	Tabs: CanBeState<{ { Id: string, Label: string } }>,
+	--- The selected tab's Id. A Value: the client sets it.
+	Selected: CanBeState<string>?,
+	Children: Children,
 }
 
+--- Content.
+--- @since 2.0
+export type TextProps = Common & { Text: CanBeState<string | number>, Tone: CanBeState<Tone>? }
+--- @since 2.0
+export type MarkdownProps = Common & { Text: CanBeState<string> }
+--- @since 2.0
+export type CodeProps = Common & { Text: CanBeState<string>, Language: string? }
+--- One cell per column in every row.
+--- @since 2.0
+export type TableProps = Common & {
+	Columns: CanBeState<{ string }>,
+	Rows: CanBeState<{ { string | number } }>,
+}
+--- @since 2.0
+export type ListProps = Common & {
+	Items: CanBeState<{ Item }>,
+	--- The selected Id. A Value: the client sets it.
+	Selected: CanBeState<string>?,
+	--- Runs when the person opens an item, with its Id.
+	OnActivate: ((id: string) -> ())?,
+}
+--- @since 2.0
+export type TreeProps = Common & {
+	Items: CanBeState<{ TreeItem }>,
+	Selected: CanBeState<string>?,
+	OnActivate: ((id: string) -> ())?,
+}
 --- @since 2.0
 export type ProgressProps = Common & {
 	--- 0 to 1.
-	Progress: CanBeState<number>,
-	Color: CanBeState<Token>?,
-	Track: CanBeState<Token>?,
+	Value: CanBeState<number>,
 	Label: CanBeState<string>?,
+	Detail: CanBeState<string>?,
 }
-
 --- @since 2.0
-export type SpinnerProps = Common & {
-	Preset: Preset?,
-	Color: CanBeState<Token>?,
-	--- False shows the still frame.
-	Spinning: CanBeState<boolean>?,
+export type BadgeProps = Common & { Text: CanBeState<string | number>, Tone: CanBeState<Tone>? }
+--- @since 2.0
+export type ChartProps = Common & {
+	Kind: "line" | "bar" | "sparkline",
+	Series: CanBeState<{ Series }>,
 }
-
+--- A grid of cells: one string per row, one character per cell, a space
+--- for an empty cell. At most 256 by 256.
 --- @since 2.0
-export type BadgeProps = Common & {
-	Text: CanBeState<string>,
-	Color: CanBeState<Token>?,
-	Bg: CanBeState<Token>?,
+export type GridProps = Common & {
+	Cells: CanBeState<{ string }>,
+	--- The tone of each character, as { ["#"] = "accent" }.
+	Legend: { [string]: Tone }?,
+	--- Draw each cell in the legend as a filled block, not as its character.
+	Pixels: CanBeState<boolean>?,
 }
-
---- "enter open · esc back", in the hint style.
 --- @since 2.0
-export type KeyHintProps = Common & {
-	Keys: CanBeState<{ { string } }>,
+export type DividerProps = Common & { Text: CanBeState<string>? }
+
+--- Input. A two-way prop takes a Value: the client sets it, and the
+--- tree draws again.
+--- @since 2.0
+export type ButtonProps = Common & { Text: CanBeState<string>, OnPress: (() -> ())? }
+--- @since 2.0
+export type ToggleProps = Common & {
+	Label: CanBeState<string>?,
+	Value: CanBeState<boolean>?,
+	OnChange: ((on: boolean) -> ())?,
 }
-
---- A time the client keeps current.
 --- @since 2.0
-export type TimeProps = Common & TextStyle & {
-	AtMs: CanBeState<number>,
-	--- "ago": 3m · "elapsed": 1:12 · "clock": 14:05.
-	Format: ("ago" | "elapsed" | "clock")?,
+export type SelectProps = Common & {
+	Label: CanBeState<string>?,
+	Items: CanBeState<{ Item }>,
+	--- The selected Id.
+	Value: CanBeState<string>?,
+	OnChange: ((id: string) -> ())?,
 }
-
 --- @since 2.0
-export type MarkdownProps = Common & { Text: CanBeState<string> }
-
---- @since 2.0
-export type CodeProps = Common & {
-	Text: CanBeState<string>,
-	Language: string?,
-	LineNumbers: boolean?,
-	StartLine: number?,
-}
-
---- @since 2.0
-export type DiffProps = Common & {
-	--- A unified diff.
-	Patch: CanBeState<string>,
-	Path: string?,
-	--- Lines of context to keep around each hunk. Default 3.
-	Context: number?,
-}
-
---- Fields bind to Values: the client edits them and the server sets them.
---- @since 2.0
-export type FieldCommon = Common & {
-	Label: string,
-	Help: string?,
-	--- Shown under the field; a check error, say.
-	Error: CanBeState<string?>?,
-}
-
---- @since 2.0
-export type TextFieldProps = FieldCommon & {
-	Value: Value<string>,
-	Placeholder: string?,
+export type InputProps = Common & {
+	Label: CanBeState<string>?,
+	--- The text; the client sets it as the person types.
+	Value: CanBeState<string>?,
+	Placeholder: CanBeState<string>?,
 	Multiline: boolean?,
+	--- Runs on Enter, with the text.
+	OnSubmit: ((text: string) -> ())?,
 }
-
---- @since 2.0
-export type NumberFieldProps = FieldCommon & {
-	Value: Value<number>,
-	Min: number?,
-	Max: number?,
-	Step: number?,
-}
-
---- @since 2.0
-export type ToggleProps = FieldCommon & { Value: Value<boolean> }
-
---- @since 2.0
-export type SelectProps = FieldCommon & {
-	Value: Value<string>,
-	Options: CanBeState<{ { Value: string, Label: string } }>,
-}
-
---- ctrl+s or the submit button calls OnSubmit; Esc calls OnCancel.
+--- The plugin's own catalog Options, drawn as in the settings form. A
+--- change sets the Option as usual.
 --- @since 2.0
 export type FormProps = Common & {
-	Fields: Children,
-	SubmitLabel: string?,
-	OnSubmit: () -> (),
-	OnCancel: (() -> ())?,
+	--- Ids of the plugin's own Options.
+	Options: { string },
+	--- The submit label; none when nil.
+	Submit: string?,
+	OnSubmit: (() -> ())?,
 }
 
---- A button. Activating it (Enter, click) calls OnActivate.
+--- Where a mount shows.
+---   screen      the whole window (see Show)
+---   sidebar     a section of the side area, ordered by Order
+---   status      a short segment of the status line
+---   toast       a short note the client hides after a few seconds
+---   decoration  under a transcript entry (Target, At)
+---   card        a card in a thread after entry At, 0 for the end (Target, At)
 --- @since 2.0
-export type ButtonProps = Common & {
-	Text: CanBeState<string>,
-	OnActivate: (() -> ())?,
-}
+export type Slot = "screen" | "sidebar" | "status" | "toast" | "decoration" | "card"
 
---- Where a surface shows.
----   status   a segment of the status line
----   top      a segment of the top line
----   split    beside or under the chat
----   float    over the chat
----   screen   the whole window
----   panel    a side panel
----   toast    a short line that fades
+--- When a screen mount shows: in the plugin UI list (default), now over
+--- the chat until the person closes it, or when the person is idle.
 --- @since 2.0
-export type Place = "status" | "top" | "split" | "float" | "screen" | "panel" | "toast"
+export type Show = "listed" | "now" | "idle"
 
 --- @since 2.0
-export type SurfaceSpec = {
+export type MountSpec = {
 	--- One address segment: A-Z a-z 0-9 - _ . ~ (1 to 128 characters). A
-	--- second surface with the same Id replaces the first (a new Title,
-	--- Place or Order shows at once). A plugin has at most 64 surfaces.
+	--- second mount with the same Id replaces the first. A plugin has at
+	--- most 64 mounts.
 	Id: string,
+	Slot: Slot,
 	--- At most 256 bytes.
-	Title: string,
-	Place: Place,
-	--- Orders the surfaces of one place, lowest first. Default 0. A
-	--- finite number.
+	Title: string?,
+	--- Orders the mounts of one slot, lowest first. Default 0.
 	Order: number?,
-	--- Builds the tree. It runs again whenever a value the plugin holds
-	--- changes; what it makes in `scope` lives until the next render. nil
-	--- takes the surface down until it renders a node again.
+	--- screen only.
+	Show: Show?,
+	--- decoration and card only, and needed there: the thread (h7://...).
+	Target: string?,
+	--- decoration (needed) and card only: the entry seq.
+	At: number?,
+	--- Builds the tree. It runs again when a value it read changes; what
+	--- it makes in `scope` lives until the next render. nil takes the
+	--- mount down until it returns a node again. A tree has at most 2048
+	--- nodes, 64 levels and 128 KiB of text; a refused tree is an
+	--- h7/bad_argument and the last good one stays.
 	Render: (scope: Scope) -> Node?,
 }
 
 --- @since 2.0
-export type SurfaceHandle = {
-	--- Take the surface down for good.
-	Remove: (self: SurfaceHandle) -> (),
+export type MountHandle = {
+	--- Take the mount down for good.
+	Remove: (self: MountHandle) -> (),
 	--- Render it again at the next frame.
-	Refresh: (self: SurfaceHandle) -> (),
+	Refresh: (self: MountHandle) -> (),
 }
+
+--- A palette: colours as #rrggbb, per tone. A plugin has at most 16
+--- accents.
+--- @since 2.0
+export type PaletteSpec = {
+	Label: string,
+	Colors: {
+		normal: string?,
+		dim: string?,
+		accent: string?,
+		ok: string?,
+		warn: string?,
+		error: string?,
+		bg: string?,
+		border: string?,
+	},
+}
+
+--- Working-line words: 1 to 64, each at most 64 bytes.
+--- @since 2.0
+export type WordsSpec = { Label: string, Words: { string } }
 
 --- A panel element's kind (spec 9.6). The set is fixed: clients choose
 --- how each kind looks.
@@ -367,15 +298,31 @@ export type PanelSpec = {
 }
 
 --- @since 2.0
-declare extern type UI with
-	--- A surface every client draws.
-	--- @since 2.0
-	function Surface(self, spec: SurfaceSpec): SurfaceHandle
 
-	--- Shows panel `id` (one address segment, as for a surface Id) with
-	--- this title and these elements, replacing the last one set for `id`.
-	--- Set the whole panel again on every change: only a panel that differs
-	--- from the last one goes out. A plugin has at most 32 panels.
+--- @since 2.0
+declare extern type UI with
+	--- Shows a tree in a slot.
+	--- @since 2.0
+	function Mount(self, spec: MountSpec): MountHandle
+	--- Takes mount `id` down. An id with no mount does nothing.
+	--- @since 2.0
+	function Unmount(self, id: string)
+
+	--- Offers a palette the person can pick in a client. Set it whole;
+	--- only a change goes out.
+	--- @since 2.0
+	function Palette(self, id: string, spec: PaletteSpec)
+	--- Offers working-line words the person can pick in a client.
+	--- @since 2.0
+	function Words(self, id: string, spec: WordsSpec)
+	--- Takes palette or words `id` away.
+	--- @since 2.0
+	function RemoveAccent(self, id: string)
+
+	--- Shows panel `id` (one address segment) with this title and these
+	--- elements, replacing the last one set for `id`. Set the whole panel
+	--- again on every change: only a panel that differs from the last one
+	--- goes out. A plugin has at most 32 panels.
 	--- @since 2.0
 	function SetPanel(self, id: string, panel: PanelSpec)
 	--- Takes panel `id` down. An id with no panel does nothing.
@@ -383,57 +330,50 @@ declare extern type UI with
 	function RemovePanel(self, id: string)
 
 	--- Components. Call them with a dot: UI.Text{ Text = "hi" }.
-	--- @since 2.0
-	Text: (props: TextProps) -> Node
-	--- Children left to right.
-	--- @since 2.0
-	Row: (props: StackProps) -> Node
-	--- Children top to bottom.
-	--- @since 2.0
-	Column: (props: StackProps) -> Node
-	--- Children over each other, the last on top.
+	--- Top to bottom.
 	--- @since 2.0
 	Stack: (props: StackProps) -> Node
+	--- Left to right.
 	--- @since 2.0
-	Box: (props: BoxProps) -> Node
+	Row: (props: RowProps) -> Node
 	--- @since 2.0
-	Spacer: (props: Common?) -> Node
+	Split: (props: SplitProps) -> Node
 	--- @since 2.0
-	Badge: (props: BadgeProps) -> Node
+	Scroll: (props: ScrollProps) -> Node
 	--- @since 2.0
-	KeyHint: (props: KeyHintProps) -> Node
+	Tabs: (props: TabsProps) -> Node
 	--- @since 2.0
-	Time: (props: TimeProps) -> Node
-	--- @since 2.0
-	Spinner: (props: SpinnerProps) -> Node
-	--- @since 2.0
-	Progress: (props: ProgressProps) -> Node
+	Text: (props: TextProps) -> Node
 	--- @since 2.0
 	Markdown: (props: MarkdownProps) -> Node
 	--- @since 2.0
 	Code: (props: CodeProps) -> Node
 	--- @since 2.0
-	Diff: (props: DiffProps) -> Node
+	Table: (props: TableProps) -> Node
 	--- @since 2.0
 	List: (props: ListProps) -> Node
 	--- @since 2.0
-	Table: (props: TableProps) -> Node
-	--- @since 2.0
 	Tree: (props: TreeProps) -> Node
 	--- @since 2.0
-	Tabs: (props: TabsProps) -> Node
+	Progress: (props: ProgressProps) -> Node
 	--- @since 2.0
-	Form: (props: FormProps) -> Node
+	Badge: (props: BadgeProps) -> Node
 	--- @since 2.0
-	TextField: (props: TextFieldProps) -> Node
+	Chart: (props: ChartProps) -> Node
 	--- @since 2.0
-	NumberField: (props: NumberFieldProps) -> Node
+	Grid: (props: GridProps) -> Node
+	--- @since 2.0
+	Divider: (props: DividerProps?) -> Node
+	--- @since 2.0
+	Button: (props: ButtonProps) -> Node
 	--- @since 2.0
 	Toggle: (props: ToggleProps) -> Node
 	--- @since 2.0
 	Select: (props: SelectProps) -> Node
 	--- @since 2.0
-	Button: (props: ButtonProps) -> Node
+	Input: (props: InputProps) -> Node
+	--- @since 2.0
+	Form: (props: FormProps) -> Node
 end
 
 --- What a command's handler gets.

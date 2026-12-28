@@ -16,7 +16,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use h7_gateway::admit::ClientAdmission;
+use h7_gateway::admit::LiveAdmission;
 use h7_wire::transport::ws::{UPGRADE_TIMEOUT, WsTransport, ws_conn};
 use h7_wire::{BoxFut, Conn, Listener, Transport, WireError};
 use tokio::net::{TcpListener, TcpStream};
@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 pub struct OriginWs {
-    admission: Arc<ClientAdmission>,
+    admission: Arc<LiveAdmission>,
     max_frame: usize,
     dial: WsTransport,
     /// `serve --public`: listen on non-loopback addresses too.
@@ -34,7 +34,7 @@ pub struct OriginWs {
 
 impl OriginWs {
     /// `max_frame` caps every WebSocket message and frame (`WireConfig::max_frame`).
-    pub fn new(admission: Arc<ClientAdmission>, max_frame: usize) -> OriginWs {
+    pub fn new(admission: Arc<LiveAdmission>, max_frame: usize) -> OriginWs {
         OriginWs {
             admission,
             max_frame,
@@ -58,7 +58,7 @@ impl OriginWs {
 
 struct OriginListener {
     tcp: TcpListener,
-    admission: Arc<ClientAdmission>,
+    admission: Arc<LiveAdmission>,
     config: WebSocketConfig,
     local: String,
 }
