@@ -397,17 +397,23 @@ handshake passes. After it only these pass, on the link's own node:
 
 | To | Calls |
 | --- | --- |
-| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (never a lasting answer: an `always:` rule or a plugin's install) and `presence` |
+| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more, and never a lasting answer: an `always:` rule or a plugin's install) and `presence` |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
 | `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select`, never with the mode without approvals |
-| a thread | `send`, `steer`, `approve` (never `always:`), `answer_question`, `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
+| a thread | `send`, `steer`, `approve` (never `always:`) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
 
 Anything else is answered `h7/denied`, as the server would. An envelope
-larger than 16 MiB ends the link. The finer
-rules of the table above (an ask open for a second, the system's dialog
-before what outlives the moment) are not on the 0.6 link yet.
+larger than 16 MiB ends the link.
+
+An answer counts only to what the server put up on this link: an ask in the
+log of a thread the window follows (`thread.approval_needed`,
+`thread.question`), or a `Prompt` node of its tree. The core reads both on
+their way to the page (`src-tauri/src/wire/asks.rs`), and takes no answer
+in the first second, as on 0.5; an ask behind another comes up when that one
+goes. The system's dialog before what outlives the moment is not on the 0.6
+link yet.
 
 ## Install
 

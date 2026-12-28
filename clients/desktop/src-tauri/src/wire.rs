@@ -1,9 +1,11 @@
 //! The link to the H7 0.6 server: the home and its pipe (`home`), this
 //! app's client key and its pairing (`identity`), starting the server
 //! (`launch`), and the relay that passes ProtoWire envelopes between the
-//! pipe and the page (`relay`), each one read by `gate` first. The few
+//! pipe and the page (`relay`), each one read by `gate` first, with what
+//! waits for the user's answer (`asks`). The few
 //! Protobuf messages the core reads itself are in `pb`.
 
+pub mod asks;
 pub mod gate;
 pub mod home;
 pub mod identity;

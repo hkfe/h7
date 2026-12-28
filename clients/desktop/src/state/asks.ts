@@ -100,6 +100,9 @@ export interface ModeChange extends Sent {
   to?: string
 }
 
+/** What the core's refusals on the H7 0.6 link start with. */
+const CORE_SAYS = "refused by the desktop app: "
+
 const NEW: Answering = { stage: "open", shows: "options", choice: 0, reason: "", edits: new Map() }
 
 /** A thread's mode with nothing on its way. */
@@ -502,7 +505,9 @@ const LOST_SIGHT: Refusal = { kind: "refused", text: "This did not count, as the
 /** What a refusal of the core or the server means. Its words: `src-tauri/src/bridge.rs` and `src-tauri/src/gate/asks.rs`. */
 export function refusal(error: Error): Refusal {
   if (!(error instanceof ServerError)) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
-  const { code, message } = error
+  const { code } = error
+  // On H7 0.6 the core's words come after its name (src-tauri/src/wire/relay.rs).
+  const message = error.message.startsWith(CORE_SAYS) ? error.message.slice(CORE_SAYS.length) : error.message
   if (code === "not_found" || message.startsWith("nothing waits for this answer")) return { kind: "gone", text: "It was answered in another window, or withdrawn." }
   if (message.includes("less than a second")) return { kind: "early", text: "That was too soon to count: read it, then answer again." }
   if (message.startsWith("declined")) return { kind: "declined", text: "You said no in the system's dialog: nothing was changed." }
