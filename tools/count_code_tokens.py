@@ -1,9 +1,9 @@
-"""H7's own code as tokens: the baseline of h7.adam.lol/api/tokens.
+"""H7's own code as tokens: a measure of code size.
 
-The website's "tokens processed using H7" starts from the size of H7's own
-code, which H7 helped write: the text files of each branch, at 4 bytes per
-token, summed over the branches. api/_lib/tokens.mjs keeps the result as
-DEFAULT_BASELINE (and H7_TOKENS_BASELINE overrides it on Vercel).
+It counts the text files of each branch, at 4 bytes per token, summed over
+the branches. It measures code size only: it is not the baseline of
+h7.adam.lol/api/tokens, which is a starting figure the H7 project set
+(DEFAULT_BASELINE in api/_lib/tokens.mjs).
 
     python tools/count_code_tokens.py [REF ...]   (default: origin/staging origin/core-0.6)
 
@@ -70,7 +70,7 @@ def main(argv: list[str]) -> int:
         tokens = tokens_of(size)
         total += tokens
         print(f"{ref}: {files:,} text files, {lines:,} lines, {size:,} bytes = {tokens:,} tokens")
-    print(f"baseline: {total} tokens")
+    print(f"code size: {total} tokens")
     return 0
 
 

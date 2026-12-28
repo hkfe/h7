@@ -61,10 +61,8 @@ come too often, and then forgets it. It does not log IP addresses.
 
 ## The number on the website
 
-The figure starts from the size of H7's own code, which H7 helped write:
-the text files of the `staging` and `core-0.6` branches on 28 Dec 2026,
-at 4 bytes per token, 13,815,062 tokens (`tools/count_code_tokens.py`
-measures it again). What installs send is added to it. `GET
+The count starts from 1,284,553,902 tokens, a starting figure the H7
+project set. Everything after it is counted from installs that said Yes. `GET
 https://h7.adam.lol/api/tokens` shows the parts:
 `{"total": ..., "counted": ..., "baseline": ..., "updated_at": ...}`, where
 `total` is `baseline` plus `counted`.

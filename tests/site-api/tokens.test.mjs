@@ -117,7 +117,7 @@ test("with no store, a send is 503 and GET reads the baseline alone", async () =
 })
 
 test("the baseline is H7_TOKENS_BASELINE when it is a whole number, else the default", () => {
-  assert.equal(DEFAULT_BASELINE, 5_773_489 + 8_041_573)
+  assert.equal(DEFAULT_BASELINE, 1_284_553_902)
   assert.equal(baselineOf({}), DEFAULT_BASELINE)
   assert.equal(baselineOf({ H7_TOKENS_BASELINE: "42" }), 42)
   assert.equal(baselineOf({ H7_TOKENS_BASELINE: " 0 " }), 0)

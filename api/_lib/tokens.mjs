@@ -29,15 +29,13 @@ export const RATE_S = 600
 export const CACHE_S = 60
 
 /**
- * Where the total starts: the size of H7's own code, as tokens. On 28 Dec
- * 2026 the text files of origin/staging were 23,093,957 bytes and those of
- * origin/core-0.6 32,166,292 bytes; at 4 bytes per token that is 5,773,489 +
- * 8,041,573 = 13,815,062 tokens. `python tools/count_code_tokens.py`
- * measures it again; the env var H7_TOKENS_BASELINE overrides this default.
- * GET shows it on its own (`baseline`), apart from what installs sent
- * (`counted`).
+ * Where the total starts: a starting figure the H7 project set,
+ * 1,284,553,902 tokens. It is not measured from anything; everything after
+ * it is counted from installs that said yes. The env var H7_TOKENS_BASELINE
+ * overrides this default. GET shows it on its own (`baseline`), apart from
+ * what installs sent (`counted`).
  */
-export const DEFAULT_BASELINE = 13_815_062
+export const DEFAULT_BASELINE = 1_284_553_902
 
 /** The baseline from `env`: H7_TOKENS_BASELINE when it is a whole number >= 0, else the default. */
 export function baselineOf(env) {
