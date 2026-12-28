@@ -18,6 +18,7 @@ export const ERRORS = {
   "h7/command_usage": { message: "usage: {usage}", next: "fix the command and run it again; /help shows every command" },
   "h7/config_bad_settings": { message: "those settings are not valid: {why}", next: "send a TOML table for a plugin name of a-z, 0-9 and -" },
   "h7/config_stale": { message: "the settings of {plugin} changed since you read them", next: "read them again, then save" },
+  "h7/consent_needed": { message: "{name} needs your permission for {call}", next: "install the plugin again and allow it; a default plugin asks again after plugins.read_only" },
   "h7/denied": { message: "the grant does not allow this call", next: "ask for a grant with the facts the docs list for it" },
   "h7/exec_not_allowed": { message: "running {program} is not allowed", next: "ask for the exec:<program> permission" },
   "h7/exec_not_found": { message: "{program} was not found", next: "install it or put it on PATH" },

@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod clock;
 pub mod consent;
 pub mod derive;
+pub mod first_use;
 pub mod grant;
 pub mod host;
 pub mod language;

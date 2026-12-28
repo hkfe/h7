@@ -25,8 +25,15 @@ use tokio::sync::mpsc;
 
 use crate::actor::{Stamped, Wake};
 use crate::books::Books;
+use crate::first_use::{Answer, FirstUse};
 use crate::ui::UiChange;
-use crate::workspaces::{PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg};
+use crate::workspaces::{
+    AskFirst, Leave, PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg,
+};
+
+/// A call a plugin made without a consent it needs: asked the first time
+/// for a default plugin, else refused (`first_use`).
+pub const CONSENT_NEEDED: &str = "h7/consent_needed";
 
 /// What each letter the plugin sent waits for, by the letter's id.
 pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
@@ -89,6 +96,10 @@ pub(crate) struct PumpParts {
     pub grants: Arc<WorkspaceGrants>,
     /// The last UI wake's `seq` (see `Wake::Ui`).
     pub ui: u64,
+    /// Asks the person for a default plugin's consent (`first_use`).
+    pub first_use: Arc<dyn FirstUse>,
+    /// The consents it may still be asked for.
+    pub ask_first: AskFirst,
 }
 
 /// Aborts its task on drop.
@@ -103,8 +114,18 @@ impl Drop for Pump {
 impl Pump {
     pub(crate) fn start(mut p: PumpParts) -> Pump {
         Pump(tokio::spawn(async move {
-            while let Some(out) = p.rx.recv().await {
-                p.one(out).await;
+            // Calls held for the person's answer come back here with it.
+            let (held, mut answered) = mpsc::unbounded_channel();
+            loop {
+                tokio::select! {
+                    out = p.rx.recv() => match out {
+                        Some(out) => p.checked(out, None, &held).await,
+                        None => break,
+                    },
+                    Some((out, answer)) = answered.recv() => {
+                        p.checked(out, Some(answer), &held).await;
+                    }
+                }
             }
         }))
     }
@@ -324,6 +345,66 @@ impl PumpParts {
 
     fn no_route(&self, what: &str) -> String {
         format!("{} cannot address {what}", self.name)
+    }
+
+    /// `out`, once it has the consents it needs. A default plugin's call
+    /// without one is held while the person is asked (the first time), and
+    /// comes back with their `answer`; any other is refused
+    /// `h7/consent_needed`.
+    async fn checked(
+        &mut self,
+        out: Outgoing,
+        answer: Option<Answer>,
+        held: &mpsc::UnboundedSender<(Outgoing, Answer)>,
+    ) {
+        let call = match &out {
+            Outgoing::Call {
+                id,
+                service,
+                method,
+                ..
+            } => Some((*id, *service, *method, false)),
+            Outgoing::Open {
+                id,
+                service,
+                method,
+                ..
+            } => Some((*id, *service, *method, true)),
+            _ => None,
+        };
+        let Some((id, service, method, stream)) = call else {
+            return self.one(out).await;
+        };
+        let Some(leave) = Leave::of_call(service, method) else {
+            return self.one(out).await;
+        };
+        match answer {
+            Some(Answer::Yes) => self.grants.allow(leave),
+            Some(Answer::No) => self.ask_first = self.ask_first.without(leave),
+            _ => {}
+        }
+        if self.grants.consents().has(leave) {
+            return self.one(out).await;
+        }
+        if answer.is_none() && self.ask_first.may(leave) {
+            let (first_use, name, held) =
+                (Arc::clone(&self.first_use), self.name.clone(), held.clone());
+            tokio::spawn(async move {
+                let answer = first_use.ask(&name, leave).await;
+                let _ = held.send((out, answer));
+            });
+            return;
+        }
+        let why = format!(
+            "{} needs your permission for {service}.{method}: {} It was not given",
+            self.name,
+            leave.sentence()
+        );
+        if stream {
+            self.failed_stream(id, CONSENT_NEEDED, why);
+        } else {
+            self.failed(id, CONSENT_NEEDED, why);
+        }
     }
 
     async fn one(&mut self, out: Outgoing) {

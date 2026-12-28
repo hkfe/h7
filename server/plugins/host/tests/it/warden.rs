@@ -17,7 +17,7 @@ use h7_kernel::{Address, Body, Envelope, Grant, Kind, MsgId};
 use h7_plugins_host::catalog;
 use h7_plugins_host::grant::{self, GRANT_LIFETIME};
 use h7_plugins_host::manifest::parse;
-use h7_plugins_host::workspaces::{Consents, WorkspaceGrants};
+use h7_plugins_host::workspaces::{Consents, Leave, WorkspaceGrants};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_host::{admit_call, check_requires};
 use h7_warden::{
@@ -331,6 +331,30 @@ fn exec_consent_is_not_git_consent() {
     let (g, _) = workspace_grant(&f, EXEC_GIT_TOML, consents);
     assert_eq!(admit(&f, &g, "exec", "run"), Ok(()));
     assert_eq!(admit(&f, &g, "git", "fetch"), Err("h7/denied".to_string()));
+}
+
+#[test]
+fn a_consent_given_at_first_use_is_admitted_by_the_warden() {
+    // A default plugin starts with none; the pump allows it on a yes.
+    let f = fx();
+    let toml = format!(
+        "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{EXEC_GIT_TOML}"
+    );
+    let uses = catalog::uses(&parse(&toml, "plugin.toml").unwrap()).unwrap();
+    let grants = WorkspaceGrants::new(f.key.clone(), "you", uses, 3, GRANT_LIFETIME, READS);
+    let proj = PROJ.parse().unwrap();
+    let before = grants.grant(&proj, NOW_SECS).unwrap();
+    assert_eq!(
+        admit(&f, &before, "git", "fetch"),
+        Err("h7/denied".to_string())
+    );
+    grants.allow(Leave::Git);
+    let after = grants.grant(&proj, NOW_SECS).unwrap();
+    assert_eq!(admit(&f, &after, "git", "fetch"), Ok(()));
+    assert_eq!(
+        admit(&f, &after, "exec", "run"),
+        Err("h7/denied".to_string())
+    );
 }
 
 #[test]

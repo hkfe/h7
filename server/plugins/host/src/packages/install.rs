@@ -28,7 +28,7 @@ use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
 use crate::consent::{Ask, Consent};
 use crate::manifest::Manifest;
-use crate::workspaces::Consents;
+use crate::workspaces::{Consents, Leave};
 
 pub const PLUGIN_INSTALL: Code = Code::new("h7/plugin_install");
 pub const PLUGIN_DECLINED: Code = Code::new("h7/plugin_declined");
@@ -288,6 +288,29 @@ impl Installer {
 }
 
 impl Installer {
+    /// Records the person's answer to a default plugin's first-use prompt
+    /// (`first_use`): yes as an install consent is (with write, which the
+    /// calls need), no as a refusal that holds until the plugin is reset.
+    /// Blocking: call it off the async workers.
+    pub fn first_use(&self, name: &str, leave: Leave, yes: bool) -> Result<(), InstallError> {
+        let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
+        let mut lock = self.installed().map_err(|e| failed(name, e))?;
+        let Some(entry) = lock.plugins.get_mut(name) else {
+            return Err(InstallError::Unknown { name: name.into() });
+        };
+        let (key, value) = match leave {
+            Leave::Exec => (EXEC, EXEC_RUN),
+            Leave::Git => (GIT, GIT_REMOTE),
+        };
+        if yes {
+            entry.other.insert(key.into(), value.into());
+            entry.other.insert(WORKSPACE.into(), WRITE.into());
+        } else {
+            entry.other.insert(key.into(), REFUSED.into());
+        }
+        lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
+    }
+
     /// Takes back what the person let `name` do: its lock entry says
     /// `read` for workspaces (G6) and no longer lets it run commands or
     /// fetch from git remotes. Blocking: call it off
@@ -591,6 +614,9 @@ pub const EXEC_RUN: &str = "run";
 /// once they took it back.
 pub const GIT: &str = "git";
 pub const GIT_REMOTE: &str = "remote";
+/// What [`EXEC`] or [`GIT`] says when the person said no to a default
+/// plugin's first-use prompt.
+pub const REFUSED: &str = "refused";
 
 /// The plugins of an install asked for one consent.
 fn asked(fetched: &[Fetched], which: impl Fn(Consents) -> bool) -> Vec<String> {
