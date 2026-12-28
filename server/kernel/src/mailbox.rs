@@ -69,12 +69,25 @@ impl Admission {
     }
 
     /// A ticket for one more letter, or `None` when the mailbox is full.
+    /// A refusal never touches the depth: the count only moves from a
+    /// value under the cap, so `depth` never reads over the cap because of
+    /// refused senders, and a refusal never makes another sender busy.
     pub(crate) fn admit(self: &Arc<Self>, inc: &Arc<Incarnation>) -> Option<Ticket> {
-        if self.depth.fetch_add(1, Ordering::AcqRel) >= self.cap {
-            self.depth.fetch_sub(1, Ordering::AcqRel);
-            return None;
+        let mut depth = self.depth.load(Ordering::Acquire);
+        loop {
+            if depth >= self.cap {
+                return None;
+            }
+            match self.depth.compare_exchange_weak(
+                depth,
+                depth + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(self.ticket(inc)),
+                Err(now) => depth = now,
+            }
         }
-        Some(self.ticket(inc))
     }
 
     /// A ticket even when full: for a letter the gate already passed, which
@@ -258,6 +271,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
 
     use super::*;
 
@@ -489,6 +503,42 @@ mod tests {
         assert_eq!(adm.running.load(Ordering::Acquire), 0, "not running");
         assert_eq!(adm.retry_after(), MIN_RETRY, "no stale floor");
         assert_eq!(i.lost(), 1, "begun but not done: lost");
+        assert_eq!(adm.depth(), 0);
+    }
+
+    #[test]
+    fn refusals_never_raise_the_depth() {
+        const CAP: usize = 4;
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(CAP));
+        let held: Vec<Ticket> = (0..CAP).map(|_| adm.admit(&i).unwrap()).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        // Small on purpose (layer 1): a few threads refused over and over.
+        let refusers: Vec<_> = (0..4)
+            .map(|_| {
+                let (adm, i, stop) = (adm.clone(), i.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut refused = 0u64;
+                    while !stop.load(Ordering::Acquire) {
+                        assert!(adm.admit(&i).is_none(), "admitted over the cap");
+                        refused += 1;
+                    }
+                    refused
+                })
+            })
+            .collect();
+        for _ in 0..20_000 {
+            assert_eq!(adm.depth(), CAP, "a refusal moved the depth");
+        }
+        stop.store(true, Ordering::Release);
+        for t in refusers {
+            t.join().unwrap();
+        }
+        assert_eq!(adm.depth(), CAP);
+        for t in held {
+            t.release();
+        }
         assert_eq!(adm.depth(), 0);
     }
 
