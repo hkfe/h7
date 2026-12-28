@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/plugins.proto.
  */
 export const file_h7_svc_plugins: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvcGx1Z2lucy5wcm90bxIOaDcuc3ZjLnBsdWdpbnMiMgoHTG9nTGluZRIKCgJhdBgBIAEoBBINCgVsZXZlbBgCIAEoCRIMCgR0ZXh0GAMgASgJIqcCCgxQYW5lbEVsZW1lbnQSCgoCaWQYASABKAkSLgoEa2luZBgCIAEoDjIgLmg3LnN2Yy5wbHVnaW5zLlBhbmVsRWxlbWVudEtpbmQSDAoEdGV4dBgDIAEoCRIMCgR0b25lGAQgASgJEigKBWl0ZW1zGAUgAygLMhkuaDcuc3ZjLnBsdWdpbnMuUGFuZWxJdGVtEg8KB2NvbHVtbnMYBiADKAkSJgoEcm93cxgHIAMoCzIYLmg3LnN2Yy5wbHVnaW5zLlBhbmVsUm93Eg0KBWxhYmVsGAggASgJEg0KBXZhbHVlGAkgASgBEg4KBmRldGFpbBgKIAEoCRIPCgdvcHRpb25zGAsgAygJEg8KB2NvbW1hbmQYDCABKAkSDAoEYXJncxgNIAEoCSIqCglQYW5lbEl0ZW0SDQoFbGFiZWwYASABKAkSDgoGZGV0YWlsGAIgASgJIhkKCFBhbmVsUm93Eg0KBWNlbGxzGAEgAygJIrwBCgpQbHVnaW5JbmZvEgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIOCgZzdGF0dXMYAyABKAkSDAoEcnVucxgEIAEoCRIOCgZvcmlnaW4YBSABKAkSEAoIcmVzdGFydHMYBiABKA0SDAoEY29kZRgHIAEoCRIPCgdtZXNzYWdlGAggASgJEgwKBG5leHQYCSABKAkSFQoIcmV0cnlfbXMYCiABKARIAIgBAUILCglfcmV0cnlfbXMiQAoOSW5zdGFsbFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIUCgd2ZXJzaW9uGAIgASgJSACIAQFCCgoIX3ZlcnNpb24iHwoMSW5zdGFsbFJlcGx5Eg8KB3ZlcnNpb24YASABKAkiDQoLTGlzdFJlcXVlc3QiOAoJTGlzdFJlcGx5EisKB3BsdWdpbnMYASADKAsyGi5oNy5zdmMucGx1Z2lucy5QbHVnaW5JbmZvIhoKCkxvZ1JlcXVlc3QSDAoEbmFtZRgBIAEoCSIyCghMb2dSZXBseRImCgVsaW5lcxgBIAMoCzIXLmg3LnN2Yy5wbHVnaW5zLkxvZ0xpbmUiHwoPUmVhZE9ubHlSZXF1ZXN0EgwKBG5hbWUYASABKAkiDwoNUmVhZE9ubHlSZXBseSIdCg1SZWxvYWRSZXF1ZXN0EgwKBG5hbWUYASABKAkiDQoLUmVsb2FkUmVwbHkiHQoNUmVtb3ZlUmVxdWVzdBIMCgRuYW1lGAEgASgJIg0KC1JlbW92ZVJlcGx5ImkKDFJlcGx5UmVxdWVzdBIOCgZwcm9tcHQYASABKAkSEwoGYW5zd2VyGAIgASgJSACIAQESDwoCYnkYAyABKAlIAYgBARIRCgl0aW1lZF9vdXQYBCABKAhCCQoHX2Fuc3dlckIFCgNfYnkiDAoKUmVwbHlSZXBseSIrCg1VcGRhdGVSZXF1ZXN0EhEKBG5hbWUYASABKAlIAIgBAUIHCgVfbmFtZSIeCgtVcGRhdGVSZXBseRIPCgd1cGRhdGVkGAEgAygJIi0KEVBhbmVsUmVtb3ZlZEV2ZW50EgwKBG5hbWUYASABKAkSCgoCaWQYAiABKAkiaAoNUGFuZWxTZXRFdmVudBIMCgRuYW1lGAEgASgJEgoKAmlkGAIgASgJEg0KBXRpdGxlGAMgASgJEi4KCGVsZW1lbnRzGAQgAygLMhwuaDcuc3ZjLnBsdWdpbnMuUGFuZWxFbGVtZW50IjsKDFN0YXJ0ZWRFdmVudBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAkSDAoEcnVucxgDIAEoCSJcCgxTdG9wcGVkRXZlbnQSDAoEbmFtZRgBIAEoCRIMCgRjb2RlGAIgASgJEg8KB21lc3NhZ2UYAyABKAkSDQoFY2F1c2UYBCABKAkSEAoIcmVzdGFydHMYBSABKA0iSgoJUGFuZWxOb2RlEg0KBXRpdGxlGAEgASgJEi4KCGVsZW1lbnRzGAIgAygLMhwuaDcuc3ZjLnBsdWdpbnMuUGFuZWxFbGVtZW50IkoKCVBhbmVsVmlldxINCgV0aXRsZRgBIAEoCRIuCghlbGVtZW50cxgCIAMoCzIcLmg3LnN2Yy5wbHVnaW5zLlBhbmVsRWxlbWVudCJ7CgpQbHVnaW5Ob2RlEg8KB3ZlcnNpb24YASABKAkSDgoGc3RhdHVzGAIgASgJEgwKBHJ1bnMYAyABKAkSEAoIcmVzdGFydHMYBCABKA0SDAoEY29kZRgFIAEoCRIPCgdtZXNzYWdlGAYgASgJEg0KBWNhdXNlGAcgASgJInsKClBsdWdpblZpZXcSDwoHdmVyc2lvbhgBIAEoCRIOCgZzdGF0dXMYAiABKAkSDAoEcnVucxgDIAEoCRIQCghyZXN0YXJ0cxgEIAEoDRIMCgRjb2RlGAUgASgJEg8KB21lc3NhZ2UYBiABKAkSDQoFY2F1c2UYByABKAkiJQoVUGx1Z2luRGVjbGluZWREZXRhaWxzEgwKBG5hbWUYASABKAkiMQoUUGx1Z2luSW5zdGFsbERldGFpbHMSDAoEbmFtZRgBIAEoCRILCgN3aHkYAiABKAkiJAoUUGx1Z2luVW5rbm93bkRldGFpbHMSDAoEbmFtZRgBIAEoCSrrAQoQUGFuZWxFbGVtZW50S2luZBIiCh5QQU5FTF9FTEVNRU5UX0tJTkRfVU5TUEVDSUZJRUQQABIbChdQQU5FTF9FTEVNRU5UX0tJTkRfVEVYVBABEhsKF1BBTkVMX0VMRU1FTlRfS0lORF9MSVNUEAISHAoYUEFORUxfRUxFTUVOVF9LSU5EX1RBQkxFEAMSHwobUEFORUxfRUxFTUVOVF9LSU5EX1BST0dSRVNTEAQSGwoXUEFORUxfRUxFTUVOVF9LSU5EX0ZPUk0QBRIdChlQQU5FTF9FTEVNRU5UX0tJTkRfQlVUVE9OEAYysAQKB1BsdWdpbnMSRwoHSW5zdGFsbBIeLmg3LnN2Yy5wbHVnaW5zLkluc3RhbGxSZXF1ZXN0GhwuaDcuc3ZjLnBsdWdpbnMuSW5zdGFsbFJlcGx5Ej4KBExpc3QSGy5oNy5zdmMucGx1Z2lucy5MaXN0UmVxdWVzdBoZLmg3LnN2Yy5wbHVnaW5zLkxpc3RSZXBseRI7CgNMb2cSGi5oNy5zdmMucGx1Z2lucy5Mb2dSZXF1ZXN0GhguaDcuc3ZjLnBsdWdpbnMuTG9nUmVwbHkSSgoIUmVhZE9ubHkSHy5oNy5zdmMucGx1Z2lucy5SZWFkT25seVJlcXVlc3QaHS5oNy5zdmMucGx1Z2lucy5SZWFkT25seVJlcGx5EkQKBlJlbG9hZBIdLmg3LnN2Yy5wbHVnaW5zLlJlbG9hZFJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5SZWxvYWRSZXBseRJECgZSZW1vdmUSHS5oNy5zdmMucGx1Z2lucy5SZW1vdmVSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuUmVtb3ZlUmVwbHkSQQoFUmVwbHkSHC5oNy5zdmMucGx1Z2lucy5SZXBseVJlcXVlc3QaGi5oNy5zdmMucGx1Z2lucy5SZXBseVJlcGx5EkQKBlVwZGF0ZRIdLmg3LnN2Yy5wbHVnaW5zLlVwZGF0ZVJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5VcGRhdGVSZXBseWIGcHJvdG8z");
+  fileDesc("ChRoNy9zdmMvcGx1Z2lucy5wcm90bxIOaDcuc3ZjLnBsdWdpbnMiMgoHTG9nTGluZRIKCgJhdBgBIAEoBBINCgVsZXZlbBgCIAEoCRIMCgR0ZXh0GAMgASgJIqcCCgxQYW5lbEVsZW1lbnQSCgoCaWQYASABKAkSLgoEa2luZBgCIAEoDjIgLmg3LnN2Yy5wbHVnaW5zLlBhbmVsRWxlbWVudEtpbmQSDAoEdGV4dBgDIAEoCRIMCgR0b25lGAQgASgJEigKBWl0ZW1zGAUgAygLMhkuaDcuc3ZjLnBsdWdpbnMuUGFuZWxJdGVtEg8KB2NvbHVtbnMYBiADKAkSJgoEcm93cxgHIAMoCzIYLmg3LnN2Yy5wbHVnaW5zLlBhbmVsUm93Eg0KBWxhYmVsGAggASgJEg0KBXZhbHVlGAkgASgBEg4KBmRldGFpbBgKIAEoCRIPCgdvcHRpb25zGAsgAygJEg8KB2NvbW1hbmQYDCABKAkSDAoEYXJncxgNIAEoCSIqCglQYW5lbEl0ZW0SDQoFbGFiZWwYASABKAkSDgoGZGV0YWlsGAIgASgJIhkKCFBhbmVsUm93Eg0KBWNlbGxzGAEgAygJIrwBCgpQbHVnaW5JbmZvEgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIOCgZzdGF0dXMYAyABKAkSDAoEcnVucxgEIAEoCRIOCgZvcmlnaW4YBSABKAkSEAoIcmVzdGFydHMYBiABKA0SDAoEY29kZRgHIAEoCRIPCgdtZXNzYWdlGAggASgJEgwKBG5leHQYCSABKAkSFQoIcmV0cnlfbXMYCiABKARIAIgBAUILCglfcmV0cnlfbXMiJgoHVWlDb2xvchIMCgR0b25lGAEgASgJEg0KBWNvbG9yGAIgASgJIlAKBlVpSXRlbRIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIOCgZkZXRhaWwYAyABKAkSDQoFZGVwdGgYBCABKA0SDAoEdG9uZRgFIAEoCSLUBAoGVWlOb2RlEgwKBHBhdGgYASABKAkSDQoFZGVwdGgYAiABKA0SLgoJY29tcG9uZW50GAMgASgOMhsuaDcuc3ZjLnBsdWdpbnMuVWlDb21wb25lbnQSCwoDa2V5GAQgASgJEhAKCGZhbGxiYWNrGAUgASgJEg4KBmV2ZW50cxgGIAMoCRIMCgR0ZXh0GAcgASgJEgwKBHRvbmUYCCABKAkSDQoFdGl0bGUYCSABKAkSDQoFbGFiZWwYCiABKAkSDgoGZGV0YWlsGAsgASgJEhAKCGxhbmd1YWdlGAwgASgJEhMKC3BsYWNlaG9sZGVyGA0gASgJEiUKBWl0ZW1zGA4gAygLMhYuaDcuc3ZjLnBsdWdpbnMuVWlJdGVtEhAKCHNlbGVjdGVkGA8gASgJEg8KB2NvbHVtbnMYECADKAkSIwoEcm93cxgRIAMoCzIVLmg3LnN2Yy5wbHVnaW5zLlVpUm93Eg0KBXZhbHVlGBIgASgBEgoKAm9uGBMgASgIEg0KBXJhdGlvGBQgASgBEhAKCHZlcnRpY2FsGBUgASgIEhEKCW11bHRpbGluZRgWIAEoCBINCgVjaGFydBgXIAEoCRIoCgZzZXJpZXMYGCADKAsyGC5oNy5zdmMucGx1Z2lucy5VaVNlcmllcxINCgVjZWxscxgZIAMoCRImCgZsZWdlbmQYGiADKAsyFi5oNy5zdmMucGx1Z2lucy5VaUl0ZW0SDgoGcGl4ZWxzGBsgASgIEg8KB29wdGlvbnMYHCADKAkSDgoGc3VibWl0GB0gASgJIhYKBVVpUm93Eg0KBWNlbGxzGAEgAygJIikKCFVpU2VyaWVzEg0KBWxhYmVsGAEgASgJEg4KBnZhbHVlcxgCIAMoASJACg5JbnN0YWxsUmVxdWVzdBIMCgRuYW1lGAEgASgJEhQKB3ZlcnNpb24YAiABKAlIAIgBAUIKCghfdmVyc2lvbiIfCgxJbnN0YWxsUmVwbHkSDwoHdmVyc2lvbhgBIAEoCSINCgtMaXN0UmVxdWVzdCI4CglMaXN0UmVwbHkSKwoHcGx1Z2lucxgBIAMoCzIaLmg3LnN2Yy5wbHVnaW5zLlBsdWdpbkluZm8iGgoKTG9nUmVxdWVzdBIMCgRuYW1lGAEgASgJIjIKCExvZ1JlcGx5EiYKBWxpbmVzGAEgAygLMhcuaDcuc3ZjLnBsdWdpbnMuTG9nTGluZSIfCg9SZWFkT25seVJlcXVlc3QSDAoEbmFtZRgBIAEoCSIPCg1SZWFkT25seVJlcGx5Ih0KDVJlbG9hZFJlcXVlc3QSDAoEbmFtZRgBIAEoCSINCgtSZWxvYWRSZXBseSIdCg1SZW1vdmVSZXF1ZXN0EgwKBG5hbWUYASABKAkiDQoLUmVtb3ZlUmVwbHkiaQoMUmVwbHlSZXF1ZXN0Eg4KBnByb21wdBgBIAEoCRITCgZhbnN3ZXIYAiABKAlIAIgBARIPCgJieRgDIAEoCUgBiAEBEhEKCXRpbWVkX291dBgEIAEoCEIJCgdfYW5zd2VyQgUKA19ieSIMCgpSZXBseVJlcGx5IisKDVVwZGF0ZVJlcXVlc3QSEQoEbmFtZRgBIAEoCUgAiAEBQgcKBV9uYW1lIh4KC1VwZGF0ZVJlcGx5Eg8KB3VwZGF0ZWQYASADKAkiLQoRUGFuZWxSZW1vdmVkRXZlbnQSDAoEbmFtZRgBIAEoCRIKCgJpZBgCIAEoCSJoCg1QYW5lbFNldEV2ZW50EgwKBG5hbWUYASABKAkSCgoCaWQYAiABKAkSDQoFdGl0bGUYAyABKAkSLgoIZWxlbWVudHMYBCADKAsyHC5oNy5zdmMucGx1Z2lucy5QYW5lbEVsZW1lbnQiOwoMU3RhcnRlZEV2ZW50EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIMCgRydW5zGAMgASgJIlwKDFN0b3BwZWRFdmVudBIMCgRuYW1lGAEgASgJEgwKBGNvZGUYAiABKAkSDwoHbWVzc2FnZRgDIAEoCRINCgVjYXVzZRgEIAEoCRIQCghyZXN0YXJ0cxgFIAEoDSJ9CgpBY2NlbnROb2RlEigKBGtpbmQYASABKA4yGi5oNy5zdmMucGx1Z2lucy5BY2NlbnRLaW5kEg0KBWxhYmVsGAIgASgJEicKBmNvbG9ycxgDIAMoCzIXLmg3LnN2Yy5wbHVnaW5zLlVpQ29sb3ISDQoFd29yZHMYBCADKAkifQoKQWNjZW50VmlldxIoCgRraW5kGAEgASgOMhouaDcuc3ZjLnBsdWdpbnMuQWNjZW50S2luZBINCgVsYWJlbBgCIAEoCRInCgZjb2xvcnMYAyADKAsyFy5oNy5zdmMucGx1Z2lucy5VaUNvbG9yEg0KBXdvcmRzGAQgAygJIrgBCglNb3VudE5vZGUSJAoEc2xvdBgBIAEoDjIWLmg3LnN2Yy5wbHVnaW5zLlVpU2xvdBIkCgRzaG93GAIgASgOMhYuaDcuc3ZjLnBsdWdpbnMuVWlTaG93Eg0KBXRpdGxlGAMgASgJEg0KBW9yZGVyGAQgASgBEg4KBnRhcmdldBgFIAEoCRIKCgJhdBgGIAEoBBIlCgVub2RlcxgHIAMoCzIWLmg3LnN2Yy5wbHVnaW5zLlVpTm9kZSK4AQoJTW91bnRWaWV3EiQKBHNsb3QYASABKA4yFi5oNy5zdmMucGx1Z2lucy5VaVNsb3QSJAoEc2hvdxgCIAEoDjIWLmg3LnN2Yy5wbHVnaW5zLlVpU2hvdxINCgV0aXRsZRgDIAEoCRINCgVvcmRlchgEIAEoARIOCgZ0YXJnZXQYBSABKAkSCgoCYXQYBiABKAQSJQoFbm9kZXMYByADKAsyFi5oNy5zdmMucGx1Z2lucy5VaU5vZGUiSgoJUGFuZWxOb2RlEg0KBXRpdGxlGAEgASgJEi4KCGVsZW1lbnRzGAIgAygLMhwuaDcuc3ZjLnBsdWdpbnMuUGFuZWxFbGVtZW50IkoKCVBhbmVsVmlldxINCgV0aXRsZRgBIAEoCRIuCghlbGVtZW50cxgCIAMoCzIcLmg3LnN2Yy5wbHVnaW5zLlBhbmVsRWxlbWVudCJ7CgpQbHVnaW5Ob2RlEg8KB3ZlcnNpb24YASABKAkSDgoGc3RhdHVzGAIgASgJEgwKBHJ1bnMYAyABKAkSEAoIcmVzdGFydHMYBCABKA0SDAoEY29kZRgFIAEoCRIPCgdtZXNzYWdlGAYgASgJEg0KBWNhdXNlGAcgASgJInsKClBsdWdpblZpZXcSDwoHdmVyc2lvbhgBIAEoCRIOCgZzdGF0dXMYAiABKAkSDAoEcnVucxgDIAEoCRIQCghyZXN0YXJ0cxgEIAEoDRIMCgRjb2RlGAUgASgJEg8KB21lc3NhZ2UYBiABKAkSDQoFY2F1c2UYByABKAkiJQoVUGx1Z2luRGVjbGluZWREZXRhaWxzEgwKBG5hbWUYASABKAkiMQoUUGx1Z2luSW5zdGFsbERldGFpbHMSDAoEbmFtZRgBIAEoCRILCgN3aHkYAiABKAkiJAoUUGx1Z2luVW5rbm93bkRldGFpbHMSDAoEbmFtZRgBIAEoCSpZCgpBY2NlbnRLaW5kEhsKF0FDQ0VOVF9LSU5EX1VOU1BFQ0lGSUVEEAASFwoTQUNDRU5UX0tJTkRfUEFMRVRURRABEhUKEUFDQ0VOVF9LSU5EX1dPUkRTEAIq6wEKEFBhbmVsRWxlbWVudEtpbmQSIgoeUEFORUxfRUxFTUVOVF9LSU5EX1VOU1BFQ0lGSUVEEAASGwoXUEFORUxfRUxFTUVOVF9LSU5EX1RFWFQQARIbChdQQU5FTF9FTEVNRU5UX0tJTkRfTElTVBACEhwKGFBBTkVMX0VMRU1FTlRfS0lORF9UQUJMRRADEh8KG1BBTkVMX0VMRU1FTlRfS0lORF9QUk9HUkVTUxAEEhsKF1BBTkVMX0VMRU1FTlRfS0lORF9GT1JNEAUSHQoZUEFORUxfRUxFTUVOVF9LSU5EX0JVVFRPThAGKqYECgtVaUNvbXBvbmVudBIcChhVSV9DT01QT05FTlRfVU5TUEVDSUZJRUQQABIWChJVSV9DT01QT05FTlRfU1RBQ0sQARIUChBVSV9DT01QT05FTlRfUk9XEAISFgoSVUlfQ09NUE9ORU5UX1NQTElUEAMSFwoTVUlfQ09NUE9ORU5UX1NDUk9MTBAEEhUKEVVJX0NPTVBPTkVOVF9UQUJTEAUSFQoRVUlfQ09NUE9ORU5UX1RFWFQQBhIZChVVSV9DT01QT05FTlRfTUFSS0RPV04QBxIVChFVSV9DT01QT05FTlRfQ09ERRAIEhYKElVJX0NPTVBPTkVOVF9UQUJMRRAJEhUKEVVJX0NPTVBPTkVOVF9MSVNUEAoSFQoRVUlfQ09NUE9ORU5UX1RSRUUQCxIZChVVSV9DT01QT05FTlRfUFJPR1JFU1MQDBIWChJVSV9DT01QT05FTlRfQkFER0UQDRIWChJVSV9DT01QT05FTlRfQ0hBUlQQDhIVChFVSV9DT01QT05FTlRfR1JJRBAPEhgKFFVJX0NPTVBPTkVOVF9ESVZJREVSEBASFwoTVUlfQ09NUE9ORU5UX0JVVFRPThAREhcKE1VJX0NPTVBPTkVOVF9UT0dHTEUQEhIXChNVSV9DT01QT05FTlRfU0VMRUNUEBMSFgoSVUlfQ09NUE9ORU5UX0lOUFVUEBQSFQoRVUlfQ09NUE9ORU5UX0ZPUk0QFSpYCgZVaVNob3cSFwoTVUlfU0hPV19VTlNQRUNJRklFRBAAEhIKDlVJX1NIT1dfTElTVEVEEAESDwoLVUlfU0hPV19OT1cQAhIQCgxVSV9TSE9XX0lETEUQAyqbAQoGVWlTbG90EhcKE1VJX1NMT1RfVU5TUEVDSUZJRUQQABISCg5VSV9TTE9UX1NDUkVFThABEhMKD1VJX1NMT1RfU0lERUJBUhACEhIKDlVJX1NMT1RfU1RBVFVTEAMSEQoNVUlfU0xPVF9UT0FTVBAEEhYKElVJX1NMT1RfREVDT1JBVElPThAFEhAKDFVJX1NMT1RfQ0FSRBAGMrAECgdQbHVnaW5zEkcKB0luc3RhbGwSHi5oNy5zdmMucGx1Z2lucy5JbnN0YWxsUmVxdWVzdBocLmg3LnN2Yy5wbHVnaW5zLkluc3RhbGxSZXBseRI+CgRMaXN0EhsuaDcuc3ZjLnBsdWdpbnMuTGlzdFJlcXVlc3QaGS5oNy5zdmMucGx1Z2lucy5MaXN0UmVwbHkSOwoDTG9nEhouaDcuc3ZjLnBsdWdpbnMuTG9nUmVxdWVzdBoYLmg3LnN2Yy5wbHVnaW5zLkxvZ1JlcGx5EkoKCFJlYWRPbmx5Eh8uaDcuc3ZjLnBsdWdpbnMuUmVhZE9ubHlSZXF1ZXN0Gh0uaDcuc3ZjLnBsdWdpbnMuUmVhZE9ubHlSZXBseRJECgZSZWxvYWQSHS5oNy5zdmMucGx1Z2lucy5SZWxvYWRSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuUmVsb2FkUmVwbHkSRAoGUmVtb3ZlEh0uaDcuc3ZjLnBsdWdpbnMuUmVtb3ZlUmVxdWVzdBobLmg3LnN2Yy5wbHVnaW5zLlJlbW92ZVJlcGx5EkEKBVJlcGx5EhwuaDcuc3ZjLnBsdWdpbnMuUmVwbHlSZXF1ZXN0GhouaDcuc3ZjLnBsdWdpbnMuUmVwbHlSZXBseRJECgZVcGRhdGUSHS5oNy5zdmMucGx1Z2lucy5VcGRhdGVSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuVXBkYXRlUmVwbHliBnByb3RvMw");
 
 /**
  * One line of a plugin's log.
@@ -263,6 +263,333 @@ export const PluginInfoSchema: GenMessage<PluginInfo> = /*@__PURE__*/
   messageDesc(file_h7_svc_plugins, 4);
 
 /**
+ * One colour of a palette accent: the tone it is for and #rrggbb.
+ *
+ * @generated from message h7.svc.plugins.UiColor
+ */
+export type UiColor = Message<"h7.svc.plugins.UiColor"> & {
+  /**
+   * normal, dim, accent, ok, warn, error, bg or border.
+   *
+   * @generated from field: string tone = 1;
+   */
+  tone: string;
+
+  /**
+   * @generated from field: string color = 2;
+   */
+  color: string;
+};
+
+/**
+ * Describes the message h7.svc.plugins.UiColor.
+ * Use `create(UiColorSchema)` to create a new message.
+ */
+export const UiColorSchema: GenMessage<UiColor> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 5);
+
+/**
+ * One entry of a list, tree, tabs or select node, or one legend entry of a grid (id is the cell's character).
+ *
+ * @generated from message h7.svc.plugins.UiItem
+ */
+export type UiItem = Message<"h7.svc.plugins.UiItem"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string label = 2;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string detail = 3;
+   */
+  detail: string;
+
+  /**
+   * tree: how deep, 0 at the top.
+   *
+   * @generated from field: uint32 depth = 4;
+   */
+  depth: number;
+
+  /**
+   * normal, dim, accent, ok, warn or error; empty is normal.
+   *
+   * @generated from field: string tone = 5;
+   */
+  tone: string;
+};
+
+/**
+ * Describes the message h7.svc.plugins.UiItem.
+ * Use `create(UiItemSchema)` to create a new message.
+ */
+export const UiItemSchema: GenMessage<UiItem> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 6);
+
+/**
+ * One node of a plugin UI tree (spec 9.6), in pre-order: depth says where it sits. Only the fields of its component are set.
+ *
+ * @generated from message h7.svc.plugins.UiNode
+ */
+export type UiNode = Message<"h7.svc.plugins.UiNode"> & {
+  /**
+   * Child indices from the root joined by dots, "" for the root. Events name the node by it.
+   *
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * 0 for the root; a node's children follow it at depth + 1.
+   *
+   * @generated from field: uint32 depth = 2;
+   */
+  depth: number;
+
+  /**
+   * @generated from field: h7.svc.plugins.UiComponent component = 3;
+   */
+  component: UiComponent;
+
+  /**
+   * The plugin's Key: keeps a node's identity across redraws.
+   *
+   * @generated from field: string key = 4;
+   */
+  key: string;
+
+  /**
+   * What a client without this component draws instead.
+   *
+   * @generated from field: string fallback = 5;
+   */
+  fallback: string;
+
+  /**
+   * The event kinds the node answers: press, toggle, select, change, submit.
+   *
+   * @generated from field: repeated string events = 6;
+   */
+  events: string[];
+
+  /**
+   * text, markdown, code, badge, button, divider: the words; input: its value.
+   *
+   * @generated from field: string text = 7;
+   */
+  text: string;
+
+  /**
+   * text, badge: normal, dim, accent, ok, warn or error. A meaning, not a colour.
+   *
+   * @generated from field: string tone = 8;
+   */
+  tone: string;
+
+  /**
+   * stack: a title over its children.
+   *
+   * @generated from field: string title = 9;
+   */
+  title: string;
+
+  /**
+   * progress, toggle, select, input: the label.
+   *
+   * @generated from field: string label = 10;
+   */
+  label: string;
+
+  /**
+   * progress: the words after the bar.
+   *
+   * @generated from field: string detail = 11;
+   */
+  detail: string;
+
+  /**
+   * code: its language.
+   *
+   * @generated from field: string language = 12;
+   */
+  language: string;
+
+  /**
+   * input: shown while it is empty.
+   *
+   * @generated from field: string placeholder = 13;
+   */
+  placeholder: string;
+
+  /**
+   * list, tree, tabs, select: the entries.
+   *
+   * @generated from field: repeated h7.svc.plugins.UiItem items = 14;
+   */
+  items: UiItem[];
+
+  /**
+   * list, tree, tabs, select: the id of the selected entry.
+   *
+   * @generated from field: string selected = 15;
+   */
+  selected: string;
+
+  /**
+   * table: the header labels.
+   *
+   * @generated from field: repeated string columns = 16;
+   */
+  columns: string[];
+
+  /**
+   * table: the rows.
+   *
+   * @generated from field: repeated h7.svc.plugins.UiRow rows = 17;
+   */
+  rows: UiRow[];
+
+  /**
+   * progress: 0 to 1.
+   *
+   * @generated from field: double value = 18;
+   */
+  value: number;
+
+  /**
+   * toggle: whether it is on.
+   *
+   * @generated from field: bool on = 19;
+   */
+  on: boolean;
+
+  /**
+   * split: the first child's share, 0 to 1; 0 is half.
+   *
+   * @generated from field: double ratio = 20;
+   */
+  ratio: number;
+
+  /**
+   * split: one child over the other.
+   *
+   * @generated from field: bool vertical = 21;
+   */
+  vertical: boolean;
+
+  /**
+   * input: takes more than one line.
+   *
+   * @generated from field: bool multiline = 22;
+   */
+  multiline: boolean;
+
+  /**
+   * chart: line, bar or sparkline.
+   *
+   * @generated from field: string chart = 23;
+   */
+  chart: string;
+
+  /**
+   * chart: the series.
+   *
+   * @generated from field: repeated h7.svc.plugins.UiSeries series = 24;
+   */
+  series: UiSeries[];
+
+  /**
+   * grid: one string per row, one character per cell; a space is empty.
+   *
+   * @generated from field: repeated string cells = 25;
+   */
+  cells: string[];
+
+  /**
+   * grid: the tone of each character (id is the character).
+   *
+   * @generated from field: repeated h7.svc.plugins.UiItem legend = 26;
+   */
+  legend: UiItem[];
+
+  /**
+   * grid: draw each cell in the legend as a filled block, not as its character.
+   *
+   * @generated from field: bool pixels = 27;
+   */
+  pixels: boolean;
+
+  /**
+   * form: ids of the plugin's own catalog Options.
+   *
+   * @generated from field: repeated string options = 28;
+   */
+  options: string[];
+
+  /**
+   * form: the submit label; empty when the form has none.
+   *
+   * @generated from field: string submit = 29;
+   */
+  submit: string;
+};
+
+/**
+ * Describes the message h7.svc.plugins.UiNode.
+ * Use `create(UiNodeSchema)` to create a new message.
+ */
+export const UiNodeSchema: GenMessage<UiNode> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 7);
+
+/**
+ * One row of a table node: its cells, in column order.
+ *
+ * @generated from message h7.svc.plugins.UiRow
+ */
+export type UiRow = Message<"h7.svc.plugins.UiRow"> & {
+  /**
+   * @generated from field: repeated string cells = 1;
+   */
+  cells: string[];
+};
+
+/**
+ * Describes the message h7.svc.plugins.UiRow.
+ * Use `create(UiRowSchema)` to create a new message.
+ */
+export const UiRowSchema: GenMessage<UiRow> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 8);
+
+/**
+ * One series of a chart node.
+ *
+ * @generated from message h7.svc.plugins.UiSeries
+ */
+export type UiSeries = Message<"h7.svc.plugins.UiSeries"> & {
+  /**
+   * @generated from field: string label = 1;
+   */
+  label: string;
+
+  /**
+   * @generated from field: repeated double values = 2;
+   */
+  values: number[];
+};
+
+/**
+ * Describes the message h7.svc.plugins.UiSeries.
+ * Use `create(UiSeriesSchema)` to create a new message.
+ */
+export const UiSeriesSchema: GenMessage<UiSeries> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 9);
+
+/**
  * Arguments of `install`.
  *
  * @generated from message h7.svc.plugins.InstallRequest
@@ -284,7 +611,7 @@ export type InstallRequest = Message<"h7.svc.plugins.InstallRequest"> & {
  * Use `create(InstallRequestSchema)` to create a new message.
  */
 export const InstallRequestSchema: GenMessage<InstallRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 5);
+  messageDesc(file_h7_svc_plugins, 10);
 
 /**
  * Reply of `install`.
@@ -303,7 +630,7 @@ export type InstallReply = Message<"h7.svc.plugins.InstallReply"> & {
  * Use `create(InstallReplySchema)` to create a new message.
  */
 export const InstallReplySchema: GenMessage<InstallReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 6);
+  messageDesc(file_h7_svc_plugins, 11);
 
 /**
  * Arguments of `list`.
@@ -318,7 +645,7 @@ export type ListRequest = Message<"h7.svc.plugins.ListRequest"> & {
  * Use `create(ListRequestSchema)` to create a new message.
  */
 export const ListRequestSchema: GenMessage<ListRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 7);
+  messageDesc(file_h7_svc_plugins, 12);
 
 /**
  * Reply of `list`.
@@ -337,7 +664,7 @@ export type ListReply = Message<"h7.svc.plugins.ListReply"> & {
  * Use `create(ListReplySchema)` to create a new message.
  */
 export const ListReplySchema: GenMessage<ListReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 8);
+  messageDesc(file_h7_svc_plugins, 13);
 
 /**
  * Arguments of `log`.
@@ -356,7 +683,7 @@ export type LogRequest = Message<"h7.svc.plugins.LogRequest"> & {
  * Use `create(LogRequestSchema)` to create a new message.
  */
 export const LogRequestSchema: GenMessage<LogRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 9);
+  messageDesc(file_h7_svc_plugins, 14);
 
 /**
  * Reply of `log`.
@@ -375,7 +702,7 @@ export type LogReply = Message<"h7.svc.plugins.LogReply"> & {
  * Use `create(LogReplySchema)` to create a new message.
  */
 export const LogReplySchema: GenMessage<LogReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 10);
+  messageDesc(file_h7_svc_plugins, 15);
 
 /**
  * Arguments of `read_only`.
@@ -394,7 +721,7 @@ export type ReadOnlyRequest = Message<"h7.svc.plugins.ReadOnlyRequest"> & {
  * Use `create(ReadOnlyRequestSchema)` to create a new message.
  */
 export const ReadOnlyRequestSchema: GenMessage<ReadOnlyRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 11);
+  messageDesc(file_h7_svc_plugins, 16);
 
 /**
  * Reply of `read_only`.
@@ -409,7 +736,7 @@ export type ReadOnlyReply = Message<"h7.svc.plugins.ReadOnlyReply"> & {
  * Use `create(ReadOnlyReplySchema)` to create a new message.
  */
 export const ReadOnlyReplySchema: GenMessage<ReadOnlyReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 12);
+  messageDesc(file_h7_svc_plugins, 17);
 
 /**
  * Arguments of `reload`.
@@ -428,7 +755,7 @@ export type ReloadRequest = Message<"h7.svc.plugins.ReloadRequest"> & {
  * Use `create(ReloadRequestSchema)` to create a new message.
  */
 export const ReloadRequestSchema: GenMessage<ReloadRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 13);
+  messageDesc(file_h7_svc_plugins, 18);
 
 /**
  * Reply of `reload`.
@@ -443,7 +770,7 @@ export type ReloadReply = Message<"h7.svc.plugins.ReloadReply"> & {
  * Use `create(ReloadReplySchema)` to create a new message.
  */
 export const ReloadReplySchema: GenMessage<ReloadReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 14);
+  messageDesc(file_h7_svc_plugins, 19);
 
 /**
  * Arguments of `remove`.
@@ -462,7 +789,7 @@ export type RemoveRequest = Message<"h7.svc.plugins.RemoveRequest"> & {
  * Use `create(RemoveRequestSchema)` to create a new message.
  */
 export const RemoveRequestSchema: GenMessage<RemoveRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 15);
+  messageDesc(file_h7_svc_plugins, 20);
 
 /**
  * Reply of `remove`.
@@ -477,7 +804,7 @@ export type RemoveReply = Message<"h7.svc.plugins.RemoveReply"> & {
  * Use `create(RemoveReplySchema)` to create a new message.
  */
 export const RemoveReplySchema: GenMessage<RemoveReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 16);
+  messageDesc(file_h7_svc_plugins, 21);
 
 /**
  * Arguments of `reply`.
@@ -511,7 +838,7 @@ export type ReplyRequest = Message<"h7.svc.plugins.ReplyRequest"> & {
  * Use `create(ReplyRequestSchema)` to create a new message.
  */
 export const ReplyRequestSchema: GenMessage<ReplyRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 17);
+  messageDesc(file_h7_svc_plugins, 22);
 
 /**
  * Reply of `reply`.
@@ -526,7 +853,7 @@ export type ReplyReply = Message<"h7.svc.plugins.ReplyReply"> & {
  * Use `create(ReplyReplySchema)` to create a new message.
  */
 export const ReplyReplySchema: GenMessage<ReplyReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 18);
+  messageDesc(file_h7_svc_plugins, 23);
 
 /**
  * Arguments of `update`.
@@ -545,7 +872,7 @@ export type UpdateRequest = Message<"h7.svc.plugins.UpdateRequest"> & {
  * Use `create(UpdateRequestSchema)` to create a new message.
  */
 export const UpdateRequestSchema: GenMessage<UpdateRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 19);
+  messageDesc(file_h7_svc_plugins, 24);
 
 /**
  * Reply of `update`.
@@ -564,7 +891,7 @@ export type UpdateReply = Message<"h7.svc.plugins.UpdateReply"> & {
  * Use `create(UpdateReplySchema)` to create a new message.
  */
 export const UpdateReplySchema: GenMessage<UpdateReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 20);
+  messageDesc(file_h7_svc_plugins, 25);
 
 /**
  * A plugin removed one of its panels (UI:RemovePanel).
@@ -588,7 +915,7 @@ export type PanelRemovedEvent = Message<"h7.svc.plugins.PanelRemovedEvent"> & {
  * Use `create(PanelRemovedEventSchema)` to create a new message.
  */
 export const PanelRemovedEventSchema: GenMessage<PanelRemovedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 21);
+  messageDesc(file_h7_svc_plugins, 26);
 
 /**
  * A plugin set one of its panels, whole (UI:SetPanel). The plugin host writes it to the plugin's own log.
@@ -622,7 +949,7 @@ export type PanelSetEvent = Message<"h7.svc.plugins.PanelSetEvent"> & {
  * Use `create(PanelSetEventSchema)` to create a new message.
  */
 export const PanelSetEventSchema: GenMessage<PanelSetEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 22);
+  messageDesc(file_h7_svc_plugins, 27);
 
 /**
  * A plugin started.
@@ -651,7 +978,7 @@ export type StartedEvent = Message<"h7.svc.plugins.StartedEvent"> & {
  * Use `create(StartedEventSchema)` to create a new message.
  */
 export const StartedEventSchema: GenMessage<StartedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 23);
+  messageDesc(file_h7_svc_plugins, 28);
 
 /**
  * A plugin stopped (spec 10.2). The hold and next step are live state: plugins.list and the h7/plugin_error notice carry them.
@@ -692,7 +1019,181 @@ export type StoppedEvent = Message<"h7.svc.plugins.StoppedEvent"> & {
  * Use `create(StoppedEventSchema)` to create a new message.
  */
 export const StoppedEventSchema: GenMessage<StoppedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 24);
+  messageDesc(file_h7_svc_plugins, 29);
+
+/**
+ * One of a plugin's accents (spec 9.6), at plugin/<name>/accent/<id>: a named palette or working-line words the person can pick in a client. Live state like Mount.
+ *
+ * @generated from message h7.svc.plugins.AccentNode
+ */
+export type AccentNode = Message<"h7.svc.plugins.AccentNode"> & {
+  /**
+   * @generated from field: h7.svc.plugins.AccentKind kind = 1;
+   */
+  kind: AccentKind;
+
+  /**
+   * @generated from field: string label = 2;
+   */
+  label: string;
+
+  /**
+   * @generated from field: repeated h7.svc.plugins.UiColor colors = 3;
+   */
+  colors: UiColor[];
+
+  /**
+   * @generated from field: repeated string words = 4;
+   */
+  words: string[];
+};
+
+/**
+ * Describes the message h7.svc.plugins.AccentNode.
+ * Use `create(AccentNodeSchema)` to create a new message.
+ */
+export const AccentNodeSchema: GenMessage<AccentNode> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 30);
+
+/**
+ * What clients see of `Accent`: its replicated properties.
+ *
+ * @generated from message h7.svc.plugins.AccentView
+ */
+export type AccentView = Message<"h7.svc.plugins.AccentView"> & {
+  /**
+   * @generated from field: h7.svc.plugins.AccentKind kind = 1;
+   */
+  kind: AccentKind;
+
+  /**
+   * @generated from field: string label = 2;
+   */
+  label: string;
+
+  /**
+   * @generated from field: repeated h7.svc.plugins.UiColor colors = 3;
+   */
+  colors: UiColor[];
+
+  /**
+   * @generated from field: repeated string words = 4;
+   */
+  words: string[];
+};
+
+/**
+ * Describes the message h7.svc.plugins.AccentView.
+ * Use `create(AccentViewSchema)` to create a new message.
+ */
+export const AccentViewSchema: GenMessage<AccentView> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 31);
+
+/**
+ * One of a plugin's UI mounts (spec 9.6), at plugin/<name>/ui/<id>: a tree of fixed components in a slot. Live state like presence: the plugin host writes it, it is never logged, and it goes when the plugin stops.
+ *
+ * @generated from message h7.svc.plugins.MountNode
+ */
+export type MountNode = Message<"h7.svc.plugins.MountNode"> & {
+  /**
+   * @generated from field: h7.svc.plugins.UiSlot slot = 1;
+   */
+  slot: UiSlot;
+
+  /**
+   * @generated from field: h7.svc.plugins.UiShow show = 2;
+   */
+  show: UiShow;
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title: string;
+
+  /**
+   * @generated from field: double order = 4;
+   */
+  order: number;
+
+  /**
+   * decoration, card: the thread (h7://...).
+   *
+   * @generated from field: string target = 5;
+   */
+  target: string;
+
+  /**
+   * decoration: the entry seq it goes under; card: the entry it follows, 0 for the end.
+   *
+   * @generated from field: uint64 at = 6;
+   */
+  at: bigint;
+
+  /**
+   * @generated from field: repeated h7.svc.plugins.UiNode nodes = 7;
+   */
+  nodes: UiNode[];
+};
+
+/**
+ * Describes the message h7.svc.plugins.MountNode.
+ * Use `create(MountNodeSchema)` to create a new message.
+ */
+export const MountNodeSchema: GenMessage<MountNode> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 32);
+
+/**
+ * What clients see of `Mount`: its replicated properties.
+ *
+ * @generated from message h7.svc.plugins.MountView
+ */
+export type MountView = Message<"h7.svc.plugins.MountView"> & {
+  /**
+   * @generated from field: h7.svc.plugins.UiSlot slot = 1;
+   */
+  slot: UiSlot;
+
+  /**
+   * @generated from field: h7.svc.plugins.UiShow show = 2;
+   */
+  show: UiShow;
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title: string;
+
+  /**
+   * @generated from field: double order = 4;
+   */
+  order: number;
+
+  /**
+   * decoration, card: the thread (h7://...).
+   *
+   * @generated from field: string target = 5;
+   */
+  target: string;
+
+  /**
+   * decoration: the entry seq it goes under; card: the entry it follows, 0 for the end.
+   *
+   * @generated from field: uint64 at = 6;
+   */
+  at: bigint;
+
+  /**
+   * @generated from field: repeated h7.svc.plugins.UiNode nodes = 7;
+   */
+  nodes: UiNode[];
+};
+
+/**
+ * Describes the message h7.svc.plugins.MountView.
+ * Use `create(MountViewSchema)` to create a new message.
+ */
+export const MountViewSchema: GenMessage<MountView> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 33);
 
 /**
  * One of a plugin's panels (spec 9.6), at plugin/<name>/panel/<id>: a title and elements of the fixed kinds, shown top to bottom. Set by the plugin deriver from panel_set and panel_removed in the plugin's own log; a plugin's start or stop removes them all.
@@ -716,7 +1217,7 @@ export type PanelNode = Message<"h7.svc.plugins.PanelNode"> & {
  * Use `create(PanelNodeSchema)` to create a new message.
  */
 export const PanelNodeSchema: GenMessage<PanelNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 25);
+  messageDesc(file_h7_svc_plugins, 34);
 
 /**
  * What clients see of `Panel`: its replicated properties.
@@ -740,7 +1241,7 @@ export type PanelView = Message<"h7.svc.plugins.PanelView"> & {
  * Use `create(PanelViewSchema)` to create a new message.
  */
 export const PanelViewSchema: GenMessage<PanelView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 26);
+  messageDesc(file_h7_svc_plugins, 35);
 
 /**
  * One plugin, as clients see it.
@@ -789,7 +1290,7 @@ export type PluginNode = Message<"h7.svc.plugins.PluginNode"> & {
  * Use `create(PluginNodeSchema)` to create a new message.
  */
 export const PluginNodeSchema: GenMessage<PluginNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 27);
+  messageDesc(file_h7_svc_plugins, 36);
 
 /**
  * What clients see of `Plugin`: its replicated properties.
@@ -838,7 +1339,7 @@ export type PluginView = Message<"h7.svc.plugins.PluginView"> & {
  * Use `create(PluginViewSchema)` to create a new message.
  */
 export const PluginViewSchema: GenMessage<PluginView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 28);
+  messageDesc(file_h7_svc_plugins, 37);
 
 /**
  * Details of `h7/plugin_declined`.
@@ -857,7 +1358,7 @@ export type PluginDeclinedDetails = Message<"h7.svc.plugins.PluginDeclinedDetail
  * Use `create(PluginDeclinedDetailsSchema)` to create a new message.
  */
 export const PluginDeclinedDetailsSchema: GenMessage<PluginDeclinedDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 29);
+  messageDesc(file_h7_svc_plugins, 38);
 
 /**
  * Details of `h7/plugin_install`.
@@ -881,7 +1382,7 @@ export type PluginInstallDetails = Message<"h7.svc.plugins.PluginInstallDetails"
  * Use `create(PluginInstallDetailsSchema)` to create a new message.
  */
 export const PluginInstallDetailsSchema: GenMessage<PluginInstallDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 30);
+  messageDesc(file_h7_svc_plugins, 39);
 
 /**
  * Details of `h7/plugin_unknown`.
@@ -900,7 +1401,35 @@ export type PluginUnknownDetails = Message<"h7.svc.plugins.PluginUnknownDetails"
  * Use `create(PluginUnknownDetailsSchema)` to create a new message.
  */
 export const PluginUnknownDetailsSchema: GenMessage<PluginUnknownDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 31);
+  messageDesc(file_h7_svc_plugins, 40);
+
+/**
+ * What an accent offers (spec 9.6): a palette, or working-line words.
+ *
+ * @generated from enum h7.svc.plugins.AccentKind
+ */
+export enum AccentKind {
+  /**
+   * @generated from enum value: ACCENT_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: ACCENT_KIND_PALETTE = 1;
+   */
+  PALETTE = 1,
+
+  /**
+   * @generated from enum value: ACCENT_KIND_WORDS = 2;
+   */
+  WORDS = 2,
+}
+
+/**
+ * Describes the enum h7.svc.plugins.AccentKind.
+ */
+export const AccentKindSchema: GenEnum<AccentKind> = /*@__PURE__*/
+  enumDesc(file_h7_svc_plugins, 0);
 
 /**
  * The fixed kinds of a panel element (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client.
@@ -948,7 +1477,211 @@ export enum PanelElementKind {
  * Describes the enum h7.svc.plugins.PanelElementKind.
  */
 export const PanelElementKindSchema: GenEnum<PanelElementKind> = /*@__PURE__*/
-  enumDesc(file_h7_svc_plugins, 0);
+  enumDesc(file_h7_svc_plugins, 1);
+
+/**
+ * The fixed components of a plugin UI tree (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client.
+ *
+ * @generated from enum h7.svc.plugins.UiComponent
+ */
+export enum UiComponent {
+  /**
+   * @generated from enum value: UI_COMPONENT_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_STACK = 1;
+   */
+  STACK = 1,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_ROW = 2;
+   */
+  ROW = 2,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_SPLIT = 3;
+   */
+  SPLIT = 3,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_SCROLL = 4;
+   */
+  SCROLL = 4,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_TABS = 5;
+   */
+  TABS = 5,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_TEXT = 6;
+   */
+  TEXT = 6,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_MARKDOWN = 7;
+   */
+  MARKDOWN = 7,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_CODE = 8;
+   */
+  CODE = 8,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_TABLE = 9;
+   */
+  TABLE = 9,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_LIST = 10;
+   */
+  LIST = 10,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_TREE = 11;
+   */
+  TREE = 11,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_PROGRESS = 12;
+   */
+  PROGRESS = 12,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_BADGE = 13;
+   */
+  BADGE = 13,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_CHART = 14;
+   */
+  CHART = 14,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_GRID = 15;
+   */
+  GRID = 15,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_DIVIDER = 16;
+   */
+  DIVIDER = 16,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_BUTTON = 17;
+   */
+  BUTTON = 17,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_TOGGLE = 18;
+   */
+  TOGGLE = 18,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_SELECT = 19;
+   */
+  SELECT = 19,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_INPUT = 20;
+   */
+  INPUT = 20,
+
+  /**
+   * @generated from enum value: UI_COMPONENT_FORM = 21;
+   */
+  FORM = 21,
+}
+
+/**
+ * Describes the enum h7.svc.plugins.UiComponent.
+ */
+export const UiComponentSchema: GenEnum<UiComponent> = /*@__PURE__*/
+  enumDesc(file_h7_svc_plugins, 2);
+
+/**
+ * When a screen mount shows: listed in the plugin UI list, now over the chat, or when the person is idle (a screensaver).
+ *
+ * @generated from enum h7.svc.plugins.UiShow
+ */
+export enum UiShow {
+  /**
+   * @generated from enum value: UI_SHOW_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: UI_SHOW_LISTED = 1;
+   */
+  LISTED = 1,
+
+  /**
+   * @generated from enum value: UI_SHOW_NOW = 2;
+   */
+  NOW = 2,
+
+  /**
+   * @generated from enum value: UI_SHOW_IDLE = 3;
+   */
+  IDLE = 3,
+}
+
+/**
+ * Describes the enum h7.svc.plugins.UiShow.
+ */
+export const UiShowSchema: GenEnum<UiShow> = /*@__PURE__*/
+  enumDesc(file_h7_svc_plugins, 3);
+
+/**
+ * Where a plugin's mount shows (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client.
+ *
+ * @generated from enum h7.svc.plugins.UiSlot
+ */
+export enum UiSlot {
+  /**
+   * @generated from enum value: UI_SLOT_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: UI_SLOT_SCREEN = 1;
+   */
+  SCREEN = 1,
+
+  /**
+   * @generated from enum value: UI_SLOT_SIDEBAR = 2;
+   */
+  SIDEBAR = 2,
+
+  /**
+   * @generated from enum value: UI_SLOT_STATUS = 3;
+   */
+  STATUS = 3,
+
+  /**
+   * @generated from enum value: UI_SLOT_TOAST = 4;
+   */
+  TOAST = 4,
+
+  /**
+   * @generated from enum value: UI_SLOT_DECORATION = 5;
+   */
+  DECORATION = 5,
+
+  /**
+   * @generated from enum value: UI_SLOT_CARD = 6;
+   */
+  CARD = 6,
+}
+
+/**
+ * Describes the enum h7.svc.plugins.UiSlot.
+ */
+export const UiSlotSchema: GenEnum<UiSlot> = /*@__PURE__*/
+  enumDesc(file_h7_svc_plugins, 4);
 
 /**
  * The plugin host (spec 12): list, log, reload, install, update and remove plugins.
