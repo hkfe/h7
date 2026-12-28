@@ -4,7 +4,7 @@ import { H7Error } from "@h7/client"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
-import type { EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
+import type { ChipsMessage, EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
@@ -507,4 +507,24 @@ test("Thread.queued is the session's queue; a refused change says whether the me
   }
   const gone = await server.request({ type: "session.queue", session_id: T1, item: "q9", rev: 1, op: { kind: "get" } }).catch((x) => x)
   expect((gone as ServerError).code).toBe("not_found")
+})
+
+test("a thread's Context nodes are its chips, sent again when one goes", async () => {
+  const { gw, server } = await setup()
+  const chips: ChipsMessage[] = []
+  server.onChips((m) => chips.push(m))
+  gw.set(T1, "Thread", "title", "one", T1)
+  gw.set(`${T1}/context/2`, "Context", "title", "git: PR #2", T1)
+  gw.set(`${T1}/context/2`, "Context", "body", "2 failing checks", T1)
+  gw.set(`${T1}/context/10`, "Context", "title", "note", T1)
+  await waitFor(() => chips.at(-1)?.chips.length === 2, "two chips")
+  expect(chips.at(-1)!.session_id).toBe(T1)
+  expect(chips.at(-1)!.chips.map((c) => [c.id, c.title])).toEqual([
+    [2, "git: PR #2"],
+    [10, "note"],
+  ])
+  expect(chips.at(-1)!.chips[0]).toMatchObject({ body: "2 failing checks", kind: "text", plugin: "" })
+  gw.remove(`${T1}/context/2`, "Context", T1)
+  gw.remove(`${T1}/context/10`, "Context", T1)
+  await waitFor(() => chips.at(-1)?.chips.length === 0, "the chips gone")
 })

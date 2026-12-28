@@ -6,13 +6,20 @@ import { fromBinary } from "@bufbuild/protobuf"
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
-import type { Agent, AgentState, Level, Queued, SessionInfo, UiPiece } from "../../model"
+import type { Agent, AgentState, Chip, Level, Queued, SessionInfo, UiPiece } from "../../model"
 import type { ThreadUsage } from "../port"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
 const num = (p: Prop | undefined): number => (typeof p === "number" ? p : typeof p === "bigint" ? Number(p) : 0)
 const opt = (p: Prop | undefined): string | undefined => (typeof p === "string" && p !== "" ? p : undefined)
+
+/** A Context node (`<thread>/context/<id>`) as the App's chip: the server names no plugin, its title says what it is. */
+export function chipOf(node: ReplicaNode): Chip {
+  const id = node.address.slice(node.address.lastIndexOf("/") + 1)
+  const p = node.props
+  return { id: Number(id), plugin: "", title: text(p.get("title")), body: text(p.get("body")), kind: text(p.get("kind")) || "text", sticky: false }
+}
 
 /** The thread an address is under: h7://o/n/thread/1/agent/7 is under h7://o/n/thread/1. */
 export function threadOf(address: string): string | undefined {
