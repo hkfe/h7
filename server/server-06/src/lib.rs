@@ -14,6 +14,7 @@ pub mod import05;
 pub mod node;
 pub mod offers;
 pub mod pair;
+pub mod plugin_cmd;
 pub mod plugin_settings;
 pub mod scrub;
 pub mod selftest;
@@ -34,7 +35,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             public,
         } => serve::serve(home, listen, public),
         Command::Help => {
-            println!("{}", args::USAGE);
+            println!("{}\n{}", args::USAGE, plugin_cmd::USAGE);
             Ok(())
         }
         Command::Version => {
@@ -89,6 +90,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             }
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
+        Command::Plugin(cmd) => plugin_cmd::run(cmd),
         Command::Bug(opts) => bug::run(opts),
     }
 }
