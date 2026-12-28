@@ -99,7 +99,9 @@ async fn only_a_debug_tap_client_taps_and_it_sees_the_other_clients_calls() {
         .map(|c| c.address)
         .collect();
     addresses.sort();
-    assert_eq!(addresses, [tapper.me.to_string(), window.me.to_string()]);
+    let mut want = [tapper.me.to_string(), window.me.to_string()];
+    want.sort();
+    assert_eq!(addresses, want);
 
     let tap = tapper
         .send(
