@@ -13,6 +13,7 @@
 //! them (tests) they take Plan 7's null forms (`NoBudgets`,
 //! `h7/backends_no_helper`). `tools` runs no tool yet ([`NoRunner`]).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
@@ -32,11 +33,12 @@ use h7_services_host::{
 };
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
-use h7_svc_catalog::{AppendHook, Builtins, Catalog, CatalogDeriver, TomlSettings};
+use h7_svc_catalog::{AppendHook, Builtins, Catalog, CatalogDeriver, PluginSettings, TomlSettings};
 use h7_svc_workspace::WorkspaceBook;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::limits::HelperQueue;
 use h7_warden::{Action, Classify, budget_chain};
+use prost::Message;
 
 use super::helpers::{HELPER_SLOTS, PlanLimits, QueuedHelper, helper_askers};
 use super::{System, SystemCtx, Tee, unknown};
@@ -157,6 +159,48 @@ impl h7_svc_tools::ToolRunner for NoRunner {
                 "update H7; plugin tools run in a later 0.6 release",
             ))
         })
+    }
+}
+
+/// The plugin settings files the catalog reads and writes. A save through
+/// `catalog.set` also goes to the node's subscribers as
+/// `config.plugin_settings_saved`, as a save through the config service
+/// does, so a running plugin gets its new `Settings` values either way.
+struct SavedSettings {
+    files: TomlSettings,
+    home: PathBuf,
+    /// Weak, as in the config service: the Warden's classifier holds the
+    /// catalog, and the bus holds the router.
+    subs: Weak<Subscriptions>,
+    /// `svc/config`: where the event comes from.
+    config: Address,
+}
+
+impl PluginSettings for SavedSettings {
+    fn load(&self, plugin: &str) -> Result<BTreeMap<String, String>, rt::ServiceError> {
+        self.files.load(plugin)
+    }
+
+    fn save(
+        &self,
+        plugin: &str,
+        id: &str,
+        value: &str,
+        kind: cat::OptionKind,
+    ) -> Result<(), rt::ServiceError> {
+        self.files.save(plugin, id, value, kind)?;
+        let file = self.home.join("plugins").join(plugin).join("settings.toml");
+        let rev = std::fs::read(file)
+            .map(|b| h7_svc_config::rev_of(&b))
+            .unwrap_or_default();
+        let ev = h7_services_api::pb::config::PluginSettingsSavedEvent {
+            plugin: plugin.to_owned(),
+            rev,
+        };
+        if let Some(subs) = self.subs.upgrade() {
+            subs.publish(&self.config, "plugin_settings_saved", &ev.encode_to_vec());
+        }
+        Ok(())
     }
 }
 
@@ -292,9 +336,12 @@ impl ServicesSystem {
         at: &PartsCtx<'_>,
         book: Arc<WorkspaceBook>,
         replicator: Arc<OnceLock<Replicator>>,
+        subs: Arc<Subscriptions>,
         shared: Option<&Shared>,
     ) -> Result<Built, ServerError> {
         let store = at.store.clone();
+        let config_at = service_address(at.node, "config")
+            .map_err(|e| ServerError::start("the config service", e))?;
         let hook: AppendHook = Arc::new(move |log| {
             if let Some(r) = replicator.get() {
                 r.appended(log);
@@ -305,7 +352,12 @@ impl ServicesSystem {
                 at.node,
                 store.clone(),
                 builtins(),
-                Arc::new(TomlSettings::new(at.home.to_path_buf())),
+                Arc::new(SavedSettings {
+                    files: TomlSettings::new(at.home.to_path_buf()),
+                    home: at.home.to_path_buf(),
+                    subs: Arc::downgrade(&subs),
+                    config: config_at,
+                }),
                 Some(hook),
             )
             .map_err(|e| ServerError::start("the catalog", e))?,
@@ -369,11 +421,10 @@ impl ServicesSystem {
             Arc::new(threads),
             Arc::new(h7_svc_approvals::Approvals::new(store.clone())),
             Arc::new(h7_svc_notices::Notices::new(store.clone())),
-            Arc::new(h7_svc_config::Configuration::new(
-                config,
-                at.home.to_path_buf(),
-                store.clone(),
-            )),
+            Arc::new(
+                h7_svc_config::Configuration::new(config, at.home.to_path_buf(), store.clone())
+                    .with_subs(&subs),
+            ),
             Arc::new(h7_svc_tools::Tools::new(store.clone(), Arc::new(NoRunner))),
             Arc::new(h7_svc_secrets::Secrets::new(
                 at.home.join(super::threads::SECRETS_FILE),
@@ -432,7 +483,13 @@ impl System for ServicesSystem {
         let book = WorkspaceBook::open(at.home, &at.name.owner, &at.name.node)
             .map_err(|e| ServerError::start("workspaces.toml", e))?;
         parts.workspaces = book.clone();
-        let built = ServicesSystem::build(at, book, self.replicator.clone(), self.shared.as_ref())?;
+        let built = ServicesSystem::build(
+            at,
+            book,
+            self.replicator.clone(),
+            self.subs(),
+            self.shared.as_ref(),
+        )?;
         if self.built.set(built).is_err() {
             return Err(ServerError::start("the services", Misuse::PartsTwice));
         }
