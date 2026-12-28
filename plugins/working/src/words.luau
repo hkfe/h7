@@ -28,6 +28,11 @@ M.WORDS = {
 	"Hatching",
 	"Stewing",
 	"Marinating",
+	"Yak-shaving",
+	"Ideating",
+	"Developing",
+	"Creating",
+	"Establishing",
 }
 
 --- `words` in place of the built-in list (when set), then `extra`.
