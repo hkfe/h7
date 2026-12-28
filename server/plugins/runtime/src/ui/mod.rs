@@ -614,7 +614,7 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
     };
     // A Render that returns no node takes the mount down until it draws
     // one again.
-    let want = (!nodes.is_empty()).then(|| MountOut {
+    let want = (!nodes.is_empty()).then_some(MountOut {
         slot: header.slot,
         show: header.show,
         title: header.title,
