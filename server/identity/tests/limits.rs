@@ -353,6 +353,35 @@ fn tools_allow() {
     }
 }
 
+/// Which hosts a `net:*.<domain>` tool covers: names strictly under the
+/// domain, never the domain itself, a lookalike or an IP literal.
+#[test]
+fn a_net_wildcard_covers_only_names_under_its_domain() {
+    let tools = Tools::only(["net:request", "net:*.example.com", "net:api.other.org"]);
+    let rows: &[(&str, bool)] = &[
+        ("api.example.com", true),
+        ("a.b.example.com", true),
+        ("example.com", false),
+        ("evilexample.com", false),
+        ("example.com.evil.net", false),
+        ("api.example.co", false),
+        (".example.com", false),
+        ("api.other.org", false),
+        ("x.api.other.org", false),
+        ("1.2.example.com", true),
+        ("10.0.0.1", false),
+        ("[::1]", false),
+    ];
+    for (host, want) in rows {
+        assert_eq!(tools.net_wildcard_covers(host), *want, "{host}");
+    }
+    // Every tool allows hosts by name; it holds no wildcard of its own.
+    assert!(!Tools::All.net_wildcard_covers("api.example.com"));
+    assert!(!Tools::only(["net:*.com"]).net_wildcard_covers("example.com"));
+    // The wildcard tool is a name like any other: it does not allow a host.
+    assert!(!tools.allows("net:api.example.com"));
+}
+
 /// The folder string the grant and the jail use: segments joined by
 /// `/`, empty for the workspace root.
 #[test]
