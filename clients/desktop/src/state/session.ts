@@ -14,6 +14,7 @@ import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
+import { keepModel, keptModel } from "./new_model"
 import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
 import { label, sameFolder, type Threads } from "./threads"
@@ -32,7 +33,7 @@ export interface Turn {
   started?: number
   /** Output tokens so far, or of the last turn. */
   tokens: number
-  /** How long the last turn took, once one ended here. */
+  /** How long the last turn took, once one ended here; none for one over within a second. */
   worked?: number
 }
 
@@ -42,8 +43,15 @@ export interface Notice {
   level: Level
 }
 
+/** Whether it works no more. */
+const over = (agent: Agent) => agent.state === "done" || agent.state === "failed"
+
 /** Events that come many times a second, or a frame with many subagents. */
 const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
+
+/** What Claude Code says of a turn it could not run for want of an account; its `/login` runs in a terminal only. */
+const NOT_SIGNED_IN = /^the turn failed: .*Please run \/login/s
+const SIGN_IN = "Claude Code is not signed in. Run claude in a terminal and sign in there, then send your message again."
 
 /** The most notices kept while no thread shows. */
 const MOST_NOTICES = 20
@@ -70,6 +78,8 @@ export class Session {
   cards: readonly Card[] = []
   /** The thread's subagents, by their number. */
   agents: readonly Agent[] = []
+  /** The subagents that had ended when the user last sent a message, by id. */
+  past: ReadonlySet<string> = new Set()
   /** Claude's todo list of the main chat, the latest. */
   todos: readonly Todo[] = []
   /** The subagent whose page is shown in place of the chat. */
@@ -90,6 +100,12 @@ export class Session {
   /** No thread shows any more. Set by the app. */
   onLeft: (() => void) | undefined
 
+  /**
+   * The thread `startNew` made last, its agent then (empty: Claude Code),
+   * and whether its model was set before the agent ran: by the user, as an
+   * agent names its own only together with the chat's id.
+   */
+  private made: { id: string; backend: string; set: boolean } | undefined
   /** How often a thread, or the home screen, was asked for: only the last shows. */
   private asks = 0
   /** Opens without a reply yet. */
@@ -111,6 +127,8 @@ export class Session {
   private drops = 0
   private readonly agentTranscripts: AgentTranscripts
   private readonly agentPages = new Map<string, Page>()
+  /** Why the last fetch of a subagent's transcript failed, by its id. */
+  private readonly agentFailures = new Map<string, string>()
 
   constructor(
     private readonly link: Link,
@@ -182,6 +200,9 @@ export class Session {
       await this.link.request({ type: "session.open", cwd, full: true }, (reply) => {
         this.on = reply.session.session_id
         if (n !== this.asks) return void (this.behind = true)
+        this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: false }
+        // The user's config.toml names one.
+        if (reply.session.model) keepModel({ model: reply.session.model, backend: this.made.backend })
         this.show(reply.session, reply.transcript)
         shown = true
       })
@@ -196,6 +217,14 @@ export class Session {
     }
     if (drop === this.drops) await this.settle()
     return shown && n === this.asks
+  }
+
+  /** The model the thread shown runs on, or for a new one, there or yet to come, the one it is to get, if known. */
+  get model(): string | undefined {
+    const { info, made } = this
+    if (info && (info.model || made?.id !== info.session_id)) return info.model
+    const kept = keptModel()
+    return !info || kept?.backend === (info.backend?.id ?? "") ? kept?.model : undefined
   }
 
   /** Leaves the thread (`session.detach`) and shows the home screen; an open on its way does not show. */
@@ -214,13 +243,29 @@ export class Session {
     this.viewing = id
     this.watch.changed()
     // While `behind` the connection is not on the thread: `show` fetches it.
-    if (id !== undefined && !this.behind && !this.agentTranscripts.isComplete(id)) this.fetchAgent(id)
+    if (id === undefined || this.behind) return
+    // What it was asked stands in the transcript of the one that started it.
+    const parent = this.starterOf(id)?.id
+    for (const one of parent === undefined ? [id] : [id, parent]) if (!this.agentTranscripts.isComplete(one)) this.fetchAgent(one)
+  }
+
+  /** The subagent that started subagent `id`; none for one of the main agent's. */
+  starterOf(id: string): Agent | undefined {
+    const parent = this.agents.find((agent) => agent.id === id)?.parent
+    return parent === undefined || parent === id ? undefined : this.agents.find((agent) => agent.id === parent)
   }
 
   /** The user read `problem`. */
   dismiss() {
     this.problem = undefined
     this.watch.changed()
+  }
+
+  /** Nothing was said in the thread shown yet: the next message starts its chat, and may as well start it in another folder. */
+  get unsaid(): boolean {
+    const { info, page, turn } = this
+    if (!info || info.chat_id || info.busy || turn.started !== undefined) return false
+    return page?.transcript.blocks().every(({ items }) => items.every(({ kind }) => kind === "notice")) !== false
   }
 
   /**
@@ -249,9 +294,19 @@ export class Session {
     return page
   }
 
-  /** What the main chat asked subagent `id` to do: its Task call's prompt. */
+  /** What of subagent `id`'s page could not be loaded, and why; `view(id)` tries again. */
+  agentProblem(id: string): string | undefined {
+    const own = this.agentFailures.get(id)
+    if (own !== undefined) return `Could not load this agent's messages: ${own}`
+    const task = this.agentFailures.get(this.starterOf(id)?.id ?? "")
+    return task === undefined ? undefined : `Could not load what this agent was asked: ${task}`
+  }
+
+  /** What subagent `id` was asked to do: the prompt of the call that started it, in the main chat or in another subagent. */
   agentBrief(id: string): string {
-    const input = this.page?.transcript.tool(id)?.input as Record<string, unknown> | null | undefined
+    const starter = this.starterOf(id)
+    const from = starter ? this.agentTranscripts.of(starter.id) : this.page?.transcript
+    const input = from?.tool(id)?.input as Record<string, unknown> | null | undefined
     return typeof input?.prompt === "string" ? input.prompt : ""
   }
 
@@ -259,7 +314,10 @@ export class Session {
   event(message: EventMessage) {
     // While `behind`, the whole thread is on its way again, this event with it.
     if (message.session_id !== this.info?.session_id || this.behind) return
-    if (!this.follow(message.event, true)) return
+    const { event } = message
+    const changed = this.follow(event, true)
+    if (event.kind === "notice" && NOT_SIGNED_IN.test(event.text)) this.page?.transcript.notice(SIGN_IN, "warn")
+    if (!changed) return
     if (OFTEN.has(message.event.kind)) this.pace(this.late)
     else this.watch.changed()
   }
@@ -329,6 +387,7 @@ export class Session {
     this.problem = old.problem
     this.cards = old.cards
     this.agents = old.agents
+    this.past = old.past
     this.todos = old.todos
     this.viewing = old.viewing
     this.turn = old.turn
@@ -477,10 +536,12 @@ export class Session {
   private empty() {
     this.cards = []
     this.agents = []
+    this.past = new Set()
     this.todos = []
     this.context = { used: 0, window: 0 }
     this.cost = 0
     this.agentTranscripts.clear()
+    this.agentFailures.clear()
   }
 
   /** Shows an opened thread from its whole transcript. */
@@ -491,6 +552,7 @@ export class Session {
     const old = again ? this.page : undefined
     const cards = again ? this.cards : []
     this.info = session
+    const elsewhere = !sameFolder(session.cwd, this.threads.folder)
     this.threads.folder = session.cwd
     this.opening = undefined
     this.starting = undefined
@@ -525,6 +587,8 @@ export class Session {
     if (!this.agents.some((agent) => agent.id === this.viewing)) this.viewing = undefined
     this.onShown?.(session, transcript, before)
     this.watch.changed()
+    // The sidebar may show the threads of this folder only.
+    if (elsewhere) this.threads.watch.changed()
     if (this.viewing !== undefined && !this.agentTranscripts.isComplete(this.viewing)) this.fetchAgent(this.viewing)
   }
 
@@ -552,8 +616,14 @@ export class Session {
       case "usage":
         this.turn = { ...this.turn, tokens: event.output_tokens }
         return true
+      case "user":
+        // A replay has each agent where it last changed: those before this one had ended.
+        this.past = new Set(this.agents.filter(over).map((agent) => agent.id))
+        return true
       case "agent":
         this.keepAgent(event.agent)
+        // It works again.
+        if (!over(event.agent) && this.past.has(event.agent.id)) this.past = new Set([...this.past].filter((id) => id !== event.agent.id))
         return true
       case "todos":
         this.todos = event.todos
@@ -576,14 +646,18 @@ export class Session {
       case "status":
         if (!live || !info) return false
         this.info = { ...info, model: event.model, mode: event.mode, effort: event.effort, busy: event.busy }
+        this.noteSet(this.info)
         this.setBusy(event.busy)
         return true
       case "session_updated":
         if (!info || !newer(event.session, info)) return false
         this.info = event.session
+        this.noteSet(this.info)
         return true
       case "started":
         if (!live || !info) return false
+        // Nobody chose it, so the next new thread gets it too.
+        if (this.made?.id === info.session_id && !this.made.set && this.made.backend === (info.backend?.id ?? "")) keepModel({ model: event.model, backend: this.made.backend })
         // Claude may resume a chat under a new id: this is the one now.
         this.info = { ...info, model: event.model, chat_id: event.session_id }
         return true
@@ -601,6 +675,10 @@ export class Session {
     this.cards = known ? this.cards.map((c) => (c.requestId === card.requestId ? card : c)) : [...this.cards, card]
   }
 
+  private noteSet({ session_id, model, chat_id }: SessionInfo) {
+    if (this.made?.id === session_id && model && !chat_id) this.made.set = true
+  }
+
   private keepAgent(agent: Agent) {
     const at = this.agents.findIndex((a) => a.id === agent.id)
     this.agents = at >= 0 && this.agents[at]!.n === agent.n ? this.agents.with(at, agent) : [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
@@ -609,7 +687,9 @@ export class Session {
   private setBusy(busy: boolean) {
     const { started, tokens } = this.turn
     if (busy && started === undefined) this.turn = { started: this.now(), tokens: 0 }
-    if (!busy && started !== undefined) this.turn = { tokens, worked: this.now() - started }
+    if (busy || started === undefined) return
+    const worked = this.now() - started
+    this.turn = { tokens, ...(worked >= 1000 ? { worked } : {}) }
   }
 
   /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
@@ -626,8 +706,10 @@ export class Session {
     if (!info || !page) return
     const drop = this.drops
     const done = this.agentTranscripts.fetching(id)
+    if (this.agentFailures.delete(id)) this.watch.changed()
     const before = this.agents.find((agent) => agent.id === id)
-    const fail = (error: Error) => page.transcript.notice(`could not open the agent: ${error.message}`, "error")
+    // Said on its page, not in the main chat: that is not what the user looks at.
+    const fail = (error: Error) => void this.agentFailures.set(id, error.message)
     this.link.request({ type: "session.agent", session_id: info.session_id, agent_id: id }).then(
       (result) => {
         // One a switch, or the thread opened again, overtook changes nothing.

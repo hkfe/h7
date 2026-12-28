@@ -9,29 +9,26 @@ use h7_server_06::boot::boot;
 use h7_server_06::error::codes;
 use h7_server_06::node::Core;
 use h7_server_06::systems::commands::COMMANDS_CLASSIFY;
-use h7_server_06::systems::services::{ServicesSystem, service_grant};
+use h7_server_06::systems::services::{HOSTED_ELSEWHERE, ServicesSystem, service_grant};
 use h7_server_06::systems::{ChainClassify, System, all, is_unknown};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply::Result as ReplyResult};
+use h7_services_api::registry;
 use h7_warden::{Action, Classify, Origin, Paths};
 use prost::Message;
+use std::collections::BTreeSet;
 use support::paired_server;
 
-/// The Plan 7 services merged on core-0.6. Still to come (each adds its key
-/// here when it lands): files, search, threads, approvals, secrets,
-/// notify, activity, storage, usage, backends.
-const HOSTED: &[&str] = &[
-    "workspace",
-    "exec",
-    "git",
-    "net",
-    "notices",
-    "config",
-    "history",
-    "catalog",
-];
+/// Every schema service that has calls.
+fn schema_services() -> BTreeSet<&'static str> {
+    registry::METHODS.iter().map(|m| m.service).collect()
+}
+
+fn elsewhere(key: &str) -> bool {
+    HOSTED_ELSEWHERE.iter().any(|(k, _)| *k == key)
+}
 
 #[tokio::test]
-async fn every_merged_plan_7_service_but_plugins_and_tools_is_built_once_from_the_open_store() {
+async fn every_plan_7_service_is_built_once_from_the_open_store() {
     let home = tempfile::tempdir().unwrap();
     let booted = boot(home.path(), false).unwrap();
     let sys = ServicesSystem::new();
@@ -42,23 +39,40 @@ async fn every_merged_plan_7_service_but_plugins_and_tools_is_built_once_from_th
     assert!(!home.path().join("workspaces.toml").exists());
     let core = Core::open(&booted, |at, parts| sys.parts(at, parts)).unwrap();
     let keys = sys.keys();
-    for key in HOSTED {
-        assert!(keys.contains(key), "{key} not wired: {keys:?}");
-    }
-    assert!(
-        !keys.contains(&"plugins") && !keys.contains(&"tools"),
-        "{keys:?}"
-    );
     let mut sorted = keys.clone();
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), keys.len(), "a service is wired twice");
-    assert!(
-        sys.followers().is_empty(),
-        "search and usage are not merged yet"
-    );
+    assert_eq!(sys.followers().len(), 2, "search and usage");
     assert!(sys.classify(&core).is_some());
     assert!(all(&booted).iter().any(|s| s.name() == "services"));
+}
+
+/// A schema service with calls is hosted by the services system or named in
+/// `HOSTED_ELSEWHERE` with who answers it, never both and never neither, so
+/// a service added to the schema cannot be left without a host.
+#[tokio::test]
+async fn every_schema_service_with_calls_has_exactly_one_host() {
+    let home = tempfile::tempdir().unwrap();
+    let booted = boot(home.path(), false).unwrap();
+    let sys = ServicesSystem::new();
+    let _core = Core::open(&booted, |at, parts| sys.parts(at, parts)).unwrap();
+    let keys = sys.keys();
+    let schema = schema_services();
+    for key in &schema {
+        let here = keys.contains(key);
+        assert!(
+            here != elsewhere(key),
+            "{key}: hosted here {here}, named elsewhere {}",
+            elsewhere(key)
+        );
+    }
+    for key in keys.iter().chain(HOSTED_ELSEWHERE.iter().map(|(k, _)| k)) {
+        assert!(
+            schema.contains(key),
+            "{key} is not a schema service with calls"
+        );
+    }
 }
 
 /// The catalog is hosted, its deriver shapes the tree, and the server can
@@ -146,7 +160,7 @@ async fn the_services_classifier_judges_only_hosted_services() {
     assert!(matches!(paths, Paths::None));
 
     // Addresses other systems own are passed on, not judged here.
-    for key in ["commands", "plugins", "tools", "threads"] {
+    for key in ["commands", "plugins", "h7_nothing"] {
         assert!(is_unknown(&c.action(&call(&at(key), "list"))), "{key}");
     }
     let thread = core.node.child("thread", "t1").unwrap();
@@ -180,5 +194,36 @@ async fn a_paired_client_reaches_a_hosted_service_through_the_warden() {
         matches!(reply.result, Some(ReplyResult::Ok(_))),
         "{reply:?}"
     );
+    server.stop().await;
+}
+
+/// A call to an unknown method, and the error it got back.
+async fn probe(
+    client: &support::Client,
+    to: &Address,
+) -> h7_services_api::pb::common::ServiceError {
+    let id = client.send(Kind::Call, to, "h7_probe", Vec::new()).await;
+    let answer = client.first(id).await;
+    assert_eq!(answer.kind, Kind::Reply, "{to}: {answer:?}");
+    match Reply::decode(answer.payload.as_ref()).unwrap().result {
+        Some(ReplyResult::Error(e)) => e,
+        other => panic!("{to}: {other:?}"),
+    }
+}
+
+/// Every schema service not answered elsewhere has an actor at
+/// `svc/<key>` on a running server: an unknown method reaches it and it
+/// answers `h7/unknown_method` naming itself. An address nothing hosts is
+/// refused by the Warden instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_schema_service_answers_a_paired_client_on_a_running_server() {
+    let (_home, server, client) = paired_server(12).await;
+    for key in schema_services().into_iter().filter(|k| !elsewhere(k)) {
+        let e = probe(&client, &server.node.child("svc", key).unwrap()).await;
+        assert_eq!(e.code, "h7/unknown_method", "{key} is not hosted: {e:?}");
+        assert!(e.message.contains(key), "{key}: {e:?}");
+    }
+    let e = probe(&client, &server.node.child("svc", "h7_nothing").unwrap()).await;
+    assert_ne!(e.code, "h7/unknown_method", "{e:?}");
     server.stop().await;
 }

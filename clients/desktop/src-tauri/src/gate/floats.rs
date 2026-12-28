@@ -1,7 +1,9 @@
 //! What may be done to the plugins' views in this window (`view.event`):
 //! any float, split or screen may be closed, and in those of H7's own
 //! plugins named in [`rule_of`] what that table says. Nothing else: a view
-//! can hold anything a plugin can do.
+//! can hold anything a plugin can do. A view of a plugin of the user's own
+//! takes what its nodes and keys are for, once the user said yes to that
+//! plugin ([`super::plugins`]).
 //!
 //! A view is known by its id and by what is drawn in it, so the gate keeps
 //! its tree as the server has it, from the server's own messages, and what
@@ -28,6 +30,7 @@ use h7_protocol::view::{EventKind, MAX_MOUNT_BYTES, Node, Op, Surface, apply};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::plugins::is_h7s;
 use super::settings::is_mode;
 use super::text::{FOLDER, quoted};
 use super::threads::Threads;
@@ -49,6 +52,36 @@ const LIST: [u32; 1] = [1];
 
 /// The longest name typed for a chat, as after `/rename`.
 const MAX_NAME: usize = 1024;
+
+/// The keys of `/plugins` that show something else, whatever its tab. Those
+/// that install, update, remove or reload plugins or turn them on are the
+/// terminal window's: `i`, `u`, `U`, `x`, `r` and `d`. So are `s` and, on a
+/// plugin's page, `enter`: they change settings and keys. While the filter
+/// is open the plugin takes each letter for that.
+const LIST_KEYS: [&str; 18] = [
+    "tab",
+    "shift+tab",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "/",
+    "enter",
+    "backspace",
+    "l",
+    "c",
+    "o",
+    "p",
+    "e",
+    "w",
+    "?",
+    "q",
+];
+const PAGE_KEYS: [&str; 4] = ["tab", "l", "c", "q"];
+
+/// The longest text in a field of the user's own plugin.
+const MAX_TEXT: usize = 64 * 1024;
 
 /// The plugins' views in this window that take events.
 #[derive(Default)]
@@ -83,6 +116,16 @@ enum Rule {
     Rename,
     Worktrees,
     Agents,
+    /// `/plugins`: its lists.
+    Plugins,
+    /// A plugin's page in it.
+    Plugin,
+    /// Files the report. The user said yes to its words in a dialog, which
+    /// `/dispatch` needs, so nothing else comes to be asked there.
+    Report,
+    Reports,
+    /// Of a plugin of the user's own.
+    Own,
     /// Only closed.
     Close,
 }
@@ -120,6 +163,11 @@ impl<'a> Event<'a> {
         let whole = self.kind == EventKind::Key && self.node.is_empty();
         self.text().filter(|_| whole)
     }
+
+    /// Whether it closes the view.
+    pub(super) fn closes(&self) -> bool {
+        self.key() == Some("esc")
+    }
 }
 
 /// `<name>` of `<name>#w<window><end>`, and what follows the window.
@@ -127,6 +175,11 @@ fn split_id(view: &str) -> Option<(&str, &str)> {
     let (name, rest) = view.split_once("#w")?;
     let end = rest.find(|c: char| !c.is_ascii_digit())?;
     (end > 0).then(|| (name, &rest[end..]))
+}
+
+/// The plugin of view `view`.
+fn plugin_of(view: &str) -> Option<&str> {
+    Some(split_id(view)?.0.split_once('/')?.0)
 }
 
 /// The table of what is known, by id and kind of surface. A screen's id
@@ -142,6 +195,13 @@ fn rule_of(view: &str, kind: &str) -> Rule {
         ("chats/rename", "float") => Rule::Rename,
         ("worktrees/worktrees", "float") => Rule::Worktrees,
         ("backend/pick", "float") => Rule::Agents,
+        ("manager/plugins", "screen") => Rule::Plugins,
+        ("manager/plugin", "screen") => Rule::Plugin,
+        ("dispatch/confirm", "float") => Rule::Report,
+        ("dispatch/status", "float") => Rule::Reports,
+        (_, "float" | "screen") if plugin_of(view).is_some_and(|p| !p.is_empty() && !is_h7s(p)) => {
+            Rule::Own
+        }
         _ => Rule::Close,
     }
 }
@@ -155,6 +215,12 @@ impl Floats {
     /// The number of the view opened last.
     pub(super) fn opened(&self) -> u64 {
         self.opened
+    }
+
+    /// The plugin of the user's own that shows `view`.
+    pub(super) fn own(&self, view: &str) -> Option<&str> {
+        let float = self.views.iter().find(|float| float.view == view)?;
+        plugin_of(&float.view).filter(|_| float.rule == Rule::Own)
     }
 
     /// Learns from a message of the server; `answers` is the request it
@@ -301,10 +367,15 @@ impl Floats {
         if float.rule == Rule::Models {
             return models(&drawn.tree, event);
         }
+        if float.rule == Rule::Own {
+            return own(drawn, event);
+        }
         if let Some(key) = event.key() {
             let takes = match float.rule {
                 Rule::Usage => ["tab", "enter", "r"].contains(&key),
-                Rule::Rename | Rule::Agents => key == "enter",
+                Rule::Rename | Rule::Agents | Rule::Report => key == "enter",
+                Rule::Plugins => LIST_KEYS.contains(&key),
+                Rule::Plugin => PAGE_KEYS.contains(&key),
                 _ => false,
             };
             if !takes || !drawn.keys().iter().any(|k| k == key) {
@@ -318,7 +389,12 @@ impl Floats {
                 _ => Ok(None),
             };
         }
-        let (Some(node), Some(text)) = (shown(&drawn.tree, event.node), event.text()) else {
+        let node = shown(&drawn.tree, event.node);
+        // The filter of `/plugins`, done.
+        if float.rule == Rule::Plugins && node.is_some_and(|node| ends_form(node, event)) {
+            return Ok(None);
+        }
+        let (Some(node), Some(text)) = (node, event.text()) else {
             return no("the app may not do this here");
         };
         let passes = match (float.rule, event.kind, node.t.as_str()) {
@@ -329,6 +405,12 @@ impl Floats {
             }
             (Rule::Rename, EventKind::Change, "TextField") => {
                 event.node.is_empty() && text.len() <= MAX_NAME && !text.contains(char::is_control)
+            }
+            (Rule::Plugins, EventKind::Select, "Tabs") => has(node, "tabs", text),
+            (Rule::Plugins | Rule::Reports, EventKind::Select | EventKind::Activate, "Table")
+            | (Rule::Plugin, EventKind::Select, "Table") => has(node, "rows", text),
+            (Rule::Plugins, EventKind::Change, "TextField") => {
+                text.len() <= MAX_NAME && !text.contains(char::is_control)
             }
             (Rule::Agents, EventKind::Select, _) => {
                 event.node == LIST && agents(&drawn.tree).is_some_and(|l| has(l, "items", text))
@@ -442,6 +524,60 @@ impl Drawn {
             _ => &[],
         }
     }
+}
+
+/// Whether `event` sends the Form `node`, or leaves it by its cancel.
+fn ends_form(node: &Node, event: &Event<'_>) -> bool {
+    let cancels = || node.p.get("cancel") == Some(&Value::Bool(true));
+    node.t == "Form"
+        && match event.kind {
+            EventKind::Submit => matches!(event.value, None | Some(Value::Null)),
+            EventKind::Key => event.text() == Some("esc") && cancels(),
+            _ => false,
+        }
+}
+
+/// What is done in a view of the user's own plugin: a key it takes, or what
+/// the node is for, with a value that node could have.
+fn own(drawn: &Drawn, event: &Event<'_>) -> Ruling {
+    if let Some(key) = event.key() {
+        return if drawn.keys().iter().any(|k| k == key) {
+            Ok(None)
+        } else {
+            no("the plugin does not take this key")
+        };
+    }
+    let Some(node) = shown(&drawn.tree, event.node) else {
+        return no("the plugin shows nothing there");
+    };
+    let lists = |prop: &str| event.text().is_some_and(|id| has(node, prop, id));
+    let value = event.value.unwrap_or(&Value::Null);
+    let passes = match (event.kind, node.t.as_str()) {
+        (EventKind::Select | EventKind::Activate, "List" | "Tree") => lists("items"),
+        (EventKind::Select | EventKind::Activate, "Table") => lists("rows"),
+        (EventKind::Select, "Tabs") => lists("tabs"),
+        (EventKind::Toggle, "Tree") => {
+            (value.as_object()).is_some_and(|open| open.values().all(Value::is_boolean))
+        }
+        (EventKind::Toggle, "Toggle") => value.is_boolean(),
+        (EventKind::Change, "NumberField") => value.is_number(),
+        (EventKind::Change, "Select") => (node.p.get("options").and_then(Value::as_array))
+            .is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|o| value.is_string() && o["value"] == *value)
+            }),
+        (EventKind::Change, "TextField") => event.text().is_some_and(|text| {
+            let lines = node.p.get("multiline") == Some(&Value::Bool(true));
+            let odd = |c: char| c.is_control() && !(lines && matches!(c, '\n' | '\t'));
+            text.len() <= MAX_TEXT && !text.contains(odd)
+        }),
+        _ => ends_form(node, event),
+    };
+    if passes {
+        return Ok(None);
+    }
+    no("the plugin's view does not take this")
 }
 
 /// What is done in the models plugin's float: a model or an effort chosen.
@@ -738,7 +874,6 @@ mod tests {
             "models/pick#wx#float",
             "models/pick#w3#float#float",
             "models/pick2#w3#float",
-            "other-models/pick#w3#float",
             "worktrees/list#w3#float",
             "dispatch/confirm#w3#float",
             "manager/plugins#w3#float",
@@ -1021,5 +1156,166 @@ mod tests {
             floats.heard(&mark(&id(&n.to_string()), "s"), None);
         }
         assert_eq!(floats.marks.len(), MAX_MARKS);
+    }
+
+    const LISTS: &str = "manager/plugins#w3#float";
+
+    /// `/plugins` with its filter open, taking `keys`.
+    fn plugins(keys: &[&str]) -> Floats {
+        let form = json!({"t":"Form","p":{"cancel":true},"c":[
+            {"t":"TextField","p":{"label":"/","value":""}}]});
+        let tabs = json!([{"id":"installed"},{"id":"logs"}]);
+        let content = json!({"t":"Column","p":{},"c":[form, rows(&["git", "usage"])]});
+        let tree = json!({"t":"Column","p":{},"c":[{"t":"Tabs","p":{"tabs":tabs},"c":[content]}]});
+        with(&[view(LISTS, "screen", keys, &tree)])
+    }
+
+    #[test]
+    fn the_list_of_plugins_is_read_and_nothing_in_it_is_changed() {
+        use EventKind::{Activate, Change, Key, Select, Submit};
+        let all = [
+            "tab",
+            "shift+tab",
+            "/",
+            "enter",
+            "backspace",
+            "d",
+            "u",
+            "U",
+            "x",
+            "r",
+            "i",
+            "l",
+            "s",
+            "c",
+            "o",
+            "p",
+            "e",
+            "w",
+            "?",
+            "q",
+            "1",
+            "5",
+        ];
+        let floats = plugins(&all);
+        for name in all {
+            let changes = ["d", "u", "U", "x", "r", "i", "s"].contains(&name);
+            assert_eq!(key(&floats, LISTS, name), !changes, "{name}");
+        }
+        assert!(!key(&plugins(&["tab"]), LISTS, "enter"));
+        for (node, kind, value, passes) in [
+            (&[0][..], Select, json!("logs"), true),
+            (&[0], Select, json!("browse"), false),
+            (&[0, 0, 1], Select, json!("usage"), true),
+            (&[0, 0, 1], Activate, json!("usage"), true),
+            (&[0, 0, 1], Activate, json!("no-such"), false),
+            (&[0, 0, 0, 0], Change, json!("git"), true),
+            (&[0, 0, 0, 0], Change, json!("g\nit"), false),
+            (&[0, 0, 0], Submit, json!(null), true),
+            (&[0, 0, 0], Key, json!("esc"), true),
+            (&[0, 0, 0], Key, json!("d"), false),
+            (&[0, 0, 1], Submit, json!(null), false),
+        ] {
+            let did = may(&floats, LISTS, node, kind, &value);
+            assert_eq!(did, passes, "{node:?} {kind:?} {value}");
+        }
+        // A plugin's page: `enter` would change a key, and a form a setting.
+        let page = "manager/plugin#w3#float";
+        let form = json!({"t":"Form","p":{"cancel":true},"c":[{"t":"Toggle","p":{"label":"x"}}]});
+        let tree = json!({"t":"Column","p":{},"c":[form, rows(&["a"])]});
+        let keys = ["tab", "l", "c", "q", "enter", "s", "u", "d", "r", "i", "x"];
+        let floats = with(&[view(page, "screen", &keys, &tree)]);
+        for name in keys {
+            let shows = ["tab", "l", "c", "q"].contains(&name);
+            assert_eq!(key(&floats, page, name), shows, "{name}");
+        }
+        assert!(may(&floats, page, &[1], Select, &json!("a")));
+        assert!(!may(&floats, page, &[0], Submit, &json!(null)));
+        let on = json!(true);
+        assert!(!may(&floats, page, &[0, 0], EventKind::Toggle, &on));
+        // By its kind too.
+        let floats = with(&[view(LISTS, "float", &["tab"], &rows(&["git"]))]);
+        assert!(!key(&floats, LISTS, "tab"));
+    }
+
+    #[test]
+    fn a_report_is_filed_or_left_and_a_reported_one_opened() {
+        let ask = "dispatch/confirm#w3#float";
+        let text = json!({"t":"Row","p":{},"c":[{"t":"Text","p":{"text":"File it?"}}]});
+        let floats = with(&[view(ask, "float", &["enter"], &text)]);
+        assert!(key(&floats, ask, "enter") && key(&floats, ask, "esc"));
+        assert!(!key(&floats, ask, "y"));
+        let list = "dispatch/status#w3#float";
+        let tree = json!({"t":"Column","p":{},"c":[rows(&["7"])]});
+        let floats = with(&[view(list, "float", &[], &tree)]);
+        assert!(may(&floats, list, &[0], EventKind::Activate, &json!("7")));
+        assert!(!may(&floats, list, &[0], EventKind::Activate, &json!("8")));
+    }
+
+    #[test]
+    fn a_view_of_the_user_s_own_plugin_takes_what_its_nodes_are_for() {
+        use EventKind::{Activate, Change, Key, Select, Submit, Toggle};
+        let id = "notes/list#w3#float";
+        let tree = json!({"t":"Column","p":{},"c":[
+            rows(&["a", "b"]),
+            {"t":"Tree","p":{"items":[{"id":"x"}]},"c":[]},
+            {"t":"Form","p":{"cancel":true},"c":[
+                {"t":"TextField","p":{"label":"One"}},
+                {"t":"TextField","p":{"label":"Many","multiline":true}},
+                {"t":"NumberField","p":{"label":"n"}},
+                {"t":"Toggle","p":{"label":"on"}},
+                {"t":"Select","p":{"label":"s","options":[{"value":"v","label":"V"}]}}]},
+            {"t":"Form","p":{}},
+            {"t":"Toggle","p":{"label":"gone","visible":false}},
+            {"t":"Text","p":{"text":"words"}}]});
+        for kind in ["float", "screen"] {
+            let floats = with(&[view(id, kind, &["enter", "x"], &tree)]);
+            assert_eq!(floats.own(id), Some("notes"));
+            for (name, takes) in [("enter", true), ("x", true), ("esc", true), ("y", false)] {
+                assert_eq!(key(&floats, id, name), takes, "{name}");
+            }
+            for (node, event, value, passes) in [
+                (&[0][..], Select, json!("a"), true),
+                (&[0], Activate, json!("b"), true),
+                (&[0], Activate, json!("c"), false),
+                (&[1], Select, json!("x"), true),
+                (&[1], Toggle, json!({"x":true}), true),
+                (&[1], Toggle, json!({"x":1}), false),
+                (&[2], Submit, json!(null), true),
+                (&[2], Submit, json!("x"), false),
+                (&[2], Key, json!("esc"), true),
+                (&[3], Key, json!("esc"), false),
+                (&[2, 0], Change, json!("a"), true),
+                (&[2, 0], Change, json!("a\nb"), false),
+                (&[2, 0], Change, json!(1), false),
+                (&[2, 1], Change, json!("a\nb"), true),
+                (&[2, 1], Change, json!("a\u{1b}"), false),
+                (&[2, 2], Change, json!(1.5), true),
+                (&[2, 2], Change, json!("1"), false),
+                (&[2, 3], Toggle, json!(true), true),
+                (&[2, 3], Change, json!(true), false),
+                (&[2, 4], Change, json!("v"), true),
+                (&[2, 4], Change, json!("w"), false),
+                (&[2, 4], Change, json!(null), false),
+                (&[4], Toggle, json!(true), false),
+                (&[5], Activate, json!("a"), false),
+                (&[9], Select, json!("a"), false),
+            ] {
+                let did = may(&floats, id, node, event, &value);
+                assert_eq!(did, passes, "{node:?} {event:?} {value}");
+            }
+        }
+        // Not beside the chat, and not under a name of H7's own.
+        for (other, kind) in [
+            (id, "split"),
+            ("usage/more#w3#float", "float"),
+            ("/list#w3#float", "float"),
+            ("notes#w3#float", "float"),
+        ] {
+            let floats = with(&[view(other, kind, &["enter"], &tree)]);
+            assert_eq!(floats.own(other), None, "{other} {kind}");
+            assert!(!key(&floats, other, "enter"), "{other} {kind}");
+            assert!(key(&floats, other, "esc"), "{other} {kind}");
+        }
     }
 }

@@ -40,7 +40,8 @@ fn short_aliases_and_extra_arguments() {
         p(&[]),
         Ok(Command::Serve {
             home: None,
-            listen: Vec::new()
+            listen: Vec::new(),
+            public: false,
         })
     );
     let err = parse(["check", "--home", "d", "extra"].map(String::from)).unwrap_err();
@@ -53,6 +54,7 @@ fn serve_takes_a_home_and_any_number_of_endpoints() {
     let want = Command::Serve {
         home: Some(PathBuf::from("/h")),
         listen: vec!["pipe:/h/s.sock".into(), "ws:127.0.0.1:0".into()],
+        public: false,
     };
     let words = [
         "--home",
@@ -73,6 +75,21 @@ fn serve_takes_a_home_and_any_number_of_endpoints() {
 }
 
 #[test]
+fn public_is_a_flag_without_a_value() {
+    let want = Command::Serve {
+        home: None,
+        listen: vec!["ws:0.0.0.0:7457".into()],
+        public: true,
+    };
+    assert_eq!(
+        p(&["serve", "--listen", "ws:0.0.0.0:7457", "--public"]),
+        Ok(want.clone())
+    );
+    assert_eq!(p(&["--public", "--listen", "ws:0.0.0.0:7457"]), Ok(want));
+    assert!(USAGE.contains("--public"));
+}
+
+#[test]
 fn self_test_takes_one_folder() {
     assert_eq!(
         p(&["--self-test", "/tmp/st"]),
@@ -83,4 +100,17 @@ fn self_test_takes_one_folder() {
     assert!(p(&["--self-test"]).is_err());
     assert!(p(&["--self-test", "/a", "/b"]).is_err());
     assert!(USAGE.contains("--self-test <dir>"));
+}
+
+#[test]
+fn bug_takes_the_report_flags() {
+    let Ok(Command::Bug(opts)) = p(&["bug", "--with-log", "--crash", "c1", "--home", "/h"]) else {
+        panic!("bug did not parse");
+    };
+    assert!(opts.with_log);
+    assert_eq!(opts.crash.as_deref(), Some("c1"));
+    assert_eq!(opts.home, Some(PathBuf::from("/h")));
+    let err = parse(["bug", "--with-chat"].map(String::from)).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
+    assert!(USAGE.contains("h7-server bug"));
 }

@@ -4,9 +4,10 @@
 
 import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/client"
 import type { Link } from "../connection/link"
-import type { Agent, AgentState, Chat, SessionInfo } from "../protocol"
+import type { BackendTag, Chat, SessionInfo } from "../protocol"
 import { oneLine, revealed } from "../view/unseen"
 import type { Target } from "./session"
+import type { Swarms } from "./swarms"
 import { Watch } from "./watch"
 
 /** What a thread is called in lists: its name (a plugin's, for one it runs in the background), or its chat's title. */
@@ -17,8 +18,17 @@ export function label(session: SessionInfo): string {
 /** The title a chat shows: its H7 name, else its title. */
 export const chatTitle = (chat: Chat) => oneLine(chat.name || chat.title) || "(untitled)"
 
-/** What the mark before a thread's row says; a subagent's row uses the same. */
-export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "dormant"
+/** What a chat or thread says of the coding agent it runs on; nothing for Claude Code. */
+export const backendName = ({ backend }: { backend?: BackendTag }) => oneLine(backend?.name ?? "")
+
+export const USUAL_AGENT = "Claude Code"
+
+/** The coding agent a thread runs on, Claude Code too; nothing where that is not sure: H7 0.5.0 says it of no thread, and another agent's model gives it away. */
+export const agentName = (info: { backend?: BackendTag; model?: string | null }) =>
+  backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : USUAL_AGENT)
+
+/** What the mark before a thread's row says; a subagent's row, elsewhere, uses the same. */
+export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "stopped" | "dormant"
 
 export interface ThreadRow {
   /** The session id: stable while the thread lives. */
@@ -27,6 +37,8 @@ export interface ThreadRow {
   title: string
   /** What it does or asks, under the title; empty for none. */
   note: string
+  /** Its coding agent (`backendName`). */
+  backend: string
   /** Since when it is as it is, Unix ms; the row says how long ago. */
   since?: number
   /** What a click opens. */
@@ -34,7 +46,7 @@ export interface ThreadRow {
 }
 
 export interface Group {
-  /** `needs`, `folder:<path>`, `dormant` or `recent`. */
+  /** `swarms`, `needs`, `folder:<path>`, `dormant`, `progress` or `archived`. */
   key: string
   tone: "needs" | "plain"
   label: string
@@ -43,14 +55,30 @@ export interface Group {
   all?: number
 }
 
+/** Which threads the sidebar's Threads section shows: all, those that need the user, or those of the folder shown last. */
+export type Filter = "all" | "needs" | "folder"
+
+/** What the sidebar shows: the swarms and threads, or one of the lists that take their place. */
+export type SideView = "main" | "progress" | "archived"
+
+/** The sidebar's sections; an empty one has no rows. */
+export interface Side {
+  /** The threads that are swarms, dormant ones too. */
+  swarms: Group
+  /** The others, without empty groups: what needs the user, each folder, the dormant ones. */
+  threads: Group[]
+  /** Every thread at work, swarms too. */
+  progress: Group
+  /** The stored chats no thread has. */
+  archived: Group
+}
+
 /** One line of the sidebar's list. Its key is stable, so its element stays while what it says changes. */
 export type Line =
   | { kind: "group"; key: string; tone: Group["tone"]; label: string; count: number }
-  | { kind: "thread"; key: string; current: boolean; row: ThreadRow }
-  | { kind: "agent"; key: string; current: boolean; id: string; mark: Mark; title: string; note: string; since: number }
-  /** The finished subagents, folded into one line that shows or hides them. */
-  | { kind: "finished"; key: string; open: boolean; mark: Mark; title: string }
-  /** Under the recent chats: opens the list of every stored chat. */
+  /** `agents`: how many subagents are at work in it, as far as the window knows: those of the thread shown. */
+  | { kind: "thread"; key: string; current: boolean; row: ThreadRow; agents: number }
+  /** Under the archived chats: opens the list of every stored chat. */
   | { kind: "all"; key: string; title: string }
 
 /** What the window shows, for the lines. */
@@ -59,21 +87,15 @@ export interface Shown {
   sessionId?: string
   /** The thread or chat being opened: its row is the current one at once. */
   opening?: Target
-  agents: readonly Agent[]
-  /** The subagent whose page is shown. */
-  viewing?: string
-  /** Whether the finished subagents are unfolded. */
-  unfolded: boolean
+  /** How many of its subagents work or wait. */
+  agents: number
 }
-
-/** More finished subagents than this fold into one line. */
-const FINISHED = 3
 
 /** How many chats the home screen lists. */
 const RECENT = 4
 
 /** How many stored chats the sidebar lists. */
-const RECENT_ROWS = 10
+const ARCHIVED_ROWS = 50
 
 /**
  * A thread's mark. The server's dormant ones: idle for a while with no
@@ -87,10 +109,19 @@ function markOf(info: SessionInfo): Mark {
   return info.busy ? "working" : "idle"
 }
 
+/** What a thread asks, in words: the server's summary of a tool it has no words for is the tool's name and its raw input. */
+function asksOf(asks: string): string {
+  if (/^ExitPlanMode\b/.test(asks)) return "Plan to approve"
+  const [, server, tool] = /^([\w-]+):([\w.-]+)(?: \{.*)?$/.exec(asks) ?? []
+  if (server) return `Use ${server}: ${tool}`
+  const [, name] = /^(\w+) \{".*$/.exec(asks) ?? []
+  return name ? `Use ${name}` : revealed(asks)
+}
+
 function noteOf(info: SessionInfo, mark: Mark): string {
   switch (mark) {
     case "needs":
-      return info.asks ? `asks: ${revealed(info.asks)}` : "waiting on you"
+      return info.asks ? asksOf(info.asks) : "waiting on you"
     case "working":
       return revealed(info.action || info.background?.action || "thinking")
     case "failed":
@@ -108,6 +139,7 @@ function rowOf(info: SessionInfo): ThreadRow {
     mark,
     title,
     note: noteOf(info, mark),
+    backend: backendName(info),
     since: info.since_ms,
     target: { session_id: info.session_id, ...(info.chat_id ? { chat_id: info.chat_id } : {}), cwd: info.cwd, title },
   }
@@ -119,6 +151,7 @@ const chatRow = (chat: Chat): ThreadRow => ({
   mark: "dormant",
   title: chatTitle(chat),
   note: "",
+  backend: backendName(chat),
   since: chat.updated_at,
   target: chatTarget(chat),
 })
@@ -156,12 +189,8 @@ function folderNames(folders: string[]): Map<string, string> {
   )
 }
 
-/**
- * The sidebar's groups: what needs you (the oldest wait first), each folder
- * by its latest thread, the dormant ones, then the first of `chats` that no
- * thread has. The TUI's list has no chats; it shows them on ctrl+r only.
- */
-export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[] = []): Group[] {
+/** The rows of `sessions`, apart: what needs you (the oldest wait first), then the others and the dormant ones, the newest first. */
+function sorted(sessions: readonly SessionInfo[]) {
   const needs: ThreadRow[] = []
   const active: ThreadRow[] = []
   const dormant: ThreadRow[] = []
@@ -169,8 +198,14 @@ export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[
     const row = rowOf(info)
     ;(row.mark === "needs" ? needs : row.mark === "dormant" ? dormant : active).push(row)
   }
+  return { needs: needs.sort(bySince(true)), active: active.sort(bySince(false)), dormant: dormant.sort(bySince(false)) }
+}
+
+/** Threads in groups: what needs you, each folder by its latest thread, then the dormant ones. */
+export function groupsOf(sessions: readonly SessionInfo[]): Group[] {
+  const { needs, active, dormant } = sorted(sessions)
   const folders = new Map<string, ThreadRow[]>()
-  for (const row of active.sort(bySince(false))) {
+  for (const row of active) {
     const folder = folderOf(row.target.cwd)
     const rows = folders.get(folder)
     if (rows) rows.push(row)
@@ -179,51 +214,24 @@ export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[
   // As the first one writes it: the key is not for reading.
   const written = new Map([...folders].map(([folder, [row]]) => [folder, row!.target.cwd.replace(/[\\/]+$/, "") || row!.target.cwd]))
   const names = folderNames([...written.values()])
-  const stored = chats.filter((chat) => !sessions.some((info) => has(info, chat)))
   const groups: Group[] = [
-    { key: "needs", tone: "needs", label: "Needs you", rows: needs.sort(bySince(true)) },
+    { key: "needs", tone: "needs", label: "Needs you", rows: needs },
     ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(written.get(folder)!)!), rows })),
-    { key: "dormant", tone: "plain", label: "Dormant", rows: dormant.sort(bySince(false)) },
-    {
-      key: "recent",
-      tone: "plain",
-      label: "Recent",
-      rows: stored.slice(0, RECENT_ROWS).map(chatRow),
-      ...(stored.length > RECENT_ROWS ? { all: chats.length } : {}),
-    },
+    { key: "dormant", tone: "plain", label: "Dormant", rows: dormant },
   ]
   return groups.filter((group) => group.rows.length > 0)
 }
 
-const AGENT_MARKS: Record<AgentState, Mark> = { running: "working", waiting: "needs", done: "done", failed: "failed" }
-
-function agentLine(agent: Agent, viewing: string | undefined): Line {
+/** The stored chats that none of `sessions` has, as they come, and how many chats there are when those are too many. */
+export function archivedOf(sessions: readonly SessionInfo[], chats: readonly Chat[]): Group {
+  const stored = chats.filter((chat) => !sessions.some((info) => has(info, chat)))
   return {
-    kind: "agent",
-    key: `agent:${agent.id}`,
-    current: agent.id === viewing,
-    id: agent.id,
-    mark: AGENT_MARKS[agent.state],
-    title: oneLine(agent.name),
-    note: revealed((agent.ended_at === undefined ? agent.action : agent.result) ?? ""),
-    since: agent.ended_at ?? agent.started_at,
+    key: "archived",
+    tone: "plain",
+    label: "Archived",
+    rows: stored.slice(0, ARCHIVED_ROWS).map(chatRow),
+    ...(stored.length > ARCHIVED_ROWS ? { all: chats.length } : {}),
   }
-}
-
-/** The shown thread's subagents: the ones at work, then the finished ones, the latest first. */
-function agentLines({ agents, viewing, unfolded }: Shown): Line[] {
-  const live = (agent: Agent) => agent.state === "running" || agent.state === "waiting"
-  const working = agents.filter(live).sort((a, b) => a.n - b.n)
-  const finished = agents.filter((agent) => !live(agent)).sort((a, b) => (b.ended_at ?? 0) - (a.ended_at ?? 0) || b.n - a.n)
-  const lines = working.map((agent) => agentLine(agent, viewing))
-  if (finished.length <= FINISHED) return [...lines, ...finished.map((agent) => agentLine(agent, viewing))]
-  const failed = finished.filter((agent) => agent.state === "failed").length
-  const done = finished.length - failed
-  const title = [done > 0 && `${done} done`, failed > 0 && `${failed} failed`].filter(Boolean).join(", ")
-  lines.push({ kind: "finished", key: "finished", open: unfolded, mark: failed > 0 ? "failed" : "done", title })
-  // The one whose page is shown stays in sight.
-  const seen = unfolded ? finished : finished.filter((agent) => agent.id === viewing)
-  return [...lines, ...seen.map((agent) => agentLine(agent, viewing))]
 }
 
 /** The sidebar's list, line by line. */
@@ -232,14 +240,17 @@ export function linesOf(groups: readonly Group[], shown: Shown): Line[] {
   const isCurrent = ({ key, target }: ThreadRow) =>
     opening
       ? opening.session_id === key || (opening.chat_id !== undefined && opening.chat_id === target.chat_id)
-      : key === shown.sessionId && shown.viewing === undefined
+      : key === shown.sessionId
   return groups.flatMap((group): Line[] => [
     { kind: "group", key: `group:${group.key}`, tone: group.tone, label: group.label, count: group.rows.length },
-    ...group.rows.flatMap((row): Line[] => [
-      { kind: "thread", key: `thread:${row.key}`, current: isCurrent(row), row },
+    ...group.rows.map((row): Line => ({
+      kind: "thread",
+      key: `thread:${row.key}`,
+      current: isCurrent(row),
+      row,
       // A dormant thread runs nothing: no subagents.
-      ...(row.key === shown.sessionId && row.mark !== "dormant" ? agentLines(opening ? { ...shown, viewing: undefined } : shown) : []),
-    ]),
+      agents: row.key === shown.sessionId && row.mark !== "dormant" ? shown.agents : 0,
+    })),
     ...(group.all === undefined ? [] : [{ kind: "all" as const, key: "all", title: `Show all ${group.all}` }]),
   ])
 }
@@ -271,18 +282,18 @@ export function since(time: number, now: number): string {
 /** When the times of `lines` are next worth writing again: each second only while one counts seconds. */
 export function nextTick(lines: readonly Line[], now: number): number {
   const young = lines.some((line) => {
-    const time = line.kind === "thread" ? line.row.since : line.kind === "agent" ? line.since : undefined
+    const time = line.kind === "thread" ? line.row.since : undefined
     return time !== undefined && now - time < 60_000
   })
   return young ? 1000 : 15_000
 }
 
-/** The chats whose title or folder has `filter` in it, or whose id starts with it. */
+/** The chats whose title, folder or agent has `filter` in it, or whose id starts with it. */
 export function matching(chats: readonly Chat[], filter: string): readonly Chat[] {
   const wanted = filter.trim().toLowerCase()
   if (!wanted) return chats
   return chats.filter(
-    (chat) => chatTitle(chat).toLowerCase().includes(wanted) || chat.cwd.toLowerCase().includes(wanted) || chat.id.startsWith(wanted),
+    (chat) => [chatTitle(chat), chat.cwd, backendName(chat)].some((text) => text.toLowerCase().includes(wanted)) || chat.id.startsWith(wanted),
   )
 }
 
@@ -316,7 +327,10 @@ export class Threads {
   /** Chats that changed since it was asked for: it may have been read before. */
   private changedChats = new Map<string, Chat>()
 
-  constructor(private readonly link: Link) {}
+  constructor(
+    private readonly link: Link,
+    private readonly swarms: Pick<Swarms, "has"> = { has: () => false },
+  ) {}
 
   /** The threads the server holds, in the order they came. */
   get sessions(): SessionInfo[] {
@@ -334,6 +348,7 @@ export class Threads {
     if (drop !== this.drops) return
     for (const info of sessions) this.keep(info)
     this.listed = true
+    this.retag()
     this.watch.changed()
   }
 
@@ -361,6 +376,7 @@ export class Threads {
       const { chats } = await this.link.request({ type: "chats.list", cwd: "/", scope: "all" })
       if (drop !== this.drops) return
       this.chats = byPin(chats.map((chat) => this.changedChats.get(chat.id) ?? chat))
+      this.retag()
       this.chatsListed = true
       this.chatsProblem = undefined
     } catch (error) {
@@ -383,9 +399,31 @@ export class Threads {
     return { inFolder: here.length > 0, chats: (here.length > 0 ? here : chats).slice(0, RECENT) }
   }
 
-  /** The sidebar: what needs you, then each folder's threads, the dormant ones and the recent chats. */
+  /** The sidebar's sections; `filter` is of the threads only. */
+  side(filter: Filter): Side {
+    const { sessions } = this
+    const swarms: SessionInfo[] = []
+    const others: SessionInfo[] = []
+    for (const info of sessions) (this.swarms.has(info) ? swarms : others).push(info)
+    const { needs, active, dormant } = sorted(swarms)
+    const working = sorted(sessions).active.filter((row) => row.mark === "working")
+    return {
+      swarms: { key: "swarms", tone: "plain", label: "Swarms", rows: [...needs, ...active, ...dormant] },
+      threads: groupsOf(others.filter((info) => this.passes(info, filter))),
+      progress: { key: "progress", tone: "plain", label: "In progress", rows: working },
+      archived: archivedOf(sessions, this.chats ?? []),
+    }
+  }
+
+  private passes(info: SessionInfo, filter: Filter): boolean {
+    if (filter === "needs") return markOf(info) === "needs"
+    return filter === "all" || sameFolder(info.cwd, this.folder)
+  }
+
+  /** The threads as the sidebar shows them with no filter, the swarms first: what the keys count and step through. */
   groups(): Group[] {
-    return groupsOf(this.sessions, this.chats)
+    const { swarms, threads } = this.side("all")
+    return swarms.rows.length > 0 ? [swarms, ...threads] : threads
   }
 
   /** Sessions came, changed or went: the newest record of each is kept. */
@@ -399,6 +437,7 @@ export class Threads {
       this.held.delete(id)
       this.gone.add(id)
     }
+    this.retag()
     this.watch.changed()
   }
 
@@ -408,7 +447,10 @@ export class Threads {
     if (this.loading) this.changedChats.set(chat.id, chat)
     // Not listed yet: the list brings it.
     if (!this.chats) return
-    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id), chat])
+    // One row for a thread that changed agent: the chat it had before goes.
+    const held = this.sessions.find((info) => info.chat_id === chat.id)
+    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id && !(held && has(held, known))), chat])
+    this.retag()
     this.watch.changed()
   }
 
@@ -419,6 +461,17 @@ export class Threads {
     this.chatsListed = false
     this.loading = undefined
     this.watch.changed()
+  }
+
+  /** A chat a thread has is on the agent its record names: another may have taken over since the chats were listed. */
+  private retag() {
+    const sessions = this.sessions
+    const chats = this.chats?.map((chat) => {
+      const held = sessions.find((info) => has(info, chat))
+      return !held || held.backend?.id === chat.backend?.id ? chat : { ...chat, backend: held.backend }
+    })
+    // The same list while nothing changed: what is drawn from it stays.
+    if (chats?.some((chat, i) => chat !== this.chats![i])) this.chats = chats
   }
 
   /** Keeps `info` if it is newer than what is held. */

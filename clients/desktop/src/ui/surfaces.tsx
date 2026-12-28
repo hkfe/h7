@@ -1,4 +1,4 @@
-// The bundled plugins' floats and screens (state/surfaces.ts), drawn over
+// The plugins' floats and screens (state/surfaces.ts), drawn over
 // the thread, never over the foot, where a card waits. A screen fills the
 // room, a float is in the middle of it; the one on top has the keys, and
 // what is under it is out of reach.
@@ -124,6 +124,8 @@ function SurfaceView(props: { app: App; id: string; view: Surface; top: boolean;
 
   // The selected row stays in sight, and what had the keys may be gone with a redraw.
   let selected = ""
+  /** Whether it has a field of a Form. */
+  let asks = false
   createEffect(
     on(
       () => props.view,
@@ -133,7 +135,13 @@ function SurfaceView(props: { app: App; id: string; view: Surface; top: boolean;
         // Another one: a redraw does not take back what the user scrolled.
         if (now !== selected) for (const row of rows) row.scrollIntoView({ block: "nearest" })
         selected = now
-        if (props.top && !props.waits && nobody()) enter()
+        // A Form that comes, as the filter of /plugins, is what is typed in next.
+        const field = body.querySelector<HTMLElement>("input, textarea, select")
+        if (props.top && !props.waits) {
+          if (nobody()) enter()
+          else if (field && !asks && root.contains(document.activeElement)) field.focus()
+        }
+        asks = field !== null
       },
     ),
   )
@@ -184,6 +192,10 @@ function SurfaceView(props: { app: App; id: string; view: Surface; top: boolean;
       if (!e.repeat) surfaces.press(id, key)
       return true
     }
+    if (known.elsewhere && !control && props.view.surface.keys?.includes(key)) {
+      if (!e.repeat) app.tells.tell(known.elsewhere, "warn")
+      return true
+    }
     if (key === "tab" || key === "shift+tab") return step(key !== "tab"), true
     if (key === "enter" && e.repeat) return true
     const n = control ? undefined : digit(e)
@@ -214,7 +226,9 @@ function SurfaceView(props: { app: App; id: string; view: Surface; top: boolean;
     if (composes(e) || e.defaultPrevented) return
     const target = e.target as HTMLElement
     // A key of the window's opens something of its own in this place, unless it scrolls or sizes the text.
-    const asked = windowKey(e, false, typesIn(target))
+    // `?` is the list of keys, unless the plugin asked for it.
+    const own = pluginKey(e)
+    const asked = own?.length === 1 && !typesIn(target) && surfaces.hears(props.view, own) ? undefined : windowKey(e, false, typesIn(target))
     if (asked && !isScroll(asked) && resizeOf(asked) === undefined) return surfaces.closeAll()
     if (pluginKey(e) === "esc") {
       if (!e.repeat) surfaces.close(id)

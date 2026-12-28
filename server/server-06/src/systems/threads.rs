@@ -167,7 +167,7 @@ impl System for ThreadsSystem {
     }
 
     fn derivers(&self, d: &mut Derivers) {
-        for deriver in h7_threads::derive::derivers(Arc::new(h7_threads::facts::JsonFacts)) {
+        for deriver in h7_threads::derive::derivers(Arc::new(h7_threads::facts::SchemaFacts)) {
             d.add(deriver);
         }
     }
@@ -216,6 +216,7 @@ impl System for ThreadsSystem {
                 grants.clone(),
                 Arc::new(host),
             )
+            .with_facts(Arc::new(h7_threads::facts::SchemaFacts))
             .with_budgets(self.budgets.clone())
             .with_isolation(self.isolation)
             .with_tools(Arc::new(WardenTools::new(core.warden.clone())));
