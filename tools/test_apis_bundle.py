@@ -592,7 +592,9 @@ class LayoutTest(unittest.TestCase):
                       "the folder the calling plugin's `dir` setting names, which the user sets in config.toml",
                       "on any drive, but never the user's home or a folder holding it", "never a path Fs:Write refuses"):
             self.assertIn(words, add)
-        self.assertIn("[settings.dir]", (ROOT / "plugins" / "worktrees" / "plugin.toml").read_text(encoding="utf-8"))
+        # The 0.6 worktrees plugin keeps its worktrees in <repo>/.worktrees/
+        # (in $workspace), so it has no `dir` setting any more.
+        self.assertNotIn("[settings.dir]", (ROOT / "plugins" / "worktrees" / "plugin.toml").read_text(encoding="utf-8"))
         # RemoveWorktree deletes a folder (and its ignored files): the same roots.
         remove = " ".join(line.removeprefix("--- ") for line in members["RemoveWorktree"])
         for words in ("path must be in a worktree root, as for AddWorktree, else it fails with h7/git_denied",
