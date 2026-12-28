@@ -136,7 +136,7 @@ export interface PairOptions {
 export const LOCAL_TOOLS = "*,logs:read,server:stop"
 
 /**
- * `h7-server pair <name> <key hex> --tools *,logs:read` on this home,
+ * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop` on this home,
  * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
  * is killed and named).
  */
