@@ -59,6 +59,8 @@ export interface Ports {
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
+  /** secrets.set_plugin: a plugin's secret setting ("" removes it). Write-only. */
+  setSecret(plugin: string, key: string, value: string): Promise<void>
   /** thread.rename; the server refuses an empty title. */
   rename(thread: string, title: string): Promise<void>
   /** thread.pin: pins or unpins. */

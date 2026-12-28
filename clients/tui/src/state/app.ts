@@ -2870,6 +2870,7 @@ export class App {
   private saveCatalog(): SaveCatalog {
     return {
       set: (change) => this.catalogCall({ method: "set", request: change }) ?? Promise.reject(new Error("this server cannot save settings")),
+      setSecret: (plugin, key, value) => this.server.setSecret?.(plugin, key, value) ?? Promise.reject(new Error("this server cannot store a secret")),
       select: (request) => this.catalogCall({ method: "select", request }) ?? Promise.reject(new Error("this server cannot change the thread's options")),
     }
   }

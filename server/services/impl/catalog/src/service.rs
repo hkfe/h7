@@ -567,6 +567,15 @@ impl Catalog {
             .iter()
             .find(|o| o.id == req.id)
             .ok_or_else(|| CatalogError::CatalogUnknownOption { id: req.id.clone() })?;
+        // A secret's value never goes through the catalog (it would be
+        // logged with the call): a client stores it with secrets.set_plugin.
+        if option.secret == Some(true) {
+            return Err(CatalogError::CatalogDisabled {
+                id: req.id,
+                reason: "a secret is stored with secrets.set_plugin, never through the catalog"
+                    .into(),
+            });
+        }
         let asked = BTreeMap::from([(req.id.clone(), req.value.clone())]);
         resolve_selection(std::slice::from_ref(option), &BTreeMap::new(), &asked)?;
         let origin = Origin::call(ctx);
