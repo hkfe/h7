@@ -398,3 +398,22 @@ test("a request on its way when the connection dropped fails if the server that 
   expect(e).toBeInstanceOf(ServerError)
   expect((e as ServerError).code).toBe("unavailable")
 })
+
+test("a send that failed leaves its id to no later message with the same words", async () => {
+  let refuse = true
+  const { gw, server, events } = await setup({
+    ports: (p) =>
+      (p.send = async () => {
+        if (!refuse) return {}
+        refuse = false
+        throw new Error("refused")
+      }),
+  })
+  gw.set(T1, "Thread", "title", "one", T1)
+  await server.request({ type: "session.open", session_id: T1, cwd: "/work" })
+  await expect(server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s1" })).rejects.toThrow("refused")
+  await server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s2" })
+  say(gw, { kind: "user", text: "hi" })
+  await waitFor(() => events.length === 1, "the row")
+  expect(events[0]?.event).toEqual({ kind: "user", text: "hi", send_id: "s2" })
+})

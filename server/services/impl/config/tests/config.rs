@@ -105,7 +105,7 @@ async fn reports_the_effective_configuration() {
 #[tokio::test(flavor = "multi_thread")]
 async fn origins_name_the_layer_that_set_each_key() {
     let env = TestEnv::new();
-    let text = "[limits]\nhot_memory_mb = 512\nwarm_threads = 7\nmailbox = 64\nhelper_queue = 8\nhelper_timeout_s = 9\nplugin_agents = 2\nsync_window_ms = 20\nlog_size_mb = 3\nlog_files = 4\n\n[isolation]\ndefault = \"I1\"\nswarm_workers = \"I2\"\nmax = \"I3\"\n";
+    let text = "[limits]\nhot_memory_mb = 512\nwarm_threads = 7\nmailbox = 64\nhelper_queue = 8\nhelper_timeout_s = 9\nplugin_agents = 2\nsync_window_ms = 20\nlog_size_mb = 3\nlog_files = 4\nprocess_pool = 1\n\n[isolation]\ndefault = \"I1\"\nswarm_workers = \"I2\"\nmax = \"I3\"\n";
     std::fs::write(env.home().join("config.toml"), text).unwrap();
     let svc = service(&env);
     let r: c::GetReply = call(&svc, &env.i0(&["config:read"]), "get", c::GetRequest {})
@@ -125,6 +125,11 @@ async fn origins_name_the_layer_that_set_each_key() {
             l.log_files
         ),
         (512, 7, 64, 8, 9, 2, 20, 3, 4)
+    );
+    assert_eq!(
+        l.process_pool,
+        Some(1),
+        "the process pool switch is reported too"
     );
     let i = r.isolation.unwrap();
     assert_eq!(

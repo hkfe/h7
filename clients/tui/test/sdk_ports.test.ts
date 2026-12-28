@@ -10,6 +10,7 @@ import type { Transport } from "@h7/client/gen"
 import * as bk from "@h7/client/pb/h7/svc/backends_pb"
 import * as cat from "@h7/client/pb/h7/svc/catalog_pb"
 import * as cmd from "@h7/client/pb/h7/svc/commands_pb"
+import * as sec from "@h7/client/pb/h7/svc/secrets_pb"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
 import { FakeGateway } from "@h7/client/testing"
@@ -151,6 +152,24 @@ describe("thread calls go to the thread's own address", () => {
     expect(lists).toBe(1)
   })
 
+  test("the backends say which are on, and a new thread starts on the first that is", async () => {
+    const { gw, ports } = await world()
+    const off = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
+    let created = ""
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [off, { id: "claude", name: "Claude Code", enabled: true, experimental: false }, { id: "old", name: "Old" }] }))
+    gw.handle("threads", "create", (a) => ((created = fromBinary(ths.CreateRequestSchema, a).backend), bin(ths.CreateReplySchema, { thread: T1 })))
+    expect(await ports.backends()).toEqual([off, { id: "claude", name: "Claude Code", enabled: true, experimental: false }, { id: "old", name: "Old" }])
+    await ports.open({ cwd: "/a" })
+    expect(created).toBe("claude")
+  })
+
+  test("with every backend off, a new thread is refused", async () => {
+    const { gw, ports } = await world()
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [{ id: "codex", name: "Codex", enabled: false }] }))
+    const e = await ports.open({ cwd: "/a" }).catch((x: ServerError) => x)
+    expect((e as ServerError).code).toBe("unavailable")
+  })
+
   test("a client built without tuiAddressOf fails at construction, not on the first thread call", async () => {
     const gw = await FakeGateway.create(NODE)
     const client = await H7Client.connect({ endpoint: "mem:", client: NODE.child("client", "tui-1"), signer: await signerFromSeed(newSeed()), dial: gw.dial })
@@ -160,25 +179,26 @@ describe("thread calls go to the thread's own address", () => {
 })
 
 describe("connectSdk", () => {
-  const identity = async () => ({
+  const identity = async (gw: FakeGateway) => ({
     home: "",
     node: NODE,
     client: NODE.child("client", "tui-1"),
     name: "tui-1",
     endpoint: "mem:",
     signer: await signerFromSeed(newSeed()),
+    server: { node: NODE, key: gw.peer.publicKey },
   })
 
   test("connects with tuiAddressOf, so the real ports can be built", async () => {
     const gw = await FakeGateway.create(NODE)
-    const server = await connectSdk(await identity(), { dial: gw.dial })
+    const server = await connectSdk(await identity(gw), { dial: gw.dial })
     closers.push(() => server.close())
   })
 
   test("closes the client when the ports cannot be built", async () => {
     const gw = await FakeGateway.create(NODE)
     let closed = 0
-    const e = await connectSdk(await identity(), {
+    const e = await connectSdk(await identity(gw), {
       dial: gw.dial,
       ports: (c) => {
         const close = c.close.bind(c)
@@ -224,17 +244,20 @@ describe("commands", () => {
       runs.push(r)
       if (r.line.startsWith("/nope")) throw Object.assign(new Error("no such command"), { code: "h7/command_unknown" })
       if (r.line.startsWith("/bad")) throw Object.assign(new Error("usage"), { code: "h7/command_usage" })
-      return bin(cmd.RunReplySchema, { text: "0.6.0" })
+      if (r.line === "/quit") return bin(cmd.RunReplySchema, { action: cmd.Action.QUIT })
+      return bin(cmd.RunReplySchema, { text: "0.6.0", action: cmd.Action.SHOW })
     })
 
-    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true })
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true })
+    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
+    expect(await ports.runCommand({ cwd: "/w", name: "quit", args: "" })).toEqual({ handled: true, text: "", action: "quit" })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
     const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
     expect((bad as { code: string }).code).toBe("h7/command_usage")
     expect(runs.map((r) => [r.line, r.thread ?? null])).toEqual([
       ["/version", null],
       ["/log tail 5", T1],
+      ["/quit", null],
       ["/nope", null],
       ["/bad", null],
     ])
@@ -243,11 +266,61 @@ describe("commands", () => {
   })
 })
 
+describe("stop", () => {
+  test("stop is commands.stop, with if_idle only when asked", async () => {
+    const { gw, ports } = await world()
+    const asked: boolean[] = []
+    gw.handle("commands", "stop", (a) => {
+      asked.push(fromBinary(cmd.StopRequestSchema, a).ifIdle)
+      return bin(cmd.StopReplySchema, {})
+    })
+    await ports.stop()
+    await ports.stop(true)
+    expect(asked).toEqual([false, true])
+  })
+})
+
+describe("the send queue", () => {
+  test("each change is its thread.queue_* call at the rev the window saw", async () => {
+    const seen: string[] = []
+    const ports = portsOver(
+      scripted({
+        "thread:queue_edit": (a) => {
+          const r = fromBinary(th.QueueEditRequestSchema, a)
+          seen.push(`edit ${r.id}@${r.rev} ${r.text}`)
+          return bin(th.QueueEditReplySchema, { rev: r.rev + 1n })
+        },
+        "thread:queue_withdraw": (a) => {
+          const r = fromBinary(th.QueueWithdrawRequestSchema, a)
+          seen.push(`withdraw ${r.id}@${r.rev}`)
+          return bin(th.QueueWithdrawReplySchema, {})
+        },
+        "thread:queue_move": (a) => {
+          const r = fromBinary(th.QueueMoveRequestSchema, a)
+          seen.push(`move ${r.id}@${r.rev} to ${r.to}`)
+          return bin(th.QueueMoveReplySchema, {})
+        },
+        "thread:queue_send_now": (a) => {
+          const r = fromBinary(th.QueueSendNowRequestSchema, a)
+          seen.push(`send_now ${r.id}@${r.rev}`)
+          return bin(th.QueueSendNowReplySchema, {})
+        },
+      }),
+    )
+    const ops = [{ kind: "edit", text: "new" }, { kind: "withdraw" }, { kind: "move", to: 0 }, { kind: "send_now" }] as const
+    for (const op of ops) expect(await ports.queue(T1, "q2", 3, op)).toEqual({})
+    expect(seen).toEqual(["edit q2@3 new", "withdraw q2@3", "move q2@3 to 0", "send_now q2@3"])
+    // A whole message is on the Thread node: no call reads one.
+    const e = await ports.queue(T1, "q2", 3, { kind: "get" }).catch((x) => x)
+    expect((e as ServerError).code).toBe("bad_request")
+  })
+})
+
 describe("ports with no 0.6 service", () => {
-  test("stop, queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("viewEvent says unbound; seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    for (const p of [ports.stop(), ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
+    for (const p of [ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
       const e = await p.then(
         () => undefined,
         (x) => x,
@@ -487,6 +560,16 @@ describe("log decoders", () => {
     expect(ev("approval_cancelled", th.ApprovalCancelledEventSchema, { requestId: "r1" })).toEqual([{ kind: "approval_cancelled", request_id: "r1" }])
   })
 
+  test("a tool call and an approval carry the server's view of the tool, its kind by name", () => {
+    const view = (kind: th.ToolKind, verb: string, target: string) => ({ kind, verb, target, summary: `${verb} ${target}` })
+    expect(ev("tool_call", th.ToolCallEventSchema, { id: "t1", name: "Grep", inputJson: '{"pattern":"x"}', view: view(th.ToolKind.LOOK, "Search", "'x' in src") })).toEqual([
+      { kind: "tool_call", id: "t1", name: "Grep", input: { pattern: "x" }, view: { kind: "look", verb: "Search", target: "'x' in src", summary: "Search 'x' in src" } },
+    ])
+    expect(ev("approval_needed", th.ApprovalNeededEventSchema, { requestId: "r1", tool: "Edit", inputJson: "{}", view: view(th.ToolKind.EDIT, "Edit", "foo.rs") })).toEqual([
+      { kind: "approval_needed", request_id: "r1", tool: "Edit", input: {}, view: { kind: "edit", verb: "Edit", target: "foo.rs", summary: "Edit foo.rs" } },
+    ])
+  })
+
   test("the account's usage limits: the windows reported, and the reset while limited", () => {
     expect(ev("limits", th.LimitsEventSchema, { session: 0.42, weekly: 0.18, limited: false })).toEqual([{ kind: "limits", session: 0.42, weekly: 0.18, limited: false }])
     expect(ev("limits", th.LimitsEventSchema, { session: 1, resetsAtMs: 1_800_000n, limited: true })).toEqual([{ kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true }])
@@ -506,4 +589,19 @@ describe("log decoders", () => {
     const e = create(th.ApprovalNeededEventSchema, { requestId: "r", tool: "Bash", inputJson: "" })
     expect(messageToModel(e, th.ApprovalNeededEventSchema)).toEqual({ request_id: "r", tool: "Bash" })
   })
+})
+
+test("a plugin's secret goes to secrets.set_plugin", async () => {
+  const seen: string[] = []
+  const ports = portsOver(
+    scripted({
+      "secrets.set_plugin": (req) => {
+        const r = fromBinary(sec.SetPluginRequestSchema, req)
+        seen.push(`${r.plugin} ${r.key} ${r.value}`)
+        return toBinary(sec.SetPluginReplySchema, create(sec.SetPluginReplySchema, {}))
+      },
+    }),
+  )
+  await ports.setSecret("weather", "api_key", "k-123")
+  expect(seen).toEqual(["weather api_key k-123"])
 })

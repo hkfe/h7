@@ -21,6 +21,7 @@
 
 import { type ChoiceList, type FormOption, knownOptionKind, OptionKind, optionEditable, type Refusal } from "@h7/client"
 
+import type { BackendState } from "../connection/port"
 import type { OptionPicker, SettingsForm } from "../state/options"
 import { type Line, type Style, clip, cutTo, fill, span, width, wrap } from "../view/text"
 import { box } from "./box"
@@ -48,6 +49,7 @@ function listBox(
   columns: number,
   rows: number,
   refusal?: Refusal,
+  off: readonly BackendState[] = [],
 ): Line[] {
   const inner = Math.max(8, columns - 4)
   const visible = list.choices
@@ -67,6 +69,13 @@ function listBox(
     if (head.current !== undefined && choice.value === head.current) line.push(span(" ✓", { fg: "ok" }))
     lines.push(line)
   }
+  // Backends that are off: not pickable, dimmed, with how to turn each on.
+  for (const b of off) {
+    const label = cutTo(b.name || b.id, 24)
+    const line: Line = [span("  "), span(label, T3)]
+    if (b.why) line.push(span(" ".repeat(Math.max(0, labels - width(label)) + 2)), span(b.why, T3))
+    lines.push(line)
+  }
   lines.push(...refusalLines(refusal, inner))
   return box(
     lines.map((l) => clip(l, inner)),
@@ -79,8 +88,12 @@ function listBox(
   )
 }
 
-/** A picker's box, `columns` wide, showing at most `rows` choices, with the picker's last refusal under them. */
-export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS): Line[] {
+/**
+ * A picker's box, `columns` wide, showing at most `rows` choices, with the
+ * picker's last refusal under them; `off`, the backends that are off, under
+ * the models.
+ */
+export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS, off: readonly BackendState[] = []): Line[] {
   const pick = picker.pick
   return listBox(
     pick.list,
@@ -88,11 +101,13 @@ export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_R
     columns,
     rows,
     picker.refusal,
+    off,
   )
 }
 
-/** The words for a value: a choice's label, a box for a toggle, else the text as sent. */
-function shown(option: FormOption, value: string): string {
+/** The words for a value: a choice's label, a box for a toggle, else the text as sent; a list's items, comma separated. */
+export function shown(option: FormOption, value: string): string {
+  if (option.list) return value.split("\n").map((item) => shown({ ...option, list: false }, item)).join(", ")
   if (option.kind === OptionKind.TOGGLE) return value === "true" ? "[x]" : "[ ]"
   if (option.kind === OptionKind.CHOICE) return option.choices.find((c) => c.value === value)?.label ?? value
   return value
@@ -101,6 +116,8 @@ function shown(option: FormOption, value: string): string {
 /** The value cell: the edit or the server's value; unset or cleared shows the default, dim. */
 function valueCell(form: SettingsForm, option: FormOption): { text: string; dim: boolean } {
   if (!knownOptionKind(option)) return { text: "", dim: true }
+  // A secret is never shown: Enter types a new one.
+  if (option.secret) return { text: "secret", dim: true }
   const value = form.form.current(option)
   if (value !== undefined && value !== "") return { text: shown(option, value), dim: false }
   return option.default ? { text: shown(option, option.default), dim: true } : { text: "", dim: true }
@@ -164,7 +181,9 @@ export function optionScreen(
     ])
     if (selected && draft.editing?.id === option.id) {
       const inner = Math.max(8, columns - 8)
-      const text = cutTo(draft.editing.text, inner - 2)
+      // A secret is typed masked: one • per character.
+      const typed = option.secret ? "•".repeat([...draft.editing.text].length) : draft.editing.text
+      const text = cutTo(typed, inner - 2)
       const boxed = box([[span(text, VALUE)]], inner + 4, { title: [span(option.label, T2)] })
       for (const l of boxed) body.push([span("    "), ...l])
       cursor = [4 + 2 + width(text), body.length - 2]

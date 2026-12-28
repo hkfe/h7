@@ -30,7 +30,9 @@ Each option overrides its part of the plan (a manual run of the
 workflow passes them through); an override naming a target or crate that
 does not exist is an error. `--suites` picks the suites to run, `all` by
 default; `ignores` always runs. `--smoke` cuts every suite to 2 minutes
-(the workflow's own pull request runs this way).
+and runs one deep shard and one fuzz target (unless --fuzz names more):
+the workflow's own pull request runs this way, to show that each suite
+starts, not to test everything (the nightly does).
 """
 
 import argparse
@@ -159,6 +161,8 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
             raise PlanError(f"no fuzz target {', '.join(missing)} in devtools/fuzz/Cargo.toml")
     else:
         tonight = window(targets, night * FUZZ_PER_NIGHT, FUZZ_PER_NIGHT)
+        if smoke:
+            tonight = tonight[:1]
 
     crates = crates_06(root)
     if not crates:
@@ -177,7 +181,7 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
         "date": date.isoformat(),
         "smoke": smoke,
         "suites": chosen,
-        "deep": list(range(1, DEEP_SHARDS + 1)),
+        "deep": [1] if smoke else list(range(1, DEEP_SHARDS + 1)),
         "deep_shards": DEEP_SHARDS,
         "fuzz": tonight,
         "fuzz_seconds": SMOKE_SECONDS if smoke else FUZZ_SECONDS,

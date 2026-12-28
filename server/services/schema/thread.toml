@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.0.0"
+version = "1.4.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -26,6 +26,18 @@ values = { completed = 1, failed = 2, stopped = 3, interrupted = 4 }
 [enums.Level]
 doc = "A notice's weight."
 values = { info = 1, warn = 2, error = 3 }
+
+[enums.ToolKind]
+doc = "What a tool does, the same for every backend; clients pick its colour by it."
+values = { run = 1, look = 2, edit = 3, create = 4, web = 5, agent = 6, plan = 7, mcp = 8, other = 9 }
+
+[types.QueueItem]
+doc = "One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash."
+fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, hashes = { n = 4, type = "list<bytes>" }, media_types = { n = 5, type = "list<string>" } }
+
+[types.ToolView]
+doc = "One tool call in a few words, the same for every backend: Run cargo test, Read src/lib.rs. Paths inside the thread's folder are relative to it."
+fields = { kind = { n = 1, type = "ToolKind" }, verb = { n = 2, type = "string" }, target = { n = 3, type = "string" }, summary = { n = 4, type = "string" } }
 
 [types.Usage]
 doc = "Tokens a turn used. raw_json is the backend's own usage object."
@@ -68,9 +80,9 @@ creator_limits = { n = 10, type = "string" }
 [calls.send]
 doc = "Sends a user message; starts a turn or queues behind the running one."
 args = { text = { n = 1, type = "string" }, images = { n = 2, type = "list<bytes>" } }
-returns = { seq = { n = 1, type = "u64" } }
+returns = { seq = { n = 1, type = "u64" }, queued = { n = 2, type = "string?", doc = "The queued message's id when it waits behind a running turn (thread.queue); unset when it went at once, and before 1.2." } }
 requires = { tool = "thread:send", tokens = true }
-errors = ["h7/thread_closed"]
+errors = ["h7/thread_closed", "h7/thread_queue_full"]
 
 [calls.steer]
 doc = "Adds text to the running turn, where the backend can steer."
@@ -109,7 +121,7 @@ returns = { swapped = { n = 1, type = "bool" } }
 requires = { tool = "thread:control" }
 
 [calls.rename]
-doc = "Renames the thread."
+doc = "Renames the thread. The title is one line; an empty one is h7/bad_argument."
 args = { title = { n = 1, type = "string" } }
 returns = {}
 requires = { tool = "thread:edit" }
@@ -120,11 +132,40 @@ args = { pinned = { n = 1, type = "bool" } }
 returns = {}
 requires = { tool = "thread:edit" }
 
+[calls.queue_edit]
+doc = "Changes the text of a queued message. rev is the rev the caller saw; the reply has the new one."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" } }
+returns = { rev = { n = 1, type = "u64" } }
+requires = { tool = "thread:send" }
+errors = ["h7/thread_queue_changed"]
+
+[calls.queue_withdraw]
+doc = "Takes a queued message out of the queue; it is not sent."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" } }
+returns = {}
+requires = { tool = "thread:send" }
+errors = ["h7/thread_queue_changed"]
+
+[calls.queue_move]
+doc = "Moves a queued message to place `to` (0 is first; past the end is last)."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, to = { n = 3, type = "u32" } }
+returns = {}
+requires = { tool = "thread:send" }
+errors = ["h7/thread_queue_changed"]
+
+[calls.queue_send_now]
+doc = "Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" } }
+returns = {}
+requires = { tool = "thread:send", tokens = true }
+errors = ["h7/thread_queue_changed", "h7/thread_closed"]
+
 [calls.fork]
-doc = "Starts a new thread from this one, up to an entry."
+doc = "Starts a new thread that continues this one's conversation, up to an entry (unset: all of it). The new thread forks the backend's session on its first message; a backend that cannot fork, a thread with no session yet, or an entry before the newest is refused with h7/thread_cannot_fork."
 args = { at_seq = { n = 1, type = "u64?" }, title = { n = 2, type = "string?" } }
 returns = { thread = { n = 1, type = "address" } }
 requires = { tool = "thread:fork" }
+errors = ["h7/thread_cannot_fork"]
 
 [calls.approve]
 doc = "Answers an approval the backend asked for."
@@ -201,10 +242,10 @@ log = true
 fields = { text = { n = 1, type = "string" } }
 
 [events.tool_call]
-doc = "The agent called a tool."
+doc = "The agent called a tool. view says what it does; unset in entries written before thread 1.1."
 visibility = "replicated"
 log = true
-fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, input_json = { n = 3, type = "string" } }
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, view = { n = 4, type = "ToolView?" } }
 
 [events.tool_result]
 doc = "A tool finished."
@@ -216,7 +257,7 @@ fields = { id = { n = 1, type = "string" }, output = { n = 2, type = "string" },
 doc = "The backend asks whether it may run a tool."
 visibility = "replicated"
 log = true
-fields = { request_id = { n = 1, type = "string" }, tool = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, tool_use_id = { n = 4, type = "string?" } }
+fields = { request_id = { n = 1, type = "string" }, tool = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, tool_use_id = { n = 4, type = "string?" }, view = { n = 5, type = "ToolView?" } }
 
 [events.question]
 doc = "The agent asks the person questions."
@@ -296,6 +337,18 @@ visibility = "replicated"
 log = true
 fields = { mode = { n = 1, type = "string" } }
 
+[events.effort_changed]
+doc = "The reasoning effort changed (set_effort). Empty means the backend's default. It applies from the next turn; a backend that takes it only at launch restarts its session before that turn."
+visibility = "replicated"
+log = true
+fields = { effort = { n = 1, type = "string" } }
+
+[events.backend_swapped]
+doc = "The thread moved to another backend (swap_backend). Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far."
+visibility = "replicated"
+log = true
+fields = { backend = { n = 1, type = "string" }, from = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, mode = { n = 4, type = "string?" } }
+
 [events.goal]
 doc = "A goal condition's state."
 visibility = "replicated"
@@ -339,10 +392,10 @@ log = true
 fields = { path = { n = 1, type = "string" }, before = { n = 2, type = "bytes?" }, after = { n = 3, type = "bytes?" } }
 
 [events.created]
-doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false."
+doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session)."
 visibility = "replicated"
 log = true
-fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" } }
+fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" }, fork_session = { n = 14, type = "string?" } }
 
 [events.renamed]
 doc = "The thread was renamed."
@@ -404,6 +457,12 @@ visibility = "replicated"
 log = true
 fields = { child = { n = 1, type = "address" }, status = { n = 2, type = "string" }, tokens = { n = 3, type = "u64" } }
 
+[events.queue]
+doc = "The thread's whole send queue after a change: messages sent while a turn runs wait here and go one per turn's end, first first. paused: a turn's end sends none (after an interrupt, a failed turn or a restart) until queue_send_now or a new message. next: the number the next item's id (q<next>) gets."
+visibility = "server-only"
+log = true
+fields = { items = { n = 1, type = "list<QueueItem>" }, paused = { n = 2, type = "bool?" }, next = { n = 3, type = "u64?" } }
+
 [events.images]
 doc = "Images of the next user message, stored as blobs by hash."
 visibility = "server-only"
@@ -421,6 +480,24 @@ doc = "init was called for a thread that already has entries."
 message = "{thread} already exists"
 next = "create the thread with a new address"
 fields = { thread = { n = 1, type = "string" } }
+
+[errors.thread_cannot_fork]
+doc = "fork was refused: the backend cannot fork, the thread has no session yet, or the entry is not the newest."
+message = "{thread} cannot be forked: {why}"
+next = "send a message first if the thread is new; otherwise start a new thread in the same folder"
+fields = { thread = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+
+[errors.thread_queue_full]
+doc = "The thread's queue holds as many messages as it takes."
+message = "{thread} has {max} messages waiting already"
+next = "wait for the queue to send some, or withdraw one"
+fields = { thread = { n = 1, type = "string" }, max = { n = 2, type = "u32" } }
+
+[errors.thread_queue_changed]
+doc = "A queue call named a message that was sent or withdrawn since, or a rev that is not its rev (another window changed it)."
+message = "queued message {id} was sent, withdrawn or changed since"
+next = "read the queue again and retry on what it holds now"
+fields = { thread = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
 
 [errors.thread_no_request]
 doc = "No open approval or question has this id."

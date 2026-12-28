@@ -62,6 +62,28 @@ It moves `init.luau` to `src/init.luau`, writes a schema 3 `plugin.toml` with `[
 | `h7.require("other")` | `Plugins:Get("other")` plus `[dependencies]`; your own modules are `require("./x")` |
 | `"#rrggbb"` colours | theme tokens such as `accent` or `warn`; the codemod suggests the nearest |
 
+## From the 0.5 UI
+
+H7 0.6 replaces the 0.5 surfaces with mounts (spec 9.6): a plugin mounts a tree of fixed components in a slot, and every client draws it in its own look. [Reactive UI](reactive-ui.md) explains it. A 0.5 UI call does not load on 0.6:
+
+| 0.5 | 0.6 |
+| --- | --- |
+| `UI:Screen{Id, Render}` | `UI:Mount{Id, Slot = "screen", Show = "listed" \| "now" \| "idle", Render}` |
+| `UI:Float{...}`, `UI:Split{...}` | a `screen` mount with `Show = "now"`, or a `sidebar` mount |
+| `UI:Segment{Bar = "status", Render}` | `UI:Mount{Slot = "status", Order, Render}` |
+| `UI:Toast(win, text)`, `UI:Notice(session, text)` | `UI:Mount{Slot = "toast", Render}`; a `card` mount with `Target` for a line in a thread |
+| `UI:Decorate{Place, ...}` | `UI:Mount{Slot = "decoration", Target, At, Render}` |
+| `UI:SetWorkingWords(words)` | `UI:Words(id, {Label, Words})`, which the person picks in their client |
+| `Theme:Register{...}`, `Theme:Use` | `UI:Palette(id, {Label, Colors})`, which the person picks in their client |
+| `Theme:SetMotion` | none: animation is the client's own |
+| `UI.Column`, `UI.Box`, `UI.Spacer` | `UI.Stack`, `UI.Row` (no sizes or gaps) |
+| `UI.TextField`, `UI.NumberField` | `UI.Input` |
+| `UI.Spinner`, `UI.Time`, `UI.KeyHint`, `UI.Diff` | none: `UI.Progress` or `UI.Text` |
+| `Color = "t3"`, `Bg = ...`, `Width`, `Height`, `Grow`, `Gap` | `Tone = "dim"` and the like; no colour, size or position props |
+| `Render(scope, win, props)` per window | `Render(scope)` once for every client: there is no window |
+
+The new components are `Split`, `Scroll`, `Chart`, `Grid`, `Divider` and `Button`.
+
 ## Finishing by hand
 
 The TODOs the codemod cannot do for you are mostly about state and UI:

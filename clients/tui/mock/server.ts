@@ -3,7 +3,7 @@
 // window is a MockClient). Never shipped.
 
 import { userItem } from "../src/view/transcript"
-import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, type Queued, type SendState, type ServerMessage, type SessionInfo, type UiPiece, type ViewNode, type ViewOp } from "../src/protocol"
+import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, type Queued, type SendState, type ServerMessage, type SessionInfo, type UiPiece, type ViewNode, type ViewOp } from "../src/model"
 import { MockClient } from "./client"
 import { catalogCommand, MockCatalog, mockModels, threadAt } from "./catalog"
 import { withView } from "./view"

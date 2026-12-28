@@ -24,7 +24,7 @@
 // the options with what they mean under them, an `Other` to type into,
 // and with several questions a last step to review the answers.
 
-import type { Agent, ApproveScope } from "../protocol"
+import type { Agent, ApproveScope } from "../model"
 import { type Approval, approvalOptions, WHERE } from "../state/cards"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, append, clip, fill, hasUnseen, plain, span, width, wrap, wrapHanging, wrapKeep } from "../view/text"

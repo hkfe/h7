@@ -2,6 +2,8 @@
 //! (Protobuf, spec 6) implements [`EntryCodec`]; tests use
 //! `testing::JsonCodec` (feature `test-util`).
 
+use std::path::Path;
+
 use bytes::Bytes;
 
 use crate::mirror::RecordBody;
@@ -27,5 +29,18 @@ pub trait EntryCodec: Send + Sync {
     fn encode_as(&self, record_kind: &'static str, body: &RecordBody) -> Result<Bytes, CodecError> {
         let _ = record_kind;
         self.encode(body)
+    }
+
+    /// Encodes a record of a session that runs in folder `cwd` (default:
+    /// `encode_as`). Plan 7's schema codec uses it to show a tool call's
+    /// paths relative to the thread's folder.
+    fn encode_in(
+        &self,
+        record_kind: &'static str,
+        body: &RecordBody,
+        cwd: &Path,
+    ) -> Result<Bytes, CodecError> {
+        let _ = cwd;
+        self.encode_as(record_kind, body)
     }
 }

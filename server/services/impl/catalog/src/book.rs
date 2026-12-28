@@ -143,7 +143,8 @@ pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Com
 
 /// `o` with `value`, when the value is one it takes; else with none.
 fn with_value(mut o: CatOption, value: Option<&String>) -> CatOption {
-    o.value = value.cloned();
+    // A secret's value is never in the catalog.
+    o.value = value.filter(|_| o.secret != Some(true)).cloned();
     if o.value.is_some() && check_option(&o, Place::Settings).is_err() {
         o.value = None;
     }

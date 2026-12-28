@@ -9,6 +9,7 @@
 import { Catalog } from "../src/client/catalog.js"
 import { H7Client } from "../src/client/client.js"
 import { Address } from "../src/address.js"
+import { dialEndpoint } from "../src/node/endpoint.js"
 import { loadClientSigner } from "../src/node/keyfile.js"
 
 const env = (k: string) => {
@@ -38,6 +39,9 @@ async function main() {
     endpoint: env("H7_E2E_ENDPOINT"),
     client: Address.parse(env("H7_E2E_CLIENT")),
     signer: await loadClientSigner(env("H7_E2E_HOME"), "tui-1"),
+    // H7Client dials WebSocket only unless told; the endpoint here is the
+    // local pipe, which only the Node dialer knows.
+    dial: dialEndpoint,
   })
   const tree = c.tree("**")
   await tree.ready

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import core
+from . import core, ui
 from .core import Failure, Home, Say, State, System
 from .release import (
     CHANNELS,
@@ -145,6 +145,17 @@ def ask_terminal(question: str) -> bool:
     return answer in ("", "y", "yes")
 
 
+def settled(out: ui.Output, ask: Ask) -> Ask:
+    """``ask``, once the running step on ``out`` has ended (its spinner
+    would draw over the question)."""
+
+    def asking(question: str) -> bool:
+        out.settle()
+        return ask(question)
+
+    return asking
+
+
 def _parser(prog: str, usage: str) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=prog, usage=usage, add_help=False)
     p.add_argument("-h", "--help", action="store_true")
@@ -173,13 +184,13 @@ def _deploy(home: Home, state: State, source: Source, system: System, say: Say, 
     build = source.describe()
     name = build.name
     if not build.dirty and home.complete(name) and name == home.in_use() == state.current:
-        say(f"{name} is installed already; h7-server keeps running")
+        say(ui.check(f"{name} is installed already; h7-server keeps running", f"{name} is installed already", "h7-server keeps running"))
         home.link(name)
         home.save(state)
         return name
     fresh = False
     if not build.dirty and home.complete(name):
-        say(f"{name} is built already")
+        say(ui.check(f"{name} is built already", f"{name} is built already"))
     else:
         staged = home.staging()
         try:
@@ -292,6 +303,7 @@ def install(argv: list[str], system: System, say: Say, ask: Ask) -> int:
     if args.home:
         system.env["H7_HOME"] = str(home.path)
     source = Source(Path(args.clone).resolve(), system)
+    ui.header(say, "install.py", str(source.clone))
     source.ensure()
     state = home.load() or State()
     if state.mode != "source":
@@ -304,7 +316,13 @@ def install(argv: list[str], system: System, say: Say, ask: Ask) -> int:
         listed = ", ".join(dirty[:5]) + (" ..." if len(dirty) > 5 else "")
         say(f"note: the clone has changes in no commit ({listed}); this build includes them")
     name = deploy(home, state, source, system, say, args.timeout)
-    say(f"installed h7 {state.version} ({short(state.commit)}) in {home.folder(name)}")
+    say(
+        ui.finish(
+            f"installed h7 {state.version} ({short(state.commit)}) in {home.folder(name)}",
+            f"H7 {state.version} is installed",
+            f"{short(state.commit)} \u00b7 {home.folder(name)}",
+        )
+    )
     put_on_path(home, system, say, ask, args.yes, args.no_path)
     if state.branch is None:
         say("note: the clone is not on a branch, so `h7 update` cannot follow one")
@@ -399,7 +417,8 @@ def _update_source(home: Home, state: State, args, system: System, say: Say) -> 
     if not state.clone:
         raise Failure(f"{home.state_file} names no clone; run python install.py from your h7 clone again")
     source = Source(Path(state.clone), system)
-    say(f"checking {source.clone} for updates")
+    ui.header(say, "h7 update --check" if args.check else "h7 update", f"{state.version} \u00b7 from {source.clone}")
+    say(ui.step(f"checking {source.clone} for updates", "Checking for updates", str(source.clone), "Checked for updates"))
     source.ensure()
     on = source.branch()
     if state.branch and on and on != state.branch:
@@ -416,13 +435,24 @@ def _update_source(home: Home, state: State, args, system: System, say: Say) -> 
     check = source.check(state.commit)
     check.installed_dirty = state.dirty
     if check.up_to_date:
-        say(f"H7 is up to date: {state.version} ({short(state.commit)}) on {check.upstream_name}")
+        say(
+            ui.finish(
+                f"H7 is up to date: {state.version} ({short(state.commit)}) on {check.upstream_name}",
+                "H7 is up to date",
+                f"{state.version} ({short(state.commit)}) on {check.upstream_name}",
+            )
+        )
         return 0
     if args.check:
         if check.behind:
             say(
-                f"update available: {check.behind} new commit(s) on {check.upstream_name}, "
-                f"{short(state.commit)} -> {short(check.upstream)}"
+                ui.finish(
+                    f"update available: {check.behind} new commit(s) on {check.upstream_name}, "
+                    f"{short(state.commit)} -> {short(check.upstream)}",
+                    "An update is available",
+                    f"{check.behind} new commit(s) on {check.upstream_name}, "
+                    f"{short(state.commit)} \u2192 {short(check.upstream)}",
+                )
             )
         else:
             say(f"the clone is at {short(check.head)} and H7 runs {short(state.commit)}: h7 update would build it")
@@ -433,8 +463,19 @@ def _update_source(home: Home, state: State, args, system: System, say: Say) -> 
     source.take(check)
     old = state.current
     name = deploy(home, state, source, system, say, args.timeout, idle=not args.now)
-    say(f"updated H7 to {state.version} ({short(state.commit)}): {name}, from {old}")
-    say("Run h7 to start it. To go back: h7 update --rollback")
+    say(
+        ui.finish(
+            f"updated H7 to {state.version} ({short(state.commit)}): {name}, from {old}",
+            f"H7 {state.version} is ready",
+            f"{old} \u2192 {name} \u00b7 {home.folder(name)}",
+        )
+    )
+    say(
+        ui.next_steps(
+            "Run h7 to start it. To go back: h7 update --rollback",
+            [("Run ", "h7", " to start"), ("Undo: ", "h7 update --rollback", "")],
+        )
+    )
     return 0
 
 
@@ -493,7 +534,7 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
         folder = home.folder(build.name)
         fresh = False
         if home.complete(build.name) and home.build_of(build.name) is not None:
-            say(f"{build.name} is installed already")
+            say(ui.check(f"{build.name} is installed already", f"{build.name} is installed already"))
             name = build.name
         elif core.replaces_in_use(home, state, build.name) and folder.exists():
             # Its server may run from it.
@@ -511,7 +552,13 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
         core.switch(home, state, name, system, say, args.timeout, fresh=fresh)
-    say(f"installed h7 {version} ({target}) in {home.folder(name)}")
+    say(
+        ui.finish(
+            f"installed h7 {version} ({target}) in {home.folder(name)}",
+            f"H7 {version} is installed",
+            f"{target} \u00b7 {home.folder(name)}",
+        )
+    )
     put_on_path(home, system, say, ask, args.path, args.no_path)
     return 0
 
@@ -555,6 +602,8 @@ def update_release(
     else:
         assert state is not None
         current = state.version or "?"
+    ui.header(say, "h7 update --check" if args.check else "h7 update", f"{current} \u00b7 {channel_name(channel)}")
+    if not adopting:
         here = system.unpacked()
         if here is not None and home.versions.resolve() not in here.resolve().parents:
             say(
@@ -563,13 +612,21 @@ def update_release(
             )
     if switching:
         say(f"switching from the {channel_name(following)} to the {channel_name(channel)}")
-    say(f"checking {Releases(system.env).api} for a newer build than {current} ({channel_name(channel)})")
+    say(
+        ui.step(
+            f"checking {Releases(system.env).api} for a newer build than {current} ({channel_name(channel)})",
+            "Checking for updates",
+            channel_name(channel),
+            "Checked for updates",
+        )
+    )
     release = Releases(system.env).latest(channel)
     if release is None and switching:
         raise Failure(f"there is no build on the {channel_name(channel)} yet; H7 stays on {current}")
     if release is None or not (newer(release.version, current) or (switching and release.version != current)):
         latest = f" (latest: {release.version})" if release else ""
-        say(f"H7 is up to date: {current}{latest}")
+        ui.rich_only(say, ui.done("", detail="no newer build"))
+        say(ui.finish(f"H7 is up to date: {current}{latest}", "H7 is up to date", f"{current} \u00b7 {channel_name(channel)}"))
         if switching and not args.check and not adopting:
             assert state is not None
             with home.update_lock(say):
@@ -590,11 +647,20 @@ def update_release(
             put_on_path(home, system, say, lambda q: True, True, False)
         return 0
     if args.check:
-        say(f"update available: {current} \u2192 {release.version}")
+        ui.rich_only(say, ui.done("", detail=f"{current} \u2192 {release.version}"))
+        say(
+            ui.finish(
+                f"update available: {current} \u2192 {release.version}",
+                f"H7 {release.version} is available",
+                f"{current} \u2192 {release.version}",
+            )
+        )
         say(f"  {release.url}")
         if adopting:
             say(f"h7 update installs it into {home.versions} and leaves {unpacked} as it is")
+        ui.rich_only(say, ui.next_steps("", [("Install it: ", "h7 update", "")]))
         return 0
+    ui.rich_only(say, ui.done("", detail=f"{current} \u2192 {release.version}"))
     if adopting:
         state = State(mode="release")
     assert state is not None
@@ -623,7 +689,13 @@ def update_release(
             fresh=fresh,
             idle=not args.now,
         )
-    say(f"updated H7 to {release.version}, from {current}: {home.folder(name)}")
+    say(
+        ui.finish(
+            f"updated H7 to {release.version}, from {current}: {home.folder(name)}",
+            f"H7 {release.version} is ready",
+            f"{current} \u2192 {release.version} \u00b7 {home.folder(name)}",
+        )
+    )
     number = preview_number(channel)
     if number is not None:
         say(
@@ -645,7 +717,12 @@ def update_release(
         )
     if args.path:
         put_on_path(home, system, say, lambda q: True, True, False)
-    say("Run h7 to start it. To go back: h7 update --rollback")
+    say(
+        ui.next_steps(
+            "Run h7 to start it. To go back: h7 update --rollback",
+            [("Run ", "h7", " to start"), ("Undo: ", "h7 update --rollback", "")],
+        )
+    )
     return 0
 
 
@@ -702,7 +779,7 @@ def deploy_release(
     self-tested and the server stopped first). Under the update lock."""
     build = core.Build(release.version, "")
     if home.complete(build.name):
-        say(f"{build.name} is downloaded already")
+        say(ui.check(f"{build.name} is downloaded already", "Downloaded already", build.name))
         return build.name, False
     staged = home.staging()
     try:
@@ -727,8 +804,15 @@ def _rollback(home: Home, state: State, system: System, say: Say, timeout: float
         # The channel goes back with the version: rolling back from a
         # preview to the release before it follows the releases again.
         state.channel = channel_of(previous, state.channel)
+    ui.header(say, "h7 update --rollback", f"{current} \u2192 {previous}")
     core.switch(home, state, previous, system, say, timeout, idle=idle)
-    say(f"rolled back to {previous}; {current} is kept (h7 update --rollback goes back to it)")
+    say(
+        ui.finish(
+            f"rolled back to {previous}; {current} is kept (h7 update --rollback goes back to it)",
+            f"H7 {previous} is back",
+            f"{current} is kept \u00b7 h7 update --rollback goes back to it",
+        )
+    )
     return 0
 
 
@@ -740,6 +824,8 @@ def run(
 ) -> int:
     system = system or System()
     say = say or print
+    if isinstance(say, ui.Output):
+        ask = settled(say, ask or ask_terminal)
     command, rest = (argv[0], argv[1:]) if argv else ("help", [])
     try:
         if command == "install":
@@ -749,7 +835,13 @@ def run(
                 return update(rest, system, say)
             except KeyboardInterrupt:
                 # Ctrl+C, most often while it waits for idle threads.
-                say("stopped: nothing was switched, H7 stays on the old version")
+                say(
+                    ui.failed(
+                        "stopped: nothing was switched, H7 stays on the old version",
+                        "Stopped",
+                        "Nothing was switched: H7 stays on the old version.",
+                    )
+                )
                 return 130
         if command == "install-archive":
             return install_archive(rest, system, say, ask or ask_terminal)
@@ -775,4 +867,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
         except (AttributeError, ValueError):
             pass
-    return run(sys.argv[1:] if argv is None else argv, say=lambda line: print(line, flush=True))
+    out = ui.Output()
+    code = 1
+    try:
+        code = run(sys.argv[1:] if argv is None else argv, say=out)
+        return code
+    finally:
+        out.close(ok=code == 0)

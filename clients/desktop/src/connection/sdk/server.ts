@@ -281,8 +281,7 @@ export class SdkServer implements ServerLink {
         return {}
       }
       case "session.send":
-        if (r.send_id) this.sent.set(r.session_id, [...(this.sent.get(r.session_id) ?? []), { text: r.text, sendId: r.send_id }])
-        return p.send({ thread: r.session_id, text: r.text, attachments: r.attachments ?? [], ...(r.send_id ? { sendId: r.send_id } : {}), ...(r.steer ? { steer: true } : {}) })
+        return this.send(r)
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
@@ -416,6 +415,21 @@ export class SdkServer implements ServerLink {
       if (thread && address !== thread) threads.add(thread)
     }
     for (const thread of threads) this.threadChanged(thread)
+  }
+
+  /** Sends a message. Its id waits for its user row; a send that failed has none coming, so a later one with the same words must not get its id. */
+  private async send(r: Extract<Request, { type: "session.send" }>): Promise<Results["session.send"]> {
+    const { session_id: thread, text, send_id: sendId } = r
+    const mine = sendId ? { text, sendId } : undefined
+    if (mine) this.sent.set(thread, [...(this.sent.get(thread) ?? []), mine])
+    try {
+      return await this.ports.send({ thread, text, attachments: r.attachments ?? [], ...(sendId ? { sendId } : {}), ...(r.steer ? { steer: true } : {}) })
+    } catch (e) {
+      const left = (this.sent.get(thread) ?? []).filter((s) => s !== mine)
+      if (left.length > 0) this.sent.set(thread, left)
+      else this.sent.delete(thread)
+      throw e
+    }
   }
 
   /** A user row of a send of this window's carries the send's id: the page then drops its dimmed copy. */

@@ -69,6 +69,19 @@ impl Catalog {
         self.config.iter().find(|o| o["category"] == "model")
     }
 
+    /// The id of the agent's config option of `category` (`model`,
+    /// `mode`), if it sent one: H7 sets the session's model or mode
+    /// through it (`session/set_config_option`), as config options replace
+    /// the older `session/set_model` and `session/set_mode`.
+    pub(crate) fn config_id(&self, category: &str) -> Option<String> {
+        self.config
+            .iter()
+            .find(|o| o["category"] == category)
+            .and_then(|o| o["id"].as_str())
+            .filter(|id| !id.is_empty())
+            .map(String::from)
+    }
+
     /// The session's current model, when the agent says.
     fn current_model(&self) -> Option<String> {
         let current = match self.model_option() {
@@ -94,7 +107,15 @@ impl Catalog {
         let mut notices = Vec::new();
         for option in self.config.iter().filter(|o| o["category"] != "model") {
             match config_option(option) {
-                Some(kept) => options.push(kept),
+                Some(mut kept) => {
+                    // The mode option is H7's `mode` whatever the agent
+                    // calls it: a pick of it goes through `set_mode`,
+                    // which sets the agent's option (`config_id`).
+                    if option["category"] == "mode" {
+                        kept.0.id = "mode".into();
+                    }
+                    options.push(kept);
+                }
                 None => notices.push(
                     EventBody::warn(
                         codes::UNSUPPORTED,
