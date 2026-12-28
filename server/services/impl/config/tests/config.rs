@@ -126,7 +126,7 @@ async fn origins_name_the_layer_that_set_each_key() {
         ),
         (512, 7, 64, 8, 9, 2, 20, 3, 4)
     );
-    assert_eq!(l.process_pool, 1, "the process pool switch is reported too");
+    assert_eq!(l.process_pool, Some(1), "the process pool switch is reported too");
     let i = r.isolation.unwrap();
     assert_eq!(
         (i.default.as_str(), i.swarm_workers.as_str(), i.max.as_str()),

@@ -9,7 +9,7 @@ doc = "H7's effective configuration and plugin settings."
 
 [types.LimitsInfo]
 doc = "The effective [limits]."
-fields = { hot_memory_mb = { n = 1, type = "u64" }, warm_threads = { n = 2, type = "u32" }, mailbox = { n = 3, type = "u32" }, helper_queue = { n = 4, type = "u32" }, helper_timeout_s = { n = 5, type = "u32" }, plugin_agents = { n = 6, type = "u32" }, sync_window_ms = { n = 7, type = "u32" }, log_size_mb = { n = 8, type = "u32" }, log_files = { n = 9, type = "u32" }, process_pool = { n = 10, type = "u32" } }
+fields = { hot_memory_mb = { n = 1, type = "u64" }, warm_threads = { n = 2, type = "u32" }, mailbox = { n = 3, type = "u32" }, helper_queue = { n = 4, type = "u32" }, helper_timeout_s = { n = 5, type = "u32" }, plugin_agents = { n = 6, type = "u32" }, sync_window_ms = { n = 7, type = "u32" }, log_size_mb = { n = 8, type = "u32" }, log_files = { n = 9, type = "u32" }, process_pool = { n = 10, type = "u32?" } }
 
 [types.IsolationInfo]
 doc = "The effective [isolation], as I0 to I4."
