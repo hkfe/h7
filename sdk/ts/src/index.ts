@@ -89,3 +89,5 @@ export {
 export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget, PICK_OPTIONS, pickTargetFor } from "./client/pick.js"
 // Prompts as Options, and answering them (client parity design section 3).
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
+// Plugin panels (spec 9.6): decoded Panel nodes, a form's own Options, and a button's command.
+export { type PanelElementView, type PanelItemView, panelFormOptions, panelOf, panels, type PanelTone, type PanelView, pressPanelButton } from "./client/panel.js"
