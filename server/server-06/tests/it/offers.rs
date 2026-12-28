@@ -4,7 +4,7 @@
 //! with no prompt, what it offers goes to the catalog, and it is stopped.
 //! Fake engines only: no test starts a backend CLI.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::sync::Arc;

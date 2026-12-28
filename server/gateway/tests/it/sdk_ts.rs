@@ -4,7 +4,7 @@
 //! (`H7_SDK_BUN`); by hand, run `sdk/ts/scripts/e2e.sh`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod gateway_support;
+use crate::gateway_support;
 
 use std::process::Stdio;
 use std::sync::Arc;

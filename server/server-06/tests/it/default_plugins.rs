@@ -6,7 +6,7 @@
 //! [`HELD`]. Porting a default to 0.6 removes its row; a default that stops
 //! fitting fails here until it is ported back or listed.
 
-mod support;
+use crate::support;
 
 use h7_kernel::Address;
 use h7_server_06::defaults::{EMBEDDED, held_why};

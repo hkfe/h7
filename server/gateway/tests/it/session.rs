@@ -4,7 +4,7 @@
 //! test runs on tokio's paused clock: sessions, rate limits and the desk
 //! all keep tokio time, so waits advance only when everything is idle.
 
-mod warden_support;
+use crate::warden_support;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

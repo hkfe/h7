@@ -4,8 +4,7 @@
 //! values saved in `<home>/plugins/<name>/settings.toml`, and a save
 //! reaching the running plugin.
 
-mod registry;
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
