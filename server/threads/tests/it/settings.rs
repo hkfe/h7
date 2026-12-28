@@ -20,7 +20,7 @@ use h7_threads::msg::{Say, ThreadMsg, ThreadReply};
 use h7_threads::signals::TierEvent;
 use h7_threads::state::ThreadState;
 use prost::Message;
-use support::{Rig, a, create, rig};
+use support::{Rig, a, create, create_with, rig};
 
 pub(crate) fn call(method: &str, args: Vec<u8>) -> Body {
     Body::wire(
@@ -179,6 +179,63 @@ async fn an_effort_taken_at_launch_restarts_the_session_before_the_next_message(
         (Some("s-1"), Some("high"))
     );
     assert_eq!(r.host.seen.inputs.lock().unwrap().clone(), ["one", "two"]);
+}
+
+/// The conversation's notices (`thread.notice`), oldest first.
+pub(crate) async fn notices(r: &Rig, t: &Address) -> Vec<String> {
+    let got = r
+        .store
+        .logs()
+        .catch_up(t, 0, h7_kernel::genesis_hash(t), 10_000)
+        .await
+        .unwrap();
+    let h7_store::catchup::CatchUp::Entries { entries, .. } = got else {
+        panic!("entries")
+    };
+    entries
+        .iter()
+        .filter(|e| e.entry.kind == stored::NOTICE)
+        .map(|e| {
+            pb::thread::NoticeEvent::decode(e.entry.payload.as_ref())
+                .unwrap()
+                .text
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_restart_for_a_setting_is_told() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/30");
+    created_on(&mut r, &t, "launch").await;
+    turn(&mut r, &t, "one").await;
+    set(&mut r, &t, "effort", "high").await.unwrap();
+    turn(&mut r, &t, "two").await;
+    assert_eq!(
+        notices(&r, &t).await,
+        ["Restarting launch for the new setting…"]
+    );
+}
+
+#[tokio::test]
+async fn a_restart_waits_for_running_agents_and_says_so_once() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/31");
+    let ThreadMsg::Create(mut c) = create_with("x", Some(1), h7_config::Level::I0) else {
+        panic!("a create")
+    };
+    c.backend = "launch".into();
+    r.call(&t, ThreadMsg::Create(c)).await;
+    // The CLI starts a subagent that runs on after the turn.
+    turn(&mut r, &t, "sub").await;
+    set(&mut r, &t, "effort", "high").await.unwrap();
+    turn(&mut r, &t, "two").await;
+    turn(&mut r, &t, "three").await;
+    assert_eq!(r.host.seen.stops.load(Ordering::SeqCst), 0, "no restart");
+    assert_eq!(
+        notices(&r, &t).await,
+        ["The new setting applies to the first message after the running agents finish."]
+    );
 }
 
 #[tokio::test]
