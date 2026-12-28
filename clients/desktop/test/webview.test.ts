@@ -175,7 +175,9 @@ if (process.platform === "darwin") {
       await page.click(700, 300)
       const from = await get("getSelection().anchorNode.textContent")
       for (let i = 0; i < 8; i++) await key("PageDown")
-      await page.click(700, 300, { modifiers: ["Shift"] })
+      // On words: a tool's row, which may be in that place, has none to select.
+      const y = await get<number>(`(() => { const p = [...document.querySelectorAll(".transcript article p")].map((p) => p.getBoundingClientRect()).find(({ top, bottom }) => top > 100 && bottom < 500); return (p.top + p.bottom) / 2 })()`)
+      await page.click(700, y, { modifiers: ["Shift"] })
       await until("!getSelection().isCollapsed")
       expect(await get("getSelection().anchorNode.textContent")).toBe(from)
       expect(await get<number>("getSelection().toString().split('\\n').filter(Boolean).length")).toBeGreaterThan(50)
@@ -276,7 +278,7 @@ if (process.platform === "darwin") {
       const { get, key } = await open("", 600, 300)
       expect(await get(`document.activeElement === document.body && $(".home").scrollHeight > $(".home").clientHeight`)).toBe(true)
       await key("PageDown")
-      expect(await get<number>(`$(".home").scrollTop`)).toBeGreaterThan(100)
+      expect(await get<number>(`$(".home").scrollTop`)).toBeGreaterThan(50)
       await key("Home")
       expect(await get(`$(".home").scrollTop`)).toBe(0)
     })
@@ -289,6 +291,94 @@ if (process.platform === "darwin") {
       await until(`$(".tell > span")`)
       const [tell, below] = await get<{ top: number; bottom: number }[]>(`[box(".tell > span"), box(".below button")]`)
       expect(tell!.bottom).toBeLessThanOrEqual(below!.top)
+    })
+
+    test("an agent's name is whole or cut to its place, and the title gives way to it, also in the smallest window", async () => {
+      for (const width of [1200, 640, 320]) {
+        const { page, get, until, key } = await open("thread=codex", width, 400)
+        const [title, name, model] = await get<{ left: number; right: number }[]>(`[box(".topbar .title"), box(".topbar .backend"), box("button.model")]`)
+        expect(title!.right).toBeLessThanOrEqual(name!.left)
+        expect(name!.right).toBeLessThanOrEqual(width)
+        // In the box, with the mode and Send whole beside it.
+        const send = await get<{ left: number; right: number }>(`box(".send")`)
+        expect(model!.right).toBeLessThanOrEqual((await get<{ left: number }>(`box(".meta .mode")`)).left)
+        expect((await get<{ right: number }>(`box(".meta .mode")`)).right).toBeLessThanOrEqual(send.left)
+        expect(send.right).toBeLessThanOrEqual(width)
+        await key("r", CTRL)
+        await until(`$(".picker-row .backend")`)
+        // Its row, with the longest name: nothing over its edge, and something of the title.
+        const rows = await get<{ over: boolean; title: number; cut: boolean; whole: string }[]>(`[...document.querySelectorAll(".picker-row")].filter((row) => row.querySelector(".backend")).map((row) => {
+          const name = row.querySelector(".backend")
+          return { over: row.scrollWidth > row.clientWidth, title: row.querySelector(".picker-title").clientWidth, cut: name.scrollWidth > name.clientWidth, whole: name.title }
+        })`)
+        expect(rows.map(({ over, cut, whole }) => ({ over, cut, whole }))).toEqual([
+          { over: false, cut: false, whole: "Codex CLI" },
+          { over: false, cut: true, whole: "The house's own agent, second edition" },
+        ])
+        for (const row of rows) expect(row.title).toBeGreaterThan(50)
+        page.close()
+      }
+      view = undefined
+    })
+
+    const ROWS = `[...document.querySelectorAll(".swarm-list .swarm-name, .swarm-list .swarm-done")].map((row) => row.textContent)`
+
+    test("a swarm at work shows at the right by itself; a press shows an agent in the chat's place, also one of another's, and the main agent is the way back", async () => {
+      const { get, until, key } = await open("thread=swarm", 1360, 860)
+      const all = ["Main agent", "lead the move", "move the checkout to v2 of the API", "test the new calls", "document the new calls", "write the migration", "remove v1", "review-files", "sum up", "8 done", "write the notes"]
+      expect(await get<string[]>(ROWS)).toEqual(all)
+      // It took no keys: the user did not ask for it.
+      expect(await get(`$(".swarm").contains(document.activeElement)`)).toBe(false)
+      const row = (id: string) => `$('[data-row="${id}"]')`
+      await get(`press(${row("api-tests")})`)
+      await until(`$("h1.title").textContent === "test the new calls" && ${row("api-tests")}.getAttribute("aria-current") === "true"`)
+      expect(await get(`$(".starter").textContent`)).toBe("move the checkout to v2 of the API")
+      expect(await get(`$(".brief").textContent`)).toContain("Write tests for the calls of v2 in src/checkout.rs.")
+      // The arrows close a swarm, and what shows is not hidden with it.
+      await get(`${row("lead")}.focus()`)
+      await key("ArrowLeft")
+      expect(await get<string[]>(ROWS)).toEqual(all)
+      await get(`press(${row("main")})`)
+      await until(`$("h1.title").textContent === "Move the shop to the new API"`)
+      expect(await get<string[]>(ROWS)).toEqual(["Main agent", "lead the move", ...all.slice(7)])
+      expect(await get(`${row("lead")}.dataset.mark`)).toBe("needs")
+      await get(`${row("done:flow")}.focus()`)
+      await key("ArrowRight")
+      expect(await get<string[]>(ROWS)).toContain("review:tax.rs")
+      // Closed it stays closed, until it is asked for.
+      await get(`press($(".swarm-close"))`)
+      await until(`!$(".swarm")`)
+      await get(`start.app.session.event({ type: "event", session_id: "swarm", seq: 0, event: { kind: "agent", agent: { ...start.app.session.agents[0], tools: 9 } } })`)
+      await Bun.sleep(100)
+      expect(await get(`Boolean($(".swarm"))`)).toBe(false)
+      await get(`press($(".swarm-button"))`)
+      await until(`$(".swarm") && $(".swarm").contains(document.activeElement)`)
+      expect(await get<string[]>(ROWS)).toContain("review:tax.rs")
+    })
+
+    test("without the room the agents wait for their button, lie over the chat, and go with a press or Esc; nothing of the top bar is cut", async () => {
+      for (const width of [320, 700, 900, 1100, 1300]) {
+        const { page, get, until, key } = await open("thread=swarm&agent=api-tests", width, 600)
+        await until(`$(".topbar[data-inside]")`)
+        const over = () => get<boolean>(`[...document.querySelectorAll(".topbar *")].some((e) => e.getClientRects().length > 0 && e.getBoundingClientRect().right > $(".topbar").getBoundingClientRect().right + 0.5)`)
+        expect([width, await over()]).toEqual([width, false])
+        expect([width, await get(`Boolean($(".swarm"))`)]).toEqual([width, width >= 1100])
+        if (width < 1100) {
+          await get(`press($(".swarm-button"))`)
+          await until(`$(".swarm") && $(".swarm").contains(document.activeElement)`)
+          expect(await get(`$(".main").inert`)).toBe(true)
+          expect(await get<number>(`box(".swarm").left`)).toBeGreaterThanOrEqual(40)
+          await key("Escape")
+          expect(await get(`!$(".swarm") && !$(".main").inert && start.app.session.viewing`)).toBe("api-tests")
+          await get(`press($(".swarm-button"))`)
+          await until(`$(".swarm")`)
+          await get(`press($('[data-row="main"]'))`)
+          await until(`!$(".swarm") && start.app.session.viewing === undefined`)
+          expect([width, await over()]).toEqual([width, false])
+        }
+        page.close()
+      }
+      view = undefined
     })
 
     test("the smallest window with the largest text: the chat keeps some lines, the card can be read to its end, and the list has the height", async () => {

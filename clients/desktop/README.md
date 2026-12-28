@@ -58,6 +58,15 @@ thread says so. A second app started is a second window on the same server.
 
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
+A thread or chat on another coding agent than Claude Code has that agent's
+name beside its title.
+
+While a thread's subagents work, a sidebar on the right lists them, each under
+the one that started it, with what it does and how it went; the agents of a
+workflow are there too. A press shows one's page in the chat's place, and
+"Main agent" is the way back. Many finished ones fold into one line. In a
+window narrower than 1,100 pixels it opens over the chat, with the button
+"Agents" in the top bar, which also brings it back once it was closed.
 
 | Key | What it does |
 | --- | --- |
@@ -72,6 +81,7 @@ them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 | `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
 | `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
 | `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
 | `ctrl+c` | copy what is selected |
 | `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |
@@ -109,8 +119,8 @@ untrusted.
 ## Writing
 
 **A new thread** starts with its first message, written on the home screen, in
-the folder named there. A click on the name offers the known folders and the
-system's folder picker. `New thread` and `/clear` go to the home screen; the
+the folder named under the box. A click on the name offers the known folders
+and the system's folder picker, until that message; then the folder stays. `New thread` and `/clear` go to the home screen; the
 TUI makes the thread at once. If the user's own `config.toml` starts threads in
 bypass mode, the page says so and sends the first message only on a second
 `enter`; the core does not hold it back.
@@ -157,8 +167,9 @@ are in no box, the 20 newest stay. An edit of a queued message is not kept.
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
 
-The model's button in the top bar opens the models plugin's own list, first
-the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). The
+The model's button in the box opens the models plugin's own list, first the
+models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). Only a
+thread has models to list, so on the home screen it starts the thread first. The
 button runs `/model`, and so does `/model` alone in the text box. The other
 views of H7's own plugins that show here are in `src/state/surfaces.ts`. Any
 other float, split or screen is closed as it comes, and the window says to open
@@ -474,6 +485,33 @@ working stop then; what they did so far is kept.
 
 `~/.h7`, with the settings the terminal's `h7` uses too, always stays. On
 Windows, tick *Delete the application data* to remove the window's own data.
+
+### Try a branch on a Mac
+
+The app of a branch, built on your own Mac without waiting for CI. It needs
+Rust (rustup), Node.js and `xcode-select --install`:
+
+```
+git clone --branch desktop/agents-sidebar https://github.com/hkfe/h7 h7-desktop
+cd h7-desktop/clients/desktop
+npm ci
+npm run package
+open src-tauri/target/installers/*.dmg
+```
+
+Drag H7 to Applications. An installed H7 has a server of its own, which the
+app would use, without what the branch changed in `server/`. This opens the
+app with the server that came with it, in a home of its own beside `~/.h7`:
+
+```
+open -n --env H7_SERVER=/Applications/H7.app/Contents/MacOS/h7-server \
+  --env H7_HOME="$HOME/.h7-desktop-try" /Applications/H7.app
+```
+
+Claude Code's own chats show there too. For a newer state of the branch:
+`git pull`, then again from `npm ci`. Stop the old server before you open the
+new app: "h7-server" in Activity Monitor, the one whose open files are in
+`~/.h7-desktop-try`.
 
 ### Build them
 
