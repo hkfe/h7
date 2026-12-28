@@ -6,7 +6,7 @@
 //! the install prompt's words. Yes is recorded in `lock.json` as an
 //! install consent is (and `plugins.read_only` takes it back); no is
 //! recorded as a refusal, so it does not ask again until the plugin is
-//! reset (removed and put back with `h7 plugin reset-defaults`).
+//! reset: `plugins.read_only` clears its consents and refusals alike.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};

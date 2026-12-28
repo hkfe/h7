@@ -205,9 +205,9 @@ next = "check the name and your connection, then try again"
 fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
 
 [errors.consent_needed]
-doc = "A plugin made a call it needs the person's permission for (running commands, git remotes) and does not have it. A default plugin asks the first time; a no holds until the plugin is reset."
+doc = "A plugin made a call it needs the person's permission for (running commands, git remotes) and does not have it. A default plugin asks the first time; a no holds until plugins.read_only resets what the plugin may do."
 message = "{name} needs your permission for {call}"
-next = "reinstall the plugin and allow it, or run `h7 plugin reset-defaults` for a default plugin"
+next = "install the plugin again and allow it; a default plugin asks again after plugins.read_only"
 fields = { name = { n = 1, type = "string" }, call = { n = 2, type = "string" } }
 
 [errors.plugin_declined]

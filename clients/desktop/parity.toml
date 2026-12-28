@@ -201,7 +201,7 @@
 "event:tree.notice" = "gap: not triaged yet"
 "event:tree.notice_cleared" = "gap: not triaged yet"
 "event:tree.prompt_closed" = "gap: not triaged yet"
-"event:tree.prompt_open" = "gap: not triaged yet"
+"event:tree.prompt_open" = "gap: server prompts (a plugin's install consent, a default plugin's first-use consent) are not shown"
 "event:usage.plugin_called" = "gap: not triaged yet"
 "node:catalog.Catalog" = "gap: not triaged yet"
 "node:catalog.Model" = "gap: not triaged yet"
