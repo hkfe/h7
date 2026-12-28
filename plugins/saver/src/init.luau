@@ -3,7 +3,9 @@
 -- client when the person has been idle a while (a screen mount with
 -- Show = "idle", spec 9.6) and gone at their next key. Two generations a
 -- second; every 120 it starts again from a new seed. Live cells are
--- brighter towards the middle row.
+-- brighter towards the middle row. Under it the caption twinkles, after
+-- 0.5's sparkle star (the `twinkle` motion preset; a client set to reduced
+-- motion holds it still).
 --
 -- Turn it off with /plugin, or `plugins.disabled = ["saver"]`.
 
@@ -46,7 +48,7 @@ UI:Mount({
 		return UI.Stack({
 			Children = {
 				UI.Grid({ Cells = Life.grid(life), Legend = LEGEND, Pixels = true }),
-				UI.Text({ Text = "any key goes back", Tone = "dim" }),
+				UI.Text({ Text = "h7 · any key goes back", Tone = "dim", Motion = "twinkle" }),
 			},
 		})
 	end,
