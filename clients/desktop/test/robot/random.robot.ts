@@ -87,7 +87,7 @@ for (const seed of seeds) {
           await app.sees("h7-server")
         } else if (dice < 0.975) {
           steps.push("the server is stopped")
-          await world.stopServer()
+          await world.restartServer()
         } else {
           steps.push("waits")
           await Bun.sleep(1100)

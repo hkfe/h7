@@ -8,13 +8,17 @@ name: Nightly deep
 #
 #   asan     one 0.6 crate a night under ASan + LSan              60 min
 #   tsan     the same crate under TSan                             60 min
-#   models   every crate with cfg(loom) or cfg(shuttle) deps      60 min
+#   models   every crate with cfg(h7_loom) or cfg(shuttle) deps   60 min
 #   mutants  one shard of one 0.6 crate a night                   150 min
 #   bench    every crate with benches/, vs bench/baselines         60 min
 #
 # A red suite opens or updates the issue "Nightly red: <suite>" (labels
 # `nightly` and `nightly:<suite>`); its next green run closes it, a
-# skipped run never does (nightly_issue.py). An open `nightly` issue
+# skipped run never does (nightly_issue.py). Only scheduled and manual
+# runs (or a workflow_call from one) on the default branch or core-0.6
+# touch issues, and a cancelled run touches none: its suites did not
+# fail, they were stopped. A suite that runs out of its own time slice
+# while the run goes on is still red. An open `nightly` issue
 # blocks the next release. The rotating suites pass the crate as the
 # slice (`asan/h7-wire`, issue "Nightly red: asan h7-wire"), so only a
 # green run on the same crate closes the issue of a red one.
@@ -152,7 +156,7 @@ jobs:
           print((night + (n // 2 if n > 1 else 0)) // n)
           PY
           )"
-            echo "models=$(jq -c '[(.loom[] | {cfg: "loom", package}), (.shuttle[] | {cfg: "shuttle", package})]' <<< "$plan")"
+            echo "models=$(jq -c '.model_cfgs as $c | [(.loom[] | {model: "loom", cfg: $c.loom, package}), (.shuttle[] | {model: "shuttle", cfg: $c.shuttle, package})]' <<< "$plan")"
           } >> "$GITHUB_OUTPUT"
 
   asan:
@@ -257,40 +261,40 @@ jobs:
         with:
           cache-key: nightly-models
           save-if: ${{ github.event_name != 'pull_request' }}
-      # The model tests of each crate, with its model cfg on: they only
-      # build then. Only tests whose path names the model (`loom_tests::`,
-      # `shuttle_...`) run, because under the cfg the crate's sync types are
-      # the model's, and a plain threaded test panics outside a model. A
-      # crate where no model test ran is red. Release, so the models
-      # explore enough schedules in the slice.
+      # The model tests of each crate, with its model cfg on (`h7_loom` for
+      # loom, `shuttle`): they only build then. Only tests whose path names
+      # the model (`loom_tests::`, `shuttle_...`) run, because under the
+      # cfg the crate's sync types are the model's, and a plain threaded
+      # test panics outside a model. A crate where no model test ran is
+      # red. Release, so the models explore enough schedules in the slice.
       - name: Concurrency models
         run: |
           set -euo pipefail
           if [ "$(jq length <<< "$MODELS")" -eq 0 ]; then
-            echo "No crate has cfg(loom) or cfg(shuttle) dependencies." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "No crate has cfg(h7_loom) or cfg(shuttle) dependencies." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           failed=()
           echo "| Crate | Model | Result |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          while read -r cfg package; do
+          while read -r model cfg package; do
             echo "::group::$package with --cfg $cfg"
-            log="$RUNNER_TEMP/models-$package-$cfg.log"
-            if RUSTFLAGS="--cfg $cfg" cargo test --locked --release -p "$package" -- "$cfg" 2>&1 | tee "$log"; then
-              ran=$(grep -Ec "^test .*${cfg}.* \.\.\. ok$" "$log" || true)
+            log="$RUNNER_TEMP/models-$package-$model.log"
+            if RUSTFLAGS="--cfg $cfg" cargo test --locked --release -p "$package" -- "$model" 2>&1 | tee "$log"; then
+              ran=$(grep -Ec "^test .*${model}.* \.\.\. ok$" "$log" || true)
               if [ "$ran" -gt 0 ]; then
                 result="pass ($ran tests)"
               else
-                result="FAIL (no test path names $cfg)"
-                failed+=("$package ($cfg)")
+                result="FAIL (no test path names $model)"
+                failed+=("$package ($model)")
               fi
             else
               result=FAIL
-              failed+=("$package ($cfg)")
+              failed+=("$package ($model)")
             fi
             echo "::endgroup::"
-            echo "| $package | $cfg | $result |" >> "$GITHUB_STEP_SUMMARY"
-          done < <(jq -r '.[] | "\(.cfg) \(.package)"' <<< "$MODELS")
+            echo "| $package | $model | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.[] | "\(.model) \(.cfg) \(.package)"' <<< "$MODELS")
           if [ "${#failed[@]}" -ne 0 ]; then
             echo "::error::models failed: ${failed[*]}"
             exit 1
@@ -489,9 +493,12 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # A cancelled run (a newer push to the same pull request, or a human)
+  # reports nothing: its suites were stopped, not red. A suite that runs
+  # out of its own slice does not cancel the run, so it still reports.
   report:
     needs: [plan, asan, tsan, models, mutants, bench]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -524,7 +531,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          # Only a scheduled or manual run touches issues. Any other event
+          # (a pull request, whatever its head branch) is passed as a
+          # branch name no real branch has, so nothing changes.
+          BRANCH: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref_name || format('({0} event)', github.event_name) }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           CRATE: ${{ needs.plan.outputs.crate || 'none' }}
           MCRATE: ${{ needs.plan.outputs.mutants || 'none' }}
@@ -550,14 +560,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          # Only a scheduled or manual run touches issues. Any other event
+          # (a pull request, whatever its head branch) is passed as a
+          # branch name no real branch has, so nothing changes.
+          BRANCH: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref_name || format('({0} event)', github.event_name) }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MCRATE: ${{ needs.plan.outputs.mutants }}
           MISSED: ${{ needs.mutants.outputs.missed }}
         run: |
           set -euo pipefail
           if [ "$BRANCH" != "$DEFAULT_BRANCH" ] && [ "$BRANCH" != core-0.6 ]; then
-            echo "$BRANCH is not $DEFAULT_BRANCH or core-0.6: no issue changes."
+            echo "$BRANCH is not a scheduled or manual run on $DEFAULT_BRANCH or core-0.6: no issue changes."
             exit 0
           fi
           title="Mutants missed: $MCRATE"
