@@ -972,8 +972,8 @@ declare extern type Input with
 	--- come. A key H7 reserves is never given to a plugin,
 	--- whatever its tier. In every mode those are
 	--- ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v,
-	--- ctrl+w and ctrl+up/down/home/end; outside the plugin's own surface
-	--- also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
+	--- alt+m, alt+e, alt+p, alt+s, ctrl+w and ctrl+up/down/home/end;
+	--- outside the plugin's own surface also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
 	--- home, end, pageup, pagedown, backspace, delete and every plain
 	--- character ("j", "?"). That key is dropped from the binding (its
 	--- Binding.Keys leaves it out), its Conflicts lists "h7",
@@ -3130,10 +3130,10 @@ declare extern type Backends with
 	--- A short label for a model id ("claude-opus-5-5[1m]" -> "opus 5.5").
 	--- @since 2.0
 	function ModelLabel(self, backend: string, model: string): string
-	--- How much of its plan a backend has used, without a thread on it. Codex
-	--- is asked now, which can take a few seconds; for another backend, and
-	--- one that is off, it is what one of its threads last reported. nil if
-	--- nothing is known. It fails with h7/unavailable, saying why, when the
+	--- How much of its plan a backend has used, without a thread on it. Claude
+	--- Code and Codex are asked now, which can take a few seconds; for another
+	--- backend, and one that is off, it is what one of its threads last
+	--- reported. nil if nothing is known. It fails with h7/unavailable, saying why, when the
 	--- backend gives no answer (signed out, an older CLI, too slow).
 	--- @since 2.1
 	function Usage(self, id: string): Future<UsageLimits?>

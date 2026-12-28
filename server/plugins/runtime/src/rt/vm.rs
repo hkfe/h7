@@ -338,6 +338,14 @@ impl Vm {
         let started = Instant::now();
         let out = self.enter(entry, true, f);
         self.record(entry, name, host, started);
+        crate::entry_tap::emit(
+            &self.name,
+            entry.label(),
+            name,
+            host,
+            started.elapsed(),
+            &out,
+        );
         out
     }
 
@@ -470,7 +478,6 @@ impl Vm {
     /// export call. The task sets it when a slice fails; a call entry
     /// that then ends with a plain error gives a [`Fault::CallError`].
     /// Overruns, out-of-memory and panics still count.
-    #[allow(dead_code, reason = "used by exports, Plan 10 Task 11")]
     pub(crate) fn excuse(lua: &Lua) -> Option<Rc<Cell<bool>>> {
         lua.app_data_ref::<CallMark>()
             .map(|mark| Rc::clone(&mark.0))

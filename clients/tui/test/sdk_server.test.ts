@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
+import { create, toBinary } from "@bufbuild/protobuf"
 import { H7Error } from "@h7/client"
+import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
-import type { EventMessage, SessionsChangedMessage, UiMessage, ViewMessage } from "../src/connection/port"
+import type { ChipsMessage, EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
@@ -28,17 +30,15 @@ async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Po
   closers.push(() => server.close())
   const events: EventMessage[] = []
   const ui: UiMessage[] = []
-  const views: ViewMessage[] = []
   const sessions: SessionsChangedMessage[] = []
   server.onEvent((m) => events.push(m))
   server.onUi((m) => ui.push(m))
-  server.onView?.((m) => views.push(m))
   server.onSessions?.((m) => sessions.push(m))
-  return { gw, client, server, ports, calls, events, ui, views, sessions }
+  return { gw, client, server, ports, calls, events, ui, sessions }
 }
 
 test("the window subscribes where its nodes live", () => {
-  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**"])
+  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"])
 })
 
 test("threadOf finds the thread an address is under", () => {
@@ -102,31 +102,22 @@ test("a prompt is a pick; ui.reply answers it with the chosen choice; then it is
   await waitFor(() => ui.some((m) => m.piece.kind === "answered"), "the answered piece")
 })
 
-test("notices, views and live deltas", async () => {
-  const { gw, ports, ui, views, events } = await setup()
+test("notices and live deltas", async () => {
+  const { gw, ports, ui, events } = await setup()
   gw.set(`${T1}/notice/n1`, "Notice", "level", "warn", T1)
   gw.set(`${T1}/notice/n1`, "Notice", "message", "disk almost full", T1)
   await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
   const notice = ui.find((m) => m.piece.kind === "notice")!.piece
   expect(notice).toMatchObject({ kind: "notice", level: "warn" })
-  const v = `${T1}/view/side`
-  gw.set(v, "View", "body", { surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "hi" } } }, T1)
-  await waitFor(() => views.some((m) => m.type === "view.mount"), "the mount")
-  expect(views[0]).toMatchObject({ type: "view.mount", view: v, surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "hi" } } })
-  gw.remove(v, "View")
-  await waitFor(() => views.some((m) => m.type === "view.unmount"), "the unmount")
   ports.delta({ thread: T1, kind: "text", text: "par" })
   expect(events.at(-1)).toEqual({ type: "event", session_id: T1, seq: 0, event: { kind: "text_delta", text: "par" } })
 })
 
-test("nodes outside thread/** reach the window: other clients, plugin views, node notices", async () => {
-  const { gw, server, ui, views, sessions } = await setup()
+test("nodes outside thread/** reach the window: other clients and node notices", async () => {
+  const { gw, server, ui, sessions } = await setup()
   gw.set(T1, "Thread", "title", "one", T1)
   await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.title === "one")), "the thread")
   gw.set("h7://you/laptop/client/desk-2", "Presence", "focus", T1)
-  const v = "h7://you/laptop/plugin/todo/view/side"
-  gw.set(v, "View", "body", { surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "todo" } } })
-  await waitFor(() => views.some((m) => m.type === "view.mount" && m.view === v), "the plugin view")
   gw.set("h7://you/laptop/notice/n9", "Notice", "code", "h7/plugin_error")
   gw.set("h7://you/laptop/notice/n9", "Notice", "message", "manager stopped")
   await waitFor(() => ui.some((m) => m.piece.kind === "notice" && m.ui_id === "h7://you/laptop/notice/n9"), "the node notice")
@@ -135,6 +126,30 @@ test("nodes outside thread/** reach the window: other clients, plugin views, nod
   // desk-2's Presence (client/desk-2) counts; this window has not opened T1.
   const all = await server.request({ type: "sessions.list" })
   expect(all.sessions[0]!.attached_clients).toBe(1)
+})
+
+test("a limits keeper's notice reaches the window in the server's words, with no thread", async () => {
+  const { gw, ui } = await setup()
+  const at = "h7://you/laptop/limits/main/notice/r1"
+  gw.set(at, "Notice", "code", "h7/rule_invalid")
+  gw.set(at, "Notice", "message", "an approval rule does not parse")
+  await waitFor(() => ui.some((m) => m.ui_id === at), "the limits notice")
+  const told = ui.find((m) => m.ui_id === at)!
+  expect(told.session_id).toBeUndefined()
+  expect(told.piece).toMatchObject({ kind: "notice", text: "an approval rule does not parse [h7/rule_invalid]" })
+})
+
+test("a Notice node the server removes is answered, under its thread", async () => {
+  const { gw, ui } = await setup()
+  const at = `${T1}/notice/n1`
+  gw.set(at, "Notice", "message", "disk almost full", T1)
+  await waitFor(() => ui.some((m) => m.ui_id === at), "the notice")
+  gw.remove(at, "Notice", T1)
+  await waitFor(() => ui.some((m) => m.ui_id === at && m.piece.kind === "answered"), "the notice resolved")
+  expect(ui.filter((m) => m.ui_id === at).map((m) => [m.piece.kind, m.session_id])).toEqual([
+    ["notice", T1],
+    ["answered", T1],
+  ])
 })
 
 test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed at 0", async () => {
@@ -151,6 +166,25 @@ test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed 
   // Back from 0, the count shows again.
   client.transport.waiting.fire(1)
   expect(waiting().at(-1)!.piece).toMatchObject({ kind: "notice" })
+})
+
+test("what waits on the server's limits is the sum over its Limits nodes, sent when it changes", async () => {
+  const { gw, server } = await setup()
+  const sent: number[] = []
+  server.onLimits((n) => sent.push(n))
+  const waits = () => sent
+  const main = "h7://you/laptop/limits/main"
+  gw.set(main, "Limits", "rate_waiting", 2n)
+  gw.set(main, "Limits", "spawns_waiting", 1n)
+  gw.set(main, "Limits", "helpers_waiting", 1n)
+  await waitFor(() => waits().at(-1) === 4, "4 waiting")
+  // A count that stays the same sends nothing.
+  gw.set(main, "Limits", "hot", 3n)
+  gw.set(main, "Limits", "rate_waiting", 0n)
+  gw.set(main, "Limits", "spawns_waiting", 0n)
+  gw.set(main, "Limits", "helpers_waiting", 0n)
+  await waitFor(() => waits().at(-1) === 0, "none waiting")
+  expect(waits().filter((n, i, all) => i > 0 && n === all[i - 1])).toEqual([])
 })
 
 test("window.state is presence: the focused window's thread, typing, and the last known focus", async () => {
@@ -355,4 +389,142 @@ test("a server.stop that fails leaves the next loss one this window did not ask 
   await gw.drop()
   await waitFor(() => seen.length > 0, "the loss")
   expect(seen[0]).toBe("lost false")
+})
+
+test("a thread opened after its agents ran gets them in its transcript", async () => {
+  const { gw, server } = await setup()
+  gw.set(`${T1}/agent/a1`, "Agent", "name", "explore", T1)
+  gw.set(`${T1}/agent/a1`, "Agent", "status", "running", T1)
+  const opened = await server.request({ type: "session.open", cwd: "/work", session_id: T1 })
+  const agents = opened.transcript.filter((e) => e.kind === "agent")
+  expect(agents).toHaveLength(1)
+  expect(agents[0]).toMatchObject({ kind: "agent", agent: { id: "a1", n: 1, name: "explore", state: "running" } })
+})
+
+test("a built-in command's words show in the thread it ran in; /quit and /help act in the window", async () => {
+  const said: Record<string, { text: string; action: "show" | "quit" | "help" }> = {
+    version: { text: "H7 0.6.0", action: "show" },
+    quit: { text: "", action: "quit" },
+    help: { text: "/help  Keys and commands", action: "help" },
+    silent: { text: "", action: "show" },
+  }
+  const { server, ui } = await setup({
+    ports: (p) => {
+      p.runCommand = async (req) => (said[req.name] ? { handled: true, ...said[req.name] } : { handled: false })
+    },
+  })
+  const run = (name: string) => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args: "" })
+  expect(await run("version")).toEqual({ handled: true })
+  expect(await run("silent")).toEqual({ handled: true })
+  expect(await run("quit")).toEqual({ handled: true })
+  expect(await run("help")).toEqual({ handled: true })
+  expect(await run("nope")).toEqual({ handled: false })
+  expect(ui.map((m) => [m.piece, m.session_id])).toEqual([
+    [{ kind: "notice", text: "H7 0.6.0", level: "info" }, T1],
+    [{ kind: "action", name: "quit" }, T1],
+    [{ kind: "action", name: "help" }, T1],
+  ])
+})
+
+test("/rename, /pin, /unpin and /fork are thread calls, not server commands", async () => {
+  const { server, calls } = await setup()
+  const run = (name: string, args = "") => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args })
+  for (const [name, args] of [["rename", "new name"], ["pin", ""], ["unpin", ""], ["fork", "try b"], ["fork", ""]] as const) {
+    expect(await run(name, args)).toEqual({ handled: true })
+  }
+  expect(calls).toEqual([`rename ${T1} new name`, `pin ${T1} true`, `pin ${T1} false`, `fork ${T1} try b`, `fork ${T1}`])
+})
+
+test("a thread command with no open thread is refused before any call", async () => {
+  const { server, calls } = await setup()
+  const e = await server.request({ type: "command.run", cwd: "/w", name: "pin", args: "" }).catch((x: unknown) => x)
+  expect(e).toBeInstanceOf(ServerError)
+  expect(calls).toEqual([])
+})
+
+test("recent chats show the title and pin their Thread node has now", async () => {
+  const { gw, server, sessions } = await setup({
+    ports: (p) => {
+      p.listChats = async () => [{ id: T1, title: "first words", cwd: "/w", updated_at: 1, pinned: false }]
+    },
+  })
+  gw.set(T1, "Thread", "title", "renamed", T1)
+  gw.set(T1, "Thread", "pinned", true, T1)
+  await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.title === "renamed" && x.pinned)), "the renamed, pinned thread")
+  const { chats } = await server.request({ type: "chats.list", cwd: "/w", scope: "all" })
+  expect(chats.map((c) => [c.title, c.pinned])).toEqual([["renamed", true]])
+})
+
+test("notice.clear clears the newest notice the notices service raised, and only that kind", async () => {
+  const { gw, server, ui, calls } = await setup()
+  const svc = "h7://you/laptop/svc/notices/notice/n1"
+  gw.set(svc, "Notice", "message", "backend crashed")
+  gw.set(`${T1}/notice/n2`, "Notice", "message", "disk almost full", T1)
+  await waitFor(() => ui.filter((m) => m.piece.kind === "notice").length === 2, "both notices")
+  expect(await server.request({ type: "notice.clear" })).toEqual({ cleared: true })
+  expect(calls).toEqual([`clear ${svc}`])
+})
+
+test("notice.clear with no notice the server can clear clears nothing", async () => {
+  const { gw, server, ui, calls } = await setup()
+  gw.set(`${T1}/notice/n2`, "Notice", "message", "disk almost full", T1)
+  await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
+  expect(await server.request({ type: "notice.clear" })).toEqual({ cleared: false })
+  expect(calls).toEqual([])
+})
+
+const queuedMessage = (id: string, rev: bigint, text: string, images = 0) => toBinary(QueuedMessageSchema, create(QueuedMessageSchema, { id, rev, text, images }))
+
+test("Thread.queued is the session's queue; a refused change says whether the message went", async () => {
+  let refuse = false
+  const { gw, server, sessions } = await setup({
+    ports: (p) => {
+      p.queue = async () => {
+        if (refuse) throw new H7Error("h7/thread_queue_changed", "queued message was sent, withdrawn or changed since")
+        return {}
+      }
+    },
+  })
+  gw.set(T1, "Thread", "queue_paused", true, T1)
+  gw.set(T1, "Thread", "queued", [queuedMessage("q1", 2n, "first", 1), queuedMessage("q3", 1n, "second"), new Uint8Array([0xff])], T1)
+  await waitFor(() => (sessions.at(-1)?.sessions[0]?.queued?.length ?? 0) === 2, "the queue")
+  // Paused: each waits for a send now. Bytes that are no QueuedMessage are left out.
+  expect(sessions.at(-1)!.sessions[0]!.queued).toEqual([
+    { id: "q1", rev: 2, text: "first", images: 1, waits: true },
+    { id: "q3", rev: 1, text: "second", waits: true },
+  ])
+  expect(await server.request({ type: "session.queue", session_id: T1, item: "q1", rev: 2, op: { kind: "get" } })).toEqual({ rev: 2, text: "first" })
+  expect(await server.request({ type: "session.queue", session_id: T1, item: "q1", rev: 2, op: { kind: "withdraw" } })).toEqual({})
+  refuse = true
+  // (item, still queued?) -> the App's code
+  const cases = [
+    ["q1", "bad_request"],
+    ["q9", "not_found"],
+  ] as const
+  for (const [item, code] of cases) {
+    const e = await server.request({ type: "session.queue", session_id: T1, item, rev: 1, op: { kind: "edit", text: "x" } }).catch((x) => x)
+    expect((e as ServerError).code).toBe(code)
+  }
+  const gone = await server.request({ type: "session.queue", session_id: T1, item: "q9", rev: 1, op: { kind: "get" } }).catch((x) => x)
+  expect((gone as ServerError).code).toBe("not_found")
+})
+
+test("a thread's Context nodes are its chips, sent again when one goes", async () => {
+  const { gw, server } = await setup()
+  const chips: ChipsMessage[] = []
+  server.onChips((m) => chips.push(m))
+  gw.set(T1, "Thread", "title", "one", T1)
+  gw.set(`${T1}/context/2`, "Context", "title", "git: PR #2", T1)
+  gw.set(`${T1}/context/2`, "Context", "body", "2 failing checks", T1)
+  gw.set(`${T1}/context/10`, "Context", "title", "note", T1)
+  await waitFor(() => chips.at(-1)?.chips.length === 2, "two chips")
+  expect(chips.at(-1)!.session_id).toBe(T1)
+  expect(chips.at(-1)!.chips.map((c) => [c.id, c.title])).toEqual([
+    [2, "git: PR #2"],
+    [10, "note"],
+  ])
+  expect(chips.at(-1)!.chips[0]).toMatchObject({ body: "2 failing checks", kind: "text", plugin: "" })
+  gw.remove(`${T1}/context/2`, "Context", T1)
+  gw.remove(`${T1}/context/10`, "Context", T1)
+  await waitFor(() => chips.at(-1)?.chips.length === 0, "the chips gone")
 })

@@ -29,7 +29,9 @@ H7 uses [Semantic Versioning](https://semver.org). The one place the version
 lives is `[workspace.package] version` in the root `Cargo.toml`. Every crate
 inherits it, the TUI's build reads it (`clients/tui/scripts/build.ts`), and
 `h7 --version` and `h7-server --version` print it. `clients/tui/package.json` and
-`clients/tui/package-lock.json` are kept equal to it, and so are the default plugins
+`clients/tui/package-lock.json` are kept equal to it, and so are the desktop
+app's (`package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and
+`src-tauri/Cargo.lock` in `clients/desktop/`) and the default plugins
 in `plugins/` (`scripts/registry.py bump`, which `release.py
 set-version` runs). Do not edit any of them by hand: the *Prepare release*
 workflow does, and commits them in either source layout.
@@ -52,8 +54,8 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
    `staging`, and run it. From the shell:
    `gh workflow run prepare-release.yml --ref staging -f version=0.2.0 -f from=staging`.
 
-   It computes the version, bumps `Cargo.toml`, `Cargo.lock` and the TUI's
-   package files, moves the `## [Unreleased]` notes in `CHANGELOG.md` into a
+   It computes the version, bumps `Cargo.toml`, `Cargo.lock`, the TUI's
+   package files and the desktop app's, moves the `## [Unreleased]` notes in `CHANGELOG.md` into a
    new `## [X.Y.Z] - date` section together with the PRs merged since the
    last tag, sorted by label ([The changelog](#the-changelog)), commits that
    on `release/vX.Y.Z` and opens the PR **Release vX.Y.Z** into `master`. It also starts the required
@@ -452,7 +454,7 @@ These live in GitHub, not in files, so the workflows cannot set them.
 ## Plugin signing
 
 H7 installs a registry plugin only when its build and the index verify
-against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
+against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.1).
 `tools/sign_plugin.py` makes and uses them; its docstring has the details.
 
 - **The keys, once.** On the maintainer's PC, from a clone of `hkfe/h7`
@@ -505,7 +507,7 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   the same `staging` commit as that run: another packer (a change to
   `pack.rs` or to its compression crate) can give another hash, and
   `countersign` then names the hash it got. Then
-  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/h7-server/src/pkg/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
+  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/plugins/host/src/packages/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
   Open a pull request with `plugins/signatures.toml`; the next run
   publishes the builds. `tools/plugin-keys-setup.ps1 -Countersign
   -H7Server <path>` does all of this for the last good run (`-RunId` for

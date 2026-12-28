@@ -7,25 +7,33 @@
 //! [[client]]
 //! name = "tui-1"        # links as h7://<owner>/<node>/client/tui-1
 //! key = "<64 hex chars>" # the client's ed25519 public key
-//! tools = ["*"]         # or a list; missing or empty means no tools
+//! tools = ["*"]         # or a list; missing or empty means no tools.
+//!                       # "*" leaves out the named-only tools
+//!                       # (h7_identity::NAMED_ONLY_TOOLS: logs:read,
+//!                       # server:stop): list them beside it,
+//!                       # ["*", "logs:read", "server:stop"]
 //! isolation = "I1"      # I0, I1 or I2; default I1
 //!
 //! [websocket]
 //! origins = []          # browser origins allowed to open the bridge
 //! ```
 //!
-//! The server reads it once at start. Each paired client's own grant
-//! template (its tools and isolation) is installed on Task 12's
-//! `ClientGrants`; that half follows once `ClientGrants` is on core-0.6.
+//! The server reads it at start, then calls `install_templates` so each
+//! paired client's root grant carries its own tools and isolation instead
+//! of the gateway's default template. [`LiveAdmission`] reads it again
+//! each time a client links or a browser opens the bridge, so `h7-server
+//! pair` and `unpair` (and edits by hand) take effect without a restart.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use h7_identity::{ALL_TOOLS, Enforce, Level, Limits, PublicKey, Tools};
+use h7_identity::{Enforce, Level, Limits, PublicKey, Tools};
 use h7_kernel::Address;
 use serde::Deserialize;
 
 use crate::GatewayError;
+use crate::grants::{ClientGrants, client_limits};
 
 /// One paired client: it links as `client/<name>` with `key`.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,11 +111,7 @@ fn parse_row(path: &Path, row: ClientRow) -> Result<Paired, GatewayError> {
         })?;
     let key = PublicKey::from_hex(&row.key.to_ascii_lowercase())
         .map_err(|e| bad(path, format!("client {name}: key: {e}")))?;
-    let tools = if row.tools.iter().any(|t| t == ALL_TOOLS) {
-        Tools::All
-    } else {
-        Tools::only(row.tools)
-    };
+    let tools = Tools::from_list(row.tools);
     let isolation = match row.isolation.as_deref() {
         None => Level::I1,
         Some(text) => text
@@ -122,14 +126,8 @@ fn parse_row(path: &Path, row: ClientRow) -> Result<Paired, GatewayError> {
             })?,
     };
     let check = Limits {
-        owner: "owner".to_string(),
-        tools: tools.clone(),
-        workspace: None,
-        token_budget: None,
-        wall_budget_ms: None,
-        concurrency: None,
         isolation,
-        expires_at: 0,
+        ..client_limits("owner", tools.clone())
     };
     check
         .validate()
@@ -164,7 +162,13 @@ impl ClientAdmission {
             }
             Err(e) => return Err(bad(path, e)),
         };
-        let file: File = toml::from_str(&text).map_err(|e| bad(path, e))?;
+        ClientAdmission::parse(path, &text)
+    }
+
+    /// Parses the text of a `clients.toml` at `path` (named in errors), as
+    /// [`ClientAdmission::load`] does.
+    fn parse(path: &Path, text: &str) -> Result<ClientAdmission, GatewayError> {
+        let file: File = toml::from_str(text).map_err(|e| bad(path, e))?;
         let mut names = BTreeSet::new();
         let mut keys: BTreeMap<[u8; 32], String> = BTreeMap::new();
         let mut paired = Vec::with_capacity(file.client.len());
@@ -219,6 +223,31 @@ impl ClientAdmission {
                 .any(|p| p.key == *key && Some(p.name.as_str()) == addr.id())
     }
 
+    /// Gives each paired client its own grant template on `grants`: its
+    /// tools and isolation, owned by `owner`, keyed by the address it
+    /// links as (`<node>/client/<name>`). `node` may be the node address
+    /// or any address under it (such as the gateway's own); only its
+    /// owner and node segments are used. Any token already cached for
+    /// that client is dropped, so the next one is minted from the new
+    /// template. A name that is not an address segment (only possible
+    /// through `new`, since `load` refuses it) is skipped.
+    ///
+    /// `owner` should be `node`'s owner; the server binary passes both
+    /// from the same config.
+    pub fn install_templates(&self, grants: &ClientGrants, owner: &str, node: &Address) {
+        let node = node.node_address();
+        for p in &self.paired {
+            let Ok(holder) = node.child("client", &p.name) else {
+                continue;
+            };
+            let limits = Limits {
+                isolation: p.isolation,
+                ..client_limits(owner, p.tools.clone())
+            };
+            grants.set_template(&holder, limits);
+        }
+    }
+
     /// WebSocket upgrade: no `Origin` is a native client; a browser's
     /// `Origin` must be listed in `[websocket] origins`. `null` is never
     /// allowed.
@@ -233,5 +262,124 @@ impl ClientAdmission {
         Err(GatewayError::NotGranted(format!(
             "WebSocket origin {o:?} is not in [websocket] origins"
         )))
+    }
+}
+
+/// `clients.toml` as it is now. [`LiveAdmission::current`] reads the file
+/// again, and when its text changed, installs the new rows' templates on
+/// the grants and takes the templates of rows that are gone. The server
+/// calls it each time a client links or a browser opens the bridge, so a
+/// pairing made, changed or removed while it runs counts from the next
+/// link on, with no restart and no timer. A link already up keeps its
+/// connection; its next token comes from the new template (a removed
+/// client's from the default one).
+///
+/// A file that no longer reads or parses changes nothing: the last good
+/// pairings stay, and the server log says why once per bad text.
+pub struct LiveAdmission {
+    path: PathBuf,
+    grants: Arc<ClientGrants>,
+    owner: String,
+    node: Address,
+    state: Mutex<Seen>,
+}
+
+struct Seen {
+    /// The text last read; `None` while there is no file.
+    text: Option<String>,
+    current: Arc<ClientAdmission>,
+}
+
+impl LiveAdmission {
+    /// Reads `path` as [`ClientAdmission::load`] (any error fails, as a
+    /// bad file fails the server's start) and installs its templates on
+    /// `grants`. `owner` and `node` as for
+    /// [`ClientAdmission::install_templates`].
+    pub fn load(
+        path: &Path,
+        grants: Arc<ClientGrants>,
+        owner: &str,
+        node: &Address,
+    ) -> Result<LiveAdmission, GatewayError> {
+        let text = read_text(path).map_err(|e| bad(path, e))?;
+        let current = match &text {
+            Some(t) => ClientAdmission::parse(path, t)?,
+            None => ClientAdmission::default(),
+        };
+        current.install_templates(&grants, owner, node);
+        Ok(LiveAdmission {
+            path: path.to_path_buf(),
+            grants,
+            owner: owner.to_string(),
+            node: node.node_address(),
+            state: Mutex::new(Seen {
+                text,
+                current: Arc::new(current),
+            }),
+        })
+    }
+
+    /// The pairings as the file has them now (see the type's doc).
+    pub fn current(&self) -> Arc<ClientAdmission> {
+        let mut seen = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = match read_text(&self.path) {
+            Ok(t) => t,
+            Err(e) => {
+                // A read that failed (a file being replaced, say) is tried
+                // again at the next link.
+                tracing::warn!(path = %self.path.display(), "cannot read clients.toml; keeping the pairings it had: {e}");
+                return Arc::clone(&seen.current);
+            }
+        };
+        if text == seen.text {
+            return Arc::clone(&seen.current);
+        }
+        let parsed = match &text {
+            Some(t) => ClientAdmission::parse(&self.path, t),
+            None => Ok(ClientAdmission::default()),
+        };
+        seen.text = text;
+        match parsed {
+            Ok(next) => {
+                for gone in &seen.current.paired {
+                    if !next.paired.iter().any(|p| p.name == gone.name)
+                        && let Ok(holder) = self.node.child("client", &gone.name)
+                    {
+                        self.grants.drop_template(&holder);
+                    }
+                }
+                next.install_templates(&self.grants, &self.owner, &self.node);
+                tracing::info!(
+                    clients = next.paired.len(),
+                    "clients.toml changed: pairings reloaded"
+                );
+                seen.current = Arc::new(next);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "clients.toml changed but does not load; keeping the pairings it had: {e}"
+                );
+            }
+        }
+        Arc::clone(&seen.current)
+    }
+
+    /// [`ClientAdmission::admit`] on the file as it is now.
+    pub fn admit(&self, addr: &Address, key: &PublicKey) -> bool {
+        self.current().admit(addr, key)
+    }
+
+    /// [`ClientAdmission::check_origin`] on the file as it is now.
+    pub fn check_origin(&self, origin: Option<&str>) -> Result<(), GatewayError> {
+        self.current().check_origin(origin)
+    }
+}
+
+/// The file's text, `None` when there is no file.
+fn read_text(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }

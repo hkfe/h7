@@ -17,7 +17,10 @@ slice comes round again:
   Cargo.toml members), never the same crate on the same night when there
   are two or more.
 - `loom` and `shuttle`: every crate whose Cargo.toml has a
-  `cfg(loom)` / `cfg(shuttle)` target dependency (all of them, nightly).
+  `cfg(h7_loom)` / `cfg(shuttle)` target dependency (all of them,
+  nightly). `model_cfgs` maps each model to the cfg its run passes to
+  rustc. Loom's is `h7_loom`, not `loom`: RUSTFLAGS reach every crate,
+  and tokio built with `--cfg loom` has no `tokio::process`.
 
 `deep` does not rotate: it runs every test every night, split in
 `deep_shards` partitions (nextest `--partition hash:k/n`), one job each,
@@ -27,7 +30,9 @@ Each option overrides its part of the plan (a manual run of the
 workflow passes them through); an override naming a target or crate that
 does not exist is an error. `--suites` picks the suites to run, `all` by
 default; `ignores` always runs. `--smoke` cuts every suite to 2 minutes
-(the workflow's own pull request runs this way).
+and runs one deep shard and one fuzz target (unless --fuzz names more):
+the workflow's own pull request runs this way, to show that each suite
+starts, not to test everything (the nightly does).
 """
 
 import argparse
@@ -44,6 +49,8 @@ DEEP_SHARDS = 6
 FUZZ_PER_NIGHT = 6
 FUZZ_SECONDS = 900
 SMOKE_SECONDS = 120
+# The rustc cfg each concurrency model's crates gate their model on.
+MODEL_CFGS = {"loom": "h7_loom", "shuttle": "shuttle"}
 
 # The 0.6 crates (spec section 15), as root Cargo.toml member paths; a
 # trailing `/*` takes every member under that folder.
@@ -154,6 +161,8 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
             raise PlanError(f"no fuzz target {', '.join(missing)} in devtools/fuzz/Cargo.toml")
     else:
         tonight = window(targets, night * FUZZ_PER_NIGHT, FUZZ_PER_NIGHT)
+        if smoke:
+            tonight = tonight[:1]
 
     crates = crates_06(root)
     if not crates:
@@ -162,17 +171,17 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
     offset = len(crates) // 2 if len(crates) > 1 else 0
     mut = pick(crates, mutants, "mutants") if mutants else crates[(night + offset) % len(crates)]
 
-    def models(cfg, override):
-        found = cfg_crates(root, cfg)
+    def models(model, override):
+        found = cfg_crates(root, MODEL_CFGS[model])
         if not override:
             return found
-        return [pick(found, name, cfg) for name in split(override)]
+        return [pick(found, name, model) for name in split(override)]
 
     return {
         "date": date.isoformat(),
         "smoke": smoke,
         "suites": chosen,
-        "deep": list(range(1, DEEP_SHARDS + 1)),
+        "deep": [1] if smoke else list(range(1, DEEP_SHARDS + 1)),
         "deep_shards": DEEP_SHARDS,
         "fuzz": tonight,
         "fuzz_seconds": SMOKE_SECONDS if smoke else FUZZ_SECONDS,
@@ -180,6 +189,7 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
         "mutants": mut,
         "loom": models("loom", loom),
         "shuttle": models("shuttle", shuttle),
+        "model_cfgs": MODEL_CFGS,
     }
 
 

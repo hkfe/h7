@@ -7,6 +7,10 @@
   bump it on purpose, in its own pull request.
 - Node.js with npm. The TUI's Bun and TypeScript come from npm:
   `cd clients/tui` then `npm ci`.
+- The desktop app needs more, only if you work on it: `npm ci` in
+  `clients/desktop`, and Tauri's system libraries. Its
+  [README](clients/desktop/README.md) says what to install, and how to run
+  and test it.
 - Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`)
   and the installer (`install.py`, `tools/h7up`); 3.11 or newer runs
   `scripts/registry.py`. All use the standard library only.
@@ -63,22 +67,20 @@ set CARGO_TARGET_DIR=C:\path\to\target
 ```
 protocol/
   rust/          crate h7-protocol: messages between clients and the server;
-                 generates clients/tui/src/protocol.ts
+                 generates src/protocol.ts in clients/tui and clients/desktop
 server/
-  h7-server/     the server: connections, sessions, plugins, builtin.luau
-                 (H7's own commands), seed.rs and build.rs (the defaults,
-                 embedded from plugins/), pkg.rs
-  h7-core/       sessions and the core API
+  server-06/     crate h7-server: the server binary (serve, check, pair)
   h7-backend/    what every agent CLI driver shares: events, answers,
                  process trees (depends on no other H7 crate)
   h7-claude/     drives the `claude` CLI in stream-json mode
   h7-codex/      drives the Codex CLI's app-server (experimental)
   h7-acp/        drives ACP agents: Gemini CLI, OpenCode (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
-  h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
 clients/
   tui/           the terminal UI (Bun, OpenTUI, Solid)
+  desktop/       the desktop app (Tauri 2, Solid); its Rust core, src-tauri/,
+                 is a Cargo workspace of its own
 devtools/
   fake-claude/   a stand-in for `claude` in tests
   fuzz/          cargo-fuzz drivers and saved regressions
@@ -104,16 +106,21 @@ job), from the files alone: `python scripts/check-deps.py`.
 - A client under `clients/<name>/` uses only `protocol/` (Rust crates)
   and imports only its own files and `protocol/ts/` (TypeScript).
 - `devtools/` may use anything except clients.
-- Every crate except `devtools/fuzz/` is listed by name in the root
-  `members`. `devtools/fuzz/` has its own workspace.
+- Every crate is listed by name in the root `members`, except the two with
+  a workspace of their own (the script's `STANDALONE`): `devtools/fuzz/`,
+  and `clients/desktop/src-tauri/`, so building H7 needs none of Tauri's
+  system libraries. The rules above hold for them too.
 - Nothing is tracked under the old `crates/` or `tui/`. The public paths
   that shipped tools and old updaters read (`plugin-registry/index.json`,
   `scripts/build`, `install.py`, ...) stay where they are.
 
 An exception goes in the script's `ALLOW`, with the reason.
 
-`clients/tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
-hand. The design is
+`clients/desktop/src/protocol.ts` is
+generated from `h7-protocol`
+(`H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`), and both
+clients' `src/view/components.ts` by `devtools/apigen/gen.py`; don't edit
+them by hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
 ## The docs site
@@ -196,43 +203,23 @@ node_modules\.bin\bun test
 CI runs what a change needs (see [CI](#ci) below); run the rest
 yourself before you open a pull request.
 
-### Running QA
-
-`h7-qa` runs scenarios: TOML files of requests and expected replies and
-events, each against a fresh `h7-server` on a temp home with fake-claude
-(it never touches `~/.h7` or `~/.claude`). The protocol's conformance
-scenarios are in `protocol/conformance`, the smoke ones in
-`qa/scenarios/smoke`, their fixtures in `qa/fixtures`.
-
-```
-cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
-target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
-```
-
-CI's `qa` job runs both folders on Windows and Linux whenever the server,
-h7-qa or a scenario changes, and on macOS too when the change can differ
-there (see [CI](#ci)). `--json` prints one line per scenario, with the failing step, what it
-expected and the last messages the client got; `--keep` keeps a failed
-scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
-
-CI's `perf` job runs with it, on Linux only: `h7-qa perf` on a release
-build times the plugin startup budget (a VM made in at most 2 ms p95,
-the 20 defaults loaded eagerly in at most 60 ms p95) and fails when
-either is over.
-
 ### Test tiers
 
 | Tier | What | Run it |
 | --- | --- | --- |
 | unit | Rust tests inside the crates (`src/`, `#[cfg(test)]`); every TUI test except `*.e2e.test.ts` | `cargo nextest run -P unit`; `cd clients/tui`, `node_modules\.bin\bun test` |
-| integration | each crate's `tests/` folder: a real `h7-server`, Luau runtime or `claude` process (fake-claude), the registry plugins | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
-| e2e | the TUI against the real server (`clients/tui/test/*.e2e.test.ts`) | as above, with `H7_SERVER` set: `node_modules\.bin\bun test e2e.test` |
+| integration | each crate's `tests/` folder: a real server in process, or a `claude` process (fake-claude) | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
+| desktop | the page's tests; its Rust core's | see [clients/desktop](clients/desktop/README.md#test) |
+
+The TUI's and the desktop app's tests against the real server
+(`*.e2e.test.ts`, the desktop smoke test) were written for the 0.5
+server and do not run in CI until the clients move to 0.6.
 
 The profiles are in `.config/nextest.toml`
 ([cargo-nextest](https://nexte.st): `cargo install cargo-nextest`).
 `cargo test --workspace` still runs both Rust tiers. To test one crate and
-what depends on it, as CI does: `cargo nextest run -p h7-core -p h7-lua
--p h7-server` (`python .github/scripts/affected.py --help`).
+what depends on it, as CI does: `cargo nextest run -p h7-store -p h7-server`
+(`python .github/scripts/affected.py --help`).
 
 CI retries a failing test once. A test that passes only on the retry is
 **flaky**: CI says so in a `Flaky: ...` comment on the pull request and
@@ -245,12 +232,11 @@ or use `~/.h7`.
 ### Snapshot scenes
 
 `clients/tui/snap/scenes/*.scene.ts` are screens of the real TUI (home,
-a chat, the `/` menu, ...) in a made-up world on a fixed clock, drawn as
-cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`. The
-`snap` CI job draws them on Linux, Windows and (see [CI](#ci)) macOS (the ubuntu leg is the
-reference and the only one that can fail `ci`) and, on a pull request, the pictures of what
-changed, which a comment on the pull request shows. When a change to how
-the TUI looks is meant, build as for the end-to-end test above, then:
+a chat, an approval, ...) in a made-up world on a fixed clock, drawn as
+cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`.
+They play over the SDK's `FakeGateway` (`snap/stage.tsx`), with no
+server; CI's `tui` job draws them on Linux and posts what a pull request
+changes. To take a change:
 
 ```
 cd clients\tui
@@ -285,47 +271,47 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 
 `.github/workflows/ci.yml` runs on every pull request, in the merge
 queue, and on pushes to `staging`, `master` and `v2`. Its first job,
-`changes`, reads the pull request's changed paths
-(`.github/scripts/changes.py`) and the other jobs run only when the
+`changes`, reads the pull request's changed paths, or for a push to
+`staging` or `v2` the paths changed since the branch's last green CI run
+(`.github/scripts/changes.py`), and the other jobs run only when the
 change needs them. Its last job, **`ci`**, is one of the two required
-checks (the other is `parity`, below): it passes when every job that had
+check: it passes when every job that had
 to run passed. A job skipped as irrelevant counts as passed; a failed or
 cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| a crate under `server/`, `protocol/` or `devtools/` that the 0.5 app (`h7-server`, `fake-claude`, `h7-qa`, `h7-snap`) does not reach: the 0.6 crates | rust |
-| a crate the 0.5 app reaches, a `Cargo.toml` or `Cargo.lock` change that changes what it builds, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
-| the same under `server/` or `protocol/`, the same `Cargo.toml` or `Cargo.lock` change, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
-| any other `Cargo.toml` or `Cargo.lock` change (a new 0.6 crate's members line and lock entries) | rust, every crate |
-| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust (e2e, qa, snap when they reach the 0.5 app) |
-| `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
-| `qa/golden/` | rust, tui, e2e, qa, snap |
+| a crate under `server/`, `protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust |
+| a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
+| `protocol/rust/` | rust, tui |
+| `clients/tui/` | tui (`src/view/palette.ts`: python too) |
+| `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src/view/components.ts`: python and apis too; `src-tauri/Cargo.lock`: python too) |
+| `protocol/`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
+| `qa/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
-| `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |
+| `plugins/registry.toml`, a default plugin's folder | rust too |
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
-| `devtools/test-rules/` (the testing rules check) | python (its unittests); the `test-rules` job runs the check itself on every change |
+| `devtools/test-rules/` (the testing rules check) | python (its unittests); the `lint` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
-| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau`, `server/h7-lua/src/harness/fake.luau` (`tools/test_apis_bundle.py` reads them) | python too |
+| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
-| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
+| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, `components.json` and the two clients' `components.ts`, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*`, `infra/devbox/bench/` | python (`devtools/apigen/`: apis too) |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
-| `qa/parity/` (the parity ledger and its gate) | python |
-| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse/names.rs`: python too) |
-| `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, e2e, qa, snap, index, python |
-| `server/h7-lua/src/settings_form.rs`, `server/h7-lua/src/http.rs`, `server/h7-lua/src/api.rs`, `server/h7-lua/src/store.rs`, `server/h7-core/src/run.rs`, `server/h7-server/src/net/tests.rs`, `server/h7-claude/src/complete.rs`, `server/h7-server/src/notify.rs`, `server/h7-notify/src/lib.rs` | rust, e2e, qa, snap, python (and luau: `server/`) |
+| `qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
+| `server/h7-manifest/` | rust, luau, index (`server/h7-manifest/src/parse/names.rs`: python too) |
+| `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, luau, index, python |
+| `server/h7-claude/src/complete.rs`, `server/h7-notify/src/lib.rs` | rust, python |
 | `.github/workflows/` | actionlint |
-| `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
+| `Cargo.lock`, `build.rs` (not `clients/desktop/`'s), `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
@@ -336,49 +322,69 @@ cancelled one fails it.
 Zones. Rust tests run only for the crates a change touches and every
 crate that depends on them (`.github/scripts/affected.py`). Docs run
 nothing. CI's own files, the workspace `Cargo.toml` and `Cargo.lock`, the
-toolchain and cargo settings test every crate. The 0.5 app jobs (e2e, qa,
-snap, luau) run for a crate, `Cargo.toml` or `Cargo.lock` change only
-when it reaches `h7-server`, `fake-claude`, `h7-qa` or `h7-snap`
-(`affected.py --touches --base`, the plan's `legacy` output). A manifest
-or lock change reaches them only when it changes a lock entry they
-resolve to, a workspace dependency they use, or anything in the root
-manifest but `members`. So a 0.6 pull request that adds a crate, its
-members line and its lock entries runs rust only (every crate, as for
-any manifest or lock change); one that bumps a dependency the 0.5 app
-uses runs the 0.5 app jobs too. The rust job then skips the
-`fake-claude` and `h7-server` build and the `h7-server
---no-default-features` clippy. Clippy covers the whole workspace on
+toolchain and cargo settings test every crate. Clippy covers the whole workspace on
 Linux; on Windows and macOS it covers the tested crates. The `changes`
 job also checks that `ci.yml` agrees with `changes.py` (`changes.py
 check-workflow`: every gated job is in `ci`'s needs, every plan key is
-an output, every macOS leg and the python job's Windows leg follow the
-plan). The TUI always runs all its tests: they are fast. The plugin
-startup budget (`h7-qa perf`, `h7-qa startup`) is a wall-clock budget, so
-it runs nightly (`.github/workflows/startup-budget.yml`), not here.
+an output, every macOS leg, the rust job's Windows leg and the python job's Windows leg follow the
+plan). The TUI always runs all its tests: they are fast.
 
-On a pull request, `rust`, `qa` and `snap` run on macOS only when the
+Small checks share a job, since at busy times each job waits minutes for
+a runner: `lint` holds the testing rules, client parity, `actionlint`,
+`apis` and `luau` (each step runs when the plan says so); `ts` holds the
+TUI's and the TS SDK's steps, one job per system; `ci` reports flaky tests
+and then gates. On a pull request clippy covers the affected packages, as
+the tests do (the whole workspace on a push or when all are affected).
+An ordinary pull request that changes a build input builds two release
+targets (x86_64 Linux and Windows); pushes, the nightly, the `build` and
+`preview` labels and release pull requests build all six.
+
+On a pull request, `rust` runs on Linux, and on Windows too when the
 change can behave differently there: a build, toolchain, packaging or
 updater input (`build.rs`, `scripts/build*`, `rust-toolchain.toml`,
 `.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
 `tools/h7up/`), a diff that branches on the platform (`cfg(unix)`,
 `cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`,
-`sys.platform` and the like, in its changed or context lines), a source
-file or folder named `unix`, `macos`, `darwin`, `windows`, `platform`,
-`sys` or `os`, a pull request into `master` or from a `release/` branch,
-or the `ci:full` or `ci:macos` label. The manifests, `Cargo.lock`,
-`.config/nextest.toml` and CI's own files do not run macOS. The plan's summary says whether macOS runs (`macos`)
-and the `changes` job's log says why. The `python` job runs on Windows
-only when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
+`sys.platform` and the like), or a source file or folder named `unix`,
+`macos`, `darwin`, `windows`, `platform`, `sys`, `os`, `ipc`, `pipe`,
+`process`, `spawn`, `pty`, `signal`, `path` or `fs` (with an `s` too
+where it reads naturally: `pipes`, `paths`, `signals`). macOS never runs
+on a pull request by itself: such a change gets a notice naming the
+`ci:macos` label. Both legs also run on a pull request into `master` or
+from a `release/` branch, or with the `ci:windows` or `ci:macos` label
+(`ci:full` runs both); the desktop job's macOS leg follows the same rule.
+Every push to `staging`, `core-0.6`, `master` or `v2` runs all three
+systems for the jobs it runs, so each merge is checked on Windows and
+macOS right after it lands, and the nightly (`nightly.yml`) starts a full
+CI run on `staging` and `core-0.6`. The `python` job runs on Windows only
+when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
 `tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
-tests read changes. Pushes run every system, so staging still checks
-macOS and Windows after every merge. `core-0.6` has no push run: there a
-macOS-only break that these rules miss (an edit deep inside a `cfg`
-block, a lock bump) shows first on a release pull request, where macOS
-runs (the release layer).
+tests read changes. The required check is `ci` alone.
 
-Pushes to `staging` and `master`, the merge queue, a manual run
-(*Run workflow*) and the `ci:full` label run everything, the build too;
-the build also runs nightly. Labels are read when the run starts: after
+A draft pull request runs the lints only (`changes` and `lint`: the
+testing rules, client parity, `actionlint`, `apis`), and the path-filtered workflows
+(nightly suites, devbox, docker, install, site, upgrade) skip it. Marking
+it ready for review starts the full run. Open a pull request as a draft
+while you are still pushing to it.
+
+The sync pull request (`core-0.6` into another branch, such as #1406)
+runs no pull request workflow unless it is labelled `ci:sync`: each push
+to `core-0.6` is tested by its own push run, and a full run of the sync on
+every system took a fifth of all CI time. Its `ci` check fails until the
+label is added, so before merging the sync add `ci:sync` and push (or
+re-run `ci`) for one full run.
+
+A push to `staging`, `core-0.6` or `v2` runs the jobs its paths need, as a pull
+request does (the publish gates, `plugins`, run on pull requests only;
+the build only for a build input, since the nightly builds anyway). Its
+paths are those changed since the branch's last green CI run, usually
+just the merge, so the changes of a run that was replaced by a newer push
+or went red are checked again. It runs everything when that cannot be
+worked out: a new branch, a force push, no green run, a compare that fails
+or lists 300 files or more. Pushes to `master`, the merge queue, a manual
+run (*Run workflow*, which is how the release workflows start CI on
+`release/` and `back-merge/` branches) and the `ci:full` label run
+everything, the build too; the build also runs nightly. Labels are read when the run starts: after
 adding one, push or use *Re-run all jobs*.
 
 *Upgrade smoke* (`.github/workflows/upgrade.yml`) installs the last
@@ -393,22 +399,15 @@ release pull request runs it), and from *Run workflow* with another
 not start it: use *Run workflow* on your branch if your change touches
 those paths. It is not required and not part of `ci`.
 
-*Parity* (`.github/workflows/parity.yml`) runs on every change, and its
-`parity` check is required next to `ci` on branches that hold it
-(`RELEASING.md` says when). It checks the parity ledger
-(`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
-description must be done in the ledger, with a test and the pull
-request's number, every row it marks done must be ticked, and v1 plugin
-code may be deleted (or renamed away) only once its area's rows are
-done. Editing the description starts a new Parity run (seconds), not a
-new CI run. `qa/parity/README.md` has the details.
+The parity ledger (`qa/parity/`) is a record of the 0.5 default
+plugins; its gate went with the 0.5 server.
 
 Reports:
 
 - Each test job's summary lists its tests' time and the slowest ones.
-- Pushes to `staging` also run `coverage` (cargo-llvm-cov over every Rust
-  test): a summary, and the artifact `coverage` (`lcov.info`, the HTML
-  report).
+- Pushes to `staging` that run `rust` also run `coverage` (cargo-llvm-cov
+  over every Rust test): a summary, and the artifact `coverage`
+  (`lcov.info`, the HTML report).
 - Every Monday, *CI stats* (`.github/workflows/ci-stats.yml`) adds a
   comment to the issue labelled `ci-stats`: the week's job minutes per
   runner OS and per workflow, and the flaky tests.
@@ -701,9 +700,8 @@ Plugins reach the registry by pull request to this repo:
    a maintainer sets or changes the rest.
 
    H7's own plugins are `default = true` there (and in their
-   `plugin.toml`, until manifests drop the key): `h7-server` embeds them
-   at build time (`server/h7-server/build.rs`) and seeds them on first
-   start. A default is official, may require only other defaults, and
+   `plugin.toml`, until manifests drop the key); the 0.5 server embedded
+   and seeded them, the 0.6 server does not. A default is official, may require only other defaults, and
    its `version` is H7's (the workspace version in `Cargo.toml`): after
    raising H7's version, `python scripts/registry.py bump` sets the
    defaults' `version` and `min_h7` to it.

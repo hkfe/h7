@@ -256,6 +256,92 @@ class RustTest(Base):
         crates["server/h7-lua"] = crate("h7-lua", 'h7-discord = { path = "../h7-discord", optional = true }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R11")
 
+    def test_r11_the_activity_service_may_wire_the_presence_provider(self):
+        crates = dict(BASE)
+        crates["server/h7-discord"] = crate("h7-discord")
+        crates["server/services/impl/activity"] = crate(
+            "h7-svc-activity", 'h7-discord = { path = "../../../h7-discord" }\n'
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/services/impl/notify"] = crate(
+            "h7-svc-notify", 'h7-discord = { path = "../../../h7-discord" }\n'
+        )
+        self.assertRule(self.tree(crates=crates).rust(), "R11")
+
+    def l0_crates(self):
+        crates = dict(BASE)
+        crates["server/errors"] = crate("h7-errors")
+        crates["server/config"] = crate("h7-config", 'h7-errors = { path = "../errors" }\n')
+        crates["server/trace"] = crate(
+            "h7-trace",
+            'h7-errors = { path = "../errors" }\n',
+            "\n[dev-dependencies]\nh7-config.workspace = true\n",
+        )
+        crates["server/kernel"] = crate("h7-kernel")
+        crates["server/test-support"] = crate("h7-test-support")
+        return crates
+
+    def test_r12_l0_crates_use_only_their_allowed_list(self):
+        tree = self.tree(crates=self.l0_crates(), workspace_deps='h7-config = { path = "server/config" }\n')
+        self.assertEqual(tree.rust(), [])
+
+    def test_r12_l0_tests_may_use_their_own_testing_feature_and_the_test_helpers(self):
+        workspace_deps = 'h7-config = { path = "server/config" }\nh7-test-support = { path = "server/test-support" }\n'
+        crates = self.l0_crates()
+        crates["server/kernel"] = crate(
+            "h7-kernel",
+            "",
+            '\n[dev-dependencies]\nh7-kernel = { path = ".", features = ["testing"] }\n'
+            "h7-test-support.workspace = true\n",
+        )
+        crates["server/config"] = crate(
+            "h7-config",
+            'h7-errors = { path = "../errors" }\n',
+            '\n[dev-dependencies]\nh7-test-support = { path = "../test-support" }\n',
+        )
+        self.assertEqual(self.tree(crates=crates, workspace_deps=workspace_deps).rust(), [])
+
+    def test_r12_every_table_rename_and_path_is_refused(self):
+        workspace_deps = (
+            'h7-errors = { path = "server/errors" }\nh7-config = { path = "server/config" }\n'
+            'kernel = { path = "server/kernel" }\n'
+        )
+        cases = {
+            "normal": ("server/config", crate("h7-config", 'h7-kernel = { path = "../kernel" }\n')),
+            "dev": ("server/errors", crate("h7-errors", "", '\n[dev-dependencies]\nh7-config = { path = "../config" }\n')),
+            "build": ("server/kernel", crate("h7-kernel", "", '\n[build-dependencies]\nh7-errors = { path = "../errors" }\n')),
+            "target": (
+                "server/trace",
+                crate("h7-trace", "", "\n[target.'cfg(unix)'.dependencies]\nh7-kernel = { path = \"../kernel\" }\n"),
+            ),
+            "rename": ("server/config", crate("h7-config", 'k = { package = "h7-kernel", path = "../kernel" }\n')),
+            "workspace": ("server/kernel", crate("h7-kernel", "h7-errors.workspace = true\n")),
+            "workspace rename": (
+                "server/config",
+                crate("h7-config", 'kernel = { workspace = true, package = "h7-kernel" }\n'),
+            ),
+            "test helpers outside dev": (
+                "server/errors",
+                crate("h7-errors", 'h7-test-support = { path = "../test-support" }\n'),
+            ),
+            "test helpers on an internal crate": (
+                "server/test-support",
+                crate("h7-test-support", 'h7-kernel = { path = "../kernel" }\n'),
+            ),
+            "outside path": ("server/errors", crate("h7-errors", 'local = { path = "../local" }\n')),
+            "server crate": ("server/kernel", crate("h7-kernel", 'h7-core = { path = "../h7-core" }\n')),
+        }
+        for name, (folder, manifest) in cases.items():
+            with self.subTest(name):
+                crates = self.l0_crates()
+                crates[folder] = manifest
+                self.assertRule(self.tree(crates=crates, workspace_deps=workspace_deps).rust(), "R12")
+
+    def test_r12_matches_package_names_not_folders(self):
+        crates = dict(BASE)
+        crates["server/odd-place"] = crate("h7-errors", 'h7-core = { path = "../h7-core" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R12")
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')
@@ -300,6 +386,17 @@ class RustTest(Base):
         root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
         tree.write("Cargo.toml", root + 'exclude = ["spike"]\n')
         self.assertEqual(tree.rust(), [])
+
+    def test_the_desktop_app_has_its_own_workspace_and_the_client_rules(self):
+        tree = self.tree()
+        app, own = "clients/desktop/src-tauri/Cargo.toml", "\n[workspace]\n"
+        tree.write(app, crate("h7-desktop", 'h7-protocol = { path = "../../../protocol/rust" }\n', own))
+        self.assertRule(tree.rust(), "R8")
+        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+        tree.write("Cargo.toml", root + 'exclude = ["clients/desktop/src-tauri"]\n')
+        self.assertEqual(tree.rust(), [])
+        tree.write(app, crate("h7-desktop", 'h7-core = { path = "../../../server/h7-core" }\n', own))
+        self.assertRule(tree.rust(), "R4")
 
     def test_cargo_fuzz_inherits_from_its_own_workspace(self):
         tree = self.tree()

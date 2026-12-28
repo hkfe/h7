@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.0.0"
+version = "1.6.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -25,6 +25,10 @@ addr = { n = 7, type = "address?" }
 time = { n = 8, type = "time?" }
 items = { n = 9, type = "ValueList?" }
 dict = { n = 10, type = "ValueMap?" }
+
+[types.QueuedMessage]
+doc = "A message waiting in a thread's queue (thread.queue): sent at a turn's end, one per turn, first first. rev starts at 1 and each edit raises it; a change names the rev it saw."
+fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, images = { n = 4, type = "u32" } }
 
 [types.ValueList]
 doc = "A list value."
@@ -58,23 +62,11 @@ visibility = "replicated"
 log = true
 fields = { id = { n = 1, type = "string" } }
 
-[events.view_set]
-doc = "A plugin sets one of its replicated views (spec 9.3)."
-visibility = "replicated"
-log = true
-fields = { surface = { n = 1, type = "string" }, title = { n = 2, type = "string" }, body = { n = 3, type = "Value?" } }
-
-[events.view_removed]
-doc = "A plugin removes a view."
-visibility = "replicated"
-log = true
-fields = { surface = { n = 1, type = "string" } }
-
 [nodes.Thread]
 doc = "A thread."
 path = "thread/{id}"
 visibility = "replicated"
-children = ["Agent", "Workflow", "Prompt", "Notice", "View"]
+children = ["Agent", "Workflow", "Prompt", "Notice", "Context"]
 
 [nodes.Thread.props]
 title = { n = 1, type = "string", visibility = "replicated" }
@@ -87,6 +79,37 @@ updated_ms = { n = 7, type = "time", visibility = "replicated", coalesce = true 
 session_id = { n = 8, type = "string", visibility = "server-only" }
 tier = { n = 9, type = "string?", visibility = "replicated" }
 model = { n = 10, type = "string?", visibility = "replicated" }
+# Unset means not pinned (thread.pinned).
+pinned = { n = 11, type = "bool?", visibility = "replicated" }
+# How full the context was after the last turn, of how many tokens, and
+# what the thread has cost so far (each turn's cost_usd summed, in
+# millionths of a dollar). Unset until a turn reported them.
+context_tokens = { n = 12, type = "u64?", visibility = "replicated" }
+context_window = { n = 13, type = "u64?", visibility = "replicated" }
+cost_micro_usd = { n = 14, type = "u64?", visibility = "replicated", coalesce = true }
+# The folder the thread works in (thread.created's cwd), so a client can
+# group its threads by folder. Unset before tree 1.2.
+cwd = { n = 15, type = "string?", visibility = "replicated" }
+# The messages waiting to be sent, first first (thread.queue); empty when
+# none wait. queue_paused: a turn's end sends none until queue_send_now or
+# a new message (set after an interrupt, a failed turn or a restart).
+queued = { n = 16, type = "list<QueuedMessage>", visibility = "replicated" }
+queue_paused = { n = 17, type = "bool?", visibility = "replicated" }
+# The mode and the reasoning effort the thread runs with (thread.mode_changed,
+# thread.effort_changed). Unset effort means the backend's default.
+mode = { n = 18, type = "string?", visibility = "replicated" }
+effort = { n = 19, type = "string?", visibility = "replicated" }
+
+[nodes.Context]
+doc = "A context chip the thread's next message takes (thread.attach_context)."
+path = "context/{id}"
+visibility = "replicated"
+
+[nodes.Context.props]
+title = { n = 1, type = "string", visibility = "replicated" }
+# text, diff or log: how a client's pager shows the body.
+kind = { n = 2, type = "string", visibility = "replicated" }
+body = { n = 3, type = "string", visibility = "replicated" }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."
@@ -102,6 +125,12 @@ phases_done = { n = 4, type = "u64", visibility = "replicated" }
 phases_total = { n = 5, type = "u64", visibility = "replicated" }
 model = { n = 6, type = "string", visibility = "replicated" }
 tier = { n = 7, type = "string?", visibility = "replicated" }
+# What a running agent does and has done: its last progress summary or tool
+# call (unset until it reported one), how many tools it called (unset before
+# its first), and when it started (unset for an agent derived before 1.5).
+action = { n = 8, type = "string?", visibility = "replicated", doc = "What it is doing now: its last progress summary or tool call, in a few words (Read src/lib.rs). Unset until it reported one." }
+tools = { n = 9, type = "u64?", visibility = "replicated", coalesce = true, doc = "How many tools it called. Unset before its first." }
+started_ms = { n = 10, type = "time?", visibility = "replicated", doc = "When it started (its agent_started entry). Unset before tree 1.5." }
 
 [nodes.Workflow]
 doc = "A workflow run."
@@ -161,15 +190,6 @@ deadline_ms = { n = 4, type = "time", visibility = "replicated" }
 answer = { n = 5, type = "string", visibility = "replicated" }
 answered_by = { n = 6, type = "address", visibility = "replicated" }
 
-[nodes.View]
-doc = "A plugin's replicated UI surface; every client draws it."
-path = "view/{surface}"
-visibility = "replicated"
-
-[nodes.View.props]
-title = { n = 1, type = "string", visibility = "replicated" }
-body = { n = 2, type = "Value", visibility = "replicated" }
-
 [nodes.Presence]
 doc = "A connected client: live session state, never logged."
 path = "client/{id}"
@@ -180,3 +200,11 @@ name = { n = 1, type = "string", visibility = "replicated" }
 focus = { n = 2, type = "address", visibility = "replicated" }
 typing = { n = 3, type = "bool", visibility = "replicated", coalesce = true }
 seen_ms = { n = 4, type = "time", visibility = "replicated", coalesce = true }
+
+[nodes.Server]
+doc = "The server itself, at h7://<owner>/<node>/server/main: live state that is never logged and goes when the server stops."
+path = "server/{id}"
+visibility = "replicated"
+
+[nodes.Server.props]
+update_ready = { n = 1, type = "string?", visibility = "replicated", doc = "The H7 version h7 update waits to switch to, once no thread runs a turn or waits for an answer (commands.update_ready); unset when no update waits." }

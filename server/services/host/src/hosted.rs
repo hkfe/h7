@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use h7_identity::{Level, Limits, VerifiedGrant};
+use h7_identity::{CONSENT_EXEC, CONSENT_GIT, Level, Limits, VerifiedGrant};
 use h7_kernel::Letter;
 use h7_services_api::registry;
 use h7_services_api::rt::{self, Dispatched, ServiceError};
@@ -11,6 +11,7 @@ use h7_warden::{Origin, Paths, Refusal, Warden};
 
 use crate::ctx::CallCtx;
 use crate::error::{denied, refused};
+use crate::subscribe;
 
 pub trait Hosted: Send + Sync + 'static {
     /// The schema key: `files`.
@@ -76,6 +77,48 @@ pub fn check_requires(
     Ok(())
 }
 
+/// Calls whose schema is I0 that a plugin at I1 may make when its grant
+/// names the tool beside them (owner decision, 28 Dec): the person said
+/// so when they installed it. `*` never covers these tools
+/// (`h7_identity::NAMED_ONLY_TOOLS`), and only a caller at a plugin's
+/// address (`h7://.../plugin/<name>` or below) gets this: the user's own
+/// threads and clients keep the schema's ceiling. The call still checks
+/// its own tool and workspace, and its paths stay in the grant's
+/// workspace.
+pub const I1_WITH_CONSENT: &[(&str, &str, &str)] = &[
+    ("exec", "run", CONSENT_EXEC),
+    ("git", "add_worktree", CONSENT_GIT),
+    ("git", "fetch", CONSENT_GIT),
+];
+
+/// The consent tool that lets a plugin make `key.method` at I1, if any.
+pub fn consent_tool(key: &str, method: &str) -> Option<&'static str> {
+    I1_WITH_CONSENT
+        .iter()
+        .find(|(k, m, _)| *k == key && *m == method)
+        .map(|(_, _, tool)| *tool)
+}
+
+/// What [`check_requires`] holds `key.method` to for this caller: the
+/// schema's, with the ceiling at I1 for a plugin at I1 whose grant names
+/// the call's [`consent_tool`].
+pub fn requires_for(
+    key: &str,
+    method: &str,
+    req: &rt::Requires,
+    caller: &h7_kernel::Address,
+    limits: &Limits,
+    runs_as: Level,
+) -> rt::Requires {
+    let mut req = *req;
+    let plugin = matches!(caller.pairs().next(), Some(("plugin", _)));
+    let consented = consent_tool(key, method).is_some_and(|t| limits.tools.allows(t));
+    if plugin && consented && runs_as == Level::I1 && req.isolation == rt::Isolation::I0 {
+        req.isolation = rt::Isolation::I1;
+    }
+    req
+}
+
 /// Everything the host checks before a call runs. `ServiceBehaviour` uses
 /// it, and so must any actor that serves a schema service itself: Plan 9's
 /// thread actor serves `thread.toml`, and the gate alone cannot see
@@ -109,6 +152,45 @@ pub fn admit_call(
         )
         .map_err(|r| refused(&r))?;
     let runs_as = Warden::runs_as(&grant).map_err(|r| refused(&r))?;
-    check_requires(&info.requires, &grant.effective, runs_as)?;
+    let req = requires_for(
+        key,
+        method,
+        &info.requires,
+        &letter.from,
+        &grant.effective,
+        runs_as,
+    );
+    check_requires(&req, &grant.effective, runs_as)?;
     Ok((grant, runs_as))
+}
+
+/// What the host checks before it keeps a subscription (Plan 10 decision
+/// 10): the caller's grant again, its `<key>:subscribe` tool, and that the
+/// schema declares the event. The answer is the event name.
+pub fn admit_subscribe(
+    warden: &Warden,
+    letter: &Letter,
+    key: &str,
+    args: &[u8],
+    now_ms: u64,
+) -> Result<String, ServiceError> {
+    let grant = warden
+        .caller(
+            Origin::Local,
+            &letter.from,
+            &letter.to,
+            &letter.grant,
+            now_ms,
+        )
+        .map_err(|r| refused(&r))?;
+    let tool = subscribe::tool(key);
+    if !grant.effective.tools.allows(&tool) {
+        return Err(refused(&Refusal::ToolNotGranted(tool)));
+    }
+    let event = std::str::from_utf8(args)
+        .map_err(|_| ServiceError::bad_request("a subscription names its event in UTF-8"))?;
+    if registry::event(key, event).is_none() {
+        return Err(subscribe::unknown_event(key, event));
+    }
+    Ok(event.to_owned())
 }

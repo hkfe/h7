@@ -5,10 +5,13 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { create, toBinary } from "@bufbuild/protobuf"
+import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { GATEWAY_REFUSALS } from "@h7/client/testing"
 
+import { char } from "../src/input/key"
 import { GUARD_MS } from "../src/state/app"
-import { hasText, press, type, waitFor } from "./helpers"
+import { changedUntil, hasText, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
 
 let w: Awaited<ReturnType<typeof sdkWorld>> | undefined
@@ -49,8 +52,10 @@ type World = NonNullable<typeof w>
 function untilApp(app: World["app"], done: () => boolean): Promise<void> {
   return new Promise((resolve) => {
     if (done()) return resolve()
-    app.onChange(() => {
-      if (done()) resolve()
+    const stop = app.onChange(() => {
+      if (!done()) return
+      stop()
+      resolve()
     })
   })
 }
@@ -96,6 +101,17 @@ test("prompt: choosing a pick sends one answer_prompt with that choice", async (
   const p = await openPrompt(w)
   await choose(w)
   expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
+})
+
+test("prompt: a default plugin's first-use consent shows as a pick and allow is one answer_prompt", async () => {
+  w = await sdkWorld()
+  const p = "h7://you/laptop/svc/plugins/prompt/consent-1"
+  w.gw.set(p, "Prompt", "status", "open")
+  w.gw.set(p, "Prompt", "question", "dispatch, a default plugin, asks for your permission. It may run commands on your machine.")
+  w.gw.set(p, "Prompt", "choices", ["allow", "deny"])
+  await untilApp(w.app, () => w!.app.picker?.kind === "pick" && w!.app.picker.uiId === p)
+  await choose(w)
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "allow"]])
 })
 
 test("prompt: a lost answer shows the server's message and next step once, and the pick closes", async () => {
@@ -147,13 +163,107 @@ test("prompt: a reply to a prompt the server shows closed sends nothing and show
   expect(notices(w).slice(before)).toEqual([])
 })
 
-test("view: a plugin's View node mounts in the window and unmounts when it goes", async () => {
+const CATALOG = "h7://you/laptop/catalog/main"
+const MODEL = `${CATALOG}/provider/claude/model/opus`
+const EFFORT = { id: "effort", label: "Effort", help: "", kind: OptionKind.CHOICE, choices: ["low", "high"].map((v) => ({ value: v, label: v, help: "" })), default: "low", enabled: true, source: "builtin" }
+
+/** The catalog lists one model, opus, with `options`, and the thread is on it. */
+async function onOpus(world: World, options: (typeof EFFORT & { value?: string })[] = [EFFORT]): Promise<void> {
+  world.gw.set(`${CATALOG}/provider/claude`, "Provider", "enabled", true)
+  world.gw.set(MODEL, "Model", "label", "Opus")
+  world.gw.set(MODEL, "Model", "options", options.map((o) => toBinary(OptionSchema, create(OptionSchema, o))))
+  world.gw.set(`${T1}/selection/current`, "Selection", "provider", "claude", T1)
+  world.gw.set(`${T1}/selection/current`, "Selection", "model", "opus", T1)
+  await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
+}
+
+test("catalog: the / menu is the window's own commands, then the catalog's; a catalog row of an own name is left out", async () => {
   w = await sdkWorld()
-  const v = "h7://you/laptop/plugin/todo/view/side"
-  w.gw.set(v, "View", "body", { surface: { kind: "split", side: "right" }, tree: { t: "text", p: { text: "todo" } } })
-  await waitFor(() => w!.app.views.get(v) !== undefined, "the mount")
-  w.gw.remove(v, "View")
-  await waitFor(() => w!.app.views.get(v) === undefined, "the unmount")
+  const row = (name: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source: "plugin:x" }))
+  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model")])
+  await changedUntil(w.app, () => w!.app.commandList().some((c) => c.name === "plan"))
+  type(w.app, "/")
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "model", "effort", "mode", "backend", "plan"])
+  expect(w.app.menu()!.find((c) => c.name === "model")!.source).toBe("builtin")
+})
+
+test("catalog: an effort pick is catalog.select", async () => {
+  w = await sdkWorld()
+  await onOpus(w)
+  press(w.app, char("e", { alt: true }))
+  press(w.app, "down")
+  press(w.app, "enter")
+  expect(w.calls.filter((c) => c.startsWith("select"))).toEqual([`select ${T1} {"thread":"${T1}","options":{"effort":"high"}}`])
+})
+
+/** Something in the catalog this window does not know (design section 4), and the notice detail it gives. */
+type WarnRow = { name: string; write: (world: World) => Promise<void>; detail: string }
+
+test.each<WarnRow>([
+  { name: "an option kind", write: (world) => onOpus(world, [EFFORT, { ...EFFORT, id: "speed", kind: 99 as OptionKind }]), detail: "99" },
+  { name: "a choice", write: (world) => onOpus(world, [{ ...EFFORT, value: "max" }]), detail: "effort=max" },
+  { name: "a node type", write: async (world) => world.gw.setUnknown(`${CATALOG}/gadget/one`, "Gadget", 1, "x"), detail: "Gadget" },
+])("catalog: $name this window does not know shows one notice, and the same warning again shows none", async ({ write, detail }) => {
+  w = await sdkWorld()
+  const world = w
+  const warned = () => notices(world).filter((n) => n.includes("does not know") && n.includes(detail))
+  await write(world)
+  world.app.selectionLabels()
+  await changedUntil(world.app, () => warned().length > 0)
+  await write(world)
+  world.app.selectionLabels()
+  expect(warned().length).toBe(1)
+})
+
+/** The thread's prompt `n`, open, asking `question` with `choices`. */
+function prompt(n: number, question: string, choices: string[]): string {
+  const p = `${T1}/prompt/${n}`
+  // Its choices go last: the App shows a prompt once they come.
+  w!.gw.set(p, "Prompt", "status", "open", T1)
+  w!.gw.set(p, "Prompt", "question", question, T1)
+  w!.gw.set(p, "Prompt", "choices", choices, T1)
+  return p
+}
+
+const shown = () => (w!.app.picker?.kind === "pick" ? w!.app.picker.uiId : undefined)
+
+test("prompt: a second prompt waits until the first is answered", async () => {
+  w = await sdkWorld()
+  const sent = replies(w)
+  const first = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === first)
+  const second = prompt(2, "Tag it?", ["yes", "no"])
+  await changedUntil(w.app, () => w!.app.picks.length === 1)
+  expect(shown()).toBe(first)
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(shown()).toBe(second)
+  await sent[0]
+  expect(w.gw.answers.map((a) => a.prompt)).toEqual([first])
+})
+
+test("prompt: a prompt answered in another window closes here", async () => {
+  w = await sdkWorld()
+  const p = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === p)
+  w.gw.set(p, "Prompt", "status", "answered", T1)
+  await changedUntil(w.app, () => w!.app.picker === undefined)
+  expect(w.gw.answers).toEqual([])
+})
+
+test("prompt: enter inside the guard does not answer", async () => {
+  w = await sdkWorld()
+  const sent = replies(w)
+  const p = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === p)
+  press(w.app, "enter")
+  expect(shown()).toBe(p)
+  expect(sent).toEqual([])
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(shown()).toBeUndefined()
+  await sent[0]
+  expect(w.gw.answers).toMatchObject([{ prompt: p, answer: "yes" }])
 })
 
 test("reconnect: a drop keeps the transcript and live entries resume", async () => {
@@ -170,4 +280,130 @@ test("reconnect: a drop keeps the transcript and live entries resume", async () 
   say(w.gw, { kind: "text", text: "after the drop" })
   await waitFor(() => hasText(w!.app, "after the drop"), "the live entry")
   expect(hasText(w.app, "before the drop")).toBe(true)
+})
+
+test("notice: a Notice node the server removes stays in the transcript, marked resolved", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/notice/n1`
+  w.gw.set(at, "Notice", "level", "warn", T1)
+  w.gw.set(at, "Notice", "message", "disk almost full", T1)
+  const item = () => w!.app.transcript.items.find((i): i is Extract<typeof i, { kind: "notice" }> => i.kind === "notice" && i.id === at)
+  await changedUntil(w.app, () => item() !== undefined)
+  expect(item()).toMatchObject({ text: "disk almost full", level: "warn" })
+  w.gw.remove(at, "Notice", T1)
+  await changedUntil(w.app, () => item()?.resolved === true)
+  expect(w.app.transcript.items.filter((i) => i.kind === "notice" && i.id === at)).toHaveLength(1)
+})
+
+test("agents: an Agent node under the shown thread is drawn live, numbered, and ends when the node says so", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/agent/a7`
+  w.gw.set(at, "Agent", "name", "explore the repo", T1)
+  w.gw.set(at, "Agent", "status", "running", T1)
+  await changedUntil(w.app, () => w!.app.agents.get("a7")?.state === "running")
+  expect(w.app.agents.get("a7")).toMatchObject({ n: 1, name: "explore the repo" })
+  w.gw.set(at, "Agent", "status", "done", T1)
+  await changedUntil(w.app, () => w!.app.agents.get("a7")?.state === "done")
+  expect(w.app.agents.get("a7")?.ended_at).toBeNumber()
+})
+
+test("agents: a nested Agent node names its parent agent", async () => {
+  w = await sdkWorld()
+  w.gw.set(`${T1}/agent/a7`, "Agent", "name", "lead", T1)
+  w.gw.set(`${T1}/agent/a7/agent/b2`, "Agent", "name", "helper", T1)
+  await changedUntil(w.app, () => w!.app.agents.has("a7/agent/b2"))
+  expect(w.app.agents.get("a7/agent/b2")).toMatchObject({ n: 2, parent: "a7" })
+})
+
+test("prompt: a prompt with no choices is a question card, and the typed text is its answer", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/9`
+  w.gw.set(at, "Prompt", "question", "Name the branch", T1)
+  w.gw.set(at, "Prompt", "choices", [], T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.some((c) => c.kind === "questions"))
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  type(w.app, "fix/tokens")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length > 0, "the answer")
+  expect(w.gw.answers).toEqual([{ prompt: at, answer: "fix/tokens", from: "h7://you/laptop/client/tui-1" }])
+  expect(w.calls.filter((c) => c.startsWith("approve"))).toEqual([])
+})
+
+test("prompt: a free-text prompt answered elsewhere takes its card away", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/9`
+  w.gw.set(at, "Prompt", "question", "Name the branch", T1)
+  w.gw.set(at, "Prompt", "choices", [], T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.length > 0)
+  w.gw.set(at, "Prompt", "status", "answered", T1)
+  await changedUntil(w.app, () => w!.app.cards.length === 0)
+})
+
+test("usage limits: the window keeps the account's limits as the thread's backend last reported them", async () => {
+  w = await sdkWorld()
+  expect(w.app.usageLimits).toBeUndefined()
+  say(w.gw, { kind: "limits", session: 0.42, weekly: 0.18, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.42, "the limits")
+  expect(w.app.usageLimits).toEqual({ session: 0.42, weekly: 0.18, resetsAtMs: undefined, limited: false })
+  say(w.gw, { kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true })
+  await waitFor(() => w!.app.usageLimits?.limited === true, "limited")
+  expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: 1_800_000, limited: true })
+})
+
+test("thread usage: the window reads the shown thread's context and cost from its Thread node", async () => {
+  w = await sdkWorld()
+  expect(w.app.threadUsage()?.costUsd).toBeUndefined()
+  w.gw.set(T1, "Thread", "context_tokens", 46_000n, T1)
+  w.gw.set(T1, "Thread", "context_window", 200_000n, T1)
+  w.gw.set(T1, "Thread", "cost_micro_usd", 380_000n, T1)
+  await waitFor(() => w!.app.threadUsage()?.costUsd === 0.38, "the cost")
+  expect(w.app.threadUsage()).toEqual({ contextTokens: 46_000, contextWindow: 200_000, costUsd: 0.38 })
+})
+
+test("limits waits: the window keeps what waits on the server's Limits nodes", async () => {
+  w = await sdkWorld()
+  w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 3n)
+  await waitFor(() => w!.app.serverWaits === 3, "3 waiting")
+  w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 0n)
+  await waitFor(() => w!.app.serverWaits === 0, "none waiting")
+})
+
+test("rename: the action puts /rename and the title in the input, and Enter is thread.rename", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.rename_thread")
+  expect(w.app.composer.text()).toStartWith("/rename ")
+  w.app.composer.clear()
+  type(w.app, "/rename the new name")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes(`rename ${T1} the new name`), "the rename")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("pin and fork: the actions are thread.pin and thread.fork on the open thread", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.pin_thread")
+  await waitFor(() => w!.calls.includes(`pin ${T1} true`), "the pin")
+  w.app.runAction("ui.fork_thread")
+  await waitFor(() => w!.calls.includes(`fork ${T1}`), "the fork")
+})
+
+test("clear notice: with nothing the server can clear, the action says so", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.clear_notice")
+  await waitFor(() => w!.app.toast?.text.includes("No notice") === true, "the toast")
+})
+
+test("update: the server node's update_ready is the status line's ready update, and h7 update sets it", async () => {
+  w = await sdkWorld()
+  const node = "h7://you/laptop/server/main"
+  w.gw.set(node, "Server", "update_ready", "0.6.1")
+  await untilApp(w.app, () => w!.app.updateReady === "0.6.1")
+  w.gw.set(node, "Server", "update_ready", undefined)
+  await untilApp(w.app, () => w!.app.updateReady === undefined)
+  // `h7 stop --when-idle --update` tells the server with commands.update_ready.
+  await w.server.request({ type: "server.update_ready", version: "0.6.2" })
+  expect(w.calls).toContain("update_ready 0.6.2")
 })

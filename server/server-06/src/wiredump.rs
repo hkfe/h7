@@ -1,4 +1,4 @@
-//! `h7-server-06 wire dump`: ProtoWire frames from a capture file (or
+//! `h7-server wire dump`: ProtoWire frames from a capture file (or
 //! stdin), one canonical JSON line per envelope on stdout (spec 5, 10.3).
 //!
 //! Each line is Plan 1A's canonical JSON of the envelope plus a `payload`
@@ -111,7 +111,7 @@ impl Dumper {
                 Ok(json) => Some(json),
                 Err(e) => {
                     eprintln!(
-                        "h7-server-06 wire dump: cannot read the service descriptors ({e}); every payload prints as null"
+                        "h7-server wire dump: cannot read the service descriptors ({e}); every payload prints as null"
                     );
                     None
                 }
@@ -385,7 +385,7 @@ pub fn hidden_token(token: &[u8]) -> String {
 /// The service an address names: the id of its last `svc` pair
 /// (`h7://o/n/svc/files` gives `files`), or `gateway` for the gateway
 /// (`h7://o/n/gateway/main`, Plan 8).
-fn service_of(addr: &Address) -> Option<&str> {
+pub(crate) fn service_of(addr: &Address) -> Option<&str> {
     addr.pairs()
         .filter(|(kind, _)| *kind == "svc")
         .map(|(_, id)| id)

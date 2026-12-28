@@ -3,9 +3,9 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { Client } from "../src/connection/client"
+import type { MockClient as Client } from "../mock/client"
 import { char } from "../src/input/key"
-import type { Chip } from "../src/protocol"
+import type { Chip } from "../src/model"
 import { App } from "../src/state/app"
 import { chipsBox } from "../src/ui/chips"
 import { plain } from "../src/view/text"
@@ -52,7 +52,7 @@ test("a message keeps only what the user typed; the chips are tags", () => {
 test("a chip shows in two windows, goes with the message, and then goes", async () => {
   w = await world()
   const id = w.app.session!.session_id
-  const client = await Client.connect(w.address)
+  const client = await w.server.connect()
   others.push(client)
   const second = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
   await second.openSession(id)

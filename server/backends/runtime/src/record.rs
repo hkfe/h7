@@ -3,6 +3,7 @@
 //! events to the replicator.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +46,8 @@ pub struct Recorder {
     store: Arc<dyn ActorStore>,
     codec: Arc<dyn EntryCodec>,
     root: Address,
+    /// The session's folder, when known: the codec reads tool calls in it.
+    cwd: Option<PathBuf>,
     live: Option<mpsc::Sender<LiveEvent>>,
     max_wait: Duration,
     dirty: BTreeSet<Address>,
@@ -57,11 +60,18 @@ impl Recorder {
             store,
             codec,
             root,
+            cwd: None,
             live: None,
             max_wait: Duration::from_secs(30),
             dirty: BTreeSet::new(),
             live_dropped: 0,
         }
+    }
+
+    /// Encodes records with [`EntryCodec::encode_in`] for folder `cwd`.
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Recorder {
+        self.cwd = Some(cwd.into());
+        self
     }
 
     pub fn with_live(mut self, live: mpsc::Sender<LiveEvent>) -> Recorder {
@@ -106,8 +116,13 @@ impl Recorder {
             }
             Routed::Log(record) => record,
         };
-        let payload = self.codec.encode(&body)?;
-        let mut entry = NewEntry::new(thread.clone(), kind, payload).with_taint(taint);
+        let payload = match &self.cwd {
+            Some(cwd) => self.codec.encode_in(kind, &body, cwd)?,
+            None => self.codec.encode_as(kind, &body)?,
+        };
+        // `kind` stays the record kind for the flush checks below.
+        let mut entry =
+            NewEntry::new(thread.clone(), self.codec.kind(kind), payload).with_taint(taint);
         if let Some(cause) = cause {
             entry = entry.caused_by(cause);
         }

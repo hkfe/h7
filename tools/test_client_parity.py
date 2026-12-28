@@ -63,6 +63,32 @@ version = "1.0.0"
 values = { choice = 1, toggle = 2 }
 """
 
+PANELS = """
+[service]
+name = "Panels"
+key = "panels"
+version = "1.0.0"
+
+[enums.PanelElementKind]
+values = { text = 1, button = 2 }
+"""
+
+UI_TOOLKIT = """
+[service]
+name = "Toolkit"
+key = "toolkit"
+version = "1.0.0"
+
+[enums.UiComponent]
+values = { text = 1, button = 2 }
+
+[enums.UiSlot]
+values = { screen = 1 }
+
+[enums.UiMotion]
+values = { spin = 1 }
+"""
+
 # The action registry format the schema track names: [actions.<name>]
 # with label and doc in a service file; the id is <key>.<name>.
 UI = """
@@ -128,6 +154,8 @@ class LedgerTest(unittest.TestCase):
             ("shared errors file adds nothing", {"errors.toml": SHARED_ERRORS}, []),
             ("OptionKind values", {"options.toml": OPTIONS}, ["option-kind:choice", "option-kind:toggle"]),
             ("actions", {"ui.toml": UI}, ["action:ui.open_palette"]),
+            ("PanelElementKind values", {"panels.toml": PANELS}, ["panel:button", "panel:text"]),
+            ("UiComponent, UiSlot and UiMotion values", {"toolkit.toml": UI_TOOLKIT}, ["motion:spin", "slot:screen", "ui:button", "ui:text"]),
             (
                 "files together, sorted",
                 {"notes.toml": NOTES, "errors.toml": SHARED_ERRORS, "options.toml": OPTIONS},

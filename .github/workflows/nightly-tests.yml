@@ -17,7 +17,7 @@ name: Nightly tests
 # `nightly` and `nightly:<suite>`). The next green run of the same suite,
 # or of the same target, closes it; a skipped run never does
 # (nightly_issue.py). Only the default branch's and core-0.6's runs touch
-# issues. An open `nightly` issue blocks the next release.
+# issues, and a cancelled run touches none. An open `nightly` issue blocks the next release.
 #
 # A crashing input never reaches a log or an issue: the fuzzer's output
 # goes to a file kept with the input as a 14-day artifact of the run
@@ -81,6 +81,7 @@ on:
         type: string
         default: ""
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/nightly-tests.yml
       - .github/scripts/nightly_plan.py
@@ -103,6 +104,10 @@ env:
 
 jobs:
   plan:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -151,7 +156,13 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.plan).suites, 'deep')
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # Line tables only and no incremental state, as in ci.yml: a panic
+    # still names the file and line, and the whole workspace's test
+    # binaries fit on the runner's disk (with full debug info the build
+    # ran out of space).
     env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       PROPTEST_CASES: "20000"
       SMOKE: ${{ fromJSON(needs.plan.outputs.plan).smoke }}
       PARTITION: hash:${{ matrix.shard }}/${{ fromJSON(needs.plan.outputs.plan).deep_shards }}
@@ -164,6 +175,13 @@ jobs:
         with:
           ref: ${{ inputs.ref || '' }}
           persist-credentials: false
+      # The runner's preinstalled SDKs the job does not use (Android,
+      # .NET, Haskell, CodeQL) take about 20 GB: room for the build.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       # A harness that forgot its own lock dir writes here, never in ~/.h7.
       - name: Lock dir backstop
         run: |
@@ -197,7 +215,7 @@ jobs:
           echo "H7_SDK_BUN=$bun" >> "$GITHUB_ENV"
       - name: Build the tests
         run: |
-          cargo nextest run --locked --workspace --exclude h7-e2e --features h7-server/testkit \
+          cargo nextest run --locked --workspace --exclude h7-e2e \
             --profile nightly --no-run
       # --run-ignored all: the #[ignore = "nightly"] tests and every other
       # test, the property tests at PROPTEST_CASES. This job runs one hash
@@ -205,7 +223,7 @@ jobs:
       - name: Every test, many property cases
         run: |
           set -uo pipefail
-          run=(cargo nextest run --locked --workspace --exclude h7-e2e --features h7-server/testkit
+          run=(cargo nextest run --locked --workspace --exclude h7-e2e
                --run-ignored all --profile nightly --partition "$PARTITION")
           if [ "$SMOKE" != true ]; then
             "${run[@]}"
@@ -255,11 +273,14 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: dtolnay/rust-toolchain@nightly
+      # Saved by the nightly only: a pull request's copy (about 900 MB)
+      # would evict the branches' caches and no other run could use it.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             . -> target
             devtools/fuzz -> target
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
@@ -356,9 +377,13 @@ jobs:
           path: ${{ runner.temp }}/fuzz-result/${{ matrix.target }}
           retention-days: 3
 
+  # A cancelled run (a human, or a newer push to the same pull request)
+  # reports nothing: its suites were stopped, not red. A suite or fuzz
+  # target that runs out of its own slice does not cancel the run, so it
+  # still reports.
   report:
     needs: [plan, ignores, deep, fuzz]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

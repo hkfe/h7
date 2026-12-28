@@ -103,6 +103,26 @@ pub const KNOWN_DIVERGENCES: &[Divergence] = &[
         plan: "plan-6a:103 (new in 0.6: ModelsOffered), plan-6a:44 (a Codex `model/list` answer becomes `ModelsOffered`)",
         what: "ModelsOffered is new, and the parser asks for the model list itself",
     },
+    // A `serverRequest/resolved` that names another thread. 0.5's driver
+    // dropped every notification of another thread, this one too, so the
+    // prompt stayed open. The plan's text says the same of notifications
+    // (plan-6a:3414: "notifications of other threads are dropped. ...
+    // Requests are not filtered"). The 0.6 behaviour comes from the
+    // collaboration agents code (Plan 6A Task 11, plan-6a:4727 and
+    // plan-6a:4740): `src/parse.rs::resolved` runs before the thread
+    // filter, because every request is pending in the main mapper whatever
+    // thread asked. Task 11 speaks of child threads only; 0.6 extends this
+    // to any thread name, an unknown one included, which is safe because
+    // request ids are unique per connection. Layer 1 guards it:
+    // `tests/parse.rs::a_request_is_cancelled_when_its_resolution_names_any_thread`
+    // and `tests/collab.rs::a_closed_agents_request_is_still_cancelled_when_codex_resolves_it`.
+    // The harness hands 0.5 the resolution even for another thread, so
+    // both sides stay in step, and the outputs must then be equal.
+    Divergence {
+        id: "resolved-request-of-another-thread",
+        plan: "plan-6a:4727 and plan-6a:4740 (Task 11, collaboration agents: every request is pending in the main mapper; `src/parse.rs::resolved` runs before the thread filter), extended to any thread; plan-6a:3414 drops other threads' notifications, which 0.5 did",
+        what: "serverRequest/resolved of another thread still cancels the request",
+    },
 ];
 
 static USES: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());

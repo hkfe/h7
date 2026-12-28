@@ -43,6 +43,12 @@ export const DEFAULT_KEYS: Record<KeyMode, Partial<Record<ActionId, string[]>>> 
     "ui.commands": ["/"],
     "ui.attach_file": ["@"],
     "ui.shortcuts": ["?"],
+    // The catalog's pickers and the settings form open over the composer, never over a card.
+    "ui.pick_model": ["alt+m"],
+    "ui.pick_effort": ["alt+e"],
+    "ui.pick_mode": ["alt+p"],
+    "ui.open_settings": ["alt+s"],
+    "ui.open_panels": ["alt+l"],
     ...GLOBAL,
   },
   card: {

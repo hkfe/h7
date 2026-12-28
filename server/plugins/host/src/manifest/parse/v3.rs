@@ -122,6 +122,22 @@ const JSON_TYPES: &[&str] = &[
 const WHY_MAX: usize = 200;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
 const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
+
+/// Whether `<service>.<event>` is an event of a 0.6 schema service, by
+/// key and name with case and `_` ignored (`plugins.started`).
+fn schema_event(service: &str, event: &str) -> bool {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let (service, event) = (fold(service), fold(event));
+    !event.is_empty()
+        && h7_services_api::registry::EVENTS
+            .iter()
+            .any(|e| fold(e.service) == service && fold(e.event) == event)
+}
 /// The kinds of transcript row (`RowKind` in `UI.d.luau`).
 const ROW_KINDS: &[&str] = &["user", "assistant", "thinking", "tool", "notice", "custom"];
 /// The kinds of tool (`ToolKind` in `Sessions.d.luau`): a `row:tool:`
@@ -379,6 +395,7 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
 // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
     if !v.is_table() {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(
             "input is the tool's JSON Schema, an inline table: input = { type = \"object\", properties = { ... } }"
                 .into(),
@@ -394,6 +411,7 @@ fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
         ));
     }
     if input.get("type").and_then(serde_json::Value::as_str) != Some("object") {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(
             "input needs type = \"object\": the agent passes a tool's arguments as one object"
                 .into(),
@@ -485,10 +503,17 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         let p = path!["services", key];
         let Some(def) = services::by_key(key) else {
-            let hint = crate::manifest::did_you_mean(key, &keys)
-                .map(|k| format!("; did you mean {k}?"))
-                .unwrap_or_default();
-            ck.bad(p, format!("{key:?} is not a service{hint}"));
+            if crate::catalog::by_key(key).is_some() {
+                // A 0.6 schema service the 0.5 vocabulary does not know: only
+                // a range and why; the host checks the range at start
+                // (catalog::uses).
+                schema_only(ck, key, v, &p, m);
+            } else {
+                let hint = crate::manifest::did_you_mean(key, &keys)
+                    .map(|k| format!("; did you mean {k}?"))
+                    .unwrap_or_default();
+                ck.bad(p, format!("{key:?} is not a service{hint}"));
+            }
             continue;
         };
         let (range, range_path, table) = match v {
@@ -536,17 +561,7 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                     }
                 }
             }
-            svc.why = ck.string(d, &p, "why");
-            if let Some(why) = &svc.why {
-                if why.trim().is_empty() {
-                    ck.bad(path_of(&p, "why"), "why is empty: say why, or leave it out");
-                } else if why.chars().count() > WHY_MAX {
-                    ck.bad(
-                        path_of(&p, "why"),
-                        format!("why is at most {WHY_MAX} characters"),
-                    );
-                }
-            }
+            svc.why = why(ck, d, &p);
             for (param, kind, _) in def.params {
                 if !d.contains_key(*param) {
                     continue;
@@ -593,6 +608,53 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         m.services.insert(key.clone(), svc);
     }
+}
+
+/// `[services] <key>` for a 0.6-only key: a range, or `{ version, why }`.
+fn schema_only(ck: &mut Ck<'_>, key: &str, v: &Value, p: &[String], m: &mut Manifest) {
+    let (range, range_path, why_text) = match v {
+        Value::String(s) => (Some(s.clone()), p.to_vec(), None),
+        Value::Table(d) => {
+            ck.only(d, p, &["version", "why"]);
+            (
+                ck.required_string(d, p, "version"),
+                path_of(p, "version"),
+                why(ck, d, p),
+            )
+        }
+        _ => {
+            ck.bad(
+                p.to_vec(),
+                "a service is a version range such as \"^2.0\", or { version = \"^2.0\", ... }",
+            );
+            return;
+        }
+    };
+    let svc = Service {
+        req: range
+            .and_then(|r| ck.req(&r, range_path))
+            .unwrap_or(semver::VersionReq::STAR),
+        scopes: Vec::new(),
+        params: BTreeMap::new(),
+        why: why_text,
+    };
+    m.services.insert(key.to_string(), svc);
+}
+
+/// The optional `why`, refused when empty or longer than [`WHY_MAX`].
+fn why(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Option<String> {
+    let why = ck.string(d, p, "why");
+    if let Some(text) = &why {
+        if text.trim().is_empty() {
+            ck.bad(path_of(p, "why"), "why is empty: say why, or leave it out");
+        } else if text.chars().count() > WHY_MAX {
+            ck.bad(
+                path_of(p, "why"),
+                format!("why is at most {WHY_MAX} characters"),
+            );
+        }
+    }
+    why
 }
 
 /// A parameter's items, checked and normalized (no duplicates).
@@ -756,6 +818,11 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
         },
         "event" => {
             let (service, signal) = value.split_once('.').unwrap_or((value, ""));
+            // A 0.6 schema event, such as plugins.started: the plugin host
+            // subscribes to it for the plugin (decision 12).
+            if schema_event(service, signal) {
+                return Ok(());
+            }
             // Core watches the signal, so the plugin need not declare
             // the service to load on it.
             if services::by_name(service).is_none() {

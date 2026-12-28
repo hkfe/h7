@@ -1,11 +1,9 @@
-// Connecting at startup: start h7-server if nothing listens yet.
+// Connecting at startup: start the H7 server if nothing listens yet.
 
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-
-import { Client } from "./client"
 
 /**
  * How long to wait for a server that was just started, while it runs. A
@@ -22,11 +20,9 @@ export function serverPath(env: NodeJS.ProcessEnv = process.env, exe = process.e
   return join(dirname(exe), name)
 }
 
-/** `H7_SERVER`, else `h7-server-06` (Plan 11B's 0.6 binary) next to this executable. */
+/** The 0.6 server: since the cutover it is `h7-server` too (`serverPath`). */
 export function serverPath06(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string {
-  if (env.H7_SERVER) return env.H7_SERVER
-  const name = process.platform === "win32" ? "h7-server-06.exe" : "h7-server-06"
-  return join(dirname(exe), name)
+  return serverPath(env, exe)
 }
 
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code
@@ -56,16 +52,14 @@ export function connectError(error: unknown, address: string): Error {
   return error as Error
 }
 
-export interface StartOptions<T = Client> {
+export interface StartOptions<T> {
   address: string
-  /** The home's server key: only a server that proves it knows it is used. */
-  key?: string
   server?: string
-  /** The server's log (`<home>/server.log`): its last line says why a server that exited did. */
+  /** The server's log (`<home>/logs/server.log`): its last line says why a server that exited did. */
   log?: string
   timeoutMs?: number
-  /** How to connect; the 0.5 protocol's Client by default (tests and `h7 stop` of an old server). */
-  connect?: () => Promise<T>
+  /** How to connect: a refusal whose error says nothing listens starts the server. */
+  connect: () => Promise<T>
   /**
    * Starts the server; by default a detached process. It may return how to
    * tell that the server already exited, so the wait ends then.
@@ -95,35 +89,32 @@ export function startDetached(path: string, args: string[] = []): Started {
   return { exited: () => exit, kill: () => void child.kill() }
 }
 
-/** The last line of the server's log, without its time, if it was written since `since`. */
+/**
+ * The last line of the server's log, without its time (an RFC 3339 time
+ * and level padding, or 0.5's seconds), if it was written since `since`.
+ */
 function lastLogLine(log: string | undefined, since: number): string | undefined {
   if (!log) return undefined
   try {
     // An older line is an earlier server's: this one exited before it wrote.
     if (statSync(log).mtimeMs < since - 1000) return undefined
     const last = readFileSync(log, "utf8").trimEnd().split("\n").pop()?.trim()
-    return last ? last.replace(/^\d+ /, "") : undefined
+    return last ? last.replace(/^(\d{4}-\d\d-\d\dT\S+|\d+)\s+/, "") : undefined
   } catch {
     return undefined
   }
 }
 
-/**
- * Connects, starting the server first when nothing listens. Without
- * `connect` it is the 0.5 Client (overloads, so a caller that assigns the
- * result to a wider variable still gets a Client).
- */
-export async function connectOrStart(options: StartOptions<Client> & { connect?: undefined }): Promise<Client>
-export async function connectOrStart<T>(options: StartOptions<T> & { connect: () => Promise<T> }): Promise<T>
+/** Connects, starting the server first when nothing listens. */
 export async function connectOrStart<T>(options: StartOptions<T>): Promise<T> {
-  const connect = options.connect ?? (() => Client.connect(options.address, undefined, options.key) as unknown as Promise<T>)
+  const connect = options.connect
   try {
     return await connect()
   } catch (error) {
     if (!nothingListens(error)) throw connectError(error, options.address)
   }
   const since = Date.now()
-  const started = (options.start ?? startDetached)(options.server ?? serverPath())
+  const started = (options.start ?? startDetached)(options.server ?? serverPath06())
   const deadline = Date.now() + (options.timeoutMs ?? START_TIMEOUT_MS)
   for (;;) {
     await Bun.sleep(RETRY_MS)

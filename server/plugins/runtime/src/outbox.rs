@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use h7_services_api::pb::plugins::{AccentKind, UiColor, UiNode, UiShow, UiSlot};
 use tokio::sync::mpsc;
 
 use crate::error::{INTERNAL, PLUGIN_FLOOD, thrown};
@@ -23,7 +24,8 @@ pub const OUTBOX: usize = 1024;
 
 /// Items that wait inside the VM while the outbox is full. Only a plugin
 /// that asks in a loop gets near it, so past it `post` throws
-/// `h7/plugin_flood`.
+/// `h7/plugin_flood`. An [`Outgoing::Answer`] is never refused: it waits
+/// past the cap.
 pub const BACKLOG: usize = 4096;
 
 /// Why an exported call this VM served failed (spec 10.2).
@@ -37,18 +39,22 @@ pub struct AnswerError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outgoing {
     /// A unary call to a schema service: `request` is the encoded `<Call>Request`.
+    /// `at` is None for the service's actor at `<node>/svc/<key>`, else the
+    /// address of the one actor it goes to (`Thread:At(thread)`).
     Call {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
+        at: Option<String>,
     },
-    /// A stream call.
+    /// A stream call; `at` as for `Call`.
     Open {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
+        at: Option<String>,
     },
     /// Close the stream `id` early.
     Close { id: CallId },
@@ -69,9 +75,22 @@ pub enum Outgoing {
     Exports { id: CallId, plugin: String },
     /// Wake this plugin after `after` with timer `id`.
     Timer { id: CallId, after: Duration },
-    /// A surface changed. Boxed: it is far larger than the other items,
+    /// One of the plugin's UI mounts (spec 9.6) changed, whole: `mount`
+    /// None = it was taken down. A panel (`UI:SetPanel`) goes out as a
+    /// mount too, its id starting with `ui::PANEL_PREFIX`. Sent only when it differs from the last
+    /// one sent for `id`. Boxed: it is far larger than the other items,
     /// and `send` hands items back by value.
-    View(Box<ViewUpdate>),
+    Mount {
+        id: String,
+        mount: Option<Box<MountOut>>,
+    },
+    /// One of the plugin's accents (spec 9.6) changed, whole: `accent`
+    /// None = it was removed. Sent only when it differs from the last one
+    /// sent for `id`.
+    Accent {
+        id: String,
+        accent: Option<Box<AccentOut>>,
+    },
     /// The answer to the incoming `plugin.invoke` the host numbered `id`:
     /// the JSON result, or the error.
     Answer {
@@ -80,14 +99,33 @@ pub enum Outgoing {
     },
 }
 
-/// A surface's new state (`Outgoing::View`); `tree` None = it was removed.
+/// A mount as the plugin host writes it to `plugin/<name>/ui/<id>`: the
+/// `Mount` node's props. `target` and `at` are only set for the
+/// decoration and card slots, `show` only for screen.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ViewUpdate {
-    pub surface: String,
+pub struct MountOut {
+    pub slot: UiSlot,
+    pub show: UiShow,
     pub title: String,
-    pub place: String,
     pub order: f64,
-    pub tree: Option<serde_json::Value>,
+    pub target: String,
+    pub at: u64,
+    /// The tree in pre-order; empty when the mount never drew one and
+    /// `problem` says why.
+    pub nodes: Vec<UiNode>,
+    /// Why the latest draw failed; empty when `nodes` is the latest tree.
+    pub problem: String,
+}
+
+/// An accent as the plugin host writes it to `plugin/<name>/accent/<id>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccentOut {
+    pub kind: AccentKind,
+    pub label: String,
+    /// palette: one colour per tone, in tone order.
+    pub colors: Vec<UiColor>,
+    /// words: the working-line words.
+    pub words: Vec<String>,
 }
 
 enum Offer {
@@ -171,7 +209,9 @@ impl Outbox {
             }
             return Ok(());
         }
-        if waiting.len() >= BACKLOG {
+        // An answer is owed, not asked for: the host bounds the calls a
+        // plugin serves, so an answer always waits, in order.
+        if waiting.len() >= BACKLOG && !matches!(out, Outgoing::Answer { .. }) {
             return Err(thrown(
                 PLUGIN_FLOOD,
                 format!("the plugin has {BACKLOG} requests waiting; it is asking in a loop"),

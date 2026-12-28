@@ -18,7 +18,7 @@ use h7_backend::rpc::{Id as Id05, RpcError as RpcError05};
 use h7_backend_contract::lenient::lenient;
 use serde_json::{Value, json};
 
-use super::canon::{Out, known};
+use super::canon::{Out, known, options_missing};
 
 /// One line as 0.5's reader framed it.
 pub enum Framed {
@@ -263,7 +263,15 @@ impl Ref05 {
         match message {
             Msg::Notification { method, params } => {
                 if method == "session/update" && !self.foreign(&params) {
-                    let events = self.mapper.update(&params["update"]);
+                    let update = &params["update"];
+                    // 0.5 dropped every `config_option_update`; 0.6
+                    // reads it (`catalog.rs::options_changed`) and warns
+                    // when it has no option list.
+                    if options_missing(update) {
+                        self.allow("CATALOG");
+                        self.out.push(Out::BadLine);
+                    }
+                    let events = self.mapper.update(update);
                     self.emit(events);
                 }
             }

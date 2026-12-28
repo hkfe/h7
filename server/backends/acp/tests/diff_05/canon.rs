@@ -136,13 +136,21 @@ pub const KNOWN_DIVERGENCES: &[Divergence] = &[
     // Client parity design, section 2: the parser reports the agent's
     // catalog (`available_commands_update`, `config_option_update`, the
     // answers to `session/new` and `session/set_config_option`). 0.5 read
-    // none of it. The normalizer drops these events from the 0.6 side.
+    // none of it. The normalizer drops these events from the 0.6 side,
+    // and the model warns where 0.6 does: a `config_option_update`
+    // without its option list is a bad line (`options_changed`).
     Divergence {
         id: "CATALOG",
         cite: "Plan 6A, Event mapping from 0.5: \"New in 0.6: `ModelsOffered`\"; `server/backends/acp/src/catalog.rs`",
-        what: "ModelsOffered, CommandsOffered and SelectionReported are new in 0.6",
+        what: "ModelsOffered, CommandsOffered and SelectionReported are new in 0.6; a config_option_update without options is a bad line",
     },
 ];
+
+/// A `config_option_update` without its option list: 0.5 dropped it,
+/// 0.6 warns with a bad line (`CATALOG`).
+pub fn options_missing(update: &Value) -> bool {
+    update["sessionUpdate"] == "config_option_update" && !update["configOptions"].is_array()
+}
 
 pub fn known(id: &str) -> bool {
     KNOWN_DIVERGENCES.iter().any(|d| d.id == id)

@@ -10,7 +10,6 @@ use h7_kernel::{
     ActorFault, Address, AddressError, Behaviour, Body, Ctx, Factory, Kind, Letter, SendError,
 };
 use h7_services_api::commands::{CommandsService, dispatch};
-use h7_services_api::pb::commands::RunRequest;
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::rt::{self, Dispatched, ServiceError};
 use prost::Message;
@@ -105,11 +104,11 @@ fn internal() -> ServiceError {
     )
 }
 
-/// Whether a call does blocking work (`/log` reads `server.log`), so it
-/// runs on the blocking pool and never holds an async worker.
-fn blocks(method: &str, args: &[u8]) -> bool {
-    method == "run"
-        && RunRequest::decode(args).is_ok_and(|r| r.line.trim_start().starts_with("/log"))
+/// Whether a call does blocking work (`log` reads `server.log`; `/log`
+/// only calls it), so it runs on the blocking pool and never holds an
+/// async worker.
+fn blocks(method: &str) -> bool {
+    method == "log"
 }
 
 /// Dispatches one call to the commands service.
@@ -215,8 +214,8 @@ impl Behaviour for CommandsActor {
                                     pending,
                                     timeout,
                                 );
-                                if blocks(&method, &args) {
-                                    // `/log` reads files: off the async workers.
+                                if blocks(&method) {
+                                    // `log` reads files: off the async workers.
                                     let rt = tokio::runtime::Handle::current();
                                     tokio::task::spawn_blocking(move || {
                                         rt.block_on(run(&svc, &caller, &method, &args))

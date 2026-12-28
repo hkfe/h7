@@ -1,11 +1,9 @@
 //! The identity errors as `h7_errors::Coded` (spec 10.2). Each code is
 //! defined once, in its enum's `code()`; these impls hand it to the trait.
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, INTERNAL};
 
 use crate::{GrantError, IdentityError, LimitsError};
-
-const INTERNAL: Code = Code::new("h7/internal");
 
 /// A code the enums return, or `h7/internal` if one were ever malformed
 /// (the codes test makes that unreachable).

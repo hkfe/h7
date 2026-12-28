@@ -14,10 +14,12 @@ h7-config = { path = "../config" }
 h7-errors = { path = "../errors" }
 h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
+h7-placement = { path = "../placement" }
 h7-services-api = { path = "../services/api" }
 h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
 h7-warden = { path = "../warden" }
+base64 = "0.22"
 bytes.workspace = true
 dashmap.workspace = true
 prost.workspace = true

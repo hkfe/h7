@@ -9,26 +9,50 @@ use h7_backend_contract::{SubagentStatus, TurnStatus};
 use h7_kernel::{Address, LogEntry};
 use h7_services_api::pb;
 use h7_statetree::Value;
-use h7_statetree::derive::{DeriveError, Deriver, Tx};
+use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
 use prost::Message;
 
 use crate::facts::{Fact, RecordFacts};
+use crate::kinds::backend::stored;
 use crate::kinds::{backend, limits, thread};
 use crate::msg::ThreadKind;
 
 /// The rules number of both derivers; bump it when what they derive changes.
-pub const RULES: u32 = 1;
+/// 2: the backend records as the server stores them (`thread.<record>`).
+/// 3: `thread.renamed` sets the title, `thread.pinned` sets `pinned`.
+/// 4: a Thread's context and cost (`context_tokens`, `context_window`,
+/// `cost_micro_usd`) from its turn ends.
+/// 5: a Thread's `cwd` from `thread.created`.
+/// 6: `thread.queue` sets a Thread's `queued` and `queue_paused`.
+/// 7: a Thread's `mode` and `effort` (`thread.mode_changed`,
+/// `thread.effort_changed`, and the mode it was created with).
+/// 8: `thread.backend_swapped` sets a Thread's backend, model, mode and
+/// effort.
+/// 9: an Agent's `action` (progress and tool calls), `tools` and
+/// `started_ms`.
+/// 10: a chip (`thread.context_attached`) is a Context node until
+/// `thread.context_removed`.
+pub const RULES: u32 = 10;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
-/// backend record kinds the thread, agent and workflow nodes show.
-pub const THREAD_KINDS: [&str; 21] = [
+/// backend record kinds the thread, agent and workflow nodes show, both as
+/// the server stores them (`backend::stored`) and as the JSON test codec
+/// names them.
+pub const THREAD_KINDS: [&str; 46] = [
     thread::CREATED,
     thread::TITLED,
+    thread::RENAMED,
+    thread::PINNED,
+    thread::QUEUE,
     thread::TIER,
     thread::RULE_ADDED,
     thread::CHILD_SPAWNED,
     thread::CHILD_DONE,
     thread::IMAGES,
+    thread::EFFORT_CHANGED,
+    thread::BACKEND_SWAPPED,
+    thread::CONTEXT_ATTACHED,
+    thread::CONTEXT_REMOVED,
     backend::SESSION_STARTED,
     backend::TURN_STARTED,
     backend::TURN_ENDED,
@@ -43,6 +67,24 @@ pub const THREAD_KINDS: [&str; 21] = [
     backend::AGENT_ENDED,
     backend::AGENT_PROGRESS,
     backend::AGENT_USAGE,
+    backend::MODE_CHANGED,
+    backend::TOOL_CALL,
+    stored::SESSION_STARTED,
+    stored::TURN_STARTED,
+    stored::TURN_ENDED,
+    stored::APPROVAL_NEEDED,
+    stored::QUESTION,
+    stored::APPROVAL_CANCELLED,
+    stored::APPROVAL,
+    stored::ANSWER,
+    stored::MODEL_CHANGED,
+    stored::AGENT_STARTED,
+    stored::AGENT_REOPENED,
+    stored::AGENT_ENDED,
+    stored::AGENT_PROGRESS,
+    stored::AGENT_USAGE,
+    stored::MODE_CHANGED,
+    stored::TOOL_CALL,
 ];
 
 const LIMITS_KINDS: [&str; 1] = [limits::CHANGED];
@@ -92,6 +134,16 @@ impl ThreadDeriver {
     }
 
     fn fact(me: &Address, is_thread: bool, entry: &LogEntry, fact: Fact, tx: &mut Tx<'_>) {
+        // Only an Agent shows its tool calls: what it does, and how many.
+        if let Fact::ToolCalled { words } = fact {
+            if ThreadKind::of(me) == Some(ThreadKind::Agent) {
+                tx.add(me, "tools", 1);
+                if !words.is_empty() {
+                    tx.set(me, "action", words);
+                }
+            }
+            return;
+        }
         if is_thread {
             tx.set(me, "updated_ms", Value::Time(entry.time_ms));
         }
@@ -105,7 +157,13 @@ impl ThreadDeriver {
                 }
             }
             Fact::TurnStarted | Fact::Resumed => tx.set(me, "status", "running"),
-            Fact::TurnEnded { status, tokens, .. } => {
+            Fact::TurnEnded {
+                status,
+                tokens,
+                cost_usd,
+                context_tokens,
+                context_window,
+            } => {
                 let status = if status == TurnStatus::Failed {
                     "failed"
                 } else {
@@ -115,6 +173,9 @@ impl ThreadDeriver {
                 // Every kind shows tokens (spec 7.2 "live status, tokens and
                 // phase"); a workflow's turns are its agents' work.
                 tx.add(me, "tokens", i64::try_from(tokens).unwrap_or(i64::MAX));
+                if is_thread {
+                    ThreadDeriver::usage(me, cost_usd, context_tokens, context_window, tx);
+                }
             }
             Fact::Usage { .. } => {}
             Fact::Waiting => tx.set(me, "status", "waiting"),
@@ -123,34 +184,79 @@ impl ThreadDeriver {
                     tx.set(me, "model", model);
                 }
             }
+            // Only a Thread node has `mode` (tree.toml).
+            Fact::ModeChanged { mode } => {
+                if is_thread {
+                    tx.set(me, "mode", mode);
+                }
+            }
             Fact::AgentStarted {
                 child,
                 parent,
                 description,
                 ..
             } => {
+                let started = Value::Time(entry.time_ms);
                 if child == *me {
                     tx.set(me, "status", "running");
                     tx.set(me, name_prop(me), description);
+                    if ThreadKind::of(me) == Some(ThreadKind::Agent) {
+                        tx.set(me, "started_ms", started);
+                    }
                 } else if parent == *me {
                     tx.set(&child, name_prop(&child), description);
                     tx.set(&child, "status", "running");
+                    if ThreadKind::of(&child) == Some(ThreadKind::Agent) {
+                        tx.set(&child, "started_ms", started);
+                    }
                 }
             }
             Fact::AgentReopened { child } => tx.set(&child, "status", "running"),
             Fact::AgentEnded { child, status } => tx.set(&child, "status", agent_status(status)),
-            Fact::AgentProgress { summary } => {
-                if ThreadKind::of(me) == Some(ThreadKind::Workflow) {
-                    tx.set(me, "phase", summary);
-                }
-            }
+            Fact::AgentProgress { summary } => match ThreadKind::of(me) {
+                Some(ThreadKind::Workflow) => tx.set(me, "phase", summary),
+                Some(ThreadKind::Agent) if !summary.is_empty() => tx.set(me, "action", summary),
+                _ => {}
+            },
             Fact::AgentUsage { total_tokens } => {
                 // A mirrored child's total is the CLI's running count for the
                 // whole child, its agents included, so it replaces the sum.
                 tx.set(me, "tokens", Value::U64(total_tokens));
             }
+            Fact::ToolCalled { .. } => {}
         }
     }
+}
+
+impl ThreadDeriver {
+    /// A thread's status line after a turn (0.5's status plugin): how full
+    /// its context is, of how much, and what the thread has cost so far, in
+    /// millionths of a dollar (an exact sum, added like `tokens`). A window
+    /// the backend did not report keeps the last one known; a turn with no
+    /// cost adds none.
+    fn usage(
+        me: &Address,
+        cost_usd: Option<f64>,
+        context_tokens: u64,
+        context_window: u64,
+        tx: &mut Tx<'_>,
+    ) {
+        tx.set(me, "context_tokens", Value::U64(context_tokens));
+        if context_window > 0 {
+            tx.set(me, "context_window", Value::U64(context_window));
+        }
+        if let Some(micro) = cost_usd.and_then(micro_usd) {
+            tx.add(me, "cost_micro_usd", micro);
+        }
+    }
+}
+
+/// A turn's cost in millionths of a dollar; none for a cost that is not a
+/// real positive amount.
+fn micro_usd(cost: f64) -> Option<i64> {
+    let micro = (cost * 1_000_000.0).round();
+    // `as` saturates; the bound keeps a huge cost from reading as i64::MAX.
+    (1.0..1e15).contains(&micro).then_some(micro as i64)
 }
 
 impl Deriver for ThreadDeriver {
@@ -179,16 +285,97 @@ impl Deriver for ThreadDeriver {
                 tx.set(me, "status", "idle");
                 tx.set(me, "tier", "warm");
                 if is_thread {
+                    if !e.cwd.is_empty() {
+                        tx.set(me, "cwd", e.cwd);
+                    }
                     tx.set(me, "backend", e.backend);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
                 if let Some(model) = e.model.filter(|_| has_model(me)) {
                     tx.set(me, "model", model);
                 }
+                if let Some(mode) = e.mode.filter(|m| is_thread && !m.is_empty()) {
+                    tx.set(me, "mode", mode);
+                }
+            }
+            thread::BACKEND_SWAPPED => {
+                let e = pb::thread::BackendSwappedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread can be swapped (a top-level one).
+                if is_thread {
+                    let or_null = |v: Option<String>| v.map_or(Value::Null, Value::Str);
+                    tx.set(me, "backend", e.backend);
+                    tx.set(me, "model", or_null(e.model));
+                    tx.set(me, "mode", or_null(e.mode));
+                    tx.set(me, "effort", Value::Null);
+                    tx.set(me, "updated_ms", Value::Time(entry.time_ms));
+                }
+            }
+            // A chip is a Context node under its thread (`context/<id>`).
+            thread::CONTEXT_ATTACHED => {
+                let e =
+                    pb::thread::ContextAttachedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has Context children (tree.toml).
+                if let Some(chip) = e.chip.filter(|_| is_thread) {
+                    let node = child(me, "context", &chip.id)?;
+                    tx.set(&node, "title", chip.title);
+                    tx.set(&node, "kind", chip.kind);
+                    tx.set(&node, "body", chip.body);
+                }
+            }
+            thread::CONTEXT_REMOVED => {
+                let e = pb::thread::ContextRemovedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                if is_thread {
+                    tx.remove(&child(me, "context", &e.id)?);
+                }
+            }
+            thread::EFFORT_CHANGED => {
+                let e = pb::thread::EffortChangedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has `effort`; empty is the default.
+                if is_thread {
+                    let effort = if e.effort.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Str(e.effort)
+                    };
+                    tx.set(me, "effort", effort);
+                    tx.set(me, "updated_ms", Value::Time(entry.time_ms));
+                }
             }
             thread::TITLED => {
                 let e = pb::thread::TitledEvent::decode(bytes).map_err(|e| bad(kind, e))?;
                 tx.set(me, name_prop(me), e.title);
+            }
+            thread::RENAMED => {
+                let e = pb::thread::RenamedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                tx.set(me, name_prop(me), e.title);
+            }
+            thread::PINNED => {
+                let e = pb::thread::PinnedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has `pinned` (tree.toml).
+                if is_thread {
+                    tx.set(me, "pinned", Value::Bool(e.pinned));
+                }
+            }
+            thread::QUEUE => {
+                let e = pb::thread::QueueEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has a queue (tree.toml).
+                if is_thread {
+                    let queued = e
+                        .items
+                        .iter()
+                        .map(|i| {
+                            let shown = pb::tree::QueuedMessage {
+                                id: i.id.clone(),
+                                rev: i.rev,
+                                text: i.text.clone(),
+                                images: u32::try_from(i.hashes.len()).unwrap_or(u32::MAX),
+                            };
+                            Value::Bytes(shown.encode_to_vec().into())
+                        })
+                        .collect();
+                    tx.set(me, "queued", Value::List(queued));
+                    tx.set(me, "queue_paused", Value::Bool(e.paused.unwrap_or(false)));
+                }
             }
             thread::TIER => {
                 let e = pb::thread::TierEvent::decode(bytes).map_err(|e| bad(kind, e))?;

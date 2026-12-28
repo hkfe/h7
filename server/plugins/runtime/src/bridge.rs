@@ -24,8 +24,21 @@ use crate::stream;
 pub type LocalFn = Arc<dyn Fn(&Lua, Option<Table>) -> mlua::Result<Table> + Send + Sync>;
 
 /// The bridge holds no state and no `Lua`: what it tracks lives in the
-/// VM's app data, so dropping the VM drops it all.
+/// VM's app data, so dropping the VM drops it all. Its calls go to the
+/// service's actor at `<node>/svc/<key>`.
 pub struct Bridge;
+
+/// Services a plugin reaches at one actor's own address, never at
+/// `<node>/svc/<key>`: `(name, key)`. `h7:GetService` hands out a table
+/// whose only function is `At(address)`, which returns the generated table
+/// bound to that address (`Thread:At(thread):Rename("notes")`). The Warden
+/// checks each call's tool as for any other call (G4: one check path).
+pub const ADDRESSED: &[(&str, &str)] = &[("Thread", "thread")];
+
+/// A bridge whose calls and streams go to one actor's address. It never
+/// subscribes: a thread's events reach plugins through the `threads`
+/// service (`Threads.Appended`), not per thread.
+struct At(String);
 
 /// A service event: `(service, event)`.
 type EventKey = (&'static str, &'static str);
@@ -71,7 +84,65 @@ fn internal(message: impl Into<String>) -> Failure {
     }
 }
 
-impl LuauBridge for Bridge {
+/// Posts a call and returns its Future. Everything the reply needs is in
+/// place before the call goes out, so a call never leaves without a Future
+/// and a decoder to settle.
+fn post_call(
+    lua: &Lua,
+    info: &'static MethodInfo,
+    request: Vec<u8>,
+    decode: DecodeFn,
+    at: Option<String>,
+) -> mlua::Result<Value> {
+    let id = Outbox::of(lua)?.next_id();
+    wires(lua)?.decoders.borrow_mut().insert(id, decode);
+    let fut = match future::pending(lua, id) {
+        Ok(fut) => fut,
+        Err(e) => {
+            forget(lua, id);
+            return Err(e);
+        }
+    };
+    let call = Outgoing::Call {
+        id,
+        service: info.service,
+        method: info.method,
+        request,
+        at,
+    };
+    if let Err(e) = Outbox::post(lua, call) {
+        future::forget(lua, id);
+        forget(lua, id);
+        return Err(e);
+    }
+    lua.create_userdata(fut).map(Value::UserData)
+}
+
+/// Posts a stream call and returns its Stream.
+fn post_stream(
+    lua: &Lua,
+    info: &'static MethodInfo,
+    request: Vec<u8>,
+    decode: DecodeFn,
+    at: Option<String>,
+) -> mlua::Result<Value> {
+    let id = Outbox::of(lua)?.next_id();
+    let s = stream::open(lua, id, decode)?;
+    let open = Outgoing::Open {
+        id,
+        service: info.service,
+        method: info.method,
+        request,
+        at,
+    };
+    if let Err(e) = Outbox::post(lua, open) {
+        stream::end(lua, id, None)?;
+        return Err(e);
+    }
+    lua.create_userdata(s).map(Value::UserData)
+}
+
+impl LuauBridge for At {
     fn call(
         &self,
         lua: &Lua,
@@ -79,29 +150,7 @@ impl LuauBridge for Bridge {
         request: Vec<u8>,
         decode: DecodeFn,
     ) -> mlua::Result<Value> {
-        // Everything the reply needs is in place before the call goes out,
-        // so a call never leaves without a Future and a decoder to settle.
-        let id = Outbox::of(lua)?.next_id();
-        wires(lua)?.decoders.borrow_mut().insert(id, decode);
-        let fut = match future::pending(lua, id) {
-            Ok(fut) => fut,
-            Err(e) => {
-                forget(lua, id);
-                return Err(e);
-            }
-        };
-        let call = Outgoing::Call {
-            id,
-            service: info.service,
-            method: info.method,
-            request,
-        };
-        if let Err(e) = Outbox::post(lua, call) {
-            future::forget(lua, id);
-            forget(lua, id);
-            return Err(e);
-        }
-        lua.create_userdata(fut).map(Value::UserData)
+        post_call(lua, info, request, decode, Some(self.0.clone()))
     }
 
     fn stream(
@@ -111,19 +160,33 @@ impl LuauBridge for Bridge {
         request: Vec<u8>,
         decode: DecodeFn,
     ) -> mlua::Result<Value> {
-        let id = Outbox::of(lua)?.next_id();
-        let s = stream::open(lua, id, decode)?;
-        let open = Outgoing::Open {
-            id,
-            service: info.service,
-            method: info.method,
-            request,
-        };
-        if let Err(e) = Outbox::post(lua, open) {
-            stream::end(lua, id, None)?;
-            return Err(e);
-        }
-        lua.create_userdata(s).map(Value::UserData)
+        post_stream(lua, info, request, decode, Some(self.0.clone()))
+    }
+
+    fn signal(&self, _: &Lua, _: &'static EventInfo, _: DecodeFn) -> mlua::Result<Value> {
+        Ok(Value::Nil)
+    }
+}
+
+impl LuauBridge for Bridge {
+    fn call(
+        &self,
+        lua: &Lua,
+        info: &'static MethodInfo,
+        request: Vec<u8>,
+        decode: DecodeFn,
+    ) -> mlua::Result<Value> {
+        post_call(lua, info, request, decode, None)
+    }
+
+    fn stream(
+        &self,
+        lua: &Lua,
+        info: &'static MethodInfo,
+        request: Vec<u8>,
+        decode: DecodeFn,
+    ) -> mlua::Result<Value> {
+        post_stream(lua, info, request, decode, None)
     }
 
     fn signal(&self, lua: &Lua, info: &'static EventInfo, decode: DecodeFn) -> mlua::Result<Value> {
@@ -278,6 +341,50 @@ pub fn event(lua: &Lua, service: &str, event: &str, body: &[u8]) -> mlua::Result
     }
 }
 
+/// The table `h7:GetService(name)` hands out for an [`ADDRESSED`] service:
+/// `At(address)` returns the generated table bound to `address`; any other
+/// field throws `h7/bad_argument` naming `At`. The host checks that the
+/// address is one of the service's actors before it sends anything.
+fn addressed_table(lua: &Lua, name: &str) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let svc = name.to_string();
+    let at = lua.create_function(move |lua, (this, addr): (Value, Value)| {
+        if !this.is_table() {
+            return Err(crate::glue::colon(&svc, "At"));
+        }
+        let addr = match addr {
+            Value::String(s) => s.to_str()?.to_string(),
+            other => {
+                return Err(bad_argument(format!(
+                    "{svc}:At takes an address, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        if addr.trim().is_empty() {
+            return Err(bad_argument(format!("{svc}:At takes an address, not \"\"")));
+        }
+        service_table(lua, &svc, Arc::new(At(addr)))?
+            .ok_or_else(|| thrown(INTERNAL, format!("the schema has no {svc} table")))
+    })?;
+    t.raw_set("At", at)?;
+    let meta = lua.create_table()?;
+    let svc = name.to_string();
+    let index = lua.create_function(move |_, (_, key): (Value, Value)| -> mlua::Result<Value> {
+        let key = match key {
+            Value::String(s) => s.to_string_lossy(),
+            other => other.type_name().to_string(),
+        };
+        Err(bad_argument(format!(
+            "{svc} calls go to one actor: call {svc}:At(address):{key}(..)"
+        )))
+    })?;
+    meta.raw_set("__index", index)?;
+    t.set_metatable(Some(meta))?;
+    t.set_readonly(true);
+    Ok(t)
+}
+
 /// Makes a VM's `h7:GetService(name)`: a local table if `locals` names it
 /// (built with the generated table when `name` is also allowed); else the
 /// generated table when allowed; else, when the schema has a service of
@@ -312,10 +419,12 @@ pub fn get_service(allowed: BTreeSet<String>, locals: Vec<(&'static str, LocalFn
                 return Ok(value);
             }
             let declared = name != "Plugin" && allowed.contains(&name);
-            let generated = if declared {
-                service_table(lua, &name, Arc::new(Bridge))?
-            } else {
+            let generated = if !declared {
                 None
+            } else if ADDRESSED.iter().any(|(n, _)| *n == name) {
+                Some(addressed_table(lua, &name)?)
+            } else {
+                service_table(lua, &name, Arc::new(Bridge))?
             };
             let table = match (locals.get(name.as_str()), generated) {
                 (Some(local), generated) => local(lua, generated)?,

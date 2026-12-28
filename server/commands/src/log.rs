@@ -1,12 +1,22 @@
 //! `/log`: the tail of `server.log` (Plan 11a's rotating log), counted in
 //! records: a record starts with an RFC 3339 time and keeps the lines that
 //! follow it (a rendered error's `cause:` and `next:`).
+//!
+//! The log holds the whole server's records, so reading it needs its own
+//! tool, `logs:read`, not only `commands:run`: `/log` calls the service's
+//! `log` call with the caller's grant (like `/plugin` calls plugins), and
+//! the Warden checks that grant for `logs:read`.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use h7_services_api::errors::CommandsError;
+use h7_services_api::pb::commands::{LogReply, LogRequest};
+use h7_services_api::rt::ServiceError;
+use prost::Message;
+
+use crate::service::Caller;
 
 pub const USAGE: &str = "/log [lines] [warn|error] [h7/<code>]";
 pub const DEFAULT_LINES: usize = 50;
@@ -15,6 +25,11 @@ pub const MAX_LINES: usize = 1000;
 pub const TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 const FILE: &str = "server.log";
+
+/// The tool `commands.log` needs (the schema's `requires`).
+pub const TOOL: &str = "logs:read";
+/// What a caller without [`TOOL`] is told to do.
+pub const NEXT_GRANT: &str = "/log needs logs:read, which a paired device does not get with *: the owner pairs this client again with --tools *,logs:read";
 
 /// The least severe level a record must have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,4 +223,64 @@ pub fn read(dir: &Path, q: &LogQuery) -> Result<String, CommandsError> {
     }
     let start = kept.len().saturating_sub(q.lines);
     Ok(kept[start..].join("\n"))
+}
+
+/// The `commands.log` request for `q`.
+pub fn request(q: &LogQuery) -> LogRequest {
+    LogRequest {
+        lines: u32::try_from(q.lines).unwrap_or(u32::MAX),
+        level: q.level.map(|l| match l {
+            Level::Warn => "warn".to_string(),
+            Level::Error => "error".to_string(),
+        }),
+        code: q.code.clone(),
+    }
+}
+
+/// A `commands.log` request as a query, checked like `/log`'s words: 0
+/// lines is [`DEFAULT_LINES`], more than [`MAX_LINES`] is lowered, a level
+/// other than `warn` or `error` or a code without `h7/` is `h7/command_usage`.
+pub fn query(req: &LogRequest) -> Result<LogQuery, CommandsError> {
+    let usage = || CommandsError::CommandUsage {
+        usage: USAGE.to_string(),
+    };
+    let lines = match usize::try_from(req.lines).unwrap_or(usize::MAX) {
+        0 => DEFAULT_LINES,
+        n => n.min(MAX_LINES),
+    };
+    let level = match req.level.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") => None,
+        Some("warn") => Some(Level::Warn),
+        Some("error") => Some(Level::Error),
+        Some(_) => return Err(usage()),
+    };
+    let code = match req.code.as_deref().map(str::to_ascii_lowercase) {
+        None => None,
+        Some(c) if c.is_empty() => None,
+        Some(c) if c.starts_with("h7/") && c.len() > 3 => Some(c),
+        Some(_) => return Err(usage()),
+    };
+    Ok(LogQuery { lines, level, code })
+}
+
+/// `/log`: calls `commands.log` with the caller's grant, so the Warden
+/// checks it for [`TOOL`]. A refusal keeps its code and message and gets
+/// [`NEXT_GRANT`] as its next step.
+pub async fn run<C: Caller + ?Sized>(q: &LogQuery, caller: &C) -> Result<String, CommandsError> {
+    let bytes = caller
+        .call("commands", "log", request(q).encode_to_vec())
+        .await
+        .map_err(|e| CommandsError::Other(with_next(e)))?;
+    LogReply::decode(bytes.as_slice())
+        .map(|r| r.text)
+        .map_err(|_| CommandsError::CommandFailed {
+            what: "commands.log".to_string(),
+        })
+}
+
+fn with_next(mut e: ServiceError) -> ServiceError {
+    if e.code == "h7/tool_not_granted" {
+        e.next = NEXT_GRANT.to_string();
+    }
+    e
 }

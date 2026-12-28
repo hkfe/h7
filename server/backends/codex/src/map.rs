@@ -11,7 +11,7 @@ pub(crate) const FILE_APPROVAL: &str = "item/fileChange/requestApproval";
 
 /// What the reply must contain. Keep the original request's data even
 /// when H7 supplies edited input with an approval.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Prompt {
     Decision,
     Permissions(Value),

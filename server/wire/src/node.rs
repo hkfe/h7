@@ -14,12 +14,28 @@ use tokio_util::task::TaskTracker;
 
 use crate::handshake::{FEATURES, LocalHello, Peer, PeerKind, accept_handshake, dial_handshake};
 use crate::inbox::Deliver;
-use crate::link::{LinkCtx, LinkEnd, LinkState, run_link};
+use crate::link::{LinkCtx, LinkEnd, LinkState, Tap, TapDir, run_link};
 use crate::transport::split_endpoint;
 use crate::{Conn, Transport, WireConfig, WireError};
 
 /// Decides which peers may link (Plan 4's keyring plugs in here).
 pub type AdmitFn = Arc<dyn Fn(&Peer) -> bool + Send + Sync>;
+
+/// Told when a peer's connection ends: closed by the peer, failed,
+/// severed, or replaced by a newer connection. The peer may link again,
+/// and its delivery state is kept. It runs on the peer's task before the
+/// next connection delivers anything, so keep it short. The server ends a
+/// client's gateway session here (`Gateway::client_gone`).
+pub type LinkDownFn = Arc<dyn Fn(&Peer) + Send + Sync>;
+
+/// Told when a connection to a peer starts running (the first one and each
+/// reconnect), before it delivers anything. Keep it short, like [`LinkDownFn`].
+pub type LinkUpFn = Arc<dyn Fn(&Peer) + Send + Sync>;
+
+/// Sees every envelope each peer's link reads or writes, acks included
+/// (the server's `h7 debug` tap). It runs on the link's own task for each
+/// envelope: return at once, and do nothing costly while nobody watches.
+pub type PeerTap = Arc<dyn Fn(&Peer, TapDir, &Envelope) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct NodeConfig {
@@ -32,6 +48,12 @@ pub struct NodeConfig {
     /// Decides which peers may link, for example
     /// `move |p| keyring.admits(&p.key, p.kind)`.
     pub admit: AdmitFn,
+    /// See [`LinkDownFn`]. `None`: nobody is told.
+    pub on_link_down: Option<LinkDownFn>,
+    /// See [`LinkUpFn`]. `None`: nobody is told.
+    pub on_link_up: Option<LinkUpFn>,
+    /// See [`PeerTap`]. `None`: no link is tapped.
+    pub tap: Option<PeerTap>,
 }
 
 impl NodeConfig {
@@ -45,6 +67,9 @@ impl NodeConfig {
             features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
             required: Vec::new(),
             admit,
+            on_link_down: None,
+            on_link_up: None,
+            tap: None,
         }
     }
 }
@@ -373,7 +398,12 @@ impl WireNode {
     ) {
         let deliver = self.0.deliver.clone();
         let wire = self.0.cfg.wire.clone();
-        let ctx = LinkCtx::new(self.0.cfg.node.clone(), peer.clone());
+        let mut ctx = LinkCtx::new(self.0.cfg.node.clone(), peer.clone());
+        if let Some(tap) = self.0.cfg.tap.clone() {
+            let who = peer.clone();
+            let tap: Tap = Arc::new(move |dir, env| tap(&who, dir, env));
+            ctx.tap = Some(tap);
+        }
         let preferred = self.preferred(&peer);
         let mut state = LinkState::new(&wire);
         let mut next = Some(first);
@@ -386,6 +416,9 @@ impl WireNode {
                 },
             };
             *lock(&live) = Some(dir);
+            if let Some(f) = &self.0.cfg.on_link_up {
+                f(&peer);
+            }
             // `run_link` must never run the same `Conn` twice, so a newer
             // connection is judged while the current one keeps running.
             let switch = {
@@ -416,6 +449,7 @@ impl WireNode {
                 }
                 Switch::To(newer) => {
                     self.close_later(conn);
+                    self.link_down(&peer);
                     next = Some(newer);
                     continue;
                 }
@@ -425,6 +459,13 @@ impl WireNode {
                 }
             }
             *lock(&live) = None;
+            self.link_down(&peer);
+        }
+    }
+
+    fn link_down(&self, peer: &Peer) {
+        if let Some(f) = &self.0.cfg.on_link_down {
+            f(peer);
         }
     }
 
@@ -508,6 +549,16 @@ impl WireNode {
 
     pub fn peers(&self) -> Vec<Peer> {
         self.peers_lock().values().map(|s| s.peer.clone()).collect()
+    }
+
+    /// The peers whose link is up now ([`WireNode::peers`] also keeps the
+    /// ones waiting to reconnect).
+    pub fn linked(&self) -> Vec<Peer> {
+        self.peers_lock()
+            .values()
+            .filter(|s| lock(&s.live).is_some())
+            .map(|s| s.peer.clone())
+            .collect()
     }
 
     /// Test hook: drops the current connection to `addr` (the link

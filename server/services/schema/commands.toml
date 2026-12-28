@@ -2,8 +2,8 @@
 [service]
 name = "Commands"
 key = "commands"
-version = "1.0.0"
-doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log. They run on the server, so every client gets the same commands, help text and coded errors."
+version = "1.3.0"
+doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log, and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` and `update_ready` `server:stop`."
 
 [enums.Action]
 doc = "What the client does after it shows the text."
@@ -23,14 +23,35 @@ returns = { commands = { n = 1, type = "list<Command>" } }
 requires = { tool = "commands:list" }
 
 [calls.run]
-doc = "Runs one built-in command line, for example `/plugin reload manager`. A line that names no built-in command fails with h7/command_unknown, so the client can send it to the thread instead."
+doc = "Runs one command line, for example `/plugin reload manager`. A name that is not built in but that the catalog lists with the source plugin:<name> runs as that plugin's plugin.command (args: the rest of the line; thread: this call's thread) with the caller's grant, so the caller needs `plugin:command` too; it shows no text, and the plugin's own errors come back as they are. A line that names no built-in or plugin command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`)."
 args = { line = { n = 1, type = "string" }, thread = { n = 2, type = "address?", doc = "The thread the client shows, if any." }, client = { n = 3, type = "Client?" } }
 returns = { text = { n = 1, type = "string" }, action = { n = 2, type = "Action" } }
 requires = { tool = "commands:run" }
 errors = ["h7/command_unknown", "h7/command_usage", "h7/command_log_unreadable", "h7/command_failed"]
 
+[calls.log]
+doc = "The newest records of server.log, oldest first (what /log shows). /log calls it with the caller's grant, so a client that may run commands still needs `logs:read` to read the log: the local owner's window has it, a paired device only when the owner names it."
+args = { lines = { n = 1, type = "u32", doc = "How many records, at most; 0 means 50, above 1000 means 1000." }, level = { n = 2, type = "string?", doc = "`warn` (WARN and ERROR) or `error`." }, code = { n = 3, type = "string?", doc = "Only records that hold this h7/ code." } }
+returns = { text = { n = 1, type = "string" } }
+requires = { tool = "logs:read" }
+errors = ["h7/command_usage", "h7/command_log_unreadable"]
+
+[calls.stop]
+doc = "Stops the server (h7 stop): it replies, then stops as on Ctrl-C. With if_idle it stops only when no thread runs a turn or waits for an answer, else it fails h7/command_threads_busy and keeps running (h7 stop --when-idle asks again until it stops). Needs `server:stop`, which `*` does not cover: the local owner's window has it, a paired device only when the owner names it."
+args = { if_idle = { n = 1, type = "bool" } }
+returns = {}
+requires = { tool = "server:stop" }
+errors = ["h7/command_threads_busy", "h7/command_failed"]
+
+[calls.update_ready]
+doc = "Says an update is ready (h7 update): until it stops, the server shows version as update_ready on its node's server/main, so every window can say the update switches once the threads are idle. version is 1 to 64 characters, none of them control characters. Needs `server:stop`, as h7 update then stops the server."
+args = { version = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "server:stop" }
+errors = ["h7/command_usage", "h7/command_failed"]
+
 [errors.command_unknown]
-doc = "The line names no built-in command."
+doc = "The line names no built-in command and no plugin command."
 message = "/{name} is not a built-in command"
 next = "type /help to see the commands"
 fields = { name = { n = 1, type = "string" } }
@@ -52,3 +73,9 @@ doc = "A command reached a service that did not answer."
 message = "{what} did not answer"
 next = "try again; /log shows what the server wrote"
 fields = { what = { n = 1, type = "string" } }
+
+[errors.command_threads_busy]
+doc = "h7 stop --when-idle: a thread still runs a turn or waits for an answer, so the server keeps running."
+message = "the server keeps running: {threads}"
+next = "wait until those threads are done, or stop the server now with h7 stop"
+fields = { threads = { n = 1, type = "string", doc = "The busy threads, one per line: a title (or folder) and what it does." } }
