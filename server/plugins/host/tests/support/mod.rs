@@ -389,13 +389,12 @@ pub fn record(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Arc<Mutex<Vec<Vec
     seen
 }
 
+/// Each call a stand-in got, with the grant it came under.
+pub type Seen = Arc<Mutex<Vec<(Vec<u8>, Grant)>>>;
+
 /// Like [`record`], keeping each call's grant too.
-pub fn record_grants(
-    kernel: &Kernel,
-    at: &str,
-    reply_ok: Vec<u8>,
-) -> Arc<Mutex<Vec<(Vec<u8>, Grant)>>> {
-    let seen: Arc<Mutex<Vec<(Vec<u8>, Grant)>>> = Arc::default();
+pub fn record_grants(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Seen {
+    let seen: Seen = Arc::default();
     let log = seen.clone();
     let f: Handler = Arc::new(move |ctx, letter| {
         if letter.kind != Kind::Call {
