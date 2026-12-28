@@ -1,9 +1,9 @@
 [
   {
     "name": "agents",
-    "version": "0.5.1",
+    "version": "0.6.0",
     "tier": "official",
-    "sha256": "ef355025bf1f9e58645cf98ff695808b40332cee990fd9e43984570240fa9d2c"
+    "sha256": "e4dd82b8f805177d452db9def369d6f956814f57fbe9696176f42808e461a745"
   },
   {
     "name": "approvals",
@@ -13,9 +13,9 @@
   },
   {
     "name": "autotitle",
-    "version": "0.5.3",
+    "version": "0.5.5",
     "tier": "official",
-    "sha256": "480a2c3775d1cbcc5074a64905268895328b0da94a2eda8c872673516ab5854e"
+    "sha256": "9e004e6bb1709058b4664e0234e1c1db02ebe9853b28912be24af0931b7cec1b"
   },
   {
     "name": "backend",
@@ -109,9 +109,9 @@
   },
   {
     "name": "usage",
-    "version": "0.5.2",
+    "version": "0.6.0",
     "tier": "official",
-    "sha256": "814b1bdb766261d952b377184297bc68b4af6180f23b12e2bc8876f791ec73aa"
+    "sha256": "179ad784be587c5a7415a70c253f7ac2e7662cbb5b57f8859fdd9642dd7eac87"
   },
   {
     "name": "working",
