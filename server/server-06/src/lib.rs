@@ -1,9 +1,9 @@
-//! `h7-server-06`, the H7 0.6 server (spec 3, 15): one per home. It wires
+//! `h7-server`, the H7 server (spec 3, 15): one per home. It wires
 //! the kernel, the store, the wire, the Warden, the services, the backends,
 //! the gateway and the plugins, and owns nothing else: every rule lives in
 //! the crate it wires.
 //!
-//! `h7-server-06 --help` lists its commands.
+//! `h7-server --help` lists its commands.
 
 pub mod args;
 pub mod boot;
@@ -29,7 +29,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             Ok(())
         }
         Command::Version => {
-            println!("h7-server-06 {}", env!("CARGO_PKG_VERSION"));
+            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Command::Check { home } => {

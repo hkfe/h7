@@ -87,7 +87,62 @@ pub const KNOWN_DIVERGENCES: &[(&str, &str)] = &[
         // its agent". 0.5 emitted these on the main agent.
         "Plan 6A Task 15: ApprovalNeeded/Question of a subagent's call carry that subagent",
     ),
+    (
+        "control_reply_id",
+        // 0.5 answered a `control_request` whose `request_id` is not a
+        // string (a number, missing) with `"request_id":""`, so the CLI
+        // waited for an answer forever. 0.6 echoes the id as the CLI wrote
+        // it (`wire::hook_answer` / `wire::control_error`, PR #1459, layer-1
+        // test `an_answer_names_the_request_with_the_id_the_cli_sent`).
+        // Folded in `pair.rs::reply_ids_05`: 0.5's empty id becomes the
+        // line's id, and the replies must then be equal.
+        "PR #1459 review fix: a control answer echoes the CLI's request_id as written (0.5 sent \"\")",
+    ),
 ];
+
+/// 0.5's replies to `line` with its empty `request_id` replaced by the id
+/// the line has when that id is not a string (see `control_reply_id`).
+/// Returns how many replies changed.
+pub fn reply_ids_05(line: &str, replies: &mut [String]) -> usize {
+    // Read as 0.5 does (trimmed; a lone surrogate does not stop it), and
+    // without a byte order mark.
+    let line = line.trim().trim_start_matches('\u{feff}');
+    let Ok(value) =
+        serde_json::from_str::<Value>(line).or_else(|_| serde_json::from_str(&no_surrogates(line)))
+    else {
+        return 0;
+    };
+    if value["type"] != "control_request" || value["request_id"].is_string() {
+        return 0;
+    }
+    let id = format!("\"request_id\":{}", value["request_id"]);
+    let mut changed = 0;
+    for reply in replies.iter_mut() {
+        if reply.contains("\"request_id\":\"\"") {
+            *reply = reply.replacen("\"request_id\":\"\"", &id, 1);
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// `line` with every `\\uD800`..`\\uDFFF` escape made `\\uFFFD`, so a
+/// lone surrogate in some string does not hide the line's `request_id`.
+fn no_surrogates(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("\\u") {
+        out.push_str(&rest[..at]);
+        let hex = rest.get(at + 2..at + 6).unwrap_or_default();
+        match u16::from_str_radix(hex, 16) {
+            Ok(0xD800..=0xDFFF) if hex.len() == 4 => out.push_str("\\uFFFD"),
+            _ => out.push_str(&rest[at..at + 2 + hex.len()]),
+        }
+        rest = &rest[at + 2 + hex.len()..];
+    }
+    out.push_str(rest);
+    out
+}
 
 /// Fixtures neither parser has events for in this harness, each with the
 /// [`KNOWN_DIVERGENCES`] entry that says why. The per-fixture "events were

@@ -1,7 +1,7 @@
 name: CI
 
 # Rust (fmt, clippy, tests), the TUI (typecheck, tests), the TS SDK (sdk),
-# the TUI against the real server (e2e), the desktop app, the Python tools,
+# the desktop app, the Python tools,
 # the plugin registry and the workflow files. Tests use fake-claude and a
 # fake Discord pipe; nothing here runs the real `claude`.
 #
@@ -59,10 +59,7 @@ jobs:
       full: ${{ steps.plan.outputs.full }}
       rust: ${{ steps.plan.outputs.rust }}
       tui: ${{ steps.plan.outputs.tui }}
-      e2e: ${{ steps.plan.outputs.e2e }}
       desktop: ${{ steps.plan.outputs.desktop }}
-      qa: ${{ steps.plan.outputs.qa }}
-      snap: ${{ steps.plan.outputs.snap }}
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
@@ -75,9 +72,6 @@ jobs:
       coverage: ${{ steps.plan.outputs.coverage }}
       macos: ${{ steps.plan.outputs.macos }}
       python_windows: ${{ steps.plan.outputs.python_windows }}
-      # Whether the change reaches the 0.5 app's packages (h7-server,
-      # fake-claude, h7-qa, h7-snap): true on full runs.
-      legacy: ${{ steps.plan.outputs.legacy }}
       rust_packages: ${{ steps.packages.outputs.packages }}
     steps:
       # The whole tree (shallow): cargo metadata reads every manifest. Two
@@ -168,11 +162,8 @@ jobs:
       - name: Workflow lint
         run: python3 .github/scripts/changes.py check-workflow .github/workflows/ci.yml
       # The Rust packages a pull request affects: the changed crates and
-      # every crate that depends on them (.github/scripts/affected.py), and
-      # whether that reaches the 0.5 app (`legacy`), which the plan needs.
-      # A root Cargo.toml or Cargo.lock change counts for `legacy` only when
-      # it changes what the 0.5 app builds (compared with HEAD^1); it still
-      # tests every package. Other events test everything.
+      # every crate that depends on them (.github/scripts/affected.py).
+      # Other events test everything.
       - name: Affected Rust packages
         id: affected
         env:
@@ -185,17 +176,10 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
             packages="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files")"
-            mkdir -p "$RUNNER_TEMP/base"
-            git show HEAD^1:Cargo.toml > "$RUNNER_TEMP/base/Cargo.toml"
-            git show HEAD^1:Cargo.lock > "$RUNNER_TEMP/base/Cargo.lock"
-            legacy="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files" \
-              --touches h7-server,fake-claude,h7-qa,h7-snap --base "$RUNNER_TEMP/base")"
           else
             packages=all
-            legacy=true
           fi
           echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
-          echo "legacy=$legacy" | tee -a "$GITHUB_OUTPUT"
       - name: Plan
         id: plan
         env:
@@ -203,7 +187,6 @@ jobs:
           REF: ${{ github.ref }}
           BASE: ${{ github.base_ref }}
           HEAD: ${{ github.head_ref }}
-          LEGACY: ${{ steps.affected.outputs.legacy }}
           DIFFED: ${{ steps.push.outputs.diffed }}
         run: |
           set -euo pipefail
@@ -211,7 +194,7 @@ jobs:
           diffed=()
           if [ "$DIFFED" = true ]; then diffed=(--diffed); fi
           python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" --base "$BASE" --head "$HEAD" \
-            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" --legacy "$LEGACY" \
+            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" \
             --patch "$RUNNER_TEMP/patch" --unpatched "$RUNNER_TEMP/unpatched" "${diffed[@]}" | tee -a "$GITHUB_OUTPUT"
       # The packages the rust job tests: the affected ones, or all of them
       # on a full run, on a push, or when Rust runs with none affected (a
@@ -246,7 +229,6 @@ jobs:
     timeout-minutes: 60
     env:
       PACKAGES: ${{ needs.changes.outputs.rust_packages }}
-      LEGACY: ${{ needs.changes.outputs.legacy }}
     steps:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
@@ -259,8 +241,8 @@ jobs:
         run: |
           echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
           echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
-      # The pinned toolchain and one cache per OS, shared with e2e, qa,
-      # snap, index and luau (same key), saved only from staging and v2:
+      # The pinned toolchain and one cache per OS, shared with desktop
+      # and index (same key), saved only from staging and v2:
       # pull request caches would evict it and no other branch could use
       # them. A pull request restores its base branch's.
       - uses: ./.github/actions/rust
@@ -282,18 +264,10 @@ jobs:
             for pkg in "${pkgs[@]}"; do args+=(-p "$pkg"); done
             cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
           fi
-      # The server builds without Discord too (NP-31): once, on Linux, when
-      # the change reaches it.
-      - if: matrix.os == 'ubuntu-latest' && env.LEGACY == 'true'
-        run: cargo clippy --locked -p h7-server --no-default-features -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # One test build for every tier. When h7-server is tested it has the
-      # chaos hooks (h7_core::testkit) for every test, so the chaos tests
-      # (tests/chaos_*, crash, testkit) run in the integration tier and no
-      # second build of h7-core, h7-lua, h7-server and their tests is
-      # needed. The hooks do nothing unless a test sets their variables.
+      # One test build for every tier.
       - name: Packages
         shell: bash
         run: |
@@ -307,21 +281,12 @@ jobs:
           else
             args="$(printf -- '-p %s ' "${pkgs[@]}")"
           fi
-          if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
-            args="$args --features h7-server/testkit"
-          fi
           echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
           echo "Testing: $args"
-      # The 0.5 tests start fake-claude, and h7-qa's start h7-server. A test
-      # build of the workspace makes both (their crates have tests/); a
-      # build of some packages may not. Changes that do not reach the 0.5
-      # app (`legacy`) need neither.
-      - if: env.PACKAGES != 'all' && env.LEGACY == 'true'
-        run: cargo build --locked -p fake-claude -p h7-server
       # The session tests of h7-backend-claude and h7-backend-codex
-      # (tests/session.rs) start fake-claude too, also when the change does
-      # not reach the 0.5 app.
-      - if: env.PACKAGES != 'all' && env.LEGACY != 'true' && (contains(format(' {0} ', env.PACKAGES), ' h7-backend-claude ') || contains(format(' {0} ', env.PACKAGES), ' h7-backend-codex '))
+      # (tests/session.rs) start fake-claude. A test build of the workspace
+      # makes it (its crate has tests/); a build of some packages may not.
+      - if: env.PACKAGES != 'all' && (contains(format(' {0} ', env.PACKAGES), ' h7-backend-claude ') || contains(format(' {0} ', env.PACKAGES), ' h7-backend-codex '))
         run: cargo build --locked -p fake-claude
       # The tiers (.config/nextest.toml): unit = tests in src/, integration =
       # each crate's tests/. A failing test is retried once; a pass on retry
@@ -342,19 +307,16 @@ jobs:
           cores="${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}"
           cargo nextest run --locked --profile ci-integration --no-tests=pass \
             --test-threads "$((cores * 2))" "${args[@]}"
-      # Only in a run that saves the cache: the builds e2e, qa, snap and
-      # index make from it. Their package sets turn on other features of
-      # shared dependencies than the test build does (no dev-dependencies),
-      # so those dependencies are compiled here once and cached rather
-      # than in each of those jobs. (luau's and plugins.yml's builds need
-      # no others.)
+      # Only in a run that saves the cache: the builds desktop and index
+      # make from it. Their package sets turn on other features of shared
+      # dependencies than the test build does (no dev-dependencies), so
+      # those dependencies are compiled here once and cached rather than
+      # in each of those jobs.
       - name: Dependencies of the other jobs, for the cache
         if: ${{ !cancelled() && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
         shell: bash
         run: |
-          cargo build --locked -p h7-server -p fake-claude
-          cargo build --locked -p h7-server -p fake-claude -p h7-qa
-          cargo build --locked -p h7-server -p fake-claude -p h7-snap
+          cargo build --locked -p fake-claude
           cargo build --locked -p h7-manifest
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
@@ -404,7 +366,8 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # h7-snap's cargo build is most of the Linux leg.
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -431,448 +394,25 @@ jobs:
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
-
-  # The TS SDK (sdk/ts): the same sdk/ts/scripts/check.sh steps a person
-  # runs, with the Node that scripts/node.sh pins. tsc and every bun test on
-  # both systems; on Linux also all of src/gen regenerated by gen.sh (it
-  # builds h7-services-gen, so the service pb files and the schema's .ts
-  # half are checked too) with an orphan pb file planted that must go.
-  sdk:
-    name: sdk (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.sdk == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-        working-directory: sdk/ts
-    steps:
-      - uses: actions/checkout@v4
-      - name: Pinned Node version
-        id: node
-        run: echo "version=$(sed -n 's/^NODE_VERSION=v//p' scripts/node.sh)" | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ steps.node.outputs.version }}
-      - name: npm ci
-        run: bash scripts/check.sh --no-cargo deps
-      - name: tsc --noEmit
-        run: bash scripts/check.sh --no-cargo tsc
-      - name: bun test
-        run: bash scripts/check.sh --no-cargo test
-      # The pinned toolchain and the shared cache (restored, never saved
-      # here) for gen.sh's cargo run of h7-services-gen.
-      - if: matrix.os == 'ubuntu-latest'
-        uses: ./.github/actions/rust
-      - name: Generated files are fresh
+      # The snapshot scenes (clients/tui/snap), on Linux: each played twice
+      # over the SDK's FakeGateway (no server), compared with
+      # snap/baselines by h7-snap, and on a pull request drawn before and
+      # after as the `snap-report` artefact, which snap-comment.yml posts.
+      - uses: ./.github/actions/rust
         if: matrix.os == 'ubuntu-latest'
-        run: bash scripts/check.sh fresh
-
-  # The TUI against the real h7-server (clients/tui/test/*.e2e.test.ts), with
-  # fake-claude as `claude`. The tests start the server hidden, each with its
-  # own temp H7_HOME, and stop it at the end; the last step kills any left.
-  e2e:
-    name: e2e (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.e2e == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      # A backstop: chat locks of a harness that forgot its own lock dir
-      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
-      - name: Lock dir backstop
-        shell: bash
-        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
-      # Reuses the rust job's cache (same key); only the rust job saves it.
-      - uses: ./.github/actions/rust
-      - run: cargo build --locked -p h7-server -p fake-claude
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci
-        working-directory: clients/tui
-      - name: bun test (e2e)
-        working-directory: clients/tui
-        env:
-          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
-          # Nothing may touch the runner's ~/.h7, even by mistake.
-          H7_HOME: ${{ runner.temp }}/h7-home
-          JOB: e2e (${{ matrix.os }})
-          # A skipped e2e test is a failure here: that is what this job is for.
-          NO_SKIPS: "1"
-          # The snapshot scenes' frames (test/snap.e2e.test.ts).
-          SNAP_OUT: ${{ runner.temp }}/snap
-        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" e2e e2e.test
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: snap-${{ matrix.os }}
-          path: ${{ runner.temp }}/snap/
-          if-no-files-found: ignore
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: junit-e2e-${{ matrix.os }}
-          path: ${{ runner.temp }}/junit/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Kill leftover servers
-        if: always()
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
-            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
-          else
-            pkill -9 -x h7-server || true
-            pkill -9 -x fake-claude || true
-          fi
-
-  # The desktop app (clients/desktop, Tauri 2): the page's types and tests,
-  # some of them against the real h7-server with fake-claude as `claude`;
-  # its Rust core, a Cargo workspace of its own; and the built app, started
-  # once with --smoke, where the page connects through the Rust core to a
-  # server the app starts, writes a message and waits for the reply, and the
-  # app exits 0 when that worked.
-  desktop:
-    name: desktop (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # The macOS leg runs when the change can behave differently there,
-        # like the other jobs' (changes.py `macos`). Linux files run only where
-        # glibc is as new as on the machine that built them, or newer: 22.04 is
-        # the oldest with WebKitGTK 4.1. GitHub takes this image away on 17 April
-        # 2027 (actions/runner-images#14254).
-        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-22.04","macos-latest"]' || '["windows-latest","ubuntu-22.04"]') }}
-    runs-on: ${{ matrix.os }}
-    # The installers' release builds are most of it, when they are built.
-    timeout-minutes: 90
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The base of a pull request too: see "Installers or not".
-          fetch-depth: 2
-      # A backstop: chat locks of a harness that forgot its own lock dir
-      # land here, never in ~/.h7.
-      - name: Lock dir backstop
-        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
-      # What Tauri 2 links on Linux (v2.tauri.app/start/prerequisites), and
-      # xvfb, the screen the smoke test's window opens on.
-      - name: Linux packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential file libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
-            libayatana-appindicator3-dev libxdo-dev libssl-dev xvfb xauth
-      # The server's build reuses the rust job's cache (same key); only the
-      # rust job saves it. That job's Linux is newer, and what it built does
-      # not start on this one: Linux has a cache of its own here.
-      - uses: ./.github/actions/rust
-        with:
-          cache-key: ${{ runner.os == 'Linux' && format('rust-{0}', matrix.os) || 'rust' }}
-          save-if: ${{ runner.os == 'Linux' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
-      # The Rust core's own workspace, which no other job builds.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: desktop-${{ matrix.os }}
-          workspaces: clients/desktop/src-tauri -> target
-          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci
-        working-directory: clients/desktop
-      - run: npm run typecheck
-        working-directory: clients/desktop
-      - run: cargo build --locked -p h7-server -p fake-claude
-      - name: bun test
-        working-directory: clients/desktop
-        env:
-          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
-          # Nothing may touch the runner's ~/.h7, even by mistake.
-          H7_HOME: ${{ runner.temp }}/h7-home
-          JOB: desktop (${{ matrix.os }})
-          # A skipped test is a failure here, as in the e2e job.
-          NO_SKIPS: "1"
-        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop
-      # Before the Rust steps: tauri embeds dist/ when it compiles.
-      - name: Page build
-        working-directory: clients/desktop
-        run: npm run build:page
-      - run: cargo fmt -- --check
-        working-directory: clients/desktop/src-tauri
-      - run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: clients/desktop/src-tauri
-      - run: cargo test --locked
-        working-directory: clients/desktop/src-tauri
-        env:
-          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
-          H7_HOME: ${{ runner.temp }}/h7-home
-      - name: Build the app
-        working-directory: clients/desktop
-        run: npm run build -- --debug
-      - name: Smoke test
-        timeout-minutes: 3
-        env:
-          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
-          FAKE_CLAUDE: ${{ github.workspace }}/target/debug/fake-claude${{ runner.os == 'Windows' && '.exe' || '' }}
-          H7_HOME: ${{ runner.temp }}/h7-smoke/home
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/h7-smoke/claude
-        run: |
-          mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
-          # A TOML literal string: a Windows path has backslashes.
-          echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
-          # The folder it may write its one message in.
-          (cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
-          app=clients/desktop/src-tauri/target/debug/h7-desktop
-          if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a "$app" --smoke
-          else
-            "$app" --smoke
-          fi
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: desktop-smoke-${{ matrix.os }}
-          path: ${{ runner.temp }}/h7-smoke/home/*.log
-          if-no-files-found: ignore
-          retention-days: 7
-      # The installers (clients/desktop/README.md, "Installers"). They cost a
-      # release build of both workspaces, so a pull request gets them only when
-      # it changes how they are made, or how the app starts its server and says
-      # hello, which only an installed app shows; or when its release archives
-      # are built too: a full run, or the label `build` or `preview`. The
-      # label does not start this job.
-      - name: Installers or not
-        id: installers
-        env:
-          WANT: ${{ needs.changes.outputs.build }}
-        run: |
-          if [ "$WANT" != true ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # The first parent of a pull request's merge commit is its base.
-            changed="$(git diff --name-only HEAD^1 -- \
-              .github/workflows/ci.yml \
-              clients/desktop/package.json \
-              clients/desktop/package-lock.json \
-              clients/desktop/packaging \
-              clients/desktop/scripts \
-              clients/desktop/src-tauri/build.rs \
-              clients/desktop/src-tauri/capabilities \
-              clients/desktop/src-tauri/Cargo.lock \
-              clients/desktop/src-tauri/Cargo.toml \
-              clients/desktop/src-tauri/icons \
-              clients/desktop/src-tauri/src \
-              'clients/desktop/src-tauri/tauri*.conf.json' \
-              clients/desktop/src/connection \
-              clients/desktop/test/socket.ts)"
-            if [ -n "$changed" ]; then WANT=true; fi
-          fi
-          echo "want=$WANT" | tee -a "$GITHUB_OUTPUT"
-      - name: Build the installers
-        id: package
-        if: steps.installers.outputs.want == 'true'
-        working-directory: clients/desktop
-        run: |
-          npm run package -- --out "$RUNNER_TEMP/installers"
-          # The other Mac: this runner has Apple silicon.
-          if [ "$RUNNER_OS" = macOS ]; then
-            rustup target add x86_64-apple-darwin
-            npm run package -- --out "$RUNNER_TEMP/installers" --target x86_64-apple-darwin
-          fi
-      # Installs, runs and removes them as a person would. It ends the servers
-      # it starts, by their homes.
-      - name: Try the installers
-        if: steps.installers.outputs.want == 'true'
-        timeout-minutes: 15
-        working-directory: clients/desktop
-        env:
-          FAKE_CLAUDE: ${{ github.workspace }}/target/debug/fake-claude${{ runner.os == 'Windows' && '.exe' || '' }}
-          # Nothing may touch the runner's ~/.h7, even by mistake.
-          H7_HOME: ${{ runner.temp }}/h7-home
-        run: |
-          npm run package:check -- --folder "$RUNNER_TEMP/installers"
-          if [ "$RUNNER_OS" = macOS ]; then
-            npm run package:check -- --folder "$RUNNER_TEMP/installers" --target x86_64-apple-darwin
-          fi
-      # Also those that failed above, to look at. Nothing is published.
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        with:
-          name: desktop-installers-${{ matrix.os }}
-          path: ${{ runner.temp }}/installers/
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: junit-desktop-${{ matrix.os }}
-          path: ${{ runner.temp }}/junit/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Kill leftover servers
-        if: always()
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
-            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
-          else
-            pkill -9 -x h7-server || true
-            pkill -9 -x fake-claude || true
-          fi
-
-  # h7-qa's scenarios (devtools/h7-qa): the protocol's conformance and the
-  # smoke tests, each against a fresh h7-server on a temp home with
-  # fake-claude as `claude`. A failure prints the step, what it expected
-  # and the end of the server's log; the JSON results are kept.
-  qa:
-    name: qa (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.qa == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS as in the rust job (`macos`).
-        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/rust
-      # testkit: a golden scenario runs on a fixed clock (H7_TEST_CLOCK).
-      # The scenarios run on this build too. With none of its variables
-      # set it fakes nothing, but it is not quite any other build: every
-      # write to a client first asks its chaos hooks (h7_core::testkit).
-      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit
-      - name: Scenarios
-        env:
-          # Nothing may touch the runner's ~/.h7, even by mistake.
-          H7_HOME: ${{ runner.temp }}/h7-home
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/qa/kept"
-          # A failed scenario's folder (home, server.log, work) is kept
-          # here and uploaded.
-          export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
-          target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
-            | tee "$RUNNER_TEMP/qa/results.jsonl"
-      # The golden captures (qa/golden): each scenario, captured twice,
-      # must be what is committed. A difference is a change in what v1
-      # shows; record it with `h7-qa golden` and explain it in the PR.
-      # What the check captured is uploaded (qa/golden-v1): the very runs
-      # that failed, a second that differed as `<name>.run2.jsonl`.
-      - name: Golden captures
-        if: ${{ !cancelled() }}
-        env:
-          H7_HOME: ${{ runner.temp }}/h7-home
-        run: target/debug/h7-qa golden qa/golden --check --repeat 2 --out "$RUNNER_TEMP/qa/golden-v1"
-      - name: Failed scenarios
-        if: failure()
-        run: |
-          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          "$py" - "$RUNNER_TEMP/qa/results.jsonl" >> "$GITHUB_STEP_SUMMARY" <<'PY'
-          import json, sys
-          print("### qa: failed scenarios\n")
-          for line in open(sys.argv[1], encoding="utf-8"):
-              try:
-                  r = json.loads(line)
-              except ValueError:
-                  continue
-              if r.get("passed"):
-                  continue
-              f = r.get("failure") or {}
-              print(f"- **{r.get('name')}** (`{r.get('file')}`), step {f.get('step')}: {f.get('why', '')[:500]}")
-          PY
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: qa-${{ matrix.os }}
-          path: ${{ runner.temp }}/qa/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Kill leftover servers
-        if: always()
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
-            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
-          else
-            pkill -9 -x h7-server || true
-            pkill -9 -x fake-claude || true
-          fi
-
-  # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
-  # with their baselines. In `ci.needs`. Only the ubuntu leg's scene steps
-  # can fail it (the others' continue on error): the ubuntu leg is the
-  # reference, and on a pull request it also draws the pictures of what
-  # changed since the base (`snap-report`, which snap-comment.yml posts).
-  # The other systems compare without failing, so a difference between
-  # systems shows in their summaries. The golden captures' renders must
-  # match on every system.
-  snap:
-    name: snap (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.snap == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS as in the rust job (`macos`).
-        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/rust
-      # testkit: a golden scenario's [env] sets H7_TEST_CLOCK (as in the qa
-      # job). Every scene runs on this build: with none of its variables
-      # set it fakes nothing, but every write to a client first asks its
-      # chaos hooks (h7_core::testkit).
-      - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap --features h7-server/testkit
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci
-        working-directory: clients/tui
+      - name: Build h7-snap
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo build --locked -p h7-snap
       - name: Draw the scenes
-        continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+        if: matrix.os == 'ubuntu-latest'
         working-directory: clients/tui
         env:
-          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
-          # Each scene has a home of its own; this one is never used.
-          H7_HOME: ${{ runner.temp }}/h7-home
+          TZ: UTC
         # Twice each, in fresh worlds: a scene that draws two frames fails here.
         run: node_modules/.bin/bun snap/run.ts --out "$RUNNER_TEMP/head" --repeat 2
       - name: Compare with the baselines
-        id: check
+        id: snapcheck
+        if: matrix.os == 'ubuntu-latest'
         run: |
           set +e
           target/debug/h7-snap check --baseline clients/tui/snap/baselines --current "$RUNNER_TEMP/head" \
@@ -882,13 +422,13 @@ jobs:
           cat "$RUNNER_TEMP/check.txt"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           {
-            echo "### Snapshots ($RUNNER_OS)"
+            echo "### Snapshots"
             echo
             if [ "$code" -eq 0 ]; then
               echo "Every scene matches its baseline."
             else
               echo "The screens differ from \`clients/tui/snap/baselines\`. If the change is meant, run"
-              echo "\`npm run snap -- --update\` in \`clients/tui\` (H7_SERVER set) and commit the baselines."
+              echo "\`npm run snap -- --update\` in \`clients/tui\` and commit the baselines."
             fi
             echo
             echo '```'
@@ -936,33 +476,205 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: matrix.os == 'ubuntu-latest' && !cancelled()
         with:
-          name: snap-frames-${{ matrix.os }}
+          name: snap-frames
           path: ${{ runner.temp }}/head/
           if-no-files-found: ignore
           retention-days: 14
       - name: The scenes match their baselines
-        continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+        if: matrix.os == 'ubuntu-latest'
         env:
-          CODE: ${{ steps.check.outputs.code }}
+          CODE: ${{ steps.snapcheck.outputs.code }}
         run: test "$CODE" = 0
-      # The TUI's render of the golden captures (qa/golden/v1/**/*.snap),
-      # each played twice. On a difference, the frames the check drew are
-      # uploaded (golden-snap-<os>; a second play that differed as
-      # `<name>.play2.snap`).
-      - name: Golden captures (the TUI's render)
-        if: ${{ !cancelled() }}
-        working-directory: clients/tui
-        env:
-          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
-          H7_HOME: ${{ runner.temp }}/h7-home
-        run: node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"
-      - uses: actions/upload-artifact@v4
-        if: failure()
+
+  # The TS SDK (sdk/ts): the same sdk/ts/scripts/check.sh steps a person
+  # runs, with the Node that scripts/node.sh pins. tsc and every bun test on
+  # both systems; on Linux also all of src/gen regenerated by gen.sh (it
+  # builds h7-services-gen, so the service pb files and the schema's .ts
+  # half are checked too) with an orphan pb file planted that must go.
+  sdk:
+    name: sdk (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdk/ts
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pinned Node version
+        id: node
+        run: echo "version=$(sed -n 's/^NODE_VERSION=v//p' scripts/node.sh)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
         with:
-          name: golden-snap-${{ matrix.os }}
-          path: ${{ runner.temp }}/golden-snap/
+          node-version: ${{ steps.node.outputs.version }}
+      - name: npm ci
+        run: bash scripts/check.sh --no-cargo deps
+      - name: tsc --noEmit
+        run: bash scripts/check.sh --no-cargo tsc
+      - name: bun test
+        run: bash scripts/check.sh --no-cargo test
+      # The pinned toolchain and the shared cache (restored, never saved
+      # here) for gen.sh's cargo run of h7-services-gen.
+      - if: matrix.os == 'ubuntu-latest'
+        uses: ./.github/actions/rust
+      - name: Generated files are fresh
+        if: matrix.os == 'ubuntu-latest'
+        run: bash scripts/check.sh fresh
+
+  # The desktop app (clients/desktop, Tauri 2): the page's types and tests,
+  # and its Rust core, a Cargo workspace of its own. The app still speaks
+  # the 0.5 protocol, which the server no longer does, so its tests against
+  # a real server, the smoke run and the installers' try-out wait for its
+  # port to 0.6 (no H7_SERVER: those tests skip).
+  desktop:
+    name: desktop (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The macOS leg runs when the change can behave differently there,
+        # like the other jobs' (changes.py `macos`). Linux files run only where
+        # glibc is as new as on the machine that built them, or newer: 22.04 is
+        # the oldest with WebKitGTK 4.1. GitHub takes this image away on 17 April
+        # 2027 (actions/runner-images#14254).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-22.04","macos-latest"]' || '["windows-latest","ubuntu-22.04"]') }}
+    runs-on: ${{ matrix.os }}
+    # The installers' release builds are most of it, when they are built.
+    timeout-minutes: 90
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The base of a pull request too: see "Installers or not".
+          fetch-depth: 2
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7.
+      - name: Lock dir backstop
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+      # What Tauri 2 links on Linux (v2.tauri.app/start/prerequisites), and
+      # xvfb, the screen the smoke test's window opens on.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libxdo-dev libssl-dev xvfb xauth
+      # fake-claude's build reuses the rust job's cache (same key); only the
+      # rust job saves it. That job's Linux is newer, and what it built does
+      # not start on this one: Linux has a cache of its own here.
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: ${{ runner.os == 'Linux' && format('rust-{0}', matrix.os) || 'rust' }}
+          save-if: ${{ runner.os == 'Linux' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
+      # The Rust core's own workspace, which no other job builds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-${{ matrix.os }}
+          workspaces: clients/desktop/src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: clients/desktop
+      - run: npm run typecheck
+        working-directory: clients/desktop
+      - run: cargo build --locked -p fake-claude
+      - name: bun test
+        working-directory: clients/desktop
+        env:
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+          JOB: desktop (${{ matrix.os }})
+        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop
+      # Before the Rust steps: tauri embeds dist/ when it compiles.
+      - name: Page build
+        working-directory: clients/desktop
+        run: npm run build:page
+      - run: cargo fmt -- --check
+        working-directory: clients/desktop/src-tauri
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: clients/desktop/src-tauri
+      - run: cargo test --locked
+        working-directory: clients/desktop/src-tauri
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-home
+      - name: Build the app
+        working-directory: clients/desktop
+        run: npm run build -- --debug
+      # The installers (clients/desktop/README.md, "Installers"). They cost a
+      # release build of both workspaces, so a pull request gets them only when
+      # it changes how they are made, or how the app starts its server and says
+      # hello, which only an installed app shows; or when its release archives
+      # are built too: a full run, or the label `build` or `preview`. The
+      # label does not start this job.
+      - name: Installers or not
+        id: installers
+        env:
+          WANT: ${{ needs.changes.outputs.build }}
+        run: |
+          if [ "$WANT" != true ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # The first parent of a pull request's merge commit is its base.
+            changed="$(git diff --name-only HEAD^1 -- \
+              .github/workflows/ci.yml \
+              clients/desktop/package.json \
+              clients/desktop/package-lock.json \
+              clients/desktop/packaging \
+              clients/desktop/scripts \
+              clients/desktop/src-tauri/build.rs \
+              clients/desktop/src-tauri/capabilities \
+              clients/desktop/src-tauri/Cargo.lock \
+              clients/desktop/src-tauri/Cargo.toml \
+              clients/desktop/src-tauri/icons \
+              clients/desktop/src-tauri/src \
+              'clients/desktop/src-tauri/tauri*.conf.json' \
+              clients/desktop/src/connection \
+              clients/desktop/test/socket.ts)"
+            if [ -n "$changed" ]; then WANT=true; fi
+          fi
+          echo "want=$WANT" | tee -a "$GITHUB_OUTPUT"
+      - name: Build the installers
+        id: package
+        if: steps.installers.outputs.want == 'true'
+        working-directory: clients/desktop
+        run: |
+          npm run package -- --out "$RUNNER_TEMP/installers"
+          # The other Mac: this runner has Apple silicon.
+          if [ "$RUNNER_OS" = macOS ]; then
+            rustup target add x86_64-apple-darwin
+            npm run package -- --out "$RUNNER_TEMP/installers" --target x86_64-apple-darwin
+          fi
+      # Installing and running them as a person would (npm run package:check)
+      # waits for the app's port to 0.6: the app it installs says hello in
+      # the 0.5 protocol. Nothing is published.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        with:
+          name: desktop-installers-${{ matrix.os }}
+          path: ${{ runner.temp }}/installers/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-desktop-${{ matrix.os }}
+          path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
       - name: Kill leftover servers
@@ -1096,11 +808,9 @@ jobs:
         if: needs.changes.outputs.python != 'true'
         run: python -m unittest discover -s tools -v
 
-  # Every registry Luau file loads in the server's test harness, and each
-  # plugin's specs pass: on server changes and on changes to what the
-  # server embeds (plugins/registry.toml and the default plugins). Another
-  # plugin's change runs its own specs in `plugins`. The plugin API v2
-  # type bundle (apis/) type-checks too.
+  # The plugin API v2 type bundle (apis/) and the per-plugin types
+  # h7-manifest generates type-check in luau-lsp. The registry and spec
+  # runs went with the 0.5 server (its plugin-test runner).
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
@@ -1128,7 +838,6 @@ jobs:
           lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
           chmod +x "$lsp"
           python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
-      - uses: ./.github/actions/rust
       # The per-plugin types h7-manifest generates (types_gen) load in
       # luau-lsp, pinned as in tools/plugin-toolchain.toml: each case's
       # expected/*.d.luau as definition files, with core.d.luau standing in
@@ -1153,60 +862,6 @@ jobs:
             "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"
             echo "::endgroup::"
           done
-      - name: Every registry plugin loads
-        run: cargo test --locked -p h7-server --test registry
-      # `h7 plugin new` and `h7 plugin check` with the real Luau tools, as
-      # `h7 plugin tools` installs them (pinned and checked): a new plugin
-      # passes every stage with the server's type bundles, and each tool
-      # fixture fails its own stage. Without H7_TEST_TOOLS these tests skip.
-      # target/debug/h7-server here and below is the one the test build
-      # makes (`--no-run`: already built by the step above). A plain
-      # `cargo build` would compile h7-server again: the tests' dev
-      # dependencies turn on other features (h7-backend's `fake`).
-      - name: Plugin check with the real tools
-        env:
-          H7_HOME: ${{ runner.temp }}/h7-tools-home
-          H7_TEST_TOOLS: ${{ runner.temp }}/h7-tools-home/tools
-        run: |
-          set -euo pipefail
-          cargo test --locked -p h7-server --test registry --no-run
-          target/debug/h7-server plugin tools
-          cargo test --locked -p h7-server --test plugin_cmd
-      # Every plugin in plugins/ passes `h7 plugin check` with those tools
-      # (spec 14.2's publish gate), so none drifts while plugins.yml checks
-      # only the ones a pull request changes.
-      - name: Every plugin passes h7 plugin check
-        env:
-          H7_HOME: ${{ runner.temp }}/h7-tools-home
-        run: target/debug/h7-server plugin-check plugins/*/
-      # Each plugin's tests/*.spec.luau (the parity gate counts markers in
-      # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
-      # fails a spec that registers no test case. The folders moved to
-      # plugins/<name>/ (M9.1) with their v1 layout, one plugin staged at a
-      # time; the ports (M8) switch to the v2 runner, which stages a
-      # plugin's dependencies.
-      - name: Plugin specs
-        env:
-          H7_HOME: ${{ runner.temp }}/h7-home
-        run: |
-          set -euo pipefail
-          plugins=()
-          for dir in plugins/*/; do
-            if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then
-              plugins+=("${dir%/}")
-            fi
-          done
-          if [ "${#plugins[@]}" -eq 0 ]; then
-            echo "No plugin has specs."
-            exit 0
-          fi
-          cargo test --locked -p h7-server --test registry --no-run
-          for dir in "${plugins[@]}"; do
-            echo "::group::$dir"
-            target/debug/h7-server plugin-test "$dir"
-            echo "::endgroup::"
-          done
-
   # The publish gates for each changed plugins/<name>/ (plugins.yml): a
   # pull request that touches only plugins/ runs these and `index`.
   plugins:
@@ -1260,11 +915,11 @@ jobs:
   # Flaky tests (passed only on retry), from every test job's JUnit: a
   # sticky comment on the pull request and an entry in the `flaky` issue.
   report:
-    needs: [changes, rust, tui, e2e, desktop]
+    needs: [changes, rust, tui, desktop]
     if: >-
       ${{ !cancelled() && needs.changes.result == 'success' &&
       (needs.changes.outputs.rust == 'true' || needs.changes.outputs.tui == 'true' ||
-      needs.changes.outputs.e2e == 'true' || needs.changes.outputs.desktop == 'true') }}
+      needs.changes.outputs.desktop == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1318,12 +973,11 @@ jobs:
       - name: Tests with coverage
         run: |
           set -euo pipefail
-          # With the chaos hooks, as the rust job tests, and without the
-          # release layer's packages (tests/e2e-06), as the rust job does.
+          # Without the release layer's packages (tests/e2e-06), as the rust job does.
           read -ra release <<< "$(python3 .github/scripts/affected.py --release-only)"
           excludes=()
           for pkg in "${release[@]}"; do excludes+=(--exclude "$pkg"); done
-          cargo llvm-cov nextest --locked --workspace "${excludes[@]}" --features h7-server/testkit --profile ci-coverage \
+          cargo llvm-cov nextest --locked --workspace "${excludes[@]}" --profile ci-coverage \
             --ignore-run-fail --no-report
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --html
@@ -1386,13 +1040,12 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-  # A required check, with `parity` (parity.yml, the plugin behaviour
-  # ledger, not client parity). Passes when every job
+  # The required check. Passes when every job
   # that had to run passed; a job skipped as irrelevant counts as passed,
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, sdk, e2e, desktop, qa, snap, python, test-rules, actionlint, index, luau, plugins, apis, build, coverage, report, client-parity]
+    needs: [changes, rust, tui, sdk, desktop, python, test-rules, actionlint, index, luau, plugins, apis, build, coverage, report, client-parity]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
