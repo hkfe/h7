@@ -2418,6 +2418,7 @@ name = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2429,6 +2430,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2438,6 +2440,7 @@ title = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2449,6 +2452,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2750,6 +2754,7 @@ key = 4
 label = 10
 language = 12
 legend = 26
+motion = 30
 multiline = 22
 on = 19
 options = 28
@@ -2783,6 +2788,7 @@ key = "string"
 label = "string"
 language = "string"
 legend = "list<UiItem>"
+motion = "UiMotion?"
 multiline = "bool"
 on = "bool"
 options = "list<string>"
@@ -4995,6 +5001,14 @@ toggle = 18
 tree = 11
 
 [enums."h7.svc.plugins.UiComponent".retired]
+
+[enums."h7.svc.plugins.UiMotion".live]
+pulse = 2
+spin = 1
+sweep = 3
+twinkle = 4
+
+[enums."h7.svc.plugins.UiMotion".retired]
 
 [enums."h7.svc.plugins.UiShow".live]
 idle = 3
