@@ -29,6 +29,7 @@ import { generatedNodeTypes, type NodeTypes } from "../replica/types.js"
 import { Signal } from "../signal.js"
 import { type WireConfig, wireConfig } from "../wire/config.js"
 import { Dialer, type DialFn, FATAL_CODES, type LinkStatus } from "../wire/dialer.js"
+import type { ExpectedServer } from "../wire/handshake.js"
 import type { Signer } from "../wire/keys.js"
 import { dialWs } from "../wire/ws.js"
 import { Capabilities } from "./caps.js"
@@ -70,6 +71,15 @@ export interface ConnectOptions {
   endpoint: string
   client: Address
   signer: Signer
+  /**
+   * The node this client must reach: its address and its key (for a local
+   * home, `loadNodeKey` from "@h7/client/node" reads it from
+   * identity/known.toml). Before the client signs, the server must name this
+   * node, carry this key and prove it holds it; anything else fails the
+   * connection with h7/sdk_wrong_server. Without it, only the node's name is
+   * checked (it must be the client address's node).
+   */
+  server?: ExpectedServer
   name?: string
   clientVersion?: string
   dial?: DialFn
@@ -143,6 +153,7 @@ export class H7Client {
       endpoint: opts.endpoint,
       addr: opts.client,
       signer: opts.signer,
+      ...(opts.server ? { server: opts.server } : {}),
       dial: opts.dial ?? ((endpoint, c) => dialWs(endpoint, c)),
       deliver: (env) => rpc.deliver(env),
       cfg,

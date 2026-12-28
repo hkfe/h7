@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -12,7 +12,7 @@ import { H7Error } from "@h7/client"
 import { MockServer } from "../mock/server"
 import { type Request, ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
-import { nodeFile, prepareClient } from "../src/connection/sdk/identity"
+import { prepareClient } from "../src/connection/sdk/identity"
 import { NOT_RUNNING } from "../src/connection/stop"
 import type { SessionInfo } from "../src/protocol"
 import { App } from "../src/state/app"
@@ -20,6 +20,7 @@ import { statusLine } from "../src/ui/chrome"
 import { busyLines, type IdleServer, stopWhenIdle, waitIdleAndStop } from "../src/update"
 import { plain } from "../src/view/text"
 import { demo, waitFor } from "./helpers"
+import { writeHome06 } from "./sdk_fakes"
 
 const thread = (over: Partial<SessionInfo>): SessionInfo => ({
   session_id: "s1",
@@ -120,7 +121,7 @@ test("a window says an update is ready while h7 update waits, and stops saying i
 /** A home with node.toml and a paired tui-1 key, so stopWhenIdle links to it. */
 async function home06(): Promise<string> {
   const h = mkdtempSync(join(tmpdir(), "h7-idle-"))
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h)
   await prepareClient(h, "tui-1", async () => {})
   return h
 }
