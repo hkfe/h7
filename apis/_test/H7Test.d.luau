@@ -7,8 +7,8 @@
 --
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
--- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Status, Log,
--- Notices and Reload. The other members (windows, sessions, mocks...) were
+-- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
+-- Status, Log, Notices and Reload. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
 
@@ -437,6 +437,33 @@ export type H7TestNotice = { Code: string, Detail: string }
 --- @since 2.0
 export type H7TestPanel = { Title: string?, Elements: { { [string]: any } } }
 
+--- A plugin UI mount (spec 9.6) as clients see it. Slot and Show are
+--- names ("sidebar", "listed"; Show nil when not set); Problem is why the
+--- latest draw failed, "" when it drew; Nodes is the tree in pre-order,
+--- each node with Path, Depth, Component ("text"), Text, Tone, Motion,
+--- Events and the rest of its component's fields.
+--- @since 2.0
+export type H7TestMount = {
+	Slot: string?,
+	Show: string?,
+	Title: string,
+	Order: number,
+	Target: string,
+	At: number,
+	Problem: string,
+	Nodes: { { [string]: any } },
+}
+
+--- A palette or words accent (spec 9.6) as clients see it. Kind is
+--- "palette" or "words"; each colour is { Tone, Color }.
+--- @since 2.0
+export type H7TestAccent = {
+	Kind: string?,
+	Label: string,
+	Colors: { { Tone: string, Color: string } },
+	Words: { string },
+}
+
 declare extern type H7TestHarness with
 	--- How a fake service answers `call` (`"Days"` or `"days"`) of `service`
 	--- (`"Usage"` or `"usage"`): a value for every call, a function of the
@@ -477,6 +504,12 @@ declare extern type H7TestHarness with
 	--- A panel of the plugin's, or nil.
 	--- @since 2.0
 	function Panel(self, id: string): H7TestPanel?
+	--- Mount `id` of the plugin's (UI:Mount), or nil.
+	--- @since 2.0
+	function Mount(self, id: string): H7TestMount?
+	--- Palette or words accent `id` of the plugin's, or nil.
+	--- @since 2.0
+	function Accent(self, id: string): H7TestAccent?
 	--- The plugin as /plugins lists it (Status, Origin, Restarts, Code...).
 	--- @since 2.0
 	function Status(self): { [string]: any }?

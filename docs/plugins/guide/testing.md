@@ -71,6 +71,8 @@ end)
 | `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Code }` |
 | `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (`"panel/usage"`, a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
 | `h:Panel(id)` | a panel (spec 9.6): `{ Title, Elements }`, or `nil` |
+| `h:Mount(id)` | a mount (spec 9.6) as clients see it: `{ Slot, Show, Title, Order, Target, At, Problem, Nodes }`, its nodes in pre-order (`Component`, `Text`, `Tone`, `Motion`, `Events`...), or `nil` |
+| `h:Accent(id)` | a palette or words accent: `{ Kind, Label, Colors, Words }`, each colour `{ Tone, Color }`, or `nil` |
 | `h:Status()` | your plugin as `/plugins` lists it: `Status` (`running`, `waiting`, `stopped`...), `Origin`, `Restarts`, `Code`, `Message` |
 | `h:Log()` | your plugin's log lines, such as `"warn: ..."` |
 | `h:Notices()` | the notices H7 raised about your plugin: `{ Code, Detail }` |
