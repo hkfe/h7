@@ -188,6 +188,9 @@ mod render_tests {
             unicode: true,
         };
         let shown = c.render(&rich);
-        assert!(shown.contains('\u{2713}') && shown.contains("no problems"), "{shown}");
+        assert!(
+            shown.contains('\u{2713}') && shown.contains("no problems"),
+            "{shown}"
+        );
     }
 }
