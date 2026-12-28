@@ -1,5 +1,10 @@
 # status
 
+## 0.5.2
+
+- No longer a default: on H7 0.6 the TUI draws the status line itself. It stays in the registry for H7 0.5.
+- Specs: only the pure cases are kept; the 0.5 harness cases cannot run on the 0.6 harness.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: every path of the agents part returns its fade too, as its type says. No change in behaviour.

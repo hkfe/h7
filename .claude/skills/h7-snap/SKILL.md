@@ -7,16 +7,16 @@ description: See what a TUI change does to the screen without a terminal: play t
 
 ## Rules
 
-- The scenes run the real TUI (OpenTUI's test renderer, no terminal), the real `h7-server` and `fake-claude`, in a temp world. Never the real `claude`, never `~/.h7`.
-- One cargo build at a time, with `-j 2`, and no `bun` while it runs. No console windows, no browsers.
+- The scenes run the real TUI (OpenTUI's test renderer, no terminal) over the real `SdkServer` and `@h7/client`, against the SDK's `FakeGateway`: the scene plays the server, writing the thread's log and the state tree. No server, no `claude`, no `~/.h7`, nothing on disk.
+- Only `h7-snap` needs a cargo build (for `check` and `report`): one at a time, with `-j 2`. No console windows, no browsers.
 - A baseline changes only on purpose: say in the PR what changed on screen and why.
 
 ## Play and compare
 
 ```
-cargo build --locked -p h7-server -p fake-claude -p h7-snap -j 2
 cd clients/tui
-H7_SERVER=../../target/debug/h7-server bun snap/run.ts --out snap/out --repeat 2
+bun snap/run.ts --out snap/out --repeat 2
+cargo build --locked -p h7-snap -j 2
 cd ../..
 target/debug/h7-snap check --baseline clients/tui/snap/baselines --current clients/tui/snap/out
 target/debug/h7-snap report --base clients/tui/snap/baselines --head clients/tui/snap/out --out snap-report
@@ -27,14 +27,14 @@ target/debug/h7-snap report --base clients/tui/snap/baselines --head clients/tui
 ## Update the baselines
 
 ```
-H7_SERVER=../../target/debug/h7-server bun snap/run.ts --update --repeat 2
+bun snap/run.ts --update --repeat 2
 ```
 
 It writes no baseline for a scene whose plays differ, and removes baselines of deleted scenes only when every scene played.
 
 ## Add a scene
 
-`clients/tui/snap/scenes/<name>.scene.ts` (the name is the file name, `[a-z0-9-]`): a size, optional masks, and `play(stage)` with `type`, `press`, `send` (waits for the turn), `until(done, what)` and `advance(ms)` (the clock only moves when the scene says). Wait for everything the frame shows (a title from a later call, say) with `until`, never with a sleep.
+`clients/tui/snap/scenes/<name>.scene.ts` (the name is the file name, `[a-z0-9-]`): a size, optional masks, and `play(stage)` with `say(...events)` (entries in the open thread's log), `set(node, type, prop, value)` (a state-tree property), `type`, `press`, `until(done, what)`, `advance(ms)` (the clock only moves when the scene says) and `snap(label)` (a frame on the way). `snap/world.ts` holds the shared world: the folder, the earlier chats and one recorded turn. Wait for everything the frame shows (a title from a later call, say) with `until`, never with a sleep.
 
 ## Read a `.snap`
 

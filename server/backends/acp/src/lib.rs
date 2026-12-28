@@ -1,8 +1,14 @@
 //! H7's backend for any Agent Client Protocol agent (ACP v1 as documented;
 //! the fixtures are synthetic, see `tests/fixtures/acp-v1/README.md`).
-//! Pure: Plan 6B starts the agent and answers its permission requests.
+//! [`AcpDriver`] runs it as a backend runtime session (Plan 6B).
+//! `backend.toml` declares it to the contract ([`AcpBackend`]).
 
+mod backend;
+mod catalog;
+pub mod driver;
 pub mod map;
 mod parse;
 
+pub use backend::{AcpBackend, GEMINI, MANIFEST, OPENCODE, gemini_flag};
+pub use driver::AcpDriver;
 pub use parse::AcpParser;

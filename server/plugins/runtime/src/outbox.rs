@@ -1,0 +1,245 @@
+//! What a plugin's VM asks of the outside world. The VM never blocks on
+//! it and never refuses for lack of room (spec 10.1: "Waiting replaces
+//! refusing everywhere"): what does not fit waits in the VM's backlog until
+//! the actor drains it. Only a runaway past `BACKLOG` is refused. Once the
+//! host closes the outbox (it is stopping this incarnation), items are
+//! dropped: nobody will read them.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use h7_services_api::pb::plugins::{AccentKind, UiColor, UiNode, UiShow, UiSlot};
+use tokio::sync::mpsc;
+
+use crate::error::{INTERNAL, PLUGIN_FLOOD, thrown};
+
+/// A request's id, unique within one plugin.
+pub type CallId = u64;
+
+/// Items a plugin's outbox holds before `send` hands one back.
+pub const OUTBOX: usize = 1024;
+
+/// Items that wait inside the VM while the outbox is full. Only a plugin
+/// that asks in a loop gets near it, so past it `post` throws
+/// `h7/plugin_flood`. An [`Outgoing::Answer`] is never refused: it waits
+/// past the cap.
+pub const BACKLOG: usize = 4096;
+
+/// Why an exported call this VM served failed (spec 10.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerError {
+    pub code: String,
+    pub message: String,
+    pub next: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outgoing {
+    /// A unary call to a schema service: `request` is the encoded `<Call>Request`.
+    /// `at` is None for the service's actor at `<node>/svc/<key>`, else the
+    /// address of the one actor it goes to (`Thread:At(thread)`).
+    Call {
+        id: CallId,
+        service: &'static str,
+        method: &'static str,
+        request: Vec<u8>,
+        at: Option<String>,
+    },
+    /// A stream call; `at` as for `Call`.
+    Open {
+        id: CallId,
+        service: &'static str,
+        method: &'static str,
+        request: Vec<u8>,
+        at: Option<String>,
+    },
+    /// Close the stream `id` early.
+    Close { id: CallId },
+    /// Start delivering a service event to this plugin.
+    Subscribe {
+        service: &'static str,
+        event: &'static str,
+    },
+    /// Call another plugin's exported function; `args` is a JSON array.
+    Invoke {
+        id: CallId,
+        plugin: String,
+        function: String,
+        args: String,
+        depth: u32,
+    },
+    /// Fetch another plugin's export list.
+    Exports { id: CallId, plugin: String },
+    /// Wake this plugin after `after` with timer `id`.
+    Timer { id: CallId, after: Duration },
+    /// One of the plugin's UI mounts (spec 9.6) changed, whole: `mount`
+    /// None = it was taken down. A panel (`UI:SetPanel`) goes out as a
+    /// mount too, its id starting with `ui::PANEL_PREFIX`. Sent only when it differs from the last
+    /// one sent for `id`. Boxed: it is far larger than the other items,
+    /// and `send` hands items back by value.
+    Mount {
+        id: String,
+        mount: Option<Box<MountOut>>,
+    },
+    /// One of the plugin's accents (spec 9.6) changed, whole: `accent`
+    /// None = it was removed. Sent only when it differs from the last one
+    /// sent for `id`.
+    Accent {
+        id: String,
+        accent: Option<Box<AccentOut>>,
+    },
+    /// The answer to the incoming `plugin.invoke` the host numbered `id`:
+    /// the JSON result, or the error.
+    Answer {
+        id: CallId,
+        result: Result<String, AnswerError>,
+    },
+}
+
+/// A mount as the plugin host writes it to `plugin/<name>/ui/<id>`: the
+/// `Mount` node's props. `target` and `at` are only set for the
+/// decoration and card slots, `show` only for screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MountOut {
+    pub slot: UiSlot,
+    pub show: UiShow,
+    pub title: String,
+    pub order: f64,
+    pub target: String,
+    pub at: u64,
+    /// The tree in pre-order; empty when the mount never drew one and
+    /// `problem` says why.
+    pub nodes: Vec<UiNode>,
+    /// Why the latest draw failed; empty when `nodes` is the latest tree.
+    pub problem: String,
+}
+
+/// An accent as the plugin host writes it to `plugin/<name>/accent/<id>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccentOut {
+    pub kind: AccentKind,
+    pub label: String,
+    /// palette: one colour per tone, in tone order.
+    pub colors: Vec<UiColor>,
+    /// words: the working-line words.
+    pub words: Vec<String>,
+}
+
+enum Offer {
+    Sent,
+    Full(Outgoing),
+    Closed,
+}
+
+/// What waits in the VM while the outbox is full (app data).
+#[derive(Default)]
+struct Backlog(RefCell<VecDeque<Outgoing>>);
+
+#[derive(Clone, Debug)]
+pub struct Outbox {
+    tx: mpsc::Sender<Outgoing>,
+    next: Arc<AtomicU64>,
+}
+
+impl Outbox {
+    pub fn channel(cap: usize) -> (Outbox, mpsc::Receiver<Outgoing>) {
+        let (tx, rx) = mpsc::channel(cap.max(1));
+        (
+            Outbox {
+                tx,
+                next: Arc::new(AtomicU64::new(1)),
+            },
+            rx,
+        )
+    }
+
+    pub fn next_id(&self) -> CallId {
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn send(&self, out: Outgoing) -> Result<(), Outgoing> {
+        self.tx.try_send(out).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(out) | mpsc::error::TrySendError::Closed(out) => out,
+        })
+    }
+
+    /// `send`, telling a full outbox (keep the item) from a closed one
+    /// (drop it).
+    fn offer(&self, out: Outgoing) -> Offer {
+        match self.tx.try_send(out) {
+            Ok(()) => Offer::Sent,
+            Err(mpsc::error::TrySendError::Full(out)) => Offer::Full(out),
+            Err(mpsc::error::TrySendError::Closed(_)) => Offer::Closed,
+        }
+    }
+
+    pub fn install(self, lua: &mlua::Lua) {
+        lua.set_app_data(self);
+        lua.set_app_data(Backlog::default());
+    }
+
+    pub fn of(lua: &mlua::Lua) -> mlua::Result<Outbox> {
+        lua.app_data_ref::<Outbox>()
+            .map(|o| o.clone())
+            .ok_or_else(|| thrown(INTERNAL, "this VM has no outbox"))
+    }
+
+    /// Sends `out`, or keeps it in the backlog when the outbox is full
+    /// (spec 10.1: waiting, not refusing). Order holds: once anything
+    /// waits, later items wait behind it. A closed outbox (the host is
+    /// stopping this incarnation) drops `out` and the backlog: nobody
+    /// will read them, and the plugin is not told it asks in a loop.
+    pub fn post(lua: &mlua::Lua, out: Outgoing) -> mlua::Result<()> {
+        let outbox = Outbox::of(lua)?;
+        let backlog = lua
+            .app_data_ref::<Backlog>()
+            .ok_or_else(|| thrown(INTERNAL, "this VM has no backlog"))?;
+        let mut waiting = backlog.0.borrow_mut();
+        if outbox.tx.is_closed() {
+            waiting.clear();
+            return Ok(());
+        }
+        if waiting.is_empty() {
+            match outbox.offer(out) {
+                Offer::Sent | Offer::Closed => {}
+                Offer::Full(back) => waiting.push_back(back),
+            }
+            return Ok(());
+        }
+        // An answer is owed, not asked for: the host bounds the calls a
+        // plugin serves, so an answer always waits, in order.
+        if waiting.len() >= BACKLOG && !matches!(out, Outgoing::Answer { .. }) {
+            return Err(thrown(
+                PLUGIN_FLOOD,
+                format!("the plugin has {BACKLOG} requests waiting; it is asking in a loop"),
+            ));
+        }
+        waiting.push_back(out);
+        Ok(())
+    }
+
+    /// Moves waiting items into the outbox, oldest first, while it has
+    /// room. The actor calls it after every letter. Returns how many wait.
+    /// A closed outbox drops them all.
+    pub fn drain(lua: &mlua::Lua) -> mlua::Result<usize> {
+        let outbox = Outbox::of(lua)?;
+        let backlog = lua
+            .app_data_ref::<Backlog>()
+            .ok_or_else(|| thrown(INTERNAL, "this VM has no backlog"))?;
+        let mut waiting = backlog.0.borrow_mut();
+        while let Some(out) = waiting.pop_front() {
+            match outbox.offer(out) {
+                Offer::Sent => {}
+                Offer::Full(back) => {
+                    waiting.push_front(back);
+                    break;
+                }
+                Offer::Closed => waiting.clear(),
+            }
+        }
+        Ok(waiting.len())
+    }
+}

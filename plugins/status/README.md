@@ -1,5 +1,7 @@
 # status
 
+> Not a default on H7 0.6: the TUI draws the status line itself. This plugin is for H7 0.5.
+
 The status line's right side:
 
 ```
