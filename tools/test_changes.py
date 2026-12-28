@@ -23,13 +23,17 @@ def pushed(files, ref="refs/heads/staging"):
     return runs(files, event="push", ref=ref, diffed=True)
 
 
-def legs(files, event="pull_request", labels=(), base="", head="", patch="", unpatched=(), root=None, ref="",
-         diffed=False):
-    """The legs the plan runs (macos, python_windows), with the platform
-    reasons worked out as the `plan` command does."""
-    platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
-    result = changes.plan(event, files, labels, ref, (), (), base, head, platform, diffed)
+def legs(files, event="pull_request", labels=(), base="", head="", ref="", diffed=False):
+    """The legs the plan runs (windows, macos, python_windows)."""
+    result = changes.plan(event, files, labels, ref, (), (), base, head, diffed)
     return {key for key in changes.LEGS if result[key]}
+
+
+def hint(files, labels=(), patch="", unpatched=(), root=None, event="pull_request"):
+    """The plan's platform notice, worked out as the `plan` command does."""
+    platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
+    result = changes.plan(event, files, labels, "", (), ())
+    return changes.platform_hint(result, event, platform)
 
 
 class PlanTest(unittest.TestCase):
@@ -530,70 +534,43 @@ class PlanTest(unittest.TestCase):
 
 
 class LegsTest(unittest.TestCase):
-    def test_server_code_without_platform_code_skips_macos(self):
-        self.assertEqual(legs(["server/h7-core/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), set())
-        self.assertEqual(legs(["clients/tui/src/view/app.tsx"]), set())
-
-    def test_a_diff_that_branches_on_the_platform_runs_macos(self):
-        for line in [
-            "+#[cfg(unix)]",
-            " #[cfg(not(windows))]",
-            "-    if cfg!(target_os = \"macos\") {",
-            "+#[cfg_attr(windows, ignore)]",
-            "+use std::os::unix::fs::PermissionsExt;",
-            "+let r = unsafe { libc::kill(pid, 0) };",
-            "+if (process.platform === \"win32\") {",
-            "+if sys.platform == \"win32\":",
+    def test_a_pull_request_runs_rust_on_linux_only(self):
+        for files in [
+            ["server/h7-core/src/rules.rs"],
+            ["server/h7-server/src/ipc/pipe.rs"],
+            ["Cargo.lock", "rust-toolchain.toml", "server/h7-server/build.rs"],
+            [".github/workflows/ci.yml"],
         ]:
-            self.assertIn("macos", legs(["server/h7-core/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"), line)
+            self.assertIn("rust", runs(files), files)
+            self.assertEqual(legs(files) - {"python_windows"}, set(), files)
 
-    def test_a_file_without_a_diff_is_read_whole(self):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "big.rs").write_text("fn a() {}\n#[cfg(windows)]\nfn b() {}\n", encoding="utf-8")
-            (Path(d) / "plain.rs").write_text("fn a() {}\n", encoding="utf-8")
-            self.assertEqual(changes.has_platform_code(d, ["big.rs", "plain.rs", "gone.rs"]), ["big.rs"])
-            self.assertIn("macos", legs(["server/big.rs"], unpatched=["big.rs"], root=d))
-            self.assertEqual(legs(["server/plain.rs"], unpatched=["plain.rs"], root=d), set())
-
-    def test_platform_file_names_run_macos(self):
-        for path in [
-            "server/h7-core/src/plugins_lock.rs",
-            "devtools/h7-qa/src/spawn.rs",
-            "server/h7-server/src/ipc/pipe.rs",
-            "server/h7-claude/src/process.rs",
-        ]:
-            self.assertIn("macos", legs([path]), path)
-        # The plugin API's Windows service is not the operating system.
-        self.assertEqual(legs(["server/h7-server/src/services/windows.rs"]), set())
-
-    def test_build_and_toolchain_inputs_run_macos(self):
-        for path in ["Cargo.lock", "server/h7-server/Cargo.toml", "rust-toolchain.toml", "server/h7-server/build.rs",
-                     ".github/workflows/ci.yml", ".github/scripts/changes.py", ".config/nextest.toml"]:
-            self.assertIn("macos", legs([path]), path)
-
-    def test_master_release_branches_and_labels_run_macos(self):
+    def test_labels_run_the_other_systems_on_a_pull_request(self):
         path = ["server/h7-core/src/rules.rs"]
-        self.assertIn("macos", legs(path, base="master"))
-        self.assertIn("macos", legs(path, base="staging", head="release/v0.5.1"))
-        self.assertIn("macos", legs(path, labels=["ci:macos"]))
-        self.assertIn("macos", legs(path, labels=["ci:full"]))
+        self.assertEqual(legs(path, labels=["ci:windows"]), {"windows"})
+        self.assertEqual(legs(path, labels=["ci:macos"]), {"macos"})
+        self.assertEqual(legs(path, labels=["ci:windows", "ci:macos"]), {"windows", "macos"})
+        self.assertEqual(legs(path, labels=["ci:full"]), {"windows", "macos", "python_windows"})
+
+    def test_master_and_release_pull_requests_run_every_system(self):
+        path = ["server/h7-core/src/rules.rs"]
+        self.assertEqual(legs(path, base="master"), {"windows", "macos"})
+        self.assertEqual(legs(path, base="staging", head="release/v0.5.1"), {"windows", "macos"})
         self.assertEqual(legs(path, base="staging", head="fix/release-notes"), set())
 
-    def test_macos_needs_a_job_with_a_macos_leg(self):
-        # Packaging plans no job: nothing to run on macOS.
+    def test_the_legs_need_a_job_with_that_leg(self):
+        # Packaging plans no job: nothing to run on another system.
         self.assertEqual(legs(["packaging/systemd/h7-server.service"]), set())
         self.assertEqual(legs(["README.md"], base="master"), set())
 
     def test_every_leg_runs_on_full_events(self):
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
-            self.assertEqual(legs([], event=event), {"macos", "python_windows"}, event)
+            self.assertEqual(legs([], event=event), {"windows", "macos", "python_windows"}, event)
 
     def test_a_diffed_push_runs_every_leg_of_the_jobs_it_runs(self):
         staging = {"event": "push", "ref": "refs/heads/staging", "diffed": True}
-        self.assertEqual(legs(["server/h7-core/src/rules.rs"], **staging), {"macos"})
-        self.assertEqual(legs(["apis/ui/UI.d.luau"], **staging), {"macos", "python_windows"})
+        self.assertEqual(legs(["server/h7-core/src/rules.rs"], **staging), {"windows", "macos"})
+        self.assertEqual(legs(["apis/ui/UI.d.luau"], **staging), {"windows", "macos", "python_windows"})
+        # The TUI runs snap, whose macOS leg follows `macos`; rust does not run.
         self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **staging), {"macos"})
         self.assertEqual(legs(["docs/a.md"], **staging), set())
 
@@ -607,7 +584,10 @@ class LegsTest(unittest.TestCase):
 
     def test_the_matrices_follow_the_legs(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("windows: ${{ steps.plan.outputs.windows }}", ci)
         self.assertIn("macos: ${{ steps.plan.outputs.macos }}", ci)
+        start = ci.index("\n  rust:\n")
+        self.assertIn("needs.changes.outputs.windows == 'true'", ci[start:ci.index("\n    steps:", start)])
         self.assertIn("python_windows: ${{ steps.plan.outputs.python_windows }}", ci)
         for job in ["rust", "qa", "snap"]:
             start = ci.index(f"\n  {job}:\n")
@@ -626,6 +606,63 @@ def needs(plan_outputs, **results):
     for job, result in results.items():
         data[job] = {"result": result, "outputs": {}}
     return data
+
+
+class PlatformHintTest(unittest.TestCase):
+    """A pull request that may behave differently on Windows or macOS gets a
+    notice naming the labels; it runs Linux only all the same."""
+
+    def test_server_code_without_platform_code_gets_no_notice(self):
+        self.assertEqual(hint(["server/h7-core/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), "")
+        self.assertEqual(hint(["clients/tui/src/view/app.tsx"]), "")
+
+    def test_a_diff_that_branches_on_the_platform_gets_a_notice(self):
+        for line in [
+            "+#[cfg(unix)]",
+            " #[cfg(not(windows))]",
+            "-    if cfg!(target_os = \"macos\") {",
+            "+#[cfg_attr(windows, ignore)]",
+            "+use std::os::unix::fs::PermissionsExt;",
+            "+let r = unsafe { libc::kill(pid, 0) };",
+            "+if (process.platform === \"win32\") {",
+            "+if sys.platform == \"win32\":",
+        ]:
+            notice = hint(["server/h7-core/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n")
+            self.assertIn("ci:windows", notice, line)
+            self.assertIn("ci:macos", notice, line)
+
+    def test_a_file_without_a_diff_is_read_whole(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "big.rs").write_text("fn a() {}\n#[cfg(windows)]\nfn b() {}\n", encoding="utf-8")
+            (Path(d) / "plain.rs").write_text("fn a() {}\n", encoding="utf-8")
+            self.assertEqual(changes.has_platform_code(d, ["big.rs", "plain.rs", "gone.rs"]), ["big.rs"])
+            self.assertNotEqual(hint(["server/big.rs"], unpatched=["big.rs"], root=d), "")
+            self.assertEqual(hint(["server/plain.rs"], unpatched=["plain.rs"], root=d), "")
+
+    def test_platform_file_names_get_a_notice(self):
+        for path in [
+            "server/h7-core/src/plugins_lock.rs",
+            "devtools/h7-qa/src/spawn.rs",
+            "server/h7-server/src/ipc/pipe.rs",
+            "server/h7-claude/src/process.rs",
+        ]:
+            self.assertNotEqual(hint([path]), "", path)
+        # The plugin API's Windows service is not the operating system.
+        self.assertEqual(hint(["server/h7-server/src/services/windows.rs"]), "")
+
+    def test_build_and_toolchain_inputs_get_a_notice(self):
+        for path in ["Cargo.lock", "server/h7-server/Cargo.toml", "rust-toolchain.toml", "server/h7-server/build.rs",
+                     ".github/workflows/ci.yml", ".github/scripts/changes.py", ".config/nextest.toml"]:
+            self.assertNotEqual(hint([path]), "", path)
+
+    def test_no_notice_when_the_legs_run_or_rust_does_not(self):
+        path = ["server/h7-server/src/ipc/pipe.rs"]
+        self.assertEqual(hint(path, labels=["ci:windows", "ci:macos"]), "")
+        self.assertEqual(hint(path, labels=["ci:full"]), "")
+        self.assertEqual(hint(path, event="push"), "")
+        self.assertEqual(hint(["packaging/systemd/h7-server.service"]), "")
 
 
 class GateTest(unittest.TestCase):
