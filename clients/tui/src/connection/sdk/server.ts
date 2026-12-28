@@ -7,7 +7,7 @@ import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -69,6 +69,7 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
+  private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
@@ -102,6 +103,8 @@ export class SdkServer implements LinkedServer {
   private stopping = false
   /** The waiting count last shown; 0 when none is. */
   private waitingShown = 0
+  /** What waits on the server's limits, as last sent to the App. */
+  private serverWaits = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
 
@@ -176,6 +179,10 @@ export class SdkServer implements LinkedServer {
 
   onSessions(handler: (message: SessionsChangedMessage) => void): void {
     this.sessionsFns.add(handler)
+  }
+
+  onLimits(handler: (waits: number) => void): void {
+    this.limitsFns.add(handler)
   }
 
   onLost(handler: (stopped: boolean) => void): void {
@@ -550,6 +557,7 @@ export class SdkServer implements LinkedServer {
         this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
       }
     }
+    this.limitsChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -669,6 +677,14 @@ export class SdkServer implements LinkedServer {
       this.waitingShown = 0
       this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "answered", ui_id: WAITING_UI } })
     }
+  }
+
+  /** The Limits nodes' waits, summed over every node this window follows: sent when the sum changes. */
+  private limitsChanged(): void {
+    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
+    if (count === this.serverWaits) return
+    this.serverWaits = count
+    for (const fn of this.limitsFns) fn(count)
   }
 
   /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */

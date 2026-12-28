@@ -9,7 +9,7 @@
 import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
-import { agentOutcome, batchAtWork, type CallState, callState, launched } from "../state/calls"
+import { agentOutcome, batchAtWork, type CallState, callState, launched, targetOf } from "../state/calls"
 import type { Card } from "../state/cards"
 import { MORE_ROWS, type Page } from "../state/page"
 import { batchLine, type Bit, type Body, kindColour, liveRows, OPEN_ROWS, outcome, running, toolView } from "../view/tools"
@@ -345,7 +345,7 @@ function ToolRow(props: ItemProps<ItemOf<"tool">>) {
         kind={kindColour(view().kind)}
         state={state()}
         verb={view().verb}
-        target={view().target}
+        target={(rev(), targetOf(tool, agent()))}
         opens={opens() || agent() !== undefined}
         open={open()}
         leads={agent() !== undefined}
