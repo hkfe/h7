@@ -321,7 +321,7 @@ def render_index(sections: List[Section], version: str) -> str:
         '<p class="lede">How to install H7, use it day to day, configure it, and write plugins for it. '
         "H7 changes often; these pages follow the newest code, and say so when something is not in a release yet.</p>",
         "</header>",
-        '<div class="start"><a class="button primary" href="/docs/guide/install">Install H7</a>'
+        '<div class="start"><a class="key key-ember" href="/docs/guide/install">Install H7</a>'
         '<a href="/docs/guide/first-thread">Start your first thread</a></div>',
     ]
     for section in sections:

@@ -393,6 +393,26 @@ class ChromeTest(unittest.TestCase):
         self.assertEqual(chrome.stamp('<script src="/nope.js">'), '<script src="/nope.js">')
 
 
+class HomeTest(unittest.TestCase):
+    def test_the_homepage_lists_the_default_plugins(self):
+        home = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+        listed = re.search(r'<ul class="keys".*?</ul>', home, re.S).group(0)
+        shown = re.findall(r"/plugins/([a-z0-9-]+)\"", listed)
+        registry = (ROOT / "plugins" / "registry.toml").read_text(encoding="utf-8")
+        default = []
+        for table in re.split(r"^\[", registry, flags=re.M)[1:]:
+            name = re.match(r"(?:plugins\.)?\"?([a-z0-9-]+)\"?\]", table)
+            if name and re.search(r"^default = true", table, re.M):
+                default.append(name.group(1))
+        self.assertEqual(shown, sorted(default))
+
+    def test_the_homepage_has_no_inline_style_and_no_version(self):
+        # The CSP blocks inline styles; a version would be wrong at the next release.
+        home = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+        self.assertNotRegex(home, r"\sstyle=|<style")
+        self.assertNotIn(model.workspace_version(ROOT), home)
+
+
 def luminance(hex_colour):
     value = hex_colour.lstrip("#")
     channels = [int(value[i : i + 2], 16) / 255 for i in (0, 2, 4)]
@@ -409,13 +429,13 @@ class ContrastTest(unittest.TestCase):
     def test_text_tokens_are_readable(self):
         css = (ROOT / "site" / "style.css").read_text(encoding="utf-8")
         tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
-        for text in ["t0", "t1", "t2", "accent"]:
+        for text in ["t0", "t1", "t2", "night-2", "accent"]:
             for ground in ["bg", "faint", "raised"]:
                 ratio = contrast(tokens[text], tokens[ground])
                 self.assertGreaterEqual(ratio, 4.5, f"--{text} on --{ground}: {ratio:.2f}:1")
 
     def test_footer_and_docs_text_use_readable_tokens(self):
-        readable = {"t0", "t1", "t2", "accent"}
+        readable = {"t0", "t1", "t2", "night-2", "accent"}
         for name in ["style.css", "docs.css"]:
             css = (ROOT / "site" / name).read_text(encoding="utf-8")
             for rule in re.findall(r"(footer[^{]*|\.docs[^{]*|\.content[^{]*|\.side[^{]*|\.titlebar[^{]*)\{([^}]*)\}", css):

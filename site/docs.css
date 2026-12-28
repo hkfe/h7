@@ -27,7 +27,7 @@
 .doc { --text: var(--measure); }
 .doc > *, .docs .prose > :not(.shot) { max-width: var(--text); }
 .doc > .prose { max-width: none; }
-.doc-head h1 { margin-top: var(--s2); font-size: clamp(2.5rem, 1.9rem + 2.4vw, 3.75rem); line-height: 1; letter-spacing: -0.045em; }
+.doc-head h1 { margin-top: var(--s3); font: 400 clamp(2.25rem, 1.7rem + 2.4vw, 3.75rem)/1.05 var(--pixel); letter-spacing: -0.03em; }
 .doc-head .lede { margin-top: var(--s3); color: var(--t1); }
 
 .prose { margin-top: var(--s6); }
@@ -269,7 +269,6 @@
 
 /* The docs home: where most people start, then every page. */
 .start { display: flex; flex-wrap: wrap; gap: var(--s4) var(--s5); align-items: center; }
-.start .button { padding: var(--s4) var(--s5); border-radius: 6px; font-size: 1rem; }
 
 /* The plugin library: the header lines up with its one column. */
 .library :is(.site-header, .site-footer) .wrap { width: min(100% - 2 * var(--edge), var(--page)); }

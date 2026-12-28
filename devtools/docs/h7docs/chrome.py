@@ -26,10 +26,13 @@ from pathlib import Path
 SITE = Path(__file__).resolve().parents[3] / "site"
 
 GITHUB = "https://github.com/hkfe/h7"
+PLUGINS = "https://h7.adam.lol/plugins"
 CHANGELOG = f"{GITHUB}/blob/staging/CHANGELOG.md"
 
 NAV = [
     ("docs", "/docs", "Docs"),
+    # The full address: a build with an old Python has no /plugins (site-build.sh).
+    ("plugins", PLUGINS, "Plugins"),
     ("github", GITHUB, "GitHub"),
 ]
 
@@ -44,8 +47,8 @@ def header(current: str = "") -> str:
         '<header class="site-header">\n'
         '<div class="wrap site-header-row">\n'
         '<a class="brand" href="/" aria-label="H7, home">'
-        '<img src="/img/h7-mark.svg" alt="" width="44" height="28"></a>\n'
-        f'<nav aria-label="Site">{"".join(links)}</nav>\n'
+        '<img src="/img/h7-mark.svg" alt="" width="52" height="32"></a>\n'
+        f'<nav aria-label="Site">{"".join(links)}<a class="key key-ink" href="/#install">Install</a></nav>\n'
         "</div>\n"
         "</header>"
     )
@@ -59,10 +62,11 @@ def footer(extra: str = "") -> str:
         '<div class="wrap site-footer-row">\n'
         '<nav aria-label="Footer">'
         '<a href="/docs">Docs</a>'
+        f'<a href="{PLUGINS}">Plugins</a>'
         f'<a href="{GITHUB}/releases/latest">Latest release</a>'
         f'<a href="{CHANGELOG}">Changelog</a>'
         f'<a href="{GITHUB}">GitHub</a>'
-        f'<a href="{GITHUB}/blob/staging/LICENSE">MIT license</a>'
+        f'<a href="{GITHUB}/blob/staging/LICENSE">MIT licence</a>'
         "</nav>\n"
         f"<p>H7 is at an early stage and changes often.{extra}</p>\n"
         "</div>\n"

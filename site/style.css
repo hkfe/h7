@@ -4,9 +4,10 @@
    docs/design/site.md explains each choice. Keep it small: a rule used by
    one page belongs in that page's stylesheet. */
 
-/* Geist and JetBrains Mono (SIL Open Font License, site/fonts), our own copies. */
-@font-face { font-family: Geist; font-weight: 400; font-display: swap; src: url(/fonts/geist-latin-400-normal.woff2) format("woff2"); }
-@font-face { font-family: Geist; font-weight: 500; font-display: swap; src: url(/fonts/geist-latin-500-normal.woff2) format("woff2"); }
+/* Departure Mono (titles, labels, buttons), Instrument Sans (text) and JetBrains
+   Mono (code): SIL Open Font License, our own copies in site/fonts. */
+@font-face { font-family: "Departure Mono"; font-weight: 400; font-display: swap; src: url(/fonts/departure-mono-400.woff2) format("woff2"); }
+@font-face { font-family: "Instrument Sans"; font-weight: 400 700; font-display: swap; src: url(/fonts/instrument-sans-wght.woff2) format("woff2"); }
 @font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url(/fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2"); }
 
 :root {
@@ -23,12 +24,17 @@
   --accent: #ff8f40;      /* focus, the current page, one action per view */
   --accent-dim: #a8602e;  /* link underlines */
   --ember: #ff8f40;       /* the header and the homepage's opening: a ground, with --bg text on it */
+  --ember-hi: #ffa765;
+  --ink: #0c0c0c; --ink2: #161616; --line: #2c2c2c;
+  --on-ember-2: #4a2a12;  /* secondary text on ember */
+  --night-2: #b3aca3;     /* secondary text on black, homepage and footer */
   --accent-deep: #5a3018; /* text selection */
   --ok: #a3cf8a;
   --err: #ef7a68;
 
   /* --- Type --- */
-  --sans: Geist, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --pixel: "Departure Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
   --display: var(--sans);
   --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
 
@@ -63,7 +69,9 @@
   --measure: 68ch;   /* the longest line of prose */
   --gutter: var(--s5);
   --edge: var(--s5); /* page padding; 32px from 720px up */
-  --radius: 10px;
+  --radius: 0;
+  /* Corners with a pixel cut out */
+  --notch: polygon(0 4px, 4px 4px, 4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px));
 }
 
 @media (min-width: 720px) {
@@ -117,7 +125,7 @@ a {
   text-decoration-thickness: 1px;
   text-underline-offset: 0.2em;
 }
-a:hover { color: var(--accent); text-decoration-color: var(--accent); }
+a:where(:hover) { color: var(--accent); text-decoration-color: var(--accent); }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 
@@ -198,7 +206,7 @@ button { font: inherit; color: inherit; }
 .lede { font-size: var(--fs-md); line-height: 1.45; color: var(--t1); max-width: 34em; }
 
 /* A small mono line over a heading or under a picture: what it is, in fact. */
-.label { font-family: var(--mono); font-size: var(--fs-xs); color: var(--t2); letter-spacing: 0.02em; }
+.label { font-family: var(--pixel); font-size: var(--fs-xs); color: var(--t2); letter-spacing: 0.02em; }
 
 .muted { color: var(--t2); }
 
@@ -216,22 +224,45 @@ button { font: inherit; color: inherit; }
    1120px .wrap on the landing page and the specimen, the docs' 1280px
    layout (docs.css) on the docs. */
 .docs :is(.site-header, .site-footer) .wrap { width: min(100% - 2 * var(--edge), 1280px); }
-.site-header { background: var(--ember); color: var(--bg); }
-.site-header-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); min-height: 64px; }
-.site-header :focus-visible { outline-color: var(--bg); outline-offset: 4px; }
-.brand { display: block; }
+.site-header { background: var(--ember); color: var(--ink); }
+.site-header-row { display: flex; align-items: center; justify-content: space-between; height: 80px; }
+.site-header :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.brand { display: block; padding: var(--s2) 0; }
 /* The mark is ember on black; on the ember header it is black. */
-.brand img { width: 44px; height: 28px; filter: brightness(0); }
-.site-header nav { display: flex; gap: var(--s5); font-size: 1rem; font-weight: 500; }
-.site-header nav a { color: var(--bg); text-decoration: none; padding: var(--s2) 0; }
-.site-header nav a:is(:hover, [aria-current="page"]) { color: var(--bg); text-decoration: underline; text-decoration-color: currentColor; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+.brand img { width: 52px; height: 32px; filter: brightness(0); }
+.site-header nav { display: flex; align-items: center; gap: var(--s6); font: 400 15px/1 var(--pixel); text-transform: uppercase; }
+.site-header nav a:not(.key) { color: var(--ink); text-decoration: none; padding-block: var(--s2); }
+.site-header nav a:not(.key):is(:hover, [aria-current="page"]) { text-decoration: underline; text-decoration-color: currentColor; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.site-header .key { min-height: 40px; padding: 0 var(--s4); font-size: 14px; }
+@media (max-width: 599px) {
+  .site-header-row { height: 64px; }
+  .site-header nav { gap: var(--s4); font-size: 13px; }
+  .site-header nav a[href*="github"] { display: none; }
+}
 
-.site-footer { margin-top: var(--s9); border-top: 1px solid var(--hair); padding: var(--s6) 0 var(--s7); font-size: var(--fs-sm); color: var(--t2); }
-.site-footer nav { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); margin-bottom: var(--s3); }
-.site-footer nav a { color: var(--t1); text-decoration: none; }
-.site-footer nav a:hover { color: var(--accent); }
-.site-footer p { color: var(--t2); }
-.site-footer p a { color: var(--t1); }
+.site-footer { margin-top: var(--s9); border-top: 1px solid var(--hair); background: var(--ink); color: var(--night-2); }
+.site-footer-row { display: flex; justify-content: space-between; gap: var(--s5); padding-block: var(--s7); font: 400 14px/20px var(--pixel); text-transform: uppercase; }
+.site-footer nav { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); }
+.site-footer nav a { color: var(--accent); text-decoration: none; }
+.site-footer nav a:hover { text-decoration: underline; }
+@media (max-width: 599px) { .site-footer-row { flex-direction: column; } }
+
+/* --- Keys -------------------------------------------------------------------- */
+
+/* Keys: buttons with notched pixel corners */
+.key { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-height: 48px; padding: 0 var(--s5); border: 0; clip-path: var(--notch); font: 400 16px/1 var(--pixel); text-transform: uppercase; text-decoration: none; cursor: pointer; transition: transform .12s steps(2), background .12s, color .12s; }
+.key:hover { transform: translateY(-2px); }
+.key:active { transform: translateY(1px); }
+.key:focus-visible { outline: none; text-decoration: underline; text-decoration-thickness: 2px; }
+.key-ink { background: var(--ink); color: var(--ember); }
+.key-ink:hover { background: #2a1a0e; }
+.key-ink:focus-visible { box-shadow: inset 0 0 0 3px var(--ember); }
+.key-line { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
+.key-line:hover { background: var(--ink); color: var(--ember); }
+.key-line:focus-visible { box-shadow: inset 0 0 0 4px var(--ink); }
+.key-ember { background: var(--ember); color: var(--ink); }
+.key-ember:hover { background: var(--ember-hi); }
+.key-ember:focus-visible { box-shadow: inset 0 0 0 3px var(--ink); }
 
 /* --- Shared parts ------------------------------------------------------------ */
 

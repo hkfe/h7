@@ -9,13 +9,13 @@ what. The base stylesheet (`site/style.css`) implements the tokens below.
 The homepage is for anyone who has heard of coding agents; the docs are for
 people who use H7. Both are bold where they open and calm where you read.
 
-- **The homepage** opens on solid ember with very large type, turns black in
-  the middle and ends on a light install section. The app window crosses
-  from the first into the second. It makes few points, each once: all your
-  agents in one place, switch agents and keep the thread, work goes on when
-  the window is closed, how to install.
-- **The docs** keep the ember header and the large page title. Everything
-  under them is quiet: no movement, no colour but links and the current page.
+- **The homepage** is flat ember and black with a pixel face, hard edges and
+  buttons like keycaps. It opens with the headline and the mark drawn in
+  squares, then the app at work, the agents, the house rules, the default
+  plugins and the install command on paper. No gradients, no glow.
+- **The docs** and the plugin library keep the header, the buttons and the
+  pixel page title. Everything under them is quiet: no movement, no colour but
+  links and the current page.
 - **Real pictures only.** The product is shown by its own interface. No
   drawn illustrations and no decoration.
 
@@ -33,19 +33,17 @@ latest release with "In the nightly builds; not in <version>."
   the desktop app on its mock server, one per step, each holding only what
   changed (`site/img/home/film`, listed in `film.json`). It pauses off
   screen and has a Pause button.
-- The second half of each large line ("Keep the thread.", "Work carries on.")
-  fills with colour as the page moves on.
+- The mark draws itself once; the cursors blink; a square passes between
+  Claude and Codex.
 - Without JavaScript, or with reduced motion, the page is complete and still.
 
 ### Type
 
-Geist for text and headings, JetBrains Mono for what you type or read off the
-screen. Both are our own copies in `site/fonts` (SIL Open Font License), with
-system fonts behind them; the CSP stays `font-src 'self'`.
-
-Headings are weight 500 with tight tracking; body is 400. The sizes are the
-`--fs-*` tokens in `style.css`; the homepage's own large sizes are at the top
-of `landing.css`. Prose is at most `--measure` (68ch) wide.
+Departure Mono (`--pixel`) for the homepage's headings, page titles, labels
+and buttons; Instrument Sans for text and the docs' section headings;
+JetBrains Mono for code in the docs. All are our own copies in `site/fonts`
+(SIL Open Font License), with system fonts behind them; the CSP stays
+`font-src 'self'`. Prose is at most `--measure` (68ch) wide.
 
 ### Space and grid
 
@@ -80,7 +78,7 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 `--ember` (`#ff8f40`) is also a ground: the header on every page and the
 homepage's opening, with `--bg` text on it (8.6:1). In running text the accent
 stays a signal: no orange headings or code in the docs, no glows.
-The homepage's light section is `--paper` (`#f4efe8`, in `landing.css`).
+The homepage's light section is `--paper` (`#f6efe6`, in `landing.css`).
 Inline code is `--t1` on `--faint`, no border (only `kbd` has one), and
 short code never wraps, so a flag like `--no-path` or `/usage` stays whole.
 Code over 24 characters gets `.long` from the docs build: it wraps at its
