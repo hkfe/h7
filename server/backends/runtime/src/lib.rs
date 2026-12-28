@@ -5,6 +5,7 @@
 pub mod codec;
 mod coded;
 pub mod codes;
+pub mod helper;
 pub mod hot;
 pub mod launch;
 pub mod mirror;
