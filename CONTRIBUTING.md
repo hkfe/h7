@@ -286,7 +286,8 @@ cancelled one fails it.
 | `protocol/rust/` | rust, tui |
 | `clients/tui/` | tui (`clients/tui/src/protocol.ts`: rust too; `src/view/palette.ts`: python too) |
 | `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src/view/components.ts`: python and apis too; `src-tauri/Cargo.lock`: python too) |
-| `protocol/`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
+| `protocol/` (the crates the desktop's Rust core uses) | desktop too |
+| `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core also builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too, on pushes only (a pull request runs it only for `clients/desktop/` and `protocol/`) |
 | `qa/golden/` | tui |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder | rust too |

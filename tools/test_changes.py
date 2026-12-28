@@ -133,8 +133,8 @@ PATHS = [
     # Cross-crate test crates other than the release layer.
     ("tests/support/src/lib.rs", {"rust"}),
     # The workspace manifest and lock.
-    ("Cargo.toml", {"desktop", "rust"}),
-    ("Cargo.lock", {"build", "desktop", "rust"}),
+    ("Cargo.toml", {"rust"}),
+    ("Cargo.lock", {"build", "rust"}),
     # Nightly bench baselines, and the criterion benches (a standalone
     # workspace the nightly job runs).
     ("bench/baselines/h7-warden.json", set()),
@@ -161,14 +161,14 @@ class PlanTest(unittest.TestCase):
         # The manifest also runs desktop: its installers name the licence
         # of every server crate.
         self.assertEqual(runs(files[:1]), {"rust"})
-        self.assertEqual(runs(files), {"rust", "desktop"})
+        self.assertEqual(runs(files), {"rust"})
         self.assertEqual(legs(files), set())
 
     def test_a_new_crate_with_its_manifest_and_lock_lines(self):
         # A crate, its members line and its lock entries.
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml", "Cargo.toml", "Cargo.lock"]
-        # The root Cargo.toml runs desktop: its Rust core inherits from it.
-        self.assertEqual(runs(files), {"rust", "build", "desktop"})
+        # The root Cargo.toml runs desktop on the push, not here.
+        self.assertEqual(runs(files), {"rust", "build"})
 
     def test_the_lockfile_plans_rust_but_not_macos(self):
         # affected.py tests every package for it (ALL).
@@ -194,15 +194,18 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["clients/desktop/src/view/components.ts"]), {"desktop", "python", "apis"})
 
     def test_what_the_desktop_builds_with_runs_it(self):
-        # Its Rust core uses protocol/'s crates, which inherit from the root
-        # Cargo.toml; cargo's settings apply to every folder below the root.
-        for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
-            self.assertIn("desktop", runs([path]), path)
+        # Its Rust core uses protocol/'s crates: on pull requests too.
+        self.assertIn("desktop", runs(["protocol/client/src/lib.rs"]))
         for path in ("server/threads/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
             self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
-        # Its installers name the licence of every crate in them.
-        for path in ("Cargo.lock", "server/threads/Cargo.toml"):
-            self.assertIn("desktop", runs([path], defaults=["status"]), path)
+        # The root manifest (protocol/'s crates inherit from it), the lock and
+        # the server's manifests (the installers' licence list), and the
+        # toolchain and cargo settings: on pushes only.
+        for path in ("Cargo.toml", "Cargo.lock", "server/threads/Cargo.toml", "rust-toolchain.toml", "clippy.toml",
+                     ".cargo/config.toml"):
+            self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+            for ref in ("refs/heads/staging", "refs/heads/core-0.6"):
+                self.assertIn("desktop", pushed([path], ref=ref), (path, ref))
 
     def test_the_release_layer_plans_nothing(self):
         paths = ["tests/e2e-06/Cargo.toml", "tests/e2e-06/tests/record_reopen.rs", "tests/e2e-06/build.rs"]
