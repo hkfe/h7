@@ -381,7 +381,12 @@ impl ServicesSystem {
         );
         let threads = h7_svc_threads::Threads::new(store.clone())
             .map_err(|e| ServerError::start("the threads service", e))?;
-        let backends = h7_backend_services::catalog(&backend_manifests()?);
+        let mut backends = h7_backend_services::catalog(&backend_manifests()?);
+        // Each entry says whether config.toml turns it on (as in 0.5).
+        let switches = crate::backend_switch::Switches::read(at.home);
+        for info in &mut backends.0.0 {
+            switches.mark(info);
+        }
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
         let mut followers = vec![search_feed.clone(), usage_feed];
