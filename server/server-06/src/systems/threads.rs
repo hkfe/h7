@@ -268,8 +268,13 @@ impl System for ThreadsSystem {
             // Only the backends `config.toml` turns on (Claude Code always).
             let switches = Switches::read(&core.home);
             for engine in engines(Arc::new(vault(&core.home)?))? {
-                if switches.enabled(&engine.manifest().backend.id) {
+                let id = engine.manifest().backend.id.clone();
+                if switches.enabled(&id) {
                     host = host.with_backend(engine);
+                } else {
+                    // A start on it says how to turn it on (as in 0.5).
+                    let why = Switches::off_reason(&id);
+                    host = host.with_off_backend(id, why);
                 }
             }
             // After every backend: the pool's starter holds those added so far.
