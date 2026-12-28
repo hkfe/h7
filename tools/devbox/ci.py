@@ -343,13 +343,16 @@ SKIPPED = {
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" .github/scripts/ci_summary.py",
          "a failure summary for GitHub; the failing output is in the job log"),
     ],
-    # The snapshot scenes: their pictures are for a pull request's comment.
-    "tui": [
+    # The ts job: the snapshot scenes (their pictures are for a pull request's comment) and the TS SDK.
+    "ts": [
         ("cargo build --locked -p h7-snap", SNAP_WHY),
         ("node_modules/.bin/bun snap/run.ts", SNAP_WHY),
         ("set +e\ntarget/debug/h7-snap check", SNAP_WHY),
         ('base="$RUNNER_TEMP/base"', SNAP_WHY),
         ('test "$CODE" = 0', SNAP_WHY),
+        # The TS SDK's steps in the ts job: GitHub ci gates sdk/ts.
+        ("echo \"version=$(sed -n 's/^NODE_VERSION=v//p' scripts/node.sh)\"", "the sdk steps: see NOT_RUN"),
+        ("bash scripts/check.sh", "the sdk steps: see NOT_RUN"),
     ],
     # The Windows leg's tools/ step without h7up (it ran on the oldest
     # Python); the box runs the Linux leg's whole tools/ step.
@@ -363,11 +366,6 @@ SKIPPED = {
     "lint": [
         ("python devtools/apigen/gen.py semver --base HEAD^1",
          "it compares with HEAD^1, the base only in CI's merge commit of a pull request"),
-    ],
-    # The TS SDK's steps in the ts job: GitHub ci gates sdk/ts.
-    "ts": [
-        ("echo \"version=$(sed -n 's/^NODE_VERSION=v//p' scripts/node.sh)\"", "the sdk steps: see NOT_RUN"),
-        ("bash scripts/check.sh", "the sdk steps: see NOT_RUN"),
     ],
 }
 
