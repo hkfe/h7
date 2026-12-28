@@ -1,19 +1,21 @@
 //! The threads service: creates threads through the thread actor's `init`,
 //! lists them from the store index, and pages transcripts from their logs.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::{StreamExt, stream};
+use h7_identity::{Limits, WorkspaceScope};
 use h7_kernel::{Address, Hash, MsgId, genesis_hash};
 use h7_services_api::errors::ThreadsError;
 use h7_services_api::json::{Json, JsonError};
 use h7_services_api::pb::{thread as t, threads as th};
 use h7_services_api::threads::{self, ThreadsService};
 use h7_services_api::{registry, rt};
-use h7_services_host::{CallCtx, Hosted, bad_argument, denied};
+use h7_services_host::{CallCtx, Hosted, bad_argument, denied, internal};
 use h7_store::catchup::{CatchUp, StoredEntry};
 use h7_store::store::Store;
-use h7_warden::{PathAccess, Paths};
+use h7_svc_workspace::{WorkspaceBook, local};
 use prost::Message;
 
 pub const PAGE: u32 = 200;
@@ -21,6 +23,7 @@ pub const PAGE: u32 = 200;
 pub struct Threads {
     store: Arc<Store>,
     json: Arc<Json>,
+    book: Option<Arc<WorkspaceBook>>,
 }
 
 impl Threads {
@@ -28,7 +31,60 @@ impl Threads {
         Ok(Threads {
             store,
             json: Arc::new(Json::services()?),
+            book: None,
         })
+    }
+
+    /// The node's workspace book: where the folder a client picks gets its
+    /// workspace handle. Without it only a caller's own workspace is used.
+    pub fn with_book(mut self, book: Arc<WorkspaceBook>) -> Threads {
+        self.book = Some(book);
+        self
+    }
+
+    /// The new thread's folder and the limits lent to it. A caller with a
+    /// workspace is held to it by the Warden. A client is a person's tool:
+    /// without a workspace it names any folder on a local disk, and the
+    /// thread gets that folder as its workspace, so it reaches no further.
+    async fn folder(&self, ctx: &CallCtx, cwd: &str) -> Result<(PathBuf, Limits), ThreadsError> {
+        let bad = || ThreadsError::ThreadsBadCwd {
+            cwd: cwd.to_owned(),
+        };
+        let mut limits = ctx.limits().clone();
+        let client = matches!(ctx.caller().pairs().next(), Some(("client", _)));
+        let book = match &self.book {
+            Some(book) if client && limits.workspace.is_none() => Arc::clone(book),
+            _ => {
+                let folder = ctx.resolve_one(cwd, false).map_err(other)?;
+                return if folder.is_dir() {
+                    Ok((folder, limits))
+                } else {
+                    Err(bad())
+                };
+            }
+        };
+        let wanted = Path::new(cwd);
+        // A relative path would name a folder under the server's cwd; a
+        // network share is never opened on a client's say-so.
+        if !wanted.is_absolute() || !local(wanted) {
+            return Err(bad());
+        }
+        let folder = tokio::fs::canonicalize(wanted).await.map_err(|_| bad())?;
+        // A link can lead to a share.
+        if !local(&folder) || !tokio::fs::metadata(&folder).await.is_ok_and(|m| m.is_dir()) {
+            return Err(bad());
+        }
+        let root = folder.clone();
+        let handle = tokio::task::spawn_blocking(move || book.add_named_after(&root))
+            .await
+            .map_err(|e| other(internal(format!("the workspace book: {e}"))))?
+            .map_err(|e| other(internal(e.to_string())))?;
+        limits.workspace = Some(WorkspaceScope {
+            handle,
+            subdir: Vec::new(),
+            read_only: false,
+        });
+        Ok((folder, limits))
     }
 }
 
@@ -70,30 +126,23 @@ impl ThreadsService<CallCtx> for Threads {
         req: th::CreateRequest,
     ) -> rt::BoxFuture<'a, Result<th::CreateReply, ThreadsError>> {
         Box::pin(async move {
-            let cwd = ctx.resolve_one(&req.cwd, false).map_err(other)?;
-            if !cwd.is_dir() {
-                return Err(ThreadsError::ThreadsBadCwd { cwd: req.cwd });
-            }
+            let (cwd, limits) = self.folder(ctx, &req.cwd).await?;
             let thread = ctx
                 .node()
                 .child("thread", &MsgId::generate().to_string())
-                .map_err(|e| other(h7_services_host::internal(e.to_string())))?;
+                .map_err(|e| other(internal(e.to_string())))?;
             let init = t::InitRequest {
                 title: req.title,
                 backend: req.backend,
                 model: req.model,
                 cwd: cwd.to_string_lossy().into_owned(),
-                workspace: ctx
-                    .limits()
-                    .workspace
-                    .as_ref()
-                    .map(|w| w.handle.to_string()),
+                workspace: limits.workspace.as_ref().map(|w| w.handle.to_string()),
                 parent: None,
                 forked_from: None,
                 from_seq: None,
                 creator: ctx.caller().to_string(),
-                creator_limits: serde_json::to_string(ctx.limits())
-                    .map_err(|e| other(h7_services_host::internal(e.to_string())))?,
+                creator_limits: serde_json::to_string(&limits)
+                    .map_err(|e| other(internal(e.to_string())))?,
             };
             ctx.call(thread.clone(), "init", init.encode_to_vec())
                 .await
@@ -225,13 +274,5 @@ impl Hosted for Threads {
         args: &[u8],
     ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
         threads::dispatch(self, ctx, method, args)
-    }
-
-    fn paths(&self, method: &str, args: &[u8]) -> Paths {
-        match (method, th::CreateRequest::decode(args)) {
-            ("create", Ok(r)) => Paths::Listed(vec![PathAccess::read(r.cwd)]),
-            ("create", Err(_)) => Paths::Unknown,
-            _ => Paths::None,
-        }
     }
 }

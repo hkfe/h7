@@ -491,6 +491,11 @@ pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
         "h7://you/laptop/client/*".parse::<AddrPattern>().unwrap(),
         inbox.clone(),
     );
+    // The threads service sends `init` from here.
+    kernel.register(
+        "h7://you/laptop/svc/*".parse::<AddrPattern>().unwrap(),
+        inbox.clone(),
+    );
     // The gateway's prompt desk sends `prompt.reply` from here (Plan 8).
     kernel.register(
         "h7://you/laptop/gateway/*".parse::<AddrPattern>().unwrap(),

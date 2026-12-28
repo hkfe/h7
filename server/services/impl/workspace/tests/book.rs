@@ -106,6 +106,22 @@ fn a_named_folder_keeps_its_name_and_a_taken_name_is_refused() {
 }
 
 #[test]
+fn folders_of_one_name_get_a_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = folder(dir.path(), "x/proj");
+    let two = folder(dir.path(), "y/proj");
+    let long = folder(dir.path(), &format!("x/{}", "l".repeat(200)));
+    let long_two = folder(dir.path(), &format!("y/{}", "l".repeat(200)));
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    let add = |f: &Path| book.add_named_after(f).unwrap().to_string();
+    assert_eq!(add(&one), "ws://you/laptop/proj");
+    assert_eq!(add(&two), "ws://you/laptop/proj-2");
+    assert_eq!(add(&one), "ws://you/laptop/proj", "it keeps its name");
+    assert_ne!(add(&long), add(&long_two));
+    assert_eq!(book.entries().len(), 4);
+}
+
+#[test]
 fn book_keeps_hand_edits_and_other_keys() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("workspaces.toml");

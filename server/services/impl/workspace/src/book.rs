@@ -22,10 +22,15 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use h7_kernel::WorkspaceRef;
 
-use crate::folders;
+use crate::folders::{self, derive_name};
 
 /// The book's file in the H7 home.
 pub const BOOK_FILE: &str = "workspaces.toml";
+
+/// How many folders of one name [`WorkspaceBook::add_named_after`] tells
+/// apart, and how much of the name it keeps before the number.
+const MAX_SAME_NAME: u32 = 999;
+const MAX_BASE: usize = 120;
 
 /// The table in the file that holds the names.
 const TABLE: &str = "workspaces";
@@ -187,6 +192,27 @@ impl WorkspaceBook {
         roots.insert(name.to_owned(), root);
         self.swap(roots);
         Ok((handle, true))
+    }
+
+    /// The handle of the folder `root` (canonical), named after it when it
+    /// has none yet: a name another folder has gets `-2`, `-3`, ...
+    /// Blocking, as [`WorkspaceBook::add`].
+    pub fn add_named_after(&self, root: &Path) -> Result<WorkspaceRef, AddError> {
+        let base = derive_name(root);
+        let mut taken = None;
+        for n in 1..=MAX_SAME_NAME {
+            let name = match n {
+                1 => base.clone(),
+                // Names are ASCII: the cut is on a character.
+                n => format!("{}-{n}", &base[..base.len().min(MAX_BASE)]),
+            };
+            match self.add(&name, root.to_path_buf()) {
+                Ok((handle, _)) => return Ok(handle),
+                Err(e @ AddError::NameTaken(_)) => taken = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(taken.unwrap_or(AddError::BadName(base)))
     }
 
     fn swap(&self, roots: BTreeMap<String, PathBuf>) {

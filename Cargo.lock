@@ -2326,6 +2326,7 @@ dependencies = [
  "h7-services-api",
  "h7-services-host",
  "h7-store",
+ "h7-svc-workspace",
  "h7-warden",
  "prost",
  "serde_json",

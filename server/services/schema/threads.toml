@@ -16,10 +16,10 @@ doc = "One log entry. json is its canonical JSON (empty for an unknown kind); ha
 fields = { seq = { n = 1, type = "u64" }, hash = { n = 2, type = "bytes" }, kind = { n = 3, type = "string" }, time_ms = { n = 4, type = "time" }, actor = { n = 5, type = "address" }, payload = { n = 6, type = "bytes" }, json = { n = 7, type = "string" }, cause = { n = 8, type = "string?" }, taint = { n = 9, type = "u32" } }
 
 [calls.create]
-doc = "Creates a thread in a folder."
+doc = "Creates a thread in a folder. A caller with a workspace is held to it. A client without one names the full path of a folder on a local disk; the thread is limited to that folder. Any other caller without one is refused."
 args = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" } }
 returns = { thread = { n = 1, type = "address" } }
-requires = { tool = "threads:create", workspace = "read" }
+requires = { tool = "threads:create" }
 errors = ["h7/threads_bad_cwd"]
 
 [calls.list]

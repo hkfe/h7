@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The thread service's calls a thread serves over the wire: send, steer,
+//! The thread service's calls a thread serves over the wire: init, send, steer,
 //! interrupt, approve, answer_question, rename, pin and fork (thread.toml).
 
 mod support;
 
 use h7_backend_contract::Approval;
+use h7_identity::{Level, Limits, Tools, WorkspaceScope};
 use h7_kernel::{Address, Body};
 use h7_services_api::pb;
 use h7_threads::kinds::thread as tk;
@@ -13,7 +14,7 @@ use h7_threads::msg::{Say, ThreadMsg, ThreadReply};
 use h7_threads::signals::TierEvent;
 use h7_threads::state::ThreadState;
 use prost::Message;
-use support::{Rig, a, create, rig};
+use support::{Rig, a, create, rig, root_chain};
 
 /// A wire call of `method` with `args`, as a client sends it.
 fn call(method: &str, args: Vec<u8>) -> Body {
@@ -104,6 +105,161 @@ async fn state(r: &Rig, t: &Address) -> ThreadState {
         s.apply(t, &e.entry, e.hash, &h7_threads::facts::JsonFacts);
     }
     s
+}
+
+/// The threads service's address, and its grant with `tools` at `level`.
+fn service(r: &Rig, tools: &[&str], level: Level) -> (Address, h7_kernel::Grant) {
+    let svc = a("h7://you/laptop/svc/threads");
+    let limits = Limits {
+        tools: Tools::only(tools.iter().copied()),
+        isolation: level,
+        ..root_chain().remove(0)
+    };
+    let issued = r.deps.grants.issue(&svc, &limits).unwrap();
+    let token = issued.token.as_bytes().to_vec();
+    (svc, h7_kernel::Grant::Token(token.into()))
+}
+
+/// What a client with a folder lends the thread it asks for.
+fn lent() -> Limits {
+    Limits {
+        tools: Tools::only(["Read", "Edit"]),
+        workspace: Some(WorkspaceScope::new("ws://you/laptop/proj", "", false).unwrap()),
+        isolation: Level::I1,
+        token_budget: Some(5_000),
+        expires_at: 1,
+        ..root_chain().remove(0)
+    }
+}
+
+fn init(lent: &Limits) -> pb::thread::InitRequest {
+    pb::thread::InitRequest {
+        title: Some("fix\nthe bug".into()),
+        backend: "fake".into(),
+        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        workspace: lent.workspace.as_ref().map(|w| w.handle.to_string()),
+        creator: Rig::client().to_string(),
+        creator_limits: serde_json::to_string(lent).unwrap(),
+        ..Default::default()
+    }
+}
+
+/// `init` as the threads service sends it: the error's code, or `ok`.
+async fn init_as(
+    r: &mut Rig,
+    t: &Address,
+    (from, grant): (Address, h7_kernel::Grant),
+    req: &pb::thread::InitRequest,
+) -> String {
+    let body = call("init", req.encode_to_vec());
+    match result(r.call_body_from(&from, t, body, grant).await) {
+        Ok(_) => "ok".into(),
+        Err(e) => e.code,
+    }
+}
+
+#[tokio::test]
+async fn init_makes_a_thread_no_looser_than_what_was_lent() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/t1");
+    let svc = service(&r, &["thread:init"], Level::I0);
+    let lent = lent();
+    assert_eq!(init_as(&mut r, &t, svc.clone(), &init(&lent)).await, "ok");
+    let made = state(&r, &t).await.created.unwrap();
+    assert_eq!(made.title, "fix the bug");
+    assert_eq!(made.chain.len(), 1);
+    let got = &made.chain[0];
+    assert_eq!(got.tools, lent.tools);
+    assert_eq!(got.workspace, lent.workspace);
+    assert_eq!(got.isolation, Level::I1, "the node's own default is I0");
+    assert_eq!(got.token_budget, Some(5_000));
+    // It outlives the grant it was asked with.
+    assert!(got.expires_at > support::now_secs() + 86_400);
+    assert_eq!(
+        init_as(&mut r, &t, svc, &init(&lent)).await,
+        "h7/thread_exists"
+    );
+    // And it is a thread like any other.
+    result(
+        r.call_body(&t, call("send", message("hi").encode_to_vec()))
+            .await,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn init_is_for_the_threads_service_alone() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/t1");
+    let req = init(&lent());
+    let (svc, good) = service(&r, &["thread:init"], Level::I0);
+    let (_, strict) = service(&r, &["thread:init"], Level::I1);
+    let (_, other) = service(&r, &["thread:send"], Level::I0);
+    let wide = r.grant.clone();
+    for (from, grant) in [
+        (Rig::client(), wide),
+        (Rig::client(), good),
+        (svc.clone(), strict),
+        (svc.clone(), other),
+        (svc, h7_kernel::Grant::None),
+    ] {
+        assert_eq!(
+            init_as(&mut r, &t, (from.clone(), grant), &req).await,
+            "h7/denied",
+            "{from}"
+        );
+    }
+    assert!(state(&r, &t).await.created.is_none());
+}
+
+#[tokio::test]
+async fn init_refuses_what_it_cannot_make() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/t1");
+    let svc = service(&r, &["thread:init"], Level::I0);
+    let good = init(&lent());
+    let foreign = init(&Limits {
+        owner: "eve".into(),
+        ..lent()
+    });
+    let cases = [
+        ("no limits", {
+            let mut q = good.clone();
+            q.creator_limits.clear();
+            q
+        }),
+        ("another owner", foreign),
+        ("another workspace", {
+            let mut q = good.clone();
+            q.workspace = Some("ws://you/laptop/other".into());
+            q
+        }),
+        ("a relative folder", {
+            let mut q = good.clone();
+            q.cwd = "proj".into();
+            q
+        }),
+        ("no backend", {
+            let mut q = good.clone();
+            q.backend.clear();
+            q
+        }),
+        ("a child", {
+            let mut q = good.clone();
+            q.parent = Some("h7://you/laptop/thread/t0".into());
+            q
+        }),
+    ];
+    for (what, req) in cases {
+        assert_eq!(
+            init_as(&mut r, &t, svc.clone(), &req).await,
+            "h7/bad_argument",
+            "{what}"
+        );
+    }
+    let child = a("h7://you/laptop/thread/t1/agent/a1");
+    assert_eq!(init_as(&mut r, &child, svc, &good).await, "h7/bad_argument");
+    assert!(state(&r, &t).await.created.is_none());
 }
 
 #[tokio::test]

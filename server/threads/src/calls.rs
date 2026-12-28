@@ -1,15 +1,18 @@
 //! The thread service's calls (`thread.toml`) that a thread actor serves
-//! at its own address over the wire: `send`, `steer`, `interrupt`,
+//! at its own address over the wire: `init` (from the threads service
+//! only), `send`, `steer`, `interrupt`,
 //! `approve`, `answer_question`, `rename`, `pin` and `fork`. The Warden has
 //! checked each call's tool (`thread:send`, `thread:control`, ...) before
 //! it gets here. Prompt replies keep their own path (`approve.rs`).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use h7_backend_contract::{Approval, Image};
 use h7_backend_runtime::Input;
+use h7_identity::{Level, Limits};
 use h7_kernel::{ActorFault, Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
 use h7_services_api::{pb, rt};
@@ -19,6 +22,7 @@ use crate::ThreadError;
 use crate::actor::ThreadActor;
 use crate::approve::{ALLOW, DENY, Said};
 use crate::codes;
+use crate::grants::{now_secs, root_limits};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 
@@ -26,7 +30,8 @@ use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 8] = [
+const SERVED: [&str; 9] = [
+    "init",
     "send",
     "steer",
     "interrupt",
@@ -61,6 +66,14 @@ fn media_type(bytes: &[u8]) -> Option<&'static str> {
         ] => Some("image/webp"),
         _ => None,
     }
+}
+
+/// Whether `from` is the threads service of the node `thread` is on.
+pub fn from_threads_service(from: &Address, thread: &Address) -> bool {
+    thread
+        .node_address()
+        .child("svc", "threads")
+        .is_ok_and(|svc| svc == *from)
 }
 
 fn bad_argument(what: &str, next: &'static str) -> Option<Body> {
@@ -159,6 +172,10 @@ impl ThreadActor {
         };
         let args = call.args.as_slice();
         match method.as_str() {
+            "init" => match pb::thread::InitRequest::decode(args) {
+                Ok(req) => self.init_call(ctx, letter, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
             "send" => match pb::thread::SendRequest::decode(args) {
                 Ok(req) => self.send_call(ctx, letter, req).await,
                 Err(e) => Ok(bad_request(e)),
@@ -190,6 +207,101 @@ impl ThreadActor {
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),
         }
+    }
+
+    /// `thread.init`: makes this thread for the threads service. Its limits
+    /// are a person's own thread's, met with the ones lent by whoever asked
+    /// for it: never looser than either (spec 8).
+    async fn init_call(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        req: pb::thread::InitRequest,
+    ) -> Result<Option<Body>, ActorFault> {
+        // The gate cannot see that `init` is for I0 callers only, so the
+        // sender and its grant are checked here.
+        let sender = self.deps.grants.verify_letter(&letter.grant);
+        let trusted = from_threads_service(&letter.from, &self.me)
+            && sender.is_some_and(|g| {
+                g.effective.isolation == Level::I0 && g.effective.tools.allows("thread:init")
+            });
+        if !trusted {
+            return Ok(failed(rt::ServiceError::new(
+                "h7/denied",
+                "only the threads service makes a thread",
+                "call threads.create",
+            )));
+        }
+        if self.state.created.is_some() {
+            return Ok(failed(rt::ServiceError::from(SvcError::ThreadExists {
+                thread: self.me.to_string(),
+            })));
+        }
+        let c = match self.init_thread(req) {
+            Ok(c) => c,
+            Err(e) => return Ok(failed(e)),
+        };
+        Ok(match self.created(ctx, c, None).await? {
+            ThreadReply::Failed { code, message } => {
+                failed(rt::ServiceError::new(code, message, codes::next_step(code)))
+            }
+            _ => ok(pb::thread::InitReply {}.encode_to_vec()),
+        })
+    }
+
+    /// The thread an `init` asks for, or why it cannot be made.
+    fn init_thread(&self, req: pb::thread::InitRequest) -> Result<CreateThread, rt::ServiceError> {
+        let bad = |what: &str| {
+            rt::ServiceError::new("h7/bad_argument", what, "fix the argument and try again")
+        };
+        if ThreadKind::of(&self.me) != Some(ThreadKind::Thread) || self.me.depth() != 1 {
+            return Err(bad("init makes top-level threads only"));
+        }
+        if req.parent.is_some() || req.forked_from.is_some() || req.from_seq.is_some() {
+            return Err(bad(
+                "init makes no child and no fork: use spawn_agent or fork",
+            ));
+        }
+        if req.backend.trim().is_empty() {
+            return Err(bad("the backend is empty"));
+        }
+        let cwd = PathBuf::from(&req.cwd);
+        if !cwd.is_absolute() {
+            return Err(bad("the folder is not a full path"));
+        }
+        let lent: Limits = serde_json::from_str(&req.creator_limits)
+            .map_err(|_| bad("the creator's limits do not parse"))?;
+        lent.validate()
+            .map_err(|e| bad(&format!("the creator's limits: {e}")))?;
+        if lent.owner != self.me.owner() {
+            return Err(bad("the creator has another owner"));
+        }
+        let handle = lent.workspace.as_ref().map(|w| w.handle.to_string());
+        if req.workspace != handle {
+            return Err(bad("the workspace is not the creator's"));
+        }
+        let own = root_limits(
+            self.me.owner(),
+            lent.workspace.clone(),
+            &self.deps.isolation,
+            now_secs(),
+        )
+        .map_err(|e| coded(&e))?;
+        let mut limits = own.meet(&lent);
+        // The thread outlives the link its creator's grant was minted for;
+        // the scope stays what was lent.
+        limits.expires_at = own.expires_at;
+        Ok(CreateThread {
+            kind: ThreadKind::Thread,
+            title: clean_title(&req.title.unwrap_or_default()),
+            backend: req.backend,
+            model: req.model.filter(|m| !m.is_empty()),
+            mode: None,
+            cwd,
+            background: false,
+            mirrored: false,
+            chain: vec![limits],
+        })
     }
 
     /// `thread.send`: logs the message, starts a turn or queues behind the

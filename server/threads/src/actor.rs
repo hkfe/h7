@@ -673,7 +673,8 @@ impl ThreadActor {
                 addr: self.me.clone(),
             }));
         }
-        if ThreadKind::of(&self.me) != Some(c.kind) || c.chain.len() != self.me.depth() {
+        let fits = ThreadKind::of(&self.me) == Some(c.kind) && c.chain.len() == self.me.depth();
+        if !fits {
             return Ok(ThreadReply::failed(&ThreadError::BadMessage {
                 addr: self.me.clone(),
                 what: "kind or limits chain does not fit the address",
@@ -685,6 +686,17 @@ impl ThreadActor {
         if let Err(e) = check_create(&self.me, &c.chain, c.mirrored, from, sender.as_ref()) {
             return Ok(ThreadReply::failed(&e));
         }
+        self.created(ctx, c, fork).await
+    }
+
+    /// Logs a thread whose limits chain the caller has checked, and takes
+    /// its grant. The thread does not exist yet.
+    pub(crate) async fn created(
+        &mut self,
+        ctx: &Ctx,
+        c: CreateThread,
+        fork: Option<ForkOf>,
+    ) -> Result<ThreadReply, ActorFault> {
         let parent = if c.chain.len() > 1 {
             self.me.parent()
         } else {

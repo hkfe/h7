@@ -141,11 +141,13 @@ fn thread_calls_that_run_the_model_charge_their_budgets() {
     }
 }
 
+/// A client has no workspace: the service holds each caller to its own
+/// folder rule, which the gate could only refuse.
 #[test]
-fn threads_create_reads_the_workspace() {
+fn threads_create_leaves_the_folder_to_the_service() {
     assert_eq!(
         method("threads", "create").requires.workspace,
-        Workspace::Read
+        Workspace::None
     );
 }
 

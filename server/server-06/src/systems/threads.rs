@@ -57,8 +57,8 @@ impl Classify<Body> for ThreadClassify {
     }
 }
 
-/// The tool a thread service call needs, when `env` is one. `init` is not:
-/// only the threads service makes a thread.
+/// The tool a thread service call needs, when `env` is one. `init` is one
+/// only from this node's threads service: nobody else makes a thread.
 fn thread_call(env: &Letter) -> Option<Action> {
     use h7_services_api::pb::common::{Call, call::Target};
     use prost::Message;
@@ -71,7 +71,7 @@ fn thread_call(env: &Letter) -> Option<Action> {
     let Some(Target::Method(method)) = call.target else {
         return None;
     };
-    if method == "init" {
+    if method == "init" && !h7_threads::calls::from_threads_service(&env.from, &env.to) {
         return None;
     }
     h7_services_api::registry::method("thread", &method)?;

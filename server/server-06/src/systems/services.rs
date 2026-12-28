@@ -272,7 +272,8 @@ impl ServicesSystem {
             h7_svc_usage::UsageSink::new(store.clone()),
         );
         let threads = h7_svc_threads::Threads::new(store.clone())
-            .map_err(|e| ServerError::start("the threads service", e))?;
+            .map_err(|e| ServerError::start("the threads service", e))?
+            .with_book(book.clone());
         let backends = h7_backend_services::catalog(&backend_manifests()?);
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));

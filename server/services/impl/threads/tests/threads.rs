@@ -5,7 +5,7 @@ use h7_services_host::Hosted;
 use h7_services_host::testing::{FakeOutbound, TestEnv, collect, unary};
 use h7_store::log::NewEntry;
 use h7_svc_threads::Threads;
-use h7_warden::{PathAccess, Paths};
+use h7_svc_workspace::WorkspaceBook;
 use prost::Message;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -221,33 +221,84 @@ async fn transcript_never_shows_server_only_entries() {
     assert!(entries.iter().all(|e| !e.json.contains("secret")));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn create_declares_its_folder_to_warden() {
-    let env = TestEnv::new();
-    let svc = Threads::new(env.store()).unwrap();
+/// `create` in `cwd` by `caller`, whose grant has no workspace.
+async fn create_without_workspace(
+    env: &TestEnv,
+    svc: &Threads,
+    caller: &str,
+    cwd: &str,
+) -> Result<t::InitRequest, String> {
+    let out = FakeOutbound::answering(|_, _, _| Ok(t::InitReply {}.encode_to_vec()));
+    let mut limits = env.limits(h7_identity::Level::I1, &["threads:create"], false);
+    limits.workspace = None;
+    let ctx = env.ctx_out(caller, limits, out.clone());
     let req = th::CreateRequest {
         title: None,
         backend: "claude".into(),
         model: None,
-        cwd: "sub/dir".into(),
+        cwd: cwd.into(),
     };
-    assert_eq!(
-        svc.paths("create", &req.encode_to_vec()),
-        Paths::Listed(vec![PathAccess::read("sub/dir")])
-    );
-    assert_eq!(svc.paths("create", b"\xff"), Paths::Unknown);
-    assert_eq!(
-        svc.paths(
-            "list",
-            &th::ListRequest {
-                prefix: None,
-                limit: 0
-            }
-            .encode_to_vec()
-        ),
-        Paths::None
-    );
-    assert_eq!(svc.paths("transcript", &[]), Paths::None);
+    match unary(svc.dispatch(&ctx, "create", &req.encode_to_vec())).await {
+        Ok(_) => Ok(t::InitRequest::decode(out.calls()[0].2.as_slice()).unwrap()),
+        Err(e) => {
+            assert!(out.calls().is_empty(), "no thread for a refused folder");
+            Err(e.code)
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_picks_a_folder_and_the_thread_is_limited_to_it() {
+    let env = TestEnv::new();
+    let picked = env.root().join("sub");
+    std::fs::create_dir(&picked).unwrap();
+    let book = WorkspaceBook::open(&env.home(), "you", "laptop").unwrap();
+    let svc = Threads::new(env.store()).unwrap().with_book(book.clone());
+    let init = create_without_workspace(&env, &svc, "client/app", picked.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(std::path::Path::new(&init.cwd), picked);
+    let lent: h7_identity::Limits = serde_json::from_str(&init.creator_limits).unwrap();
+    let scope = lent.workspace.unwrap();
+    assert_eq!(init.workspace, Some(scope.handle.to_string()));
+    assert_eq!(book.root(&scope.handle), Some(picked));
+    // Only the workspace is added to what the client holds.
+    assert_eq!(lent.isolation, h7_identity::Level::I1);
+    assert_eq!(lent.tools, h7_identity::Tools::only(["threads:create"]));
+
+    std::fs::write(env.root().join("notes.txt"), "x").unwrap();
+    let file = env.root().join("notes.txt");
+    let gone = env.root().join("gone");
+    for bad in [
+        "sub",
+        ".",
+        "",
+        "//host/share",
+        file.to_str().unwrap(),
+        gone.to_str().unwrap(),
+    ] {
+        assert_eq!(
+            create_without_workspace(&env, &svc, "client/app", bad).await,
+            Err("h7/threads_bad_cwd".into()),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(book.entries().len(), 1, "a refused folder is not kept");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_client_picks_a_folder_without_a_workspace() {
+    let env = TestEnv::new();
+    let book = WorkspaceBook::open(&env.home(), "you", "laptop").unwrap();
+    let svc = Threads::new(env.store()).unwrap().with_book(book.clone());
+    for caller in ["plugin/notes", "thread/t1", "plugin/notes/client/x"] {
+        assert_eq!(
+            create_without_workspace(&env, &svc, caller, env.root().to_str().unwrap()).await,
+            Err("h7/no_workspace".into()),
+            "{caller}"
+        );
+    }
+    assert!(book.entries().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
