@@ -44,10 +44,10 @@ declare extern type Backends with
 	--- A short label for a model id ("claude-opus-5-5[1m]" -> "opus 5.5").
 	--- @since 2.0
 	function ModelLabel(self, backend: string, model: string): string
-	--- How much of its plan a backend has used, without a thread on it. Codex
-	--- is asked now, which can take a few seconds; for another backend, and
-	--- one that is off, it is what one of its threads last reported. nil if
-	--- nothing is known. It fails with h7/unavailable, saying why, when the
+	--- How much of its plan a backend has used, without a thread on it. Claude
+	--- Code and Codex are asked now, which can take a few seconds; for another
+	--- backend, and one that is off, it is what one of its threads last
+	--- reported. nil if nothing is known. It fails with h7/unavailable, saying why, when the
 	--- backend gives no answer (signed out, an older CLI, too slow).
 	--- @since 2.1
 	function Usage(self, id: string): Future<UsageLimits?>

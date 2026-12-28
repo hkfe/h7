@@ -44,7 +44,7 @@ function M.find(model: string): Price?
 end
 
 -- What a usage row cost in US dollars, or nil for a model without a price.
-function M.cost(row: UsageRow): number?
+function M.cost(row: HistoryUsageRow): number?
 	local price = M.find(row.Model)
 	if not price then
 		return nil

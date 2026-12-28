@@ -1,0 +1,27 @@
+[package]
+name = "h7-plugins-runtime"
+description = "Plugin API v2 runtime (spec 12): the Luau VM, budgets, signals, reactive values, the view differ and the bridge the generated bindings call."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-errors = { path = "../../errors" }
+h7-services-api = { path = "../../services/api", features = ["luau"] }
+memchr.workspace = true
+mlua.workspace = true
+prost.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+h7-services-gen = { path = "../../services/gen" }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

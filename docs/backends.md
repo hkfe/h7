@@ -49,7 +49,7 @@ enabled = true
 ```
 
 - Leave `program` out to find the CLI on your `PATH` (on Windows that finds npm's `codex.cmd`). Give it only as a full path: a bare name such as `"codex"` is used as it is and is not looked up as `codex.cmd`.
-- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. H7 uses that `program`, else the top-level `claude = ...`, else `claude` on the `PATH`, and every Claude session (new, reopened, restored, forked, a plugin's) runs it. `[backends.claude]` is read again at each session open; the top-level `claude` only when the server starts.
+- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. H7 uses that `program`, else the top-level `claude = ...`, else `claude` on the `PATH`, and every Claude session (new, reopened, restored, forked, a plugin's) runs it. Both are read again at each session open, so a change needs no restart. Codex and ACP take a `program` under their own table the same way.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
 
@@ -87,7 +87,7 @@ A plugin that is not one of H7's own can do the same only if you approved its [`
 - **At most 60,000 characters are sent**, very roughly 10,000 words. A shorter conversation goes whole. Of a longer one, H7 sends your first message, the latest exchange, and as many of the turns before it as fit, the newest first. Older turns lose their tool calls first and are then left out, and a very long message loses its middle. A notice in the thread says what was left out. If something that matters was decided in that part, say it again. You still see the whole history. Images from earlier messages are not sent.
 - **Going back** continues the agent's own earlier chat of this thread, and sends it only what it missed, up to the same limit. If that chat is gone, it gets the conversation as a new agent would.
 - **If the first message fails** (a usage limit, say), nothing is lost: the next one brings the conversation along again. A slash command sent to Claude first goes without it; your next ordinary message brings it.
-- **When it is refused**, nothing changes and H7 says why: a turn is running, an approval or question is open, a message is waiting to be sent, a subagent is working, the backend is off, the folder is not trusted, or the conversation cannot be read. For a folder that is not trusted, H7 also asks whether to trust it; then change the agent again.
+- **When it is refused**, nothing changes and H7 says why: a turn is running, an approval or question is open, a message is waiting to be sent, a subagent is working, the backend is off, the folder is not trusted, or the conversation cannot be read. For a folder that is not trusted, H7 also asks whether to trust it: a yes changes the agent, also of the other threads there that wait for it; a no leaves the thread as it is.
 - **A thread that changed its agent cannot be forked**, also when it is back on Claude: Claude's own chat has only a part of the conversation.
 - **H7 keeps the history** of such a thread in a `transcript-*.json` file in the H7 home, as it does for Codex threads. Treat it as conversation data.
 

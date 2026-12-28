@@ -22,12 +22,16 @@ use serde_json::{Value, json};
 
 use crate::parse::Parser;
 use crate::wire;
+use crate::workflow::Workflows;
 
 /// How to start `claude`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
     /// The `claude` executable.
     pub program: PathBuf,
+    /// What the backend calls it, when `program` is where that was found on
+    /// the PATH (`claude`): the models it offers are looked up by this.
+    pub named: Option<PathBuf>,
     /// The chat's folder.
     pub cwd: PathBuf,
     /// A session to continue.
@@ -69,6 +73,7 @@ impl Launch {
     pub fn new(program: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
         Launch {
             program: program.into(),
+            named: None,
             cwd: cwd.into(),
             resume: None,
             model: None,
@@ -367,7 +372,8 @@ impl Claude {
             child: Mutex::new(Some((child, tree))),
             ..Stdin::default()
         });
-        let mut parser = Parser::with_context(launch.context_tokens).learning(&launch.program);
+        let mut parser = Parser::with_context(launch.context_tokens)
+            .learning([Some(&launch.program), launch.named.as_ref()]);
         // Queue initialize before either thread starts. Even if the child
         // already exited, the reader must report its stderr in Ended.
         if launch.hooks {
@@ -652,6 +658,7 @@ fn read_stdout(
 ) {
     let mut reader = BufReader::new(stdout);
     let mut bytes = Vec::new();
+    let mut workflows = Workflows::default();
     loop {
         bytes.clear();
         match reader.read_until(b'\n', &mut bytes) {
@@ -683,11 +690,14 @@ fn read_stdout(
             return;
         }
         for event in line_events {
-            if events.send(event).is_err() {
+            workflows.before(&event);
+            if events.send(event.clone()).is_err() {
                 return;
             }
+            workflows.after(&event, &events);
         }
     }
+    workflows.stop();
     let _ = stderr_thread.join();
     let stderr = errors
         .lock()

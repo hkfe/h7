@@ -1,0 +1,20 @@
+//! The integration tests of h7-backend-claude, linked as one test binary: each
+//! module is a former `tests/<name>.rs` file (one link per crate, not
+//! one per file). nextest still runs every test in its own process.
+//! Add a new test file here as a module, never as a new tests/*.rs
+//! (devtools/test-rules/check.py fails on one).
+
+mod catalog;
+mod concurrency;
+mod contract;
+mod cost;
+mod diff_05;
+mod driver;
+mod helper;
+mod helper_process;
+mod history;
+mod keyed;
+mod parse_props;
+mod scenarios;
+mod session;
+mod subagents;

@@ -31,6 +31,9 @@ extra = ["Tools", "Prompt", "Workspace", "Git", "Backends", "Windows"]
 # service.toml (checked by apis_bundle.py; no other keys):
 #   name, key, version, set, sensitivity, plain, primitive  required
 #   stability = "stable" | "preview"; depends = [<service names>]
+#   docs = "<path from the repo root>.d.luau": the reference page is written
+#          from that file (its class named like the service, and the types
+#          before it) instead of this folder's; nothing else reads it
 #   [scopes.<name>]  plain (required), sensitivity, implies, eager = true,
 #                    tiers = [<"official" | "verified" | "community" | "unverified">]
 #   [params.<name>]  type, required (both required), values, plain

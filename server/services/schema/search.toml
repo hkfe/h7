@@ -1,0 +1,32 @@
+#:schema ./schema.json
+# Full-text search over thread logs (spec 6: tantivy behind the search
+# service). The index is derived: reindex rebuilds it from the logs.
+[service]
+name = "Search"
+key = "search"
+version = "1.0.0"
+doc = "Finds log entries by their text."
+
+[types.Hit]
+doc = "One matching entry."
+fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" }, score = { n = 4, type = "f64" } }
+
+[calls.query]
+doc = "Searches every thread, or one; at most limit hits (unset or 0 means 20; at most 200)."
+args = { text = { n = 1, type = "string" }, thread = { n = 2, type = "address?" }, limit = { n = 3, type = "u32?" } }
+returns = { hits = { n = 1, type = "list<Hit>" } }
+requires = { tool = "search:query" }
+errors = ["h7/search_failed"]
+
+[calls.reindex]
+doc = "Rebuilds the index of one thread, or of every thread."
+args = { thread = { n = 1, type = "address?" } }
+returns = { threads = { n = 1, type = "u32" } }
+requires = { tool = "search:admin", isolation = "I0" }
+errors = ["h7/search_failed"]
+
+[errors.search_failed]
+doc = "The search index failed."
+message = "search failed: {why}"
+next = "try again; search.reindex rebuilds the index from the logs"
+fields = { why = { n = 1, type = "string" } }

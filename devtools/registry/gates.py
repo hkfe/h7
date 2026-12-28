@@ -60,8 +60,8 @@ A first publish, a new service, a new scope and a new parameter value
 need a maintainer's review: plugins.yml labels the pull request
 `needs-review` and its review job fails until a maintainer approves
 (or a maintainer is the author).
-`h7 plugin check` and `h7 plugin test` (h7-server plugin-check and
-plugin-test) run in plugins.yml.
+`h7-server plugin check` (the 0.6 plugin host's check) and `h7-server plugin
+test` (its specs against a fake H7) run in plugins.yml.
 
 Manifests of schema 1 and 2 have no `[services]`: their permissions count
 as the services until the plugins are ported (plan M2.1, M8).

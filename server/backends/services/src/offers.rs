@@ -1,0 +1,99 @@
+//! What a provider offers (`ModelsOffered`, `CommandsOffered`) as the
+//! catalog service's `provider_set` report. The catalog service tidies it
+//! again and sets every source; this only maps the shapes.
+
+use h7_backend_contract::catalog::{ModelOption, OptionKind, ProviderCommand, ProviderModel};
+use h7_services_api::pb::catalog as c;
+
+fn kind(k: OptionKind) -> c::OptionKind {
+    match k {
+        OptionKind::Choice => c::OptionKind::Choice,
+        OptionKind::Toggle => c::OptionKind::Toggle,
+        OptionKind::Text => c::OptionKind::Text,
+        OptionKind::Number => c::OptionKind::Number,
+    }
+}
+
+fn option(o: ModelOption) -> c::Option {
+    c::Option {
+        id: o.id,
+        label: o.label,
+        help: o.help,
+        kind: kind(o.kind) as i32,
+        choices: o
+            .choices
+            .into_iter()
+            .map(|ch| c::Choice {
+                value: ch.value,
+                label: ch.label,
+                help: ch.help,
+            })
+            .collect(),
+        value: None,
+        default: o.default,
+        enabled: true,
+        reason: None,
+        source: String::new(),
+        list: None,
+        secret: None,
+    }
+}
+
+fn model(m: ProviderModel) -> c::ModelEntry {
+    c::ModelEntry {
+        id: m.id,
+        label: m.label,
+        help: m.help,
+        options: m.options.into_iter().map(option).collect(),
+        default: m.is_default,
+        hidden: m.hidden,
+        // The contract has no "unknown" for images: only a yes is the provider saying so.
+        images: m.images.then_some(true),
+        context_window: m
+            .context_window
+            .map(|w| u32::try_from(w).unwrap_or(u32::MAX)),
+    }
+}
+
+fn command(cmd: ProviderCommand) -> c::Command {
+    c::Command {
+        name: cmd.name,
+        description: cmd.description,
+        args_hint: cmd.args_hint.unwrap_or_default(),
+        source: String::new(),
+    }
+}
+
+/// A provider that answered: enabled, with the models and commands it
+/// offered (each list whole, as the provider last reported it).
+pub fn provider_set(
+    id: &str,
+    label: &str,
+    order: u32,
+    models: Vec<ProviderModel>,
+    commands: Vec<ProviderCommand>,
+) -> c::ProviderSetEvent {
+    c::ProviderSetEvent {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        enabled: true,
+        reason: None,
+        order,
+        models: models.into_iter().map(model).collect(),
+        commands: commands.into_iter().map(command).collect(),
+    }
+}
+
+/// A provider that cannot run now (its CLI is missing or failed to start):
+/// disabled, with `reason` in the server's words, and nothing to pick.
+pub fn provider_down(id: &str, label: &str, order: u32, reason: String) -> c::ProviderSetEvent {
+    c::ProviderSetEvent {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        enabled: false,
+        reason: Some(reason),
+        order,
+        models: Vec::new(),
+        commands: Vec::new(),
+    }
+}

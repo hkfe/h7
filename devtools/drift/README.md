@@ -67,7 +67,7 @@ H7 steers Claude Code only after both are proven. To turn it on, promote
 reviewed `steer_mid_turn.jsonl` and `steer_then_stop.jsonl` recordings to
 `server/h7-claude/tests/fixtures/steer.jsonl` and `steer_stop.jsonl`,
 and set `STEER_SINCE` in `server/h7-claude/src/steer.rs` to the version
-they were recorded with. `cargo test -p h7-claude --test steer` replays
+they were recorded with. `cargo test -p h7-claude --test it steer::` replays
 them and fails if they do not prove it.
 
 In `scenarios.toml`, use a fresh `[name]` distinct from every fixture
