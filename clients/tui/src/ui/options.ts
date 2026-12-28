@@ -105,8 +105,9 @@ export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_R
   )
 }
 
-/** The words for a value: a choice's label, a box for a toggle, else the text as sent. */
+/** The words for a value: a choice's label, a box for a toggle, else the text as sent; a list's items, comma separated. */
 export function shown(option: FormOption, value: string): string {
+  if (option.list) return value.split("\n").map((item) => shown({ ...option, list: false }, item)).join(", ")
   if (option.kind === OptionKind.TOGGLE) return value === "true" ? "[x]" : "[ ]"
   if (option.kind === OptionKind.CHOICE) return option.choices.find((c) => c.value === value)?.label ?? value
   return value
@@ -115,6 +116,8 @@ export function shown(option: FormOption, value: string): string {
 /** The value cell: the edit or the server's value; unset or cleared shows the default, dim. */
 function valueCell(form: SettingsForm, option: FormOption): { text: string; dim: boolean } {
   if (!knownOptionKind(option)) return { text: "", dim: true }
+  // A secret is never shown: the row's reason says where it is set.
+  if (option.secret) return { text: "secret", dim: true }
   const value = form.form.current(option)
   if (value !== undefined && value !== "") return { text: shown(option, value), dim: false }
   return option.default ? { text: shown(option, option.default), dim: true } : { text: "", dim: true }

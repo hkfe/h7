@@ -10,6 +10,7 @@ use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::install::{InstallError, Installer};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::lockfile;
+use h7_plugins_host::workspaces::Leave;
 use semver::{Version, VersionReq};
 
 use crate::registry;
@@ -606,6 +607,47 @@ async fn a_plugin_that_runs_nothing_is_not_asked_to() {
     assert!(ask.runs.is_empty() && ask.git_remotes.is_empty());
     let lock = inst.installed().unwrap();
     assert!(!lock.plugins["reader"].other.contains_key("exec"));
+}
+
+/// A lock with one default plugin, `dispatch`.
+fn with_a_default(home: &std::path::Path) {
+    let mut lock = lockfile::read(home).unwrap();
+    std::fs::create_dir_all(home.join("plugins").join("dispatch")).unwrap();
+    lock.plugins.insert(
+        "dispatch".into(),
+        lockfile::Entry {
+            version: "1.0.0".into(),
+            hash: String::new(),
+            source: lockfile::FROM_DEFAULTS.into(),
+            requires: Vec::new(),
+            other: Default::default(),
+        },
+    );
+    lockfile::write(home, &lock).unwrap();
+}
+
+#[test]
+fn a_yes_at_first_use_is_recorded_as_an_install_consent() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    with_a_default(home.path());
+    let inst = installer(reg.path(), home.path(), Keys::default());
+    inst.first_use("dispatch", Leave::Exec, true).unwrap();
+    let other = &inst.installed().unwrap().plugins["dispatch"].other;
+    assert_eq!(other["exec"], "run");
+    assert_eq!(other["workspace"], "write");
+}
+
+#[test]
+fn a_no_at_first_use_is_recorded_as_a_refusal() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    with_a_default(home.path());
+    let inst = installer(reg.path(), home.path(), Keys::default());
+    inst.first_use("dispatch", Leave::Git, false).unwrap();
+    let other = &inst.installed().unwrap().plugins["dispatch"].other;
+    assert_eq!(other["git"], "refused");
+    assert!(!other.contains_key("workspace"));
 }
 
 #[test]
