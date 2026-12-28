@@ -7,7 +7,7 @@ import { App, GUARD_MS } from "../src/state/app"
 import { GAP_MS } from "../src/input/burst"
 import { MAX_CLIPBOARD_READ } from "../src/input/attach"
 import { approvalOptions } from "../src/state/cards"
-import type { ClientMessage, Command } from "../src/protocol"
+import type { ClientMessage, Command } from "../src/model"
 import { catalogWorld, demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
@@ -546,7 +546,7 @@ test("a message not with Claude yet does not come back once its turn ended", asy
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   await Bun.sleep(30)
-  w.server.play(id, { kind: "turn_ended", cost_usd: 0, duration_ms: 1, context_used: 0, context_window: 0 } as import("../src/protocol").Event)
+  w.server.play(id, { kind: "turn_ended", cost_usd: 0, duration_ms: 1, context_used: 0, context_window: 0 } as import("../src/model").Event)
   w.server.play(id, { kind: "ended", reason: "claude stopped" })
   await Bun.sleep(50)
   expect(w.app.composer.isEmpty()).toBe(true)
@@ -1084,7 +1084,7 @@ test("Up and Down keep moving through history past a recalled /command", async (
 /** Numbers for events a test makes up: after any the mock sends. */
 let madeUp = 1_000_000
 
-function serverSays(w: World, event: import("../src/protocol").Event) {
+function serverSays(w: World, event: import("../src/model").Event) {
   const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
   // As h7-server sends it: a tool call or an approval with its view.
   app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event: withView(event, w.app.transcript.cwd) })

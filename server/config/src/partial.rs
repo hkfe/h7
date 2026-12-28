@@ -21,6 +21,7 @@ pub struct PartialLimits {
     pub sync_window_ms: Option<u32>,
     pub log_size_mb: Option<u32>,
     pub log_files: Option<u32>,
+    pub process_pool: Option<u32>,
     /// `[limits.rate]`, raw until `resolve` checks it (layers merge it
     /// entry by entry).
     pub rate: Option<toml::Table>,
@@ -104,7 +105,8 @@ impl Partial {
                 plugin_agents,
                 sync_window_ms,
                 log_size_mb,
-                log_files
+                log_files,
+                process_pool
             ]
         );
         if let Some(rate) = l.rate {
@@ -194,6 +196,12 @@ impl Partial {
                 lim::LOG_SIZE_MB,
             )?,
             log_files: num(origins, limits::LOG_FILES, p.log_files, lim::LOG_FILES)?,
+            process_pool: num(
+                origins,
+                limits::PROCESS_POOL,
+                p.process_pool,
+                lim::PROCESS_POOL,
+            )?,
             rate: RateLimits::parse(&p.rate.unwrap_or_default(), origins)?,
         };
         Ok((limits, resolve_isolation(self.isolation, origins)?))

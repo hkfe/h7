@@ -24,6 +24,10 @@ cargo). Item ids, sorted:
 - ``panel:<value>``: every value of an enum named ``PanelElementKind``
   (spec 9.6): each plugin panel element kind needs a renderer in every
   client, so the ledger tracks element kinds, not plugins.
+- ``ui:<value>`` and ``slot:<value>``: every value of the enums named
+  ``UiComponent`` and ``UiSlot`` (spec 9.6): each plugin UI component and
+  slot needs a renderer in every client, so the ledger tracks components
+  and slots, not plugins.
 
 Files without ``[service]`` hold only shared errors and add nothing. Two
 files with the same service key are an error.
@@ -162,6 +166,14 @@ def build_ledger(root: Path) -> list[Item]:
                 found.append(
                     Item(f"panel:{value}", "panel", f"Panel element kind {value}.")
                 )
+        for enum, prefix, what in (
+            ("UiComponent", "ui", "Plugin UI component"),
+            ("UiSlot", "slot", "Plugin UI slot"),
+        ):
+            values = _section(data, "enums").get(enum)
+            if isinstance(values, dict):
+                for value in _section(values, "values"):
+                    found.append(Item(f"{prefix}:{value}", prefix, f"{what} {value}."))
         for item in found:
             items.setdefault(item.id, item)
     return [items[item_id] for item_id in sorted(items)]

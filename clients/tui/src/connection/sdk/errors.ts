@@ -3,7 +3,7 @@
 
 import { H7Error } from "@h7/client"
 
-import type { ErrorCode } from "../../protocol"
+import type { ErrorCode } from "../../model"
 import { ServerError } from "../port"
 
 function codeFor(code: string): ErrorCode {

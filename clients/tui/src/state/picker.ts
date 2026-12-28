@@ -1,7 +1,7 @@
 // A pick-list with a filter: the chat picker (Ctrl+R, /resume) and
 // plugin pick-lists.
 
-import type { Chat } from "../protocol"
+import type { Chat } from "../model"
 
 export class Picker<T> {
   filter = ""

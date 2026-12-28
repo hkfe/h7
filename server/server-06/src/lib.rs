@@ -6,6 +6,7 @@
 //! `h7-server --help` lists its commands.
 
 pub mod args;
+pub mod backend_switch;
 pub mod boot;
 pub mod bug;
 pub mod clients;

@@ -2302,6 +2302,7 @@ dependencies = [
  "h7-warden",
  "prost",
  "tokio",
+ "toml",
  "zeroize",
 ]
 
