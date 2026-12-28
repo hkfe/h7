@@ -460,10 +460,16 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         let p = path!["services", key];
         let Some(def) = services::by_key(key) else {
-            let hint = crate::did_you_mean(key, &keys)
-                .map(|k| format!("; did you mean {k}?"))
-                .unwrap_or_default();
-            ck.bad(p, format!("{key:?} is not a service{hint}"));
+            if services::is_schema_key(key) {
+                // A 0.6 schema service the 0.5 vocabulary does not know: only
+                // a range and why, as the 0.6 host's parser reads it.
+                schema_only(ck, key, v, &p, m);
+            } else {
+                let hint = crate::did_you_mean(key, &keys)
+                    .map(|k| format!("; did you mean {k}?"))
+                    .unwrap_or_default();
+                ck.bad(p, format!("{key:?} is not a service{hint}"));
+            }
             continue;
         };
         let (range, range_path, table) = match v {
@@ -982,4 +988,46 @@ fn store_type(ck: &mut Ck<'_>, v: &Value, p: Vec<String>) -> Option<StoreType> {
             None
         }
     }
+}
+
+/// A 0.6 schema service: `"^1.0"` or `{ version, why }`.
+fn schema_only(ck: &mut Ck<'_>, key: &str, v: &Value, p: &[String], m: &mut Manifest) {
+    let (range, range_path, why) = match v {
+        Value::String(s) => (Some(s.clone()), p.to_vec(), None),
+        Value::Table(d) => {
+            ck.only(d, p, &["version", "why"]);
+            let why = ck.string(d, p, "why");
+            if let Some(text) = &why {
+                if text.trim().is_empty() {
+                    ck.bad(path_of(p, "why"), "why is empty: say why, or leave it out");
+                } else if text.chars().count() > WHY_MAX {
+                    ck.bad(
+                        path_of(p, "why"),
+                        format!("why is at most {WHY_MAX} characters"),
+                    );
+                }
+            }
+            (
+                ck.required_string(d, p, "version"),
+                path_of(p, "version"),
+                why,
+            )
+        }
+        _ => {
+            ck.bad(
+                p.to_vec(),
+                "a service is a version range such as \"^2.0\", or { version = \"^2.0\", ... }",
+            );
+            return;
+        }
+    };
+    let svc = Service {
+        req: range
+            .and_then(|r| ck.req(&r, range_path))
+            .unwrap_or(semver::VersionReq::STAR),
+        scopes: Vec::new(),
+        params: BTreeMap::new(),
+        why,
+    };
+    m.services.insert(key.to_string(), svc);
 }

@@ -23,10 +23,18 @@ pub enum WireError {
     Envelope(#[source] h7_kernel::DecodeError),
     #[error("a WebSocket text message arrived; ProtoWire uses binary messages")]
     TextFrame,
-    #[error("no common ProtoWire version: ours {ours:?}, theirs {theirs:?}")]
+    /// No ProtoWire version both sides accept. `ours` and `theirs` are the
+    /// local and remote ranges; `client` says which side is a client when
+    /// one is (a client link needs the exact version, so the message names
+    /// the side to upgrade), and is `None` on node-to-node links. `said` is
+    /// the refuser's own sentence (`Refusal.message`) when the peer refused:
+    /// the server writes the wording, and it is shown as it came.
+    #[error("{}", said.clone().unwrap_or_else(|| version_message(*ours, *theirs, *client)))]
     Version {
         ours: (u32, u32),
         theirs: (u32, u32),
+        client: Option<Side>,
+        said: Option<String>,
     },
     #[error("feature `{feature}` is required but missing on the {missing_on:?} side")]
     MissingFeature { feature: String, missing_on: Side },
@@ -81,6 +89,57 @@ pub enum WireError {
     PeerDown { to: String },
     #[error("`{endpoint}` is not a loopback address")]
     PublicListen { endpoint: String },
+}
+
+/// The client's and the server's ranges, given which side is the client.
+fn client_and_server(
+    ours: (u32, u32),
+    theirs: (u32, u32),
+    client: Side,
+) -> ((u32, u32), (u32, u32)) {
+    match client {
+        Side::Local => (ours, theirs),
+        Side::Remote => (theirs, ours),
+    }
+}
+
+/// Which side of a client link to upgrade: the one whose newest version is
+/// older. A malformed client range never gets here (`client_version` gives
+/// `h7/wire_handshake` for it).
+fn upgrade(client: (u32, u32), server: (u32, u32)) -> &'static str {
+    if client.1 < server.1 {
+        "upgrade this client to the server's H7 version"
+    } else {
+        "upgrade the H7 server to this client's version"
+    }
+}
+
+/// A version range as people read it: `2` for one version, `1-3` for more.
+fn range(r: (u32, u32)) -> String {
+    if r.0 == r.1 {
+        r.0.to_string()
+    } else {
+        format!("{}-{}", r.0, r.1)
+    }
+}
+
+fn version_message(ours: (u32, u32), theirs: (u32, u32), client: Option<Side>) -> String {
+    match client {
+        Some(side) => {
+            let (client, server) = client_and_server(ours, theirs, side);
+            format!(
+                "this H7 client speaks protocol {} but the server speaks {}: {}",
+                range(client),
+                range(server),
+                upgrade(client, server)
+            )
+        }
+        None => format!(
+            "no common ProtoWire version: ours {}, theirs {}",
+            range(ours),
+            range(theirs)
+        ),
+    }
 }
 
 impl From<tokio_tungstenite::tungstenite::Error> for WireError {
@@ -147,7 +206,18 @@ impl WireError {
             | WireError::TextFrame => {
                 "the peer speaks another protocol or version; check `h7 wire dump`"
             }
-            WireError::Version { .. } => "update the older side so both share a ProtoWire version",
+            WireError::Version {
+                ours,
+                theirs,
+                client: Some(client),
+                ..
+            } => {
+                let (client, server) = client_and_server(*ours, *theirs, *client);
+                upgrade(client, server)
+            }
+            WireError::Version { client: None, .. } => {
+                "update the older side so both share a ProtoWire version"
+            }
             WireError::MissingFeature { .. } => "update the side that lacks the feature",
             WireError::Refused { .. } => "read the code; the peer said why",
             WireError::BadProof | WireError::BadKey | WireError::PeerKeyMismatch => {

@@ -3,10 +3,18 @@
 //! `sizeDelimitedEncode`). Used by the pipe and QUIC transports and by
 //! `json::dump`.
 
+use std::io::Read;
+
 use bytes::{Buf, Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::WireError;
+
+/// Most a reader allocates for a frame before its bytes arrive. A length
+/// prefix alone is not trusted with more: past this the buffer grows with
+/// the bytes actually read, so a peer that announces a large frame and
+/// sends nothing costs at most this much.
+const RESERVE_AHEAD: usize = 64 * 1024;
 
 /// tokio-util codec for varint-length-delimited frames.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +48,15 @@ pub fn peek_varint(buf: &[u8]) -> Result<Option<(u64, usize)>, WireError> {
     }
 }
 
+/// The body length a prefix announces, if it is within `max` and the whole
+/// frame (`head + len`) fits in memory.
+fn frame_len(len: u64, head: usize, max: usize) -> Result<usize, WireError> {
+    usize::try_from(len)
+        .ok()
+        .filter(|l| *l <= max && head.checked_add(*l).is_some())
+        .ok_or(WireError::FrameTooLarge { len, max })
+}
+
 impl Decoder for FrameCodec {
     type Item = Bytes;
     type Error = WireError;
@@ -48,17 +65,10 @@ impl Decoder for FrameCodec {
         let Some((len, head)) = peek_varint(src)? else {
             return Ok(None);
         };
-        let max = self.max;
-        let len = usize::try_from(len)
-            .ok()
-            .filter(|l| *l <= max)
-            .ok_or(WireError::FrameTooLarge { len, max })?;
-        let need = head.checked_add(len).ok_or(WireError::FrameTooLarge {
-            len: len as u64,
-            max,
-        })?;
+        let len = frame_len(len, head, self.max)?;
+        let need = head + len;
         if src.len() < need {
-            src.reserve(need - src.len());
+            src.reserve((need - src.len()).min(RESERVE_AHEAD));
             return Ok(None);
         }
         src.advance(head);
@@ -101,13 +111,13 @@ pub fn read_frame<R: std::io::Read>(r: &mut R, max: usize) -> Result<Option<Vec<
             return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
         prefix.push(byte[0]);
-        if let Some((len, _)) = peek_varint(&prefix)? {
-            let len = usize::try_from(len)
-                .ok()
-                .filter(|l| *l <= max)
-                .ok_or(WireError::FrameTooLarge { len, max })?;
-            let mut frame = vec![0u8; len];
-            r.read_exact(&mut frame)?;
+        if let Some((len, head)) = peek_varint(&prefix)? {
+            let len = frame_len(len, head, max)?;
+            let mut frame = Vec::with_capacity(len.min(RESERVE_AHEAD));
+            r.by_ref().take(len as u64).read_to_end(&mut frame)?;
+            if frame.len() < len {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
             return Ok(Some(frame));
         }
     }

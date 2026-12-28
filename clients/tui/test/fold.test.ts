@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { withView } from "../mock/view"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { plain } from "../src/view/text"
 import { Transcript as Bare, batchKey } from "../src/view/transcript"
 

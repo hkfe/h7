@@ -9,13 +9,15 @@
 //! end of the last hold. The history lives here, keyed by address, not in
 //! the actor: an incarnation woken after a park or a failure inherits it,
 //! so a poison actor cannot reset its budget by dying (the kameo fix,
-//! review item I2). Functions take `now` so tests control time.
+//! review item I2). Functions take `now` so tests control time; `now` is
+//! tokio's clock, so a paused test clock drives windows and holds.
 #![cfg_attr(not(test), allow(dead_code))] // crate-private; some accessors only the unit tests use
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dashmap::DashMap;
+use tokio::time::Instant;
 
 use crate::Address;
 

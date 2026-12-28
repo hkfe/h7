@@ -10,8 +10,10 @@ local M = {}
 export type Job = (done: () -> ()) -> ()
 
 export type Queue = {
-	--- Queues job under key, unless one for key waits or runs: true when
-	--- queued. A job calls done once it is over; the next starts then.
+	--- Queues job under key, unless one for key waits: true when queued.
+	--- One that comes while key's job runs is queued once that is over, as
+	--- the running one may have looked too early. A job calls done once it
+	--- is over; the next starts then.
 	push: (key: string, job: Job) -> boolean,
 	--- The key of the job running now, if any.
 	running: () -> string?,
@@ -25,6 +27,8 @@ function M.new(): Queue
 	local list: { Item } = {}
 	local keys: { [string]: boolean } = {}
 	local current: string? = nil
+	-- A job for the key that runs now, to queue once that is over.
+	local again: Item? = nil
 
 	local function nextJob()
 		while current == nil and #list > 0 do
@@ -38,6 +42,11 @@ function M.new(): Queue
 				over = true
 				keys[item.key] = nil
 				current = nil
+				if again then
+					keys[item.key] = true
+					table.insert(list, again)
+					again = nil
+				end
 				if sync then
 					-- Done before job returned: the loop starts the next.
 					finishedNow = true
@@ -53,6 +62,10 @@ function M.new(): Queue
 	end
 
 	local function push(key: string, job: Job): boolean
+		if key == current and again == nil then
+			again = { key = key, job = job }
+			return true
+		end
 		if keys[key] then
 			return false
 		end

@@ -1,6 +1,5 @@
 --!strict
--- The pure parts: rows summed by day, model or plugin, and how numbers read;
--- and a store write that makes room when the store is full.
+-- The pure parts: rows summed by day or model, and how numbers read.
 
 local Prices = require("./prices")
 
@@ -24,7 +23,7 @@ export type Group = Cost & {
 	count: number,
 }
 
-function M.total(row: UsageRow): number
+function M.total(row: HistoryUsageRow): number
 	return row.InputTokens + row.OutputTokens + row.CacheCreationTokens + row.CacheReadTokens
 end
 
@@ -79,7 +78,7 @@ local function group(groups: { Group }, by: { [string]: Group }, name: string): 
 end
 
 --- History rows by "day" (newest first) or "model" (most tokens first).
-function M.rollup(rows: { UsageRow }, by: "day" | "model"): { Group }
+function M.rollup(rows: { HistoryUsageRow }, by: "day" | "model"): { Group }
 	local groups: { Group } = {}
 	local index: { [string]: Group } = {}
 	for _, row in rows do
@@ -99,20 +98,21 @@ function M.rollup(rows: { UsageRow }, by: "day" | "model"): { Group }
 	return groups
 end
 
---- Model calls by plugin, most calls first. Costs are what the backend
---- reported for each call, an estimate like every cost here.
-function M.plugins(rows: { PluginUsageRow }): { Group }
+--- What the agents reported for H7's own turns (Usage:Days rows), by
+--- model, most tokens first. count is the turns. The costs are the
+--- agents' own, not list prices.
+function M.reported(rows: { UsageDayUsage }): { Group }
 	local groups: { Group } = {}
 	local index: { [string]: Group } = {}
 	for _, row in rows do
-		local g = group(groups, index, row.Plugin)
-		g.tokens += row.InputTokens + row.OutputTokens
-		g.count += row.Calls
-		M.addCost(g, row.CostUsd, true)
+		local g = group(groups, index, row.Model)
+		g.tokens += row.InputTokens + row.OutputTokens + row.CacheReadTokens + row.CacheWriteTokens
+		g.count += row.Turns
+		M.addCost(g, row.CostUsd, false)
 	end
 	table.sort(groups, function(a: Group, b: Group): boolean
-		if a.count ~= b.count then
-			return a.count > b.count
+		if a.tokens ~= b.tokens then
+			return a.tokens > b.tokens
 		end
 		return a.name < b.name
 	end)
@@ -129,35 +129,6 @@ function M.sum(groups: { Group }): (number, Cost)
 		all.partial = all.partial or g.partial
 	end
 	return tokens, all
-end
-
---- The count oldest keys of times (Unix ms by key), oldest first, leaving
---- out keep. Equal times go by key.
-function M.oldest(times: { [string]: number }, count: number, keep: string?): { string }
-	local keys: { string } = {}
-	for key in times do
-		if key ~= keep then
-			table.insert(keys, key)
-		end
-	end
-	table.sort(keys, function(a: string, b: string): boolean
-		if times[a] ~= times[b] then
-			return times[a] < times[b]
-		end
-		return a < b
-	end)
-	return table.move(keys, 1, math.min(count, #keys), 1, {})
-end
-
---- store:Set(key, value). A full store (h7/store_quota) gets makeRoom() and
---- one more try. false if the value still did not fit.
-function M.setOrMakeRoom<T>(store: Store<T>, key: string, value: T, makeRoom: () -> ()): boolean
-	local ok, err = store:Set(key, value)
-	if not ok and err and err.code == "h7/store_quota" then
-		makeRoom()
-		ok = store:Set(key, value)
-	end
-	return ok
 end
 
 return M

@@ -18,13 +18,17 @@ import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { h7Home } from "./connection/address"
-import { Client, ServerError, type Request } from "./connection/client"
-import { nothingListens } from "./connection/start"
+import type { Request } from "./connection/port"
+import type { Identity } from "./connection/sdk/identity"
+import { h7Code, linkToStop, type StopDeps, stopOutcome } from "./connection/stop"
 import { findPython, repoTool } from "./plugin"
-import type { SessionInfo, SessionsListResult } from "./protocol"
+import type { SessionInfo, SessionsListResult } from "./model"
 
 /** How often a waiting update looks at the threads. */
 export const IDLE_POLL_MS = 500
+
+/** What the server's stop says when a thread got busy after the last look (it keeps running). */
+export const THREADS_BUSY = "h7/command_threads_busy"
 
 export const NO_PYTHON_UPDATE =
   "h7 update needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
@@ -74,6 +78,12 @@ export function busyLines(sessions: SessionInfo[]): string[] {
 /** What `waitIdleAndStop` needs of the connection. */
 export interface IdleServer {
   request(request: Request): Promise<unknown>
+  /**
+   * Stops the server only if no thread is busy at that moment (0.6's
+   * commands.stop with if_idle), else fails h7/command_threads_busy. Without
+   * it the last step is a plain `server.stop`.
+   */
+  stopIfIdle?(): Promise<void>
 }
 
 export interface IdleOptions {
@@ -101,10 +111,24 @@ export async function waitIdleAndStop(server: IdleServer, options: IdleOptions):
     }
   }
   let said: string | undefined
+  const pause = () => sleep(options.pollMs ?? IDLE_POLL_MS)
   for (;;) {
     const { sessions } = (await server.request({ type: "sessions.list" })) as SessionsListResult
     const busy = busyLines(sessions)
-    if (busy.length === 0) break
+    if (busy.length === 0) {
+      if (!server.stopIfIdle) break
+      try {
+        // The server looks again as it stops: a turn that started after
+        // this look keeps it running, and the wait goes on.
+        await server.stopIfIdle()
+      } catch (error) {
+        if (h7Code(error) !== THREADS_BUSY) throw error
+        await pause()
+        continue
+      }
+      if (said !== undefined) say(version !== undefined ? "every thread is idle: switching" : "every thread is idle: stopping the server")
+      return
+    }
     const now = busy.join("\n")
     if (now !== said) {
       if (said === undefined) {
@@ -117,42 +141,53 @@ export async function waitIdleAndStop(server: IdleServer, options: IdleOptions):
       busy.forEach((line) => say(`  ${line}`))
       said = now
     }
-    await sleep(options.pollMs ?? IDLE_POLL_MS)
+    await pause()
   }
   if (said !== undefined) say(version !== undefined ? "every thread is idle: switching" : "every thread is idle: stopping the server")
   await server.request({ type: "server.stop" })
 }
 
-/**
- * `h7 stop --when-idle [--update VERSION]`: what to print and the exit
- * code, as `stopServer`. A connection that ends while it waits is a
- * server gone (stopped or crashed): nothing is left to wait for.
- */
-export async function stopWhenIdle(address: string, version?: string): Promise<{ code: number; text: string }> {
-  let client: Client
-  try {
-    client = await Client.connectAny(address)
-  } catch (error) {
-    if (nothingListens(error)) return { code: 0, text: "h7-server is not running" }
-    return { code: 1, text: `h7: cannot reach h7-server: ${(error as Error).message}` }
-  }
-  try {
-    await waitIdleAndStop(client, { version, say: (text) => console.log(text) })
-  } catch (error) {
-    return whenIdleFailed(error, client.isClosed)
-  } finally {
-    client.close()
-  }
-  return { code: 0, text: "" }
+/** The link `h7 stop --when-idle` waits on: the threads as the server's tree has them. */
+export interface IdleLink extends IdleServer {
+  /** Resolves once the threads' tree has its first copy. */
+  ready(): Promise<void>
+  /** The link gave up for good (the server went). */
+  onGone(handler: (error: Error) => void): void
+  close(): void
 }
 
+/** Thrown into the wait when the link is gone: nothing is left to wait for. */
+class Gone extends Error {}
+
 /**
- * What `stopWhenIdle` says when the wait throws: a connection that ended
- * (`closed`) is a server gone, so 0; any other error (a refused request,
- * a bug) is a failure, so the updater does not think the server stopped.
+ * `h7 stop --when-idle [--update VERSION]` on the home's 0.6 server: what
+ * to print and the exit code, as `stopServer`. A link that goes while it
+ * waits is a server gone (stopped or crashed): nothing is left to wait for.
  */
-export function whenIdleFailed(error: unknown, closed: boolean): { code: number; text: string } {
-  if (closed && !(error instanceof ServerError)) return { code: 0, text: "" }
-  const message = error instanceof Error ? error.message : String(error)
-  return { code: 1, text: `h7: h7-server did not stop: ${message}` }
+export async function stopWhenIdle(
+  home: string,
+  version?: string,
+  deps: Pick<StopDeps, "env" | "listens" | "pair"> & { connect?: (id: Identity) => Promise<IdleLink>; sleep?: (ms: number) => Promise<void>; say?: (text: string) => void } = {},
+): Promise<{ code: number; text: string }> {
+  const sdk = await import("./connection/sdk/identity")
+  const linked = await linkToStop<IdleLink>(home, deps.connect ?? ((i) => sdk.connectSdk(i, { maxRedials: 0 })), deps)
+  if (!linked.link) return { code: linked.code, text: linked.text }
+  const server = linked.link
+  let gone = false
+  server.onGone(() => (gone = true))
+  const pause = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const sleep = async (ms: number) => {
+    await pause(ms)
+    if (gone) throw new Gone()
+  }
+  try {
+    await server.ready()
+    await waitIdleAndStop(server, { ...(version === undefined ? {} : { version }), say: deps.say ?? ((text) => console.log(text)), sleep })
+  } catch (error) {
+    if (error instanceof Gone) return { code: 0, text: "" }
+    return stopOutcome(error)
+  } finally {
+    server.close()
+  }
+  return { code: 0, text: "" }
 }

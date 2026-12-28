@@ -72,6 +72,11 @@ FAKE_H7 = textwrap.dedent(
         marker = (folder / ("h7" + (".exe" if os.name == "nt" else ""))).read_text().strip()
         if "nowait" in marker or os.environ.get("FAKE_NOWAIT"):
             sys.exit("h7: unknown argument: stop")
+        # "blind" in the marker: an h7 that reaches no server here (an H7
+        # 0.6 h7 and a 0.5 server); it stops nothing.
+        if "blind" in marker:
+            print("h7-server is not running")
+            sys.exit(0)
         # While busy.txt (next to FAKE_SERVER) is there, a turn runs: it
         # is listed, and the server stops once the file is gone.
         busy = server.with_name("busy.txt")
@@ -318,7 +323,7 @@ class Case(unittest.TestCase):
 
 
 class InstallTest(Case):
-    def test_install_builds_links_records_and_seeds(self):
+    def test_install_builds_links_and_records(self):
         w = self.w
         self.assertEqual(w.install("--yes"), 0, w.text())
         name = f"0.2.0-{w.head()[:7]}"
@@ -331,8 +336,6 @@ class InstallTest(Case):
         self.assertEqual(Path(state["clone"]), w.clone.resolve())
         self.assertEqual((state["branch"], state["commit"], state["version"]), ("main", w.head(), "0.2.0"))
         self.assertEqual((state["current"], state["previous"]), (name, []))
-        self.assertIn(f"h7-server seed {name}", w.log_lines())
-        self.assertIn("default plugins: installed motion", w.out)
         # The home is not ~/.h7: the launchers carry it.
         if WINDOWS:
             shim = (w.home / "bin" / "h7.cmd").read_text()
@@ -534,7 +537,7 @@ class UpdateTest(Case):
         self.assertEqual(w.versions(), sorted([self.first, name]))
         # The new h7 stops the server once every thread is idle.
         self.assertEqual(
-            w.log_lines(), ["build two", f"h7 stop --when-idle --update {name} {name}", f"h7-server seed {name}"]
+            w.log_lines(), ["build two", f"h7 stop --when-idle --update {name} {name}"]
         )
         self.assertEqual(w.server.read_text(), "gone")
         state = w.state()
@@ -983,6 +986,19 @@ class UpdateTest(Case):
         self.assertEqual(w.run("update"), 0, w.text())
         self.assertIn(f"h7 stop {name}", w.log_lines())
         self.assertIn("cannot wait for idle threads", w.text())
+
+    def test_an_h7_that_cannot_reach_the_server_leaves_the_wait_to_the_one_in_use(self):
+        w = self.w
+        w.server.write_text("listening")
+        # The new h7 speaks only H7 0.6 and the server is 0.5: the h7 in
+        # use waits for its threads and stops it.
+        new = w.push("blind")
+        name = f"0.2.0-{new[:7]}"
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertEqual(w.in_use(), name)
+        self.assertEqual(w.server.read_text(), "gone")
+        self.assertIn(f"h7 stop --when-idle --update {name} {self.first}", w.log_lines())
+        self.assertNotIn("is not running", w.text())
 
     def test_a_server_that_will_not_stop(self):
         w = self.w
@@ -1822,6 +1838,26 @@ class PiecesTest(unittest.TestCase):
                 self.assertEqual(core.System().server_state(Path(tmp)), "closing")
             self.assertEqual(core.System().server_state(Path(tmp)), "gone")
 
+    def test_a_06_server_holding_its_store_lock_is_listening(self):
+        # An H7 0.6 server listens on endpoints of its own; its store's lock
+        # says it runs until it exits.
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / core.STORE_LOCK
+            lock.parent.mkdir(parents=True)
+            lock.write_bytes(b"")
+            self.assertEqual(core.System().server_state(Path(tmp)), "gone")
+            with open(lock, "r+b") as held:
+                if WINDOWS:
+                    import msvcrt
+
+                    msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(core.System().server_state(Path(tmp)), "listening")
+            self.assertEqual(core.System().server_state(Path(tmp)), "gone")
+
     @unittest.skipIf(WINDOWS, "a Unix socket")
     def test_a_listening_socket_is_seen(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1951,8 +1987,7 @@ class PiecesTest(unittest.TestCase):
 
 class InstallScriptTest(unittest.TestCase):
     """``python install.py`` as the user runs it, with the real System and
-    a stub build; the placeholder h7-server cannot run, so seeding only
-    warns."""
+    a stub build."""
 
     def test_install_py(self):
         with tempfile.TemporaryDirectory() as tmp:

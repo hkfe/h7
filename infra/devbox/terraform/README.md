@@ -13,7 +13,7 @@ VM boots.
   over Tailscale.
 - The VM (`Standard_F32as_v6` by default: AMD, 32 physical cores with no
   SMT, 128 GB; Generation 2 and NVMe disks only) with a system-assigned
-  identity, a disposable OS disk and a persistent Premium SSD data disk on
+  identity, a disposable OS disk and a persistent Standard SSD data disk on
   LUN 1 (NixOS mounts it at `/srv/devbox`). The data disk has
   `prevent_destroy`.
 - Two custom roles, both assigned on the VM only:
