@@ -279,6 +279,7 @@ impl ConfigService<CallCtx> for Configuration {
                     sync_window_ms: l.sync_window_ms,
                     log_size_mb: l.log_size_mb,
                     log_files: l.log_files,
+                    process_pool: Some(l.process_pool),
                 }),
                 isolation: Some(c::IsolationInfo {
                     default: i.default.to_string(),

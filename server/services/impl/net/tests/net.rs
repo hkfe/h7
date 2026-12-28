@@ -492,3 +492,35 @@ async fn secret_headers_are_refused_unless_the_caller_owns_a_set_value() {
     assert_eq!(e.code, "h7/bad_argument");
     assert!(!e.message.contains("fake-"), "{}", e.message);
 }
+
+/// A `net:*.<domain>` tool (a plugin's wildcard hosts entry) lets through
+/// names under the domain only. The method check comes after the host
+/// gate, so a bad method tells a host that passed the gate from one that
+/// did not, with no lookup or connection.
+#[tokio::test]
+async fn a_wildcard_tool_allows_names_under_its_domain_only() {
+    let env = TestEnv::new();
+    let ctx = env.i1(&["net:request", "net:*.example.com"]);
+    let gate = |url: &str| {
+        let mut req = get(url.into(), None);
+        req.method = "TRACE".into();
+        let ctx = &ctx;
+        async move { call(ctx, req).await.unwrap_err() }
+    };
+    for url in [
+        "https://api.example.com/",
+        "https://a.b.example.com/x",
+        "https://API.Example.com./",
+    ] {
+        assert_eq!(gate(url).await, "h7/bad_argument", "{url}");
+    }
+    for url in [
+        "https://example.com/",
+        "https://evilexample.com/",
+        "https://example.com.evil.net/",
+        "https://api.example.co/",
+        "http://10.0.0.1/",
+    ] {
+        assert_eq!(gate(url).await, "h7/net_host_not_allowed", "{url}");
+    }
+}

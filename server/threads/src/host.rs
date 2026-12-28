@@ -61,6 +61,15 @@ fn failed(
 #[error("no backend named {0} is installed on this server")]
 pub struct UnknownBackend(pub String);
 
+/// A thread named a backend this server has but `config.toml` leaves off;
+/// the message is the switch to turn it on (as in 0.5).
+#[derive(Debug, thiserror::Error)]
+#[error("{why}")]
+pub struct BackendOff {
+    pub backend: String,
+    pub why: String,
+}
+
 /// The pool asked for a backend that runs no process (spec 7.3: light
 /// agents on the `api` backend need no process, so only CLI backends are
 /// pooled).
@@ -212,6 +221,8 @@ pub struct BackendHost {
     store: Arc<dyn ActorStore>,
     codec: Arc<dyn EntryCodec>,
     factories: Factories,
+    /// Backends turned off, each with how to turn it on.
+    off: Arc<BTreeMap<String, String>>,
     pool: Option<Arc<ProcessPool>>,
 }
 
@@ -221,6 +232,7 @@ impl BackendHost {
             store,
             codec,
             factories: Arc::new(BTreeMap::new()),
+            off: Arc::new(BTreeMap::new()),
             pool: None,
         }
     }
@@ -234,6 +246,19 @@ impl BackendHost {
             tracing::warn!(backend = %id, "a backend with this id was added twice; the last one is used");
         }
         self.factories = Arc::new(map);
+        self
+    }
+
+    /// Names a backend this server has but runs no thread on: a start on
+    /// it fails with `why` (how to turn it on) rather than "not installed".
+    pub fn with_off_backend(
+        mut self,
+        id: impl Into<String>,
+        why: impl Into<String>,
+    ) -> BackendHost {
+        let mut map = (*self.off).clone();
+        map.insert(id.into(), why.into());
+        self.off = Arc::new(map);
         self
     }
 
@@ -345,6 +370,7 @@ impl SessionHost for BackendHost {
         req: HeatRequest,
     ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>> {
         let factory = self.factories.get(&req.start.backend).cloned();
+        let off = self.off.get(&req.start.backend).cloned();
         let store = self.store.clone();
         let codec = self.codec.clone();
         let pool = self.pool.clone();
@@ -358,11 +384,21 @@ impl SessionHost for BackendHost {
                 tap,
             } = req;
             let Some(factory) = factory else {
-                return Err(failed(
-                    &thread,
-                    codes::THREAD_SESSION_FAILED,
-                    UnknownBackend(start.backend.clone()),
-                ));
+                return Err(match off {
+                    Some(why) => failed(
+                        &thread,
+                        codes::THREAD_SESSION_FAILED,
+                        BackendOff {
+                            backend: start.backend.clone(),
+                            why,
+                        },
+                    ),
+                    None => failed(
+                        &thread,
+                        codes::THREAD_SESSION_FAILED,
+                        UnknownBackend(start.backend.clone()),
+                    ),
+                });
             };
             let key = PoolKey {
                 backend: start.backend.clone(),
