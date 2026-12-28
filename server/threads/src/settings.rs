@@ -15,6 +15,14 @@
 //!   restarts the session, resuming the chat, before the next message,
 //!   never in a turn.
 //!
+//! - **Backend** (`swap_backend`, 0.5's hotswap in short): between turns,
+//!   the running session stops and `thread.backend_swapped` names the new
+//!   backend, the model asked for and the mode if it carries (`default`,
+//!   `acceptEdits` and `plan` do, when the new backend has it). The
+//!   effort goes back to default. The first message to the new backend
+//!   carries the conversation so far (`handoff.rs`). A backend that is
+//!   off is refused with how to turn it on.
+//!
 //! A mirrored subagent runs on its parent's CLI: it is refused.
 
 use h7_backend_contract::{BackendManifest, EffortWhen};
@@ -25,9 +33,16 @@ use prost::Message;
 
 use crate::actor::ThreadActor;
 use crate::calls::{failed, ok};
+use crate::codes;
 use crate::kinds::backend::stored;
 use crate::kinds::thread as tk;
+use crate::msg::ThreadKind;
+use crate::session::BackendState;
 use crate::state::Created;
+
+/// The modes a swap carries to the new backend (0.5): any other one,
+/// which could allow more there, goes back to the backend's default.
+pub const CARRIED_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
 
 /// The effort that clears a set one (the backend's own default).
 pub const DEFAULT_EFFORT: &str = "default";
@@ -250,5 +265,104 @@ impl ThreadActor {
         self.append(ctx, tk::EFFORT_CHANGED, ev.encode_to_vec())
             .await?;
         Ok(ok(pb::thread::SetEffortReply {}.encode_to_vec()))
+    }
+
+    /// `thread.swap_backend`: `swapped` is false when the thread is on
+    /// that backend already (a model asked for is then `set_model`).
+    pub(crate) async fn swap_backend(
+        &mut self,
+        ctx: &Ctx,
+        cause: MsgId,
+        req: pb::thread::SwapBackendRequest,
+    ) -> Result<Option<Body>, ActorFault> {
+        let created = match self.settable() {
+            Ok(c) => c,
+            Err(answer) => return Ok(answer),
+        };
+        let backend = req.backend.trim().to_owned();
+        let model = req
+            .model
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty());
+        if backend.is_empty() {
+            return Ok(bad_argument(
+                "the backend is empty",
+                "name a backend the model list shows",
+            ));
+        }
+        if backend == created.backend {
+            return match model {
+                // A `SetModelReply` and `SwapBackendReply { swapped: false }`
+                // encode alike (empty), so the answer is the swap's.
+                Some(m) if self.state.model.as_deref() != Some(m.as_str()) => {
+                    self.set_model(ctx, cause, &m).await
+                }
+                _ => Ok(ok(
+                    pb::thread::SwapBackendReply { swapped: false }.encode_to_vec()
+                )),
+            };
+        }
+        if created.kind != ThreadKind::Thread || created.chain.len() != 1 {
+            return Ok(bad_argument(
+                "only a top-level thread can move to another backend",
+                "start a new thread on that backend",
+            ));
+        }
+        match self.deps.host.backend_state(&backend) {
+            BackendState::On => {}
+            BackendState::Off(why) => {
+                return Ok(failed(rt::ServiceError::new(
+                    codes::THREAD_SESSION_FAILED,
+                    format!("{backend} is off: {why}"),
+                    why,
+                )));
+            }
+            BackendState::Missing => {
+                return Ok(failed(rt::ServiceError::new(
+                    codes::THREAD_SESSION_FAILED,
+                    format!("no backend named {backend} is installed on this server"),
+                    codes::next_step(codes::THREAD_SESSION_FAILED),
+                )));
+            }
+        }
+        let subagents = self
+            .state
+            .children
+            .values()
+            .any(|c| c.mirrored && c.done.is_none());
+        if self.state.turn_open || self.asked || subagents || !self.asks.is_empty() {
+            return Ok(bad_argument(
+                "the thread is working",
+                "change the backend when its turn and its agents end",
+            ));
+        }
+        let target = self.deps.host.manifest(&backend);
+        let mode = self
+            .state
+            .mode
+            .clone()
+            .or(created.mode.clone())
+            .filter(|m| CARRIED_MODES.contains(&m.as_str()))
+            .filter(|m| {
+                target
+                    .as_ref()
+                    .is_none_or(|t| t.modes.is_empty() || t.modes.iter().any(|s| s.id == *m))
+            });
+        if self.hot.is_some() {
+            self.cool(ctx, "swap").await?;
+        }
+        self.warm = None;
+        self.relaunch = false;
+        let ev = pb::thread::BackendSwappedEvent {
+            backend,
+            from: created.backend,
+            model,
+            mode,
+        };
+        self.append(ctx, tk::BACKEND_SWAPPED, ev.encode_to_vec())
+            .await?;
+        Ok(ok(
+            pb::thread::SwapBackendReply { swapped: true }.encode_to_vec()
+        ))
     }
 }

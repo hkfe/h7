@@ -26,13 +26,15 @@ use crate::msg::ThreadKind;
 /// 6: `thread.queue` sets a Thread's `queued` and `queue_paused`.
 /// 7: a Thread's `mode` and `effort` (`thread.mode_changed`,
 /// `thread.effort_changed`, and the mode it was created with).
-pub const RULES: u32 = 7;
+/// 8: `thread.backend_swapped` sets a Thread's backend, model, mode and
+/// effort.
+pub const RULES: u32 = 8;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them.
-pub const THREAD_KINDS: [&str; 41] = [
+pub const THREAD_KINDS: [&str; 42] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -44,6 +46,7 @@ pub const THREAD_KINDS: [&str; 41] = [
     thread::CHILD_DONE,
     thread::IMAGES,
     thread::EFFORT_CHANGED,
+    thread::BACKEND_SWAPPED,
     backend::SESSION_STARTED,
     backend::TURN_STARTED,
     backend::TURN_ENDED,
@@ -267,6 +270,18 @@ impl Deriver for ThreadDeriver {
                 }
                 if let Some(mode) = e.mode.filter(|m| is_thread && !m.is_empty()) {
                     tx.set(me, "mode", mode);
+                }
+            }
+            thread::BACKEND_SWAPPED => {
+                let e = pb::thread::BackendSwappedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread can be swapped (a top-level one).
+                if is_thread {
+                    let or_null = |v: Option<String>| v.map_or(Value::Null, Value::Str);
+                    tx.set(me, "backend", e.backend);
+                    tx.set(me, "model", or_null(e.model));
+                    tx.set(me, "mode", or_null(e.mode));
+                    tx.set(me, "effort", Value::Null);
+                    tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
             }
             thread::EFFORT_CHANGED => {
