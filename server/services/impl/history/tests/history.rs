@@ -385,7 +385,7 @@ async fn scan_bytes_are_capped() {
 #[tokio::test(flavor = "multi_thread")]
 async fn list_and_usage_merge_every_source() {
     let env = TestEnv::new();
-    let ctx = env.i0(&["history:read"]);
+    let ctx = env.i0(&["history:read", "history:usage"]);
     let mut claude = Rec::new("claude");
     claude.chats = vec![
         chat("claude", "a", false, 5),
@@ -583,8 +583,8 @@ async fn a_failing_or_panicking_source_is_history_failed() {
 fn read_and_scan_need_i0() {
     let env = TestEnv::new();
     let req = |m: &str| &registry::method("history", m).unwrap().requires;
-    let i1 = env.i1(&["history:read"]);
-    let i0 = env.i0(&["history:read"]);
+    let i1 = env.i1(&["history:read", "history:usage"]);
+    let i0 = env.i0(&["history:read", "history:usage"]);
     for m in ["read", "scan"] {
         assert!(
             check_requires(req(m), i1.limits(), i1.runs_as()).is_err(),
@@ -602,8 +602,13 @@ fn read_and_scan_need_i0() {
         );
     }
     let none = env.i0(&["files:read"]);
-    for m in ["list", "read", "scan", "usage"] {
-        assert_eq!(req(m).tool, "history:read", "{m}");
+    for (m, tool) in [
+        ("list", "history:read"),
+        ("read", "history:read"),
+        ("scan", "history:read"),
+        ("usage", "history:usage"),
+    ] {
+        assert_eq!(req(m).tool, tool, "{m}");
         assert_eq!(
             check_requires(req(m), none.limits(), none.runs_as())
                 .unwrap_err()

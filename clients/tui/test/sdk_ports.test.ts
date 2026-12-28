@@ -160,25 +160,26 @@ describe("thread calls go to the thread's own address", () => {
 })
 
 describe("connectSdk", () => {
-  const identity = async () => ({
+  const identity = async (gw: FakeGateway) => ({
     home: "",
     node: NODE,
     client: NODE.child("client", "tui-1"),
     name: "tui-1",
     endpoint: "mem:",
     signer: await signerFromSeed(newSeed()),
+    server: { node: NODE, key: gw.peer.publicKey },
   })
 
   test("connects with tuiAddressOf, so the real ports can be built", async () => {
     const gw = await FakeGateway.create(NODE)
-    const server = await connectSdk(await identity(), { dial: gw.dial })
+    const server = await connectSdk(await identity(gw), { dial: gw.dial })
     closers.push(() => server.close())
   })
 
   test("closes the client when the ports cannot be built", async () => {
     const gw = await FakeGateway.create(NODE)
     let closed = 0
-    const e = await connectSdk(await identity(), {
+    const e = await connectSdk(await identity(gw), {
       dial: gw.dial,
       ports: (c) => {
         const close = c.close.bind(c)
@@ -224,17 +225,20 @@ describe("commands", () => {
       runs.push(r)
       if (r.line.startsWith("/nope")) throw Object.assign(new Error("no such command"), { code: "h7/command_unknown" })
       if (r.line.startsWith("/bad")) throw Object.assign(new Error("usage"), { code: "h7/command_usage" })
-      return bin(cmd.RunReplySchema, { text: "0.6.0" })
+      if (r.line === "/quit") return bin(cmd.RunReplySchema, { action: cmd.Action.QUIT })
+      return bin(cmd.RunReplySchema, { text: "0.6.0", action: cmd.Action.SHOW })
     })
 
-    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true })
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true })
+    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
+    expect(await ports.runCommand({ cwd: "/w", name: "quit", args: "" })).toEqual({ handled: true, text: "", action: "quit" })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
     const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
     expect((bad as { code: string }).code).toBe("h7/command_usage")
     expect(runs.map((r) => [r.line, r.thread ?? null])).toEqual([
       ["/version", null],
       ["/log tail 5", T1],
+      ["/quit", null],
       ["/nope", null],
       ["/bad", null],
     ])
@@ -243,11 +247,25 @@ describe("commands", () => {
   })
 })
 
+describe("stop", () => {
+  test("stop is commands.stop, with if_idle only when asked", async () => {
+    const { gw, ports } = await world()
+    const asked: boolean[] = []
+    gw.handle("commands", "stop", (a) => {
+      asked.push(fromBinary(cmd.StopRequestSchema, a).ifIdle)
+      return bin(cmd.StopReplySchema, {})
+    })
+    await ports.stop()
+    await ports.stop(true)
+    expect(asked).toEqual([false, true])
+  })
+})
+
 describe("ports with no 0.6 service", () => {
-  test("stop, queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    for (const p of [ports.stop(), ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
+    for (const p of [ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
       const e = await p.then(
         () => undefined,
         (x) => x,

@@ -24,7 +24,7 @@ export { type Conn, type ConnInfo, memPair, queueConn } from "./wire/conn.js"
 export { DEFAULT_WIRE, type WireConfig, wireConfig } from "./wire/config.js"
 export { dialWs, wsUrl } from "./wire/ws.js"
 export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus, refusalText } from "./wire/dialer.js"
-export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
+export { CLIENT_FEATURES, clientHello, type ExpectedServer, type Peer } from "./wire/handshake.js"
 export { Capabilities } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
@@ -89,3 +89,5 @@ export {
 export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget, PICK_OPTIONS, pickTargetFor } from "./client/pick.js"
 // Prompts as Options, and answering them (client parity design section 3).
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
+// Plugin panels (spec 9.6): decoded Panel nodes, a form's own Options, and a button's command.
+export { type PanelElementView, type PanelItemView, panelFormOptions, panelOf, panels, type PanelTone, type PanelView, pressPanelButton } from "./client/panel.js"

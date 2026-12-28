@@ -97,14 +97,21 @@ fn an_upper_case_key_and_a_star_list_are_normalised() {
     assert!(adm.admit(&me, &Keypair::from_seed(KeyKind::Client, &[4; 32]).public()));
 }
 
-/// `*` leaves out logs:read: a default pairing (a paired device) cannot
-/// read server.log, and `*,logs:read` (the local owner's window) can.
+/// `*` leaves out the named-only tools: a default pairing (a paired
+/// device) cannot read server.log or stop the server, and
+/// `*,logs:read,server:stop` (the local owner's window) can.
 #[test]
-fn logs_read_needs_naming_beside_the_star() {
+fn named_only_tools_need_naming_beside_the_star() {
     let home = tempfile::tempdir().unwrap();
     let device = Pairing::new("phone", &key_hex(5), None, None).unwrap();
-    let owner = Pairing::new("tui-1", &key_hex(6), Some("*,logs:read,gateway:read"), None).unwrap();
-    assert_eq!(owner.tools, ["*", "logs:read"]);
+    let owner = Pairing::new(
+        "tui-1",
+        &key_hex(6),
+        Some("*,logs:read,gateway:read,server:stop"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(owner.tools, ["*", "logs:read", "server:stop"]);
     pair(home.path(), &device).unwrap();
     pair(home.path(), &owner).unwrap();
     let adm = ClientAdmission::load(&home.path().join(FILE)).unwrap();
@@ -117,8 +124,10 @@ fn logs_read_needs_naming_beside_the_star() {
             .clone()
     };
     assert!(!tools("phone").allows("logs:read"));
+    assert!(!tools("phone").allows("server:stop"));
     assert!(tools("phone").allows("commands:run"));
     assert!(tools("tui-1").allows("logs:read"));
+    assert!(tools("tui-1").allows("server:stop"));
     assert!(tools("tui-1").allows("commands:run"));
 }
 
@@ -186,4 +195,34 @@ fn the_command_line_parses() {
     assert!(p(&["pair", "tui-1", &key, "--colour", "red"]).is_err());
     assert!(p(&["unpair"]).is_err());
     assert!(p(&["unpair", "tui-1", "extra"]).is_err());
+}
+
+#[test]
+fn pairings_made_at_once_are_all_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..8).map(|n| format!("client-{n}")).collect();
+    std::thread::scope(|scope| {
+        for (n, name) in names.iter().enumerate() {
+            let home = home.path();
+            scope.spawn(move || {
+                let seed = u8::try_from(n + 1).unwrap();
+                let p = Pairing::new(name, &key_hex(seed), None, None).unwrap();
+                pair(home, &p).unwrap();
+            });
+        }
+    });
+    let text = std::fs::read_to_string(home.path().join(FILE)).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    let listed: Vec<&str> = table["client"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    for name in &names {
+        assert!(
+            listed.contains(&name.as_str()),
+            "{name} was lost: {listed:?}"
+        );
+    }
 }
