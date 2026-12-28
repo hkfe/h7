@@ -198,6 +198,108 @@ async fn worktrees_outside_a_repository_is_not_a_repo() {
     assert_eq!(err.code, "h7/git_not_repo");
 }
 
+/// A workspace that is a subfolder of another repository: the folder
+/// above the workspace is a repository with branch `outer`.
+fn outer_repo(env: &TestEnv) {
+    let outer = env.dir.path();
+    git_here(outer, &["init", "-q", "-b", "main"]);
+    git_here(outer, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git_here(outer, &["branch", "outer"]);
+}
+
+fn outer_branches(env: &TestEnv) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(env.dir.path())
+        .args(["branch", "--list", "outer"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[tokio::test]
+async fn status_does_not_see_a_repository_above_the_workspace() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = env.i1(&["git:read"]);
+    let r: g::StatusReply = call(
+        &Git,
+        &ctx,
+        "status",
+        g::StatusRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap();
+    assert!(r.status.is_none());
+}
+
+#[tokio::test]
+async fn worktrees_above_the_workspace_are_not_a_repo() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = env.i1(&["git:read"]);
+    let err = call::<g::WorktreesReply>(
+        &Git,
+        &ctx,
+        "worktrees",
+        g::WorktreesRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "h7/git_not_repo");
+}
+
+#[tokio::test]
+async fn delete_branch_leaves_a_repository_above_the_workspace_alone() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = env.i1(&["git:write"]);
+    let _ = call::<g::DeleteBranchReply>(
+        &Git,
+        &ctx,
+        "delete_branch",
+        g::DeleteBranchRequest {
+            folder: ".".into(),
+            branch: "outer".into(),
+            force: true,
+        },
+    )
+    .await;
+    assert!(outer_branches(&env).contains("outer"));
+}
+
+#[tokio::test]
+async fn a_repository_inside_the_workspace_is_still_found_from_a_subfolder() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    repo(&env, false);
+    std::fs::create_dir_all(env.root().join("sub")).unwrap();
+    let ctx = env.i1(&["git:read"]);
+    let r: g::StatusReply = call(
+        &Git,
+        &ctx,
+        "status",
+        g::StatusRequest {
+            folder: "sub".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status.unwrap().branch.as_deref(), Some("main"));
+}
+
 #[tokio::test]
 async fn watch_is_a_stream_and_fetch_reads_the_web() {
     let svc = Git;
