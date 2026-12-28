@@ -20,10 +20,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # One job (each check took a runner of its own for seconds of work):
+  # labels (same-repository pull requests only: a fork's token cannot
+  # write them), then two warnings that never fail it: the h7-agent
+  # co-author line on agent pull requests, and a title that is not
+  # `(area/sub): Summary`.
   hygiene:
     # Not on the core-0.6 to staging sync pull request unless labelled
     # `ci:sync`: core-0.6's own push runs test those commits.
-    if: github.event.pull_request.head.repo.full_name == github.repository && (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -35,41 +40,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Label
+        if: github.event.pull_request.head.repo.full_name == github.repository
         run: scripts/pr-label.sh "$PR"
-
-  # Warns (never fails) on agent PRs missing the h7-agent co-author line.
-  # A job of its own: it runs on fork PRs and when labelling fails.
-  co-author:
-    # Not on the core-0.6 to staging sync pull request unless labelled
-    # `ci:sync`: core-0.6's own push runs test those commits.
-    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PR: ${{ github.event.pull_request.number }}
-    steps:
-      - uses: actions/checkout@v4
+      # The warnings run even when labelling failed.
       - name: Co-author
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: python3 .github/scripts/coauthor_check.py "$PR"
-
-  # Warns (never fails) on a title that is not `(area/sub): Summary`.
-  # Reads only the event payload: no checkout, no token.
-  title:
-    # Not on the core-0.6 to staging sync pull request unless labelled
-    # `ci:sync`: core-0.6's own push runs test those commits.
-    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    env:
-      TITLE: ${{ github.event.pull_request.title }}
-    steps:
       - name: Title
+        if: ${{ !cancelled() }}
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
         run: |
           doc="docs/contributing/pr-titles.md"
           re_scoped='^\([a-z0-9][a-z0-9.-]*(/[a-z0-9._-]+)?\): [A-Z0-9]'
