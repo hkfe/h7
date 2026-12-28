@@ -164,7 +164,11 @@ fn a_workspace_grant_is_read_only_without_consent_and_renewed_at_half_life() {
     let proj: WorkspaceRef = PROJ.parse().unwrap();
     let life = Duration::from_secs(100);
     for write in [false, true] {
-        let grants = WorkspaceGrants::new(key.clone(), "you", Uses::default(), 3, life, write);
+        let consents = h7_plugins_host::workspaces::Consents {
+            write,
+            ..Default::default()
+        };
+        let grants = WorkspaceGrants::new(key.clone(), "you", Uses::default(), 3, life, consents);
         let Grant::Token(first) = grants.grant(&proj, 1_000).unwrap() else {
             panic!("no token")
         };

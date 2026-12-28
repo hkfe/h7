@@ -156,7 +156,7 @@ requires = { tool = "plugins:manage", isolation = "I1" }
 errors = ["h7/plugin_unknown"]
 
 [calls.read_only]
-doc = "Takes back an installed plugin's leave to change files in your workspaces (given at install) and restarts it: it reads them only. Installing it again asks again."
+doc = "Takes back what an installed plugin was let do at install (change files in your workspaces, run commands, fetch from git remotes and add worktrees) and restarts it: it reads your workspaces only. Installing it again asks again."
 args = { name = { n = 1, type = "string" } }
 returns = {}
 requires = { tool = "plugins:manage", isolation = "I1" }
