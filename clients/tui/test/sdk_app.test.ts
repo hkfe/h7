@@ -434,6 +434,16 @@ test("usage limits: the window keeps the account's limits as the thread's backen
   expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: 1_800_000, limited: true })
 })
 
+test("thread usage: the window reads the shown thread's context and cost from its Thread node", async () => {
+  w = await sdkWorld()
+  expect(w.app.threadUsage()?.costUsd).toBeUndefined()
+  w.gw.set(T1, "Thread", "context_tokens", 46_000n, T1)
+  w.gw.set(T1, "Thread", "context_window", 200_000n, T1)
+  w.gw.set(T1, "Thread", "cost_micro_usd", 380_000n, T1)
+  await waitFor(() => w!.app.threadUsage()?.costUsd === 0.38, "the cost")
+  expect(w.app.threadUsage()).toEqual({ contextTokens: 46_000, contextWindow: 200_000, costUsd: 0.38 })
+})
+
 test("limits waits: the window keeps what waits on the server's Limits nodes", async () => {
   w = await sdkWorld()
   w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 3n)

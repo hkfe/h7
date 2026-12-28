@@ -23,10 +23,21 @@ include!(concat!(env!("OUT_DIR"), "/services.rs"));
 pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
-/// official-tier plugins manage plugins, and tiers are parked; and
-/// `logs:read` (all of server.log) and `server:stop` (`h7 stop`) are only
-/// for the owner's own window.
-pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read", "server:stop"];
+/// official-tier plugins manage plugins, and tiers are parked; `logs:read`
+/// (all of server.log) and `server:stop` (`h7 stop`) are only for the
+/// owner's own window, and `debug:tap` (every client link's envelopes) for
+/// the owner's `h7 debug`; and the vault is the person's: a plugin neither
+/// lists its names (`secrets:read`) nor changes it (`secrets:write`). A
+/// plugin's own secret settings need neither: `Secrets:Get` is the
+/// runtime's, and the net service reads the value for the calling plugin.
+pub const NEVER_GRANTED: &[&str] = &[
+    "plugins:manage",
+    "logs:read",
+    "server:stop",
+    "debug:tap",
+    "secrets:read",
+    "secrets:write",
+];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
 /// schema service: declaring one grants no tool and is not refused, so

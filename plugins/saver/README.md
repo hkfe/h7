@@ -1,16 +1,12 @@
 # saver
 
-The screensaver: after five idle minutes, Conway's Game of Life fills the
-window in braille dots (each character is 2 by 4 cells), ember towards
-the middle, three generations a second. Every 120 generations it fades
-out and starts again from a new seed. A caption says how the threads are
-doing:
+The screensaver: Conway's Game of Life in a cell grid, two generations a
+second, brighter towards the middle. Every 120 generations it starts again
+from a new seed.
 
-```
-h7 · 3 threads · 1 running · 1 waiting · any key
-```
+It is a screen your client shows when you have been idle a while (the
+TUI: a few minutes), and any key goes back to the chat. Each client draws
+the cells in its own look.
 
-Any key goes back to the chat. With reduced motion it shows one still
-frame, and after half an hour of ticking it holds one.
-
-Turn it off with `plugins.disabled = ["saver"]` in `config.toml`.
+Turn it off with `/plugin`, or `plugins.disabled = ["saver"]` in
+`config.toml`.

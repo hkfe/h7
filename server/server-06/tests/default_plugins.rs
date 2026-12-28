@@ -15,7 +15,7 @@ use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
 use h7_services_api::pb::plugin::{ExportsReply, ExportsRequest};
 use h7_services_api::pb::plugins::{ListReply, ListRequest};
 use prost::Message;
-use support::paired_server;
+use support::paired_server_installing;
 
 /// The defaults H7 0.6 does not install yet, and why (the port inventory:
 /// scratchpad notes plugin-port/inventory.md; the gaps are owner items).
@@ -23,10 +23,6 @@ const HELD: &[(&str, &str)] = &[
     (
         "agents",
         "the threads list, plan and agent cards are the clients' own on 0.6",
-    ),
-    (
-        "approvals",
-        "the thread approval gate does not read approval rules yet",
     ),
     (
         "autotitle",
@@ -58,20 +54,17 @@ const HELD: &[(&str, &str)] = &[
         "models",
         "model, effort and mode are catalog Options on 0.6",
     ),
-    ("motion", "animation timings are client-local on 0.6"),
+    (
+        "motion",
+        "plugin UI has no animation presets: motion is the clients' own on 0.6",
+    ),
     ("notifications", "not ported yet"),
-    ("saver", "a full-window screen is client-local on 0.6"),
     ("status", "the status line is the clients' own on 0.6"),
-    ("themes", "palettes are client-local on 0.6"),
     (
         "thinking",
         "needs transcript decorations, thread events and helper completions",
     ),
     ("usage", "not ported yet"),
-    (
-        "working",
-        "its 0.5 code calls UI:SetWorkingWords; the 0.6 port is #1684",
-    ),
     ("worktrees", "needs a workspace for plugins"),
 ];
 
@@ -119,7 +112,7 @@ fn ok(reply: &Reply, what: &str) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_home_installs_and_starts_every_default_that_is_not_held() {
-    let (home, server, client) = paired_server(17).await;
+    let (home, server, client) = paired_server_installing(17, None, EMBEDDED).await;
     let wanted: Vec<&str> = EMBEDDED
         .iter()
         .map(|d| d.name)

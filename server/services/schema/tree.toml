@@ -77,6 +77,12 @@ tier = { n = 9, type = "string?", visibility = "replicated" }
 model = { n = 10, type = "string?", visibility = "replicated" }
 # Unset means not pinned (thread.pinned).
 pinned = { n = 11, type = "bool?", visibility = "replicated" }
+# How full the context was after the last turn, of how many tokens, and
+# what the thread has cost so far (each turn's cost_usd summed, in
+# millionths of a dollar). Unset until a turn reported them.
+context_tokens = { n = 12, type = "u64?", visibility = "replicated" }
+context_window = { n = 13, type = "u64?", visibility = "replicated" }
+cost_micro_usd = { n = 14, type = "u64?", visibility = "replicated", coalesce = true }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."

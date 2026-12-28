@@ -18,6 +18,7 @@ import type {
   ViewEventKind,
   ViewEventResult,
 } from "../../model"
+import type { BackendState } from "../port"
 
 /** Live output that is not logged (the thread service's unreliable `delta` remote). */
 export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }
@@ -37,6 +38,8 @@ export type CommandRan = CommandRunResult & { text?: string; action?: "show" | "
 
 export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
+  /** backends.list: every backend, whether it is on, and how to turn it on. */
+  backends(): Promise<BackendState[]>
   open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
