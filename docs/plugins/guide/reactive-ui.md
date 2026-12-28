@@ -41,7 +41,7 @@ Every reactive object lives on a `Scope`, and is cleaned up with it.
 | --- | --- |
 | `screen` | the whole window: in the plugin UI list, now over the chat (`Show = "now"`), or when the person is idle (`Show = "idle"`) |
 | `sidebar` | a section of the side area, ordered by `Order` |
-| `status` | a short segment of the status line |
+| `status` | a short segment of the status line; with `Target` (a thread, `h7://...`) only while that thread is on screen |
 | `toast` | a short note the client hides after a few seconds |
 | `decoration` | under a transcript entry: `Target` (the thread, `h7://...`) and `At` (the entry's seq) are needed |
 | `card` | a card in a thread after entry `At`, or at the end; `Target` is needed |

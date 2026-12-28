@@ -235,7 +235,7 @@
 "slot:decoration" = "gap: plugin UI renderer (spec 9.6), Bressie builds it"
 "slot:screen" = "gap: plugin UI renderer (spec 9.6), Bressie builds it"
 "slot:sidebar" = "gap: plugin UI renderer (spec 9.6), Bressie builds it"
-"slot:status" = "gap: plugin UI renderer (spec 9.6), Bressie builds it"
+"slot:status" = "gap: plugin UI renderer (spec 9.6), Bressie builds it; a status mount with a target shows only while that thread is on screen"
 "slot:toast" = "gap: plugin UI renderer (spec 9.6), Bressie builds it"
 "ui:badge" = "gap: plugin UI renderer (spec 9.6), Bressie builds it"
 "ui:button" = "gap: plugin UI renderer (spec 9.6), Bressie builds it"
