@@ -127,6 +127,24 @@ impl Consents {
         self.write || self.exec || self.git
     }
 
+    /// Whether the person gave `leave`.
+    pub fn has(self, leave: Leave) -> bool {
+        match leave {
+            Leave::Exec => self.exec,
+            Leave::Git => self.git,
+        }
+    }
+
+    /// These and `leave`, with write: its calls write in the workspace.
+    pub fn with(mut self, leave: Leave) -> Consents {
+        match leave {
+            Leave::Exec => self.exec = true,
+            Leave::Git => self.git = true,
+        }
+        self.write = true;
+        self
+    }
+
     /// The consent tools a workspace grant names.
     fn tools(self) -> impl Iterator<Item = &'static str> {
         [
@@ -136,6 +154,69 @@ impl Consents {
         .into_iter()
         .filter_map(|(on, tool)| on.then_some(tool))
     }
+}
+
+/// A consent a call whose schema is I0 needs (owner decisions, 28 Dec): an
+/// installed plugin is asked at install, a default plugin the first time
+/// it makes the call (`first_use`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Leave {
+    /// `exec.run` (`consent:exec`).
+    Exec,
+    /// `git.fetch` and `git.add_worktree` (`consent:git`).
+    Git,
+}
+
+impl Leave {
+    /// The consent `service.method` needs, if any.
+    pub fn of_call(service: &str, method: &str) -> Option<Leave> {
+        match h7_services_host::consent_tool(service, method)? {
+            h7_identity::CONSENT_EXEC => Some(Leave::Exec),
+            h7_identity::CONSENT_GIT => Some(Leave::Git),
+            _ => None,
+        }
+    }
+
+    /// What the person is told, as the install prompt says it.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Leave::Exec => "It may run commands on your machine.",
+            Leave::Git => "It may fetch from git remotes and add worktrees.",
+        }
+    }
+}
+
+/// Which consents a default plugin may still be asked for the first time
+/// it needs them: neither given nor refused in the lock (a refusal holds
+/// until the plugin is reset).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AskFirst {
+    pub exec: bool,
+    pub git: bool,
+}
+
+impl AskFirst {
+    pub fn may(self, leave: Leave) -> bool {
+        match leave {
+            Leave::Exec => self.exec,
+            Leave::Git => self.git,
+        }
+    }
+
+    pub fn without(mut self, leave: Leave) -> AskFirst {
+        match leave {
+            Leave::Exec => self.exec = false,
+            Leave::Git => self.git = false,
+        }
+        self
+    }
+}
+
+/// What the lock says a plugin may do, and may still be asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Leaves {
+    pub consents: Consents,
+    pub ask_first: AskFirst,
 }
 
 /// The folder or file `request` (an encoded `<Call>Request`) names, for a
@@ -197,7 +278,7 @@ pub struct WorkspaceGrants {
     uses: Uses,
     plugin_agents: u32,
     lifetime: Duration,
-    consents: Consents,
+    consents: Mutex<Consents>,
     minted: Mutex<HashMap<WorkspaceRef, (Grant, u64)>>,
 }
 
@@ -218,14 +299,27 @@ impl WorkspaceGrants {
             uses,
             plugin_agents,
             lifetime,
-            consents,
+            consents: Mutex::new(consents),
             minted: Mutex::default(),
         }
     }
 
     /// What the person let the plugin do.
     pub fn consents(&self) -> Consents {
-        self.consents
+        *self.consents.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The person gave `leave` (asked the first time it was needed): the
+    /// grants minted from now on name it.
+    pub fn allow(&self, leave: Leave) {
+        {
+            let mut c = self.consents.lock().unwrap_or_else(PoisonError::into_inner);
+            *c = c.with(leave);
+        }
+        self.minted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// The grant for calls into `handle` at `now_secs`: the plugin's own
@@ -238,6 +332,7 @@ impl WorkspaceGrants {
         {
             return Ok(grant.clone());
         }
+        let consents = self.consents();
         let mut l = limits(
             &self.owner,
             &self.uses,
@@ -248,10 +343,10 @@ impl WorkspaceGrants {
         l.workspace = Some(WorkspaceScope {
             handle: handle.clone(),
             subdir: Vec::new(),
-            read_only: !self.consents.write,
+            read_only: !consents.write,
         });
         if let Tools::Only(tools) = &mut l.tools {
-            tools.extend(self.consents.tools().map(str::to_string));
+            tools.extend(consents.tools().map(str::to_string));
         }
         let token = mint(&self.key, &l)?;
         let grant = Grant::Token(Bytes::from(token.into_bytes()));

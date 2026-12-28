@@ -12,6 +12,7 @@ mod support;
 mod actor;
 mod catalog;
 mod derive;
+mod first_use;
 mod grant;
 mod host;
 mod install;
