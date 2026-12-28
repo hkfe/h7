@@ -9,7 +9,9 @@ use h7_kernel::notice::Notice;
 use h7_kernel::{Body, Envelope, Kind, Letter, Presence};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugin::{CommandRequest, InvokeReply, InvokeRequest};
-use h7_services_api::pb::plugins::{ListReply, StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{
+    ListReply, PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent,
+};
 use prost::Message;
 use support::{Check, addr, start, start_with, until};
 
@@ -473,4 +475,51 @@ async fn a_stream_open_to_a_plugin_is_refused() {
         seen.lock().unwrap().contains(&Kind::Reply).then_some(())
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panel_the_plugin_sets_lands_in_its_own_log_after_started() {
+    let fx = start(&["panel"]);
+    fx.kernel.ensure(&addr("panel")).await.unwrap();
+    let set = until("plugins.panel_set", || {
+        fx.store.last(&addr("panel"), "plugins.panel_set")
+    })
+    .await;
+    let set = PanelSetEvent::decode(set.as_slice()).unwrap();
+    assert_eq!(
+        (set.name.as_str(), set.id.as_str(), set.title.as_str()),
+        ("panel", "status", "Sync")
+    );
+    let ids: Vec<&str> = set.elements.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["state", "now"]);
+    let kinds = fx.store.kinds(&addr("panel"));
+    let at = |k: &str| kinds.iter().position(|x| x == k).unwrap();
+    assert!(at("plugins.started") < at("plugins.panel_set"), "{kinds:?}");
+    assert!(
+        fx.store
+            .taints(&addr("panel"))
+            .iter()
+            .all(|t| *t == h7_kernel::taint::PLUGIN),
+        "spec 8: plugin entries carry the taint"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panel_the_plugin_removes_lands_as_panel_removed() {
+    let fx = start(&["panel"]);
+    fx.kernel.ensure(&addr("panel")).await.unwrap();
+    until("plugins.panel_set", || {
+        fx.store.last(&addr("panel"), "plugins.panel_set")
+    })
+    .await;
+    fx.kernel
+        .router()
+        .send(command("panel", "hide", ""))
+        .unwrap();
+    let gone = until("plugins.panel_removed", || {
+        fx.store.last(&addr("panel"), "plugins.panel_removed")
+    })
+    .await;
+    let gone = PanelRemovedEvent::decode(gone.as_slice()).unwrap();
+    assert_eq!((gone.name.as_str(), gone.id.as_str()), ("panel", "status"));
 }
