@@ -419,8 +419,8 @@ the page cannot draw or press (`src-tauri/src/wire/lasting.rs`), as on 0.5:
 an `always:folder` or `always:global` answer to a prompt (`always:session`
 keeps the rule for the thread only, and passes), a folder trusted, a
 plugin's install, an approval with an edited input, a mode that asks less
-(`acceptEdits`, `auto`), and the first words to a thread whose log says it
-runs without approvals (asked once, until its mode changes or the app
+(`acceptEdits`, `auto`), and the first words to a thread that its log or the
+tree says runs without approvals (asked once, until its mode changes or the app
 closes). The core acks the call at once and holds it; after a yes it is
 checked again and goes on, after a no the page hears why. The dialogs are
 the 0.5 links' own: one at a time, and fewer after each no.

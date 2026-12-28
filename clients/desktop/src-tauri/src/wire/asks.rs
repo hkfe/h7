@@ -10,7 +10,7 @@
 //! another comes up only when the one in front goes, and its second starts
 //! then. Whether it is still open is the server's to say.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::dialogs::GUARD;
@@ -35,11 +35,12 @@ const CLOSED: &str = "thread.closed";
 
 /// The state tree's node types read here (tree.toml), and the number of
 /// the property each is read for: a prompt's `question`, a thread's
-/// `title`. `Value.text` is 5.
+/// `title` and `mode`. `Value.text` is 5.
 const PROMPT: &str = "Prompt";
 const THREAD: &str = "Thread";
 const QUESTION: u64 = 1;
 const TITLE: u64 = 1;
+const MODE: u64 = 18;
 
 /// The mode that asks for nothing.
 const NO_APPROVALS: &str = "bypasspermissions";
@@ -57,6 +58,10 @@ pub struct Asks {
     prompts: HashMap<String, Prompt>,
     /// Each thread's title, by its address.
     titles: HashMap<String, String>,
+    /// The threads the tree says run without approvals, by address: also
+    /// one whose log this window does not follow, or that another client
+    /// moved to another backend.
+    unasked: HashSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -157,7 +162,7 @@ impl Asks {
         };
         for (field, value) in event {
             match (field, value) {
-                (2, Value::Bytes(tree)) => self.tree(tree, now),
+                (2, Value::Bytes(tree)) => left.extend(self.tree(tree, now)),
                 (4, Value::Bytes(log)) => left.extend(self.log(log, now)),
                 _ => {}
             }
@@ -174,13 +179,11 @@ impl Asks {
         if self.threads.len() >= MOST && !self.threads.contains_key(address) {
             self.threads.retain(|_, t| !t.open.is_empty());
         }
+        let was = self.without_approvals(address);
         let thread = self.threads.entry(address.to_owned()).or_default();
         // Taken first: an ask in front before a log sent again from #1 is
         // not new when it is in front again.
-        let (before, was) = (
-            thread.front().map(str::to_owned),
-            thread.without_approvals(),
-        );
+        let before = thread.front().map(str::to_owned);
         // From #1 again: what is open is told again.
         if pb::uint_at(batch, 4).unwrap_or_default() != 0 {
             thread.open.clear();
@@ -195,15 +198,17 @@ impl Asks {
         }
         thread.note_front(before.as_deref(), now);
         thread.bound();
-        (was && !thread.without_approvals()).then(|| address.to_owned())
+        (was && !self.without_approvals(address)).then(|| address.to_owned())
     }
 
     /// A `TreeBatch`: deltas = 4, each a `Delta` with set = 1 (`PropDelta`:
     /// node = 1, node_type = 2, prop = 3, value = 4) or removed = 2
-    /// (`Removed`: node = 1, node_type = 2).
-    fn tree(&mut self, batch: &[u8], now: Instant) {
+    /// (`Removed`: node = 1, node_type = 2). The threads that have left the
+    /// mode without approvals.
+    fn tree(&mut self, batch: &[u8], now: Instant) -> Vec<String> {
+        let mut left = Vec::new();
         let Ok(fields) = pb::fields(batch) else {
-            return;
+            return left;
         };
         for (field, value) in fields {
             let (4, Value::Bytes(delta)) = (field, value) else {
@@ -236,16 +241,25 @@ impl Asks {
                         }
                         self.titles.insert(address.to_owned(), text());
                     }
+                    (1, THREAD) if prop == MODE => {
+                        if text().eq_ignore_ascii_case(NO_APPROVALS) {
+                            self.unasked.insert(address.to_owned());
+                        } else if self.unasked.remove(address) && !self.without_approvals(address) {
+                            left.push(address.to_owned());
+                        }
+                    }
                     (2, PROMPT) => {
                         self.prompts.remove(address);
                     }
                     (2, THREAD) => {
                         self.titles.remove(address);
+                        self.unasked.remove(address);
                     }
                     _ => {}
                 }
             }
         }
+        left
     }
 
     fn prompt(&mut self, address: &str, now: Instant) -> &mut Prompt {
@@ -284,11 +298,11 @@ impl Asks {
         }
     }
 
-    /// Whether `thread` runs without approvals, as its log says.
+    /// Whether `thread` runs without approvals, as its log or the tree says.
+    /// The two come apart for a moment: either is enough to ask the user.
     pub fn without_approvals(&self, thread: &str) -> bool {
-        self.threads
-            .get(thread)
-            .is_some_and(Thread::without_approvals)
+        self.unasked.contains(thread)
+            || (self.threads.get(thread)).is_some_and(Thread::without_approvals)
     }
 
     /// What a dialog calls `thread`: its title, else its address, and its
@@ -376,6 +390,22 @@ pub(crate) mod tests {
         put_bytes(&mut node, 2, node_type.as_bytes());
         let mut delta = Vec::new();
         put_bytes(&mut delta, change, &node);
+        let mut batch = Vec::new();
+        put_bytes(&mut batch, 4, &delta);
+        item(2, &batch)
+    }
+
+    /// A `TreeBatch` that sets text property `prop` of a node.
+    pub fn tree_text(address: &str, node_type: &str, prop: u64, text: &str) -> Vec<u8> {
+        let mut value = Vec::new();
+        put_bytes(&mut value, 5, text.as_bytes());
+        let mut node = Vec::new();
+        put_bytes(&mut node, 1, address.as_bytes());
+        put_bytes(&mut node, 2, node_type.as_bytes());
+        put_uint(&mut node, 3, prop);
+        put_bytes(&mut node, 4, &value);
+        let mut delta = Vec::new();
+        put_bytes(&mut delta, 1, &node);
         let mut batch = Vec::new();
         put_bytes(&mut batch, 4, &delta);
         item(2, &batch)
@@ -469,6 +499,27 @@ pub(crate) mod tests {
         let thread = "h7://ann/box/thread/7";
         hear(&mut asks, &tree(1, thread, "Thread"), t0);
         assert_eq!(asks.prompt_open(thread, t0 + LATER).map(|_| ()), Err(GONE));
+    }
+
+    #[test]
+    fn a_thread_without_approvals_is_known_from_the_tree_too() {
+        let (mut asks, t0) = (Asks::default(), Instant::now());
+        let mode = |to: &str| tree_text(THREAD, "Thread", MODE, to);
+        let told = |asks: &mut Asks, bytes: &[u8]| asks.heard(&envelope(bytes).unwrap(), t0);
+        // Its log was never followed here.
+        assert!(told(&mut asks, &mode("bypassPermissions")).is_empty());
+        assert!(asks.without_approvals(THREAD));
+        assert_eq!(told(&mut asks, &mode("default")), vec![THREAD.to_owned()]);
+        assert!(!asks.without_approvals(THREAD));
+        // Either is enough, and it has left the mode once both say so.
+        let created = [(4, "/w"), (10, "bypassPermissions")];
+        hear(&mut asks, &entry(THREAD, "thread.created", &created), t0);
+        hear(&mut asks, &mode("bypassPermissions"), t0);
+        assert!(told(&mut asks, &mode("default")).is_empty());
+        assert!(asks.without_approvals(THREAD));
+        let changed = entry(THREAD, "thread.mode_changed", &[(1, "default")]);
+        assert_eq!(told(&mut asks, &changed), vec![THREAD.to_owned()]);
+        assert!(!asks.without_approvals(THREAD));
     }
 
     #[test]
