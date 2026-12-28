@@ -151,6 +151,24 @@ describe("thread calls go to the thread's own address", () => {
     expect(lists).toBe(1)
   })
 
+  test("the backends say which are on, and a new thread starts on the first that is", async () => {
+    const { gw, ports } = await world()
+    const off = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
+    let created = ""
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [off, { id: "claude", name: "Claude Code", enabled: true, experimental: false }, { id: "old", name: "Old" }] }))
+    gw.handle("threads", "create", (a) => ((created = fromBinary(ths.CreateRequestSchema, a).backend), bin(ths.CreateReplySchema, { thread: T1 })))
+    expect(await ports.backends()).toEqual([off, { id: "claude", name: "Claude Code", enabled: true, experimental: false }, { id: "old", name: "Old" }])
+    await ports.open({ cwd: "/a" })
+    expect(created).toBe("claude")
+  })
+
+  test("with every backend off, a new thread is refused", async () => {
+    const { gw, ports } = await world()
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [{ id: "codex", name: "Codex", enabled: false }] }))
+    const e = await ports.open({ cwd: "/a" }).catch((x: ServerError) => x)
+    expect((e as ServerError).code).toBe("unavailable")
+  })
+
   test("a client built without tuiAddressOf fails at construction, not on the first thread call", async () => {
     const gw = await FakeGateway.create(NODE)
     const client = await H7Client.connect({ endpoint: "mem:", client: NODE.child("client", "tui-1"), signer: await signerFromSeed(newSeed()), dial: gw.dial })

@@ -28,7 +28,7 @@ import {
 
 import type { Agent, Event, SessionInfo, SessionResult } from "../../model"
 import { entrySeqs } from "../../view/transcript"
-import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
+import type { Attached, BackendState, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
 import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
@@ -261,6 +261,10 @@ export class SdkServer implements LinkedServer {
 
   sendUiEvent(mount: MountView, event: UiEvent): Promise<boolean> {
     return sendUiEvent(this.client, mount, event, this.shown)
+  }
+
+  backends(): Promise<BackendState[]> {
+    return this.ports.backends()
   }
 
   onLimits(handler: (waits: number) => void): void {

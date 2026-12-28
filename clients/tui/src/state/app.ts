@@ -22,6 +22,7 @@ import {
   type UiSlot,
 } from "@h7/client"
 import type {
+  BackendState,
   CatalogCommand,
   CatalogPick,
   ChipsMessage,
@@ -218,7 +219,8 @@ const asked = new WeakMap<Card, string>()
 const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
 
 /** A choice the catalog offers for the thread: a model, or one of its options (`state/options`). */
-export type OptionPick = { kind: "option"; option: OptionPicker }
+/** `off`: for the model picker, the backends that are off, each with how to turn it on (backends.list). */
+export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendState[] }
 /**
  * A question the server asks with choices (a 0.6 Prompt node): its choices
  * in an SDK ChoiceList, each valued by its place. Enter answers it once the
@@ -2576,7 +2578,20 @@ export class App {
     const target = thread === undefined ? undefined : pickTargetFor(action, thread)
     if (!catalog || !target) return
     const picker = OptionPicker.open(catalog, target)
-    if (picker) this.showPicker({ kind: "option", option: picker })
+    if (!picker) return
+    const state: OptionPick = { kind: "option", option: picker }
+    this.showPicker(state)
+    // Under the models, the backends that are off, dimmed, with how to turn each on (0.5 showed them so).
+    if (target.kind === "model")
+      this.server
+        .backends?.()
+        .then((all) => {
+          const off = all.filter((b) => b.enabled === false)
+          if (off.length === 0 || this.picker !== state) return
+          state.off = off
+          this.changed()
+        })
+        .catch(() => {})
   }
 
   /** The settings form over the catalog's settings, the whole window, until it closes. */
