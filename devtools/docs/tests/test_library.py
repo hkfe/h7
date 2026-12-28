@@ -16,7 +16,7 @@ DOCS = Path(__file__).resolve().parents[1]
 ROOT = DOCS.parents[1]
 sys.path.insert(0, str(DOCS))
 
-from h7docs import library  # noqa: E402
+from h7docs import chrome, library  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
 
@@ -138,7 +138,7 @@ class LibraryTest(unittest.TestCase):
         self.build()
         page = self.f.page("index.html")
         self.assertIn('data-search="ghpr your pull requests in a panel github review"', page)
-        self.assertIn('<script src="/plugins.js" defer></script>', page)
+        self.assertIn(f'<script src="{chrome.asset("/plugins.js")}" defer></script>', page)
         self.assertIn('id="q"', page)
 
     def test_categories_get_pages_and_plugins_without_one_are_other(self):
@@ -162,7 +162,7 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("<strong>net</strong>: connects to the internet; only these hosts: <code>api.github.com</code>", page)
         self.assertIn("(reads your PRs)", page)
         self.assertIn("<strong>exec</strong>: runs programs on your computer; only these programs: <code>gh</code>", page)
-        self.assertIn("<strong>sessions</strong>: sees your Claude sessions; reads them", page)
+        self.assertIn("<strong>sessions</strong>: works with your threads; reads them", page)
         self.assertIn("<strong>ui</strong>: shows its own text in H7", page)
         self.assertIn('<img src="/plugins/ghpr/assets/panel.png"', page)
         self.assertTrue((self.f.out / "ghpr" / "assets" / "panel.png").is_file())
@@ -176,6 +176,27 @@ class LibraryTest(unittest.TestCase):
         self.assertLess(page.index("<code>1.1.0</code>"), page.index("<code>1.0.0</code>"))
         self.assertIn("Yanked: broke the panel", page)
         self.assertIn("<strong>panel</strong>", page)
+
+    def test_pages_have_the_sites_header_and_footer(self):
+        self.build()
+        for rel in ("index.html", "ghpr.html", "category/git.html"):
+            page = self.f.page(rel)
+            self.assertIn(chrome.header(), page)
+            self.assertIn('<footer class="site-footer">', page)
+            self.assertIn(f'href="{chrome.asset("/style.css")}"', page)
+            self.assertIn(f'href="{chrome.asset("/docs.css")}"', page)
+            self.assertIn('<main id="content"', page)
+            self.assertEqual(page.count("<h1>"), 1)
+            self.assertEqual(page.count('class="skip"'), 1)
+            self.assertNotRegex(page, r'class="(?:window|titlebar)')
+
+    def test_every_service_and_scope_has_plain_words(self):
+        for path in sorted((ROOT / "apis").glob("*/service.toml")):
+            text = path.read_text(encoding="utf-8")
+            key = re.search(r'^key = "([^"]+)"', text, re.M).group(1)
+            self.assertIn(key, library.SERVICES)
+            for scope in re.findall(r"^\[scopes\.([a-z]+)\]", text, re.M):
+                self.assertIn((key, scope), library.SCOPES)
 
     def test_a_default_plugin_says_it_ships_with_h7(self):
         self.build()
@@ -343,10 +364,11 @@ class LibraryTest(unittest.TestCase):
     def test_the_built_pages_pass_the_link_check(self):
         site = self.f.root / "site"
         (site / "docs" / "guide").mkdir(parents=True)
-        for name in ("style.css", "docs.css", "favicon.svg", "plugins.js"):
+        (site / "img").mkdir()
+        for name in ("style.css", "docs.css", "favicon.svg", "docs.js", "plugins.js", "img/h7-mark.svg", "img/apple-touch-icon.png"):
             shutil.copyfile(ROOT / "site" / name, site / name)
         # The pages the library links to outside itself.
-        for rel in ("index.html", "docs/index.html", "docs/guide/plugins.html"):
+        for rel in ("index.html", "docs/index.html"):
             (site / rel).write_text("x", encoding="utf-8")
         self.build()
         # Through stdin, so a checkout with CRLF line ends runs it too.

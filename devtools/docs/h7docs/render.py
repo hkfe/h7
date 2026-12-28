@@ -17,7 +17,7 @@ import struct
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import chrome, markdown, reference
+from . import chrome, markdown
 from .model import DocsError, Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
@@ -26,7 +26,6 @@ ROOT = Path(__file__).resolve().parents[3]
 #: A section's line on the docs index.
 INTROS = {
     "guide": "Install H7, start a chat, learn the keys, configure it.",
-    "api": "For people writing plugins: what a plugin can do, how it declares itself, and every call it can make.",
     "plugins": "For plugin authors: build, test and publish a plugin.",
     "directory": "The plugins in H7's library, and where to install them.",
 }
@@ -141,11 +140,6 @@ def page_body(page: Page, by_source: Dict[Path, Page], assets: Optional[Dict[str
         ]
         return markdown.unique_table_names(page.body)
     link = link_for(page, by_source)
-    if page.section == "api" and page.slug == "reference":
-        found = reference.render(page.body, link)
-        if found is not None:
-            body, page.headings = found
-            return f'<div class="ref">{body}</div>'
     body, headings = markdown.render(page.body, link, image_for(page, {} if assets is None else assets))
     page.headings = headings
     return body
@@ -164,7 +158,7 @@ def nav(sections: List[Section], current: Optional[Page]) -> str:
     ]
     for section in sections:
         pages = section.pages
-        here_section = current is not None and current.section == section.key
+        here_section = current is not None and any(p.url == current.url for p in section.pages)
         if section.key == "plugins" and not here_section:
             pages = pages[:1]  # the overview; the guides only once you are in it
         parts.append(f'<h2 class="side-sec">{esc(section.title)}</h2><ul>')
@@ -268,7 +262,6 @@ def document(
     column: its frames take that room, and its contents fold above the text
     at every width (docs.css), so no frame passes over them."""
     desc = esc(plain(description) or "H7's documentation: install, use, configure and extend H7.")
-    here = "install" if current is not None and current.url == "/docs/guide/install" else "docs"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -277,7 +270,7 @@ def document(
 <title>{esc(title)}</title>
 <meta name="description" content="{desc}">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0c0c0c">
+<meta name="theme-color" content="#ff8f40">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="stylesheet" href="{chrome.asset('/style.css')}">
@@ -285,7 +278,7 @@ def document(
 {head_links(sections, current)}<script src="{chrome.asset('/docs.js')}" defer></script>
 </head>
 <body class="docs">
-{chrome.header(here)}
+{chrome.header("docs")}
 <div class="docs-layout{' framed' if framed else ''}">
 <main id="content" class="docs-main">
 <p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
@@ -326,10 +319,10 @@ def render_index(sections: List[Section], version: str) -> str:
         f'<p class="label">H7 docs · v{esc(version)}</p>',
         "<h1>Documentation</h1>",
         '<p class="lede">How to install H7, use it day to day, configure it, and write plugins for it. '
-        "H7 is a full-screen terminal app for Claude Code: it runs the real <code>claude</code> CLI underneath.</p>",
+        "H7 changes often; these pages follow the newest code, and say so when something is not in a release yet.</p>",
         "</header>",
-        '<div class="start"><p>New here? <a href="/docs/guide/install">Install H7</a>, then '
-        '<a href="/docs/guide/first-thread">start your first thread</a>.</p></div>',
+        '<div class="start"><a class="button primary" href="/docs/guide/install">Install H7</a>'
+        '<a href="/docs/guide/first-thread">Start your first thread</a></div>',
     ]
     for section in sections:
         parts.append(f'<section class="index-sec" aria-labelledby="{esc(section.key)}">')

@@ -101,9 +101,9 @@ class AuthoringTest(unittest.TestCase):
         parts = authoring.parse_gallery("# Gallery\n\n## Text\nmain\n")
         self.assertEqual(parts, [("Text", "main")])
 
-    def test_no_reference_section_without_generated_pages(self):
+    def test_no_reference_without_generated_pages(self):
         f = self.fixture()
-        self.assertIsNone(authoring.load_reference(f.root))
+        self.assertEqual(authoring.load_reference(f.root), [])
 
     def test_reference_pages_follow_the_apis_order(self):
         f = self.fixture()
@@ -111,14 +111,14 @@ class AuthoringTest(unittest.TestCase):
         f.write("docs/plugins/api/git.md", "# Git\n\nReads git.\n\n## Methods\n")
         f.write("docs/plugins/api/ui.md", "# UI\n\nDraws.\n")
         f.write("docs/plugins/api/sessions.md", "---\ntitle: Sessions\ndescription: Threads.\n---\nbody\n")
-        section = authoring.load_reference(f.root)
-        self.assertEqual([p.slug for p in section.pages], ["index", "ui", "sessions", "git"])
-        git = section.pages[3]
+        pages = authoring.load_reference(f.root)
+        self.assertEqual([p.slug for p in pages], ["index", "ui", "sessions", "git"])
+        git = pages[3]
         self.assertEqual((git.title, git.url), ("Git", "/docs/plugins/api/git"))
         # The H1 is the page's title, not a second heading in its body.
         self.assertNotIn("# Git", git.body)
         self.assertEqual(git.repo_path, "docs/plugins/api/git.md")
-        self.assertIn('href="/docs/plugins/api/git"', section.pages[0].body)
+        self.assertIn('href="/docs/plugins/api/git"', pages[0].body)
 
     def apigen_root(self, api):
         """A repo whose docs/plugins/api is apigen's output in `api`."""
@@ -128,24 +128,24 @@ class AuthoringTest(unittest.TestCase):
         return f.root
 
     def check_apigen_pages(self, root):
-        section = authoring.load_reference(root)
-        slugs = [p.slug for p in section.pages]
+        pages = authoring.load_reference(root)
+        slugs = [p.slug for p in pages]
         # apigen's index.md is the section index, not a second page there.
         self.assertEqual(slugs.count("index"), 1)
-        index = section.pages[0]
+        index = pages[0]
         self.assertEqual((index.slug, index.title, index.url), ("index", "Plugin API reference", "/docs/plugins/api"))
-        ui = next(p for p in section.pages if p.slug == "ui")
+        ui = next(p for p in pages if p.slug == "ui")
         self.assertEqual(ui.title, "UI")
         # apigen's pages are not edited by hand: "edit this page" opens apis/.
         self.assertEqual(ui.repo_path, "apis/ui/")
         self.assertEqual(index.repo_path, "apis/")
         self.assertIsNone(re.search(r"^# UI$", ui.body, re.M))
-        for page in section.pages:
+        for page in pages:
             self.assertNotIn("@generated", page.body)
         # The site builds with them (one page per URL), and the index's links resolve.
         out = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, out)
-        sections = [authoring.load_authoring(root), section]
+        sections = [authoring.load_authoring(root)]
         model.check_unique_urls(sections)
         written = {p.relative_to(out).as_posix(): p for p in render.write_site(out, sections, "9.9.9")}
         index_html = written["plugins/api/index.html"].read_text(encoding="utf-8")
@@ -197,6 +197,17 @@ class RepoTest(unittest.TestCase):
             self.assertTrue((self.out / rel).is_file(), rel)
         # No page per plugin: the library has them (plugins.py).
         self.assertFalse((self.out / "plugins" / "git.html").exists())
+
+    def test_plugin_docs_are_one_section(self):
+        self.assertEqual([s.key for s in self.sections], ["guide", "plugins", "directory"])
+        slugs = [p.url.replace("/docs/plugins", "") for p in self.sections[1].pages]
+        guides = [f"/{g}" for g in GUIDES]
+        self.assertEqual(slugs[: len(GUIDES) + 5], ["", *guides, "/components", "/manifest", "/core-and-plugins", "/api"])
+        self.assertTrue(all(s.startswith("/api/") for s in slugs[len(GUIDES) + 5 :]))
+
+    def test_the_site_pages_are_reserved_plugin_names(self):
+        for name in ("manifest", "core-and-plugins"):
+            self.assertIn(name, authoring.reserved_names(ROOT))
 
     def test_the_directory_moved_off_the_overview(self):
         overview = self.page("plugins/index.html")

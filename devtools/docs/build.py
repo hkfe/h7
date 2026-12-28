@@ -4,10 +4,10 @@ standard library only (Vercel's build image runs it).
 
     python3 devtools/docs/build.py [--out site/docs] [--root REPO]
 
-Reads the guide (docs/guide/*.md), the v1 plugin API (docs/plugins/*.md),
-the plugin author docs (docs/plugins/guide, docs/plugins/api and the TUI's
-components gallery: h7docs/authoring.py) and the plugin registry
-(plugin-registry/index.json and each plugins/<name>/plugin.toml), and writes
+Reads the guide (docs/guide/*.md), the plugin author docs
+(docs/plugins/guide, docs/plugins/manifest.md and core-and-plugins.md,
+docs/plugins/api and the TUI's components gallery: h7docs/authoring.py) and
+the plugin directory (plugins/: h7docs/plugins.py), and writes
 `<out>/index.html` and a page per URL (`<out>/guide/install.html`,
 `<out>/plugins/api/ui.html`); site/docs.css styles them. scripts/site-build.sh
 runs it for Vercel and the Site workflow. A source problem prints
@@ -27,11 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def sections(root: Path):
-    found = [model.load_guide(root), model.load_api(root), authoring.load_authoring(root)]
-    reference = authoring.load_reference(root)
-    if reference is not None:
-        found.append(reference)
-    found.append(plugins.load_plugins(root))
+    found = [model.load_guide(root), authoring.load_authoring(root), plugins.load_plugins(root)]
     model.check_unique_urls(found)
     return found
 

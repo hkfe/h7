@@ -30,9 +30,6 @@ CHANGELOG = f"{GITHUB}/blob/staging/CHANGELOG.md"
 
 NAV = [
     ("docs", "/docs", "Docs"),
-    ("install", "/docs/guide/install", "Install"),
-    # Hidden on narrow screens (style.css); the footer has it too.
-    ("changelog", CHANGELOG, "Changelog"),
     ("github", GITHUB, "GitHub"),
 ]
 
@@ -41,15 +38,13 @@ def header(current: str = "") -> str:
     links = []
     for key, href, label in NAV:
         mark = ' aria-current="page"' if key == current else ""
-        if key == "changelog":
-            mark += ' class="wide"'
         links.append(f'<a href="{href}"{mark}>{label}</a>')
     return (
         '<a class="skip" href="#content">Skip to the content</a>\n'
         '<header class="site-header">\n'
         '<div class="wrap site-header-row">\n'
         '<a class="brand" href="/" aria-label="H7, home">'
-        '<img src="/img/h7-mark.svg" alt="" width="34" height="22"></a>\n'
+        '<img src="/img/h7-mark.svg" alt="" width="44" height="28"></a>\n'
         f'<nav aria-label="Site">{"".join(links)}</nav>\n'
         "</div>\n"
         "</header>"
@@ -69,7 +64,7 @@ def footer(extra: str = "") -> str:
         f'<a href="{GITHUB}">GitHub</a>'
         f'<a href="{GITHUB}/blob/staging/LICENSE">MIT license</a>'
         "</nav>\n"
-        f"<p>H7 is preview software. Expect changes, including to the plugin API.{extra}</p>\n"
+        f"<p>H7 is at an early stage and changes often.{extra}</p>\n"
         "</div>\n"
         "</footer>"
     )

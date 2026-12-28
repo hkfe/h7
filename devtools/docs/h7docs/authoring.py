@@ -1,5 +1,5 @@
 """Writing plugins, h7.adam.lol/docs/plugins (design section 13.6). Standard
-library only (Python 3.9).
+library only (Python 3.9). One section of the site, in this order:
 
 - **Guides:** `docs/plugins/guide/<slug>.md`, at `/docs/plugins/<slug>`,
   with the guide's front matter (`title`, `order`, `description`).
@@ -10,13 +10,15 @@ library only (Python 3.9).
   the snapshot's `# Without colour` part: the coloured part's text drops
   the marks a client without colour draws (Badge's `[dev]`, a button's
   `[Save]`, the cursor and the selected tab).
-- **The reference:** `docs/plugins/api/<service>.md`, which apigen writes
+- **The manifest, and core and plugins:** `docs/plugins/<file>.md`, at
+  `/docs/plugins/<file>` (model.REFERENCE_PAGES).
+- **The API reference:** `docs/plugins/api/<service>.md`, which apigen writes
   from `apis/`, at `/docs/plugins/api/<service>`. A page's title is its
   front matter `title` or else its first `# ` line, after apigen's leading
   `<!-- @generated ... -->` comment, which is dropped. apigen's `index.md`
-  is the section's index page; without one a list of the pages is. The
-  order is `apis/apis.toml`'s `[sets]`, then the file name. Without that
-  folder there is no reference section.
+  is its index page; without one a list of the pages is. The order is
+  `apis/apis.toml`'s `[sets]`, then the file name. Without that folder
+  there are no reference pages.
 """
 
 import html
@@ -24,7 +26,7 @@ import re
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from .model import Page, Section, load_folder, load_page
+from .model import REFERENCE_PAGES, Page, Section, load_folder, load_page, load_reference_pages
 
 GALLERY_SNAPSHOT = "clients/tui/test/snapshots/view_gallery.txt"
 GUIDE_FOLDER = "docs/plugins/guide"
@@ -33,7 +35,7 @@ API_FOLDER = "docs/plugins/api"
 #: at /docs/plugins/<name>, so a plugin still cannot take these names or a
 #: guide's (an old link must never land on the wrong page): see
 #: reserved_names.
-PAGE_NAMES = ("index", "api", "components", "directory")
+PAGE_NAMES = ("index", "api", "components", "directory") + tuple(REFERENCE_PAGES)
 
 
 def reserved_names(root: Path) -> List[str]:
@@ -156,11 +158,12 @@ def reference_page(path: Path, rel: str) -> Page:
     return Page(section="plugins/api", slug=path.stem, title=title, order=1000, body="\n".join(lines), source=path, repo_path=rel)
 
 
-def load_reference(root: Path) -> Optional[Section]:
+def load_reference(root: Path) -> List[Page]:
+    """The API reference: its index, then a page per service."""
     folder = root / API_FOLDER
     files = sorted(folder.glob("*.md")) if folder.is_dir() else []
     if not files:
-        return None
+        return []
     order = service_order(root)
     pages = [reference_page(p, f"{API_FOLDER}/{p.name}") for p in files if p.stem != "index"]
     rank = {name: i for i, name in enumerate(order)}
@@ -170,7 +173,8 @@ def load_reference(root: Path) -> Optional[Section]:
         index = reference_page(generated, f"{API_FOLDER}/index.md")
         index.order = 0
         index.description = index.description or "The reference, generated from apis/."
-        return Section("api", "Plugin API", [index] + pages)
+        index.nav_title = "API reference"
+        return [index] + pages
     rows = "".join(
         f'<li><a href="{esc(p.url)}">{esc(p.title)}</a>' + (f" <span>{esc(p.description)}</span>" if p.description else "") + "</li>"
         for p in pages
@@ -178,7 +182,7 @@ def load_reference(root: Path) -> Optional[Section]:
     index = Page(
         section="plugins/api",
         slug="index",
-        title="Plugin API",
+        title="Plugin API reference",
         order=0,
         body=(
             "<p>One page per service: its methods, signals, values, scopes and the version each arrived in. "
@@ -187,20 +191,21 @@ def load_reference(root: Path) -> Optional[Section]:
             f'<ul class="pages">{rows}</ul>'
         ),
         description="The reference, generated from apis/.",
+        nav_title="API reference",
         html=True,
     )
-    return Section("api", "Plugin API", [index] + pages)
+    return [index] + pages
 
 
 def load_authoring(root: Path) -> Section:
     guides = load_folder(root, GUIDE_FOLDER, "plugins")
     gallery = gallery_page(root)
-    pages = guides + ([gallery] if gallery else [])
+    reference = load_reference(root)
+    pages = guides + ([gallery] if gallery else []) + load_reference_pages(root)
     items = "".join(
         f'<li><a href="{esc(p.url)}">{esc(p.title)}</a>' + (f" <span>{esc(p.description)}</span>" if p.description else "") + "</li>"
         for p in pages
     )
-    reference = (root / API_FOLDER).is_dir() and any((root / API_FOLDER).glob("*.md"))
     more = ['<a href="/docs/plugins/api">the API reference</a>'] if reference else []
     more.append('<a href="/docs/plugins/directory">the plugin directory</a>')
     # By its full URL: the site build may leave the library out (plugins.py).
@@ -219,4 +224,4 @@ def load_authoring(root: Path) -> Section:
         description="Build, test and publish a plugin for H7.",
         html=True,
     )
-    return Section("plugins", "Writing plugins", [index] + pages)
+    return Section("plugins", "Writing plugins", [index] + pages + reference)

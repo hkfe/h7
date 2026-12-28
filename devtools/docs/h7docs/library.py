@@ -23,7 +23,7 @@ import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from . import markdown
+from . import chrome, markdown
 
 GITHUB = "https://github.com/hkfe/h7"
 FORMAT = 3
@@ -51,8 +51,8 @@ SERVICES = {
     "ui": "shows its own text in H7: status items, panels, lists and popups",
     "input": "adds commands and key bindings",
     "theme": "uses H7's colours",
-    "sessions": "sees your Claude sessions",
-    "chat": "reads your chats",
+    "sessions": "works with your threads",
+    "chat": "works with your chats",
     "settings": "has settings you can change",
     "storage": "keeps its own data between runs",
     "net": "connects to the internet",
@@ -65,15 +65,15 @@ SERVICES = {
     "plugins": "works with other plugins",
     "tasks": "runs timers and background work",
     "log": "writes to its log",
-    "agents": "sees your background agents",
-    "approvals": "watches approval requests",
-    "history": "reads your usage history",
-    "model": "asks a model (your own Claude, with no tools)",
-    "tools": "gives Claude new tools",
-    "prompt": "adds context to what you send Claude",
+    "agents": "works with subagents and background threads",
+    "approvals": "works with tool approvals",
+    "history": "works with the chats stored on this computer",
+    "model": "asks AI models questions with your account",
+    "tools": "gives the agent new tools",
+    "prompt": "adds context to your next message, as a chip you can open or remove",
     "workspace": "knows which folder you are in",
-    "git": "reads the folder's git state",
-    "backends": "reacts to Claude's hook events",
+    "git": "uses git in your threads' folders",
+    "backends": "sees which agent CLIs are there and what they can do",
     "windows": "works with H7's windows",
 }
 
@@ -82,21 +82,22 @@ SCOPES = {
     ("theme", "define"): "adds its own colours",
     ("sessions", "read"): "reads them",
     ("sessions", "drive"): "sends messages to them",
-    ("sessions", "bypass"): "may turn every approval off: Claude then runs any tool without asking",
+    ("sessions", "swap"): "changes their coding agent, which sends the conversation to the other one",
+    ("sessions", "bypass"): "may turn every approval off: the agent then runs any tool without asking",
     ("chat", "read"): "reads them",
-    ("chat", "write"): "renames and pins them",
+    ("chat", "write"): "renames, pins and forks them",
     ("clipboard", "read"): "reads it, not only writes to it",
     ("plugins", "manage"): "installs, updates and removes plugins",
     ("agents", "read"): "reads them",
-    ("agents", "start"): "starts Claude sessions in the background",
+    ("agents", "start"): "starts threads in the background",
     ("approvals", "observe"): "sees each request",
     ("approvals", "narrow"): "may refuse a request (never approve one)",
     ("history", "usage"): "reads token and cost totals",
-    ("history", "read"): "reads past transcripts",
+    ("history", "read"): "reads every stored chat, with its text",
     ("git", "read"): "reads branches and status",
-    ("git", "write"): "changes branches and worktrees",
-    ("backends", "hooks"): "reacts to them",
-    ("windows", "drive"): "opens and moves them",
+    ("git", "write"): "adds and removes worktrees, deletes branches, and fetches",
+    ("backends", "hooks"): "reacts to Claude Code's hook events",
+    ("windows", "drive"): "switches one to another thread, or puts text in its input",
 }
 
 #: A service parameter that narrows it to a list: its plain words.
@@ -301,11 +302,12 @@ def install_html(name: str, plugin: dict) -> str:
     if plugin.get("default"):
         return (
             "<p>Installed with H7. To bring it back after removing it:</p>"
-            f"<pre><code>h7 plugin reset-defaults {esc(name)}</code></pre>"
+            f'<pre class="shell"><code>h7 plugin reset-defaults {esc(name)}</code></pre>'
         )
     return (
-        f"<pre><code>h7 plugin install {esc(name)}</code></pre>"
-        "<p>Or press <code>i</code> on it in <code>/plugins</code>, Browse.</p>"
+        f'<pre class="shell"><code>h7 plugin install {esc(name)}</code></pre>'
+        "<p>Or press <code>i</code> on it in the Browse tab of <code>/plugins</code>. "
+        "In the nightly builds; not in 0.5.0.</p>"
     )
 
 
@@ -372,8 +374,10 @@ def facts_html(name: str, plugin: dict, names: set) -> str:
 def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> str:
     version = latest(plugin)
     parts = [
-        f"<h1>{esc(name)} {badge(plugin)}</h1>",
+        f'<header class="doc-head"><h1>{esc(name)}</h1>',
         f'<p class="lede">{esc(version.get("description", ""))}</p>',
+        f"<p>{badge(plugin)}</p></header>",
+        '<div class="prose">',
         facts_html(name, plugin, names),
         '<h2 id="install">Install</h2>',
         install_html(name, plugin),
@@ -398,6 +402,7 @@ def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> s
         parts.append(readme_html(name, readme, shots))
     parts.append('<h2 id="versions">Versions</h2>')
     parts.append(versions_html(name, plugin, shots))
+    parts.append("</div>")
     return "\n".join(parts)
 
 
@@ -405,8 +410,8 @@ def card(name: str, plugin: dict) -> str:
     version = latest(plugin)
     words = " ".join([name, str(version.get("description", ""))] + [str(k) for k in version.get("keywords") or []])
     return (
-        f'<li data-search="{esc(words.lower())}"><a href="/plugins/{esc(name)}">{esc(name)}</a> {badge(plugin)}'
-        f' <span class="desc">{esc(version.get("description", ""))}</span></li>'
+        f'<li data-search="{esc(words.lower())}"><div><a href="/plugins/{esc(name)}">{esc(name)}</a> {badge(plugin)}</div>'
+        f'<span>{esc(version.get("description", ""))}</span></li>'
     )
 
 
@@ -443,13 +448,14 @@ def index_page(plugins: Dict[str, dict]) -> str:
     cats = by_category(plugins)
     return "\n".join(
         [
-            "<h1>Plugins</h1>",
+            '<header class="doc-head"><h1>Plugins</h1>',
             '<p class="lede">Every plugin in H7\'s registry. Install one with '
-            "<code>h7 plugin install &lt;name&gt;</code>, or from <code>/plugins</code> in H7.</p>",
-            '<div class="search" id="find" hidden><input type="search" id="q" autocomplete="off" '
-            'placeholder="search  /" aria-label="Search plugins" aria-controls="plugins"></div>',
+            "<code>h7 plugin install &lt;name&gt;</code>, and see yours with <code>/plugins</code> in H7.</p></header>",
+            '<div class="search" id="find" hidden><label class="label" for="q">Search the plugins</label>'
+            '<input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" '
+            'aria-controls="plugins"></div>',
             category_nav(cats),
-            '<ul class="plugins" id="plugins">' + "".join(card(n, plugins[n]) for n in order(plugins)) + "</ul>",
+            '<ul class="pages" id="plugins">' + "".join(card(n, plugins[n]) for n in order(plugins)) + "</ul>",
             '<p id="none" hidden>No plugin matches.</p>',
         ]
     )
@@ -459,16 +465,20 @@ def category_page(cat: str, names: List[str], plugins: Dict[str, dict], cats: Di
     chosen = {n: plugins[n] for n in names}
     return "\n".join(
         [
-            f"<h1>{esc(cat)}</h1>",
+            f'<header class="doc-head"><h1>{esc(cat)}</h1></header>',
             category_nav(cats, cat),
-            '<ul class="plugins">' + "".join(card(n, plugins[n]) for n in order(chosen)) + "</ul>",
+            '<ul class="pages">' + "".join(card(n, plugins[n]) for n in order(chosen)) + "</ul>",
         ]
     )
 
 
 def document(title: str, crumbs: List[Tuple[str, Optional[str]]], body: str, description: str, script: bool = False) -> str:
+    """A library page in the site's header and footer (chrome.py). `crumbs`
+    are the pages above it; `script`: it has the search box (plugins.js).
+    docs.js adds the Copy buttons."""
     trail = " · ".join(f'<a href="{esc(url)}">{esc(text)}</a>' if url else esc(text) for text, url in crumbs)
-    js = '<script src="/plugins.js" defer></script>\n' if script else ""
+    js = f'<script src="{chrome.asset("/plugins.js")}" defer></script>\n' if script else ""
+    note = " Plugins are published as pull requests; each one passes the registry's checks first."
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -477,23 +487,22 @@ def document(title: str, crumbs: List[Tuple[str, Optional[str]]], body: str, des
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(description)}">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0c0c0c">
+<meta name="theme-color" content="#ff8f40">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/docs.css">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="stylesheet" href="{chrome.asset('/style.css')}">
+<link rel="stylesheet" href="{chrome.asset('/docs.css')}">
+<script src="{chrome.asset('/docs.js')}" defer></script>
 {js}</head>
 <body class="docs library">
-<a class="skip" href="#content">Skip to the page</a>
-<div class="window">
-<header class="titlebar"><a class="name" href="/">h7</a> {trail}</header>
-<main id="content" class="content">
+{chrome.header()}
+<main id="content" class="wrap docs-main">
+<article class="doc">
+<p class="label">{trail}</p>
 {body}
+</article>
 </main>
-</div>
-<footer>
-<nav aria-label="Links"><a href="/">h7.adam.lol</a> <a href="/docs">Docs</a> <a href="/docs/guide/plugins">How plugins work</a> <a href="{GITHUB}">GitHub</a></nav>
-<p>Plugins are published as pull requests to {esc("hkfe/h7")}; each one passes the registry's checks first.</p>
-</footer>
+{chrome.footer(note)}
 </body>
 </html>
 """
@@ -514,7 +523,7 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
         shutil.rmtree(out)
     written = []
     home = out / "index.html"
-    _write(home, document("H7 plugins", [("plugins", None)], index_page(plugins), "Every plugin in H7's registry.", True))
+    _write(home, document("H7 plugins", [("Plugin library", None)], index_page(plugins), "Every plugin in H7's registry.", True))
     written.append(home)
     cats = by_category(plugins)
     for cat, members in cats.items():
@@ -523,7 +532,7 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
             path,
             document(
                 f"{cat} · H7 plugins",
-                [("plugins", "/plugins"), (cat, None)],
+                [("Plugin library", "/plugins"), ("Category", None)],
                 category_page(cat, members, plugins, cats),
                 f"H7 plugins in {cat}.",
             ),
@@ -546,7 +555,7 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
             page,
             document(
                 f"{name} · H7 plugins",
-                [("plugins", "/plugins"), (name, None)],
+                [("Plugin library", "/plugins")],
                 plugin_page(name, plugin, readme, names),
                 str(latest(plugin).get("description", "")),
             ),

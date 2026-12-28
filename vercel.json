@@ -6,6 +6,33 @@
   "outputDirectory": "site",
   "cleanUrls": true,
   "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/docs/api/manifest",
+      "destination": "/docs/plugins/manifest",
+      "permanent": true
+    },
+    {
+      "source": "/docs/api/contract",
+      "destination": "/docs/plugins/manifest",
+      "permanent": true
+    },
+    {
+      "source": "/docs/api/core-and-plugins",
+      "destination": "/docs/plugins/core-and-plugins",
+      "permanent": true
+    },
+    {
+      "source": "/docs/api/reference",
+      "destination": "/docs/plugins/api",
+      "permanent": true
+    },
+    {
+      "source": "/docs/api",
+      "destination": "/docs/plugins/api",
+      "permanent": true
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

@@ -4,6 +4,11 @@
    docs/design/site.md explains each choice. Keep it small: a rule used by
    one page belongs in that page's stylesheet. */
 
+/* Geist and JetBrains Mono (SIL Open Font License, site/fonts), our own copies. */
+@font-face { font-family: Geist; font-weight: 400; font-display: swap; src: url(/fonts/geist-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: Geist; font-weight: 500; font-display: swap; src: url(/fonts/geist-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url(/fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2"); }
+
 :root {
   /* --- Colour: the TUI's ember palette (clients/tui/src/ui/theme.ts) --- */
   --bg: #0c0c0c;          /* the page */
@@ -17,14 +22,15 @@
   --t4: #363636;          /* never text: stronger borders */
   --accent: #ff8f40;      /* focus, the current page, one action per view */
   --accent-dim: #a8602e;  /* link underlines */
+  --ember: #ff8f40;       /* the header and the homepage's opening: a ground, with --bg text on it */
   --accent-deep: #5a3018; /* text selection */
   --ok: #a3cf8a;
   --err: #ef7a68;
 
-  /* --- Type: system fonts only, nothing to download --- */
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
-  --display: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  /* --- Type --- */
+  --sans: Geist, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --display: var(--sans);
+  --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
 
   /* A major third (1.25) from 17px. The two largest steps grow with the
      viewport, between the 390px phone and the 1280px desktop. */
@@ -53,11 +59,11 @@
   --s10: 128px;
 
   /* --- Grid --- */
-  --page: 1120px;    /* the widest content */
+  --page: 1200px;    /* the widest content */
   --measure: 68ch;   /* the longest line of prose */
   --gutter: var(--s5);
   --edge: var(--s5); /* page padding; 32px from 720px up */
-  --radius: 6px;
+  --radius: 10px;
 }
 
 @media (min-width: 720px) {
@@ -90,7 +96,7 @@ h1, h2, h3, h4 {
   margin: 0;
   color: var(--t0);
   font-family: var(--display);
-  font-weight: 600;
+  font-weight: 500;
   text-wrap: balance;
 }
 h1 { font-size: var(--fs-xl); line-height: var(--lh-tight); letter-spacing: -0.02em; }
@@ -100,7 +106,7 @@ h4 { font-size: var(--fs-base); line-height: var(--lh-snug); }
 
 p, ul, ol, dl, blockquote, figure, pre, table { margin: 0; }
 p { text-wrap: pretty; }
-strong { color: var(--t0); font-weight: 600; }
+strong { color: var(--t0); font-weight: 500; }
 small { font-size: var(--fs-sm); }
 img, svg, video { display: block; max-width: 100%; height: auto; }
 
@@ -210,19 +216,15 @@ button { font: inherit; color: inherit; }
    1120px .wrap on the landing page and the specimen, the docs' 1280px
    layout (docs.css) on the docs. */
 .docs :is(.site-header, .site-footer) .wrap { width: min(100% - 2 * var(--edge), 1280px); }
-.site-header { border-bottom: 1px solid var(--hair); }
-.site-header-row { display: flex; align-items: center; gap: var(--s5); min-height: 56px; }
-.brand { display: inline-flex; align-items: center; gap: var(--s2); color: var(--t0); text-decoration: none; font-family: var(--mono); font-weight: 700; font-size: var(--fs-sm); }
-.brand:hover { color: var(--t0); }
-.brand img { width: 34px; height: 22px; }
-.site-header nav { display: flex; gap: var(--s1) var(--s5); margin-left: auto; flex-wrap: wrap; justify-content: flex-end; font-size: var(--fs-sm); }
-.site-header nav a { color: var(--t2); text-decoration: none; padding: var(--s1) 0; }
-.site-header nav a:hover { color: var(--t0); }
-.site-header nav a[aria-current="page"] { color: var(--t0); box-shadow: inset 0 -2px 0 var(--accent); }
-@media (max-width: 479px) {
-  .site-header nav { gap: var(--s1) var(--s4); }
-  .site-header nav .wide { display: none; }
-}
+.site-header { background: var(--ember); color: var(--bg); }
+.site-header-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); min-height: 64px; }
+.site-header :focus-visible { outline-color: var(--bg); outline-offset: 4px; }
+.brand { display: block; }
+/* The mark is ember on black; on the ember header it is black. */
+.brand img { width: 44px; height: 28px; filter: brightness(0); }
+.site-header nav { display: flex; gap: var(--s5); font-size: 1rem; font-weight: 500; }
+.site-header nav a { color: var(--bg); text-decoration: none; padding: var(--s2) 0; }
+.site-header nav a:is(:hover, [aria-current="page"]) { color: var(--bg); text-decoration: underline; text-decoration-color: currentColor; text-decoration-thickness: 2px; text-underline-offset: 6px; }
 
 .site-footer { margin-top: var(--s9); border-top: 1px solid var(--hair); padding: var(--s6) 0 var(--s7); font-size: var(--fs-sm); color: var(--t2); }
 .site-footer nav { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); margin-bottom: var(--s3); }
