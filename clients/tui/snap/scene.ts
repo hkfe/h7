@@ -2,6 +2,7 @@
 // the frame is taken. Scenes never sleep: they wait on the app's state.
 
 import type { Key } from "../src/input/key"
+import type { LimitsEvent } from "../src/connection/port"
 import type { Event } from "../src/protocol"
 import type { App } from "../src/state/app"
 import type { Mask } from "./grid"
@@ -26,7 +27,7 @@ export interface Stage {
   type(text: string): void
   press(k: Key): void
   /** Puts one event in the open thread's log. */
-  say(...events: Event[]): void
+  say(...events: (Event | LimitsEvent)[]): void
   /** Sets one property of a state-tree node (a thread's under that thread). */
   set(node: string, type: string, prop: string, value: string | number | bigint | boolean): void
   /** Waits until `done()` (polling the app, never a fixed time). */
