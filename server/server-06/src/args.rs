@@ -39,6 +39,8 @@ pub enum Command {
         opts: crate::wiredump::DumpOptions,
         input: Option<PathBuf>,
     },
+    /// `plugin ...`: the plugin author's commands (`plugin_cmd`).
+    Plugin(crate::plugin_cmd::PluginCommand),
 }
 
 pub const USAGE: &str = "\
@@ -98,6 +100,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
             }),
             None => Err(usage("unpair takes a client name")),
         },
+        "plugin" => Ok(Command::Plugin(crate::plugin_cmd::parse(rest)?)),
+        // The 0.5 server's commands: say what replaced them.
+        old @ ("plugin-check" | "plugin-test" | "plugin-migrate" | "seed") => Err(usage(format!(
+            "{old} was an H7 0.5 command: {}",
+            crate::plugin_cmd::gone(old)
+        ))),
         "wire" => match rest.split_first() {
             Some((sub, words)) if sub == "dump" => wire_dump(words),
             _ => Err(usage("wire takes one command: dump")),

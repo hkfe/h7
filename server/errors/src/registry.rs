@@ -195,6 +195,21 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "h7-server pair or unpair got a bad name, key, tool list or isolation level, or \
               clients.toml could not be read or written.",
     },
+    // h7-server plugin (h7_server_06::plugin_cmd::codes).
+    ErrorSpec {
+        code: Code::new("h7/plugin_problems"),
+        title: "A plugin folder has problems that stop it",
+        next: "fix the problems listed; h7-server plugin check <folder> lists every one",
+        doc: "h7-server plugin check found error-level problems in a plugin folder, or pack \
+              refused a folder whose manifest does not check.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/plugin_folder"),
+        title: "A plugin folder cannot be packed or made",
+        next: "check the folder and its files, then try again",
+        doc: "h7-server plugin pack, publish or new met a file off the plugin layout, a bad \
+              name, a folder that is in the way, or a file it could not read or write.",
+    },
     ErrorSpec {
         code: Code::new("h7/server_unencodable"),
         title: "A message could not be put on the wire",

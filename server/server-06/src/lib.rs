@@ -12,6 +12,7 @@ pub mod error;
 pub mod node;
 pub mod offers;
 pub mod pair;
+pub mod plugin_cmd;
 pub mod selftest;
 pub mod serve;
 pub mod systems;
@@ -25,7 +26,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
     match cmd {
         Command::Serve { home, listen } => serve::serve(home, listen),
         Command::Help => {
-            println!("{}", args::USAGE);
+            println!("{}\n{}", args::USAGE, plugin_cmd::USAGE);
             Ok(())
         }
         Command::Version => {
@@ -69,6 +70,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             Ok(())
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
+        Command::Plugin(cmd) => plugin_cmd::run(cmd),
     }
 }
 

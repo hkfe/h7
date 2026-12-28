@@ -38,6 +38,8 @@ pub enum ServerError {
     Unencodable,
     #[error(transparent)]
     Coded(#[from] H7Error),
+    #[error(transparent)]
+    Plugin(#[from] crate::plugin_cmd::PluginCmdError),
 }
 
 impl ServerError {
@@ -61,6 +63,7 @@ impl Coded for ServerError {
             ServerError::Start { .. } => codes::SERVER_START,
             ServerError::Unencodable => codes::SERVER_UNENCODABLE,
             ServerError::Coded(e) => e.code(),
+            ServerError::Plugin(e) => e.code(),
         }
     }
 
@@ -82,6 +85,7 @@ impl Coded for ServerError {
                     .into(),
             ),
             ServerError::Coded(e) => e.next_step().map(str::to_string),
+            ServerError::Plugin(e) => e.next_step(),
         }
     }
 }
