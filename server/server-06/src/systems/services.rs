@@ -346,7 +346,7 @@ impl ServicesSystem {
                 )
                 .with_plan_limits(plan_limits)
                 .with_ledger(Arc::new(
-                    PluginLedger::new(store.clone(), &at.node)
+                    PluginLedger::new(store.clone(), at.node)
                         .map_err(|e| ServerError::start("the plugin usage ledger", e))?,
                 ));
                 (
