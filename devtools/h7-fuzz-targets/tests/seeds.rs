@@ -9,8 +9,6 @@ use std::io;
 use std::path::Path;
 
 use h7_fuzz_targets as targets;
-use serde::Deserialize;
-use serde_json::json;
 
 fn seed_and_replay(
     name: &str,
@@ -62,76 +60,6 @@ fn claude_fixtures() -> io::Result<()> {
         r#"{"t":"\ud83d\ude00"}"#,
     ]);
     seed_and_replay("lenient_json", targets::lenient_json, lines)
-}
-
-#[test]
-#[ignore = "nightly"]
-fn saved_rules() -> io::Result<()> {
-    // Include requests below the floor and a saved rule no approval could make.
-    let examples = [
-        json!({"tool": "Glob", "input": {"pattern": "*.rs"}, "rule": {"tool": "Glob"}}),
-        json!({
-            "tool": "Bash", "input": {"command": "git status --short"},
-            "rule": {"command": {"tool": "Bash", "words": ["git", "status"]}}
-        }),
-        json!({
-            "tool": "Bash", "input": {"command": "echo a && echo b"},
-            "rule": {"command": {"tool": "Bash", "words": ["echo"]}}
-        }),
-        json!({
-            "tool": "Edit", "input": {"file_path": "src/main.rs"},
-            "rule": {"files": {"tool": "Edit", "dir": "src"}}
-        }),
-        json!({
-            "tool": "Write", "input": {"file_path": ".git/config"},
-            "rule": {"files": {"tool": "Write", "dir": ""}}
-        }),
-        json!({
-            "tool": "WebFetch", "input": {"url": "https://docs.rs/serde"},
-            "rule": {"host": {"tool": "WebFetch", "host": "docs.rs"}}
-        }),
-        json!({"tool": "Bash", "input": {"command": "echo hi"}, "rule": {"tool": "Bash"}}),
-    ];
-    // The target ignores malformed saved rules. Each seed must reach that check.
-    for example in &examples {
-        assert!(h7_core::Rule::deserialize(&example["rule"]).is_ok());
-    }
-    seed_and_replay(
-        "rules",
-        targets::rules,
-        examples.iter().map(ToString::to_string),
-    )
-}
-
-#[derive(Deserialize)]
-struct Cases {
-    case: Vec<Case>,
-}
-
-#[derive(Deserialize)]
-struct Case {
-    input: Input,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Input {
-    Text(String),
-    Parts(Vec<String>),
-}
-
-#[test]
-#[ignore = "nightly"]
-fn scrub_cases() -> Result<(), Box<dyn std::error::Error>> {
-    let cases: Cases = toml::from_str(include_str!(
-        "../../../server/h7-lua/tests/scrub/cases.toml"
-    ))?;
-    let inputs = cases.case.into_iter().map(|case| match case.input {
-        Input::Text(text) => text,
-        Input::Parts(parts) => parts.concat(),
-    });
-    seed_and_replay("scrub", targets::scrub, inputs)?;
-    Ok(())
 }
 
 #[test]

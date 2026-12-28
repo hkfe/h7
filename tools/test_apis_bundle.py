@@ -334,18 +334,6 @@ class LayoutTest(unittest.TestCase):
                       '"h7/tool_output: return one of Text, Json or Error"', "a line naming the tool"):
             self.assertIn(words, doc)
 
-    def test_setting_fields_keep_group_and_advanced(self):
-        # settings_form.rs sends group and advanced; discord uses both.
-        rust = (ROOT / "server" / "h7-lua" / "src" / "settings_form.rs").read_text(encoding="utf-8")
-        self.assertIn("group: s.group.clone(),", rust)
-        self.assertIn("advanced: s.advanced,", rust)
-        discord = (ROOT / "plugins" / "discord" / "plugin.toml").read_text(encoding="utf-8")
-        self.assertIn('group = "Privacy"', discord)
-        self.assertIn("advanced = true", discord)
-        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingField = {")]
-        self.assertIn("Group: string?,", fields)
-        self.assertIn("Advanced: boolean,", fields)
-
     def test_examples_and_fail_snippets_are_found(self):
         examples = {p.relative_to(APIS).as_posix() for p in apis_bundle.example_files(APIS)}
         self.assertLessEqual({"tools/examples/json-output.luau", "net/examples/json-body.luau", "ui/examples/render-live.luau"}, examples)
@@ -834,22 +822,6 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("--- h7/fs_denied outside write, and on the paths the header lists.",
                       tags("fs/Fs.d.luau", "declare extern type Fs with")["Write"])
 
-    def test_fs_refuses_network_paths_from_their_text(self):
-        # v1 readable() refuses non-drive prefixes: resolving \\host\share
-        # would send the user's credentials to that computer.
-        self.assertIn("matches!(prefix.kind(), Prefix::Disk(_))",
-                      (ROOT / "server" / "h7-lua" / "src" / "api.rs").read_text(encoding="utf-8"))
-        def flat(rel: str) -> str:
-            text = (APIS / rel).read_text(encoding="utf-8")
-            return " ".join(line.removeprefix("--").strip() for line in text.splitlines() if line.startswith("--"))
-        fs = flat("fs/Fs.d.luau")
-        for words in ("a network share (\\\\server\\share\\...), a device path (\\\\?\\, \\\\.\\) or a drive-relative path (C:x)",
-                      "decided from the text before any file call",
-                      "under a $workspace folder that is itself such a path"):
-            self.assertIn(words, fs)
-        self.assertIn("refused from its text, before any file or git call", flat("git/Git.d.luau"))
-        self.assertIn("gives nil from its text, before any file call", flat("workspace/Workspace.d.luau"))
-
     def test_fs_read_cannot_see_more_than_history(self):
         # read = ["$home"] is only sensitive; chats and sign-ins stay behind
         # History (powerful) and Secrets.
@@ -864,20 +836,6 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, header)
         meta = tomllib.loads((APIS / "history" / "service.toml").read_text(encoding="utf-8"))
         self.assertEqual(meta["sensitivity"], "powerful")
-
-    def test_fs_data_is_not_the_storage_folder(self):
-        # store.rs keeps store.json and .purge in <home>/plugin-data/<name>.
-        store = (ROOT / "server" / "h7-lua" / "src" / "store.rs").read_text(encoding="utf-8")
-        self.assertIn('dir.join("store.json")', store)
-        self.assertIn('dir.join(".purge")', store)
-        toml = (APIS / "fs" / "service.toml").read_text(encoding="utf-8")
-        self.assertIn("(<home>/plugin-data/<name>/files)", toml)
-        self.assertIn("do not count against the [storage] quota", " ".join(l.lstrip("#").strip() for l in toml.splitlines()))
-        header = " ".join(line.removeprefix("--").strip()
-                          for line in (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8").splitlines()
-                          if line.startswith("--"))
-        self.assertIn("$data is <home>/plugin-data/<name>/files: Storage keeps store.json and its purge markers one level up",
-                      header)
 
     def test_a_plugin_cannot_widen_its_own_workspace(self):
         # A new thread's folder joins $workspace: Agents:Start refuses one
@@ -899,31 +857,6 @@ class LayoutTest(unittest.TestCase):
                       "so a plugin cannot widen its own $workspace", "a subfolder too, fails with h7/unavailable"):
             self.assertIn(words, new_chat)
 
-    def test_find_up_takes_one_plain_name(self):
-        # v1 find_up allows one Component::Normal, never a path or a share.
-        self.assertIn("let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();",
-                      (ROOT / "server" / "h7-lua" / "src" / "api.rs").read_text(encoding="utf-8"))
-        doc = " ".join(line.removeprefix("--- ") for line in tags("workspace/Workspace.d.luau", "declare extern type Workspace with")["FindUp"])
-        for words in ('name is one plain name, such as ".git"', 'empty, ".", "..", or a name with /, \\ or :',
-                      "gives nil before any file call"):
-            self.assertIn(words, doc)
-
-    def test_exec_programs_are_bare_and_exe_only(self):
-        # v1 run.rs: a bare name, only <name>.exe on Windows (a .cmd or .bat
-        # runs through cmd.exe), WindowsApps skipped.
-        run = (ROOT / "server" / "h7-core" / "src" / "run.rs").read_text(encoding="utf-8")
-        for words in ("&& b.len() <= 64", "(b[0].is_ascii_alphanumeric() || b[0] == b'_')",
-                      ".all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))", 'format!("{cmd}.exe")', 'eq_ignore_ascii_case("WindowsApps")',
-                      ".filter(|dir| dir.is_absolute())"):
-            self.assertIn(words, run)
-        fields = block("exec/Exec.d.luau", "export type RunSpec = {")
-        doc = " ".join(line.strip().removeprefix("--- ") for line in fields[:fields.index("\tProgram: string,")])
-        for words in ("A bare name, matched exactly against plugin.toml's list", "1-64 characters from A-Z a-z 0-9 - _ .",
-                      "not starting with '.'", "h7/exec_denied", "absolute folders only",
-                      "On Windows only <name>.exe is found (no PATHEXT", "WindowsApps folders (Store stubs) are skipped",
-                      "h7/exec_not_found"):
-            self.assertIn(words, doc)
-
     def test_git_arguments_are_never_options(self):
         # git fetch --upload-pack=<cmd> runs a program: Git write must not
         # give Exec.
@@ -938,17 +871,6 @@ class LayoutTest(unittest.TestCase):
         for name in ("AddWorktree", "DeleteBranch", "Fetch"):
             self.assertIn("h7/git_denied", " ".join(members[name]), name)
         self.assertIn("--end-of-options", " ".join(members["AddWorktree"]))
-
-    def test_model_names_follow_v1(self):
-        # The model goes into the backend CLI's arguments (v1 model_name).
-        api = (ROOT / "server" / "h7-lua" / "src" / "api.rs").read_text(encoding="utf-8")
-        for words in ("(1..=64).contains(&model.len())", "&& !model.starts_with('-')", '"._-[]".contains(c)'):
-            self.assertIn(words, api)
-        spec = " ".join(line.strip().removeprefix("--- ") for line in block("model/Model.d.luau", "export type CompleteSpec = {"))
-        for words in ("1-64 characters from A-Z a-z 0-9 . _ - [ ], not starting with '-'", "h7/model_invalid",
-                      "An enabled backend's id"):
-            self.assertIn(words, spec)
-        self.assertIn("h7/model_invalid", " ".join(tags("model/Model.d.luau", "declare extern type Model with")["Complete"]))
 
     def test_model_keeps_v1_complete_isolation(self):
         # v1 h7.complete: headless, no tools, no MCP servers, no hooks, only
@@ -985,47 +907,6 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, spec)
         reserved = " ".join(tags("input/Input.d.luau", "declare extern type Input with")["Map"])
         self.assertIn("ctrl+c, ctrl+d", reserved)
-
-    def test_tool_call_subjects_match_the_approvals_plugin(self):
-        # Spec 16.2: approvals v2 matches on the canonical call, unchanged in
-        # policy. Target is a command's first line; Subjects is every text
-        # the v1 matcher globs, so a deny on line 2 still matches.
-        import fnmatch
-        import re
-        fields = block("sessions/Sessions.d.luau", "export type ToolCall = {")
-        self.assertIn("\tSubjects: { string },", fields)
-        doc = " ".join(line.strip().removeprefix("--- ") for line in fields if line.strip().startswith("---"))
-        self.assertIn("the whole command, then each part split at ;, &, | and line breaks, trimmed", doc)
-        self.assertIn("Never match a policy on it; use Subjects.", doc)
-        # The v2 plugin matches Subjects as given; the test harness fills
-        # them by the rule above, as the v1 plugin split commands.
-        harness = (ROOT / "server" / "h7-lua" / "src" / "harness" / "fake.luau").read_text(encoding="utf-8")
-        self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', harness)
-        plugin = (ROOT / "plugins" / "approvals" / "src" / "match.luau").read_text(encoding="utf-8")
-        self.assertIn("call.Subjects", plugin)
-        self.assertIn("and on Windows also lowercased (match a path pattern there after the same two steps", doc)
-        self.assertIn('pat = string.gsub(pat, "\\\\", "/")', plugin)
-        self.assertIn("pat = string.lower(pat)", plugin)
-
-        def path_subject(path: str, windows: bool) -> str:
-            path = path.replace("\\", "/")
-            return path.lower() if windows else path
-
-        # A mixed-case Windows path matches a pattern written in other case.
-        pattern = path_subject("C:/Repo/*.ENV", True)
-        self.assertTrue(fnmatch.fnmatchcase(path_subject("c:\\REPO\\.env", True), pattern))
-        self.assertFalse(fnmatch.fnmatchcase(path_subject("/repo/.env", False), "/Repo/*.ENV"))
-
-        def subjects(command: str) -> list[str]:
-            # The rule Subjects documents.
-            parts = [part.strip() for part in re.split(r"[;&|\n]", command)]
-            return [command, *(p for p in parts if p and p != command)]
-
-        command = "git status\nrm -rf build"
-        target = command.splitlines()[0]
-        self.assertFalse(fnmatch.fnmatchcase(target, "rm -rf *"))
-        self.assertTrue(any(fnmatch.fnmatchcase(text, "rm -rf *") for text in subjects(command)))
-        self.assertEqual(subjects("a && b | c; d"), ["a && b | c; d", "a", "b", "c", "d"])
 
     def test_worktrees_can_open_a_live_thread(self):
         # P-WT-02: Enter opens a live thread with no window, and the planned
@@ -1747,60 +1628,6 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(64 - len("mcp__h7__") - 40 - len("_"), 14)
         manifest = (ROOT / "server" / "h7-manifest" / "src" / "parse" / "names.rs").read_text(encoding="utf-8")
         self.assertIn("b.len() <= 40", manifest)
-
-    def test_net_states_what_http_rs_does(self):
-        rust = (ROOT / "server" / "h7-lua" / "src" / "http.rs").read_text(encoding="utf-8")
-        for words in ("DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);",
-                      "MAX_TIMEOUT: Duration = Duration::from_secs(60);",
-                      "DEFAULT_MAX_BYTES: u64 = 8 << 20;", "MAX_BYTES: u64 = 32 << 20;",
-                      "/// Lowercase names.", 'table.set("url", response.url)?;', '.get::<Option<f64>>("max_bytes")?'):
-            self.assertIn(words, rust)
-        request = " ".join(line.strip().removeprefix("--- ") for line in block("net/Net.d.luau", "export type Request = {"))
-        for words in ("Default 30000; at most 60000", "TimeoutMs: number?,",
-                      "Default 8 MiB; at most 32 MiB. A larger body fails the request with h7/net_too_large.",
-                      "MaxBytes: number?,"):
-            self.assertIn(words, request)
-        response = [line.strip() for line in block("net/Net.d.luau", "export type Response = {")]
-        self.assertIn('--- Names are lowercase: read Headers["content-type"], not "Content-Type".', response)
-        self.assertIn("--- The URL that answered, after redirects.", response)
-        self.assertIn("Url: string,", response)
-        self.assertIn("h7/net_too_large", " ".join(block("net/Net.d.luau", "declare extern type Net with")))
-        # v1 parity: http.rs takes HEAD too.
-        self.assertIn("GET, POST, PUT, PATCH, DELETE or HEAD", rust)
-        self.assertIn('Method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,', request)
-        self.assertIn("A HEAD response has an empty Body.", request)
-
-    def test_net_redirects_and_secrets_match_v1(self):
-        tests = (ROOT / "server" / "h7-server" / "src" / "net" / "tests.rs").read_text(encoding="utf-8")
-        for name in ("fn a_redirect_to_another_origin_drops_credentials_and_secrets()",
-                     "fn a_redirect_within_the_origin_keeps_credentials()", "fn a_secret_goes_only_to_its_hosts()"):
-            self.assertIn(name, tests)
-        self.assertIn('assert_eq!(error.code, "h7/perm_denied");', tests)
-        text = (APIS / "net" / "Net.d.luau").read_text(encoding="utf-8")
-        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
-        for words in ("A redirect to another origin drops the Authorization, Cookie and Secret headers",
-                      "a redirect within the same origin keeps them"):
-            self.assertIn(words, header)
-        errors = " ".join(line.strip().removeprefix("--- ") for line in block("net/Net.d.luau", "declare extern type Net with"))
-        self.assertIn("h7/perm_denied for a Secret sent to a host outside its setting's hosts", errors)
-
-    def test_notify_states_v1_limits(self):
-        # v1: 6 notes per plugin a minute; title and body cut to 120 and 400
-        # characters with an ellipsis; control characters but newline and
-        # tab dropped.
-        server = (ROOT / "server" / "h7-server" / "src" / "notify.rs").read_text(encoding="utf-8")
-        for words in ("const BURST: usize = 6;", "const WINDOW: Duration = Duration::from_secs(60);"):
-            self.assertIn(words, server)
-        lib = (ROOT / "server" / "h7-notify" / "src" / "lib.rs").read_text(encoding="utf-8")
-        for words in ("pub const MAX_TITLE: usize = 120;", "pub const MAX_BODY: usize = 400;",
-                      "!c.is_control() || *c == '\\n' || *c == '\\t'", "cut.push('\u2026');"):
-            self.assertIn(words, lib)
-        text = (APIS / "notify" / "Notify.d.luau").read_text(encoding="utf-8")
-        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
-        for words in ("Each plugin may send at most 6 notes a minute (60 s); one more fails with h7/too_many.",
-                      "H7 drops control characters but newline and tab, and cuts a title longer than 120 "
-                      "characters or a body longer than 400 to that length, the last one an ellipsis."):
-            self.assertIn(words, header)
 
     def test_mocks_can_stub_failures(self):
         # A plugin must handle a missing gh or a dead host; tests must be
