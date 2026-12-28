@@ -4557,44 +4557,56 @@ name = 1
 name = "string"
 
 [messages."h7.svc.tree.AgentNode".live]
+action = 8
 model = 6
 name = 1
 phases_done = 4
 phases_total = 5
+started_ms = 10
 status = 2
 tier = 7
 tokens = 3
+tools = 9
 
 [messages."h7.svc.tree.AgentNode".retired]
 
 [messages."h7.svc.tree.AgentNode".types]
+action = "string?"
 model = "string"
 name = "string"
 phases_done = "u64"
 phases_total = "u64"
+started_ms = "time?"
 status = "string"
 tier = "string?"
 tokens = "u64"
+tools = "u64?"
 
 [messages."h7.svc.tree.AgentView".live]
+action = 8
 model = 6
 name = 1
 phases_done = 4
 phases_total = 5
+started_ms = 10
 status = 2
 tier = 7
 tokens = 3
+tools = 9
 
 [messages."h7.svc.tree.AgentView".retired]
 
 [messages."h7.svc.tree.AgentView".types]
+action = "string?"
 model = "string"
 name = "string"
 phases_done = "u64"
 phases_total = "u64"
+started_ms = "time?"
 status = "string"
 tier = "string?"
 tokens = "u64"
+tools = "u64?"
 
 [messages."h7.svc.tree.LimitsNode".live]
 budget_mb = 5

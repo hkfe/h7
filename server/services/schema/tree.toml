@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.4.0"
+version = "1.5.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -114,6 +114,12 @@ phases_done = { n = 4, type = "u64", visibility = "replicated" }
 phases_total = { n = 5, type = "u64", visibility = "replicated" }
 model = { n = 6, type = "string", visibility = "replicated" }
 tier = { n = 7, type = "string?", visibility = "replicated" }
+# What a running agent does and has done: its last progress summary or tool
+# call (unset until it reported one), how many tools it called (unset before
+# its first), and when it started (unset for an agent derived before 1.5).
+action = { n = 8, type = "string?", visibility = "replicated", doc = "What it is doing now: its last progress summary or tool call, in a few words (Read src/lib.rs). Unset until it reported one." }
+tools = { n = 9, type = "u64?", visibility = "replicated", coalesce = true, doc = "How many tools it called. Unset before its first." }
+started_ms = { n = 10, type = "time?", visibility = "replicated", doc = "When it started (its agent_started entry). Unset before tree 1.5." }
 
 [nodes.Workflow]
 doc = "A workflow run."

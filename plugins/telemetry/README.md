@@ -26,4 +26,8 @@ One send is exactly this JSON, and nothing else:
 answer the question. Turning the setting off forgets the id, the answer
 and the count. Turning it on again asks again, and a yes makes a new id.
 
+Settings: `share_tokens` (above) and, advanced, `endpoint`, the counter's
+address (default `https://h7.adam.lol/api/tokens`; the plugin may reach
+only h7.adam.lol).
+
 The full privacy note: [docs/guide/privacy.md](../../docs/guide/privacy.md).

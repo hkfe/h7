@@ -254,13 +254,18 @@ impl ThreadActor {
     }
 
     /// Queues a message behind the running turn: its images go to blobs
-    /// and the queue is logged.
-    pub(crate) async fn hold(&mut self, ctx: &Ctx, say: Say) -> Result<ThreadReply, ActorFault> {
+    /// and the queue is logged. The item's id, or the refusal to answer
+    /// with (a full queue, a blob that cannot be kept).
+    pub(crate) async fn hold(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+    ) -> Result<Result<String, ThreadReply>, ActorFault> {
         let mut images = Vec::with_capacity(say.images.len());
         if !say.images.is_empty() {
             let blobs = match self.deps.store.blobs(&self.blob_space()) {
                 Ok(b) => b,
-                Err(e) => return Ok(ThreadReply::failed(&self.blob_error(e))),
+                Err(e) => return Ok(Err(ThreadReply::failed(&self.blob_error(e)))),
             };
             for img in &say.images {
                 match blobs.put(img.data.as_bytes()) {
@@ -268,19 +273,19 @@ impl ThreadActor {
                         hash: hash.0.to_vec(),
                         media_type: img.media_type.clone(),
                     }),
-                    Err(e) => return Ok(ThreadReply::failed(&self.blob_error(e))),
+                    Err(e) => return Ok(Err(ThreadReply::failed(&self.blob_error(e)))),
                 }
             }
         }
         let mut queue = self.state.queue.clone();
-        if queue.push(say.text, images).is_err() {
-            return Ok(ThreadReply::Failed {
+        let Ok(id) = queue.push(say.text, images) else {
+            return Ok(Err(ThreadReply::Failed {
                 code: QUEUE_FULL,
                 message: format!("{} has {MAX_QUEUED} messages waiting already", self.me),
-            });
-        }
+            }));
+        };
         self.log_queue(ctx, queue).await?;
-        Ok(ThreadReply::Accepted)
+        Ok(Ok(id))
     }
 
     /// The message of a queued item, its images read back from blobs.

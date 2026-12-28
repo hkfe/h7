@@ -185,3 +185,15 @@ test("in the app, ctrl+b opens the threads list as a popup", async () => {
   w.app.key(ctrl("b"))
   await waitFor(() => w.app.popups.has(THREADS_VIEW), "the list")
 })
+
+test("an agent's action, tool count and start time come from its node", async () => {
+  const w = await setup()
+  const a1 = `${T1}/agent/a1`
+  w.gw.set(a1, "Agent", "action", "Read src/lexer.rs", T1)
+  w.gw.set(a1, "Agent", "tools", 12n, T1)
+  w.gw.set(a1, "Agent", "started_ms", 1_000n, T1)
+  await w.key("ctrl+b")
+  await waitFor(() => JSON.stringify(w.last(THREADS_VIEW)?.rows).includes("Read src/lexer.rs"), "the action")
+  const r = await w.server.request({ type: "session.agent", session_id: T1, agent_id: "a1" })
+  expect([r.agent.tools, r.agent.started_at, r.agent.action]).toEqual([12, 1000, "Read src/lexer.rs"])
+})
