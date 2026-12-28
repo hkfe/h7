@@ -65,7 +65,14 @@ fn declaring_thread_grants_the_thread_actions_but_never_approve() {
     ] {
         assert!(uses.tools.contains(tool), "{tool}: {:?}", uses.tools);
     }
-    assert!(!uses.tools.contains("thread:approve"), "{:?}", uses.tools);
+    for tool in [
+        "thread:approve",
+        "thread:init",
+        "thread:spawn",
+        "thread:close",
+    ] {
+        assert!(!uses.tools.contains(tool), "{tool}: {:?}", uses.tools);
+    }
 }
 
 #[test]
