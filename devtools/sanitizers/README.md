@@ -46,7 +46,7 @@ Knobs (env):
 |---|---|
 | `SAN_REPEAT` | run each crate this many times, to shake out flaky races (default 1) |
 | `SAN_LOG_DIR` | log directory (default `target-<kind>/logs`) |
-| `SAN_EXTRA_RUSTFLAGS` | appended to `RUSTFLAGS`, e.g. `--cfg loom` |
+| `SAN_EXTRA_RUSTFLAGS` | appended to `RUSTFLAGS`, e.g. `--cfg h7_loom` |
 | `SAN_TARGET_SUFFIX` | appended to the target dir, e.g. `-loom`, so a different cfg keeps its own cache |
 | `SAN_TEST_ARGS` | passed after `--` to every test binary |
 
@@ -70,7 +70,7 @@ regression test. Never suppress it.
 A crate's loom models can also run under TSan:
 
 ```
-SAN_EXTRA_RUSTFLAGS="--cfg loom" SAN_TARGET_SUFFIX=-loom \
+SAN_EXTRA_RUSTFLAGS="--cfg h7_loom" SAN_TARGET_SUFFIX=-loom \
   SAN_TEST_ARGS=loom devtools/sanitizers/run.sh tsan h7-backend-claude
 ```
 
@@ -84,7 +84,7 @@ job's timeout, and a suite that runs out of time is red:
 |---|---|---|
 | `asan` | `run.sh asan <crate>`, one 0.6 crate a night | 60 min |
 | `tsan` | `run.sh tsan <crate>`, the same crate | 60 min |
-| `models` | `RUSTFLAGS="--cfg loom"` (or `shuttle`) `cargo test --release -p <crate> -- loom` (or `shuttle`) for every crate with `cfg(loom)` or `cfg(shuttle)` dependencies: a model test's path must name its model (`loom_tests::...`), and a crate where none ran is red | 60 min |
+| `models` | `RUSTFLAGS="--cfg h7_loom"` (or `shuttle`) `cargo test --release -p <crate> -- loom` (or `shuttle`) for every crate with `cfg(h7_loom)` or `cfg(shuttle)` dependencies: a model test's path must name its model (`loom_tests::...`), and a crate where none ran is red | 60 min |
 | `mutants` | `cargo mutants -p <crate> --no-shuffle --shard k/n` on one 0.6 crate a night (settings in `.cargo/mutants.toml`): a crate with more than 200 mutants is cut into shards, one shard per visit of the rotation. Missed mutants do not make it red: they go to the job summary and the issue `Mutants missed: <crate>` (label `mutants`, which does not block a release) | 150 min |
 | `bench` | `bench/run.sh` for every crate with `benches/` (bench/README.md) | 60 min |
 

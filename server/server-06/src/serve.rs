@@ -213,6 +213,16 @@ impl Server {
     /// Starts everything in order. On a failure it stops what it started
     /// before it returns the error, so the home's lock is free again.
     pub async fn start(booted: Booted, listen: Vec<String>) -> Result<Server, ServerError> {
+        Server::start_with(booted, listen, false).await
+    }
+
+    /// [`Server::start`]; `public` lets a `ws:` endpoint bind a
+    /// non-loopback address (`serve --public`).
+    pub async fn start_with(
+        booted: Booted,
+        listen: Vec<String>,
+        public: bool,
+    ) -> Result<Server, ServerError> {
         let (systems, services) = systems::with_services(&booted);
         // The store and its lock first; systems' parts see the open store (decision 8).
         let core = Core::open(&booted, |at, parts| {
@@ -258,7 +268,7 @@ impl Server {
             notices: spine.notices.clone(),
             store: spine.store.clone(),
         };
-        let linked = server.link(&ctx, listen).await;
+        let linked = server.link(&ctx, listen, public).await;
         if linked.is_ok() {
             for report in &imported {
                 ctx.notices.notice(report.notice(&server.node));
@@ -289,7 +299,12 @@ impl Server {
     }
 
     /// The gateway, the client route, the systems, then the listeners.
-    async fn link(&mut self, ctx: &SystemCtx<'_>, listen: Vec<String>) -> Result<(), ServerError> {
+    async fn link(
+        &mut self,
+        ctx: &SystemCtx<'_>,
+        listen: Vec<String>,
+        public: bool,
+    ) -> Result<(), ServerError> {
         let core = ctx.core;
         let owner = core.name.owner.clone();
         let admission = Arc::new(
@@ -369,7 +384,7 @@ impl Server {
         let max = node_cfg.wire.max_frame;
         let wire = WireNode::new(node_cfg, to_gateway);
         wire.add_transport(Arc::new(PipeTransport::new(max)));
-        wire.add_transport(Arc::new(ws::OriginWs::new(admission, max)));
+        wire.add_transport(Arc::new(ws::OriginWs::new(admission, max).public(public)));
         clients.set_node(wire.clone());
         self.wire = Some(wire.clone());
         let listen = if listen.is_empty() {
@@ -495,7 +510,7 @@ async fn stop_signal() {
 /// Boots with tracing (before the runtime, Plan 11a), serves until Ctrl-C,
 /// stops, and drops the trace guard only after the runtime is gone (its
 /// blocking OTLP client must not be dropped on a runtime worker).
-pub fn serve(home: Option<PathBuf>, listen: Vec<String>) -> Result<(), ServerError> {
+pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result<(), ServerError> {
     let home = resolve_home(home.as_deref());
     let mut booted = boot(&home, true)?;
     let guard = booted.guard.take();
@@ -505,7 +520,7 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>) -> Result<(), ServerErr
         .map_err(|e| ServerError::start("the runtime", e))?;
     let served = runtime.block_on(async move {
         let vault = crate::systems::threads::vault(&home)?;
-        let mut server = Server::start(booted, listen).await?;
+        let mut server = Server::start_with(booted, listen, public).await?;
         match crate::systems::threads::engines(Arc::new(vault)) {
             Ok(engines) => server.offer_providers(engines),
             Err(e) => tracing::warn!("the providers are not offered: {e}"),
