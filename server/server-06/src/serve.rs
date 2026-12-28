@@ -1,4 +1,4 @@
-//! `h7-server-06 serve`: wires every part in order and serves until Ctrl-C.
+//! `h7-server serve`: wires every part in order and serves until Ctrl-C.
 //!
 //! Start order (decision 8): node core (store and lock first), state tree,
 //! classifier chain and wrappers, one kernel, gateway, the `client/**` route,
@@ -217,7 +217,7 @@ impl Server {
                 tracing::info!(
                     node = %server.node,
                     version = env!("CARGO_PKG_VERSION"),
-                    "h7-server-06 serving"
+                    "h7-server serving"
                 );
                 Ok(server)
             }

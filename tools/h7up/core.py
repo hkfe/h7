@@ -293,10 +293,12 @@ class System:
     def server_state(self, home: Path) -> str:
         """``listening``; ``closing`` (no longer listening, but still holding
         ``<home>/server.lock``, as a server does until it exits); or
-        ``gone``."""
+        ``gone``. An H7 0.6 server listens on endpoints of its own: while it
+        holds its store's lock (``STORE_LOCK``) it is ``listening``, so
+        ``h7 stop`` is run, and it is ``gone`` once it let go."""
         if not home.is_dir():
             return "gone"
-        if listening(home):
+        if listening(home) or lock_held(home / STORE_LOCK):
             return "listening"
         return "closing" if lock_held(home / "server.lock") else "gone"
 
@@ -527,6 +529,11 @@ def listening(home: Path) -> bool:
         return False
     finally:
         s.close()
+
+
+#: The lock an H7 0.6 server holds on its home from start to exit (its
+#: store's log folder, h7_store ``lock_dir``).
+STORE_LOCK = Path("store") / "logs" / "LOCK"
 
 
 def lock_held(path: Path) -> bool:
@@ -1021,15 +1028,22 @@ def stop_server(
 #: so a busy thread's title that holds these words is not taken for one.
 OLD_H7_REFUSALS = ("h7: unknown argument: stop", "h7: unknown argument: --when-idle")
 
+#: What an h7 says when it reaches no server on the home. An H7 0.6 h7
+#: says it of a running 0.5 server (it speaks only 0.6): the h7 in use,
+#: which started that server, is asked next.
+NOT_RUNNING = "h7-server is not running"
+
 
 def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: list[Path]) -> bool:
     """Runs ``h7 stop --when-idle --update <ready>``, of the build ``ready``
     first (it knows the option), else of ``folders``: it lists the threads
     that run a turn or wait for an answer, tells the windows ``ready`` is
     there, waits until none is left and stops the server. It waits as
-    long as that takes (Ctrl+C stops it, the server left running). Returns
-    False when no h7 there knows --when-idle (older ones): the caller
-    stops the server at once."""
+    long as that takes (Ctrl+C stops it, the server left running). An h7
+    that reaches no server while one still runs (an H7 0.6 h7 and a 0.5
+    server) leaves it to the next. Returns False when no h7 there knows
+    --when-idle (older ones) or reaches the server: the caller stops the
+    server at once."""
     say("stopping h7-server once no thread runs a turn or waits for an answer")
     tried: list[Path] = []
     for folder in [home.folder(ready), *folders]:
@@ -1041,11 +1055,14 @@ def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: li
         def tell(line: str) -> None:
             said.append(line)
             # An older h7's refusal is not news: another one is tried.
-            if line.strip() not in OLD_H7_REFUSALS:
+            if line.strip() not in OLD_H7_REFUSALS and line.strip() != NOT_RUNNING:
                 say(line)
 
         code = system.follow(system.tool(folder, "h7") + ["stop", "--when-idle", "--update", ready], home.path, tell)
         if code == 0:
+            blind = any(line.strip() == NOT_RUNNING for line in said)
+            if blind and system.server_state(home.path) == "listening":
+                continue
             return True
         if any(line.strip() in OLD_H7_REFUSALS for line in said):
             continue

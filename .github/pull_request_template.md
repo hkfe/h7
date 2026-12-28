@@ -29,8 +29,7 @@ Clients must not hard-code choice lists such as efforts, models, modes or comman
 
 ## Tests
 
-<!-- What covers this change, and what you ran (the checks you ran).
-Rows of the parity ledger (qa/parity, the old v1 plugin behaviour ledger, not client parity) this PR covers, one line each: Parity: P-GIT-01, P-GIT-02 -->
+<!-- What covers this change, and what you ran (the checks you ran). -->
 
 ## Follow-ups
 
