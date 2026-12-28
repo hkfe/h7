@@ -105,15 +105,16 @@ export async function sdkApp(...titles: FakeThread[]) {
 }
 
 /** A thread of a FakeGateway: its title, or its Thread node's props. */
-export type FakeThread = string | { title: string; status?: string; updated_ms?: number; cwd?: string }
+export type FakeThread = string | { title: string; status?: string; updated_ms?: number; cwd?: string; events?: readonly Event[] }
 
 /** A FakeGateway whose threads are `threads`: thread/1, thread/2, ... */
 export async function sdkGateway(threads: readonly FakeThread[]): Promise<{ gw: FakeGateway; threads: string[] }> {
   const gw = await FakeGateway.create(NODE)
   const addresses = threads.map((one, i) => {
     const thread = `${NODE}/thread/${i + 1}`
-    const { cwd, ...props } = typeof one === "string" ? { title: one } : one
+    const { cwd, events, ...props } = typeof one === "string" ? { title: one } : one
     if (cwd !== undefined) createdIn(gw, thread, cwd, props.title)
+    for (const event of events ?? []) say(gw, event, thread)
     for (const [prop, value] of Object.entries(props)) gw.set(thread, "Thread", prop, value, thread)
     return thread
   })
