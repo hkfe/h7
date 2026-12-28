@@ -199,7 +199,7 @@ impl System for ThreadsSystem {
             .map(|s| s.followers())
             .unwrap_or_default();
         let events = self.services.as_ref().and_then(|s| {
-            ThreadEvents::new(&core.node, s.subs())
+            ThreadEvents::new(&core.node, &s.subs())
                 .inspect_err(|e| tracing::warn!(error = %e, "no threads.appended events"))
                 .ok()
         });

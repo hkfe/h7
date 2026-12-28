@@ -10,7 +10,7 @@
 //! subscriber, and one that falls [`QUEUE`](crate::subscribe::QUEUE) events
 //! behind is closed with `h7/svc_busy`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use h7_kernel::{Address, AddressError, ChainHead};
 use h7_services_api::pb::threads::AppendedEvent;
@@ -24,18 +24,22 @@ use crate::subscribe::Subscriptions;
 pub const APPENDED: &str = "appended";
 
 /// Publishes `appended` from `svc/threads` on one node.
+///
+/// It holds the subscriptions weakly: it lives in the kernel's store, and
+/// `Subscriptions` holds the kernel's router, so a strong hold would keep
+/// the store (and its lock on the home) alive after the server stops.
 pub struct ThreadEvents {
     node: Address,
     svc: Address,
-    subs: Arc<Subscriptions>,
+    subs: Weak<Subscriptions>,
 }
 
 impl ThreadEvents {
-    pub fn new(node: &Address, subs: Arc<Subscriptions>) -> Result<ThreadEvents, AddressError> {
+    pub fn new(node: &Address, subs: &Arc<Subscriptions>) -> Result<ThreadEvents, AddressError> {
         Ok(ThreadEvents {
             node: node.node_address(),
             svc: service_address(&node.node_address(), "threads")?,
-            subs,
+            subs: Arc::downgrade(subs),
         })
     }
 
@@ -45,7 +49,10 @@ impl ThreadEvents {
     pub fn wants(&self, log: &Address) -> bool {
         log.node_address() == self.node
             && log.pairs().next().map(|(k, _)| k) == Some("thread")
-            && self.subs.count(&self.svc, APPENDED) > 0
+            && self
+                .subs
+                .upgrade()
+                .is_some_and(|s| s.count(&self.svc, APPENDED) > 0)
     }
 
     /// Tells the subscribers that `log` got entry `seq` of `kind`; `from` is
@@ -58,6 +65,9 @@ impl ThreadEvents {
         if !self.wants(log) || !shown(kind) {
             return 0;
         }
+        let Some(subs) = self.subs.upgrade() else {
+            return 0;
+        };
         let event = AppendedEvent {
             thread: log.to_string(),
             seq,
@@ -65,8 +75,7 @@ impl ThreadEvents {
             from_seq: from.seq,
             from_hash: from.hash.as_bytes().to_vec(),
         };
-        self.subs
-            .publish(&self.svc, APPENDED, &event.encode_to_vec())
+        subs.publish(&self.svc, APPENDED, &event.encode_to_vec())
     }
 }
 

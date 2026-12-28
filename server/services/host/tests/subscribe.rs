@@ -297,7 +297,7 @@ async fn a_threads_subscriber_hears_each_thread_entry_by_thread_seq_kind_and_pos
         .open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
         .unwrap();
     w.until_count_of(thread_events::APPENDED, 1).await;
-    let events = ThreadEvents::new(&w.env.node, w.cfg.subs.clone()).unwrap();
+    let events = ThreadEvents::new(&w.env.node, &w.cfg.subs).unwrap();
     let thread = w.env.addr("thread/t1");
     let from = ChainHead {
         seq: 6,
@@ -335,7 +335,7 @@ async fn only_thread_logs_of_this_node_make_threads_events() {
     w.open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
         .unwrap();
     w.until_count_of(thread_events::APPENDED, 1).await;
-    let events = ThreadEvents::new(&w.env.node, w.cfg.subs.clone()).unwrap();
+    let events = ThreadEvents::new(&w.env.node, &w.cfg.subs).unwrap();
     let other: Address = "h7://someone/elsewhere/thread/t1".parse().unwrap();
     for log in [w.svc.clone(), w.env.addr("plugin/notes"), other] {
         assert!(!events.wants(&log), "{log} is not a thread here");
@@ -352,7 +352,7 @@ async fn an_entry_the_transcript_never_shows_makes_no_threads_event() {
     w.open(thread_events::APPENDED, w.grant(&["threads:subscribe"]))
         .unwrap();
     w.until_count_of(thread_events::APPENDED, 1).await;
-    let events = ThreadEvents::new(&w.env.node, w.cfg.subs.clone()).unwrap();
+    let events = ThreadEvents::new(&w.env.node, &w.cfg.subs).unwrap();
     let thread = w.env.addr("thread/t1");
     let from = ChainHead::genesis(&thread);
     // thread.hook is a server-only event: threads.transcript skips it.
