@@ -109,7 +109,7 @@ export class SdkServer implements LinkedServer {
   private readonly closedAt = new Map<string, number>()
   /** Subscriptions whose refusal was told once already. */
   private readonly treeFailed = new Set<string>()
-  /** The catalog warnings shown, by notice id: each once. */
+  /** The catalog and plugin UI warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
   private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
@@ -149,6 +149,8 @@ export class SdkServer implements LinkedServer {
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
+      // Plugin UI this window cannot draw (a component or slot from a newer server, a node it cannot read): each shows once.
+      if (t.pattern === "plugin/**") this.stops.push(t.warnings.connect((w) => this.pluginWarned(w)))
     }
     // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
@@ -572,6 +574,28 @@ export class SdkServer implements LinkedServer {
     this.catalogWarnings.add(ui_id)
     const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : w.kind === "unknown_node" ? "a node type" : "an entry"
     this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the server sent ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
+  }
+
+  /**
+   * Plugin UI this window does not know (spec 9.6): a component it draws
+   * as its fallback, a slot whose mount it leaves out, or a node it cannot
+   * read. A notice, once per warning for the window's life.
+   */
+  private pluginWarned(w: ClientWarning): void {
+    const at = w.address ? ` at ${w.address}` : ""
+    const text =
+      w.kind === "unknown_ui_component"
+        ? `a plugin sent a UI component this window does not know (${w.detail})${at}: it shows the plugin's fallback`
+        : w.kind === "unknown_ui_slot"
+          ? `a plugin sent a UI slot this window does not know (${w.detail})${at}: that mount does not show`
+          : w.kind === "bad_value"
+            ? `a plugin sent a UI node this window cannot read${at}: it is left out`
+            : undefined
+    if (!text) return
+    const ui_id = `h7:plugin-ui:${w.kind}:${w.address ?? ""}:${w.detail}`
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level: "warn" } })
   }
 
   private session(thread: string): SessionInfo {

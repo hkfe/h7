@@ -23,6 +23,7 @@ import { runPlugin } from "./plugin"
 import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
+import { fileAccentStore } from "./state/accent_store"
 import { App } from "./state/app"
 import { Window } from "./ui/window"
 
@@ -59,7 +60,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   // server does not admit) comes back from openSdk in the SDK's words, and
   // main prints it.
   const client = await openSdk(h7Home(), { log: join(h7Home(), "logs", "server.log") })
-  const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv() })
+  const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv(), accentStore: fileAccentStore(join(h7Home(), "tui", "accents.json")) })
   unsent = () => app.draft()
   let leaving = false
   const leave = async (code: number, message?: string) => {
