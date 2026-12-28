@@ -141,9 +141,11 @@ pub(crate) fn call_addr(
     let addr: Address = at
         .parse()
         .map_err(|e| bad(format!("{at:?} is not an address: {e}")))?;
-    match addr.pairs().next() {
-        Some((kind, _)) if kind == service => Ok(addr),
-        _ => Err(bad(format!("{at} is not a {service} address"))),
+    let fits = addr.pairs().next().is_some_and(|(kind, _)| kind == service);
+    if fits {
+        Ok(addr)
+    } else {
+        Err(bad(format!("{at} is not a {service} address")))
     }
 }
 
