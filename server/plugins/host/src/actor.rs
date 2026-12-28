@@ -37,7 +37,9 @@ use crate::catalog::{self, Uses};
 use crate::grant::{mint_for, renew_after};
 use crate::language::{SelfInfo, language};
 use crate::manifest::{Manifest, code_dir};
-use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
+use crate::pump::{
+    Answers, Pending, Pump, PumpParts, Waiting, call_body, letter, lock, send_waiting,
+};
 use crate::settings::{self, SettingsBook};
 use crate::ui::{UiChange, UiSink, UiWriter};
 use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
@@ -659,13 +661,38 @@ impl PluginActor {
                 })
                 .await;
             }
-            (Kind::StreamClose, Some(Waiting::Events { service, event, .. })) => {
-                self.shared.books.with(&self.name, |b| {
-                    b.write(
-                        Level::Warn,
-                        &format!("the {service}.{event} subscription closed"),
+            (Kind::StreamClose, Some(Waiting::Events { service, event, to })) => {
+                // A service that gave up on a subscriber that fell behind
+                // closes with `h7/svc_busy` and says to subscribe again: the
+                // events in between are lost, the later ones still come.
+                let busy = bytes_of::<StreamClose>(&letter.payload)
+                    .and_then(|b| StreamClose::decode(b.as_slice()).ok())
+                    .and_then(|c| c.error)
+                    .is_some_and(|e| e.code == h7_services_host::codes::BUSY);
+                let open = self
+                    .live
+                    .as_ref()
+                    .map(|l| (l.ctx.clone(), Arc::clone(&l.pending)));
+                let again = match open {
+                    Some((ctx, pending)) if busy => {
+                        resubscribe(&ctx, &pending, service, event, to).await
+                    }
+                    _ => false,
+                };
+                let (level, said) = if again {
+                    (
+                        Level::Info,
+                        format!("the {service}.{event} subscription fell behind; subscribed again"),
                     )
-                });
+                } else {
+                    (
+                        Level::Warn,
+                        format!("the {service}.{event} subscription closed"),
+                    )
+                };
+                self.shared
+                    .books
+                    .with(&self.name, |b| b.write(level, &said));
             }
             // A late reply to a call the plugin no longer waits for.
             _ => {}
@@ -1020,4 +1047,25 @@ impl Behaviour for PluginActor {
             }
         })
     }
+}
+
+/// Opens `service`'s `event` subscription again, at the address the closed
+/// one went to; false when the send failed for good.
+async fn resubscribe(
+    ctx: &Ctx,
+    pending: &Pending,
+    service: &'static str,
+    event: &'static str,
+    to: Address,
+) -> bool {
+    let body = call_body("subscribe", event.as_bytes().to_vec());
+    let l = letter(ctx, Kind::StreamOpen, to.clone(), body, None);
+    let id = l.id;
+    // Recorded before the send, so a fast event always finds it.
+    lock(pending).insert(id, Waiting::Events { service, event, to });
+    if send_waiting(ctx, l, None).await.is_err() {
+        lock(pending).remove(&id);
+        return false;
+    }
+    true
 }
