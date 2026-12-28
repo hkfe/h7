@@ -41,25 +41,36 @@ fn platform_calls_need_their_tool_grant() {
 
 #[test]
 fn the_secret_goes_only_to_the_vault() {
-    let set = method("secrets", "set");
-    assert!(set.vault);
-    assert!(
-        registry::SECRET_FIELDS
-            .iter()
-            .any(|(msg, field)| *msg == "h7.svc.secrets.SetRequest" && *field == "value")
-    );
-    assert_eq!(
-        registry::SECRET_FIELDS
-            .iter()
-            .filter(|(msg, _)| msg.starts_with("h7.svc."))
-            .count(),
-        1
-    );
+    // The vault calls: secrets.set and secrets.set_plugin (a plugin's
+    // secret setting), each with its value as the one secret field.
+    for call in ["set", "set_plugin"] {
+        assert!(method("secrets", call).vault, "secrets.{call}");
+    }
     assert!(!method("secrets", "names").vault);
+    let mut vault: Vec<(&str, &str)> = registry::METHODS
+        .iter()
+        .filter(|m| m.vault)
+        .map(|m| (m.service, m.method))
+        .collect();
+    vault.sort_unstable();
     assert_eq!(
-        registry::METHODS.iter().filter(|m| m.vault).count(),
-        1,
-        "secrets.set is the only vault call"
+        vault,
+        [("secrets", "set"), ("secrets", "set_plugin")],
+        "the only vault calls"
+    );
+    // No other service message carries a secret.
+    let mut fields: Vec<(&str, &str)> = registry::SECRET_FIELDS
+        .iter()
+        .filter(|(msg, _)| msg.starts_with("h7.svc."))
+        .copied()
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        [
+            ("h7.svc.secrets.SetPluginRequest", "value"),
+            ("h7.svc.secrets.SetRequest", "value"),
+        ]
     );
 }
 
