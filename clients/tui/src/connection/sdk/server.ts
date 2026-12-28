@@ -15,6 +15,7 @@ import {
   accents,
   type MountView,
   mounts,
+  noticeIdOf,
   sendUiEvent,
   type UiEvent,
   type ReplicaNode,
@@ -22,7 +23,7 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Agent, Event, SessionInfo, SessionResult, Todo } from "../../model"
+import type { Agent, Chat, CommandRunResult, Event, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, BackendState, CatalogCommand, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
@@ -39,11 +40,15 @@ import type { CommandRan, Decoders, Ports } from "./types"
 /**
  * `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words;
  * `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first);
- * and `server/*` the server's own node (`update_ready`: the version `h7 update` waits to switch to).
+ * `server/*` the server's own node (`update_ready`: the version `h7 update` waits to switch to);
+ * and `svc/notices/**` the notices service's notices, the ones notices.clear clears.
  */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**"]
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"]
 /** The ui id prefix of what a built-in command said (`commandRan`). */
 export const COMMAND_UI = "h7:command:"
+
+/** `/name`s this window runs as thread calls (thread.toml rename, pin, fork), not as server commands. */
+export const THREAD_COMMANDS: ReadonlySet<string> = new Set(["rename", "pin", "unpin", "fork"])
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
@@ -123,6 +128,8 @@ export class SdkServer implements LinkedServer {
   private readonly notices = new Set<string>()
   /** How many built-in commands said something: each its own ui id. */
   private commands = 0
+  /** Forks this window made, for each fork notice's own id. */
+  private forks = 0
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
   private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number; todo?: string }>()
   /** Each followed thread's todos, as its last TodoWrite call left them. */
@@ -336,7 +343,7 @@ export class SdkServer implements LinkedServer {
     const p = this.ports
     switch (r.type) {
       case "chats.list":
-        return { chats: await p.listChats(r.cwd, r.scope) }
+        return { chats: (await p.listChats(r.cwd, r.scope)).map((c) => this.withNode(c)) }
       case "session.open":
         return this.openSession(r, attached)
       case "session.detach":
@@ -386,11 +393,14 @@ export class SdkServer implements LinkedServer {
       case "sessions.list":
         return { sessions: this.sessions() }
       case "command.run": {
+        if (THREAD_COMMANDS.has(r.name)) return this.threadCommand(r.name, r.args, r.session_id)
         if (await this.builtins.run(r.name, r.args, r.session_id, r.cwd)) return { handled: true }
         const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
         if (ran.handled) this.commandRan(ran, r.session_id)
         return { handled: ran.handled }
       }
+      case "notice.clear":
+        return { cleared: await this.clearNewestNotice() }
       case "ui.reply": {
         if (await this.builtins.reply(r.ui_id, r.value)) return {}
         if (r.value === null) return {}
@@ -415,6 +425,40 @@ export class SdkServer implements LinkedServer {
         if (INFORMS.has(r.type)) return {}
         throw new ServerError("unavailable", `${r.type} is not in H7 0.6.0`)
     }
+  }
+
+  /** A chat with the title and pin its Thread node has now (rename and pin change the node, not the first entry). */
+  private withNode(chat: Chat): Chat {
+    const props = this.node(chat.id)?.props
+    if (!props) return chat
+    const title = props.get("title")
+    return { ...chat, ...(typeof title === "string" && title !== "" ? { title } : {}), pinned: props.get("pinned") === true }
+  }
+
+  /**
+   * `/rename <title>`, `/pin`, `/unpin` and `/fork [title]` (and the
+   * ui.rename_thread, ui.pin_thread and ui.fork_thread keys, which send
+   * them): thread calls, not server commands. The server checks and words
+   * any refusal.
+   */
+  private async threadCommand(name: string, args: string, thread: string | undefined): Promise<CommandRunResult> {
+    if (!thread) throw new ServerError("not_found", `/${name} needs an open thread`)
+    const p = this.ports
+    if (name === "rename") await p.rename(thread, args)
+    else if (name === "pin" || name === "unpin") await p.pin(thread, name === "pin")
+    else {
+      await p.fork(thread, args.trim() || undefined)
+      this.ui({ type: "ui", ui_id: `fork:${thread}:${++this.forks}`, session_id: thread, piece: { kind: "notice", text: "Forked into a new thread: it is in recent chats", level: "info" } })
+    }
+    return { handled: true }
+  }
+
+  /** notices.clear for the newest notice this window shows that the notices service raised. */
+  private async clearNewestNotice(): Promise<boolean> {
+    for (const address of [...this.notices].reverse()) {
+      if (noticeIdOf(address) !== undefined) return this.ports.clearNotice(address)
+    }
+    return false
   }
 
   /** The thread this window shows: the one whose open answered last. */
