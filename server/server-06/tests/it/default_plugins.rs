@@ -19,25 +19,7 @@ use support::paired_server_installing;
 
 /// The defaults H7 0.6 does not install yet, and why (the port inventory:
 /// scratchpad notes plugin-port/inventory.md; the gaps are owner items).
-const HELD: &[(&str, &str)] = &[
-    (
-        "agents",
-        "the threads list, plan and agent cards are the clients' own on 0.6",
-    ),
-    (
-        "backend",
-        "the provider is part of the catalog selection on 0.6",
-    ),
-    (
-        "dispatch",
-        "needs a workspace for plugins, helper completions and thread actions",
-    ),
-    (
-        "models",
-        "model, effort and mode are catalog Options on 0.6",
-    ),
-    ("status", "the status line is the clients' own on 0.6"),
-];
+const HELD: &[(&str, &str)] = &[];
 
 fn held(name: &str) -> bool {
     HELD.iter().any(|(n, _)| *n == name)

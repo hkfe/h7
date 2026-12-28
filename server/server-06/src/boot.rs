@@ -60,6 +60,10 @@ pub struct Booted {
     /// (`defaults::EMBEDDED`; a test that wants an empty plugins folder
     /// clears it).
     pub default_plugins: &'static [crate::defaults::Embedded],
+    /// The backends threads run on in place of the build's own
+    /// (`systems::threads::engines`); `None` for those. Tests set fakes:
+    /// no CLI starts.
+    pub engines: Option<Vec<std::sync::Arc<dyn h7_threads::host::EngineFactory>>>,
 }
 
 impl std::fmt::Debug for Booted {
@@ -274,5 +278,6 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
         guard,
         stop: crate::stop::StopSwitch::new(),
         default_plugins: crate::defaults::EMBEDDED,
+        engines: None,
     })
 }

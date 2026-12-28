@@ -178,6 +178,20 @@ export interface OptionChange {
 /** The answer to one change: ok, or the server's error unchanged. */
 export type ChangeResult = (OptionChange & { ok: true }) | (OptionChange & { ok: false; error: H7Error })
 
+/**
+ * A list Option's value (one item per line) as one line to type: the items,
+ * comma separated.
+ */
+export const listText = (value: string): string => (value === "" ? "" : value.split("\n").join(", "))
+
+/** What was typed for a list Option, as its value: the comma separated items, trimmed, empty ones dropped, one per line. */
+export const listValue = (text: string): string =>
+  text
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item !== "")
+    .join("\n")
+
 const KNOWN = new Set<number>([OptionKind.CHOICE, OptionKind.TOGGLE, OptionKind.TEXT, OptionKind.NUMBER])
 
 /** A kind this SDK knows: choice, toggle, text or number. */
@@ -268,11 +282,13 @@ export class OptionForm {
         this.set(option, this.current(option) === "true" ? "false" : "true")
         return undefined
       case OptionKind.CHOICE:
-        this.chooser = new ChoiceList(this.choosable(option))
+        // A list of choices is typed: its items, comma separated.
+        if (option.list) this.typing = { id: option.id, text: listText(this.current(option) ?? "") }
+        else this.chooser = new ChoiceList(this.choosable(option))
         return undefined
       case OptionKind.TEXT:
       case OptionKind.NUMBER:
-        this.typing = { id: option.id, text: this.current(option) ?? "" }
+        this.typing = { id: option.id, text: option.list ? listText(this.current(option) ?? "") : (this.current(option) ?? "") }
         return undefined
       default:
         return undefined
@@ -307,7 +323,7 @@ export class OptionForm {
     const typing = this.typing
     const option = this.get(typing?.id)
     if (!typing || !option) return undefined
-    this.set(option, typing.text)
+    this.set(option, option.list ? listValue(typing.text) : typing.text)
     this.typing = undefined
     return undefined
   }

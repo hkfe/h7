@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The thread service's calls a thread serves over the wire: rename, pin
-//! and fork (thread.toml).
+//! The thread service's calls a thread serves over the wire: send, steer,
+//! interrupt, approve, answer_question, init, close, rename, pin and fork
+//! (thread.toml).
 
 use crate::support;
 
+use h7_backend_contract::Approval;
 use h7_kernel::{Address, Body};
 use h7_services_api::pb;
 use h7_threads::kinds::thread as tk;
@@ -217,4 +219,321 @@ async fn a_fork_is_refused_with_a_coded_reason() {
         assert_eq!(e.code, code, "{t} at {at:?}: {}", e.message);
         assert!(!e.next.is_empty(), "{t}: a next step");
     }
+}
+
+/// `method` with `args`, from a client.
+async fn ask(
+    r: &mut Rig,
+    t: &Address,
+    method: &str,
+    args: impl Message,
+) -> Result<Vec<u8>, pb::common::ServiceError> {
+    result(r.call_body(t, call(method, args.encode_to_vec())).await)
+}
+
+fn message(text: &str) -> pb::thread::SendRequest {
+    pb::thread::SendRequest {
+        text: text.into(),
+        images: vec![],
+    }
+}
+
+fn approve(decision: &str) -> pb::thread::ApproveRequest {
+    pb::thread::ApproveRequest {
+        request_id: "r1".into(),
+        decision: decision.into(),
+        ..Default::default()
+    }
+}
+
+/// A new thread that waits for an answer to `text` (`ask:Bash`, `question`).
+async fn waiting(r: &mut Rig, id: &str, text: &str) -> Address {
+    let t = a(&format!("h7://you/laptop/thread/{id}"));
+    r.call(&t, create("x")).await;
+    ask(r, &t, "send", message(text)).await.unwrap();
+    for _ in 0..500 {
+        if r.kinds(&t).await.contains(&"tree.prompt_open".to_string()) {
+            return t;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("nothing was asked")
+}
+
+fn sent(bytes: &[u8]) -> pb::thread::SendReply {
+    pb::thread::SendReply::decode(bytes).unwrap()
+}
+
+fn inputs(r: &Rig) -> Vec<String> {
+    r.host.seen.inputs.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn send_answers_with_the_entry_the_session_logged() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s1");
+    let early = ask(&mut r, &t, "send", message("hi")).await.unwrap_err();
+    assert_eq!(early.code, h7_threads::codes::THREAD_NOT_CREATED);
+    r.call(&t, create("x")).await;
+    let empty = ask(&mut r, &t, "send", message(" ")).await.unwrap_err();
+    assert_eq!(empty.code, "h7/bad_argument");
+
+    let got = sent(&ask(&mut r, &t, "send", message("hi")).await.unwrap());
+    assert_eq!(got.queued, None);
+    assert_eq!(inputs(&r), ["hi"]);
+    let kinds = r.kinds(&t).await;
+    let at = usize::try_from(got.seq).unwrap() - 1;
+    assert_eq!(kinds[at], "thread.user_message", "{kinds:?}");
+    let logged = kinds.iter().filter(|k| *k == "thread.user_message").count();
+    assert_eq!(logged, 1, "one entry per message: {kinds:?}");
+}
+
+#[tokio::test]
+async fn a_send_during_a_turn_is_queued_and_a_steer_is_not() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s8");
+    r.call(&t, create("x")).await;
+    ask(&mut r, &t, "send", message("wait")).await.unwrap();
+    let later = sent(&ask(&mut r, &t, "send", message("later")).await.unwrap());
+    assert_eq!((later.seq, later.queued.as_deref()), (0, Some("q1")));
+    let steer = pb::thread::SteerRequest { text: "now".into() };
+    ask(&mut r, &t, "steer", steer).await.unwrap();
+    assert_eq!(inputs(&r), ["wait", "now"]);
+    let queued: Vec<String> = state(&r, &t)
+        .await
+        .queue
+        .items()
+        .iter()
+        .map(|i| i.text.clone())
+        .collect();
+    assert_eq!(queued, ["later"]);
+}
+
+#[tokio::test]
+async fn interrupt_stops_the_turn_and_pauses_the_queue() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s7");
+    let none = pb::thread::InterruptRequest {};
+    let e = ask(&mut r, &t, "interrupt", none).await.unwrap_err();
+    assert_eq!(e.code, h7_threads::codes::THREAD_NOT_CREATED);
+    r.call(&t, create("x")).await;
+    // No turn: nothing to stop.
+    ask(&mut r, &t, "interrupt", none).await.unwrap();
+    ask(&mut r, &t, "send", message("wait")).await.unwrap();
+    ask(&mut r, &t, "send", message("later")).await.unwrap();
+    ask(&mut r, &t, "interrupt", none).await.unwrap();
+    let seen = r.host.seen.clone();
+    r.until("the interrupt", || {
+        seen.interrupts.load(std::sync::atomic::Ordering::SeqCst) == 1
+    })
+    .await;
+    assert!(state(&r, &t).await.queue.is_paused());
+    // The turn the interrupt ended does not send the paused queue.
+    r.call(&t, ThreadMsg::Status).await;
+    assert_eq!(inputs(&r), ["wait"]);
+}
+
+/// The threads service, which alone calls `init`.
+fn threads_service() -> Address {
+    a("h7://you/laptop/svc/threads")
+}
+
+fn init(limits: &h7_identity::Limits) -> pb::thread::InitRequest {
+    pb::thread::InitRequest {
+        title: Some("fix\nthe bug".into()),
+        backend: "fake".into(),
+        cwd: "/w".into(),
+        creator: Rig::client().to_string(),
+        creator_limits: serde_json::to_string(limits).unwrap(),
+        ..Default::default()
+    }
+}
+
+async fn init_from(
+    r: &mut Rig,
+    from: &Address,
+    t: &Address,
+    req: &pb::thread::InitRequest,
+) -> Result<Vec<u8>, pb::common::ServiceError> {
+    let grant = r.grant.clone();
+    let body = call("init", req.encode_to_vec());
+    result(r.call_body_from(from, t, body, grant).await)
+}
+
+fn creator_limits() -> h7_identity::Limits {
+    h7_threads::grants::root_limits("you", None, &support::iso(), support::now_secs()).unwrap()
+}
+
+#[tokio::test]
+async fn init_creates_the_thread_with_the_creators_limits() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/i1");
+    let limits = creator_limits();
+    init_from(&mut r, &threads_service(), &t, &init(&limits))
+        .await
+        .unwrap();
+    let s = state(&r, &t).await;
+    let created = s.created.expect("created");
+    assert_eq!(s.title, "fix the bug");
+    assert_eq!(created.backend, "fake");
+    assert_eq!(created.chain.len(), 1);
+    let mut kept = created.chain[0].clone();
+    kept.expires_at = limits.expires_at;
+    assert_eq!(kept, limits, "the creator's limits, renewed");
+    // The new thread takes messages.
+    ask(&mut r, &t, "send", message("hi")).await.unwrap();
+    assert_eq!(inputs(&r), ["hi"]);
+}
+
+#[tokio::test]
+async fn init_is_refused_with_a_coded_reason() {
+    let mut r = rig().await;
+    let limits = creator_limits();
+    let made = a("h7://you/laptop/thread/i2");
+    init_from(&mut r, &threads_service(), &made, &init(&limits))
+        .await
+        .unwrap();
+    let mut other = limits.clone();
+    other.owner = "someone".into();
+    let mut child = init(&limits);
+    child.parent = Some(made.to_string());
+    let mut bad = init(&limits);
+    bad.creator_limits = "not json".into();
+    let mut no_backend = init(&limits);
+    no_backend.backend = String::new();
+    let fresh = a("h7://you/laptop/thread/i3");
+    let cases = [
+        (
+            Rig::client(),
+            &fresh,
+            init(&limits),
+            "h7/thread_bad_message",
+        ),
+        (threads_service(), &made, init(&limits), "h7/thread_exists"),
+        (threads_service(), &fresh, init(&other), "h7/grant_wider"),
+        (threads_service(), &fresh, child, "h7/bad_argument"),
+        (threads_service(), &fresh, bad, "h7/bad_argument"),
+        (threads_service(), &fresh, no_backend, "h7/bad_argument"),
+    ];
+    for (from, t, req, code) in cases {
+        let e = init_from(&mut r, &from, t, &req).await.unwrap_err();
+        assert_eq!(e.code, code, "{from} to {t}: {}", e.message);
+    }
+    assert!(state(&r, &fresh).await.created.is_none());
+}
+
+#[tokio::test]
+async fn close_ends_the_session_and_a_later_send_continues_the_thread() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/c1");
+    let req = pb::thread::CloseRequest { reason: None };
+    let e = ask(&mut r, &t, "close", req.clone()).await.unwrap_err();
+    assert_eq!(e.code, h7_threads::codes::THREAD_NOT_CREATED);
+    r.call(&t, create("x")).await;
+    ask(&mut r, &t, "send", message("hi")).await.unwrap();
+    ask(&mut r, &t, "close", req).await.unwrap();
+    assert_eq!(
+        r.host.seen.stops.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the backend stopped"
+    );
+    assert!(r.kinds(&t).await.contains(&tk::CLOSED.to_string()));
+    ask(&mut r, &t, "send", message("again")).await.unwrap();
+    assert_eq!(inputs(&r), ["hi", "again"]);
+}
+
+#[tokio::test]
+async fn an_image_needs_a_known_format() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/s2");
+    r.call(&t, create("x")).await;
+    let mut req = message("look");
+    req.images = vec![b"\x89PNG\r\n\x1a\n".to_vec()];
+    ask(&mut r, &t, "send", req.clone()).await.unwrap();
+    req.images = vec![b"<svg/>".to_vec()];
+    let e = ask(&mut r, &t, "send", req).await.unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    assert_eq!(r.host.seen.inputs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_is_answered_once_and_closed_first() {
+    let mut r = rig().await;
+    let t = waiting(&mut r, "s3", "ask:Bash").await;
+    for bad in ["always:global", "yes", ""] {
+        let e = ask(&mut r, &t, "approve", approve(bad)).await.unwrap_err();
+        assert_eq!(e.code, "h7/bad_argument", "{bad:?}");
+    }
+    let mut mode = approve("allow");
+    mode.mode = Some("bypassPermissions".into());
+    let e = ask(&mut r, &t, "approve", mode).await.unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    assert!(r.host.seen.approvals.lock().unwrap().is_empty());
+
+    ask(&mut r, &t, "approve", approve("allow")).await.unwrap();
+    assert_eq!(
+        *r.host.seen.approvals.lock().unwrap(),
+        [("r1".to_string(), Approval::Allow)]
+    );
+    let head = usize::try_from(r.host.seen.approval_heads.lock().unwrap()[0]).unwrap();
+    let kinds = r.kinds(&t).await;
+    assert!(
+        kinds[..head].contains(&"tree.prompt_closed".to_string()),
+        "{kinds:?}"
+    );
+    let e = ask(&mut r, &t, "approve", approve("allow"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "h7/thread_no_request");
+}
+
+#[tokio::test]
+async fn an_edited_input_and_a_reason_reach_the_backend() {
+    let mut r = rig().await;
+    let t = waiting(&mut r, "s4", "ask:Bash").await;
+    let mut req = approve("allow");
+    req.edited_json = Some("{".into());
+    let e = ask(&mut r, &t, "approve", req.clone()).await.unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    req.edited_json = Some(r#"{"command":"ls"}"#.into());
+    ask(&mut r, &t, "approve", req).await.unwrap();
+
+    let t = waiting(&mut r, "s5", "ask:Bash").await;
+    let mut req = approve("deny");
+    req.reason = Some("not here".into());
+    ask(&mut r, &t, "approve", req).await.unwrap();
+    let got = r.host.seen.approvals.lock().unwrap().clone();
+    assert_eq!(
+        got[0].1,
+        Approval::AllowEdited(serde_json::json!({"command": "ls"}))
+    );
+    assert_eq!(got[1].1, Approval::Deny("not here".into()));
+}
+
+#[tokio::test]
+async fn a_question_takes_answers_to_what_was_asked() {
+    let mut r = rig().await;
+    let t = waiting(&mut r, "s6", "question").await;
+    let question = match support::fake_question() {
+        h7_backend_contract::EventBody::Question { questions, .. } => questions[0].question.clone(),
+        other => panic!("{other:?}"),
+    };
+    let answer = |q: &str| pb::thread::AnswerQuestionRequest {
+        request_id: "q1".into(),
+        answers: [(q.to_string(), "yes".to_string())].into_iter().collect(),
+    };
+    let mut wrong = approve("allow");
+    wrong.request_id = "q1".into();
+    let e = ask(&mut r, &t, "approve", wrong).await.unwrap_err();
+    assert_eq!(e.code, "h7/thread_no_request", "a question is not approved");
+    let e = ask(&mut r, &t, "answer_question", answer("other?"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "h7/bad_argument");
+    ask(&mut r, &t, "answer_question", answer(&question))
+        .await
+        .unwrap();
+    let got = r.host.seen.answers.lock().unwrap().clone();
+    assert_eq!(got[0].0, "q1");
+    assert_eq!(got[0].1[&question], "yes");
 }

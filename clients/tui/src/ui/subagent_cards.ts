@@ -27,7 +27,7 @@ export function subagentCard(agent: Agent, columns: number, now: number, spinner
   // A start this window's clock has not reached yet (another clock's) says nothing.
   const ran = agent.started_at > 0 && now >= agent.started_at ? [span(` ${dur(now - agent.started_at)}`, { fg: "t3" })] : []
   const lines: Line[] = [[span(agent.action ?? "working", { fg: agent.action ? "t1" : "t3" })]]
-  // The 0.6 tree has no tool count yet (thread.agent_progress): none until it does.
+  // No tool count before its first tool call (or from a server before tree 1.5).
   const spent = agent.tools > 0 ? `${agent.tools} ${agent.tools === 1 ? "tool" : "tools"} · ${tokens(agent.tokens)} tokens` : `${tokens(agent.tokens)} tokens`
   const facts: Line = [span(spent, { fg: "t3" })]
   if (agent.todos.length > 0) {

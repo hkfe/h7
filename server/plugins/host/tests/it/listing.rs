@@ -92,14 +92,26 @@ fn a_setting_takes_its_title_and_help_and_is_enabled_with_no_value() {
 }
 
 #[test]
-fn a_list_or_a_secret_setting_is_left_out() {
+fn a_list_setting_is_its_items_kind_with_one_default_item_per_line() {
+    let l = of("[settings.words]\ntype = \"list\"\nitem = \"string\"\ndefault = [\"a\", \"b\"]\n");
+    let o = &l.options[0];
+    assert_eq!(
+        (o.kind, o.list, o.default.as_deref()),
+        (OptionKind::Text as i32, Some(true), Some("a\nb"))
+    );
+    assert!(l.left_out.is_empty());
+}
+
+#[test]
+fn a_secret_setting_is_listed_disabled_with_where_to_set_it_and_no_value() {
     let l = of(
-        "[settings.words]\ntype = \"list\"\nitem = \"string\"\ndefault = []\n\
-         [settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
-         [settings.on]\ntype = \"bool\"\ndefault = false\n\
+        "[settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
          [services]\nsecrets = \"^2.0\"\n",
     );
-    let ids: Vec<&str> = l.options.iter().map(|o| o.id.as_str()).collect();
-    assert_eq!(ids, ["on"]);
-    assert_eq!(l.left_out, ["words", "token"]);
+    let o = &l.options[0];
+    assert_eq!(
+        (o.secret, o.enabled, o.value.as_deref()),
+        (Some(true), false, None)
+    );
+    assert!(o.reason.as_deref().unwrap().contains("[plugins.\"p\"]"));
 }

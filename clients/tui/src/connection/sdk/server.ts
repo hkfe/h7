@@ -23,7 +23,7 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Agent, Chat, CommandRunResult, Event, SessionInfo, SessionResult, Todo } from "../../model"
+import type { Agent, Chat, CommandRunResult, Event, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
@@ -33,8 +33,14 @@ import { AgentsLists, type ThreadInfo } from "./agents"
 import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
 import { toServerError } from "./errors"
 import { isTopThread } from "./ports"
-import { agentInfo, chipOf, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
+import { agentInfo, chipOf, limitsWaiting, noticePiece, promptPiece, queuedOf, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
 import type { CommandRan, Decoders, Ports } from "./types"
+
+/** The code thread.queue_* refuses a sent, withdrawn or changed message with (thread.toml). */
+export const QUEUE_CHANGED = "h7/thread_queue_changed"
+
+/** An H7 error's code: a raw H7Error's, or the one a ServerError keeps in its details. */
+const codeOf = (e: unknown): unknown => (e as { details?: { code?: unknown } } | null)?.details?.code ?? (e as { code?: unknown } | null)?.code
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
 /**
@@ -385,7 +391,7 @@ export class SdkServer implements LinkedServer {
       case "session.interrupt":
         return p.interrupt(r.session_id).then(() => ({}))
       case "session.queue":
-        return p.queue(r.session_id, r.item, r.rev, r.op)
+        return this.queue(r.session_id, r.item, r.rev, r.op)
       case "session.agent": {
         const address = `${r.session_id}/agent/${r.agent_id}`
         const node = this.node(address)
@@ -700,6 +706,31 @@ export class SdkServer implements LinkedServer {
     this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level: "warn" } })
   }
 
+  /**
+   * A change to a thread's send queue. `get` reads the message from the
+   * Thread node. The server refuses a sent, withdrawn or changed message
+   * with one code (h7/thread_queue_changed): still queued, it changed in
+   * another window (bad_request); else it went (not_found).
+   */
+  private async queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>> {
+    const now = () => {
+      const node = this.node(thread)
+      return node ? queuedOf(node).find((q) => q.id === item) : undefined
+    }
+    if (op.kind === "get") {
+      const q = now()
+      if (!q) throw new ServerError("not_found", `${item} is no longer queued`)
+      return { rev: q.rev, text: q.text }
+    }
+    try {
+      return await this.ports.queue(thread, item, rev, op)
+    } catch (e) {
+      if (codeOf(e) !== QUEUE_CHANGED) throw e
+      const message = e instanceof Error ? e.message : String(e)
+      throw new ServerError(now() ? "bad_request" : "not_found", message, false, undefined, { code: QUEUE_CHANGED })
+    }
+  }
+
   private session(thread: string): SessionInfo {
     const node = this.node(thread)
     if (!node) return { session_id: thread, rev: 0, title: "", pinned: false, cwd: "", mode: "default", busy: false, waiting: false, attached_clients: 1 }
@@ -810,7 +841,8 @@ export class SdkServer implements LinkedServer {
     }
     const agent = agentInfo(node, seen.n)
     agent.id = node.address.slice(`${thread}/agent/`.length)
-    agent.started_at = seen.started
+    // The server's start time (tree 1.5), else when this window first saw it.
+    if (agent.started_at === 0) agent.started_at = seen.started
     const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
     if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
     if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()

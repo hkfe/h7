@@ -15,8 +15,8 @@ use h7_config::Isolation;
 use h7_kernel::notice::{Notice, NoticeSink, TracingNotices};
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{
-    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, MsgId,
-    Timer,
+    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Factory, Grant, Hash, Kind, Letter,
+    MsgId, Timer,
 };
 use h7_services_api::pb;
 use h7_store::blob::BlobSpace;
@@ -238,6 +238,18 @@ fn decode_snapshot(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     Some((state, (!warm.is_empty()).then_some(warm)))
 }
 
+/// What became of a message (`ThreadActor::say`).
+#[derive(Debug)]
+pub(crate) enum Delivery {
+    /// It went to the session; `seq` is its `thread.user_message` entry
+    /// (0 when unknown).
+    Sent { seq: u64 },
+    /// It waits in the send queue as item `id`.
+    Queued { id: String },
+    /// It was refused: the answer to give.
+    Refused(ThreadReply),
+}
+
 pub struct ThreadActor {
     pub(crate) me: Address,
     pub(crate) deps: Arc<ThreadDeps>,
@@ -266,6 +278,9 @@ pub struct ThreadActor {
     /// `Fork` letter sent to it (memory only: a restart drops them and
     /// the caller's call times out).
     pub(crate) forks: BTreeMap<MsgId, crate::calls::PendingFork>,
+    /// The `thread.user_message` entry of the last message `send_say`
+    /// sent (0 when unknown).
+    pub(crate) sent_seq: u64,
     /// A message went to the session and its turn has not ended: the
     /// next one waits in the queue (`queue.rs`).
     pub(crate) asked: bool,
@@ -326,6 +341,7 @@ impl ThreadActor {
             reported: false,
             turn_done: None,
             forks: BTreeMap::new(),
+            sent_seq: 0,
             asked: false,
             relaunch: false,
         }
@@ -716,6 +732,18 @@ impl ThreadActor {
                 what: "only a top-level thread can be a fork",
             }));
         }
+        self.log_created(ctx, c, fork, parent).await
+    }
+
+    /// Logs `thread.created` for a create already checked, mints the
+    /// thread's grant and tells the tiers.
+    pub(crate) async fn log_created(
+        &mut self,
+        ctx: &Ctx,
+        c: CreateThread,
+        fork: Option<ForkOf>,
+        parent: Option<Address>,
+    ) -> Result<ThreadReply, ActorFault> {
         let payload = match &fork {
             Some(of) => encode_fork(&c, &self.me, of),
             None => encode_created(&c, &self.me, parent.as_ref()),
@@ -741,37 +769,71 @@ impl ThreadActor {
         say: Say,
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
+        Ok(match self.say(ctx, say, cause).await? {
+            Delivery::Refused(reply) => reply,
+            Delivery::Sent { .. } | Delivery::Queued { .. } => ThreadReply::Accepted,
+        })
+    }
+
+    /// A message for the session: sent now, or queued behind the running
+    /// turn (or older queued messages).
+    pub(crate) async fn say(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+        cause: MsgId,
+    ) -> Result<Delivery, ActorFault> {
+        if let Some(refused) = self.say_checks() {
+            return Ok(Delivery::Refused(refused));
+        }
+        // A turn runs, or older messages wait: this one waits behind them.
+        if self.asked || !self.state.queue.is_empty() {
+            let id = match self.hold(ctx, say).await? {
+                Ok(id) => id,
+                Err(refused) => return Ok(Delivery::Refused(refused)),
+            };
+            if !self.asked {
+                // A paused queue goes on: its first message goes now. One
+                // that cannot go is put back (and told) by `send_next`;
+                // this one stays queued either way.
+                self.send_next(ctx, cause).await?;
+            }
+            return Ok(Delivery::Queued { id });
+        }
+        Ok(match self.send_say(ctx, say, cause).await? {
+            reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
+            _ => Delivery::Sent { seq: self.sent_seq },
+        })
+    }
+
+    /// Why this thread takes no message: it was never created, or it is a
+    /// mirrored subagent its parent's CLI drives.
+    pub(crate) fn say_checks(&self) -> Option<ThreadReply> {
         let Some(created) = &self.state.created else {
-            return Ok(ThreadReply::failed(&ThreadError::NotCreated {
+            return Some(ThreadReply::failed(&ThreadError::NotCreated {
                 addr: self.me.clone(),
             }));
         };
         if created.mirrored {
             let what = "a mirrored subagent is driven by its parent's CLI";
-            return Ok(ThreadReply::failed(&ThreadError::BadMessage {
+            return Some(ThreadReply::failed(&ThreadError::BadMessage {
                 addr: self.me.clone(),
                 what,
             }));
         }
-        // A turn runs, or older messages wait: this one waits behind them.
-        if self.asked || !self.state.queue.is_empty() {
-            let reply = self.hold(ctx, say).await?;
-            if !self.asked && matches!(reply, ThreadReply::Accepted) {
-                return self.send_next(ctx, cause).await;
-            }
-            return Ok(reply);
-        }
-        self.send_say(ctx, say, cause).await
+        None
     }
 
     /// Sends a message to the session (heated first) and marks the turn
-    /// asked for.
+    /// asked for. The session logs it as `thread.user_message` before the
+    /// CLI gets it; `sent_seq` is that entry (0 when it cannot be found).
     pub(crate) async fn send_say(
         &mut self,
         ctx: &Ctx,
         say: Say,
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
+        self.sent_seq = 0;
         self.relaunch_now(ctx).await?;
         // The chips go before the text; they go once the session has it.
         let (chips, text) = self.take_chips(&say.text);
@@ -790,6 +852,7 @@ impl ThreadActor {
         if let Err(e) = self.store_images(ctx, &say).await {
             return Ok(ThreadReply::failed(&e));
         }
+        let before = (self.state.head_seq, self.state.head_hash);
         let input = Input::User {
             text: say.text,
             images: say.images,
@@ -806,6 +869,7 @@ impl ThreadActor {
             };
             return Ok(ThreadReply::failed(&err));
         }
+        self.sent_seq = self.user_message_after(before.0, before.1).await;
         self.chips_sent(ctx, &chips).await?;
         self.asked = true;
         self.deps.tiers.tier(TierEvent::Busy {
@@ -813,6 +877,26 @@ impl ThreadActor {
             busy: true,
         });
         Ok(ThreadReply::Accepted)
+    }
+
+    /// The first `thread.user_message` entry after `(seq, hash)`: the one
+    /// the session logged for the message it was just given. 0 when none
+    /// is found (a store error is not the sender's failure).
+    async fn user_message_after(&self, seq: u64, hash: Hash) -> u64 {
+        use crate::kinds::backend::{USER_MESSAGE, stored};
+        match self
+            .deps
+            .store
+            .logs()
+            .catch_up(&self.me, seq, hash, 64)
+            .await
+        {
+            Ok(CatchUp::Entries { entries, .. }) => entries
+                .iter()
+                .find(|e| e.entry.kind == stored::USER_MESSAGE || e.entry.kind == USER_MESSAGE)
+                .map_or(0, |e| e.entry.seq),
+            _ => 0,
+        }
     }
 
     /// A setting the session takes only at launch changed: between turns,

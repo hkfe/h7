@@ -379,6 +379,42 @@ fn a_selection_refuses_a_value_the_option_does_not_allow() {
     }
 }
 
+/// A list of effort levels: one item per line.
+fn levels() -> CatalogOption {
+    CatalogOption {
+        list: Some(true),
+        ..effort()
+    }
+}
+
+#[test]
+fn a_list_takes_one_fitting_item_per_line() {
+    let got = resolve_selection(
+        &[levels()],
+        &BTreeMap::new(),
+        &map(&[("effort", "low\nhigh")]),
+    )
+    .unwrap();
+    assert_eq!(got, map(&[("effort", "low\nhigh")]));
+}
+
+#[test]
+fn a_list_with_one_item_its_kind_does_not_allow_is_refused() {
+    let err = resolve_selection(
+        &[levels()],
+        &BTreeMap::new(),
+        &map(&[("effort", "low\nmax")]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        CatalogError::CatalogBadValue {
+            id: "effort".into(),
+            value: "low\nmax".into(),
+        }
+    );
+}
+
 #[test]
 fn a_selection_refuses_a_disabled_option_with_its_reason() {
     let options = [disabled(effort())];
