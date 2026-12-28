@@ -40,7 +40,9 @@ pub const USAGE: &str = "\
   h7-server plugin publish [dir] --dry-run [--out <dir>]
                                          the build and the unsigned index.json CI makes for it
   h7-server plugin new <name> [--dir <parent>]
-                                         a new plugin folder that passes plugin check";
+                                         a new plugin folder that passes plugin check
+  h7-server plugin defaults [--json]     the default plugins this H7 ships, and the ones it
+                                         holds back because it cannot start them";
 
 /// The plugin codes, each also in `h7_errors::BUILTIN`.
 pub mod codes {
@@ -72,6 +74,10 @@ pub enum PluginCommand {
     New {
         name: String,
         parent: PathBuf,
+    },
+    /// The embedded default plugins, and which ones this H7 holds back.
+    Defaults {
+        json: bool,
     },
 }
 
@@ -241,6 +247,11 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
             let name = name.ok_or_else(|| usage("plugin new takes a name"))?;
             Ok(PluginCommand::New { name, parent })
         }
+        "defaults" => match rest {
+            [] => Ok(PluginCommand::Defaults { json: false }),
+            [flag] if flag == "--json" => Ok(PluginCommand::Defaults { json: true }),
+            _ => Err(usage("plugin defaults takes only --json")),
+        },
         "test" | "migrate" | "consent" | "dev" | "play" | "tools" | "install" | "update" => Err(
             usage(format!("plugin {verb} is not in H7 0.6 ({})", gone(verb))),
         ),
@@ -335,6 +346,29 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 "  wrote {}",
                 out.join("builds").join(packed.file_name()).display()
             );
+            Ok(())
+        }
+        PluginCommand::Defaults { json } => {
+            let rows: Vec<(String, Vec<String>)> = crate::defaults::EMBEDDED
+                .iter()
+                .map(|d| (d.name.to_string(), crate::defaults::held_why(d, &h7)))
+                .collect();
+            if json {
+                let shown: Vec<serde_json::Value> = rows
+                    .iter()
+                    .map(|(name, why)| {
+                        serde_json::json!({ "name": name, "ships": why.is_empty(), "held": why })
+                    })
+                    .collect();
+                println!("{}", serde_json::Value::Array(shown));
+            } else {
+                for (name, why) in &rows {
+                    match why.first() {
+                        None => println!("{name}: ships"),
+                        Some(first) => println!("{name}: held: {first}"),
+                    }
+                }
+            }
             Ok(())
         }
         PluginCommand::New { name, parent } => {

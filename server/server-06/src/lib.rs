@@ -8,6 +8,7 @@
 pub mod args;
 pub mod boot;
 pub mod clients;
+pub mod defaults;
 pub mod error;
 pub mod node;
 pub mod offers;

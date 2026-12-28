@@ -134,6 +134,19 @@ impl PluginsSystem {
             .await
             .map_err(|e| ServerError::start("the plugins folder", e))?
             .map_err(|e| ServerError::start("the plugins folder", e))?;
+        // The default plugins this H7 can start, before the host reads the
+        // folder. Never fatal: a failure leaves the plugins as they were.
+        let home = self.home.clone();
+        let h7v = crate::plugin_cmd::this_h7();
+        let installed = tokio::task::spawn_blocking(move || {
+            crate::defaults::install(&home, crate::defaults::EMBEDDED, &h7v)
+        })
+        .await;
+        match installed {
+            Ok(Ok(done)) => crate::defaults::log(&done),
+            Ok(Err(e)) => tracing::warn!(error = %e, "the default plugins were not installed"),
+            Err(e) => tracing::warn!(error = %e, "the default plugins were not installed"),
+        }
         let rep = ctx.replicator.clone();
         let keys = Keys::embedded()
             .map_err(|e| ServerError::start("the plugin keys", std::io::Error::other(e)))?;
