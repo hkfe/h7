@@ -66,10 +66,17 @@ pub fn engines(vault: Arc<Vault>) -> Result<Vec<Arc<dyn EngineFactory>>, ServerE
         .map_err(|e| ServerError::start("the codex backend", e))?;
     let acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
+    // 0.5's built-in ACP agents, under the same ids.
+    let gemini = h7_backend_acp::AcpBackend::gemini()
+        .map_err(|e| ServerError::start("the gemini backend", e))?;
+    let opencode = h7_backend_acp::AcpBackend::opencode()
+        .map_err(|e| ServerError::start("the opencode backend", e))?;
     Ok(vec![
         Arc::new(CliFactory::new(Arc::new(claude), vault.clone())) as Arc<dyn EngineFactory>,
         Arc::new(CliFactory::new(Arc::new(codex), vault.clone())),
-        Arc::new(CliFactory::new(Arc::new(acp), vault)),
+        Arc::new(CliFactory::new(Arc::new(acp), vault.clone())),
+        Arc::new(CliFactory::new(Arc::new(gemini), vault.clone())),
+        Arc::new(CliFactory::new(Arc::new(opencode), vault)),
     ])
 }
 

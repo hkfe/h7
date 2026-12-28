@@ -3171,6 +3171,7 @@ backend = 2
 background = 11
 chain = 12
 cwd = 4
+fork_session = 14
 forked_from = 7
 from_seq = 8
 kind = 9
@@ -3188,6 +3189,7 @@ backend = "string"
 background = "bool?"
 chain = "list<bytes>"
 cwd = "string"
+fork_session = "string?"
 forked_from = "address?"
 from_seq = "u64?"
 kind = "string?"
@@ -3605,6 +3607,16 @@ text = 1
 
 [messages."h7.svc.thread.ThinkingEvent".types]
 text = "string"
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".live]
+thread = 1
+why = 2
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".retired]
+
+[messages."h7.svc.thread.ThreadCannotForkDetails".types]
+thread = "string"
+why = "string"
 
 [messages."h7.svc.thread.ThreadClosedDetails".live]
 thread = 1
@@ -4265,6 +4277,7 @@ backend = 6
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 session_id = 8
 status = 2
 tier = 9
@@ -4279,6 +4292,7 @@ backend = "string"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 session_id = "string"
 status = "string"
 tier = "string?"
@@ -4291,6 +4305,7 @@ backend = 6
 model = 10
 phases_done = 4
 phases_total = 5
+pinned = 11
 status = 2
 tier = 9
 title = 1
@@ -4304,6 +4319,7 @@ backend = "string"
 model = "string?"
 phases_done = "u64"
 phases_total = "u64"
+pinned = "bool?"
 status = "string"
 tier = "string?"
 title = "string"

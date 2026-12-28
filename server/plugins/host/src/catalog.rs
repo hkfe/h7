@@ -30,8 +30,8 @@ pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read", "server:stop
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
 /// schema service: declaring one grants no tool and is not refused, so
-/// plugins that declare `ui` keep starting.
-pub const LOCAL_KEYS: &[&str] = &["input", "tasks", "ui"];
+/// plugins that declare `ui` or `settings` keep starting.
+pub const LOCAL_KEYS: &[&str] = &["input", "settings", "tasks", "ui"];
 
 pub fn by_key(key: &str) -> Option<&'static ServiceDef> {
     SERVICES

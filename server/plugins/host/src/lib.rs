@@ -16,3 +16,4 @@ pub mod packages;
 pub mod pump;
 pub mod secrets;
 pub mod service;
+pub mod settings;

@@ -138,12 +138,11 @@ GROUPS = {
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # The shared row id cases: the TUI's tests read them too; apis/ui: the
     # generated components.ts (design spec 12.4).
-    # The golden captures: clients/tui/test/golden.test.ts reads them.
     # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
     # change must typecheck and test the TUI too.
     "tui": [
         "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
-        "qa/golden/*", "sdk/ts/*",
+        "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
     # protos, service schema and generator it makes src/gen from (the job
@@ -158,9 +157,11 @@ GROUPS = {
     # root Cargo.toml has the version and the dependencies those crates
     # inherit, and the toolchain, lint and cargo settings apply to every
     # folder below. The installers name the licence of every crate the server
-    # has, so its crates run it. No other server change does.
+    # has, so its crates run it. No other server change does. The recorded
+    # 0.5 event streams: clients/desktop/test/transcript.test.ts reads them.
     "desktop": [
         "clients/desktop/*",
+        "qa/golden/*",
         "protocol/*",
         "Cargo.toml",
         "Cargo.lock",
