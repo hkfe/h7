@@ -11,6 +11,16 @@ and `settings.rs` (secrets.toml, plugin settings), `server/h7-server/src/plugins
 #1524 moves every 0.5 entry of the home into `<home>/backup-0.5-<secs>/` on
 the first 0.6 start. The importer reads only that folder and never changes it.
 
+Every 0.6 start then writes `<home>/home-0.6.toml`. A home with it (or with
+another entry only 0.6 writes: `store/`, `node.toml`, `imports/`,
+`clients.toml`) is a 0.6 home. If 0.5 runs in it again (a downgrade) and
+0.6 starts after, only the entries only 0.5 writes move into a new backup
+(`chats.json`, `server.lock`, the thread lists, `transcript-*.json`,
+`rules.json`, `trusted.json`, `consent.toml`, `scripts/`, `plugin-data/`,
+`tools/`, `server.log`; `boot::OLD_ONLY`), and the importer imports the
+threads 0.5 kept meanwhile. No 0.6 file moves: names both write
+(`config.toml`, `secrets.toml`, `logs/`, `crashes/`, `types/`) stay.
+
 ## 0.5 home layout
 
 | 0.5 file | What it holds |
