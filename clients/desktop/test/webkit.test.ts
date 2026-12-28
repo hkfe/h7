@@ -210,6 +210,43 @@ if (process.platform === "darwin") {
     expect(seen).toEqual({ ops: [{ kind: "move", to: 1 }, { kind: "move", to: 0 }, { kind: "withdraw" }], stops: 1 })
   })
 
+  page("ctrl+Enter and cmd+Enter steer; on a card's Yes too, which is not pressed", async () => {
+    const seen = await inPage("thread=live", async ({ start, mock, box, type, key, sent, until, count, sleep, $ }) => {
+      const app = start.app!
+      const steered = () => mock.requests("session.send").map((m) => (m as { steer?: boolean }).steer === true)
+      const id = app.session.info!.session_id
+      mock.onTurn = undefined
+      box().focus()
+      mock.play(id, { kind: "status", model: "opus", mode: "default", busy: true })
+      await until(() => app.session.info?.busy, "the turn")
+      await type("two")
+      await key("Enter", { ctrlKey: true })
+      await until(() => sent().includes("two"), "two")
+      await type("three")
+      await key("Enter", { metaKey: true })
+      await until(() => sent().includes("three"), "three")
+      await type("four")
+      mock.play(id, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } })
+      await until(() => document.querySelector(".card button.answer"), "the card")
+      // Past the card's first second.
+      await sleep(1200)
+      $(".card button.answer").focus()
+      const taken = await key("Enter", { ctrlKey: true })
+      await until(() => sent().includes("four"), "four")
+      const again = await key("Enter", { ctrlKey: true })
+      return { taken, again, sent: sent(), steered: steered(), answers: count("session.approve"), card: app.session.cards.length, says: $(".composer-said").textContent }
+    })
+    expect(seen).toEqual({
+      taken: true,
+      again: true,
+      sent: ["two", "three", "four"],
+      steered: [true, true, true],
+      answers: 0,
+      card: 1,
+      says: "Nothing to steer: type the message first, or answer the card",
+    })
+  })
+
   page("pictures and long pastes: pasted they are chips, dropped beside the box they open nothing, late they go to no other thread", async () => {
     const seen = await inPage("thread=tools", async ({ start, mock, box, until, sleep, $ }) => {
       const { composer, session } = start.app!

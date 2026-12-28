@@ -57,6 +57,9 @@ const TOAST = 300
 /** The home screen's draft, among the threads'. */
 const HOME = ""
 
+/** Claude reads the folder's settings as it starts: the answer comes before the message, as in the TUI. */
+const TRUST_FIRST = "Answer first whether to trust the folder"
+
 const UP_BRINGS_IT = "Up in an empty input brings it back."
 /** The words of what only has to wait: for the link, or for a thread to show. */
 const PASSING = / once it is (back|shown|there)$/
@@ -101,6 +104,12 @@ export class Composer {
   private over = false
   /** The cut turn's thread a message went to: a second Enter before its turn shows sends no "continue". */
   private goingOn: { session_id: string; command: boolean } | undefined
+  /**
+   * Enter was pressed on `draft`, and nothing could go then: `goes` once the
+   * thread is back; else it is said that it did not go. Any other word or
+   * step of the user's ends it.
+   */
+  private held: { readonly draft: Draft; goes: boolean } | undefined
   /** `said` is only that nothing can go now: it goes once something can. */
   private passing = false
   /** `said` is not about the thread shown: it stays when the user goes to another. */
@@ -115,6 +124,9 @@ export class Composer {
   constructor(private readonly app: App) {
     app.watch.on(() => this.follow())
     app.session.watch.on(() => this.follow())
+    app.asks.watch.on(() => {
+      if (this.said?.text === TRUST_FIRST && app.asks.picks.length === 0) this.hush()
+    })
     this.disk = new DraftsOnDisk(app.native)
     this.watch.on(() => this.keepOnDisk())
   }
@@ -227,6 +239,7 @@ export class Composer {
     if (text === this.draft.text && chips === this.draft.chips) return
     if (!this.editing) this.picked = undefined
     this.said = undefined
+    this.held = undefined
     const to = this.editing ? undefined : this.app.session.switching
     if (!to) this.ahead = undefined
     else if (!this.ahead || !same(this.ahead.to, to)) this.ahead = { to, key: this.key, own: this.own(), shown: this.draft }
@@ -281,15 +294,18 @@ export class Composer {
   /**
    * Enter: saves the queued message being edited, starts a thread on the
    * home screen, or sends. What cannot go stays in the box, with why. Empty,
-   * it goes on with a turn that was cut.
+   * it goes on with a turn that was cut. `steer` (ctrl+Enter): what is sent
+   * goes into the running turn, or first after it; it answers no card.
    */
-  async enter(): Promise<void> {
+  async enter(steer = false): Promise<void> {
     if (this.busy) return
     if (this.editing) return this.save(this.editing)
     if (isEmpty(this.draft)) {
-      if (this.goesOn) this.send({ text: "continue", chips: [] })
+      if (this.goesOn) this.send({ text: "continue", chips: [] }, steer)
+      else if (steer && this.app.cardWaits) this.say("Nothing to steer: type the message first, or answer the card", "warn")
       return
     }
+    if (this.app.asks.picks.length > 0) return this.say(TRUST_FIRST, "warn")
     if (!this.app.session.info) {
       this.beginning = true
       this.watch.changed()
@@ -298,13 +314,13 @@ export class Composer {
       this.watch.changed()
       if (!begun) return
     }
-    this.send(this.draft)
+    this.send(this.draft, steer)
   }
 
-  private send(draft: Draft) {
+  private send(draft: Draft, steer: boolean) {
     const { app, cut } = this
     this.hush()
-    if (!app.sends.send(draft)) return
+    if (!app.sends.send(draft, steer)) return this.hold()
     const session_id = this.key
     if (cut) this.goingOn = { session_id, command: draft.text.startsWith("/") }
     // One that was kept because it had not gone is a sent message now.
@@ -315,6 +331,40 @@ export class Composer {
     this.put(EMPTY)
   }
 
+  /**
+   * Enter while nothing can go. The thread shown is on its way back: what is
+   * in the box goes then, by itself. Not one that may have gone already
+   * (`sent`): the chat may come back in another thread, which does not know
+   * it. Nor once the app gave up on the link: it may be long until the next.
+   */
+  private hold() {
+    const { sends, session, status } = this.app
+    const why = sends.blocked()
+    // Too large, or meant for the thread that opens: `sends` said it.
+    if (why === undefined || session.switching) return
+    const goes = session.info !== undefined && status !== "gone" && this.draft.sent === undefined
+    this.held = { draft: this.draft, goes }
+    if (goes) this.say(why.replace(": send once", ": this goes once"), "warn")
+  }
+
+  /** The link or the thread changed: sends what is held once it can go, or says that it did not. */
+  private release() {
+    const { held } = this
+    if (!held) return
+    const { sends, status } = this.app
+    const why = sends.blocked()
+    if (why !== undefined) {
+      if (!held.goes || status !== "gone") return
+      held.goes = false
+      return this.say(why, "warn")
+    }
+    this.held = undefined
+    // Something else is in the box now.
+    if (this.draft !== held.draft) return
+    if (held.goes && !this.busy) return void this.enter()
+    this.say("Your message was not sent: Enter sends it", "warn")
+  }
+
   /** Starts a thread in the folder chosen, for the home screen's `draft`. False, the draft still there, if none came or the user should look first. */
   private async begin(draft: Draft): Promise<boolean> {
     const { app } = this
@@ -322,18 +372,33 @@ export class Composer {
     const cwd = app.folders.current()
     if (why !== undefined || cwd === undefined) {
       this.say(why ?? "Choose a folder first", "warn")
+      this.hold()
       return false
     }
     // Not a word more is waited for with any other text: what is opened next would be overtaken.
     const { text } = messageOf(draft)
     if (text.startsWith("/") && (await this.commandAtHome(draft, text, cwd))) return false
+    if (!(await this.cleared(cwd))) return false
     if (!(await this.startIn(cwd, draft))) return false
-    // By the user's own config.toml, and the home screen could not know: nothing runs before they saw it.
-    if (app.session.info?.mode === "bypassPermissions") {
-      this.say("New threads run everything here without asking you (bypass permissions). Enter again sends your message", "warn")
+    // By the user's own config.toml or Claude's settings, and the home screen could not know: nothing runs before they saw it.
+    const { mode, may_bypass } = app.session.info ?? {}
+    if (mode === "bypassPermissions" || may_bypass) {
+      const runs = mode === "bypassPermissions" ? "New threads run everything here without asking you (bypass permissions)" : "Claude's own settings may run everything here without asking you (bypass permissions)"
+      this.say(`${runs}. Enter again sends your message`, "warn")
       return false
     }
     return true
+  }
+
+  /** Whether a thread may start in `cwd`: not before the server said whether the user must trust it first, and they answered. */
+  private async cleared(cwd: string): Promise<boolean> {
+    const { app } = this
+    await app.meet(cwd)
+    // Meanwhile the user went elsewhere, or the link dropped.
+    if (app.session.info) return false
+    const why = app.sends.blocked() ?? (app.asks.picks.length > 0 ? TRUST_FIRST : undefined)
+    if (why !== undefined) this.say(why, "warn")
+    return why === undefined
   }
 
   /** Starts a thread in `cwd` and takes there what is written: `draft`, or what it became since. False if none came: the reason is in `session.problem`, or it was overtaken. */
@@ -527,6 +592,8 @@ export class Composer {
     if (this.saving) return true
     if (this.editing) this.leaveQueue()
     else if (this.picked !== undefined) this.unpick()
+    // It stays in the box and does not go by itself.
+    else if (this.held?.goes) this.hush()
     // The card says what Esc does to it.
     else if (session.info && !this.app.cardWaits) {
       sends.stop()
@@ -618,7 +685,8 @@ export class Composer {
   /** After the thread's record or the link changed. */
   private follow() {
     const { app, editing } = this
-    if (this.passing && app.sends.blocked() === undefined) this.hush()
+    if (this.passing && app.sends.blocked() === undefined) this.unsay()
+    this.release()
     if (!app.session.info) return
     // The turn the message went for began: the next one cut is another.
     if (app.session.info.busy && this.goingOn?.session_id === app.session.info.session_id) this.goingOn = undefined
@@ -724,7 +792,13 @@ export class Composer {
     this.watch.changed()
   }
 
+  /** Takes back what is said, and with it an Enter that waits. */
   hush() {
+    this.held = undefined
+    this.unsay()
+  }
+
+  private unsay() {
     this.passing = false
     if (!this.said) return
     this.said = undefined
@@ -754,6 +828,7 @@ export class Composer {
       this.picked = undefined
       this.over = false
       this.recalled = undefined
+      this.held = undefined
     }
     // It was closed, or could not be opened again: `problem` says so.
     const left = this.on
@@ -818,6 +893,7 @@ export class Composer {
     this.over = old.over
     this.on = old.on
     this.went = old.went
+    this.held = old.held
     if (old.said && !old.passing) {
       this.said = old.said
       this.anywhere = old.anywhere

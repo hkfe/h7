@@ -293,11 +293,11 @@ if (process.platform === "darwin") {
       expect(tell!.bottom).toBeLessThanOrEqual(below!.top)
     })
 
-    test("an agent's name is whole or cut to its place, and the title gives way to it, also in the smallest window", async () => {
+    test("an agent's name is whole or cut to its place, and what stands before it gives way, also in the smallest window", async () => {
       for (const width of [1200, 640, 320]) {
         const { page, get, until, key } = await open("thread=codex", width, 400)
-        const [title, name, model] = await get<{ left: number; right: number }[]>(`[box(".topbar .title"), box(".topbar .backend"), box("button.model")]`)
-        expect(title!.right).toBeLessThanOrEqual(name!.left)
+        const [folder, name, model] = await get<{ left: number; right: number }[]>(`[box(".under .folder"), box(".under-agent"), box("button.model")]`)
+        expect(folder!.right).toBeLessThanOrEqual(name!.left)
         expect(name!.right).toBeLessThanOrEqual(width)
         // In the box, with the mode and Send whole beside it.
         const send = await get<{ left: number; right: number }>(`box(".send")`)

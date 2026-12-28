@@ -1,4 +1,4 @@
-// The top line: the shown thread's title and its agent; its folder, its
+// The top line: the shown thread's title; its coding agent, its folder, its
 // branch and its model are at the box under it (./foot.tsx). Inside a subagent it is the way back:
 // `← thread / agent`, its state, and how many wait for you.
 
@@ -6,10 +6,10 @@ import { Show } from "solid-js"
 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
-import { backendName, label } from "../state/threads"
+import { label } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { beside } from "./keys"
-import { Backend, Key } from "./marks"
+import { Key } from "./marks"
 import { agentState } from "./says"
 import { SwarmButton } from "./swarm"
 import { nowEvery, read } from "./watch"
@@ -42,7 +42,6 @@ export function TopBar(props: BarProps) {
     <header class="topbar">
       <SideButton open={props.openSide} shown={props.side} />
       <h1 class="title">{info() ? label(info()!) : "Home"}</h1>
-      <Backend name={info() ? backendName(info()!) : ""} />
       <span class="topbar-end">
         <SwarmButton app={props.app} shown={props.swarm} show={props.showSwarm} />
       </span>

@@ -10,7 +10,7 @@ import type { Declared } from "./transport"
  * running in the order it sent them. Nor the plugins' context chips, which
  * the page does not show yet.
  */
-export const CAPS = ["images", "errors.v2", "output.delta", "commands.claude", "view"]
+export const CAPS = ["images", "errors.v2", "output.delta", "commands.claude", "view", "approvals.seen", "window.state"]
 
 /**
  * What plugin views the page draws (with the `view` capability): the bars'

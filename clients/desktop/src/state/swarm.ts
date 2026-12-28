@@ -91,7 +91,10 @@ export function swarmOf(agents: readonly Agent[], chosen: ReadonlyMap<string, bo
   }
   const level = (parent: string | undefined, depth: number) => {
     const all = children.get(parent) ?? []
-    const over = all.filter((agent) => agent.state === "done" && (under.get(agent.id)?.left ?? 0) === 0)
+    const over = all.filter((agent) => {
+      const { left, failed } = under.get(agent.id) ?? { left: 0, failed: 0 }
+      return agent.state === "done" && left === 0 && failed === 0
+    })
     const folded = new Set(over.length > FOLDS ? over : [])
     for (const agent of all) if (!folded.has(agent)) add(agent, depth)
     if (folded.size === 0) return

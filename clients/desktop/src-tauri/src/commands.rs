@@ -117,6 +117,7 @@ pub async fn open(
     let link = links
         .add(page_load, client, page)
         .ok_or_else(|| OpenError::failed("the page that asked for the link is gone"))?;
+    links.is_window(link, hello.conn);
     Ok(Opened { link, hello, lacks })
 }
 

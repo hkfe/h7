@@ -15,7 +15,7 @@ import { Backend, Key, Logo } from "./marks"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
-  const { composer, session, threads, watch } = props.app
+  const { composer, folders, session, threads, watch } = props.app
   const problem = read(session.watch, () => session.problem)
   const notices = read(session.watch, () => session.notices)
   const connected = read(watch, () => props.app.status === "connected")
@@ -23,10 +23,21 @@ export function Home(props: { app: App; pickChat: () => void }) {
   const folder = read(threads.watch, () => threads.folder)
   const recent = createMemo(() => (chats(), folder(), threads.recent()))
   const now = nowEvery(30_000)
+  /** Where the next thread starts, once the chats are known: until then it may change, and the core may not know it. */
+  const next = read(threads.watch, () => (threads.chatsListed ? folders.current() : undefined))
 
   // Again after each reconnect: only chats this connection named can be opened.
   createEffect(() => {
     if (connected()) void threads.loadChats()
+  })
+
+  /** On a new machine there is no folder to start in yet. */
+  const nowhere = read(threads.watch, () => threads.chatsListed && folders.current() === undefined)
+
+  // Whether to trust it is asked before anything is written for it.
+  createEffect(() => {
+    const cwd = next()
+    if (cwd !== undefined) void props.app.meet(cwd)
   })
 
   const open = (at: number) => {
@@ -61,6 +72,9 @@ export function Home(props: { app: App; pickChat: () => void }) {
           </p>
         )}
       </For>
+      <Show when={nowhere()}>
+        <p class="notice">Choose a folder under the box, then write what Claude should do there.</p>
+      </Show>
       <Show when={recent().chats.length > 0}>
         <div class="recent">
           <header>
