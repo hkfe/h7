@@ -15,6 +15,11 @@ export const SDK_ERRORS = {
   "h7/sdk_reconnected": { message: "the stream ended with its connection", next: "nothing to do: the client opens it again" },
   "h7/sdk_not_attached": { message: "not attached to the gateway yet", next: "wait for the attach to finish" },
   "h7/sdk_key": { message: "the client key could not be read", next: "pair this client (h7 pair) so its key file exists" },
+  "h7/sdk_wrong_server": {
+    message: "the server is not the H7 node this client expects",
+    next: "another program may hold the endpoint: stop it (h7 stop), start the H7 server and connect again; if the node's key changed, check identity/known.toml",
+  },
+  "h7/sdk_node_key": { message: "the node's key could not be read", next: "start the H7 server once on this home, so it writes identity/known.toml" },
 } as const
 
 export type SdkCode = keyof typeof SDK_ERRORS

@@ -382,3 +382,54 @@ async fn list_honours_prefix_and_refuses_foreign_ones() {
     .unwrap_err();
     assert_eq!(foreign.code, "h7/denied");
 }
+
+/// The `appended` event's position (`from_seq`, `from_hash`: the head before
+/// the entry) reads exactly that entry with `limit = seq - from_seq`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_position_before_an_entry_reads_exactly_that_entry() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let thread = env.addr("thread/abc");
+    let mut from = (0, h7_kernel::genesis_hash(&thread));
+    let mut events = Vec::new();
+    for kind in ["thread.turn_started", "thread.text", "thread.turn_ended"] {
+        let at = store
+            .logs()
+            .append(
+                &thread,
+                NewEntry::new(
+                    thread.clone(),
+                    kind,
+                    t::TextEvent { text: "x".into() }.encode_to_vec(),
+                ),
+            )
+            .await
+            .unwrap();
+        events.push((from, at.seq, kind));
+        from = (at.seq, at.hash);
+    }
+    let svc = Threads::new(store.clone()).unwrap();
+    let ctx = env.i1(&["threads:read"]);
+    for ((from_seq, from_hash), seq, kind) in events {
+        let req = th::TranscriptRequest {
+            thread: thread.to_string(),
+            after_seq: from_seq,
+            after_hash: Some(from_hash.as_bytes().to_vec()),
+            limit: u32::try_from(seq - from_seq).unwrap(),
+        };
+        let items = collect(svc.dispatch(&ctx, "transcript", &req.encode_to_vec()))
+            .await
+            .unwrap();
+        let got: Vec<(u64, String)> = items
+            .iter()
+            .map(|b| {
+                let e = th::TranscriptReply::decode(b.as_slice())
+                    .unwrap()
+                    .entry
+                    .unwrap();
+                (e.seq, e.kind)
+            })
+            .collect();
+        assert_eq!(got, [(seq, kind.to_owned())]);
+    }
+}

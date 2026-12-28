@@ -3,6 +3,7 @@
 
 use h7_errors::{Code, Coded, INTERNAL};
 
+use crate::helper::HelperError;
 use crate::hot::SessionError;
 use crate::launch::{DetectError, SpawnError};
 use crate::rate::RateError;
@@ -44,6 +45,19 @@ impl Coded for SpawnError {
             SpawnError::NotFound {
                 hint: Some(hint), ..
             } => Some(hint.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl Coded for HelperError {
+    fn code(&self) -> Code {
+        typed(HelperError::code(self))
+    }
+
+    fn next_step(&self) -> Option<String> {
+        match self {
+            HelperError::Spawn(error) => Coded::next_step(error),
             _ => None,
         }
     }
