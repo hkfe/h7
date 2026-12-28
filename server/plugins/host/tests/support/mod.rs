@@ -295,6 +295,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         about,
         grant_lifetime,
         ui: ui.clone(),
+        settings: Arc::default(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
@@ -468,8 +469,18 @@ pub struct Host {
     pub host: h7_plugins_host::host::PluginHost,
     pub store: Arc<MemStore>,
     pub notices: Arc<Notices>,
+    /// H7's home: a plugin's saved settings are
+    /// `<home>/plugins/<name>/settings.toml`.
+    pub home: PathBuf,
+    /// The node's event bus; [`CONFIG`] answers subscriptions on it.
+    pub subs: Arc<h7_services_host::subscribe::Subscriptions>,
     _dirs: Vec<tempfile::TempDir>,
 }
+
+/// The config service's address. [`start_host`] stands a service there
+/// that keeps every subscription on [`Host::subs`], so a test publishes
+/// `plugin_settings_saved` as the config service would.
+pub const CONFIG: &str = "h7://you/laptop/svc/config";
 
 /// A short hold list for tests (review I4): real time, 400 ms holds,
 /// which the kernel clamps to `MIN_HOLD` (1 s).
@@ -483,11 +494,15 @@ pub fn quick_policy() -> RestartPolicy {
 /// A host over the fixture folders as dev plugins, an empty home, and a
 /// Folder registry that has `later 1.0.0` (Task 15's test registry).
 pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
+    start_host_in(tempfile::tempdir().unwrap(), dev, policy).await
+}
+
+/// [`start_host`] over `home`, which a test may fill first.
+pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: RestartPolicy) -> Host {
     use h7_plugins_host::host::{PluginHost, PluginHostConfig};
     use h7_plugins_host::packages::Folder;
     use h7_services_host::subscribe::Subscriptions;
 
-    let home = tempfile::tempdir().unwrap();
     let reg = tempfile::tempdir().unwrap();
     let later = std::fs::read_to_string(fixture("later").join("plugin.toml")).unwrap();
     let keys = crate::registry::Registry::new(reg.path())
@@ -513,6 +528,23 @@ pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
     plugin_notices.attach(&kernel);
     let subs = Arc::new(Subscriptions::default());
     subs.attach(kernel.router());
+    let config: Address = CONFIG.parse().unwrap();
+    let (keep, at) = (subs.clone(), config.clone());
+    let f: Handler = Arc::new(move |_, letter| {
+        let Body::Wire(b) = &letter.payload else {
+            return;
+        };
+        if letter.kind != Kind::StreamOpen {
+            return;
+        }
+        if let Ok(call) = Call::decode(b.as_ref())
+            && call.target == Some(Target::Method("subscribe".into()))
+        {
+            let event = String::from_utf8_lossy(&call.args).into_owned();
+            keep.add(&at, &event, letter.from.clone(), letter.id);
+        }
+    });
+    kernel.register(AddrPattern::exact(&config), Arc::new(StandFactory(f)));
     let cfg = PluginHostConfig {
         home: home.path().to_path_buf(),
         dev: dev.iter().map(|d| fixture(d)).collect(),
@@ -536,7 +568,7 @@ pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
             home: "/tmp/h7".into(),
         },
         grant: Grant::None,
-        subs,
+        subs: subs.clone(),
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
         ui: Arc::new(h7_plugins_host::ui::NoUi),
@@ -547,6 +579,8 @@ pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
         host,
         store,
         notices,
+        home: home.path().to_path_buf(),
+        subs,
         _dirs: vec![home, reg],
     }
 }

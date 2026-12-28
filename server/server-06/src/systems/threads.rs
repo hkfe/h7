@@ -11,7 +11,8 @@ use h7_errors::{Coded, H7Error};
 use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
-use h7_kernel::{Address, Body, Letter};
+use h7_kernel::{Address, Body, ChainHead, Letter};
+use h7_services_host::ThreadEvents;
 use h7_services_host::follow::Follower;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
@@ -22,11 +23,12 @@ use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
+use h7_threads::limits::HelperQueue;
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
 use h7_warden::{Action, Classify, Vault};
 
-use super::services::ServicesSystem;
+use super::services::{ServicesSystem, Shared};
 use super::{System, SystemCtx, Tee, unknown};
 use crate::boot::Booted;
 use crate::error::ServerError;
@@ -65,17 +67,26 @@ pub fn engines(vault: Arc<Vault>) -> Result<Vec<Arc<dyn EngineFactory>>, ServerE
         .map_err(|e| ServerError::start("the codex backend", e))?;
     let acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
+    // 0.5's built-in ACP agents, under the same ids.
+    let gemini = h7_backend_acp::AcpBackend::gemini()
+        .map_err(|e| ServerError::start("the gemini backend", e))?;
+    let opencode = h7_backend_acp::AcpBackend::opencode()
+        .map_err(|e| ServerError::start("the opencode backend", e))?;
     Ok(vec![
         Arc::new(CliFactory::new(Arc::new(claude), vault.clone())) as Arc<dyn EngineFactory>,
         Arc::new(CliFactory::new(Arc::new(codex), vault.clone())),
-        Arc::new(CliFactory::new(Arc::new(acp), vault)),
+        Arc::new(CliFactory::new(Arc::new(acp), vault.clone())),
+        Arc::new(CliFactory::new(Arc::new(gemini), vault.clone())),
+        Arc::new(CliFactory::new(Arc::new(opencode), vault)),
     ])
 }
 
-/// The replicator and Plan 7's followers learn of every append.
+/// The replicator and Plan 7's followers learn of every append, and
+/// `svc/threads`'s subscribers of every thread entry (its `appended` event).
 struct Hooks {
     replicator: ReplicatorHook,
     followers: Vec<Arc<Follower>>,
+    events: Option<ThreadEvents>,
 }
 
 impl AppendHook for Hooks {
@@ -83,6 +94,16 @@ impl AppendHook for Hooks {
         self.replicator.appended(thread);
         for f in &self.followers {
             f.appended(thread);
+        }
+    }
+
+    fn wants_entry(&self, log: &Address) -> bool {
+        self.events.as_ref().is_some_and(|e| e.wants(log))
+    }
+
+    fn entry(&self, thread: &Address, from: ChainHead, at: ChainHead, kind: &str) {
+        if let Some(events) = &self.events {
+            events.appended(thread, from, at.seq, kind);
         }
     }
 }
@@ -127,18 +148,27 @@ pub struct ThreadsSystem {
     limits: h7_config::Limits,
     isolation: h7_config::Isolation,
     budgets: Arc<LogBudgets>,
+    /// The node's helper queue (the `backends` service runs helper calls
+    /// through it); the keeper reports who waits.
+    helpers: Arc<HelperQueue>,
     slot: Arc<KeeperSlot>,
     services: Option<Arc<ServicesSystem>>,
     system: Mutex<Option<ThreadSystem>>,
 }
 
 impl ThreadsSystem {
-    /// Reads `[limits]` and `[isolation]`; opens nothing.
-    pub fn new(booted: &Booted, services: Option<Arc<ServicesSystem>>) -> ThreadsSystem {
+    /// Reads `[limits]` and `[isolation]`; opens nothing. `shared` holds
+    /// the budgets and helper queue the services use too.
+    pub fn new(
+        booted: &Booted,
+        services: Option<Arc<ServicesSystem>>,
+        shared: Shared,
+    ) -> ThreadsSystem {
         ThreadsSystem {
             limits: booted.config.limits().clone(),
             isolation: *booted.config.isolation(),
-            budgets: Arc::new(LogBudgets::new()),
+            budgets: shared.budgets,
+            helpers: shared.helpers,
             slot: KeeperSlot::new(),
             services,
             system: Mutex::new(None),
@@ -176,7 +206,7 @@ impl System for ThreadsSystem {
     /// services' followers exist here.
     fn wrap_store(
         &self,
-        _core: &Core,
+        core: &Core,
         store: Arc<dyn ActorStore>,
         replicator: &Replicator,
     ) -> Arc<dyn ActorStore> {
@@ -185,9 +215,15 @@ impl System for ThreadsSystem {
             .as_ref()
             .map(|s| s.followers())
             .unwrap_or_default();
+        let events = self.services.as_ref().and_then(|s| {
+            ThreadEvents::new(&core.node, &s.subs())
+                .inspect_err(|e| tracing::warn!(error = %e, "no threads.appended events"))
+                .ok()
+        });
         let hooks = Hooks {
             replicator: ReplicatorHook(replicator.clone()),
             followers,
+            events,
         };
         Arc::new(NotifyingStore::new(store, Arc::new(hooks)))
     }
@@ -210,6 +246,7 @@ impl System for ThreadsSystem {
                 host = host.with_backend(engine);
             }
             let backends = host.backends();
+            let helpers = self.helpers.clone();
             let deps = ThreadDeps::new(
                 core.store.clone(),
                 &core.home,
@@ -243,7 +280,7 @@ impl System for ThreadsSystem {
                 deps,
                 Box::new(SysinfoProbe::new()),
                 ctx.replicator.notices(),
-                |k| k.with_backends(backends),
+                |k| k.with_backends(backends).with_helpers(helpers),
             )
             .map_err(coded)?;
             *self.system() = Some(system);

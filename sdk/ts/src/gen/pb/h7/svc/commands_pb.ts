@@ -426,7 +426,7 @@ export const Commands: GenService<{
     output: typeof LogReplySchema;
   },
   /**
-   * Runs one built-in command line, for example `/plugin reload manager`. A line that names no built-in command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`).
+   * Runs one command line, for example `/plugin reload manager`. A name that is not built in but that the catalog lists with the source plugin:<name> runs as that plugin's plugin.command (args: the rest of the line; thread: this call's thread) with the caller's grant, so the caller needs `plugin:command` too; it shows no text, and the plugin's own errors come back as they are. A line that names no built-in or plugin command fails with h7/command_unknown, so the client can send it to the thread instead. `/log` also needs `logs:read` (see `log`).
    *
    * @generated from rpc h7.svc.commands.Commands.Run
    */

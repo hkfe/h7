@@ -47,6 +47,11 @@ export class TestPeer {
     return new TestPeer(node, await signerFromSeed(newSeed()))
   }
 
+  /** This node's public key: what a client expects (ConnectOptions.server). */
+  get publicKey(): Uint8Array {
+    return this.key.publicKey
+  }
+
   get connections(): number {
     return this.live.size
   }

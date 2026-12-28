@@ -194,6 +194,11 @@ impl FakeHost {
 }
 
 impl SessionHost for FakeHost {
+    /// Every backend forks but `nofork`.
+    fn can_fork(&self, backend: &str) -> bool {
+        backend != "nofork"
+    }
+
     fn heat(
         &self,
         req: HeatRequest,

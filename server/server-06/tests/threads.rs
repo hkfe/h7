@@ -25,14 +25,15 @@ fn the_build_ships_its_cli_backends_as_engines() {
         .iter()
         .map(|e| e.manifest().backend.id.clone())
         .collect();
-    assert_eq!(ids, ["claude", "codex", "acp"]);
+    assert_eq!(ids, ["claude", "codex", "acp", "gemini", "opencode"]);
 }
 
 #[test]
 fn the_threads_system_is_wired_with_derivers_and_a_classifier() {
     let home = tempfile::tempdir().unwrap();
     let booted = boot(home.path(), false).unwrap();
-    let sys = ThreadsSystem::new(&booted, None);
+    let shared = h7_server_06::systems::services::Shared::new(booted.config.limits());
+    let sys = ThreadsSystem::new(&booted, None, shared);
     let mut d = Derivers::new();
     sys.derivers(&mut d);
     assert!(d.handles("thread.created"), "thread derivers missing");
