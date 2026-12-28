@@ -37,6 +37,7 @@ h7-services-gen = { path = "../../services/gen" }
 semver.workspace = true
 
 [dev-dependencies]
+h7-warden = { path = "../../warden" }
 semver.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

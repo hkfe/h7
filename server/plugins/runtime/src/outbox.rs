@@ -39,18 +39,22 @@ pub struct AnswerError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outgoing {
     /// A unary call to a schema service: `request` is the encoded `<Call>Request`.
+    /// `at` is None for the service's actor at `<node>/svc/<key>`, else the
+    /// address of the one actor it goes to (`Thread:At(thread)`).
     Call {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
+        at: Option<String>,
     },
-    /// A stream call.
+    /// A stream call; `at` as for `Call`.
     Open {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
+        at: Option<String>,
     },
     /// Close the stream `id` early.
     Close { id: CallId },

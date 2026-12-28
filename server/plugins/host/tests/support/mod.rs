@@ -150,10 +150,10 @@ impl Gate<Body> for ToolGate {
         if method == "subscribe" {
             return Ok(env);
         }
-        let service = if env.to.kind() == Some("plugin") {
-            "plugin".to_string()
-        } else {
-            env.to.id().unwrap_or_default().to_string()
+        // A thread serves the thread schema at its own address (G4).
+        let service = match env.to.kind() {
+            Some(kind @ ("plugin" | "thread")) => kind.to_string(),
+            _ => env.to.id().unwrap_or_default().to_string(),
         };
         let tool = registry::method(&service, &method)
             .map(|m| m.requires.tool)
