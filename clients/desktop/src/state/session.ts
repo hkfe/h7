@@ -8,6 +8,7 @@
 // never after an `await`: the events that follow it on the wire are read
 // right after.
 
+import { isStored } from "../connection/read_only"
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/client"
 import type { ServerLink as Link } from "../connection/link"
 import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
@@ -351,7 +352,8 @@ export class Session {
     if (this.away) return
     // By what the message says went, not by what the list lacks: a thread
     // just opened comes in the list only a moment later.
-    const went = (id: string) => message.removed?.includes(id) || (message.full && !message.sessions.some((s) => s.session_id === id))
+    // Nor a chat made outside H7: it is in no list of threads.
+    const went = (id: string) => !(this.info?.session_id === id && isStored(this.info)) && (message.removed?.includes(id) || (message.full && !message.sessions.some((s) => s.session_id === id)))
     if (this.on !== undefined && went(this.on)) this.on = undefined
     const info = this.info
     if (!info) return

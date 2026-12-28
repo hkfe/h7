@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 
-from . import core, scaffold
+from . import core, look, scaffold
 
 USAGE = """\
 h7 plugin <command> [options]
@@ -27,40 +27,24 @@ h7 plugin <command> [options]
   remove <name>...       Remove plugins and keep their data by default
                          A removed default plugin stays removed
   list                   List installed plugins
-  reset-defaults [name...]
-                         Bring the default plugins back as H7 ships them
-  new <name> [--with ui,tools,storage] [--dir PATH]
+  new <name> [--dir PATH]
                          Create a plugin in a new or empty folder
-                         (h7-server runs it)
-  test [path]            Run a plugin's tests (default: current folder)
-                         --update rewrites tests/snapshots; -k PATTERN runs
-                         only the cases whose name contains PATTERN
-  check [--fix] [--no-fetch] [path...]
-                         Check plugin folders without running them:
-                         manifest, layout, types, style, lint and docs
-                         (default: current folder; h7-server runs it). It
-                         installs the Luau tools on first use; --no-fetch
-                         installs none and skips the stages that need them
+                         (h7-server plugin new runs it)
+  check [path...]        Check plugin folders without running them:
+                         manifest, layout, lint, docs and whether this H7
+                         can start them (default: current folder;
+                         h7-server plugin check runs it)
+  test [path] [-k TEXT]  Run a plugin's tests/*.spec.luau headless, only the
+                         cases whose name contains TEXT with -k (default:
+                         current folder; h7-server plugin test runs it)
   types [path]           Copy H7's Luau definitions into .h7-types/
-  tools [--offline DIR]  Install the Luau tools for checking plugins into
-                         <home>/tools; --offline reads their release
-                         archives from DIR (h7 plugin tools --help
-                         lists each file, its URL and what it needs)
-  migrate [path]         Rewrite a v1 plugin for plugin API v2 in place and
-                         list what is left to do by hand (TODO(migrate))
-  dev <path> [--once | --off]
-                         Load a plugin folder you work on into H7 (dev,
-                         unverified); it reloads and is checked on save
-  play [path] [--scenario NAME | --list]
-                         Try a plugin in a playground: its own home and a
-                         scripted Claude (fake-claude scenarios)
   pack [path] [--out DIR] [--json]
                          Build a plugin's registry tarball, named by its
-                         SHA-256 (the same files give the same hash)
-  publish [path] (--repo CHECKOUT | --dry-run [--out DIR])
-                         Open the pull request that adds the plugin to
-                         hkfe/h7; --dry-run writes the build and its
-                         index.json entry and publishes nothing
+                         SHA-256 (the same files give the same hash;
+                         h7-server plugin pack runs it)
+  publish [path] --dry-run [--out DIR]
+                         Write the build and its index.json entry, as the
+                         registry's publish does (h7-server plugin publish)
 
 Options:
   --registry PATH|URL    Use this registry instead of the default one (for
@@ -144,37 +128,43 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
         return consent(server, args.names, args.yes, env)
     if args.command == "new":
         if len(args.names) != 1 or args.fix:
-            return 2, ["usage: h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]"]
-        forward = ["plugin", "new", *args.names]
+            return 2, ["usage: h7 plugin new <name> [--dir PATH]"]
         if args.features is not None:
-            forward += ["--with", args.features]
+            # H7 0.6's new writes one starting plugin (a command and a notice).
+            return 2, ["h7 plugin new has no --with in H7 0.6: it writes one starting plugin"]
+        forward = ["plugin", "new", *args.names]
         if args.dir is not None:
             forward += ["--dir", args.dir]
         return scaffold.run_server(server, "new", forward)
     if args.command == "check":
         if args.dir is not None or args.features is not None:
-            return 2, ["usage: h7 plugin check [--fix] [path...]"]
-        paths = scaffold.as_paths(args.names or ["."])
+            return 2, ["usage: h7 plugin check [path...]"]
         if args.fix or args.no_fetch:
-            flags = (["--fix"] if args.fix else []) + (["--no-fetch"] if args.no_fetch else [])
-            return scaffold.run_server(server, "check", ["plugin", "check", *flags, *paths])
-        return scaffold.run_server(server, "check", ["plugin-check", *paths])
-    if args.command == "migrate":
-        options = args.dir is not None or args.features is not None or args.fix
+            # The Luau tool stages (and their fixes) are not in H7 0.6.
+            return 2, ["--fix and --no-fetch are not in H7 0.6: h7 plugin check runs no Luau tools"]
+        paths = scaffold.as_paths(args.names or ["."])
+        return scaffold.run_server(server, "check", ["plugin", "check", *paths])
+    if args.command == "test":
+        options = args.dir is not None or args.features is not None or args.fix or args.no_fetch
         if len(args.names) > 1 or options:
-            return 2, ["usage: h7 plugin migrate [path]"]
-        return scaffold.run_server(server, "migrate", ["plugin-migrate", *scaffold.as_paths(args.names or ["."])])
+            return 2, ["usage: h7 plugin test [path] [-k TEXT]"]
+        if args.update:
+            return 2, ["--update is not in H7 0.6: plugin specs have no snapshots"]
+        forward = ["plugin", "test", *scaffold.as_paths(args.names or ["."])]
+        if args.pattern is not None:
+            forward += ["-k", args.pattern]
+        return scaffold.run_server(server, "test", forward)
+    if args.command in scaffold.NOT_IN_06:
+        return 1, [f"error: h7 plugin {args.command} is not in H7 0.6: {scaffold.NOT_IN_06[args.command]}"]
     if args.no_fetch and args.command != "check":
         return 2, ["--no-fetch is only for h7 plugin check"]
     if (args.update or args.pattern is not None) and args.command != "test":
         return 2, ["--update and -k are only for h7 plugin test"]
-    if args.command in ("test", "types"):
+    if args.command == "types":
         options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:
-            return 2, [f"usage: h7 plugin {args.command} [path]"]
+            return 2, ["usage: h7 plugin types [path]"]
         path = args.names[0] if args.names else "."
-        if args.command == "test":
-            return scaffold.run_tests(server, path, args.update, args.pattern)
         target = scaffold.copy_types(core.h7_home(env), path)
         return 0, [f"copied {target}"]
 
@@ -293,6 +283,6 @@ def main(argv: list[str] | None = None) -> int:
             pass
     code, lines = run(argv, interactive=sys.stdin.isatty())
     out = sys.stderr if code else sys.stdout
-    for line in lines:
-        print(line, file=out)
+    # Colour on a terminal, the lines as they are otherwise (look.py).
+    look.show(argv[0] if argv else None, lines, out)
     return code

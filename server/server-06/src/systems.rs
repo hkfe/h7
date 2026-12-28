@@ -9,6 +9,7 @@ use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Body, Kernel, Kind, Letter};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::{registry, rt};
+use h7_services_host::subscribe;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_warden::{Action, Classify, Paths};
@@ -19,6 +20,8 @@ use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
 
 pub mod commands;
+pub mod debug;
+pub mod helpers;
 pub mod plugins;
 pub mod services;
 pub mod threads;
@@ -237,7 +240,20 @@ impl Classify<Body> for SchemaClassify {
         if !matches!(env.kind, Kind::Call | Kind::StreamOpen) {
             return refused();
         }
-        decide(method_of(&env.payload).and_then(|m| registry::method(key, &m)))
+        let method = method_of(&env.payload);
+        // `subscribe` is no schema method: every service with events answers it, and it needs
+        // `<key>:subscribe`, as `HostClassify` says for hosted services.
+        if env.kind == Kind::StreamOpen
+            && method.as_deref() == Some(subscribe::SUBSCRIBE)
+            && registry::method(key, subscribe::SUBSCRIBE).is_none()
+        {
+            return Action::Tool {
+                name: subscribe::tool(key),
+                paths: Paths::None,
+                web: false,
+            };
+        }
+        decide(method.and_then(|m| registry::method(key, &m)))
     }
 }
 
@@ -261,18 +277,33 @@ pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
     with_services(booted).0
 }
 
-/// [`all`], and the services system in it (the server offers providers
-/// through its catalog).
-pub fn with_services(booted: &Booted) -> (Vec<Arc<dyn System>>, Arc<services::ServicesSystem>) {
-    let services = Arc::new(services::ServicesSystem::new());
+/// [`all`], the services system in it (the server offers providers
+/// through its catalog), and the debug tap's hub (the server hands it the
+/// wire).
+pub fn with_services(
+    booted: &Booted,
+) -> (
+    Vec<Arc<dyn System>>,
+    Arc<services::ServicesSystem>,
+    Arc<debug::DebugHub>,
+) {
+    let shared = services::Shared::new(booted.config.limits());
+    let services = Arc::new(services::ServicesSystem::with_shared(shared.clone()));
     let subs = services.subs();
+    let debug = debug::DebugSystem::new(booted);
+    let hub = debug.hub();
     let all = vec![
-        Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
+        Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
+        Arc::new(debug),
         services.clone(),
-        Arc::new(threads::ThreadsSystem::new(booted, Some(services.clone()))),
+        Arc::new(threads::ThreadsSystem::new(
+            booted,
+            Some(services.clone()),
+            shared,
+        )),
         Arc::new(plugins::PluginsSystem::new(booted, subs).with_catalog(services.clone())),
     ];
-    (all, services)
+    (all, services, hub)
 }
 
 #[cfg(test)]

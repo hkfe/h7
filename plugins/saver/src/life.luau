@@ -1,6 +1,5 @@
 --!strict
--- Conway's Game of Life on a torus, drawn in braille dots (each character
--- is 2 by 4 cells).
+-- Conway's Game of Life on a torus, as the rows of a grid node.
 
 local M = {}
 
@@ -10,30 +9,16 @@ export type Life = {
 	w: number,
 	h: number,
 	gen: number,
-	columns: number,
-	rows: number,
-	simColumns: number,
-	simRows: number,
 }
 
--- The most characters simulated, across and down: a larger window repeats
--- them (the grid wraps around, so the copies meet without a seam).
-M.MAX_COLUMNS, M.MAX_ROWS = 120, 40
-
---- A world for a window of `columns` by `rows` characters, seeded.
-function M.new(columns: number, rows: number): Life
-	local simColumns = math.min(columns, M.MAX_COLUMNS)
-	local simRows = math.min(rows, M.MAX_ROWS)
+--- A world of `w` by `h` cells, seeded.
+function M.new(w: number, h: number): Life
 	local life: Life = {
 		cells = {},
 		spare = {},
-		w = simColumns * 2,
-		h = simRows * 4,
+		w = w,
+		h = h,
 		gen = 0,
-		columns = columns,
-		rows = rows,
-		simColumns = simColumns,
-		simRows = simRows,
 	}
 	M.seed(life)
 	return life
@@ -87,50 +72,21 @@ function M.step(life: Life)
 	life.gen += 1
 end
 
-local DOTS = { { 0x01, 0x08 }, { 0x02, 0x10 }, { 0x04, 0x20 }, { 0x40, 0x80 } }
-
--- One simulated row of characters: braille for live cells, spaces elsewhere.
-local function simRow(life: Life, row: number): { string }
-	local w, cells = life.w, life.cells
-	local out = table.create(life.simColumns, " ")
-	for col = 0, life.simColumns - 1 do
-		local bits = 0
-		for dy = 0, 3 do
-			local base = (row * 4 + dy) * w + col * 2 + 1
-			if cells[base] == 1 then
-				bits += DOTS[dy + 1][1]
-			end
-			if cells[base + 1] == 1 then
-				bits += DOTS[dy + 1][2]
-			end
+--- The cells as a grid node's rows (spec 9.6): one string per row, one
+--- character per cell, a space where none lives. A live cell is "a" near
+--- the middle row, "b" further out and "c" at the edges, so the client
+--- can draw it brighter towards the middle.
+function M.grid(life: Life): { string }
+	local w, h, cells = life.w, life.h, life.cells
+	local out = table.create(h, "")
+	local row = table.create(w, " ")
+	for y = 0, h - 1 do
+		local v = 1 - math.abs(y - h / 2) / (h / 2)
+		local mark = if v > 0.66 then "a" elseif v > 0.33 then "b" else "c"
+		for x = 0, w - 1 do
+			row[x + 1] = if cells[y * w + x + 1] == 1 then mark else " "
 		end
-		if bits > 0 then
-			out[col + 1] = utf8.char(0x2800 + bits)
-		end
-	end
-	return out
-end
-
---- The window's rows as characters, the simulated ones repeated.
-function M.lines(life: Life): { { string } }
-	local sims: { { string } } = {}
-	local out: { { string } } = {}
-	for r = 0, life.rows - 1 do
-		local i = r % life.simRows + 1
-		local sim = sims[i]
-		if not sim then
-			sim = simRow(life, i - 1)
-			sims[i] = sim
-		end
-		if life.columns == life.simColumns then
-			out[r + 1] = sim
-		else
-			local row: { string } = table.create(life.columns, " ")
-			for col = 0, life.columns - 1 do
-				row[col + 1] = sim[col % life.simColumns + 1]
-			end
-			out[r + 1] = row
-		end
+		out[y + 1] = table.concat(row)
 	end
 	return out
 end

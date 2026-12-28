@@ -240,7 +240,7 @@ export function linesOf(groups: readonly Group[], shown: Shown): Line[] {
   const isCurrent = ({ key, target }: ThreadRow) =>
     opening
       ? opening.session_id === key || (opening.chat_id !== undefined && opening.chat_id === target.chat_id)
-      : key === shown.sessionId
+      : key === shown.sessionId || (target.session_id === undefined && target.chat_id === shown.sessionId)
   return groups.flatMap((group): Line[] => [
     { kind: "group", key: `group:${group.key}`, tone: group.tone, label: group.label, count: group.rows.length },
     ...group.rows.map((row): Line => ({

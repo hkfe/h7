@@ -1,21 +1,27 @@
-// A new thread: the folder it starts in, starting it, and leaving it.
-// The last test runs on the real h7-server when H7_SERVER says where it is.
+// A new thread: the folder it starts in, starting it, and leaving it. On
+// H7 0.6 over the SDK's FakeGateway where the 0.6 link has it; what only
+// the 0.5 link has (folders told by the threads' records, stored chats,
+// the mock's drops and delays) stays on the mock. The last test runs on
+// the real h7-server when H7_SERVER says where it is.
 
 import { afterEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { Client, ServerError } from "../src/connection/client"
+import { Link, type ServerLink } from "../src/connection/link"
+import { SdkServer } from "../src/connection/sdk/server"
+import type { Ports } from "../src/connection/sdk/types"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { type Pressed, recentAt, recentName, windowKey, stepped } from "../src/ui/keys"
 import { waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
+import { decoders, type FakeThread, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
 import { socketTransport } from "./socket"
 
-const links: Link[] = []
+const links: ServerLink[] = []
 afterEach(() => links.splice(0).forEach((link) => link.close()))
 
 /** A window on `mock` that has listed its threads. */
@@ -26,6 +32,19 @@ async function on(mock: MockServer, native: Partial<Native> = {}): Promise<App> 
   const app = new App(link, { ...noNative, ...native })
   await app.enter()
   return app
+}
+
+/** A window on H7 0.6 over a FakeGateway with `threads`, every one listed; `calls` is what its ports were asked. */
+async function sdkOn(native: Partial<Native> = {}, ...threads: FakeThread[]) {
+  const { gw, threads: ids } = await sdkGateway(threads)
+  const calls: string[] = []
+  const ports: Ports = fakePorts(calls, gw)
+  const link = new SdkServer(await fakeClient(gw), ports, decoders)
+  links.push(link)
+  const app = new App(link, { ...noNative, ...native })
+  await app.enter()
+  await waitFor(() => app.sessions.length === threads.length, "the threads")
+  return { app, gw, ports, calls, ids }
 }
 
 test("the folders to choose from: the latest used first, each once, no plugin's", async () => {
@@ -45,12 +64,14 @@ test("the folders to choose from: the latest used first, each once, no plugin's"
 })
 
 test("one Windows folder written two ways is one, two folders that differ by case elsewhere are two", async () => {
-  const mock = new MockServer()
-  mock.thread({ cwd: "C:\\Work\\Api", since_ms: 4 })
-  mock.thread({ cwd: "c:/work/api/", since_ms: 3 })
-  mock.thread({ cwd: "/work/Api", since_ms: 2 })
-  mock.thread({ cwd: "/work/api", since_ms: 1 })
-  const app = await on(mock)
+  const { app } = await sdkOn(
+    {},
+    { title: "a", cwd: "C:\\Work\\Api", updated_ms: 4 },
+    { title: "b", cwd: "c:/work/api/", updated_ms: 3 },
+    { title: "c", cwd: "/work/Api", updated_ms: 2 },
+    { title: "d", cwd: "/work/api", updated_ms: 1 },
+  )
+  await waitFor(() => app.folders.list().length === 3, "the folders from the logs")
   expect(app.folders.list()).toEqual(["C:\\Work\\Api", "/work/Api", "/work/api"])
 })
 
@@ -70,27 +91,26 @@ test("a Windows folder's chats are its own however it is written, and its thread
 })
 
 test("once all is listed, work in another window does not move where the next thread starts", async () => {
-  const mock = new MockServer()
-  mock.thread({ cwd: "/work/mine", since_ms: 10 })
-  const other = mock.thread({ cwd: "/work/other", since_ms: 5 })
-  const app = await on(mock)
+  const { app, gw, ids } = await sdkOn({}, { title: "mine", cwd: "/work/mine", updated_ms: 10 }, { title: "other", cwd: "/work/other", updated_ms: 5 })
+  const other = ids[1]!
   await app.threads.loadChats()
+  await waitFor(() => app.folders.list().length === 2, "the folders from the logs")
   expect(app.folders.current()).toBe("/work/mine")
-  mock.update(other, { since_ms: 20 })
+  gw.set(other, "Thread", "updated_ms", 20, other)
   await waitFor(() => app.threads.get(other)?.since_ms === 20)
   expect(app.folders.current()).toBe("/work/mine")
   expect(app.folders.list()).toEqual(["/work/mine", "/work/other"])
 })
 
 test("no folder is known: none is made up", async () => {
-  const app = await on(new MockServer())
+  const { app } = await sdkOn()
   expect(app.folders.current()).toBeUndefined()
   expect(app.folders.list()).toEqual([])
 })
 
 test("a picked folder is the next thread's; cancelling changes nothing", async () => {
   const answers = ["/picked", null]
-  const app = await on(new MockServer(), { pickFolder: async () => answers.shift()! })
+  const { app } = await sdkOn({ pickFolder: async () => answers.shift()! })
   await app.folders.pick()
   expect(app.folders.current()).toBe("/picked")
   await app.folders.pick()
@@ -103,7 +123,7 @@ test("a dialog that does not come up says why in the core's words, until a folde
   const why = "too many dialogs were declined: try again in 4 s"
   // As the core fails: a string from Tauri, or what it wrote as an object.
   for (const error of [why, { kind: "failed", message: why }]) {
-    const app = await on(new MockServer(), { pickFolder: () => Promise.reject(error) })
+    const { app } = await sdkOn({ pickFolder: () => Promise.reject(error) })
     await app.folders.pick()
     expect(app.folders.problem).toBe(why)
     app.folders.choose("/w")
@@ -135,31 +155,30 @@ test("one dialog at a time, and its answer reaches the window that took over mea
 })
 
 test("starting a thread shows it, in the folder asked for", async () => {
-  const mock = new MockServer()
-  mock.thread({ cwd: "/work/demo" })
-  const app = await on(mock)
+  // The fake thread service makes thread/1.
+  const { app, calls, ids } = await sdkOn({}, "")
   const starting = app.session.startNew("/work/demo")
   expect(app.session.starting).toBe("/work/demo")
   expect(await starting).toBe(true)
   expect(app.session.starting).toBeUndefined()
   expect(app.session.info?.cwd).toBe("/work/demo")
-  expect(app.session.info?.session_id).not.toBe("s1")
-  expect(mock.requests("session.open")).toEqual([{ type: "session.open", cwd: "/work/demo", full: true }])
+  expect(app.session.info?.session_id).toBe(ids[0])
+  expect(calls.filter((call) => call.startsWith("open "))).toEqual(["open /work/demo"])
 })
 
 test("a folder that is gone: the home screen says so and keeps it chosen, and the next one works", async () => {
-  const mock = new MockServer()
-  mock.thread({ cwd: "/work/gone" })
-  mock.thread({ cwd: "/work/demo" })
-  const app = await on(mock)
+  const { app, ports } = await sdkOn()
+  const { open } = ports
   app.folders.choose("/work/gone")
-  mock.refuse.set("session.open", { code: "bad_request", message: "/work/gone is not a folder" })
+  ports.open = async () => {
+    throw new ServerError("bad_request", "/work/gone is not a folder")
+  }
   expect(await app.session.startNew("/work/gone")).toBe(false)
   expect(app.session.problem).toBe("Could not start a thread: /work/gone is not a folder")
   expect(app.session.starting).toBeUndefined()
   expect(app.session.info).toBeUndefined()
   expect(app.folders.current()).toBe("/work/gone")
-  mock.refuse.clear()
+  ports.open = open
   expect(await app.session.startNew("/work/demo")).toBe(true)
   expect(app.session.problem).toBeUndefined()
 })
@@ -284,11 +303,9 @@ test("a new swarm is a new thread with its first words in the box, and nothing i
 })
 
 test("a new swarm leaves what is written for a new thread as it is, and says so", async () => {
-  const mock = new MockServer()
-  const one = mock.thread({ chat_id: "c1" })
-  const app = await on(mock)
+  const { app, ids } = await sdkOn({}, "one")
   app.composer.type("my own words")
-  await app.session.open({ session_id: one, cwd: "/w", title: "one" })
+  await app.session.open({ session_id: ids[0]!, cwd: "/w", title: "one" })
   app.newSwarm()
   expect(app.composer.draft.text).toBe("my own words")
   expect(app.tells.now?.text).toBe("Your unsent message is still in the box")

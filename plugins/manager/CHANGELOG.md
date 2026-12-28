@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Runs on H7 0.6, as the Plugins panel: every plugin and its state, problems first with what to do, and a plugin's last log lines.
+- Removed: the full-screen manager with its tabs (Installed, Browse, Updates, Profile, Logs), the detail page and its keys. H7 0.6 has no free-form screens for plugins and does not let a plugin install, update, remove or reload plugins: `/plugin` does that.
+- `/plugins` is now H7's own `/plugin` command; the panel's command is `/manager`.
+
 ## 0.6.2
 
 - The keys that act on the selected row work again in H7: `enter` opens its details, and `d`, `u`, `x`, `r`, `i`, `l`,

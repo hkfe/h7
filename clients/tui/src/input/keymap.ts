@@ -8,7 +8,7 @@
 
 import { actionInfo, type CapabilitySet } from "@h7/client"
 
-import type { KeyBinding } from "../protocol"
+import type { KeyBinding } from "../model"
 import { BINDINGS, boundActions, LIST_KEYS, UNBOUND_KEYS } from "./actions"
 
 /** How long after a leader or a chord prefix which-key shows the next keys. */

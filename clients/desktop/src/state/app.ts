@@ -164,7 +164,7 @@ export class App {
 
   /** Whether a card waits for the user's answer, an approval, a question or a folder to trust: the keys are its, not the text box's. */
   get cardWaits(): boolean {
-    return this.session.cards.length > 0 || this.asks.picks.length > 0
+    return this.session.cards.length > 0 || this.asks.picks.length > 0 || this.asks.prompts.length > 0
   }
 
   /** Asks for the threads the server holds. */
@@ -181,15 +181,32 @@ export class App {
     if (this.wanted !== undefined) this.openThread(this.wanted)
   }
 
+  /** Resolves once the catalog lists model `id` (H7 0.6); at once where there is no catalog. */
+  private lists(id: string): Promise<void> {
+    const { link } = this
+    const has = () => link.catalog === undefined || link.catalog.models().some((model) => model.id === id)
+    return new Promise((resolve) => {
+      if (has()) return resolve()
+      link.onCatalog?.(() => {
+        if (has()) resolve()
+      })
+    })
+  }
+
   /**
    * Puts the window on a new thread, for the smoke run only: opening the
    * app must not make chats. The status plugin draws only in a window on a
-   * thread whose model is known, so this sets one. The server keeps no
+   * thread whose model is known, so this sets one: on H7 0.6 with
+   * `catalog.select`, the thread's provider kept. The server keeps no
    * thread nobody wrote in: this one ends with the window.
    */
   async openForSmoke() {
-    const { session } = await this.link.request({ type: "session.open", cwd: SMOKE_FOLDER })
-    await this.link.request({ type: "session.set_model", session_id: session.session_id, model: SMOKE_MODEL })
+    const { link } = this
+    const { session } = await link.request({ type: "session.open", cwd: SMOKE_FOLDER })
+    // A server just started asks its agents for their models first.
+    await this.lists(SMOKE_MODEL)
+    if (link.select) await link.select(session.session_id, { model: SMOKE_MODEL, options: {} })
+    else await link.request({ type: "session.set_model", session_id: session.session_id, model: SMOKE_MODEL })
     // Shown as the user would see it: the page is checked too, not only the link.
     // Only a thread in the list opens, and the list may come after the reply.
     await this.list()

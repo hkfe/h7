@@ -357,6 +357,18 @@ class GitBaseTest(Temp):
         self.assertEqual(code, 0, out)
         self.assertIn("no apis/ at HEAD", out)
 
+    def test_a_docs_source_outside_apis_is_read_at_the_ref(self):
+        types = self.tmp / "types"
+        types.mkdir()
+        shutil.copy(self.apis / "alpha" / "Alpha.d.luau", types / "Alpha.d.luau")
+        with open(self.apis / "alpha" / "service.toml", "a", encoding="utf-8") as f:
+            f.write('\ndocs = "types/Alpha.d.luau"\n')
+        git(self.tmp, "add", "-A")
+        git(self.tmp, "commit", "-q", "-m", "docs outside apis")
+        code, out = self.run_main("--base", "HEAD")
+        self.assertEqual(code, 0, out)
+        self.assertIn("semver: 2 services ok", out)
+
     def test_bad_ref(self):
         code, out = self.run_main("--base", "no-such-ref")
         self.assertEqual(code, 2)

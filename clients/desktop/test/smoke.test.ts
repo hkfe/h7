@@ -11,6 +11,7 @@ type Fake = FakeApp & {
   serverVersion: string
   protocol: number
   sessions: object[]
+  link: { catalog?: object }
   views: { segments: () => { view: string }[] }
   threads: { chats: { title: string; cwd: string }[]; loadChats: () => Promise<void> }
   folder: string
@@ -44,6 +45,7 @@ function fakeApp(more: Partial<FakeApp> = {}) {
     serverVersion: "0.5.0",
     protocol: 8,
     sessions: [{}],
+    link: {},
     views: { segments: () => (app.mounted ? [{ view: "status/status#w1" }] : []) },
     chats: ["another chat", SMOKE_CHAT],
     threads: { chats: [], loadChats: async () => void (app.threads.chats = app.chats.map((title) => ({ title, cwd: `/work/${title}` }))) },
@@ -140,13 +142,19 @@ test("it tells a segment never mounted from one not drawn and one drawn empty", 
   expect((await run({ app: as(fakeApp()), text: () => " " })).detail).toBe("after 1 s: the status plugin's segment is in the page but empty")
 })
 
+test("on H7 0.6, whose plugins the page does not draw yet, it does not wait for a segment", async () => {
+  const app = fakeApp({ mounted: false })
+  app.link = { catalog: {} }
+  expect(await run({ app: as(app), text: page(app, STATUS_SEGMENT) })).toEqual({ ok: true, detail: 'h7-server 0.5.0, protocol 8, threads 1, no plugin UI yet, reply "pong"' })
+})
+
 test("a font that does not load fails it, with the reason", async () => {
   const result = await run({ app: as(fakeApp()), text: () => "opus", font: () => Promise.reject(new Error("no Geist")) })
   expect(result).toEqual({ ok: false, detail: "a font did not load: no Geist" })
 })
 
 /** A window that does what the real one does; `broken` leaves one thing out. */
-function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list"; models?: string; seen?: boolean; drawn?: boolean } = {}) {
+function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list"; models?: string; seen?: boolean; drawn?: boolean; label?: string } = {}) {
   const { broken, seen = true } = options
   let dialog: string | undefined
   let notice: string | undefined
@@ -158,6 +166,7 @@ function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "co
     tells,
     native: { zoom: async (percent: number) => void (broken !== "size" && (width = (1200 * 100) / percent)) },
     models,
+    ...(options.label === undefined ? {} : { link: { catalog: { models: () => [{ id: "opus", label: options.label }] } } }),
     session: { problem: undefined, info: undefined, page: { transcript: { items: [], notice: (text: string) => void (notice = text) } } },
   })
   const hands: SmokeHands = {
@@ -192,6 +201,11 @@ test("it opens and closes the panels, copies a line and lists the models", async
   expect((await handled({ seen: false, drawn: false })).detail).toEndWith('reply "not drawn in a hidden window"')
   // One that can be seen must show it.
   expect(await handled({ drawn: false })).toMatchObject({ ok: false, detail: expect.stringContaining("the message is not in the page") })
+})
+
+test("on H7 0.6 it looks for the model under the server's label", async () => {
+  expect(await handled({ label: "opus" })).toMatchObject({ ok: true })
+  expect(await handled({ label: "Opus 5.6" })).toEqual({ ok: false, detail: "the list of models is not in the page" })
 })
 
 test("a list of models that does not come fails it, with the reason", async () => {

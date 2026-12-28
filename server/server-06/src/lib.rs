@@ -6,9 +6,11 @@
 //! `h7-server --help` lists its commands.
 
 pub mod args;
+pub mod backend_switch;
 pub mod boot;
 pub mod bug;
 pub mod clients;
+pub mod defaults;
 pub mod error;
 pub mod import05;
 pub mod node;
@@ -16,11 +18,14 @@ pub mod offers;
 pub mod pair;
 pub mod plugin_cmd;
 pub mod plugin_settings;
+pub mod plugin_test;
+pub mod programs;
 pub mod scrub;
 pub mod selftest;
 pub mod serve;
 pub mod stop;
 pub mod systems;
+pub mod term;
 pub mod wiredump;
 
 use args::Command;

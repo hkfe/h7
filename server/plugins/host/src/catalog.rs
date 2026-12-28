@@ -23,10 +23,32 @@ include!(concat!(env!("OUT_DIR"), "/services.rs"));
 pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
-/// official-tier plugins manage plugins, and tiers are parked; and
-/// `logs:read` (all of server.log) and `server:stop` (`h7 stop`) are only
-/// for the owner's own window.
-pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read", "server:stop"];
+/// official-tier plugins manage plugins, and tiers are parked (G7: still
+/// so in 0.6.0); `logs:read` (all of server.log) and `server:stop`
+/// (`h7 stop`) are only for the owner's own window, and `debug:tap`
+/// (every client link's envelopes) for the owner's `h7 debug`; and the
+/// vault is the person's: a plugin neither lists its names
+/// (`secrets:read`) nor changes it (`secrets:write`). A plugin's own
+/// secret settings need neither: `Secrets:Get` is the runtime's, and the
+/// net service reads the value for the calling plugin. Of the thread
+/// tools a plugin gets only what G4 approved: send and steer
+/// (`thread:send`), interrupt, model, mode, effort and backend
+/// (`thread:control`), rename and pin (`thread:edit`) and fork
+/// (`thread:fork`). Never `thread:approve` (one that sends to a thread
+/// could approve what it asked for), `thread:init`, `thread:spawn` or
+/// `thread:close`.
+pub const NEVER_GRANTED: &[&str] = &[
+    "plugins:manage",
+    "logs:read",
+    "server:stop",
+    "debug:tap",
+    "secrets:read",
+    "secrets:write",
+    "thread:approve",
+    "thread:init",
+    "thread:spawn",
+    "thread:close",
+];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
 /// schema service: declaring one grants no tool and is not refused, so
@@ -127,6 +149,27 @@ pub fn uses(m: &Manifest) -> Result<Uses, UseError> {
             .map(|i| i.requires.tool);
         out.tools
             .extend(tools_for(key, &decl.scopes, &vocab, calls));
+        // Exec runs a program only when the grant names it too
+        // (`exec:<program>`): the programs the manifest declares.
+        if key == "exec" {
+            out.tools.extend(
+                decl.params
+                    .get("programs")
+                    .into_iter()
+                    .flatten()
+                    .map(|p| format!("exec:{p}")),
+            );
+        }
+        if key == "net" {
+            out.tools.extend(
+                decl.params
+                    .get("hosts")
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter_map(net_tool),
+            );
+        }
         if EVENTS.iter().any(|e| e.service == def.key) {
             out.tools.insert(format!("{key}:subscribe"));
         }
@@ -157,6 +200,26 @@ pub fn tools_for<'a>(
         })
         .map(str::to_string)
         .collect()
+}
+
+/// The grant tool (`net:<host>`, the name the net service checks) for a
+/// normalized `[services] net` `hosts` entry: a bare host or an origin's
+/// host (the net service checks the host, not the scheme or port). A
+/// wildcard (`*.example.com`) gives `net:*.example.com`, which the net
+/// service matches for names under the domain only (as in 0.5).
+pub fn net_tool(entry: &str) -> Option<String> {
+    let host = match entry.split_once("://") {
+        Some((_, rest)) => {
+            if let Some(v6) = rest.strip_prefix('[') {
+                let end = v6.find(']')?;
+                format!("[{}]", &v6[..end])
+            } else {
+                rest.rsplit_once(':').map_or(rest, |(h, _)| h).to_string()
+            }
+        }
+        None => entry.to_string(),
+    };
+    (!host.is_empty()).then(|| format!("net:{host}"))
 }
 
 /// The first [`FORCED_EAGER`] scope `key` declared, as (`name`, scope).

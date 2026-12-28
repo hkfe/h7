@@ -353,3 +353,64 @@ fn windows_folders_ignore_case() {
         std::path::Path::new(r"c:\project")
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_adds_only_deny_and_ask_rules() {
+    // G8: a plugin narrows what the gate allows, never widens it.
+    let env = TestEnv::new();
+    let svc = Approvals::new(env.store());
+    let plugin = env.ctx(
+        "plugin/guard",
+        env.limits(h7_identity::Level::I1, &["approvals:write"], false),
+    );
+    for decision in ["deny", "ask"] {
+        let added: a::AddRuleReply = call(&svc, &plugin, "add_rule", add("Bash", decision, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            added.rule.unwrap().by,
+            "h7://you/laptop/plugin/guard",
+            "{decision}"
+        );
+    }
+    assert_eq!(
+        call::<a::AddRuleReply>(&svc, &plugin, "add_rule", add("Bash", "allow", None))
+            .await
+            .unwrap_err(),
+        "h7/denied"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_removes_only_the_rules_it_added() {
+    let env = TestEnv::new();
+    let svc = Approvals::new(env.store());
+    let person = env.i0(&["approvals:write"]);
+    let plugin = env.ctx(
+        "plugin/guard",
+        env.limits(h7_identity::Level::I1, &["approvals:write"], false),
+    );
+    let theirs: a::AddRuleReply = call(&svc, &person, "add_rule", add("Bash", "deny", None))
+        .await
+        .unwrap();
+    let mine: a::AddRuleReply = call(&svc, &plugin, "add_rule", add("Edit", "ask", None))
+        .await
+        .unwrap();
+    let remove = |id: String| a::RemoveRuleRequest { id };
+    assert_eq!(
+        call::<a::RemoveRuleReply>(
+            &svc,
+            &plugin,
+            "remove_rule",
+            remove(theirs.rule.unwrap().id)
+        )
+        .await
+        .unwrap_err(),
+        "h7/denied"
+    );
+    let removed: a::RemoveRuleReply =
+        call(&svc, &plugin, "remove_rule", remove(mine.rule.unwrap().id))
+            .await
+            .unwrap();
+    assert!(removed.removed);
+}

@@ -1,5 +1,5 @@
 // The port between the TUI's state and whatever serves it: the requests
-// and messages of the TUI's model (src/protocol.ts) and the Server
+// and messages of the TUI's model (src/model.ts) and the Server
 // interface the App depends on. SdkServer (src/connection/sdk/server.ts)
 // serves it over H7 0.6.0; the mock server serves it in tests.
 
@@ -19,8 +19,8 @@ import type {
   UiKeyResult,
   UiLoadResult,
   ViewEventResult,
-} from "../protocol"
-import type { Catalog, Command as CatalogCommand, PanelElementView, PanelView } from "@h7/client"
+} from "../model"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -46,7 +46,7 @@ export type ClipboardHandler = (request: ClipboardRequest) => ClipboardAnswer | 
 type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 
 /** A request as the caller writes it: the client adds the `id`. */
-export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
+export type Request = Omit_<ClientMessage, "id">
 export type EventMessage = Extract<ServerMessage, { type: "event" }>
 export type UiMessage = Extract<ServerMessage, { type: "ui" }>
 export type ChatsChangedMessage = Extract<ServerMessage, { type: "chats_changed" }>
@@ -83,14 +83,13 @@ export interface Results {
   "server.stop": Record<string, never>
   "server.update_ready": Record<string, never>
   "backends.list": BackendsListResult
-  "debug.tap": Record<string, never>
-  "debug.untap": { tapping: boolean }
-  "debug.state": Record<string, unknown>
   "view.event": ViewEventResult
   "view.resync": Record<string, never>
   "view.size": Record<string, never>
   "clipboard.reply": Record<string, never>
   "window.state": Record<string, never>
+  /** Clears the newest notice this window shows that the server can clear. */
+  "notice.clear": { cleared: boolean }
 }
 
 /** An `error` reply. */
@@ -143,7 +142,20 @@ export type Attached = (reply: SessionResult) => void
  * reported them. protocol.ts is generated from the 0.5 crate, which has no
  * such event, so the TUI's own port types it.
  */
+/**
+ * A backend as backends.list says it: whether threads may run on it
+ * (unset: on), whether config.toml must turn it on, and how, when it is off.
+ */
+export type BackendState = { id: string; name: string; enabled?: boolean; experimental?: boolean; why?: string }
+
 export type LimitsEvent = { kind: "limits"; session?: number; weekly?: number; resets_at_ms?: number; limited: boolean }
+
+/**
+ * A thread's usage as its tree.Thread node keeps it: how full its context
+ * was after the last turn, of how much, and what it has cost so far. Each
+ * is unset until a turn reported it.
+ */
+export type ThreadUsage = { contextTokens?: number; contextWindow?: number; costUsd?: number }
 
 /** What the app needs of the server connection. */
 export interface Server {
@@ -165,14 +177,20 @@ export interface Server {
   onUpdate?(handler: (version: string | undefined) => void): void
   /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
   onClipboard?(handler: ClipboardHandler): void
-  /** The plugins' panels (spec 9.6), by plugin and then id; older or fake servers have none. */
-  panels?(): PanelView[]
-  /** A panel was set or removed. */
-  onPanels?(handler: () => void): void
-  /** Runs a panel button's command on the panel's own plugin; true when the plugin ran it. */
-  pressPanelButton?(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean>
+  /** A thread's context and cost (its Thread node); older or fake servers may not have it. */
+  threadUsage?(thread: string): ThreadUsage | undefined
+  /** The plugins' UI mounts (spec 9.6), by order, plugin and id; older or fake servers have none. */
+  mounts?(): MountView[]
+  /** The plugins' accents (palettes and working-line words), by plugin and id. */
+  accents?(): AccentView[]
+  /** A mount or an accent was set or removed. */
+  onMounts?(handler: () => void): void
+  /** Sends a person's input on a mount to its own plugin (`plugin.ui_event`), about the thread shown; true when the plugin handled it. */
+  sendUiEvent?(mount: MountView, event: UiEvent): Promise<boolean>
   /** What waits on the server's limits (rate buckets, spawns, helpers), when it changes; older or fake servers may not have it. */
   onLimits?(handler: (waits: number) => void): void
+  /** Every backend and whether it is on (backends.list); older or fake servers may not have it. */
+  backends?(): Promise<BackendState[]>
   /** Plugin views (protocol 8); older or fake servers send none. */
   onView?(handler: (message: ViewMessage) => void): void
   /** The SDK catalog, as the server writes it: models and their options, commands, settings, each thread's selection. */
@@ -181,6 +199,10 @@ export interface Server {
   select?(thread: string, pick: CatalogPick): Promise<void>
   /** A setting from the catalog's settings list changed (`catalog.set`). */
   set?(id: string, value: string): Promise<void>
+  /** A plugin's secret setting from the settings form (`secrets.set_plugin`); never echoed. */
+  setSecret?(plugin: string, key: string, value: string): Promise<void>
+  /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
+  localCommands?(): readonly CatalogCommand[]
 }
 
 /** A Server that is a live link: what main.tsx needs beyond the App's port. */

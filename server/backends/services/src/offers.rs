@@ -34,6 +34,8 @@ fn option(o: ModelOption) -> c::Option {
         enabled: true,
         reason: None,
         source: String::new(),
+        list: None,
+        secret: None,
     }
 }
 

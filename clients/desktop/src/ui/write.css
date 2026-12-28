@@ -64,7 +64,7 @@
   min-height: 140px;
 }
 
-.foot[data-writes] > .card[data-kind="trust"] {
+.foot[data-writes] > .card:is([data-kind="trust"], [data-kind="prompt"]) {
   min-height: 120px;
 }
 
@@ -84,7 +84,7 @@
 
 /* Only a low window comes to these: in a high one a short command would have a gap under it. */
 @media (max-height: 640px) {
-  .foot[data-writes] > .card:not([data-kind="trust"]) {
+  .foot[data-writes] > .card:not([data-kind="trust"], [data-kind="prompt"]) {
     min-height: 168px;
   }
 

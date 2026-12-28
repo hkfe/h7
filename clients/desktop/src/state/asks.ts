@@ -61,6 +61,16 @@ export interface Answering extends Sent {
   questions?: Questions
 }
 
+/** A question with choices of the server's that is not a thread's ask (H7 0.6 `tree.Prompt`): a plugin's install, for one. */
+export interface PromptPick extends Sent {
+  uiId: string
+  title: string
+  options: readonly { label: string }[]
+}
+
+/** An answer the core asks about again in a system dialog: a plugin installed, a rule kept beyond the thread. */
+const askedAgain = (label: string) => label === "install" || label.startsWith("always:")
+
 /** The server's question whether to trust a folder. */
 export interface TrustPick extends Sent {
   uiId: string
@@ -73,7 +83,7 @@ export interface TrustPick extends Sent {
 export const MODES = ["default", "plan", "acceptEdits", "auto"] as const
 export type Mode = (typeof MODES)[number]
 
-/** Those the core asks about in a system dialog (the 0.5 link). */
+/** Those the core asks about in a system dialog. */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
 
 /** The model Option a thread's mode is on H7 0.6 (the SDK's `ui.pick_mode` target). */
@@ -100,6 +110,9 @@ export interface ModeChange extends Sent {
   to?: string
 }
 
+/** What the core's refusals on the H7 0.6 link start with. */
+const CORE_SAYS = "refused by the desktop app: "
+
 const NEW: Answering = { stage: "open", shows: "options", choice: 0, reason: "", edits: new Map() }
 
 /** A thread's mode with nothing on its way. */
@@ -110,6 +123,8 @@ export class Asks {
   readonly watch = new Watch()
   /** The folders to trust or not, oldest first: the first shows, before the cards. */
   picks: readonly TrustPick[] = []
+  /** The server's other questions with choices, oldest first: the first shows after the folders, before the cards. */
+  prompts: readonly PromptPick[] = []
 
   private readonly answers = new Map<string, Answering>()
   private readonly keys = new WeakMap<Card, string>()
@@ -149,7 +164,7 @@ export class Asks {
   private look(): boolean {
     const { page, cards, viewing, switching } = this.session
     // No card shows on a subagent's page.
-    const front = viewing === undefined ? (this.picks[0]?.uiId ?? (switching ? undefined : cards[0])) : undefined
+    const front = viewing === undefined ? (this.picks[0]?.uiId ?? this.prompts[0]?.uiId ?? (switching ? undefined : cards[0])) : undefined
     const again = page !== this.page
     if (front === this.front && !again) return false
     this.front = front
@@ -340,14 +355,21 @@ export class Asks {
 
   // Folders to trust.
 
-  /** A piece of the `ui` channel: a question whether to trust a folder is kept, or goes once answered in any window. */
+  /** A piece of the `ui` channel: a question whether to trust a folder, or on H7 0.6 another of the server's, is kept, or goes once answered in any window. */
   ui(message: UiMessage) {
     const { ui_id, piece } = message
-    if (piece.kind === "answered") return this.unpick(piece.ui_id)
+    if (piece.kind === "answered") {
+      this.unprompt(piece.ui_id)
+      return this.unpick(piece.ui_id)
+    }
     if (piece.kind !== "pick") return
     const folder = trustedFolder(piece)
-    // Any other is not shown, nor one that took the id of this one.
-    if (folder === undefined) return this.unpick(ui_id)
+    if (folder === undefined) {
+      this.unpick(ui_id)
+      // A thread's prompts are its cards; any other is shown as it is, where the link answers it.
+      if (this.link.serverPrompts && message.session_id === undefined && piece.options.length > 0) this.prompt(ui_id, piece.title, piece.options)
+      return
+    }
     const { title, options } = piece
     if (this.picks.some((pick) => pick.uiId === ui_id && pick.title === title)) return
     // Asked twice about one folder, as when a thread opened while the server was asked, the latest will do.
@@ -384,6 +406,44 @@ export class Asks {
     )
   }
 
+  /** Answers `prompt` with option `value`; null closes it here, answering nothing. */
+  answerPrompt(prompt: PromptPick, value: number | null) {
+    const { uiId } = prompt
+    const now = this.prompts.find((p) => p.uiId === uiId)
+    if (now?.stage !== "open") return
+    if (!this.link.up) return this.putPrompt(uiId, { stage: "open", said: NO_LINK })
+    const label = value === null ? undefined : now.options[value]?.label
+    const asked = label !== undefined && askedAgain(label) && this.link.dialogs !== false
+    this.putPrompt(uiId, { stage: asked ? "dialog" : "sending", said: undefined })
+    this.link.request({ type: "ui.reply", ui_id: uiId, value }).then(
+      () => this.unprompt(uiId),
+      (error: Error) => {
+        const said = refusal(error)
+        if (said.kind === "gone") this.unprompt(uiId)
+        else this.putPrompt(uiId, { stage: "open", said })
+      },
+    )
+  }
+
+  private prompt(uiId: string, title: string, options: readonly { label: string }[]) {
+    if (this.prompts.some((p) => p.uiId === uiId && p.title === title)) return
+    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options: options.map(({ label }) => ({ label })), stage: "open" }]
+    this.look()
+    this.watch.changed()
+  }
+
+  private unprompt(uiId: string) {
+    if (!this.prompts.some((p) => p.uiId === uiId)) return
+    this.prompts = this.prompts.filter((p) => p.uiId !== uiId)
+    this.look()
+    this.watch.changed()
+  }
+
+  private putPrompt(uiId: string, sent: Sent) {
+    this.prompts = this.prompts.map((p) => (p.uiId === uiId ? { ...p, ...sent } : p))
+    this.watch.changed()
+  }
+
   private unpick(uiId: string) {
     if (!this.picks.some((pick) => pick.uiId === uiId)) return
     this.picks = this.picks.filter((pick) => pick.uiId !== uiId)
@@ -404,6 +464,7 @@ export class Asks {
   /** The connection dropped: the next one has none of its picks. Answers to cards are refused one by one. */
   lost() {
     this.picks = []
+    this.prompts = []
     this.look()
     this.watch.changed()
   }
@@ -472,7 +533,8 @@ export class Asks {
     }
     const why = this.notNow()
     if (why) return put({ to, stage: "open", said: why })
-    const sent: ModeChange = { to, stage: "sending" }
+    // The core asks first for a mode that asks less, as on 0.5.
+    const sent: ModeChange = { to, stage: LOOSER.includes(to) && this.link.dialogs !== false ? "dialog" : "sending" }
     put(sent)
     const done = (said?: Refusal) => {
       if (this.changes?.change === sent) put({ to, stage: "open", said })
@@ -502,15 +564,16 @@ const LOST_SIGHT: Refusal = { kind: "refused", text: "This did not count, as the
 /** What a refusal of the core or the server means. Its words: `src-tauri/src/bridge.rs` and `src-tauri/src/gate/asks.rs`. */
 export function refusal(error: Error): Refusal {
   if (!(error instanceof ServerError)) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
-  const { code, message } = error
+  const { code } = error
+  // On H7 0.6 the core's words come after its name (src-tauri/src/wire/relay.rs).
+  const message = error.message.startsWith(CORE_SAYS) ? error.message.slice(CORE_SAYS.length) : error.message
   if (code === "not_found" || message.startsWith("nothing waits for this answer")) return { kind: "gone", text: "It was answered in another window, or withdrawn." }
   if (message.includes("less than a second")) return { kind: "early", text: "That was too soon to count: read it, then answer again." }
   if (message.startsWith("declined")) return { kind: "declined", text: "You said no in the system's dialog: nothing was changed." }
-  if (code === "busy") {
-    if (message.startsWith("another dialog")) return { kind: "busy", text: "Another system dialog is open: answer that one first." }
-    if (message.startsWith("too many dialogs")) return { kind: "busy", text: "Too many dialogs were declined: wait a moment, then try again." }
-    return { kind: "busy", text: `Not now: ${message}` }
-  }
+  // On 0.6 the core says these as a refusal.
+  if (message.startsWith("another dialog")) return { kind: "busy", text: "Another system dialog is open: answer that one first." }
+  if (message.startsWith("too many dialogs")) return { kind: "busy", text: "Too many dialogs were declined: wait a moment, then try again." }
+  if (code === "busy") return { kind: "busy", text: `Not now: ${message}` }
   if (message.startsWith("what the user said yes to")) return { kind: "refused", text: "It changed while the system's dialog was open: read it, then answer again." }
   if (message.includes("more than can be shown")) return { kind: "large", text: "This edit is too long for the system's dialog to show whole: make it shorter, or edit it in the terminal window." }
   return { kind: "refused", text: `Not taken: ${message}` }

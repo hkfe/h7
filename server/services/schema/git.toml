@@ -48,6 +48,7 @@ doc = "Adds a worktree at path on a new branch (from `from`, default HEAD)."
 args = { folder = { n = 1, type = "string" }, branch = { n = 2, type = "string" }, path = { n = 3, type = "string" }, from = { n = 4, type = "string?" } }
 returns = { worktree = { n = 1, type = "Worktree" } }
 # I0: checking files out runs the filter drivers the repository's config names.
+# A plugin the person consented for at install makes it at I1 (`consent:git`).
 requires = { tool = "git:write", workspace = "write", isolation = "I0" }
 errors = ["h7/git_failed", "h7/git_not_repo", "h7/git_missing"]
 
@@ -77,7 +78,8 @@ doc = "Fetches a remote (default: all remotes)."
 args = { folder = { n = 1, type = "string" }, remote = { n = 2, type = "string?" } }
 returns = { fetched = { n = 1, type = "bool" } }
 # I0: a fetch runs the repository's credential helpers and ssh command,
-# which its config can point at any program.
+# which its config can point at any program. A plugin the person consented
+# for at install makes it at I1 (`consent:git`).
 requires = { tool = "git:write", workspace = "write", isolation = "I0" }
 errors = ["h7/git_failed", "h7/git_missing"]
 

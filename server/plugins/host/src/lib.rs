@@ -5,8 +5,10 @@
 pub mod actor;
 pub mod books;
 pub mod catalog;
+pub mod clock;
 pub mod consent;
 pub mod derive;
+pub mod first_use;
 pub mod grant;
 pub mod host;
 pub mod language;
@@ -14,5 +16,10 @@ pub mod listing;
 pub mod manifest;
 pub mod packages;
 pub mod pump;
+pub mod secrets;
 pub mod service;
 pub mod settings;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod ui;
+pub mod workspaces;

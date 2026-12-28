@@ -178,6 +178,20 @@ export interface OptionChange {
 /** The answer to one change: ok, or the server's error unchanged. */
 export type ChangeResult = (OptionChange & { ok: true }) | (OptionChange & { ok: false; error: H7Error })
 
+/**
+ * A list Option's value (one item per line) as one line to type: the items,
+ * comma separated.
+ */
+export const listText = (value: string): string => (value === "" ? "" : value.split("\n").join(", "))
+
+/** What was typed for a list Option, as its value: the comma separated items, trimmed, empty ones dropped, one per line. */
+export const listValue = (text: string): string =>
+  text
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item !== "")
+    .join("\n")
+
 const KNOWN = new Set<number>([OptionKind.CHOICE, OptionKind.TOGGLE, OptionKind.TEXT, OptionKind.NUMBER])
 
 /** A kind this SDK knows: choice, toggle, text or number. */
@@ -268,11 +282,18 @@ export class OptionForm {
         this.set(option, this.current(option) === "true" ? "false" : "true")
         return undefined
       case OptionKind.CHOICE:
-        this.chooser = new ChoiceList(this.choosable(option))
+        // A list of choices is typed: its items, comma separated.
+        if (option.list) this.typing = { id: option.id, text: listText(this.current(option) ?? "") }
+        else this.chooser = new ChoiceList(this.choosable(option))
         return undefined
       case OptionKind.TEXT:
       case OptionKind.NUMBER:
-        this.typing = { id: option.id, text: this.current(option) ?? "" }
+        // A secret is typed afresh: its value is never shown, not even an edit.
+        if (option.secret) {
+          this.typing = { id: option.id, text: "" }
+          return undefined
+        }
+        this.typing = { id: option.id, text: option.list ? listText(this.current(option) ?? "") : (this.current(option) ?? "") }
         return undefined
       default:
         return undefined
@@ -307,7 +328,7 @@ export class OptionForm {
     const typing = this.typing
     const option = this.get(typing?.id)
     if (!typing || !option) return undefined
-    this.set(option, typing.text)
+    this.set(option, option.list ? listValue(typing.text) : typing.text)
     this.typing = undefined
     return undefined
   }
@@ -364,6 +385,12 @@ export class OptionForm {
    * selectOptions (when given the form) call it; the next adopt drops the
    * marked edits.
    */
+  /** Drops the edit of `id`: a secret once stored, which the form never shows again. */
+  forget(id: string): void {
+    this.edited.delete(id)
+    this.accepted.delete(id)
+  }
+
   accept(changes: readonly OptionChange[]): void {
     for (const c of changes) if (this.edited.get(c.id) === c.value) this.accepted.set(c.id, c.value)
   }
@@ -396,6 +423,11 @@ export class OptionForm {
  */
 export interface SettingsCatalog {
   set(change: OptionChange): Promise<unknown>
+  /**
+   * secrets.set_plugin: a plugin's secret setting (an Option with `secret`
+   * and source `plugin:<name>`). Without it a secret's change fails.
+   */
+  setSecret?(plugin: string, key: string, value: string): Promise<unknown>
 }
 
 /**
@@ -407,11 +439,22 @@ export interface SettingsCatalog {
 export async function saveSettings(form: OptionForm, catalog: SettingsCatalog): Promise<ChangeResult[]> {
   const results: ChangeResult[] = []
   for (const change of form.changes()) {
+    const option = form.options.find((o) => o.id === change.id)
     try {
+      if (option?.secret) {
+        // A secret never goes through catalog.set: it goes to the vault, and its edit is forgotten.
+        const plugin = option.source.startsWith("plugin:") ? option.source.slice("plugin:".length) : ""
+        if (!plugin || !catalog.setSecret) throw new Error(`${option.label} is a secret this window cannot store`)
+        await catalog.setSecret(plugin, option.id, change.value)
+        form.forget(change.id)
+        results.push({ id: change.id, value: "", ok: true })
+        continue
+      }
       await catalog.set(change)
       results.push({ ...change, ok: true })
     } catch (e) {
-      results.push({ ...change, ok: false, error: asH7(e) })
+      // A secret's result never carries its value.
+      results.push({ id: change.id, value: option?.secret ? "" : change.value, ok: false, error: asH7(e) })
     }
   }
   form.accept(results.filter((r) => r.ok))

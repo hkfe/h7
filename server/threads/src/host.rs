@@ -3,6 +3,7 @@
 //! one fits, and a one-time version check per CLI backend (spec 11).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use tokio::sync::OnceCell;
 use crate::ThreadError;
 use crate::codes;
 use crate::pool::{PoolKey, Prestart, Prestarted, ProcessPool};
-use crate::session::{HeatRequest, HotSession, SessionHost};
+use crate::session::{BackendState, HeatRequest, HotSession, SessionHost};
 
 /// How long the version check of a CLI may run.
 pub const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -59,6 +60,15 @@ fn failed(
 #[derive(Debug, thiserror::Error)]
 #[error("no backend named {0} is installed on this server")]
 pub struct UnknownBackend(pub String);
+
+/// A thread named a backend this server has but `config.toml` leaves off;
+/// the message is the switch to turn it on (as in 0.5).
+#[derive(Debug, thiserror::Error)]
+#[error("{why}")]
+pub struct BackendOff {
+    pub backend: String,
+    pub why: String,
+}
 
 /// The pool asked for a backend that runs no process (spec 7.3: light
 /// agents on the `api` backend need no process, so only CLI backends are
@@ -105,7 +115,14 @@ pub struct CliFactory {
     /// The check runs once per factory, not per program: a start that
     /// names another `program` (a dev or test path) skips it.
     detected: Arc<OnceCell<()>>,
+    /// The program a start runs when it names none (see [`ProgramFor`]).
+    program_for: Option<ProgramFor>,
 }
+
+/// The program the person configured for a backend id (`config.toml`'s
+/// `[backends.<id>] program`), asked at each start; `None` runs the
+/// manifest's own.
+pub type ProgramFor = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 impl CliFactory {
     pub fn new(backend: Arc<dyn CliBackend>, vault: Arc<Vault>) -> CliFactory {
@@ -114,7 +131,15 @@ impl CliFactory {
             vault,
             options: ProcessOptions::default(),
             detected: Arc::new(OnceCell::new()),
+            program_for: None,
         }
+    }
+
+    /// Each start that names no `program` runs what `program_for` gives
+    /// for this backend's id, if anything.
+    pub fn with_program_for(mut self, program_for: ProgramFor) -> Self {
+        self.program_for = Some(program_for);
+        self
     }
 
     pub fn with_options(mut self, options: ProcessOptions) -> CliFactory {
@@ -161,8 +186,14 @@ impl EngineFactory for CliFactory {
         let vault = self.vault.clone();
         let options = self.options;
         let detected = self.detected.clone();
-        let start = start.clone();
+        let mut start = start.clone();
+        if start.program.is_none()
+            && let Some(program_for) = &self.program_for
+        {
+            start.program = program_for(&backend.manifest().backend.id);
+        }
         Box::pin(async move {
+            let start = backend.prepare(start).await;
             detected
                 .get_or_try_init(|| detect(backend.as_ref(), &start))
                 .await
@@ -190,6 +221,8 @@ pub struct BackendHost {
     store: Arc<dyn ActorStore>,
     codec: Arc<dyn EntryCodec>,
     factories: Factories,
+    /// Backends turned off, each with how to turn it on.
+    off: Arc<BTreeMap<String, String>>,
     pool: Option<Arc<ProcessPool>>,
 }
 
@@ -199,6 +232,7 @@ impl BackendHost {
             store,
             codec,
             factories: Arc::new(BTreeMap::new()),
+            off: Arc::new(BTreeMap::new()),
             pool: None,
         }
     }
@@ -212,6 +246,19 @@ impl BackendHost {
             tracing::warn!(backend = %id, "a backend with this id was added twice; the last one is used");
         }
         self.factories = Arc::new(map);
+        self
+    }
+
+    /// Names a backend this server has but runs no thread on: a start on
+    /// it fails with `why` (how to turn it on) rather than "not installed".
+    pub fn with_off_backend(
+        mut self,
+        id: impl Into<String>,
+        why: impl Into<String>,
+    ) -> BackendHost {
+        let mut map = (*self.off).clone();
+        map.insert(id.into(), why.into());
+        self.off = Arc::new(map);
         self
     }
 
@@ -312,11 +359,32 @@ async fn adopt(pre: Prestarted, start: &SessionStart) -> Option<Prestarted> {
 }
 
 impl SessionHost for BackendHost {
+    fn can_fork(&self, backend: &str) -> bool {
+        self.factories
+            .get(backend)
+            .is_some_and(|f| f.manifest().capabilities.fork)
+    }
+
+    fn manifest(&self, backend: &str) -> Option<BackendManifest> {
+        self.factories.get(backend).map(|f| f.manifest().clone())
+    }
+
+    fn backend_state(&self, backend: &str) -> BackendState {
+        if self.factories.contains_key(backend) {
+            BackendState::On
+        } else if let Some(why) = self.off.get(backend) {
+            BackendState::Off(why.clone())
+        } else {
+            BackendState::Missing
+        }
+    }
+
     fn heat(
         &self,
         req: HeatRequest,
     ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>> {
         let factory = self.factories.get(&req.start.backend).cloned();
+        let off = self.off.get(&req.start.backend).cloned();
         let store = self.store.clone();
         let codec = self.codec.clone();
         let pool = self.pool.clone();
@@ -330,11 +398,21 @@ impl SessionHost for BackendHost {
                 tap,
             } = req;
             let Some(factory) = factory else {
-                return Err(failed(
-                    &thread,
-                    codes::THREAD_SESSION_FAILED,
-                    UnknownBackend(start.backend.clone()),
-                ));
+                return Err(match off {
+                    Some(why) => failed(
+                        &thread,
+                        codes::THREAD_SESSION_FAILED,
+                        BackendOff {
+                            backend: start.backend.clone(),
+                            why,
+                        },
+                    ),
+                    None => failed(
+                        &thread,
+                        codes::THREAD_SESSION_FAILED,
+                        UnknownBackend(start.backend.clone()),
+                    ),
+                });
             };
             let key = PoolKey {
                 backend: start.backend.clone(),

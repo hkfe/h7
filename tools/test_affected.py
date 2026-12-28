@@ -217,7 +217,6 @@ class ExtraTest(unittest.TestCase):
                 "devtools/fake-claude/src/main.rs",
                 ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
             ),
-            ("clients/tui/src/protocol.ts", ["h7-protocol"]),
             ("clients/desktop/src/protocol.ts", ["h7-protocol"]),
             ("plugins/motion/init.luau", ["h7-manifest"]),
             ("tools/h7pkg/core.py", ["h7-manifest"]),

@@ -82,6 +82,8 @@ function missing(options: SmokeOptions, opened: boolean): string | undefined {
   if (app.status !== "connected") return `the link is ${app.status}${app.reason ? `: ${app.reason}` : ""}`
   if (!app.listed) return "no answer to sessions.list"
   if (!opened) return "no answer to session.open"
+  // On H7 0.6 the page does not draw plugins' UI yet.
+  if (app.link.catalog) return undefined
   const drawn = options.text(STATUS_SEGMENT)
   if (drawn !== undefined && drawn.trim() !== "") return undefined
   const mounted = app.views.segments("status").some((v) => v.view.startsWith("status/"))
@@ -126,7 +128,9 @@ async function handle(app: App, hands: SmokeHands, text: SmokeOptions["text"], w
   if (!hands.click("button.model")) throw new Error("no button for the model")
   await wait(() => app.models.float !== undefined || app.tells.now !== undefined, "the list of models did not open")
   if (!app.models.float) throw new Error(app.tells.now?.text)
-  await wait(says("opus"), "the list of models is not in the page")
+  // On H7 0.6 a model shows under the label the server gives it.
+  const label = app.link.catalog?.models().find((model) => model.id === "opus")?.label || "opus"
+  await wait(says(label), "the list of models is not in the page")
   hands.press("Escape")
   await wait(() => text(DIALOG) === undefined, "Esc did not close the list of models")
   return `${copy}, models listed`
@@ -172,7 +176,7 @@ export async function smoke(options: SmokeOptions): Promise<void> {
           return void (await options.done(false, (error as Error).message))
         }
       }
-      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, status segment "${drawn}"${handled}`
+      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, ${app.link.catalog ? "no plugin UI yet" : `status segment "${drawn}"`}${handled}`
       const wrote = await write(app, options, { now, sleep, deadline, limit })
       return void (await options.done(wrote.ok, wrote.ok ? `${said}, reply "${wrote.detail}"` : wrote.detail))
     }

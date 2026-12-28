@@ -4,6 +4,14 @@
 -- are copied from the h7:GetService overloads h7-services-gen writes for the
 -- real schema (luau/Global.d.luau). tests/types.rs fails when one is missing.
 
+--- A service reached at one actor's own address (bridge::ADDRESSED): its
+--- only function picks the actor, and the generated table it returns makes
+--- the calls there: Thread:At(thread):Rename("notes").
+--- @since 2.0
+declare extern type ThreadAt with
+	function At(self, address: string): Thread
+end
+
 declare extern type H7 with
 	--- The service named. Fails with h7/service_undeclared when the schema has
 	--- the service but plugin.toml [services] does not declare it; nil when no
@@ -15,28 +23,32 @@ declare extern type H7 with
 	function GetService(self, name: "Tasks"): Tasks
 	function GetService(self, name: "Plugins"): Plugins
 	function GetService(self, name: "Settings"): Settings
+	-- Generated services whose plugin table is local (types/Net.d.luau,
+	-- types/Secrets.d.luau); these lines are also the generated ones.
+	function GetService(self, name: "Net"): Net
+	function GetService(self, name: "Secrets"): Secrets
 	-- GENERATED: the h7:GetService overloads of Plan 5's luau/Global.d.luau
-	-- for the real schema (Plugin is never handed out; Plugins is above)
+	-- for the real schema (Plugin is never handed out; Plugins, Net and
+	-- Secrets are above)
 	function GetService(self, name: "Activity"): Activity
 	function GetService(self, name: "Approvals"): Approvals
 	function GetService(self, name: "Backends"): Backends
 	function GetService(self, name: "Catalog"): Catalog
 	function GetService(self, name: "Commands"): Commands
 	function GetService(self, name: "Config"): Config
+	function GetService(self, name: "Debug"): Debug
 	function GetService(self, name: "Exec"): Exec
 	function GetService(self, name: "Files"): Files
 	function GetService(self, name: "Gateway"): Gateway
 	function GetService(self, name: "Git"): Git
 	function GetService(self, name: "History"): History
 	function GetService(self, name: "Limits"): Limits
-	function GetService(self, name: "Net"): Net
 	function GetService(self, name: "Notices"): Notices
 	function GetService(self, name: "Notify"): Notify
 	function GetService(self, name: "Prompt"): Prompt
 	function GetService(self, name: "Search"): Search
-	function GetService(self, name: "Secrets"): Secrets
 	function GetService(self, name: "Storage"): Storage
-	function GetService(self, name: "Thread"): Thread
+	function GetService(self, name: "Thread"): ThreadAt
 	function GetService(self, name: "Threads"): Threads
 	function GetService(self, name: "Tools"): Tools
 	function GetService(self, name: "Tree"): Tree

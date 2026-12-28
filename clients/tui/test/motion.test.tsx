@@ -8,7 +8,7 @@ import { ManualClock } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 
 import type { EventMessage, UiMessage } from "../src/connection/port"
-import type { Anim, Transition, UiPiece } from "../src/protocol"
+import type { Anim, Transition, UiPiece } from "../src/model"
 import { App, type Server } from "../src/state/app"
 import { Blends, cellsOf } from "../src/view/blend"
 import type { FrameClock } from "../src/ui/clock"

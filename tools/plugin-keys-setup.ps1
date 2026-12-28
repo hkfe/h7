@@ -15,7 +15,7 @@
        staging only and, unless -NoReviewer, needs the repo owner's
        approval, as the release environment does;
     4. writes both PUBLIC [[key]] entries into
-       server/h7-server/src/pkg/keys.toml, commits, pushes and opens (or
+       server/plugins/host/src/packages/keys.toml, commits, pushes and opens (or
        updates) the pull request.
 
   Private keys are never printed, logged or put on a command line: the
@@ -66,7 +66,7 @@ $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
 $Sign = Join-Path $Root 'tools\sign_plugin.py'
-$KeysToml = Join-Path $Root 'server\h7-server\src\pkg\keys.toml'
+$KeysToml = Join-Path $Root 'server\plugins\host\src\packages\keys.toml'
 $Author = @('-c', 'user.name=hkfe', '-c', 'user.email=186154690+hkfe@users.noreply.github.com')
 $Trailer = 'Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>'
 
@@ -210,7 +210,7 @@ if ($Countersign) {
     Write-Step 'Counter-signing with the release key'
     $signatures = Join-Path $src 'plugins\signatures.toml'
     Invoke-Python @($Sign, 'countersign', '--pending', $pendingFile, '--builds', $builds,
-        '--keys', (Join-Path $src 'server\h7-server\src\pkg\keys.toml'), '--key-id', $ReleaseKeyId,
+        '--keys', (Join-Path $src 'server\plugins\host\src\packages\keys.toml'), '--key-id', $ReleaseKeyId,
         '--key-file', $ReleaseKey, '--signatures', $signatures) 'countersign' | ForEach-Object { Write-Skip $_ }
     if ($DryRun -or $NoPr) {
         Write-Host "Signed (not pushed): $signatures"
@@ -335,7 +335,7 @@ if ($branch -eq 'HEAD' -or $branch -eq $Base -or $branch -eq 'staging' -or $bran
     $branch = 'h7-050/plugin-keys'
     $null = Invoke-Native 'git' @('-C', $Root, 'switch', '-q', '-c', $branch) 'git switch'
 }
-$null = Invoke-Native 'git' @('-C', $Root, 'add', 'server/h7-server/src/pkg/keys.toml') 'git add'
+$null = Invoke-Native 'git' @('-C', $Root, 'add', 'server/plugins/host/src/packages/keys.toml') 'git add'
 if (Test-Native 'git' @('-C', $Root, 'diff', '--cached', '--quiet')) {
     Write-Skip 'keys.toml unchanged: nothing to commit'
 } else {

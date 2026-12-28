@@ -11,7 +11,8 @@ import { ServerError } from "../src/connection/client"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
-import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
+import { WAITING_UI } from "../src/connection/sdk/prompts"
+import { SdkServer, TREE_PATTERNS } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, say, T1 } from "./sdk_fakes"
@@ -40,7 +41,7 @@ async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Po
 }
 
 test("the window subscribes where its nodes live", () => {
-  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**"])
+  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"])
 })
 
 test("threadOf finds the thread an address is under", () => {
@@ -397,4 +398,23 @@ test("a request on its way when the connection dropped fails if the server that 
   const e = await sent.catch((error: unknown) => error)
   expect(e).toBeInstanceOf(ServerError)
   expect((e as ServerError).code).toBe("unavailable")
+})
+
+test("a send that failed leaves its id to no later message with the same words", async () => {
+  let refuse = true
+  const { gw, server, events } = await setup({
+    ports: (p) =>
+      (p.send = async () => {
+        if (!refuse) return {}
+        refuse = false
+        throw new Error("refused")
+      }),
+  })
+  gw.set(T1, "Thread", "title", "one", T1)
+  await server.request({ type: "session.open", session_id: T1, cwd: "/work" })
+  await expect(server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s1" })).rejects.toThrow("refused")
+  await server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s2" })
+  say(gw, { kind: "user", text: "hi" })
+  await waitFor(() => events.length === 1, "the row")
+  expect(events[0]?.event).toEqual({ kind: "user", text: "hi", send_id: "s2" })
 })

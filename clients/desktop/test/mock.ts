@@ -344,6 +344,11 @@ export class MockServer {
 
   // What the test or the scene makes happen.
 
+  /** The ids of the threads, oldest first. */
+  ids(): string[] {
+    return [...this.threads.keys()]
+  }
+
   /** A new thread, its log what `events` leave of it. Its id. */
   thread(change: Partial<SessionInfo> = {}, events: Event[] = []): string {
     const session_id = change.session_id ?? `s${++this.made}`

@@ -338,6 +338,14 @@ impl Vm {
         let started = Instant::now();
         let out = self.enter(entry, true, f);
         self.record(entry, name, host, started);
+        crate::entry_tap::emit(
+            &self.name,
+            entry.label(),
+            name,
+            host,
+            started.elapsed(),
+            &out,
+        );
         out
     }
 

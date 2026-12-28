@@ -9,6 +9,6 @@ pub mod driver;
 pub mod map;
 mod parse;
 
-pub use backend::{AcpBackend, MANIFEST};
+pub use backend::{AcpBackend, GEMINI, MANIFEST, OPENCODE, gemini_flag};
 pub use driver::AcpDriver;
 pub use parse::AcpParser;

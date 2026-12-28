@@ -1,16 +1,21 @@
 // A page small enough to test the window without a browser: its elements,
-// the focus, keys and clicks, on the mock server and with a clock that a
-// test turns. It has no layout: nothing has a size, and nothing scrolls.
+// the focus, keys and clicks, on the 0.5 mock server or on H7 0.6 over the
+// SDK's FakeGateway, and with a clock that a test turns. It has no layout: nothing has a size, and nothing scrolls.
 // What needs one is looked at in `npm run dev:mock`.
 
 import "./page_loader"
 
+import type { FakeGateway } from "@h7/client/testing"
+
 import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { Link, type ServerLink } from "../src/connection/link"
+import { SdkServer } from "../src/connection/sdk/server"
+import type { Ports } from "../src/connection/sdk/types"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
+import { decoders, type FakeThread, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
 
 type Handler = (event: Happened) => void
 type Listener = { type: string; handler: Handler; capture: boolean }
@@ -293,19 +298,39 @@ export function remove(parent: Element, node: Node, moves = false) {
 }
 
 /** The window on `mock`, on thread `id` if one is given, with the keys and the clock in the test's hands. */
-export async function openWindow(mock: MockServer, clock: Clock, id?: string, { narrow = false } = {}) {
-  const restore = browser(narrow)
+export function openWindow(mock: MockServer, clock: Clock, id?: string, { narrow = false } = {}) {
   const connect = () => Client.connect(mock.open)
-  const start = new Start(
-    async () => new Link(await connect(), { connect, sleep: () => Bun.sleep(1) }),
-    (link) => new App(link, noNative, clock.now),
-  )
+  return mount(async () => new Link(await connect(), { connect, sleep: () => Bun.sleep(1) }), clock, id, narrow)
+}
+
+/**
+ * The window on H7 0.6: the adapter over a FakeGateway whose threads are
+ * `titles` (thread/1, thread/2, ...), on the `open`th if one is given (from
+ * 1). The service ports are the fakes of ./sdk_fakes, which a test may
+ * change; `calls` is what they were asked.
+ */
+export async function openSdkWindow(clock: Clock, titles: readonly FakeThread[], open?: number, { narrow = false } = {}) {
+  const { gw, threads } = await sdkGateway(titles)
+  const calls: string[] = []
+  const ports = fakePorts(calls, gw)
+  const client = await fakeClient(gw)
+  const w = await mount(async () => new SdkServer(client, ports, decoders), clock, open === undefined ? undefined : threads[open - 1], narrow)
+  return { ...w, gw, ports: ports as Ports, calls, threads }
+}
+
+async function mount(connect: () => Promise<ServerLink>, clock: Clock, id: string | undefined, narrow: boolean) {
+  const restore = browser(narrow)
+  const start = new Start(connect, (link) => new App(link, noNative, clock.now))
   await start.begin()
   const app = start.app!
   const { render } = await import("./page_renderer")
   const { Window } = await import("../src/ui/window")
   const end = render(() => Window({ start }) as unknown as Node, page.body)
-  const open = (id: string) => app.session.open({ session_id: id, cwd: "/work/demo", title: id })
+  const opening = (id: string) => app.session.open({ session_id: id, cwd: "/work/demo", title: id })
+  // Only a thread in the list opens: on 0.6 the list comes with the tree. On
+  // the mock it is there, and the open begins at once.
+  const open = (id: string) =>
+    app.link.catalog && app.threads.get(id) === undefined ? waitFor(() => app.threads.get(id) !== undefined, "the thread listed").then(() => opening(id)) : opening(id)
   const w = {
     app,
     start,
