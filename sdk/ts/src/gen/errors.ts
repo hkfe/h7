@@ -54,6 +54,7 @@ export const ERRORS = {
   "h7/plugin_declined": { message: "installing {name} was declined", next: "run it again and accept the prompt" },
   "h7/plugin_install": { message: "cannot install {name}: {why}", next: "check the name and your connection, then try again" },
   "h7/plugin_stopped": { message: "{name} is stopped", next: "it restarts by itself, or /plugin reload revives it now" },
+  "h7/plugin_ui_unknown": { message: "{name} has no {kind} at {mount} {path}", next: "the plugin's UI changed; try again on what it shows now" },
   "h7/plugin_unknown": { message: "no plugin is named {name}", next: "/plugin list shows the plugins" },
   "h7/prompt_answered": { message: "someone answered this prompt first", next: "nothing to do: the prompt is closed for every client" },
   "h7/prompt_expired": { message: "this prompt timed out", next: "nothing to do: the prompt is closed for every client" },
