@@ -278,7 +278,13 @@ impl ThreadState {
                 }
                 // Not a kind this state reads, or unreadable: only count
                 // kinds that carry a fact.
-                None => !backend::ALL.contains(&kind) || kind == backend::USER_MESSAGE,
+                None => {
+                    let carries =
+                        backend::ALL.contains(&kind) || backend::stored::ALL.contains(&kind);
+                    !carries
+                        || kind == backend::USER_MESSAGE
+                        || kind == backend::stored::USER_MESSAGE
+                }
             },
         };
         if !ok {

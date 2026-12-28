@@ -1,12 +1,23 @@
 // The small pieces more than one part of the window draws.
 
-import { For } from "solid-js"
+import { For, Show } from "solid-js"
 
 import { reveal } from "../view/unseen"
 
 /** A key's name, `esc`. */
 export function Key(props: { name: string }) {
   return <kbd class="key">{props.name}</kbd>
+}
+
+/** The coding agent of a chat or thread, `Codex`, where one is not on Claude Code; a name too long is cut. */
+export function Backend(props: { name: string }) {
+  return (
+    <Show when={props.name}>
+      <span class="backend" title={props.name}>
+        {props.name}
+      </span>
+    </Show>
+  )
 }
 
 /**
@@ -22,9 +33,7 @@ export function CopyButton(props: { name: string; copy: () => void }) {
   return (
     <div class="copy-at" data-copy="none">
       <button type="button" class="copy" aria-label={props.name} title={props.name} onClick={() => props.copy()}>
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
-          <path d="M4.5 4.5h7v7h-7zM9.5 4.5v-2h-7v7h2" />
-        </svg>
+        <Icon name="copy" />
       </button>
     </div>
   )
@@ -42,12 +51,52 @@ const MARK: [columns: number[], fill: string][][] = [
   [[[0, 1, 4, 5], "#c9561d"], [[9, 10], "#d2713e"]],
 ]
 
+/** Squares at `columns` of row `y`, `side` wide on a grid of 1. */
+const squares = (columns: number[], y: number, side: number) => columns.map((x) => `M${x} ${y}h${side}v${side}h-${side}z`).join("")
+
 /** H7's mark, `width` pixels wide. */
 export function Logo(props: { width: number }) {
-  const path = (columns: number[], y: number) => columns.map((x) => `M${x} ${y}h.89v.89h-.89z`).join("")
   return (
     <svg class="logo" role="img" aria-label="H7" viewBox="0 0 13 8" width={props.width} height={(props.width * 8) / 13}>
-      {MARK.flatMap((row, y) => row.map(([columns, fill]) => <path d={path(columns, y)} fill={fill} />))}
+      {MARK.flatMap((row, y) => row.map(([columns, fill]) => <path d={squares(columns, y, 0.89)} fill={fill} />))}
+    </svg>
+  )
+}
+
+/** The icons, in the mark's kind of squares: five rows of five. */
+const ICONS = {
+  search: [".##..", "#..#.", "#..#.", ".###.", "....#"],
+  compose: ["#####", "#...#", "#...#", "#####", "#...."],
+  sidebar: ["##.##", "##..#", "##..#", "##..#", "##.##"],
+  filter: ["#####", ".....", ".###.", ".....", "..#.."],
+  plus: ["..#..", "..#..", "#####", "..#..", "..#.."],
+  next: [".#...", "..#..", "...#.", "..#..", ".#..."],
+  back: ["...#.", "..#..", ".#...", "..#..", "...#."],
+  fold: [".....", "#...#", ".#.#.", "..#..", "....."],
+  expand: ["..###", "....#", "#...#", "#....", "###.."],
+  close: ["#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
+  up: ["..#..", ".#.#.", "#...#", ".....", "....."],
+  down: [".....", ".....", "#...#", ".#.#.", "..#.."],
+  send: ["..#..", ".###.", "#.#.#", "..#..", "..#.."],
+  edit: ["...#.", "..#.#", ".#.#.", "#.#..", "##..."],
+  tick: ["....#", "...##", "#.##.", "###..", ".#..."],
+  copy: ["###..", "#.###", "###.#", "..#.#", "..###"],
+  mode: ["#####", "#####", "#####", ".###.", "..#.."],
+  folder: ["##...", "#####", "#...#", "#...#", "#####"],
+  branch: ["#...#", "#...#", ".###.", "..#..", "..#.."],
+}
+
+/** The path of rows of `#` and `.`, `cell` pixels a square, `side` of them drawn: whole pixels, so it is sharp on every screen. */
+const drawn = (rows: string[], cell: number, side: number) =>
+  rows.map((row, y) => [...row].map((at, x) => (at === "#" ? `M${x * cell} ${y * cell}h${side}v${side}h${-side}z` : "")).join("")).join("")
+
+/** An icon; what it means is said by the button it is in. `small`: beside words, its squares without the gap, which would be half of it. */
+export function Icon(props: { name: keyof typeof ICONS; small?: boolean }) {
+  const cell = () => (props.small ? 2 : 3)
+  const size = () => (props.small ? 10 : 14)
+  return (
+    <svg class="icon" data-small={props.small ? "" : undefined} width={size()} height={size()} viewBox={`0 0 ${size()} ${size()}`} fill="currentColor" aria-hidden="true">
+      <path d={drawn(ICONS[props.name], cell(), 2)} />
     </svg>
   )
 }

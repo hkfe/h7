@@ -55,7 +55,7 @@ export function connectError(error: unknown, address: string): Error {
 export interface StartOptions<T> {
   address: string
   server?: string
-  /** The server's log (`<home>/server.log`): its last line says why a server that exited did. */
+  /** The server's log (`<home>/logs/server.log`): its last line says why a server that exited did. */
   log?: string
   timeoutMs?: number
   /** How to connect: a refusal whose error says nothing listens starts the server. */
@@ -89,14 +89,17 @@ export function startDetached(path: string, args: string[] = []): Started {
   return { exited: () => exit, kill: () => void child.kill() }
 }
 
-/** The last line of the server's log, without its time, if it was written since `since`. */
+/**
+ * The last line of the server's log, without its time (an RFC 3339 time
+ * and level padding, or 0.5's seconds), if it was written since `since`.
+ */
 function lastLogLine(log: string | undefined, since: number): string | undefined {
   if (!log) return undefined
   try {
     // An older line is an earlier server's: this one exited before it wrote.
     if (statSync(log).mtimeMs < since - 1000) return undefined
     const last = readFileSync(log, "utf8").trimEnd().split("\n").pop()?.trim()
-    return last ? last.replace(/^\d+ /, "") : undefined
+    return last ? last.replace(/^(\d{4}-\d\d-\d\dT\S+|\d+)\s+/, "") : undefined
   } catch {
     return undefined
   }

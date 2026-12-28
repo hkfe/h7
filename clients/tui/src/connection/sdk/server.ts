@@ -7,8 +7,8 @@ import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
-import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
-import type { Decoders, Ports } from "./types"
+import { agentInfo, limitsWaiting, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import type { CommandRan, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
 /** `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words. */
@@ -64,6 +64,7 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
+  private readonly limitsFns = new Set<(waits: number) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
@@ -85,6 +86,8 @@ export class SdkServer implements LinkedServer {
   /** Free-text prompts shown as a question card, by address (each is its own request id). */
   private readonly textPrompts = new Set<string>()
   private readonly notices = new Set<string>()
+  /** How many built-in commands said something: each its own ui id. */
+  private commands = 0
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
   private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
   private readonly stops: (() => void)[] = []
@@ -95,6 +98,8 @@ export class SdkServer implements LinkedServer {
   private stopping = false
   /** The waiting count last shown; 0 when none is. */
   private waitingShown = 0
+  /** What waits on the server's limits, as last sent to the App. */
+  private serverWaits = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
 
@@ -169,6 +174,10 @@ export class SdkServer implements LinkedServer {
 
   onSessions(handler: (message: SessionsChangedMessage) => void): void {
     this.sessionsFns.add(handler)
+  }
+
+  onLimits(handler: (waits: number) => void): void {
+    this.limitsFns.add(handler)
   }
 
   onLost(handler: (stopped: boolean) => void): void {
@@ -251,8 +260,11 @@ export class SdkServer implements LinkedServer {
       }
       case "sessions.list":
         return { sessions: this.sessions() }
-      case "command.run":
-        return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+      case "command.run": {
+        const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+        if (ran.handled) this.commandRan(ran, r.session_id)
+        return { handled: ran.handled }
+      }
       case "ui.reply": {
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
@@ -439,6 +451,20 @@ export class SdkServer implements LinkedServer {
     return {}
   }
 
+  /**
+   * What a built-in command said, in the window that ran it: `/quit` quits,
+   * `/help` shows the window's help, anything else its text as a notice in
+   * the thread it ran in (nothing when it said nothing).
+   */
+  private commandRan(ran: CommandRan, thread?: string): void {
+    const ui_id = `h7:command:${++this.commands}`
+    if (ran.action === "quit" || ran.action === "help") {
+      this.ui({ type: "ui", ui_id, piece: { kind: "action", name: ran.action }, ...(thread ? { session_id: thread } : {}) })
+      return
+    }
+    if (ran.text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: ran.text, level: "info" }, ...(thread ? { session_id: thread } : {}) })
+  }
+
   /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
   private say(ui_id: string, text: string, level: "warn" | "error"): void {
     if (text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level } })
@@ -526,6 +552,7 @@ export class SdkServer implements LinkedServer {
         this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
       }
     }
+    this.limitsChanged()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -645,6 +672,14 @@ export class SdkServer implements LinkedServer {
       this.waitingShown = 0
       this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "answered", ui_id: WAITING_UI } })
     }
+  }
+
+  /** The Limits nodes' waits, summed over every node this window follows: sent when the sum changes. */
+  private limitsChanged(): void {
+    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
+    if (count === this.serverWaits) return
+    this.serverWaits = count
+    for (const fn of this.limitsFns) fn(count)
   }
 
   /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */

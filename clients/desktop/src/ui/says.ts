@@ -5,6 +5,7 @@ import type { Agent } from "../protocol"
 import type { LinkStatus } from "../state/app"
 import type { Mode, ModeChange } from "../state/asks"
 import type { Card } from "../state/cards"
+import { wasStopped } from "../state/tasks"
 import type { Mark } from "../state/threads"
 import { toolView } from "../view/tools"
 import { oneLine, revealed } from "../view/unseen"
@@ -100,6 +101,7 @@ export function agentSays(agent: Agent | undefined): Say {
     case "done":
       return { mark: "done", text: "It has finished" }
     case "failed":
+      if (wasStopped(agent)) return { mark: "stopped", text: "It was stopped" }
       return { mark: "failed", text: "It failed; the main agent has been told" }
     default:
       return { mark: "working", text: "It is working; you are watching" }
@@ -110,7 +112,7 @@ export function agentSays(agent: Agent | undefined): Say {
 export function agentState(agent: Agent, now: number): string {
   const time = clock((agent.ended_at ?? now) - agent.started_at)
   if (agent.state === "running" || agent.state === "waiting") return `${agent.state} ${time}, read-only`
-  return `${agent.state}, ${time}`
+  return `${wasStopped(agent) ? "stopped" : agent.state}, ${time}`
 }
 
 /** The end of a long path, `…/work/acme-api`: the page does not know the home folder to write `~`. */

@@ -13,6 +13,7 @@ export const ACTIONS = {
   "ui.history_prev": { service: "ui", label: "Previous message", doc: "Recall the previous sent or queued message." },
   "ui.newline": { service: "ui", label: "New line", doc: "Start a new line in the input." },
   "ui.next_waiting_thread": { service: "ui", label: "Next thread that needs you", doc: "Go to the next thread waiting on you." },
+  "ui.open_panels": { service: "ui", label: "Plugin panels", doc: "Open one of the plugins' panels." },
   "ui.open_settings": { service: "ui", label: "Settings", doc: "Open the settings." },
   "ui.paste_image": { service: "ui", label: "Paste an image", doc: "Paste an image from the clipboard." },
   "ui.pick_effort": { service: "ui", label: "Pick effort", doc: "Choose how hard the model thinks." },

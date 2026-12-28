@@ -13,15 +13,20 @@ use h7_statetree::derive::{DeriveError, Deriver, Tx};
 use prost::Message;
 
 use crate::facts::{Fact, RecordFacts};
+use crate::kinds::backend::stored;
 use crate::kinds::{backend, limits, thread};
 use crate::msg::ThreadKind;
 
 /// The rules number of both derivers; bump it when what they derive changes.
-pub const RULES: u32 = 2;
+/// 2: the backend records as the server stores them (`thread.<record>`).
+/// 3: `thread.renamed` sets the title, `thread.pinned` sets `pinned`.
+pub const RULES: u32 = 3;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
-/// backend record kinds the thread, agent and workflow nodes show.
-pub const THREAD_KINDS: [&str; 23] = [
+/// backend record kinds the thread, agent and workflow nodes show, both as
+/// the server stores them (`backend::stored`) and as the JSON test codec
+/// names them.
+pub const THREAD_KINDS: [&str; 37] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -45,6 +50,20 @@ pub const THREAD_KINDS: [&str; 23] = [
     backend::AGENT_ENDED,
     backend::AGENT_PROGRESS,
     backend::AGENT_USAGE,
+    stored::SESSION_STARTED,
+    stored::TURN_STARTED,
+    stored::TURN_ENDED,
+    stored::APPROVAL_NEEDED,
+    stored::QUESTION,
+    stored::APPROVAL_CANCELLED,
+    stored::APPROVAL,
+    stored::ANSWER,
+    stored::MODEL_CHANGED,
+    stored::AGENT_STARTED,
+    stored::AGENT_REOPENED,
+    stored::AGENT_ENDED,
+    stored::AGENT_PROGRESS,
+    stored::AGENT_USAGE,
 ];
 
 const LIMITS_KINDS: [&str; 1] = [limits::CHANGED];
