@@ -12,10 +12,11 @@ pub mod thread {
     pub const IMAGES: &str = "thread.images";
     pub const RENAMED: &str = "thread.renamed";
     pub const PINNED: &str = "thread.pinned";
+    pub const QUEUE: &str = "thread.queue";
     /// The reasoning effort a thread runs with (`set_effort`); no backend
     /// reports it, so only the thread actor writes it.
     pub const EFFORT_CHANGED: &str = "thread.effort_changed";
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 11] = [
         CREATED,
         TITLED,
         TIER,
@@ -25,6 +26,7 @@ pub mod thread {
         IMAGES,
         RENAMED,
         PINNED,
+        QUEUE,
         EFFORT_CHANGED,
     ];
 }

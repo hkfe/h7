@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.2.0"
+version = "1.3.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -30,6 +30,10 @@ values = { info = 1, warn = 2, error = 3 }
 [enums.ToolKind]
 doc = "What a tool does, the same for every backend; clients pick its colour by it."
 values = { run = 1, look = 2, edit = 3, create = 4, web = 5, agent = 6, plan = 7, mcp = 8, other = 9 }
+
+[types.QueueItem]
+doc = "One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash."
+fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, hashes = { n = 4, type = "list<bytes>" }, media_types = { n = 5, type = "list<string>" } }
 
 [types.ToolView]
 doc = "One tool call in a few words, the same for every backend: Run cargo test, Read src/lib.rs. Paths inside the thread's folder are relative to it."
@@ -76,9 +80,9 @@ creator_limits = { n = 10, type = "string" }
 [calls.send]
 doc = "Sends a user message; starts a turn or queues behind the running one."
 args = { text = { n = 1, type = "string" }, images = { n = 2, type = "list<bytes>" } }
-returns = { seq = { n = 1, type = "u64" } }
+returns = { seq = { n = 1, type = "u64" }, queued = { n = 2, type = "string?", doc = "The queued message's id when it waits behind a running turn (thread.queue); unset when it went at once, and before 1.2." } }
 requires = { tool = "thread:send", tokens = true }
-errors = ["h7/thread_closed"]
+errors = ["h7/thread_closed", "h7/thread_queue_full"]
 
 [calls.steer]
 doc = "Adds text to the running turn, where the backend can steer."
@@ -127,6 +131,34 @@ doc = "Pins or unpins the thread."
 args = { pinned = { n = 1, type = "bool" } }
 returns = {}
 requires = { tool = "thread:edit" }
+
+[calls.queue_edit]
+doc = "Changes the text of a queued message. rev is the rev the caller saw; the reply has the new one."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" } }
+returns = { rev = { n = 1, type = "u64" } }
+requires = { tool = "thread:send" }
+errors = ["h7/thread_queue_changed"]
+
+[calls.queue_withdraw]
+doc = "Takes a queued message out of the queue; it is not sent."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" } }
+returns = {}
+requires = { tool = "thread:send" }
+errors = ["h7/thread_queue_changed"]
+
+[calls.queue_move]
+doc = "Moves a queued message to place `to` (0 is first; past the end is last)."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, to = { n = 3, type = "u32" } }
+returns = {}
+requires = { tool = "thread:send" }
+errors = ["h7/thread_queue_changed"]
+
+[calls.queue_send_now]
+doc = "Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending."
+args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" } }
+returns = {}
+requires = { tool = "thread:send", tokens = true }
+errors = ["h7/thread_queue_changed", "h7/thread_closed"]
 
 [calls.fork]
 doc = "Starts a new thread that continues this one's conversation, up to an entry (unset: all of it). The new thread forks the backend's session on its first message; a backend that cannot fork, a thread with no session yet, or an entry before the newest is refused with h7/thread_cannot_fork."
@@ -419,6 +451,12 @@ visibility = "replicated"
 log = true
 fields = { child = { n = 1, type = "address" }, status = { n = 2, type = "string" }, tokens = { n = 3, type = "u64" } }
 
+[events.queue]
+doc = "The thread's whole send queue after a change: messages sent while a turn runs wait here and go one per turn's end, first first. paused: a turn's end sends none (after an interrupt, a failed turn or a restart) until queue_send_now or a new message. next: the number the next item's id (q<next>) gets."
+visibility = "server-only"
+log = true
+fields = { items = { n = 1, type = "list<QueueItem>" }, paused = { n = 2, type = "bool?" }, next = { n = 3, type = "u64?" } }
+
 [events.images]
 doc = "Images of the next user message, stored as blobs by hash."
 visibility = "server-only"
@@ -442,6 +480,18 @@ doc = "fork was refused: the backend cannot fork, the thread has no session yet,
 message = "{thread} cannot be forked: {why}"
 next = "send a message first if the thread is new; otherwise start a new thread in the same folder"
 fields = { thread = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+
+[errors.thread_queue_full]
+doc = "The thread's queue holds as many messages as it takes."
+message = "{thread} has {max} messages waiting already"
+next = "wait for the queue to send some, or withdraw one"
+fields = { thread = { n = 1, type = "string" }, max = { n = 2, type = "u32" } }
+
+[errors.thread_queue_changed]
+doc = "A queue call named a message that was sent or withdrawn since, or a rev that is not its rev (another window changed it)."
+message = "queued message {id} was sent, withdrawn or changed since"
+next = "read the queue again and retry on what it holds now"
+fields = { thread = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
 
 [errors.thread_no_request]
 doc = "No open approval or question has this id."
