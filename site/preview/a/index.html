@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>H7: a very opinionated agent harness</title>
+<meta name="description" content="H7 runs Claude Code, Codex, Gemini CLI, OpenCode and any ACP agent side by side, on one server on your machine. Free and open source.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/inter-tight-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/preview/a/landing.css">
+<script src="/preview/a/site.js" defer></script>
+<script src="/preview/a/motion.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+<div class="rails" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="/" aria-label="H7, home"><img src="/img/h7-mark.svg" alt="" width="40" height="26"></a>
+    <nav aria-label="Site">
+      <a href="/docs">Docs</a>
+      <a href="https://h7.adam.lol/plugins">Plugins</a>
+      <a href="https://github.com/hkfe/h7">GitHub</a>
+      <a class="btn btn-sm" href="#install">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main id="content">
+
+  <section class="hero" aria-labelledby="t-hero">
+    <div class="wrap">
+      <p class="kicker"><span class="dot" aria-hidden="true"></span>0.5.0 is out <a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">What’s new</a></p>
+      <div class="hero-grid">
+        <h1 id="t-hero">A very opinionated agent harness.</h1>
+        <div class="hero-side">
+          <p class="lede">H7 runs Claude Code, Codex and the rest side by side, on one server on your machine. Your agents, your accounts, our opinions about how they should work together.</p>
+          <div class="ctas">
+            <a class="btn" href="#install">Install the terminal app</a>
+            <a class="btn btn-ghost" href="/docs">Read the docs <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+      </div>
+      <ul class="facts" aria-label="At a glance">
+        <li>Free, MIT licence</li>
+        <li>macOS, Windows, Linux</li>
+        <li>One server per machine</li>
+        <li>Plugins in Luau</li>
+      </ul>
+    </div>
+
+    <figure class="film wrap">
+      <div class="frame">
+        <span class="tick tl" aria-hidden="true"></span><span class="tick tr" aria-hidden="true"></span>
+        <span class="tick bl" aria-hidden="true"></span><span class="tick br" aria-hidden="true"></span>
+        <div class="window">
+          <picture>
+            <source media="(max-width: 599px)" srcset="/img/home/film/narrow-poster.webp" width="696" height="1120">
+            <source media="(max-width: 1023px)" srcset="/img/home/film/medium-poster.webp" width="1596" height="1440">
+            <img class="shot" src="/img/home/film/wide-poster.webp" width="2400" height="1440" fetchpriority="high"
+              alt="The H7 desktop app at work. In the open thread an agent finds a race in the token refresh, fixes it and runs the tests. In the list beside it, other agents work, one finishes and one asks for permission to push.">
+          </picture>
+        </div>
+      </div>
+      <figcaption>
+        <span><b>The desktop app.</b> In development, not available to download yet. Today H7 runs in your terminal.</span>
+        <button type="button" class="pause" aria-pressed="false" hidden>Pause</button>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="band agents" aria-labelledby="t-agents">
+    <div class="wrap">
+      <header class="head">
+        <p class="num">01 / Agents</p>
+        <h2 id="t-agents">Bring the agents you already pay for.</h2>
+        <p>H7 has no model and no agent of its own. It runs the real CLI you installed, signed in as you, on your own plan or key.</p>
+      </header>
+      <ul class="agent-grid">
+        <li><span class="name">Claude Code</span><code>claude</code><span class="state on">Default</span></li>
+        <li><span class="name">Codex</span><code>codex</code><span class="state">Experimental</span></li>
+        <li><span class="name">Gemini CLI</span><code>gemini</code><span class="state">Experimental</span></li>
+        <li><span class="name">OpenCode</span><code>opencode</code><span class="state">Experimental</span></li>
+        <li><span class="name">Any ACP agent</span><code>kind = "acp"</code><span class="state">Experimental</span></li>
+      </ul>
+      <div class="switch">
+        <div class="switch-copy">
+          <h3>Switch agents. Keep the thread.</h3>
+          <p>Start a thread with Claude, hand it to Codex when you hit a limit, take it back later. The history, title and folder come along. <span class="tag">Nightly builds only</span></p>
+          <a href="/docs/guide/agents">How agents work in H7 <span aria-hidden="true">→</span></a>
+        </div>
+        <pre class="term" aria-label="Example: changing the agent of a thread"><code><span class="p">›</span> /backend codex
+<span class="m">Codex takes over “Fix the token refresh race”.</span>
+<span class="m">History, title and folder kept.</span>
+<span class="p">›</span> /backend claude
+<span class="m">Back to Claude Code.</span></code></pre>
+      </div>
+      <p class="note">Experimental means tested against imitations of each program, not the real one. Keep Claude Code for anything important.</p>
+    </div>
+  </section>
+
+  <section class="band opinions" aria-labelledby="t-opinions">
+    <div class="wrap">
+      <header class="head">
+        <p class="num">02 / Opinions</p>
+        <h2 id="t-opinions">Opinions, built in.</h2>
+      </header>
+      <ol class="op-list">
+        <li><h3>One server per machine.</h3><p>Your agents run in <code>h7-server</code>, not in a window. Close the window and the work carries on for as long as the computer is on and awake.</p></li>
+        <li><h3>No agent of its own.</h3><p>H7 adds no model and no account. You keep the CLIs, the plans and the keys you already trust.</p></li>
+        <li><h3>Everything is a plugin.</h3><p>The threads list, the status line, the themes and even the screensaver. Read them, change them, delete them.</p></li>
+        <li><h3>Free, and you can fork it.</h3><p>MIT licensed, built in the open on GitHub. If you disagree with an opinion, change it.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="band plugins" aria-labelledby="t-plugins">
+    <div class="wrap plug-grid">
+      <header class="head">
+        <p class="num">03 / Plugins</p>
+        <h2 id="t-plugins">Everything you see is a plugin.</h2>
+        <p>Plugins are small Luau programs that the server runs, each in its own sandbox. They add commands, keys, status segments, panels and whole screens. Before you install one, H7 shows you every service it asks for.</p>
+        <a class="btn btn-ghost" href="https://h7.adam.lol/plugins">Browse the plugin library <span aria-hidden="true">→</span></a>
+      </header>
+      <div class="tree" role="img" aria-label="The folder ~/.h7/scripts, with one folder per default plugin: agents, approvals, autotitle, backend, chats, fork, git, groups, manager, models, notifications, saver, status, themes, usage, worktrees and more.">
+        <p class="tree-path">~/.h7/scripts/</p>
+        <ul>
+          <li><b>agents/</b><span>threads list, plan, subagent cards</span></li>
+          <li><b>approvals/</b><span>deny and ask lists for tools</span></li>
+          <li><b>backend/</b><span>/backend, change agent</span></li>
+          <li><b>fork/</b><span>/fork, branch a thread</span></li>
+          <li><b>git/</b><span>branch, changes, push and pull</span></li>
+          <li><b>notifications/</b><span>tell you when a thread needs you</span></li>
+          <li><b>saver/</b><span>Game of Life after five idle minutes</span></li>
+          <li><b>status/</b><span>model, context, cost, limits</span></li>
+          <li><b>themes/</b><span>ember for dark, ash for light</span></li>
+          <li><b>usage/</b><span>/usage, tokens and cost by day</span></li>
+          <li><b>worktrees/</b><span>/wt, a thread in its own worktree</span></li>
+          <li class="more">and nine more, all on from the start</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="band install" aria-labelledby="t-install">
+    <div class="wrap">
+      <header class="head">
+        <p class="num">04 / Install</p>
+        <h2 id="t-install">Install it in one line.</h2>
+      </header>
+      <div class="get">
+        <input type="radio" name="os" id="os-unix" checked>
+        <input type="radio" name="os" id="os-win" data-os="win">
+        <div class="bar">
+          <div class="tabs" role="group" aria-label="Your system">
+            <label for="os-unix">macOS and Linux</label>
+            <label for="os-win">Windows</label>
+          </div>
+          <a href="/docs/guide/install">Other ways to install</a>
+        </div>
+        <div class="cmd unix"><span class="p" aria-hidden="true">$</span><code id="cmd-unix">curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh</code><button type="button" class="copy" data-copy="cmd-unix" hidden><span class="label">Copy</span></button></div>
+        <div class="cmd win"><span class="p" aria-hidden="true">&gt;</span><code id="cmd-win">irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex</code><button type="button" class="copy" data-copy="cmd-win" hidden><span class="label">Copy</span></button></div>
+        <p class="sr-only" id="copy-status" role="status"></p>
+      </div>
+      <dl class="specs">
+        <div><dt>Runs on</dt><dd>macOS, Windows and Linux</dd></div>
+        <div><dt>Needs</dt><dd>Claude Code, signed in. Python 3.9 or newer.</dd></div>
+        <div><dt>Status</dt><dd>Early, and changing often. Latest release 0.5.0.</dd></div>
+        <div><dt>Desktop app</dt><dd>In development. Not available to download yet.</dd></div>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <img src="/img/h7-mark.svg" alt="H7" width="56" height="36">
+    <nav aria-label="Footer"><a href="/docs">Docs</a><a href="https://h7.adam.lol/plugins">Plugins</a><a href="https://github.com/hkfe/h7/releases/latest">Latest release</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="https://github.com/hkfe/h7/blob/staging/LICENSE">MIT licence</a></nav>
+    <p>H7 is early and changes often.</p>
+  </div>
+</footer>
+</body>
+</html>

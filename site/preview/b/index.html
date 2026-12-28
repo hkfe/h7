@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>H7: a very opinionated agent harness</title>
+<meta name="description" content="H7 runs Claude Code, Codex, Gemini CLI, OpenCode and any ACP agent side by side, on one server on your machine. Free and open source.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#f4f1ea">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/instrument-serif-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-serif-400-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/preview/b/landing.css">
+<script src="/preview/b/site.js" defer></script>
+<script src="/preview/b/motion.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+
+<header class="top wrap">
+  <a class="brand" href="/" aria-label="H7, home"><img src="/img/h7-mark.svg" alt="" width="44" height="28"></a>
+  <nav aria-label="Site">
+    <a href="/docs">Docs</a>
+    <a href="https://h7.adam.lol/plugins">Plugins</a>
+    <a href="https://github.com/hkfe/h7">GitHub</a>
+    <a class="pill" href="#install">Install</a>
+  </nav>
+</header>
+<div class="wrap"><p class="edition"><span>The H7 manual</span><span>Release 0.5.0</span><span>Free and open source, MIT</span></p></div>
+
+<main id="content">
+
+  <section class="hero wrap" aria-labelledby="t-hero">
+    <h1 id="t-hero">A very <em><span class="mark">opinionated</span></em> agent harness.</h1>
+    <div class="hero-cols">
+      <p class="margin">§ 0<br>In short</p>
+      <div class="lede-col">
+        <p class="lede"><b>H7 runs your coding agents side by side.</b> Claude Code, Codex, Gemini CLI, OpenCode or any ACP agent, each signed in as you, all on one server on your own machine.</p>
+        <div class="ctas">
+          <a class="btn" href="#install">Install the terminal app</a>
+          <a class="link" href="/docs">Read the manual <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <dl class="colophon">
+        <div><dt>Runs on</dt><dd>macOS, Windows, Linux</dd></div>
+        <div><dt>Costs</dt><dd>Nothing. You bring the agents.</dd></div>
+        <div><dt>Extends with</dt><dd>Luau plugins</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <figure class="film wrap" aria-labelledby="fig1">
+    <div class="fig-bar"><span id="fig1">Fig. 1. The desktop app, in development</span><span class="fig-right">Not available to download yet</span></div>
+    <div class="fig-body">
+      <div class="window">
+        <picture>
+          <source media="(max-width: 599px)" srcset="/img/home/film/narrow-poster.webp" width="696" height="1120">
+          <source media="(max-width: 1023px)" srcset="/img/home/film/medium-poster.webp" width="1596" height="1440">
+          <img class="shot" src="/img/home/film/wide-poster.webp" width="2400" height="1440" fetchpriority="high"
+            alt="The H7 desktop app at work. In the open thread an agent finds a race in the token refresh, fixes it and runs the tests. In the list beside it, other agents work, one finishes and one asks for permission to push.">
+        </picture>
+      </div>
+    </div>
+    <figcaption><span>An agent finds a race in the token refresh and fixes it, while others work in the list beside it. Today, H7 runs in your terminal.</span><button type="button" class="pause" aria-pressed="false" hidden>Pause</button></figcaption>
+  </figure>
+
+  <section class="chapter wrap" aria-labelledby="t-op">
+    <header class="ch-head">
+      <p class="ch-num" aria-hidden="true">§ 1</p>
+      <h2 id="t-op">Four opinions, <em>held firmly.</em></h2>
+    </header>
+    <ol class="essays">
+      <li>
+        <h3><span class="roman" aria-hidden="true">i.</span> One server per machine.</h3>
+        <p>Your agents run in <code>h7-server</code>, in the background, not inside a window. Close the terminal, open it again, and the threads are where you left them, still working.</p>
+        <aside>The work carries on for as long as the computer is on and awake.</aside>
+      </li>
+      <li>
+        <h3><span class="roman" aria-hidden="true">ii.</span> Bring your own agent.</h3>
+        <p>H7 includes no agent and no model. It runs the real CLI you already installed, on your own plan or API key, and gets out of the way.</p>
+        <aside>Each agent uses its own sign-in. H7 adds no account.</aside>
+      </li>
+      <li>
+        <h3><span class="roman" aria-hidden="true">iii.</span> Everything is a plugin.</h3>
+        <p>The threads list, the status line, the colours and the screensaver are plugins, installed into a folder you can open. Change one and the server reloads it.</p>
+        <aside>Twenty plugins ship on from the start. Edit or remove any of them.</aside>
+      </li>
+      <li>
+        <h3><span class="roman" aria-hidden="true">iv.</span> Switch agents, keep the thread.</h3>
+        <p>Start with Claude, carry on with Codex when a limit runs out, and go back. The history, title and folder stay with the thread.</p>
+        <aside><span class="flag">Nightly</span> Only in the nightly builds for now, between Claude Code and Codex.</aside>
+      </li>
+    </ol>
+  </section>
+
+  <section class="chapter wrap" aria-labelledby="t-roster">
+    <header class="ch-head">
+      <p class="ch-num" aria-hidden="true">§ 2</p>
+      <h2 id="t-roster">The roster.</h2>
+      <p class="ch-sub">The agents H7 can run today. Install one, sign in to it on its own, and turn it on in <code>~/.h7/config.toml</code>.</p>
+    </header>
+    <div class="roster" role="table" aria-label="Agents H7 can run">
+      <div class="r-row r-head" role="row"><span role="columnheader">Agent</span><span role="columnheader">Command</span><span role="columnheader">Status</span><span role="columnheader">Note</span></div>
+      <div class="r-row" role="row"><span role="cell" class="r-name">Claude Code</span><span role="cell"><code>claude</code></span><span role="cell"><span class="flag on">Default</span></span><span role="cell">Always on. H7 runs the real CLI underneath.</span></div>
+      <div class="r-row" role="row"><span role="cell" class="r-name">Codex</span><span role="cell"><code>codex</code></span><span role="cell"><span class="flag">Experimental</span></span><span role="cell">Of the experimental agents, it has had the most work.</span></div>
+      <div class="r-row" role="row"><span role="cell" class="r-name">Gemini CLI</span><span role="cell"><code>gemini</code></span><span role="cell"><span class="flag">Experimental</span></span><span role="cell">Off until you turn it on.</span></div>
+      <div class="r-row" role="row"><span role="cell" class="r-name">OpenCode</span><span role="cell"><code>opencode</code></span><span role="cell"><span class="flag">Experimental</span></span><span role="cell">Off until you turn it on.</span></div>
+      <div class="r-row" role="row"><span role="cell" class="r-name">Any ACP agent</span><span role="cell"><code>kind = "acp"</code></span><span role="cell"><span class="flag">Experimental</span></span><span role="cell">Anything that speaks the Agent Client Protocol. Give the command that starts it.</span></div>
+    </div>
+    <p class="footnote"><sup>*</sup> Experimental means tested against imitations of each program, not the real one. Keep Claude Code for anything important. <a href="/docs/guide/agents">Agents, in the manual</a></p>
+  </section>
+
+  <section class="chapter wrap" aria-labelledby="t-plug">
+    <header class="ch-head">
+      <p class="ch-num" aria-hidden="true">§ 3</p>
+      <h2 id="t-plug">Disagree with an opinion? <em>It is probably a plugin.</em></h2>
+      <p class="ch-sub">Plugins are Luau programs the server runs, each in its own sandbox. They add commands, keys, status segments, panels and whole screens, and each one lists the services it uses before you install it.</p>
+    </header>
+    <ul class="cards">
+      <li><a href="https://h7.adam.lol/plugins/agents"><code>agents</code><span>The threads list, the plan, and live cards for subagents.</span></a></li>
+      <li><a href="https://h7.adam.lol/plugins/approvals"><code>approvals</code><span>Deny and ask lists for tools, on top of H7’s own rules.</span></a></li>
+      <li><a href="https://h7.adam.lol/plugins/fork"><code>fork</code><span>Branch a thread into a new chat with <kbd>/fork</kbd>.</span></a></li>
+      <li><a href="https://h7.adam.lol/plugins/worktrees"><code>worktrees</code><span>Start a thread in its own git worktree with <kbd>/wt</kbd>.</span></a></li>
+      <li><a href="https://h7.adam.lol/plugins/notifications"><code>notifications</code><span>Tells you when a thread needs you or finishes.</span></a></li>
+      <li><a href="https://h7.adam.lol/plugins/usage"><code>usage</code><span>Tokens and cost by day, model, thread and plugin.</span></a></li>
+      <li><a href="https://h7.adam.lol/plugins/themes"><code>themes</code><span>Ember for a dark terminal, ash for a light one.</span></a></li>
+      <li><a href="https://h7.adam.lol/plugins/saver"><code>saver</code><span>The Game of Life, after five idle minutes.</span></a></li>
+    </ul>
+    <p class="more"><a class="link" href="https://h7.adam.lol/plugins">The whole plugin library <span aria-hidden="true">↗</span></a></p>
+  </section>
+
+  <section id="install" class="chapter wrap" aria-labelledby="t-install">
+    <header class="ch-head">
+      <p class="ch-num" aria-hidden="true">§ 4</p>
+      <h2 id="t-install">Installation, <em>in three steps.</em></h2>
+    </header>
+    <ol class="steps">
+      <li><h3>Have Claude Code, signed in.</h3><p>H7 runs the real CLI underneath. The installer also needs Python 3.9 or newer.</p></li>
+      <li class="step-cmd">
+        <h3>Run one line.</h3>
+        <div class="get">
+          <input type="radio" name="os" id="os-unix" checked>
+          <input type="radio" name="os" id="os-win" data-os="win">
+          <div class="tabs" role="group" aria-label="Your system"><label for="os-unix">macOS and Linux</label><label for="os-win">Windows</label></div>
+          <div class="cmd unix"><code id="cmd-unix">curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh</code><button type="button" class="copy" data-copy="cmd-unix" hidden><span class="label">Copy</span></button></div>
+          <div class="cmd win"><code id="cmd-win">irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex</code><button type="button" class="copy" data-copy="cmd-win" hidden><span class="label">Copy</span></button></div>
+          <p class="sr-only" id="copy-status" role="status"></p>
+        </div>
+        <p>It checks the download against its SHA-256 before it installs. <a href="/docs/guide/install">Other ways to install</a></p>
+      </li>
+      <li><h3>Type <code>h7</code> in a project.</h3><p>A new chat opens in that folder, and the server starts in the background.</p></li>
+    </ol>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <nav aria-label="Footer"><a href="/docs">Docs</a><a href="https://h7.adam.lol/plugins">Plugins</a><a href="https://github.com/hkfe/h7/releases/latest">Latest release</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="https://github.com/hkfe/h7/blob/staging/LICENSE">MIT licence</a></nav>
+    <p>H7 is early and changes often. Set in Instrument Serif and Instrument Sans.</p>
+  </div>
+  <div class="wrap"><svg class="mark-big" viewBox="-.1 -.1 13.2 8.2" aria-hidden="true" focusable="false"><rect x="0.06" y="0.06" width=".88" height=".88"/><rect x="1.06" y="0.06" width=".88" height=".88"/><rect x="7.06" y="0.06" width=".88" height=".88"/><rect x="8.06" y="0.06" width=".88" height=".88"/><rect x="9.06" y="0.06" width=".88" height=".88"/><rect x="10.06" y="0.06" width=".88" height=".88"/><rect x="11.06" y="0.06" width=".88" height=".88"/><rect x="12.06" y="0.06" width=".88" height=".88"/><rect x="0.06" y="1.06" width=".88" height=".88"/><rect x="1.06" y="1.06" width=".88" height=".88"/><rect x="7.06" y="1.06" width=".88" height=".88"/><rect x="8.06" y="1.06" width=".88" height=".88"/><rect x="9.06" y="1.06" width=".88" height=".88"/><rect x="10.06" y="1.06" width=".88" height=".88"/><rect x="11.06" y="1.06" width=".88" height=".88"/><rect x="12.06" y="1.06" width=".88" height=".88"/><rect x="0.06" y="2.06" width=".88" height=".88"/><rect x="1.06" y="2.06" width=".88" height=".88"/><rect x="2.06" y="2.06" width=".88" height=".88"/><rect x="3.06" y="2.06" width=".88" height=".88"/><rect x="4.06" y="2.06" width=".88" height=".88"/><rect x="11.06" y="2.06" width=".88" height=".88"/><rect x="12.06" y="2.06" width=".88" height=".88"/><rect x="0.06" y="3.06" width=".88" height=".88"/><rect x="1.06" y="3.06" width=".88" height=".88"/><rect x="4.06" y="3.06" width=".88" height=".88"/><rect x="5.06" y="3.06" width=".88" height=".88"/><rect x="10.06" y="3.06" width=".88" height=".88"/><rect x="11.06" y="3.06" width=".88" height=".88"/><rect x="0.06" y="4.06" width=".88" height=".88"/><rect x="1.06" y="4.06" width=".88" height=".88"/><rect x="4.06" y="4.06" width=".88" height=".88"/><rect x="5.06" y="4.06" width=".88" height=".88"/><rect x="9.06" y="4.06" width=".88" height=".88"/><rect x="10.06" y="4.06" width=".88" height=".88"/><rect x="0.06" y="5.06" width=".88" height=".88"/><rect x="1.06" y="5.06" width=".88" height=".88"/><rect x="4.06" y="5.06" width=".88" height=".88"/><rect x="5.06" y="5.06" width=".88" height=".88"/><rect x="9.06" y="5.06" width=".88" height=".88"/><rect x="10.06" y="5.06" width=".88" height=".88"/><rect x="0.06" y="6.06" width=".88" height=".88"/><rect x="1.06" y="6.06" width=".88" height=".88"/><rect x="4.06" y="6.06" width=".88" height=".88"/><rect x="5.06" y="6.06" width=".88" height=".88"/><rect x="9.06" y="6.06" width=".88" height=".88"/><rect x="10.06" y="6.06" width=".88" height=".88"/><rect x="0.06" y="7.06" width=".88" height=".88"/><rect x="1.06" y="7.06" width=".88" height=".88"/><rect x="4.06" y="7.06" width=".88" height=".88"/><rect x="5.06" y="7.06" width=".88" height=".88"/><rect x="9.06" y="7.06" width=".88" height=".88"/><rect x="10.06" y="7.06" width=".88" height=".88"/></svg></div>
+</footer>
+</body>
+</html>
