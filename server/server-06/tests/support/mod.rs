@@ -138,6 +138,16 @@ pub async fn paired_server_with(
     seed: u8,
     tools: Option<&str>,
 ) -> (tempfile::TempDir, Server, Client) {
+    paired_server_installing(seed, tools, &[]).await
+}
+
+/// Like [`paired_server_with`], with the server installing `defaults` at
+/// its start, as a real one installs `defaults::EMBEDDED`.
+pub async fn paired_server_installing(
+    seed: u8,
+    tools: Option<&str>,
+    defaults: &'static [h7_server_06::defaults::Embedded],
+) -> (tempfile::TempDir, Server, Client) {
     let home = tempfile::tempdir().unwrap();
     let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
     pair(
@@ -146,8 +156,8 @@ pub async fn paired_server_with(
     )
     .unwrap();
     let mut booted = boot(home.path(), false).unwrap();
-    // The tests' plugins are their own: no default plugins.
-    booted.default_plugins = &[];
+    // The tests' plugins are their own: no default plugins unless asked.
+    booted.default_plugins = defaults;
     let server = Server::start(booted, vec![endpoint(home.path())])
         .await
         .unwrap();
