@@ -1,17 +1,19 @@
-//! `h7-server-06`, the H7 0.6 server (spec 3, 15): one per home. It wires
+//! `h7-server`, the H7 server (spec 3, 15): one per home. It wires
 //! the kernel, the store, the wire, the Warden, the services, the backends,
 //! the gateway and the plugins, and owns nothing else: every rule lives in
 //! the crate it wires.
 //!
-//! `h7-server-06 --help` lists its commands.
+//! `h7-server --help` lists its commands.
 
 pub mod args;
 pub mod boot;
+pub mod bug;
 pub mod clients;
 pub mod error;
 pub mod node;
 pub mod offers;
 pub mod pair;
+pub mod scrub;
 pub mod selftest;
 pub mod serve;
 pub mod systems;
@@ -23,13 +25,17 @@ use error::ServerError;
 /// Runs one command. A command that serves blocks until the server stops.
 pub fn run(cmd: Command) -> Result<(), ServerError> {
     match cmd {
-        Command::Serve { home, listen } => serve::serve(home, listen),
+        Command::Serve {
+            home,
+            listen,
+            public,
+        } => serve::serve(home, listen, public),
         Command::Help => {
             println!("{}", args::USAGE);
             Ok(())
         }
         Command::Version => {
-            println!("h7-server-06 {}", env!("CARGO_PKG_VERSION"));
+            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Command::Check { home } => {
@@ -69,6 +75,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             Ok(())
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
+        Command::Bug(opts) => bug::run(opts),
     }
 }
 

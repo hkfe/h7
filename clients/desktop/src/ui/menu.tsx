@@ -6,6 +6,7 @@
 
 import { createEffect, createSignal, Index, type JSX, onCleanup, Show } from "solid-js"
 
+import type { Watch } from "../state/watch"
 import { menuStep, placed } from "./menus"
 
 export interface MenuItem {
@@ -21,10 +22,14 @@ export interface MenuButtonProps {
   class?: string
   /** What the button and its menu are, for a screen reader. */
   label: string
+  /** For a button that shows an icon alone. */
+  title?: string
   items: readonly MenuItem[]
   /** Dim, and it does not open. It keeps the focus. */
   off?: boolean
   opened?: () => void
+  /** Opens it too. */
+  asked?: Watch
   choose: (id: string) => void
   /** What the button shows. */
   children: JSX.Element
@@ -63,6 +68,9 @@ export function MenuButton(props: MenuButtonProps) {
     if (props.off) close(root.contains(document.activeElement))
   })
 
+  const deaf = props.asked?.on(show)
+  if (deaf) onCleanup(deaf)
+
   const keydown = (e: KeyboardEvent) => {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
     // Held down, these would open it and choose at once.
@@ -94,7 +102,7 @@ export function MenuButton(props: MenuButtonProps) {
 
   return (
     <span class="menu-root" ref={root} onKeyDown={keydown} onFocusOut={left}>
-      <button type="button" ref={button} class={props.class} aria-label={props.label} aria-haspopup="menu" aria-expanded={open()} aria-disabled={props.off ?? false} onClick={() => (open() ? close(true) : show())}>
+      <button type="button" ref={button} class={props.class} aria-label={props.label} title={props.title} aria-haspopup="menu" aria-expanded={open()} aria-disabled={props.off ?? false} onClick={() => (open() ? close(true) : show())}>
         {props.children}
       </button>
       <Show when={open()}>

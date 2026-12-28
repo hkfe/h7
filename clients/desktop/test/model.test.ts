@@ -391,3 +391,60 @@ test("the page declares what the list needs", () => {
   expect(VIEW.surfaces).toEqual(["segment", "float", "screen", "decoration"])
   expect(VIEW.components).toEqual(expect.arrayContaining(["Column", "Row", "Text", "List"]))
 })
+
+test("a row's words are taken apart, and a digit is the row's number, past a heading", async () => {
+  const text = (said: string): ViewNode => ({ t: "Text", p: { text: said } })
+  const row = (...texts: string[]): ViewNode => ({ t: "Row", p: { gap: 1 }, c: texts.map(text) })
+  const tree: ViewNode = {
+    t: "Column",
+    p: {},
+    c: [
+      text("model"),
+      {
+        t: "List",
+        p: { items: [{ id: "opus" }, { id: "haiku" }, { id: "#older", heading: true }, { id: "claude-opus-5-5" }], selected: "opus" },
+        c: [row("1.", "opus", "The most capable", "(current)"), row("2.", "haiku"), text("Older"), row("3.", "Opus 5.5", "For complex work")],
+      },
+    ],
+  }
+  const { app, plugin } = await world()
+  await pickModel(app)
+  plugin.mount(tree)
+  await waitFor(() => app.models.float !== undefined && pickList(app.models.float)!.items.length === 4 && shown(app)?.[1] === "opus", "the list")
+  expect(pickList(app.models.float!)!.items.map(({ n, name, about, inUse }) => [n, name, about, inUse])).toEqual([
+    [1, "opus", "The most capable", true],
+    [2, "haiku", "", false],
+    [undefined, "Older", "", false],
+    [3, "Opus 5.5", "For complex work", false],
+  ])
+  app.models.key(press("3"))
+  await waitFor(() => plugin.said.length > 0, "the choice")
+  expect(plugin.said[0]).toBe("claude-opus-5-5")
+})
+
+/** The list drawn in the window, on a thread that runs on `model`. */
+async function drawn(model: string | undefined) {
+  const { Clock, openWindow } = await import("./page")
+  const mock = new MockServer()
+  mock.thread({ session_id: "one", chat_id: "c1", title: "one", cwd: "/w", model })
+  const clock = new Clock()
+  const w = await openWindow(mock, clock, "one")
+  w.get("button.model").click()
+  await waitFor(() => w.has(".pick"), "the list")
+  const rows = w.all(".pick-row")
+  const seen = {
+    names: w.all(".pick-name").map((name) => name.textContent),
+    chosen: rows.findIndex((row) => row.matches('[aria-selected="true"]')),
+    inUse: rows.flatMap((row, i) => (row.textContent.includes("in use") ? [i] : [])),
+    text: w.get(".model-room").textContent,
+  }
+  w.end()
+  return seen
+}
+
+test("the window's list: no default and no title, the model in use marked and chosen, also by its full id", async () => {
+  expect(await drawn("claude-sonnet-5-20260201[1m]")).toMatchObject({ names: ["opus", "sonnet", "haiku", "claude-opus-5-5"], chosen: 1, inUse: [1] })
+  const none = await drawn(undefined)
+  expect(none).toMatchObject({ chosen: 0, inUse: [] })
+  expect(none.text).not.toMatch(/default|^model/)
+})
