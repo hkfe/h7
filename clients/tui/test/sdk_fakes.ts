@@ -6,6 +6,7 @@
 import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { FakeGateway } from "@h7/client/testing"
 
+import { tuiAddressOf } from "../src/connection/sdk/ports"
 import type { LimitsEvent } from "../src/connection/port"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
@@ -70,6 +71,8 @@ export async function fakeClient(gw: FakeGateway): Promise<H7Client> {
     signer: await signerFromSeed(newSeed()),
     dial: gw.dial,
     wire: { redialInitialMs: 5, redialMaxMs: 20 },
+    // As connect() does: a call named by a whole address (a plugin's) goes there.
+    addressOf: tuiAddressOf(NODE),
   })
 }
 

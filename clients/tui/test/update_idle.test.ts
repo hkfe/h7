@@ -157,6 +157,21 @@ test("h7 stop --when-idle on 0.6: waits for the busy thread, then stops; the lin
   expect(link.closed).toBe(true)
 })
 
+test("h7 stop --when-idle on 0.6: a thread that got busy as it stopped keeps the server running, and the wait goes on", async () => {
+  const h = await home06()
+  const link = fakeIdle([[thread({})]])
+  let tries = 0
+  const stopIfIdle = async () => {
+    link.asked.push("stop if idle")
+    // The first time a turn started after the look; the second the link closes as the server stops.
+    if (tries++ === 0) throw new ServerError("unavailable", "the server keeps running: a: a turn is running", false, undefined, { code: "h7/command_threads_busy" })
+    throw toServerError(H7Error.sdk("h7/sdk_closed", "the link closed"))
+  }
+  const out = await stopWhenIdle(h, undefined, { env: {}, connect: async () => ({ ...link, stopIfIdle }), sleep: async () => {}, say: () => {} })
+  expect(out).toEqual({ code: 0, text: "" })
+  expect(link.asked).toEqual(["sessions.list", "stop if idle", "sessions.list", "stop if idle"])
+})
+
 test("h7 stop --when-idle on 0.6: a server that does not stop fails, and a link that goes is done", async () => {
   const h = await home06()
   const refused = fakeIdle([[thread({})]], new ServerError("unavailable", "stopping the server is not in H7 0.6.0"))

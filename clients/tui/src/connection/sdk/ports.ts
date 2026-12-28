@@ -231,8 +231,10 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         throw e
       }
     },
-    // No 0.6 service stops the node yet.
-    stop: unbound("stopping the server"),
+    // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
+    stop: async (ifIdle = false) => {
+      await commands.stop({ ifIdle })
+    },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.
