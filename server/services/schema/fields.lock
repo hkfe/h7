@@ -3136,6 +3136,22 @@ why = 1
 [messages."h7.svc.secrets.SecretsFailedDetails".types]
 why = "string"
 
+[messages."h7.svc.secrets.SetPluginReply".live]
+
+[messages."h7.svc.secrets.SetPluginReply".retired]
+
+[messages."h7.svc.secrets.SetPluginRequest".live]
+key = 2
+plugin = 1
+value = 3
+
+[messages."h7.svc.secrets.SetPluginRequest".retired]
+
+[messages."h7.svc.secrets.SetPluginRequest".types]
+key = "string"
+plugin = "string"
+value = "string"
+
 [messages."h7.svc.secrets.SetReply".live]
 
 [messages."h7.svc.secrets.SetReply".retired]

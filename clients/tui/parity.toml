@@ -111,6 +111,7 @@
 "call:secrets.redact" = "no: server actors only"
 "call:secrets.remove" = "gap: no secrets view"
 "call:secrets.set" = "gap: no secrets view"
+"call:secrets.set_plugin" = "supported"
 "call:storage.get" = "no: a plugin or server actor service; a person never calls it from a client"
 "call:storage.keys" = "no: a plugin or server actor service; a person never calls it from a client"
 "call:storage.remove" = "no: a plugin or server actor service; a person never calls it from a client"

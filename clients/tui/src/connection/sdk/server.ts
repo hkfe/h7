@@ -229,6 +229,11 @@ export class SdkServer implements LinkedServer {
     return this.ports.set(id, value)
   }
 
+  /** secrets.set_plugin: a plugin's secret setting, write-only. */
+  setSecret(plugin: string, key: string, value: string): Promise<void> {
+    return this.ports.setSecret(plugin, key, value)
+  }
+
   /** Resolves once the threads' tree has its first copy (or its subscription failed). */
   ready(): Promise<void> {
     return this.threadTree.ready.then(

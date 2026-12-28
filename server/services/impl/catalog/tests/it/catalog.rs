@@ -689,8 +689,6 @@ async fn a_secret_setting_takes_no_value_from_the_settings_file_and_refuses_set(
     std::fs::write(dir.join("settings.toml"), "token = \"abc\"\n").unwrap();
     let token = CatOption {
         secret: Some(true),
-        enabled: false,
-        reason: Some("set it in secrets.toml".into()),
         ..text("token")
     };
     f.svc

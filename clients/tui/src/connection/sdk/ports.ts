@@ -9,7 +9,7 @@ import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
@@ -115,6 +115,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
+  const secrets = new secretsSvc.SecretsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
   let listed: Promise<BackendState[]> | undefined
@@ -246,6 +247,9 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     set: async (id, value) => {
       await catalog.set({ id, value })
+    },
+    setSecret: async (plugin, key, value) => {
+      await secrets.setPlugin({ plugin, key, value })
     },
     rename: (address, title) => renameThread(t, address, title),
     pin: (address, pinned) => pinThread(t, address, pinned),

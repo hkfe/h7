@@ -103,7 +103,7 @@ fn a_list_setting_is_its_items_kind_with_one_default_item_per_line() {
 }
 
 #[test]
-fn a_secret_setting_is_listed_disabled_with_where_to_set_it_and_no_value() {
+fn a_secret_setting_is_listed_as_a_secret_with_no_value() {
     let l = of(
         "[settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
          [services]\nsecrets = \"^2.0\"\n",
@@ -111,7 +111,6 @@ fn a_secret_setting_is_listed_disabled_with_where_to_set_it_and_no_value() {
     let o = &l.options[0];
     assert_eq!(
         (o.secret, o.enabled, o.value.as_deref()),
-        (Some(true), false, None)
+        (Some(true), true, None)
     );
-    assert!(o.reason.as_deref().unwrap().contains("[plugins.\"p\"]"));
 }

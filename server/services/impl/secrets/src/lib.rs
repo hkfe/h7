@@ -148,6 +148,17 @@ fn save(file: &Path, whole: &Whole) -> Result<(), SecretsError> {
     Ok(())
 }
 
+/// A plugin name or a setting key as `set_plugin` takes it: 1 to 40 of
+/// a-z, 0-9, `-` and `_`, a letter first (the plugin name and setting key
+/// rules together).
+fn plugin_part(n: &str) -> bool {
+    let b = n.as_bytes();
+    matches!(b.first(), Some(c) if c.is_ascii_lowercase())
+        && b.len() <= 40
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+}
+
 /// The value of plugin `plugin`'s secret setting `key` in `file`
 /// (`<home>/secrets.toml`), if set to a non-empty string. Only the net
 /// service calls this, to put the value in a request header of that same
@@ -253,6 +264,39 @@ impl SecretsService<CallCtx> for Secrets {
             })
             .await?;
             Ok(s::SetReply {})
+        })
+    }
+
+    fn set_plugin<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        req: s::SetPluginRequest,
+    ) -> rt::BoxFuture<'a, Result<s::SetPluginReply, SecretsError>> {
+        Box::pin(async move {
+            let s::SetPluginRequest { plugin, key, value } = req;
+            // Into its zeroed home first, so every path below wipes it.
+            let value = Zeroizing::new(value);
+            for n in [&plugin, &key] {
+                if !plugin_part(n) {
+                    return Err(SecretsError::SecretsBadName { name: n.clone() });
+                }
+            }
+            let _guard = self.write.lock().await;
+            self.blocking(move |file| {
+                let mut whole = load_for_write(&file)?;
+                let keys = whole.plugins.0.entry(plugin.clone()).or_default();
+                if value.is_empty() {
+                    keys.remove(&key);
+                } else {
+                    keys.insert(key, value);
+                }
+                if whole.plugins.0.get(&plugin).is_some_and(|k| k.is_empty()) {
+                    whole.plugins.0.remove(&plugin);
+                }
+                save(&file, &whole)
+            })
+            .await?;
+            Ok(s::SetPluginReply {})
         })
     }
 

@@ -111,6 +111,7 @@
 "call:secrets.redact" = "gap: not triaged yet"
 "call:secrets.remove" = "gap: not triaged yet"
 "call:secrets.set" = "gap: not triaged yet"
+"call:secrets.set_plugin" = "gap: the desktop settings form does not store plugin secrets yet"
 "call:storage.get" = "gap: not triaged yet"
 "call:storage.keys" = "gap: not triaged yet"
 "call:storage.remove" = "gap: not triaged yet"

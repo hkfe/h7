@@ -10,6 +10,7 @@ import type { Transport } from "@h7/client/gen"
 import * as bk from "@h7/client/pb/h7/svc/backends_pb"
 import * as cat from "@h7/client/pb/h7/svc/catalog_pb"
 import * as cmd from "@h7/client/pb/h7/svc/commands_pb"
+import * as sec from "@h7/client/pb/h7/svc/secrets_pb"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
 import { FakeGateway } from "@h7/client/testing"
@@ -588,4 +589,19 @@ describe("log decoders", () => {
     const e = create(th.ApprovalNeededEventSchema, { requestId: "r", tool: "Bash", inputJson: "" })
     expect(messageToModel(e, th.ApprovalNeededEventSchema)).toEqual({ request_id: "r", tool: "Bash" })
   })
+})
+
+test("a plugin's secret goes to secrets.set_plugin", async () => {
+  const seen: string[] = []
+  const ports = portsOver(
+    scripted({
+      "secrets.set_plugin": (req) => {
+        const r = fromBinary(sec.SetPluginRequestSchema, req)
+        seen.push(`${r.plugin} ${r.key} ${r.value}`)
+        return toBinary(sec.SetPluginReplySchema, create(sec.SetPluginReplySchema, {}))
+      },
+    }),
+  )
+  await ports.setSecret("weather", "api_key", "k-123")
+  expect(seen).toEqual(["weather api_key k-123"])
 })
