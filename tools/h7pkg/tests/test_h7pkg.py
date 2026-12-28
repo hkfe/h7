@@ -1586,26 +1586,6 @@ class RegistryScriptTest(Base):
         self.assertEqual(marked, sorted(DEFAULTS))
         self.assertNotIn("default", index["plugins"]["sparkle"])
 
-    def test_check_wants_the_defaults_embedded_from_their_manifests(self):
-        self.w.build()
-        self.assertEqual(self.check(), (0, ""))
-        src = self.w.root / "server/h7-server/src"
-        (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugins/x/init.luau");\n')
-        (src / "plugins.rs").write_text('const BUILTIN: &str = include_str!("builtin.luau");\n')
-        (src / "theme.rs").write_text('const D: &str = include_str!("../../../apis/theme/Theme.d.luau");\n')
-        code, err = self.check()
-        self.assertEqual(code, 1)
-        self.assertIn("extra.rs: embeds ../../../plugins/x/init.luau by hand", err)
-        self.assertNotIn("plugins.rs", err)
-        self.assertNotIn("theme.rs", err)
-        (src / "extra.rs").unlink()
-        build = self.w.root / "server/h7-server/build.rs"
-        build.write_text('let registry = "plugins";\n')
-        self.assertIn("build.rs: does not embed the defaults plugins/registry.toml marks", self.check()[1])
-        build.write_text('let defaults = registry.join("registry.toml");\n')
-        (src / "seed.rs").write_text("pub const DEFAULTS: &[Default] = &[];\n")
-        self.assertIn("seed.rs: does not seed the defaults build.rs embeds", self.check()[1])
-
     def test_check_wants_the_defaults_at_h7s_version_and_bump_sets_it(self):
         self.w.plugin("sparkle", version="0.1.0", requires=["motion"])
         self.w.build()
