@@ -54,7 +54,7 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
     listChats: async () => [],
     backends: async () => [{ id: "claude", name: "Claude Code" }, OFF_BACKEND],
     open: async (req) => {
-      calls.push(`open ${req.cwd}`)
+      calls.push(`open ${req.cwd}${req.backend ? ` ${req.backend}` : ""}${req.title ? ` ${req.title}` : ""}`)
       return { thread: req.thread ?? T1 }
     },
     detach: async (t) => void calls.push(`detach ${t}`),
@@ -69,6 +69,11 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
     answer: none,
     interrupt: async () => void calls.push("interrupt"),
     queue: async () => ({}),
+    control: async (thread, what, value) => void calls.push(`${what} ${thread} ${value}`),
+    swapBackend: async (thread, backend) => {
+      calls.push(`swap ${thread} ${backend}`)
+      return true
+    },
     select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
     runCommand: async () => ({ handled: true }),

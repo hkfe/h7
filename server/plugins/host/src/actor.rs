@@ -37,10 +37,12 @@ use crate::catalog::{self, Uses};
 use crate::grant::{mint_for, renew_after};
 use crate::language::{SelfInfo, language};
 use crate::manifest::{Manifest, code_dir};
-use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
+use crate::pump::{
+    Answers, Pending, Pump, PumpParts, Waiting, call_body, letter, lock, send_waiting,
+};
 use crate::settings::{self, SettingsBook};
 use crate::ui::{UiChange, UiSink, UiWriter};
-use crate::workspaces::{WorkspaceFinder, WorkspaceGrants};
+use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -74,9 +76,10 @@ pub struct PluginSpec {
     pub manifest: Manifest,
     pub origin: Origin,
     pub tier: &'static str,
-    /// The person let it change files in their workspaces when they
-    /// installed it (G6). Every plugin reads them.
-    pub write: bool,
+    /// What the person let it do when they installed it: change files in
+    /// their workspaces (G6), run commands, fetch from git remotes. Every
+    /// plugin reads their workspaces.
+    pub consents: Consents,
 }
 
 /// What every plugin actor of a node shares: the plugin host's state.
@@ -441,7 +444,7 @@ impl PluginActor {
             uses.clone(),
             s.plugin_agents,
             s.grant_lifetime,
-            spec.write,
+            spec.consents,
         );
         let pump = Pump::start(PumpParts {
             ctx: ctx.clone(),
@@ -658,13 +661,38 @@ impl PluginActor {
                 })
                 .await;
             }
-            (Kind::StreamClose, Some(Waiting::Events { service, event, .. })) => {
-                self.shared.books.with(&self.name, |b| {
-                    b.write(
-                        Level::Warn,
-                        &format!("the {service}.{event} subscription closed"),
+            (Kind::StreamClose, Some(Waiting::Events { service, event, to })) => {
+                // A service that gave up on a subscriber that fell behind
+                // closes with `h7/svc_busy` and says to subscribe again: the
+                // events in between are lost, the later ones still come.
+                let busy = bytes_of::<StreamClose>(&letter.payload)
+                    .and_then(|b| StreamClose::decode(b.as_slice()).ok())
+                    .and_then(|c| c.error)
+                    .is_some_and(|e| e.code == h7_services_host::codes::BUSY);
+                let open = self
+                    .live
+                    .as_ref()
+                    .map(|l| (l.ctx.clone(), Arc::clone(&l.pending)));
+                let again = match open {
+                    Some((ctx, pending)) if busy => {
+                        resubscribe(&ctx, &pending, service, event, to).await
+                    }
+                    _ => false,
+                };
+                let (level, said) = if again {
+                    (
+                        Level::Info,
+                        format!("the {service}.{event} subscription fell behind; subscribed again"),
                     )
-                });
+                } else {
+                    (
+                        Level::Warn,
+                        format!("the {service}.{event} subscription closed"),
+                    )
+                };
+                self.shared
+                    .books
+                    .with(&self.name, |b| b.write(level, &said));
             }
             // A late reply to a call the plugin no longer waits for.
             _ => {}
@@ -1019,4 +1047,25 @@ impl Behaviour for PluginActor {
             }
         })
     }
+}
+
+/// Opens `service`'s `event` subscription again, at the address the closed
+/// one went to; false when the send failed for good.
+async fn resubscribe(
+    ctx: &Ctx,
+    pending: &Pending,
+    service: &'static str,
+    event: &'static str,
+    to: Address,
+) -> bool {
+    let body = call_body("subscribe", event.as_bytes().to_vec());
+    let l = letter(ctx, Kind::StreamOpen, to.clone(), body, None);
+    let id = l.id;
+    // Recorded before the send, so a fast event always finds it.
+    lock(pending).insert(id, Waiting::Events { service, event, to });
+    if send_waiting(ctx, l, None).await.is_err() {
+        lock(pending).remove(&id);
+        return false;
+    }
+    true
 }

@@ -33,14 +33,6 @@ const HELD: &[(&str, &str)] = &[
         "needs a workspace for plugins, helper completions and thread actions",
     ),
     (
-        "git",
-        "needs a workspace for plugins; the branch segment is client-drawn",
-    ),
-    (
-        "groups",
-        "needs a workspace for plugins; grouping is in the clients' threads list",
-    ),
-    (
         "models",
         "model, effort and mode are catalog Options on 0.6",
     ),

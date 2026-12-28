@@ -15,3 +15,13 @@ history = { version = "^1", scopes = ["usage"] }
 
 [load]
 eager = true
+
+[settings.greeting]
+type = "string"
+default = "hi"
+title = "Greeting"
+help = "What the probe says."
+
+[settings.loud]
+type = "bool"
+default = false
