@@ -16,7 +16,7 @@ use mlua::{Lua, Table, Value as Lv};
 use prost::Message;
 use prost_reflect::{
     DescriptorPool, DynamicMessage, EnumDescriptor, FieldDescriptor, Kind, MapKey,
-    MessageDescriptor, Value,
+    MessageDescriptor, ReflectMessage, Value,
 };
 
 /// The schema's descriptors, decoded once.

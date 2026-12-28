@@ -144,7 +144,7 @@ fn failed(lua: &Lua, code: &str, message: &str, next: &str) -> mlua::Result<Mult
 
 fn send_failed(lua: &Lua, e: &SendError) -> mlua::Result<MultiValue> {
     let code = match e {
-        SendError::Refused { code, .. } => code,
+        SendError::Refused { code, .. } => *code,
         _ => UNAVAILABLE.as_str(),
     };
     failed(lua, code, &e.to_string(), "")
