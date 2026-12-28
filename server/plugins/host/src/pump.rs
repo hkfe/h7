@@ -1,8 +1,7 @@
 //! One tokio task per incarnation: drains the VM's outbox into envelopes.
-//! It never appends. Timers and panels are incarnation timer letters (a
-//! panel's goes at once; the actor appends it, so a stale incarnation's
-//! never lands). Views are dropped: no node holds them since the parity
-//! design (no server-described UI; panels, spec 9.6, are the exception).
+//! It never appends. Timers, panels and UI mounts and accents are
+//! incarnation timer letters (a panel's or a mount's goes at once; the
+//! actor appends or writes it, so a stale incarnation's never lands).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,6 +22,7 @@ use tokio::sync::mpsc;
 
 use crate::actor::{Stamped, Wake};
 use crate::books::Books;
+use crate::ui::UiChange;
 
 /// What each letter the plugin sent waits for, by the letter's id.
 pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
@@ -82,6 +82,8 @@ pub(crate) struct PumpParts {
     pub inc: u64,
     /// The last panel wake's `seq` (see `Wake::Panel`).
     pub panels: u64,
+    /// The last UI wake's `seq` (see `Wake::Ui`).
+    pub ui: u64,
 }
 
 /// Aborts its task on drop.
@@ -263,6 +265,13 @@ impl PumpParts {
         });
     }
 
+    /// Hands a mount or accent change to the actor, numbered.
+    fn ui_wake(&mut self, change: UiChange) {
+        self.ui += 1;
+        let seq = self.ui;
+        self.wake(Wake::Ui { seq, change }, Duration::ZERO);
+    }
+
     fn no_route(&self, what: &str) -> String {
         format!("{} cannot address {what}", self.name)
     }
@@ -389,9 +398,8 @@ impl PumpParts {
             // Only Task 16's dependency check asks for exports.
             Outgoing::Exports { .. } => {}
             Outgoing::Timer { id, after } => self.wake(Wake::Timer(id), after),
-            // Plugin UI mounts and accents (spec 9.6): the host writes
-            // them to the state tree in the next step of this work.
-            Outgoing::Mount { .. } | Outgoing::Accent { .. } => {}
+            Outgoing::Mount { id, mount } => self.ui_wake(UiChange::Mount { id, mount }),
+            Outgoing::Accent { id, accent } => self.ui_wake(UiChange::Accent { id, accent }),
             Outgoing::Panel { id, panel } => {
                 self.panels += 1;
                 let seq = self.panels;

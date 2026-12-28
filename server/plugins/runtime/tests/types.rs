@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use h7_plugins_runtime::types::{CORE_D_LUAU, GLOBAL_D_LUAU};
+use h7_plugins_runtime::types::{CORE_D_LUAU, GLOBAL_D_LUAU, NET_D_LUAU, SECRETS_D_LUAU};
 
 #[test]
 fn core_declares_stream_and_the_error_next_step() {
@@ -31,4 +31,61 @@ fn global_has_every_generated_get_service_overload() {
         "copy these into server/plugins/runtime/types/Global.d.luau:\n{}",
         missing.join("\n")
     );
+}
+
+fn generated(name: &str) -> String {
+    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/schema");
+    let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
+    h7_services_gen::emit::dluau::emit(&ir)
+        .into_iter()
+        .find(|f| f.path == format!("luau/{name}.d.luau"))
+        .unwrap()
+        .contents
+}
+
+#[test]
+fn the_plugin_net_request_is_the_generated_one_without_secret_headers() {
+    let generated = generated("Net");
+    let line = generated
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("function Request("))
+        .unwrap();
+    assert!(
+        line.contains(", secret_headers: { NetSecretHeader })"),
+        "{line}"
+    );
+    let plugin = line
+        .replace(", secret_headers: { NetSecretHeader })", ")")
+        .replace("headers: { NetHeader }", "headers: { NetHeaderIn }");
+    assert!(
+        NET_D_LUAU.lines().any(|l| l.trim() == plugin),
+        "types/Net.d.luau must declare:\n{plugin}"
+    );
+    assert!(NET_D_LUAU.contains("Value: string | Secret,"));
+    // 0.5's forms beside it.
+    for line in [
+        "function Request(self, req: NetRequestTable): Future<NetResponse>",
+        "function Get(self, url: string, headers: { read [string]: string | Secret }?): Future<NetResponse>",
+    ] {
+        assert!(NET_D_LUAU.lines().any(|l| l.trim() == line), "{line}");
+    }
+    // The generated reply type it names is still there.
+    assert!(generated.contains("export type NetRequestReply = {"));
+}
+
+#[test]
+fn the_plugin_secrets_declares_get_and_core_declares_secret() {
+    assert!(SECRETS_D_LUAU.contains("function Get(self, key: string): Secret?"));
+    assert!(CORE_D_LUAU.contains("declare extern type Secret with"));
+    assert!(CORE_D_LUAU.contains("function Format(self, pattern: string): Secret"));
+    // The plugin's h7:GetService gives these tables.
+    for name in ["Net", "Secrets"] {
+        assert!(
+            GLOBAL_D_LUAU.contains(&format!(
+                "function GetService(self, name: \"{name}\"): {name}"
+            )),
+            "{name}"
+        );
+    }
 }

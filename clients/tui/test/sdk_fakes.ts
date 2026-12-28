@@ -15,7 +15,7 @@ import type { LimitsEvent } from "../src/connection/port"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/model"
-import { App } from "../src/state/app"
+import { App, type AppOptions } from "../src/state/app"
 
 export const NODE = Address.parse("h7://you/laptop")
 export const T1 = "h7://you/laptop/thread/1"
@@ -44,11 +44,15 @@ export function say(gw: FakeGateway, event: Event | LimitsEvent, thread = T1): v
   gw.append(thread, "test.event", new TextEncoder().encode(JSON.stringify(event)))
 }
 
+/** A backend config.toml has not turned on, as backends.list says it. */
+export const OFF_BACKEND = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
+
 export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void } {
   let deltaFn: ((d: Delta) => void) | undefined
   const none = async () => {}
   return {
     listChats: async () => [],
+    backends: async () => [{ id: "claude", name: "Claude Code" }, OFF_BACKEND],
     open: async (req) => {
       calls.push(`open ${req.cwd}`)
       return { thread: req.thread ?? T1 }
@@ -92,14 +96,14 @@ export async function fakeClient(gw: FakeGateway): Promise<H7Client> {
 }
 
 /** A FakeGateway, an SdkServer and an App with a chat open, on a clock that stands still. */
-export async function sdkWorld() {
+export async function sdkWorld(extra: Pick<AppOptions, "accentStore"> = {}) {
   const gw = await FakeGateway.create(NODE)
   const client = await fakeClient(gw)
   const calls: string[] = []
   const ports = fakePorts(calls)
   const server = new SdkServer(client, ports, decoders)
   let now = 1_000_000
-  const app = new App(server, { cwd: "/work", version: "0.6.0", now: () => now, clipboard: async () => undefined, clipboardText: async () => undefined })
+  const app = new App(server, { cwd: "/work", version: "0.6.0", now: () => now, clipboard: async () => undefined, clipboardText: async () => undefined, ...extra })
   await app.open()
   return { gw, client, server, ports, calls, app, advance: (ms: number) => void (now += ms), close: () => server.close() }
 }

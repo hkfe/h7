@@ -226,6 +226,20 @@ setting's `hosts` lists (else `h7/denied`, before anything is sent). The
 net service reads the value for the calling plugin only and marks the
 header sensitive; no call ever returns it.
 
+On 0.6, each `[services] net` `hosts` entry lets `Net:Request` reach that
+host: a bare host or an origin's host by name, and a wildcard
+`*.example.com` any name under `example.com` (not `example.com` itself,
+which needs its own entry, and never a lookalike such as
+`evilexample.com`). A wildcard never reaches a loopback or private
+address; only a host named on its own does.
+
+`Net:Request` also takes 0.5's request table, `Net:Request({ Url = url,
+Method = "POST", Headers = { Authorization = secret }, Body = { ... } })`,
+and `Net:Get(url, headers)` and `Net:Post(url, body, headers)` are back:
+these answer 0.5's `{ Status, Headers, Body, Url, Json }` with 0.5's error
+codes. The net service follows no redirect (a 3xx is a response) and
+cuts a body at 4 MiB, which fails such a request with `h7/net_too_large`.
+
 ### Errors
 
 A plugin declares its error codes under `[errors.<code>]` (`<code>`:
