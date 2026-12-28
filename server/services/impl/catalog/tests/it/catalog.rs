@@ -444,6 +444,16 @@ fn toggle(id: &str) -> CatOption {
     }
 }
 
+fn number(id: &str) -> CatOption {
+    CatOption {
+        id: id.into(),
+        label: id.into(),
+        kind: OptionKind::Number as i32,
+        enabled: true,
+        ..Default::default()
+    }
+}
+
 fn text(id: &str) -> CatOption {
     CatOption {
         id: id.into(),
@@ -509,6 +519,68 @@ async fn set_keeps_a_builtin_value_in_the_log_and_a_plugin_value_in_its_file() {
     assert_eq!(
         f.call(&t, "set", set("nope", "1")).await.unwrap_err(),
         "h7/catalog_unknown_option"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_setting_is_stored_as_an_array_and_read_back_one_item_per_line() {
+    let f = fixture(Builtins::default());
+    let notes = f.plugin("notes");
+    let days = CatOption {
+        list: Some(true),
+        ..number("days")
+    };
+    f.call(
+        &notes,
+        "set_plugin_options",
+        c::SetPluginOptionsRequest {
+            options: vec![days],
+        },
+    )
+    .await
+    .unwrap();
+    let t = f.thread();
+    let set = c::SetRequest {
+        id: "days".into(),
+        value: "7\n30".into(),
+    };
+    f.call(&t, "set", set).await.unwrap();
+    let file = f.env.home().join("plugins/notes/settings.toml");
+    let stored: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
+    assert_eq!(
+        stored.get("days"),
+        Some(&toml::Value::Array(vec![7.into(), 30.into()]))
+    );
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(value_of(&s.settings, "days"), Some("7\n30"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_setting_takes_no_value_from_the_settings_file_and_refuses_set() {
+    let f = fixture(Builtins::default());
+    let dir = f.env.home().join("plugins/notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.toml"), "token = \"abc\"\n").unwrap();
+    let token = CatOption {
+        secret: Some(true),
+        enabled: false,
+        reason: Some("set it in secrets.toml".into()),
+        ..text("token")
+    };
+    f.svc
+        .offer_plugins(offers(vec![("notes", offer(&[], vec![token]))]))
+        .await
+        .unwrap();
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(value_of(&s.settings, "token"), None);
+    let t = f.thread();
+    let set = c::SetRequest {
+        id: "token".into(),
+        value: "xyz".into(),
+    };
+    assert_eq!(
+        f.call(&t, "set", set).await.unwrap_err(),
+        "h7/catalog_disabled"
     );
 }
 

@@ -132,6 +132,29 @@ describe("OptionForm", () => {
     }
   })
 
+  test("a list is typed as its items, comma separated, and kept one item per line", () => {
+    const form = new OptionForm([option({ id: "tags", kind: OptionKind.TEXT, list: true, value: "a\nb" })])
+    form.activate()
+    expect(form.editing?.text).toBe("a, b")
+    typeText(form, "a, b , ,c")
+    form.commit()
+    expect(form.changes()).toEqual([{ id: "tags", value: "a\nb\nc" }])
+  })
+
+  test("a list of choices is typed too, not picked", () => {
+    const form = new OptionForm([effort({ list: true, value: "low" })])
+    form.activate()
+    expect(form.picking).toBeUndefined()
+    typeText(form, "low, max")
+    form.commit()
+    expect(form.changes()).toEqual([{ id: "effort", value: "low\nmax" }])
+  })
+
+  test("a secret is disabled: enter gives the server's reason", () => {
+    const form = new OptionForm([option({ id: "token", kind: OptionKind.TEXT, secret: true, enabled: false, reason: "set it in secrets.toml" })])
+    expect(form.activate()).toEqual({ kind: "refused", reason: "set it in secrets.toml" })
+  })
+
   test("a number is kept as typed, with no local check", () => {
     const form = new OptionForm(settings())
     goTo(form, "width")
