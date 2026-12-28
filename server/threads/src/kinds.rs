@@ -13,10 +13,16 @@ pub mod thread {
     pub const RENAMED: &str = "thread.renamed";
     pub const PINNED: &str = "thread.pinned";
     pub const QUEUE: &str = "thread.queue";
+    /// `thread.close` (its session ended). Not in [`ALL`]: no deriver
+    /// reads it, and the state needs nothing from it (a later message
+    /// continues the thread).
+    pub const CLOSED: &str = "thread.closed";
     /// The reasoning effort a thread runs with (`set_effort`); no backend
     /// reports it, so only the thread actor writes it.
     pub const EFFORT_CHANGED: &str = "thread.effort_changed";
-    pub const ALL: [&str; 11] = [
+    /// The thread moved to another backend (`swap_backend`).
+    pub const BACKEND_SWAPPED: &str = "thread.backend_swapped";
+    pub const ALL: [&str; 12] = [
         CREATED,
         TITLED,
         TIER,
@@ -28,6 +34,7 @@ pub mod thread {
         PINNED,
         QUEUE,
         EFFORT_CHANGED,
+        BACKEND_SWAPPED,
     ];
 }
 
@@ -59,6 +66,8 @@ pub mod backend {
     pub const AGENT_USAGE: &str = "agent_usage";
     pub const USER_MESSAGE: &str = "user_message";
     pub const MODE_CHANGED: &str = "mode_changed";
+    /// Not in [`ALL`]: only the agent node counts it.
+    pub const TOOL_CALL: &str = "tool_call";
     pub const ALL: [&str; 17] = [
         SESSION_STARTED,
         TURN_STARTED,
@@ -99,7 +108,11 @@ pub mod backend {
         pub const AGENT_PROGRESS: &str = "thread.agent_progress";
         pub const AGENT_USAGE: &str = "thread.agent_usage";
         pub const USER_MESSAGE: &str = "thread.user_message";
+        /// The agent's text (no fact: read only by the swap handoff).
+        pub const TEXT: &str = "thread.text";
         pub const MODE_CHANGED: &str = "thread.mode_changed";
+        /// Not in [`ALL`]: only the agent node counts it.
+        pub const TOOL_CALL: &str = "thread.tool_call";
         pub const ALL: [&str; 17] = [
             SESSION_STARTED,
             TURN_STARTED,

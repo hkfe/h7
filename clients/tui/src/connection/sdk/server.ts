@@ -819,7 +819,8 @@ export class SdkServer implements LinkedServer {
     }
     const agent = agentInfo(node, seen.n)
     agent.id = node.address.slice(`${thread}/agent/`.length)
-    agent.started_at = seen.started
+    // The server's start time (tree 1.5), else when this window first saw it.
+    if (agent.started_at === 0) agent.started_at = seen.started
     const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
     if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
     if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()

@@ -74,6 +74,10 @@ default = true
 tier = "official"
 default = true
 
+[plugins.telemetry]
+tier = "official"
+default = true
+
 [plugins.themes]
 tier = "official"
 default = true

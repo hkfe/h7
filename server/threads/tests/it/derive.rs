@@ -12,7 +12,8 @@ use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Op, Tx};
 use h7_statetree::traits::TreeRead;
 use h7_threads::derive::{LimitsDeriver, THREAD_KINDS, ThreadDeriver, derivers};
-use h7_threads::facts::JsonFacts;
+use h7_threads::facts::{JsonFacts, SchemaFacts};
+use h7_threads::kinds::backend::stored;
 use h7_threads::kinds::{backend, limits, thread};
 use prost::Message;
 use serde_json::json;
@@ -480,6 +481,95 @@ fn a_mode_and_an_effort_set_a_thread_only_and_a_default_effort_unsets_it() {
     let m = run(&d, &ag, backend::stored::MODE_CHANGED, mode);
     assert_eq!(get(&m, sub, "mode"), None);
     assert!(run(&d, &ag, thread::EFFORT_CHANGED, effort("high")).is_empty());
+}
+
+const AGENT: &str = "h7://you/laptop/thread/1/agent/9";
+
+#[test]
+fn an_agents_progress_is_its_action() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let progress = json!({"record": "event", "type": "subagent_progress", "id": "9", "summary": "reading the lexer"});
+    let m = run(
+        &d,
+        &a(AGENT),
+        backend::AGENT_PROGRESS,
+        serde_json::to_vec(&progress).unwrap(),
+    );
+    assert_eq!(
+        get(&m, AGENT, "action"),
+        Some(&Value::from("reading the lexer"))
+    );
+}
+
+#[test]
+fn an_agents_tool_call_counts_and_becomes_its_action() {
+    let d = ThreadDeriver::new(Arc::new(SchemaFacts));
+    let call = pb::thread::ToolCallEvent {
+        id: "t1".into(),
+        name: "Read".into(),
+        input_json: "{}".into(),
+        view: Some(pb::thread::ToolView {
+            verb: "Read".into(),
+            target: "src/lib.rs".into(),
+            ..Default::default()
+        }),
+    };
+    let m = run(&d, &a(AGENT), stored::TOOL_CALL, call.encode_to_vec());
+    assert_eq!(get(&m, AGENT, "tools"), Some(&Value::I64(1)));
+    assert_eq!(
+        get(&m, AGENT, "action"),
+        Some(&Value::from("Read src/lib.rs"))
+    );
+}
+
+#[test]
+fn a_threads_own_tool_call_sets_nothing() {
+    let d = ThreadDeriver::new(Arc::new(SchemaFacts));
+    let call = pb::thread::ToolCallEvent {
+        id: "t1".into(),
+        name: "Read".into(),
+        ..Default::default()
+    };
+    let m = run(
+        &d,
+        &a("h7://you/laptop/thread/1"),
+        stored::TOOL_CALL,
+        call.encode_to_vec(),
+    );
+    assert!(m.is_empty(), "{m:?}");
+}
+
+#[test]
+fn an_agent_started_in_its_parents_log_gets_its_start_time() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let started = json!({"record": "agent_started", "child": AGENT, "parent": "h7://you/laptop/thread/1",
+        "kind": "agent", "description": "audit", "subagent_type": null, "background": false, "implicit": false, "opaque": false});
+    let m = run(
+        &d,
+        &a("h7://you/laptop/thread/1"),
+        backend::AGENT_STARTED,
+        serde_json::to_vec(&started).unwrap(),
+    );
+    assert_eq!(get(&m, AGENT, "started_ms"), Some(&Value::Time(77)));
+}
+
+#[test]
+fn a_swap_sets_the_backend_and_resets_model_mode_and_effort() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let at = "h7://you/laptop/thread/1";
+    let swapped = pb::thread::BackendSwappedEvent {
+        backend: "codex".into(),
+        from: "claude".into(),
+        model: Some("gpt".into()),
+        mode: None,
+    }
+    .encode_to_vec();
+    let m = run(&d, &t, thread::BACKEND_SWAPPED, swapped);
+    assert_eq!(get(&m, at, "backend"), Some(&Value::from("codex")));
+    assert_eq!(get(&m, at, "model"), Some(&Value::from("gpt")));
+    assert_eq!(get(&m, at, "mode"), Some(&Value::Null));
+    assert_eq!(get(&m, at, "effort"), Some(&Value::Null));
 }
 
 #[test]

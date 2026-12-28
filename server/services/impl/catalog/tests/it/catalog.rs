@@ -7,7 +7,7 @@ use h7_identity::Level;
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
 use h7_services_host::own_log::read_all;
-use h7_services_host::testing::{TestEnv, unary};
+use h7_services_host::testing::{FakeOutbound, TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
@@ -18,6 +18,8 @@ struct Fixture {
     env: TestEnv,
     store: Arc<Store>,
     svc: Catalog,
+    /// The thread a pick is applied to: it takes every call.
+    out: Arc<FakeOutbound>,
 }
 
 fn fixture(builtins: Builtins) -> Fixture {
@@ -31,12 +33,23 @@ fn fixture(builtins: Builtins) -> Fixture {
         None,
     )
     .unwrap();
-    Fixture { env, store, svc }
+    let out = FakeOutbound::answering(|_, _, _| Ok(Vec::new()));
+    Fixture {
+        env,
+        store,
+        svc,
+        out,
+    }
 }
 
 impl Fixture {
     fn thread(&self) -> CallCtx {
-        self.env.i1(&["catalog:select", "catalog:set"])
+        let tools = ["catalog:select", "catalog:set", "thread:control"];
+        self.env.ctx_out(
+            "thread/t1",
+            self.env.limits(Level::I1, &tools, false),
+            self.out.clone(),
+        )
     }
 
     fn plugin(&self, name: &str) -> CallCtx {
@@ -430,6 +443,119 @@ async fn select_refuses_what_the_catalog_does_not_offer() {
     ] {
         assert_eq!(f.call(&t, "select", req).await.unwrap_err(), code, "{what}");
     }
+    assert_eq!(f.count("catalog.selected").await, 0);
+}
+
+/// The thread calls a pick made, as `method(arg)`.
+fn thread_calls(f: &Fixture) -> Vec<String> {
+    use h7_services_api::pb::thread as t;
+    f.out
+        .calls()
+        .into_iter()
+        .map(|(to, method, args)| {
+            assert_eq!(to.to_string(), "h7://you/laptop/thread/t1");
+            let arg = match method.as_str() {
+                "swap_backend" => {
+                    let r = t::SwapBackendRequest::decode(args.as_slice()).unwrap();
+                    format!("{},{}", r.backend, r.model.unwrap_or_default())
+                }
+                "set_model" => t::SetModelRequest::decode(args.as_slice()).unwrap().model,
+                "set_effort" => t::SetEffortRequest::decode(args.as_slice()).unwrap().effort,
+                "set_mode" => t::SetModeRequest::decode(args.as_slice()).unwrap().mode,
+                other => panic!("an unexpected call {other}"),
+            };
+            format!("{method}({arg})")
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_is_applied_through_the_threads_own_calls() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus", false), model("haiku", true)],
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    let t = f.thread();
+    let steps: [(c::SelectRequest, &[&str]); 5] = [
+        (
+            select(Some("claude"), None, &[]),
+            &["swap_backend(claude,haiku)", "set_model(haiku)"],
+        ),
+        (
+            select(None, None, &[("effort", "high")]),
+            &["set_effort(high)"],
+        ),
+        (select(None, Some("opus"), &[]), &["set_model(opus)"]),
+        (
+            select(None, None, &[("effort", "")]),
+            &["set_effort(default)"],
+        ),
+        // The same pick again changes nothing.
+        (select(None, None, &[]), &[]),
+    ];
+    let mut seen = 0;
+    for (req, want) in steps {
+        f.call(&t, "select", req).await.unwrap();
+        let calls = thread_calls(&f);
+        assert_eq!(&calls[seen..], want);
+        seen = calls.len();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_the_thread_refuses_is_not_recorded() {
+    let mut f = fixture(Builtins::default());
+    f.out = FakeOutbound::answering(|_, method, _| match method {
+        "set_effort" => Err(h7_services_host::rt::ServiceError::new(
+            "h7/bad_argument",
+            "no such effort",
+            "pick another",
+        )),
+        _ => Ok(Vec::new()),
+    });
+    f.svc
+        .offer_provider(provider("claude", vec![model("opus", true)], Vec::new()))
+        .await
+        .unwrap();
+    let t = f.thread();
+    f.call(&t, "select", select(Some("claude"), None, &[]))
+        .await
+        .unwrap();
+    let got = f
+        .call(&t, "select", select(None, None, &[("effort", "high")]))
+        .await;
+    assert_eq!(got.unwrap_err(), "h7/bad_argument");
+    assert_eq!(
+        f.last::<c::SelectedEvent>("catalog.selected")
+            .await
+            .options
+            .get("effort"),
+        None
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_needs_the_right_to_change_the_thread() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_provider(provider("claude", vec![model("opus", true)], Vec::new()))
+        .await
+        .unwrap();
+    let t = f.env.ctx_out(
+        "thread/t1",
+        f.env.limits(Level::I1, &["catalog:select"], false),
+        f.out.clone(),
+    );
+    let got = f
+        .call(&t, "select", select(Some("claude"), None, &[]))
+        .await;
+    assert_eq!(got.unwrap_err(), "h7/denied");
+    assert!(f.out.calls().is_empty());
     assert_eq!(f.count("catalog.selected").await, 0);
 }
 
