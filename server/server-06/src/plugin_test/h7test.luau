@@ -22,6 +22,8 @@ local METHODS = {
 	"Status",
 	"Notices",
 	"Reload",
+	"SetSetting",
+	"Options",
 }
 
 local Test = {}

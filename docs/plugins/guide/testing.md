@@ -75,6 +75,8 @@ end)
 | `h:Log()` | your plugin's log lines, such as `"warn: ..."` |
 | `h:Notices()` | the notices H7 raised about your plugin: `{ Code, Detail }` |
 | `h:Reload()` | reloads the plugin, as `/plugin reload` does |
+| `h:SetSetting(key, value)` | saves one of your settings as the person does (`nil` removes it). Before `h:Start()` your plugin reads it when it starts. After, your plugin gets the new value and `Settings.Changed` fires. A value your manifest's type does not allow keeps the default and logs a warning, as in H7 |
+| `h:Options()` | your settings as clients list them: `{ Id, Label, Help, Kind, Choices, Value, Default, Enabled }`. `Kind` is `toggle`, `number`, `text` or `choice`. `Value` is the saved value as a string, or `nil` |
 
 Every method returns only after the plugin and the fake services have finished all the work they can do at the current time. A spec therefore never waits or sleeps. When H7 refuses a harness method (for example, the plugin is not running), the method raises an `{ code, message, next }` error at the spec's line. Use `expect(function() ... end):toThrow("h7/...")` to test for it.
 

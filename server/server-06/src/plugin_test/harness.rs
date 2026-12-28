@@ -2,7 +2,9 @@
 //! ([`Node`]) for the plugin under test; its methods act as a client or
 //! as the person (commands, keys, exports), as a service (stubs and
 //! events), or as time passing, and read what the plugin left behind
-//! (calls, refusals, state nodes, panels, its log and status).
+//! (calls, refusals, state nodes, panels, its log and status). Settings
+//! are saved as the person saves them, and Options read as clients list
+//! them.
 //!
 //! Every method settles before it returns: the plugin and the fake
 //! services have done all they can at the current time. A method that
@@ -48,6 +50,8 @@ pub(crate) struct Test {
     /// Unix ms the clock starts at.
     start_ms: u64,
     stubs: RefCell<HashMap<(String, String), Lv>>,
+    /// The plugin's saved settings: its settings file's table.
+    settings: RefCell<toml::Table>,
     node: RefCell<Option<Node>>,
     /// Set while a method runs: a stub may read, not drive.
     busy: Cell<bool>,
@@ -99,6 +103,7 @@ impl Test {
             plugin,
             start_ms,
             stubs: RefCell::default(),
+            settings: RefCell::default(),
             node: RefCell::default(),
             busy: Cell::new(false),
         })
@@ -120,6 +125,46 @@ fn service_key(name: &str) -> mlua::Result<String> {
         Ok(key)
     } else {
         Err(bad(format!("H7 has no service {name}")))
+    }
+}
+
+/// A Luau value as a saved setting: a boolean, a number (a whole one is an
+/// integer), a string or a list of those. `nil` removes it.
+fn setting_value(v: Lv, what: &str) -> mlua::Result<Option<toml::Value>> {
+    Ok(Some(match v {
+        Lv::Nil => return Ok(None),
+        Lv::Boolean(b) => toml::Value::Boolean(b),
+        Lv::Integer(n) => toml::Value::Integer(n),
+        Lv::Number(x) if x.fract() == 0.0 && x.abs() < 9.0e15 => toml::Value::Integer(x as i64),
+        Lv::Number(x) => toml::Value::Float(x),
+        Lv::String(s) => toml::Value::String(s.to_str()?.to_string()),
+        Lv::Table(t) => {
+            let mut items = Vec::new();
+            for item in t.sequence_values::<Lv>() {
+                match setting_value(item?, what)? {
+                    Some(v) => items.push(v),
+                    None => return Err(bad(format!("{what}: a list holds no nil"))),
+                }
+            }
+            toml::Value::Array(items)
+        }
+        other => {
+            return Err(bad(format!(
+                "{what}: a setting is a boolean, number, string or list, got {}",
+                other.type_name()
+            )));
+        }
+    }))
+}
+
+/// A saved setting as an Option value string, as the catalog shows it.
+fn option_text(v: &toml::Value) -> Option<String> {
+    match v {
+        toml::Value::String(s) => Some(s.clone()),
+        toml::Value::Integer(i) => Some(i.to_string()),
+        toml::Value::Float(f) => Some(f.to_string()),
+        toml::Value::Boolean(b) => Some(b.to_string()),
+        _ => None,
     }
 }
 
@@ -491,8 +536,14 @@ impl UserData for TestRef {
             if test.node.borrow().is_some() {
                 return Err(bad("the H7Test has started already"));
             }
-            let node = Node::start(&test.plugin.dir, &test.plugin.name, test.start_ms)
-                .map_err(|e| bad(chain(&e)))?;
+            let settings = test.settings.borrow().clone();
+            let node = Node::start(
+                &test.plugin.dir,
+                &test.plugin.name,
+                test.start_ms,
+                &settings,
+            )
+            .map_err(|e| bad(chain(&e)))?;
             *test.node.borrow_mut() = Some(node);
             this.drive(lua, async |_, _, _| Ok(()))?;
             done(lua, ())
@@ -739,6 +790,45 @@ impl UserData for TestRef {
                     t.raw_set("Code", n.code)?;
                     t.raw_set("Detail", n.detail)?;
                     out.raw_push(t)?;
+                }
+                done(lua, out)
+            })
+        });
+
+        m.add_method("SetSetting", |lua, this, (key, value): (String, Lv)| {
+            let what = format!("SetSetting({key:?})");
+            let value = setting_value(value, &what)?;
+            {
+                let mut settings = this.0.settings.borrow_mut();
+                match value {
+                    Some(v) => settings.insert(key, v),
+                    None => settings.remove(&key),
+                };
+            }
+            if this.0.node.borrow().is_none() {
+                // Saved when the H7Test starts.
+                return done(lua, ());
+            }
+            let (name, settings) = (this.0.plugin.name.clone(), this.0.settings.borrow().clone());
+            this.drive(lua, async |lua, _, parts| {
+                parts
+                    .save_settings(&name, &settings)
+                    .map_err(|e| bad(format!("{what}: {e}")))?;
+                parts.host.settings_saved(&name).await;
+                done(lua, ())
+            })
+        });
+
+        m.add_method("Options", |lua, this, ()| {
+            let name = this.0.plugin.name.clone();
+            let settings = this.0.settings.borrow().clone();
+            this.read(|_, parts| {
+                let listing = parts.host.listings().borrow().get(&name).cloned();
+                let desc = codec::message("h7.svc.catalog.Option")?;
+                let out = lua.create_table()?;
+                for mut option in listing.map(|l| l.options).unwrap_or_default() {
+                    option.value = settings.get(&option.id).and_then(option_text);
+                    out.raw_push(codec::decode_to_lua(lua, &desc, &option.encode_to_vec())?)?;
                 }
                 done(lua, out)
             })
