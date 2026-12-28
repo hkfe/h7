@@ -18,11 +18,11 @@ pub const GUARD: Duration = Duration::from_millis(1000);
 
 /// How long no dialog comes up after the second no in a row; it doubles
 /// with each one more, up to the longest.
-const PAUSE: Duration = Duration::from_secs(1);
+pub(crate) const PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 
 /// How long after a no the next one is not in a row with it.
-const FORGOTTEN: Duration = Duration::from_secs(120);
+pub(crate) const FORGOTTEN: Duration = Duration::from_secs(120);
 
 /// The safe button. Escape presses it; Return does too, or on macOS nothing.
 /// Windows names its own.
@@ -92,7 +92,7 @@ pub trait Dialogs: Send + Sync + 'static {
 #[derive(Clone)]
 pub struct Asker {
     dialogs: Arc<dyn Dialogs>,
-    turn: Arc<Mutex<Noes>>,
+    pub(crate) turn: Arc<Mutex<Noes>>,
 }
 
 impl Asker {
@@ -140,7 +140,7 @@ pub fn said(noes: &mut Noes, answer: Answer) -> Result<(), &'static str> {
 /// The user's noes in a row, to the dialogs of every link.
 #[derive(Default)]
 pub struct Noes {
-    count: u32,
+    pub(crate) count: u32,
     last: Option<Instant>,
 }
 

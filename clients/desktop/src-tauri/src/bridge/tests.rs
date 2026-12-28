@@ -9,7 +9,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::dialogs::fake::{Shown, fake};
-use crate::dialogs::{GUARD, Noes};
+use crate::dialogs::{FORGOTTEN, GUARD, Noes, PAUSE};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -512,7 +512,7 @@ async fn a_link_that_ends_drops_what_it_held() {
     let (_, code, _) = refused(&mut seen).await;
     assert_eq!(code, "busy");
     yes.send(YES).unwrap();
-    drop(timeout(WAIT, links.dialog.lock()).await.unwrap());
+    drop(timeout(WAIT, links.asker.turn.lock()).await.unwrap());
     links.send(next, &ask(4), Reach::Page);
     assert_eq!(far.line().await.unwrap()["id"], 4);
     links.close(next);
