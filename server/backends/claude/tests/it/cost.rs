@@ -48,7 +48,7 @@ fn a_turn_with_no_cost_reported_keeps_none_and_the_next_counts_from_the_last_tot
 
 #[test]
 fn a_recorded_session_adds_up_to_its_last_total() {
-    let lines: Vec<String> = include_str!("fixtures/steer_stop.jsonl")
+    let lines: Vec<String> = include_str!("../fixtures/steer_stop.jsonl")
         .lines()
         .map(str::to_owned)
         .collect();
