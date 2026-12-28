@@ -474,6 +474,11 @@ impl ServicesSystem {
 /// spec 9.3): `visible`, the thought's first words, or `off`.
 pub const THINKING_SUMMARY: &str = "thinking.summary";
 
+/// The setting for reduced motion (0.5's `motion` plugin's `reduced`, now
+/// the clients' own, spec 9.6): `"true"` holds every animation, plugin UI
+/// motion presets included, on its still frame.
+pub const MOTION_REDUCED: &str = "motion.reduced";
+
 /// The settings H7 itself offers: the ones clients read for what they draw.
 fn builtin_settings() -> Vec<cat::Option> {
     let choice = |value: &str, label: &str, help: &str| cat::Choice {
@@ -481,7 +486,7 @@ fn builtin_settings() -> Vec<cat::Option> {
         label: label.to_owned(),
         help: help.to_owned(),
     };
-    vec![cat::Option {
+    let summary = cat::Option {
         id: THINKING_SUMMARY.to_owned(),
         label: "Thinking summary".to_owned(),
         help: "What follows \"thought for 7s\" in the chat: the thought's first words, or nothing."
@@ -504,7 +509,21 @@ fn builtin_settings() -> Vec<cat::Option> {
         enabled: true,
         reason: None,
         source: "builtin".to_owned(),
-    }]
+    };
+    let reduced = cat::Option {
+        id: MOTION_REDUCED.to_owned(),
+        label: "Reduced motion".to_owned(),
+        help: "Hold every animation on its still frame: no spinners turning, no pulses, no sweeps."
+            .to_owned(),
+        kind: cat::OptionKind::Toggle as i32,
+        choices: Vec::new(),
+        value: None,
+        default: Some("false".to_owned()),
+        enabled: true,
+        reason: None,
+        source: "builtin".to_owned(),
+    };
+    vec![summary, reduced]
 }
 
 /// What H7 itself offers the catalog: the built-in commands (spec 12), in

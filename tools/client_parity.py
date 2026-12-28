@@ -28,6 +28,9 @@ cargo). Item ids, sorted:
   ``UiComponent`` and ``UiSlot`` (spec 9.6): each plugin UI component and
   slot needs a renderer in every client, so the ledger tracks components
   and slots, not plugins.
+- ``motion:<value>``: every value of the enum named ``UiMotion`` (spec
+  9.6): each motion preset is run by every client on its own frame clock,
+  still under the client's reduced motion (the ``motion.reduced`` setting).
 
 Files without ``[service]`` hold only shared errors and add nothing. Two
 files with the same service key are an error.
@@ -169,6 +172,7 @@ def build_ledger(root: Path) -> list[Item]:
         for enum, prefix, what in (
             ("UiComponent", "ui", "Plugin UI component"),
             ("UiSlot", "slot", "Plugin UI slot"),
+            ("UiMotion", "motion", "Plugin UI motion preset"),
         ):
             values = _section(data, "enums").get(enum)
             if isinstance(values, dict):

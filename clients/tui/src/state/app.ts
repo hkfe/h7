@@ -276,6 +276,15 @@ export function thoughtWordsOn(settings: readonly { id: string; value?: string; 
   return (o?.value ?? o?.default) !== "off"
 }
 
+/** The setting H7 offers for reduced motion (spec 9.6). */
+export const MOTION_REDUCED = "motion.reduced"
+
+/** The `motion.reduced` setting asks for still frames: `true`; undefined when the catalog does not have it. */
+export function motionReducedOn(settings: readonly { id: string; value?: string; default?: string }[] | undefined): boolean | undefined {
+  const o = settings?.find((s) => s.id === MOTION_REDUCED)
+  return o === undefined ? undefined : (o.value || o.default) === "true"
+}
+
 export class App {
   readonly cwd: string
   readonly version: string
@@ -2933,6 +2942,9 @@ export class App {
    */
   private catalogChanged() {
     this.thoughtWords = thoughtWordsOn(this.server.catalog?.settings())
+    // Reduced motion: every animation, plugin UI motion presets included, holds its still frame.
+    const reduced = motionReducedOn(this.server.catalog?.settings())
+    if (reduced !== undefined && reduced !== this.motion.reduced) this.motion = { ...this.motion, reduced }
     // The settings form takes the server's whole list again, keeping the edits it does not hold yet.
     const catalog = this.server.catalog
     if (this.settings && catalog) this.settings.form.adopt(this.settingsScope ? this.settingsScope(catalog.settings()) : catalog.settings())
