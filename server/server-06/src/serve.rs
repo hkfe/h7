@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use h7_gateway::GatewayConfig;
-use h7_gateway::admit::ClientAdmission;
+use h7_gateway::admit::LiveAdmission;
 use h7_gateway::gateway::{Gateway, GatewayDeps};
 use h7_gateway::grants::{ClientGrants, client_limits, gateway_limits};
 use h7_gateway::kinds::{TreeKinds, node_types};
@@ -315,10 +315,6 @@ impl Server {
     ) -> Result<(), ServerError> {
         let core = ctx.core;
         let owner = core.name.owner.clone();
-        let admission = Arc::new(
-            ClientAdmission::load(&core.home.join(crate::pair::FILE))
-                .map_err(|e| ServerError::start("clients.toml", e))?,
-        );
         let config =
             GatewayConfig::new(&core.node).map_err(|e| ServerError::start("the gateway", e))?;
         let (gw_address, ttl) = (config.address.clone(), config.client_grant_ttl);
@@ -329,7 +325,16 @@ impl Server {
             client_limits(&owner, fallback),
             ttl,
         ));
-        admission.install_templates(&grants, &owner, &core.node);
+        // Read again at each link: pairings count without a restart.
+        let admission = Arc::new(
+            LiveAdmission::load(
+                &core.home.join(crate::pair::FILE),
+                grants.clone(),
+                &owner,
+                &core.node,
+            )
+            .map_err(|e| ServerError::start("clients.toml", e))?,
+        );
         let clients = Arc::new(ToClients::new());
         let gateway = Gateway::new(GatewayDeps {
             config,

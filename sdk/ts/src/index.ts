@@ -89,5 +89,33 @@ export {
 export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget, PICK_OPTIONS, pickTargetFor } from "./client/pick.js"
 // Prompts as Options, and answering them (client parity design section 3).
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
+// Thread rename, pin and fork, and clearing a notice (the ui.*_thread and ui.clear_notice actions).
+export { atAddress, clearNotice, type ForkOptions, forkThread, fullAddressOf, noticeIdOf, pinThread, renameThread } from "./client/threads.js"
 // Plugin panels (spec 9.6): decoded Panel nodes, a form's own Options, and a button's command.
 export { type PanelElementView, type PanelItemView, panelFormOptions, panelOf, panels, type PanelTone, type PanelView, pressPanelButton } from "./client/panel.js"
+// Plugin UI (spec 9.6): mounts and their trees by slot or thread, accents, and a person's input sent back.
+export {
+  type AccentView,
+  accentOf,
+  accents,
+  type MountView,
+  mountOf,
+  mounts,
+  mountsIn,
+  mountsOn,
+  sendUiEvent,
+  UI_COMPONENTS,
+  UI_SLOTS,
+  type UiComponent,
+  type UiEvent,
+  type UiEventKind,
+  uiFormOptions,
+  type UiItemView,
+  uiNodeAt,
+  type UiNodeView,
+  type UiSeriesView,
+  type UiShow,
+  type UiSlot,
+  type UiTone,
+  uiTree,
+} from "./client/ui.js"

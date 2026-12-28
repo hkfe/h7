@@ -9,6 +9,7 @@ pub mod actor;
 pub mod approval;
 pub mod approve;
 pub mod budgets;
+pub mod calls;
 pub mod children;
 pub mod codes;
 pub mod derive;

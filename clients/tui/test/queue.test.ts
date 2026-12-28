@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { MockClient as Client } from "../mock/client"
 import { char, key } from "../src/input/key"
-import type { ClientMessage } from "../src/protocol"
+import type { ClientMessage } from "../src/model"
 import { App, GUARD_MS } from "../src/state/app"
 import { frameText, screen } from "../src/ui/screen"
 import { hasText, press, type, waitFor, type World, world } from "./helpers"
