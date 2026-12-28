@@ -13,7 +13,7 @@ import { Link, type ServerLink } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
-import { DraftsOnDisk } from "../src/state/drafts"
+import { DraftsOnDisk, nameOf } from "../src/state/drafts"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
@@ -34,6 +34,8 @@ class Disk {
     keepDraft: async (name, text) => {
       await Bun.sleep(1)
       this.writes++
+      // As the core (src-tauri/src/drafts.rs): it becomes a file's name.
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(name)) throw new Error("no name for a draft")
       if (this.full) throw new Error("no space left")
       if (text === null) this.files.delete(name)
       else this.files.set(name, text)
@@ -102,7 +104,7 @@ test("the next window has each draft where it was, with its pictures, and one th
     first.app.composer.type(`[Image #1] ${name}`, [RED])
   }
   await first.app.composer.flush()
-  expect(disk.texts).toEqual({ _home: "for a new thread", [ids.a!]: "[Image #1] a", [ids.b!]: "[Image #1] b", [ids.d!]: "[Image #1] d" })
+  expect(disk.texts).toEqual({ _home: "for a new thread", 1: "[Image #1] a", 2: "[Image #1] b", 3: "[Image #1] d" })
   await first.app.composer.enter()
   await first.open(ids.b!)
   first.app.composer.type("")
@@ -232,4 +234,15 @@ test("nothing on disk is touched before it was read", async () => {
   drafts.keep([])
   await drafts.flush()
   expect(disk.files.size).toBe(1)
+})
+
+test("a draft's name is one the core takes, on both links", () => {
+  const named = (session_id?: string, up?: string) => nameOf({ draft: { text: "", chips: [] }, session_id, up, label: "" })
+  expect(named()).toBe("_home")
+  expect(named("0b1c-2d_3")).toBe("0b1c-2d_3")
+  expect(named("h7://ann/box/thread/01a2bda1")).toBe("01a2bda1")
+  // Whatever an id has in it, it names no other folder and no other draft.
+  expect(named("h7://ann/box/thread/a.b")).toBe("a_2eb")
+  expect(named("../x")).toBe("_2e_2e_2fx")
+  expect(named("h7://ann/box/thread/01a2bda1", "u1")).toBe("_up-u1")
 })

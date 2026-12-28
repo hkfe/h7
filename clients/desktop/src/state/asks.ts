@@ -61,6 +61,16 @@ export interface Answering extends Sent {
   questions?: Questions
 }
 
+/** A question with choices of the server's that is not a thread's ask (H7 0.6 `tree.Prompt`): a plugin's install, for one. */
+export interface PromptPick extends Sent {
+  uiId: string
+  title: string
+  options: readonly { label: string }[]
+}
+
+/** An answer the core asks about again in a system dialog: a plugin installed, a rule kept beyond the thread. */
+const askedAgain = (label: string) => label === "install" || label.startsWith("always:")
+
 /** The server's question whether to trust a folder. */
 export interface TrustPick extends Sent {
   uiId: string
@@ -113,6 +123,8 @@ export class Asks {
   readonly watch = new Watch()
   /** The folders to trust or not, oldest first: the first shows, before the cards. */
   picks: readonly TrustPick[] = []
+  /** The server's other questions with choices, oldest first: the first shows after the folders, before the cards. */
+  prompts: readonly PromptPick[] = []
 
   private readonly answers = new Map<string, Answering>()
   private readonly keys = new WeakMap<Card, string>()
@@ -152,7 +164,7 @@ export class Asks {
   private look(): boolean {
     const { page, cards, viewing, switching } = this.session
     // No card shows on a subagent's page.
-    const front = viewing === undefined ? (this.picks[0]?.uiId ?? (switching ? undefined : cards[0])) : undefined
+    const front = viewing === undefined ? (this.picks[0]?.uiId ?? this.prompts[0]?.uiId ?? (switching ? undefined : cards[0])) : undefined
     const again = page !== this.page
     if (front === this.front && !again) return false
     this.front = front
@@ -343,14 +355,21 @@ export class Asks {
 
   // Folders to trust.
 
-  /** A piece of the `ui` channel: a question whether to trust a folder is kept, or goes once answered in any window. */
+  /** A piece of the `ui` channel: a question whether to trust a folder, or on H7 0.6 another of the server's, is kept, or goes once answered in any window. */
   ui(message: UiMessage) {
     const { ui_id, piece } = message
-    if (piece.kind === "answered") return this.unpick(piece.ui_id)
+    if (piece.kind === "answered") {
+      this.unprompt(piece.ui_id)
+      return this.unpick(piece.ui_id)
+    }
     if (piece.kind !== "pick") return
     const folder = trustedFolder(piece)
-    // Any other is not shown, nor one that took the id of this one.
-    if (folder === undefined) return this.unpick(ui_id)
+    if (folder === undefined) {
+      this.unpick(ui_id)
+      // A thread's prompts are its cards; any other is shown as it is, where the link answers it.
+      if (this.link.serverPrompts && message.session_id === undefined && piece.options.length > 0) this.prompt(ui_id, piece.title, piece.options)
+      return
+    }
     const { title, options } = piece
     if (this.picks.some((pick) => pick.uiId === ui_id && pick.title === title)) return
     // Asked twice about one folder, as when a thread opened while the server was asked, the latest will do.
@@ -387,6 +406,44 @@ export class Asks {
     )
   }
 
+  /** Answers `prompt` with option `value`; null closes it here, answering nothing. */
+  answerPrompt(prompt: PromptPick, value: number | null) {
+    const { uiId } = prompt
+    const now = this.prompts.find((p) => p.uiId === uiId)
+    if (now?.stage !== "open") return
+    if (!this.link.up) return this.putPrompt(uiId, { stage: "open", said: NO_LINK })
+    const label = value === null ? undefined : now.options[value]?.label
+    const asked = label !== undefined && askedAgain(label) && this.link.dialogs !== false
+    this.putPrompt(uiId, { stage: asked ? "dialog" : "sending", said: undefined })
+    this.link.request({ type: "ui.reply", ui_id: uiId, value }).then(
+      () => this.unprompt(uiId),
+      (error: Error) => {
+        const said = refusal(error)
+        if (said.kind === "gone") this.unprompt(uiId)
+        else this.putPrompt(uiId, { stage: "open", said })
+      },
+    )
+  }
+
+  private prompt(uiId: string, title: string, options: readonly { label: string }[]) {
+    if (this.prompts.some((p) => p.uiId === uiId && p.title === title)) return
+    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options: options.map(({ label }) => ({ label })), stage: "open" }]
+    this.look()
+    this.watch.changed()
+  }
+
+  private unprompt(uiId: string) {
+    if (!this.prompts.some((p) => p.uiId === uiId)) return
+    this.prompts = this.prompts.filter((p) => p.uiId !== uiId)
+    this.look()
+    this.watch.changed()
+  }
+
+  private putPrompt(uiId: string, sent: Sent) {
+    this.prompts = this.prompts.map((p) => (p.uiId === uiId ? { ...p, ...sent } : p))
+    this.watch.changed()
+  }
+
   private unpick(uiId: string) {
     if (!this.picks.some((pick) => pick.uiId === uiId)) return
     this.picks = this.picks.filter((pick) => pick.uiId !== uiId)
@@ -407,6 +464,7 @@ export class Asks {
   /** The connection dropped: the next one has none of its picks. Answers to cards are refused one by one. */
   lost() {
     this.picks = []
+    this.prompts = []
     this.look()
     this.watch.changed()
   }

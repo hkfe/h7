@@ -5,38 +5,42 @@
 // whose rules these are).
 
 import {
-  type AnswerResult,
-  answerPrompt,
-  Catalog,
   type Changes,
-  type ClientWarning,
-  H7Error,
   type H7Client,
   type LinkStatus,
   type LogSub,
   PROTOWIRE_VERSION,
   type ReplicaNode,
-  serverText,
   type TreeSub,
 } from "@h7/client"
 
-import type { Command, Event, SessionInfo, SessionResult, Source } from "../../protocol"
+import type { Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../client"
 import { ServerError } from "../client"
 import type { ServerLink } from "../link"
+import { PageCatalog } from "./catalog"
+import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
-import { agentInfo, type Known, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import type { Host } from "./host"
+import { agentInfo, type Known, sessionInfo, threadOf, toRecord } from "./model"
+import { Prompts } from "./prompts"
+import { Sends } from "./sends"
+import { READ_ONLY } from "../read_only"
 import type { CatalogPick, Decoders, Ports } from "./types"
 
-/** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**"]
+/**
+ * Where the window's nodes live (tree.toml), as the TUI follows them:
+ * `limits/**` has the limits keeper's notices, `svc/*/prompt/*` what a
+ * service asks the person (a plugin's install), `server/**` the server's own
+ * node, and `svc/notices/**` the notices that can be cleared.
+ */
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"]
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
  */
 export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
-export const WAITING_UI = "h7:waiting"
 const TYPING_MS = 2_000
 /**
  * How long a request that was on its way when the connection dropped waits
@@ -45,9 +49,6 @@ const TYPING_MS = 2_000
  * or crashed) is never answered, so it fails here instead of hanging.
  */
 export const ANSWER_AFTER_BACK_MS = 15_000
-
-/** `/model`: no server command, the page's; typed, it opens the model list as the button does. */
-const MODEL_COMMAND: Command = { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true }
 
 /**
  * Requests that only inform the server: nothing in 0.6.0 needs them yet.
@@ -82,18 +83,12 @@ export interface SdkServerOptions {
   answerAfterBackMs?: number
 }
 
-/** A catalog command's source as the page's `/` menu tells them apart: H7's own run on the server. */
-function sourceOf(source: string): Source {
-  if (source === "builtin") return "h7"
-  if (source === "skill" || source.startsWith("skill:")) return "skill"
-  if (source === "plugin" || source.startsWith("plugin:")) return "plugin"
-  return "claude"
-}
-
 export class SdkServer implements ServerLink {
   readonly caps: string[] = [...CAPS]
   /** The core asks in a system dialog before what lasts (src-tauri/src/wire/lasting.rs), as on 0.5. */
   readonly dialogs = true
+  /** The server's prompts that are not a thread's ask are drawn as they are. */
+  readonly serverPrompts = true
   /** This window's id: views mount in window 0. */
   readonly conn = 0
   /** ProtoWire's version: the app shows it with the server's. */
@@ -103,7 +98,7 @@ export class SdkServer implements ServerLink {
   private readonly trees: TreeSub[]
   private readonly catalogTree: TreeSub
   /** The server's lists (models, options, commands, settings) and the threads' selections. */
-  readonly catalog: Catalog
+  readonly catalog: PageCatalog
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
@@ -120,28 +115,22 @@ export class SdkServer implements ServerLink {
   private readonly closedAt = new Map<string, number>()
   /** Subscriptions whose refusal was told once already. */
   private readonly treeFailed = new Set<string>()
-  /** The catalog warnings shown, by notice id: each once. */
-  private readonly catalogWarnings = new Set<string>()
   private readonly openTimeoutMs: number
   private readonly answerAfterBackMs: number
   private readonly revs = new Map<string, number>()
-  private readonly prompts = new Set<string>()
-  private readonly notices = new Set<string>()
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
   private status: LinkStatus = "up"
   private wasDown = false
   /** This window asked `server.stop`: the next loss is a stop. */
   private stopping = false
-  /** The waiting count last shown; 0 when none is. */
-  private waitingShown = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
   /** Each thread's folder, which its Thread node does not carry: from threads this window made, else read once from the thread's first entry. */
   private readonly folders = new Map<string, string>()
   private readonly asked = new Set<string>()
-  /** Sends whose user row has not come back yet, oldest first, by thread: the row takes the send's id, so the page drops its dimmed copy. */
-  private readonly sent = new Map<string, { text: string; sendId: string }[]>()
+  private readonly prompts: Prompts
+  private readonly sends: Sends
   /** Requests on their way: a loss gives each a deadline once the connection is back. */
   private readonly pending = new Set<{ fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
 
@@ -154,20 +143,23 @@ export class SdkServer implements ServerLink {
     this.openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS
     this.answerAfterBackMs = options.answerAfterBackMs ?? ANSWER_AFTER_BACK_MS
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
+    const host = this.host()
+    this.prompts = new Prompts(host)
+    this.sends = new Sends(host)
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
-    this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.catalog = new PageCatalog(this.catalogTree.replica, this.catalogTree.warnings)
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
     }
     // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
-    this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
+    this.stops.push(this.catalogTree.warnings.connect((w) => this.prompts.catalogWarned(w)))
     // A thread's mode is its catalog selection: the thread's record changes with it.
     this.stops.push(this.catalogTree.replica.changed.connect((c) => this.selectionChanged(c)))
-    this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
+    this.stops.push(client.waiting.connect((n) => this.prompts.waitingChanged(n)))
     this.stops.push(
       ports.onDelta((d) => {
         const event: Event =
@@ -189,8 +181,9 @@ export class SdkServer implements ServerLink {
   }
 
   /** catalog.select: a pick from the catalog's lists for `thread`. */
-  select(thread: string, pick: CatalogPick): Promise<void> {
-    return this.ports.select({ thread, ...pick })
+  async select(thread: string, pick: CatalogPick): Promise<void> {
+    if (this.ports.stored?.has(thread)) throw new ServerError("unavailable", READ_ONLY)
+    return this.ports.select({ thread, ...this.catalog.named(thread, pick) })
   }
 
   /** catalog.set: a setting's value. */
@@ -267,6 +260,11 @@ export class SdkServer implements ServerLink {
 
   private async handle(r: Request, attached?: Attached): Promise<unknown> {
     const p = this.ports
+    // Nothing is asked of a chat made outside H7 but to be read.
+    if ("session_id" in r && r.session_id !== undefined && p.stored?.has(r.session_id)) {
+      if (r.type === "session.detach" || r.type === "session.close") return {}
+      if (r.type.startsWith("session.") && r.type !== "session.open") throw new ServerError("unavailable", READ_ONLY)
+    }
     switch (r.type) {
       case "chats.list":
         return { chats: await p.listChats(r.cwd, r.scope) }
@@ -281,7 +279,7 @@ export class SdkServer implements ServerLink {
         return {}
       }
       case "session.send":
-        return this.send(r)
+        return this.sends.send(r)
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
@@ -311,12 +309,12 @@ export class SdkServer implements ServerLink {
       case "sessions.list":
         return { sessions: this.sessions() }
       case "commands.list":
-        return { commands: this.commands(r.session_id) }
+        return { commands: commandsOf(this.catalog, r.session_id) }
       case "command.run":
         return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
       case "ui.reply": {
         if (r.value === null) return {}
-        return this.replyPrompt(r.ui_id, r.value)
+        return this.prompts.reply(r.ui_id, r.value)
       }
       case "server.stop":
         this.stopping = true
@@ -341,30 +339,6 @@ export class SdkServer implements ServerLink {
         if (INFORMS.has(r.type)) return {}
         throw new ServerError("unavailable", `${r.type} is not in H7 0.6.0`)
     }
-  }
-
-  /**
-   * The catalog's commands, in its order, as the `/` menu lists them. One
-   * entry of each name runs (the others are shadowed): a built-in, which
-   * the server runs (commands.run takes it first), else the first listed.
-   */
-  private commands(thread: string | undefined): Command[] {
-    const listed = this.catalog.commands(thread ? { where: thread } : {})
-    const winner = new Map<string, (typeof listed)[number]>()
-    for (const c of listed) {
-      const had = winner.get(c.name)
-      if (!had || (c.source === "builtin" && had.source !== "builtin")) winner.set(c.name, c)
-    }
-    const out: Command[] = listed.map((c) => ({
-      name: c.name,
-      description: c.description,
-      source: sourceOf(c.source),
-      ...(c.argsHint ? { detail: c.argsHint } : {}),
-      runs: winner.get(c.name) === c,
-    }))
-    // The page's own: it opens the catalog's model list, as the button does (src/state/sends.ts).
-    if (!winner.has(MODEL_COMMAND.name)) out.push({ ...MODEL_COMMAND })
-    return out
   }
 
   /** What a thread's node does not say: its folder (asked for once when not known) and its mode. */
@@ -417,32 +391,6 @@ export class SdkServer implements ServerLink {
     for (const thread of threads) this.threadChanged(thread)
   }
 
-  /** Sends a message. Its id waits for its user row; a send that failed has none coming, so a later one with the same words must not get its id. */
-  private async send(r: Extract<Request, { type: "session.send" }>): Promise<Results["session.send"]> {
-    const { session_id: thread, text, send_id: sendId } = r
-    const mine = sendId ? { text, sendId } : undefined
-    if (mine) this.sent.set(thread, [...(this.sent.get(thread) ?? []), mine])
-    try {
-      return await this.ports.send({ thread, text, attachments: r.attachments ?? [], ...(sendId ? { sendId } : {}), ...(r.steer ? { steer: true } : {}) })
-    } catch (e) {
-      const left = (this.sent.get(thread) ?? []).filter((s) => s !== mine)
-      if (left.length > 0) this.sent.set(thread, left)
-      else this.sent.delete(thread)
-      throw e
-    }
-  }
-
-  /** A user row of a send of this window's carries the send's id: the page then drops its dimmed copy. */
-  private stamp(thread: string, event: Event): Event {
-    if (event.kind !== "user" || event.send_id !== undefined) return event
-    const sends = this.sent.get(thread)
-    const at = sends?.findIndex((s) => s.text === event.text) ?? -1
-    if (!sends || at < 0) return event
-    const [{ sendId }] = sends.splice(at, 1) as [{ text: string; sendId: string }]
-    if (sends.length === 0) this.sent.delete(thread)
-    return { ...event, send_id: sendId }
-  }
-
   /** The thread this window shows: the one whose open answered last. */
   private focus(): string | undefined {
     return this.shown
@@ -455,11 +403,21 @@ export class SdkServer implements ServerLink {
     if (this.shown === thread) this.shown = undefined
   }
 
+  /** A chat made outside H7, to be read: no log is followed, and the window is on no thread. */
+  private async openStored(id: string, stored: NonNullable<Ports["stored"]>, attached?: Attached): Promise<SessionResult> {
+    const res: SessionResult = { ...(await stored.open(id)), more: false, seq: 0 }
+    for (const thread of [...this.open.keys()]) if (this.open.get(thread)?.answered) this.drop(thread, `the open of ${thread} was replaced`)
+    attached?.(res)
+    return res
+  }
+
   /**
    * `full` is not needed: every answer carries the whole transcript, as
    * the log comes again from #1 on each open.
    */
   private async openSession(r: Extract<Request, { type: "session.open" }>, attached?: Attached): Promise<SessionResult> {
+    const { stored } = this.ports
+    if (r.chat_id && !r.session_id && stored?.has(r.chat_id)) return this.openStored(r.chat_id, stored, attached)
     const start = this.closes
     const { thread } = await this.ports.open({
       cwd: r.cwd,
@@ -551,7 +509,7 @@ export class SdkServer implements ServerLink {
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = this.decoders.decode(toRecord(thread, e))
-        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.stamp(thread, event) })
+        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.sends.stamp(thread, event) })
         else transcript.push(...events)
       }
       if (b.live) {
@@ -568,39 +526,17 @@ export class SdkServer implements ServerLink {
     return entry.join(attached)
   }
 
-  /**
-   * Answers a prompt this window drew; the first answer wins (spec 9.3) and
-   * the server decides. The words are the server's: a lost answer or an error
-   * shows them once, in this window whatever thread it shows, as the answer
-   * was this window's. A prompt that is no longer open, or whose node or
-   * choice is gone, closes with no words, as the server sent none.
-   */
-  private async replyPrompt(address: string, value: number): Promise<object> {
-    const replica = this.trees.find((t) => t.replica.node(address))?.replica
-    const choices = replica?.node(address)?.props.get("choices")
-    const answer = Array.isArray(choices) ? choices[value] : undefined
-    let out: AnswerResult = { kind: "not_open", status: "" }
-    if (replica && typeof answer === "string") {
-      try {
-        out = await answerPrompt(this.client, replica, address, answer)
-      } catch (e) {
-        if (!(e instanceof H7Error)) throw e
-        this.say(address, serverText(e), "error")
-        return {}
-      }
+  /** The link as its parts see it. */
+  private host(): Host {
+    return {
+      client: this.client,
+      ports: this.ports,
+      node: (address) => this.node(address),
+      replicaOf: (address) => this.trees.find((t) => t.replica.node(address))?.replica,
+      ofType: (type) => this.ofType(type),
+      event: (thread, event) => this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event }),
+      ui: (message) => this.ui(message),
     }
-    if (out.kind === "answered") return {}
-    if (out.kind === "lost") this.say(address, serverText(out), "warn")
-    // Lost or no longer open: the prompt is closed for every client.
-    this.prompts.delete(address)
-    const thread = threadOf(address)
-    this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
-    return {}
-  }
-
-  /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
-  private say(ui_id: string, text: string, level: "warn" | "error"): void {
-    if (text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level } })
   }
 
   private get threadTree(): TreeSub {
@@ -614,21 +550,6 @@ export class SdkServer implements ServerLink {
     this.treeFailed.add(pattern)
     const ui_id = `h7:tree:${pattern}`
     this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `cannot follow ${pattern}: ${e.message} [${e.code}]`, level: "warn" } })
-  }
-
-  /**
-   * Something in the catalog this client does not know (design section 4):
-   * an Option kind, a choice, a node type the schema this client was built
-   * with does not have (a newer server), or an entry it cannot read. A
-   * notice, once per warning for the window's life.
-   */
-  private catalogWarned(w: ClientWarning): void {
-    const ui_id = `h7:catalog:${w.kind}:${w.address ?? ""}:${w.detail}`
-    // A full resync raises the same warnings again: the window still shows each once.
-    if (this.catalogWarnings.has(ui_id)) return
-    this.catalogWarnings.add(ui_id)
-    const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : w.kind === "unknown_node" ? "a node type" : "an entry"
-    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the server sent ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
   }
 
   private session(thread: string): SessionInfo {
@@ -671,13 +592,12 @@ export class SdkServer implements ServerLink {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address), this.known(address)))
-      } else if (node.type === "Prompt") this.promptChanged(node)
-      else if (node.type === "Notice") this.noticeChanged(node)
+      } else if (node.type === "Prompt") this.prompts.promptChanged(node)
+      else if (node.type === "Notice") this.prompts.noticeChanged(node)
     }
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
-      if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
-      this.notices.delete(address)
+      this.prompts.removed(address)
     }
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
@@ -687,46 +607,6 @@ export class SdkServer implements ServerLink {
         ...(c.full ? { full: true } : {}),
       }
       for (const fn of this.sessionsFns) fn(msg)
-    }
-  }
-
-  /**
-   * A prompt shows once, when it is open and has its choices: the App
-   * takes a second pick with the same ui_id as a replay, so a pick shown
-   * before its choices came would stay empty.
-   */
-  private promptChanged(node: ReplicaNode): void {
-    const piece = promptPiece(node)
-    const thread = threadOf(node.address)
-    if (piece) {
-      if (this.prompts.has(node.address) || piece.options.length === 0) return
-      this.prompts.add(node.address)
-      this.ui({ type: "ui", ui_id: node.address, piece, ...(thread ? { session_id: thread } : {}) })
-    } else if (this.prompts.delete(node.address)) {
-      this.ui({ type: "ui", ui_id: node.address, piece: { kind: "answered", ui_id: node.address }, ...(thread ? { session_id: thread } : {}) })
-    }
-  }
-
-  /** A notice shows once, on the first change that has its message: the App keeps notices in the transcript. */
-  private noticeChanged(node: ReplicaNode): void {
-    if (this.notices.has(node.address) || !node.props.get("message")) return
-    this.notices.add(node.address)
-    const thread = threadOf(node.address)
-    this.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node), ...(thread ? { session_id: thread } : {}) })
-  }
-
-  /**
-   * Spec 10.1 "3 waiting". The App adds each notice to the transcript, so
-   * a notice goes only when the count rises past the one shown (never on a
-   * fall), and an `answered` piece closes it at 0.
-   */
-  private waitingChanged(n: number): void {
-    if (n > this.waitingShown) {
-      this.waitingShown = n
-      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "notice", text: `${n} waiting (a rate limit or a busy server; nothing was refused)`, level: "info" } })
-    } else if (n === 0 && this.waitingShown > 0) {
-      this.waitingShown = 0
-      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "answered", ui_id: WAITING_UI } })
     }
   }
 

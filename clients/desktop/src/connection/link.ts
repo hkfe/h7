@@ -74,6 +74,8 @@ export interface ServerLink {
   close(): void
   /** False when the core shows no system dialog before a lasting answer on this link; both the 0.5 and the 0.6 link do. */
   readonly dialogs?: boolean
+  /** H7 0.6: the server's questions with choices that are not a thread's (`tree.Prompt`) are drawn and answered on this link. */
+  readonly serverPrompts?: boolean
   /** H7 0.6: the server's lists (models and their options, commands, settings) and each thread's selection. */
   readonly catalog?: Catalog
   /** H7 0.6: a thread's provider, model or model options picked (`catalog.select`). */

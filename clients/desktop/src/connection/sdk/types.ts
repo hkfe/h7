@@ -4,6 +4,7 @@
 // are the only files that name the thread, commands, node and plugin
 // services; tests give fakes.
 
+import type { Stored } from "./stored"
 import type {
   ApproveScope,
   Attachment,
@@ -44,6 +45,8 @@ export interface Ports {
   /** A thread's folder, from its first entry (thread.created); none when it cannot be read, or for a subagent's thread. */
   folder?(thread: string): Promise<string | undefined>
   open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  /** The chats Claude Code stored outside H7, as `listChats` named them last. */
+  stored?: Pick<Stored, "has" | "open">
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
   send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<SendResult | Record<string, never>>
