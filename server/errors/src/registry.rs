@@ -1267,6 +1267,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "A helper call (titles, summaries) did not get a slot within [limits] helper_timeout_s.",
     },
     ErrorSpec {
+        code: Code::new("h7/limited"),
+        title: "The backend's plan limit is hit",
+        next: "wait until the limit resets, then try again",
+        doc: "The backend's last usage report said its plan limit is hit, so a helper call was refused before any CLI ran. It runs again once the reset time named in the report passes (five hours after the report when none was named).",
+    },
+    ErrorSpec {
         code: Code::new("h7/helper_failed"),
         title: "A helper call gave no answer",
         next: "read the cause; check that the backend's CLI works (h7 doctor), then try again",

@@ -3,7 +3,8 @@
 //! Helper completions (`backends.complete`, Plan 9 Decision 12) as the
 //! binary wires them: the node's helper queue, the backends that answer,
 //! the defaults, the error codes, and the tokens charged to the caller's
-//! grant, which `usage.budget` then reports. A fake asker answers: no test
+//! grant, which `usage.budget` then reports, and the `h7/limited` refusal
+//! while the backend's plan limit is hit. A fake asker answers: no test
 //! starts a CLI.
 
 use std::collections::BTreeMap;
@@ -12,12 +13,17 @@ use std::time::Duration;
 
 use h7_backend_runtime::BoxFuture;
 use h7_backend_runtime::helper::{HelperAnswer, HelperAsk, HelperError, HelperUsage};
-use h7_server_06::systems::helpers::{Asker, DEFAULT_MAX_TOKENS, QueuedHelper};
+use h7_kernel::Address;
+use h7_server_06::systems::helpers::{Asker, DEFAULT_MAX_TOKENS, PlanLimits, QueuedHelper};
 use h7_server_06::systems::services::GrantTokens;
 use h7_services_api::pb::backends as b;
+use h7_services_api::pb::thread as t;
 use h7_services_api::pb::usage as u;
+use h7_services_host::follow::Follower;
 use h7_services_host::testing::{TestEnv, unary};
-use h7_services_host::{CallCtx, Hosted};
+use h7_services_host::{CallCtx, Hosted, now_ms};
+use h7_store::log::NewEntry;
+use h7_store::store::Store;
 use h7_svc_backends::{Backends, StaticCatalog};
 use h7_threads::budgets::LogBudgets;
 use h7_threads::limits::HelperQueue;
@@ -88,6 +94,8 @@ fn catalog() -> Arc<StaticCatalog> {
 }
 
 struct World {
+    store: Arc<Store>,
+    limits: Arc<PlanLimits>,
     queue: Arc<HelperQueue>,
     backends: Backends,
     usage: h7_svc_usage::Usage,
@@ -101,11 +109,16 @@ fn world(asker: Arc<FakeAsker>, queue: HelperQueue) -> World {
     let queue = Arc::new(queue);
     let mut askers: BTreeMap<String, Arc<dyn Asker>> = BTreeMap::new();
     askers.insert("claude".into(), asker);
-    let helper = QueuedHelper::new(queue.clone(), askers, budgets.clone());
+    let store = env.store();
+    let limits = PlanLimits::new(store.clone());
+    let helper =
+        QueuedHelper::new(queue.clone(), askers, budgets.clone()).with_plan_limits(limits.clone());
     let backends = Backends::new(catalog(), Some(Arc::new(helper)));
-    let usage = h7_svc_usage::Usage::new(env.store(), Arc::new(GrantTokens(budgets)));
+    let usage = h7_svc_usage::Usage::new(store.clone(), Arc::new(GrantTokens(budgets)));
     let ctx = env.i1(&["backends:complete", "usage:read"]);
     World {
+        store,
+        limits,
         queue,
         backends,
         usage,
@@ -218,4 +231,110 @@ async fn a_call_that_gets_no_slot_in_time_is_helper_timeout() {
         "nothing ran, nothing is charged"
     );
     first.abort();
+}
+
+fn limits_event(limited: bool, resets_at_ms: Option<u64>) -> t::LimitsEvent {
+    t::LimitsEvent {
+        session: Some(1.0),
+        weekly: None,
+        resets_at_ms,
+        limited,
+    }
+}
+
+/// Appends to `thread` and lets a plan-limits follower read it.
+async fn report(w: &World, thread: &Address, entries: Vec<(&str, Vec<u8>)>) {
+    for (kind, payload) in entries {
+        w.store
+            .logs()
+            .append(thread, NewEntry::new(thread.clone(), kind, payload))
+            .await
+            .unwrap();
+    }
+    let node = Address::new("you", "laptop").unwrap();
+    let follower = Follower::new(node, w.store.clone(), w.limits.clone());
+    follower.appended(thread);
+    follower.step().await.unwrap();
+}
+
+fn created(backend: &str) -> Vec<u8> {
+    t::CreatedEvent {
+        backend: backend.into(),
+        cwd: "/p".into(),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_while_the_plan_limit_is_hit_is_limited_and_runs_nothing() {
+    let asker = fake_asker(Says::Answer("ok", used(0, 0)));
+    let w = world(asker.clone(), queue());
+    let thread: Address = "h7://you/laptop/thread/1".parse().unwrap();
+    let later = now_ms() + 3_600_000;
+    report(
+        &w,
+        &thread,
+        vec![
+            ("thread.created", created("claude")),
+            (
+                "thread.limits",
+                limits_event(true, Some(later)).encode_to_vec(),
+            ),
+        ],
+    )
+    .await;
+    let err = complete(&w, &ask(None, None)).await.unwrap_err();
+    assert_eq!(err.code, "h7/limited");
+    assert!(asker.asked.lock().unwrap().is_empty(), "no CLI ran");
+    // The next report lifts it.
+    report(
+        &w,
+        &thread,
+        vec![("thread.limits", limits_event(false, None).encode_to_vec())],
+    )
+    .await;
+    complete(&w, &ask(None, None)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_backends_limit_does_not_stop_claudes_helper() {
+    let w = world(fake_asker(Says::Answer("ok", used(0, 0))), queue());
+    let thread: Address = "h7://you/laptop/thread/2".parse().unwrap();
+    report(
+        &w,
+        &thread,
+        vec![
+            ("thread.created", created("codex")),
+            ("thread.limits", limits_event(true, None).encode_to_vec()),
+        ],
+    )
+    .await;
+    assert!(w.limits.limited_until("codex", now_ms()).is_some());
+    complete(&w, &ask(None, None)).await.unwrap();
+}
+
+#[test]
+fn a_hit_limit_holds_until_its_reset_or_five_hours_after_the_report() {
+    let env = TestEnv::new();
+    let limits = PlanLimits::new(env.store());
+    let hour = 3_600_000;
+    limits.seen("claude", &limits_event(true, Some(10 * hour)), hour);
+    assert_eq!(limits.limited_until("claude", 2 * hour), Some(10 * hour));
+    assert_eq!(
+        limits.limited_until("claude", 10 * hour),
+        None,
+        "reset passed"
+    );
+    limits.seen("claude", &limits_event(true, None), 20 * hour);
+    assert_eq!(limits.limited_until("claude", 24 * hour), Some(25 * hour));
+    assert_eq!(limits.limited_until("claude", 25 * hour), None);
+    // An older report never replaces a newer one.
+    limits.seen("claude", &limits_event(false, None), 19 * hour);
+    assert_eq!(limits.limited_until("claude", 24 * hour), Some(25 * hour));
+    assert_eq!(
+        limits.limited_until("codex", 0),
+        None,
+        "no report, no limit"
+    );
 }
