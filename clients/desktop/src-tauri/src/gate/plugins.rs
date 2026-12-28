@@ -18,7 +18,7 @@ use crate::dialogs::Question;
 
 /// H7's own plugins, as in `plugins/registry.toml` and the page's
 /// `state/plugins.ts`.
-const H7S: [&str; 21] = [
+const H7S: [&str; 22] = [
     "agents",
     "approvals",
     "autotitle",
@@ -35,6 +35,7 @@ const H7S: [&str; 21] = [
     "notifications",
     "saver",
     "status",
+    "telemetry",
     "themes",
     "thinking",
     "usage",
