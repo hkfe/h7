@@ -70,6 +70,8 @@ pub struct PluginsSystem {
     /// Plan 11a's Config has no `[plugins]` table yet: no dev folders (owner question 12).
     dev: Vec<PathBuf>,
     plugin_agents: u32,
+    /// The default plugins installed at start (`Booted::default_plugins`).
+    defaults: &'static [crate::defaults::Embedded],
     /// Fault books, shared by `PluginNotices` and the host.
     books: Books,
     /// Set by `wrap_notices`; attached to the kernel in `start`.
@@ -88,6 +90,7 @@ impl PluginsSystem {
             home: booted.home.clone(),
             dev: Vec::new(),
             plugin_agents: booted.config.limits().plugin_agents,
+            defaults: booted.default_plugins,
             books: Books::default(),
             notices: OnceLock::new(),
             subs,
@@ -158,10 +161,10 @@ impl PluginsSystem {
         // folder. Never fatal: a failure leaves the plugins as they were.
         let home = self.home.clone();
         let h7v = crate::plugin_cmd::this_h7();
-        let installed = tokio::task::spawn_blocking(move || {
-            crate::defaults::install(&home, crate::defaults::EMBEDDED, &h7v)
-        })
-        .await;
+        let defaults = self.defaults;
+        let installed =
+            tokio::task::spawn_blocking(move || crate::defaults::install(&home, defaults, &h7v))
+                .await;
         match installed {
             Ok(Ok(done)) => crate::defaults::log(&done),
             Ok(Err(e)) => tracing::warn!(error = %e, "the default plugins were not installed"),
