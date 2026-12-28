@@ -23,7 +23,11 @@ use error::ServerError;
 /// Runs one command. A command that serves blocks until the server stops.
 pub fn run(cmd: Command) -> Result<(), ServerError> {
     match cmd {
-        Command::Serve { home, listen } => serve::serve(home, listen),
+        Command::Serve {
+            home,
+            listen,
+            public,
+        } => serve::serve(home, listen, public),
         Command::Help => {
             println!("{}", args::USAGE);
             Ok(())
