@@ -25,16 +25,20 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
 /// official-tier plugins manage plugins, and tiers are parked (G7: still
 /// so in 0.6.0); `logs:read` (all of server.log) and `server:stop`
-/// (`h7 stop`) are only for the owner's own window; and `thread:approve`:
-/// a plugin may act on a thread (G4: send, rename, pin, fork, set the
-/// model, mode and effort, swap the backend) but never answer the
-/// person's approval asks, or one that sends to a thread could approve
-/// what it asked for.
+/// (`h7 stop`) are only for the owner's own window. Of the thread tools a
+/// plugin gets only what G4 approved: send and steer (`thread:send`),
+/// interrupt, model, mode, effort and backend (`thread:control`), rename
+/// and pin (`thread:edit`) and fork (`thread:fork`). Never
+/// `thread:approve` (one that sends to a thread could approve what it
+/// asked for), `thread:init`, `thread:spawn` or `thread:close`.
 pub const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
     "server:stop",
     "thread:approve",
+    "thread:init",
+    "thread:spawn",
+    "thread:close",
 ];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
