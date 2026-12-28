@@ -21,6 +21,9 @@ cargo). Item ids, sorted:
 - ``option-kind:<value>``: every value of an enum named ``OptionKind``,
   once the schema declares one. How to draw an unknown kind is up to each
   client, so each client says which kinds it draws.
+- ``panel:<value>``: every value of an enum named ``PanelElementKind``
+  (spec 9.6): each plugin panel element kind needs a renderer in every
+  client, so the ledger tracks element kinds, not plugins.
 
 Files without ``[service]`` hold only shared errors and add nothing. Two
 files with the same service key are an error.
@@ -152,6 +155,12 @@ def build_ledger(root: Path) -> list[Item]:
             for value in _section(option_kind, "values"):
                 found.append(
                     Item(f"option-kind:{value}", "option-kind", f"Option kind {value}.")
+                )
+        panel_kind = _section(data, "enums").get("PanelElementKind")
+        if isinstance(panel_kind, dict):
+            for value in _section(panel_kind, "values"):
+                found.append(
+                    Item(f"panel:{value}", "panel", f"Panel element kind {value}.")
                 )
         for item in found:
             items.setdefault(item.id, item)
