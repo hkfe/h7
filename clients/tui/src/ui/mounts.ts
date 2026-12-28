@@ -10,6 +10,11 @@
 //  toast       a box over the composer for a few seconds.
 //  decoration  rows under transcript entry `at` of thread `target`.
 //  card        a box in the thread after entry `at` (0: at the end).
+//
+// A sidebar, toast, card or decoration mount with an input takes the keys
+// once picked from the alt+l list (`App.inlineMount`): its focus is lit,
+// what the last event came to and the keys show under it, esc gives the
+// keys back.
 
 import type { MountView, UiNodeView } from "@h7/client"
 import type { App } from "../state/app"
@@ -24,14 +29,40 @@ const T2: Style = { fg: "t2" }
 const T3: Style = { fg: "t3" }
 const TITLE: Style = { fg: "t0b", bold: true }
 
-/** What `drawUi` needs for `mount`: the focus, drafts and rows of `focus`, and the form's Options from the catalog. */
-export function lookOf(app: App, mount: MountView, focus?: MountFocus): UiLook {
+/**
+ * What `drawUi` needs for `mount`: the focus, drafts, rows and scrolls of
+ * `focus`, the form's Options from the catalog, and how high a scroll
+ * node is here. A mount outside a screen that has the keys brings its own
+ * focus.
+ */
+export function lookOf(app: App, mount: MountView, focus?: MountFocus, scrollRows?: number): UiLook {
+  const f = focus ?? (app.inlineMount === mount.address ? app.mountFocus(mount.address) : undefined)
+  f?.adopt(mount)
   return {
     mount,
-    ...(focus?.focus !== undefined ? { focus: focus.focus } : {}),
-    ...(focus ? { draft: (p: string) => focus.draft(p), row: (p: string) => focus.row(p) } : {}),
+    ...(f?.focus !== undefined ? { focus: f.focus } : {}),
+    ...(f
+      ? {
+          draft: (p: string) => f.draft(p),
+          row: (p: string) => f.row(p),
+          scrollTop: (p: string) => f.scrolls.get(p),
+          scrolled: (p: string, top: number) => void f.scrolls.set(p, top),
+          follow: f.follow,
+        }
+      : {}),
+    ...(scrollRows !== undefined ? { scrollRows } : {}),
     formOptions: (form: UiNodeView) => app.mountFormOptions(mount, form),
   }
+}
+
+/** Under a mount outside a screen while it has the keys: what the last event came to, and the keys. */
+function inlineHint(app: App, mount: MountView, w: number): Line[] {
+  if (app.inlineMount !== mount.address) return []
+  const focus = app.mountFocus(mount.address)
+  const enter = enterDoes(mount, focus.focus)
+  const keys: [string, string][] = [["tab", "move"], ...(enter ? [["enter", enter] as [string, string]] : []), ["esc", "back"]]
+  const note = focus.note
+  return [[], ...(note ? [clip([span(note.text, note.error ? { fg: "err" } : T2)], w)] : []), clip(keysLine(keys).slice(1), w)]
 }
 
 function keysLine(keys: [string, string][]): Line {
@@ -95,7 +126,7 @@ export function mountScreen(
   const r = cutTo(right, Math.max(0, Math.floor(columns / 3)))
   const t = cutTo(mount.title || mount.id, Math.max(1, columns - width(r) - 3))
   const top: Line[] = [fill([span(` ${t}`, TITLE)], columns - width(r) - 1).concat(span(r, T3)), [span("─".repeat(columns), { fg: "hair" })], []]
-  const drawn = drawUi(mount.root, Math.max(4, columns - 2), lookOf(app, mount, focus))
+  const drawn = drawUi(mount.root, Math.max(4, columns - 2), lookOf(app, mount, focus, Math.max(4, rows - hint.length - top.length - 2)))
   const body = drawn.lines.map((l) => [span(" "), ...l])
   if (body.length === 0) body.push([span(" Nothing to show yet.", T3)])
   const shown = Math.max(0, room - top.length)
@@ -124,7 +155,7 @@ export function sidebarRows(app: App, w: number, rows: number): Line[] {
   const out: Line[] = []
   for (const mount of app.uiMounts("sidebar")) {
     if (out.length >= rows) break
-    const inner = drawUi(mount.root, Math.max(1, w - 4), lookOf(app, mount)).lines
+    const inner = [...drawUi(mount.root, Math.max(1, w - 4), lookOf(app, mount, undefined, Math.max(4, Math.floor(rows / 3)))).lines, ...inlineHint(app, mount, Math.max(1, w - 4))]
     out.push(...box(inner.length > 0 ? inner : [[span("…", T3)]], w, { title: [span(mount.title || mount.id, { fg: "t1", bold: true })] }))
   }
   return out.slice(0, rows)
@@ -143,7 +174,8 @@ export function toastRows(app: App, w: number, now: number): Line[] {
   const out: Line[] = []
   for (const { mount, until } of app.toastsShown(now)) {
     app.animator.need(Math.max(0, until - now))
-    const inner = drawUi(mount.root, Math.max(1, w - 4), lookOf(app, mount)).lines.slice(0, 6)
+    const keys = inlineHint(app, mount, Math.max(1, w - 4))
+    const inner = [...drawUi(mount.root, Math.max(1, w - 4), lookOf(app, mount, undefined, 4)).lines.slice(0, 6), ...keys]
     out.push(...box(inner, w, { title: [span(mount.title || `plugin:${mount.pluginName}`, { fg: "t1", bold: true })] }))
   }
   return out
@@ -151,7 +183,7 @@ export function toastRows(app: App, w: number, now: number): Line[] {
 
 /** A card: its tree in a box with its title. */
 function cardLines(app: App, mount: MountView, columns: number): Line[] {
-  const inner = drawUi(mount.root, Math.max(1, columns - 4), lookOf(app, mount)).lines
+  const inner = [...drawUi(mount.root, Math.max(1, columns - 4), lookOf(app, mount)).lines, ...inlineHint(app, mount, Math.max(1, columns - 4))]
   if (inner.length === 0 && !mount.title) return []
   return box(inner, columns, { title: [span(mount.title || `plugin:${mount.pluginName}`, { fg: "t1", bold: true })] })
 }
@@ -178,7 +210,7 @@ export function threadMounts(app: App): { decor: Map<string, RowDecor>; custom: 
       const id = rowOf(mount.at)
       if (id === undefined) continue
       const d = decor.get(id) ?? { below: [], label: [] }
-      d.below.push((columns) => drawUi(mount.root, Math.max(1, columns - 2), lookOf(app, mount)).lines.map((l) => [span("  "), ...l]))
+      d.below.push((columns) => [...drawUi(mount.root, Math.max(1, columns - 2), lookOf(app, mount)).lines, ...inlineHint(app, mount, Math.max(1, columns - 2))].map((l) => [span("  "), ...l]))
       decor.set(id, d)
     } else if (mount.slot === "card") {
       const after = mount.at > 0 ? rowOf(mount.at) : undefined

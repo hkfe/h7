@@ -78,6 +78,21 @@ fn the_service_host_codes_are_builtin() {
     }
 }
 
+/// Plugin API v2's Net codes, which 0.5's Net request table still gets.
+#[test]
+fn the_plugin_net_codes_are_builtin() {
+    let reg = Registry::builtin();
+    for code in [
+        "h7/net_host_denied",
+        "h7/net_timeout",
+        "h7/net_too_large",
+        "h7/perm_denied",
+        "h7/json",
+    ] {
+        assert!(reg.by_text(code).is_some(), "{code}");
+    }
+}
+
 #[test]
 fn duplicates_across_parts_are_refused() {
     static ONE: &[ErrorSpec] = &[A];
