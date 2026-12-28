@@ -2472,6 +2472,16 @@ kind = "AccentKind"
 label = "string"
 words = "list<string>"
 
+[messages."h7.svc.plugins.ConsentNeededDetails".live]
+call = 2
+name = 1
+
+[messages."h7.svc.plugins.ConsentNeededDetails".retired]
+
+[messages."h7.svc.plugins.ConsentNeededDetails".types]
+call = "string"
+name = "string"
+
 [messages."h7.svc.plugins.InstallReply".live]
 version = 1
 
