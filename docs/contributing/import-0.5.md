@@ -11,6 +11,16 @@ and `settings.rs` (secrets.toml, plugin settings), `server/h7-server/src/plugins
 #1524 moves every 0.5 entry of the home into `<home>/backup-0.5-<secs>/` on
 the first 0.6 start. The importer reads only that folder and never changes it.
 
+Every 0.6 start then writes `<home>/home-0.6.toml`. A home with it (or with
+another entry only 0.6 writes: `store/`, `node.toml`, `imports/`,
+`clients.toml`) is a 0.6 home. If 0.5 runs in it again (a downgrade) and
+0.6 starts after, only the entries only 0.5 writes move into a new backup
+(`chats.json`, `server.lock`, the thread lists, `transcript-*.json`,
+`rules.json`, `trusted.json`, `consent.toml`, `scripts/`, `plugin-data/`,
+`tools/`, `server.log`; `boot::OLD_ONLY`), and the importer imports the
+threads 0.5 kept meanwhile. No 0.6 file moves: names both write
+(`config.toml`, `secrets.toml`, `logs/`, `crashes/`, `types/`) stay.
+
 ## 0.5 home layout
 
 | 0.5 file | What it holds |
@@ -73,7 +83,7 @@ for every backend record, `pb::thread::*Event` for `thread.rule_added` and
 | Claude chats with no 0.5 thread | not imported: the 0.6 history service lists them from Claude's own files |
 | `rules.json` | `<home>/threads/rules.json` (same `RulesFile` shape, checked with the 0.6 rules); written only when the 0.6 file is missing |
 | `config.toml [approvals] allow` | 0.6 `config.toml [approvals] allow` (strings only; `{rule, by = "install:..."}` entries dropped: plugin installs are not carried) |
-| `config.toml [plugins.<name>]` settings | 0.6 `config.toml [plugins.<name>]` (the plugin host reads it) |
+| `config.toml [plugins.<name>]` settings | `<home>/plugins/<name>/settings.toml`, the one place 0.6 keeps plugin settings (a value that file has already is kept). Every 0.6 start also moves a `[plugins.<name>]` table left in `config.toml` there once, with a comment in its place |
 | `config.toml` `claude`, `model`, `permission_mode`, `effort`, `[hooks]`, `[thinking]`, `[plugins.allowed]` | dropped: 0.6 picks these per thread from the catalog; plugin grants are given again at install |
 | `secrets.toml` (`[plugins.<name>]`) | dropped for now: 0.6 has no plugin secret store yet; kept in the backup, the report names the plugins |
 | `scripts/`, `lock.json`, `consent.toml`, `plugin-data/`, `trusted.json` | dropped: 0.5 Lua plugins do not run on the 0.6 plugin API; the report lists them to reinstall from the registry |
