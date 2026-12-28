@@ -118,6 +118,14 @@ pub struct ThreadState {
     /// The send queue, as the last `thread.queue` left it.
     #[serde(default)]
     pub queue: Queue,
+    /// The mode the thread runs in (`thread.mode_changed`, else the one
+    /// it was created with).
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The reasoning effort (`thread.effort_changed`); `None` is the
+    /// backend's default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -220,6 +228,8 @@ impl ThreadState {
             pinned: false,
             turn_seq: 0,
             queue: Queue::default(),
+            mode: None,
+            effort: None,
         }
     }
 
@@ -243,6 +253,9 @@ impl ThreadState {
                 .is_ok(),
             thread::QUEUE => pb::thread::QueueEvent::decode(payload)
                 .map(|e| self.queue = Queue::from_event(&e))
+                .is_ok(),
+            thread::EFFORT_CHANGED => pb::thread::EffortChangedEvent::decode(payload)
+                .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
                 .is_ok(),
             thread::TIER => {
                 let tier = pb::thread::TierEvent::decode(payload)
@@ -331,6 +344,7 @@ impl ThreadState {
         let title = e.title.unwrap_or_default();
         self.title = title.clone();
         self.model = e.model.clone();
+        self.mode = e.mode.clone();
         self.status = Status::Idle;
         self.created = Some(Created {
             kind,
@@ -423,6 +437,7 @@ impl ThreadState {
                 }
             }
             Fact::ModelChanged { model } => self.model = Some(model),
+            Fact::ModeChanged { mode } => self.mode = Some(mode),
             Fact::AgentStarted {
                 child,
                 parent,

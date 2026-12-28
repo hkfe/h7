@@ -13,7 +13,10 @@ pub mod thread {
     pub const RENAMED: &str = "thread.renamed";
     pub const PINNED: &str = "thread.pinned";
     pub const QUEUE: &str = "thread.queue";
-    pub const ALL: [&str; 10] = [
+    /// The reasoning effort a thread runs with (`set_effort`); no backend
+    /// reports it, so only the thread actor writes it.
+    pub const EFFORT_CHANGED: &str = "thread.effort_changed";
+    pub const ALL: [&str; 11] = [
         CREATED,
         TITLED,
         TIER,
@@ -24,6 +27,7 @@ pub mod thread {
         RENAMED,
         PINNED,
         QUEUE,
+        EFFORT_CHANGED,
     ];
 }
 
@@ -54,7 +58,8 @@ pub mod backend {
     pub const AGENT_PROGRESS: &str = "agent_progress";
     pub const AGENT_USAGE: &str = "agent_usage";
     pub const USER_MESSAGE: &str = "user_message";
-    pub const ALL: [&str; 16] = [
+    pub const MODE_CHANGED: &str = "mode_changed";
+    pub const ALL: [&str; 17] = [
         SESSION_STARTED,
         TURN_STARTED,
         TURN_ENDED,
@@ -71,6 +76,7 @@ pub mod backend {
         AGENT_PROGRESS,
         AGENT_USAGE,
         USER_MESSAGE,
+        MODE_CHANGED,
     ];
 
     /// The same records as the server stores them: the schema codec
@@ -93,7 +99,8 @@ pub mod backend {
         pub const AGENT_PROGRESS: &str = "thread.agent_progress";
         pub const AGENT_USAGE: &str = "thread.agent_usage";
         pub const USER_MESSAGE: &str = "thread.user_message";
-        pub const ALL: [&str; 16] = [
+        pub const MODE_CHANGED: &str = "thread.mode_changed";
+        pub const ALL: [&str; 17] = [
             SESSION_STARTED,
             TURN_STARTED,
             TURN_ENDED,
@@ -110,6 +117,7 @@ pub mod backend {
             AGENT_PROGRESS,
             AGENT_USAGE,
             USER_MESSAGE,
+            MODE_CHANGED,
         ];
     }
 }

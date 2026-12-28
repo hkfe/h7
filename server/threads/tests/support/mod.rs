@@ -166,6 +166,9 @@ pub struct Seen {
     pub approval_heads: Mutex<Vec<u64>>,
     pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
     pub stops: AtomicUsize,
+    /// Live settings a running session took: `model:<m>`, `mode:<m>`,
+    /// `effort:<e>`.
+    pub settings: Mutex<Vec<String>>,
 }
 
 /// A backend that answers each user message with one turn: it records
@@ -193,10 +196,39 @@ impl FakeHost {
     }
 }
 
+/// The manifest of a fake backend with `capabilities` (TOML lines) and
+/// the modes `default` and `bypassPermissions` (bypass).
+fn fake_manifest(id: &str, capabilities: &str) -> h7_backend_contract::BackendManifest {
+    let text = format!(
+        "[backend]\nid = \"{id}\"\nname = \"{id}\"\nkind = \"cli\"\nprotocol = \"fake\"\n\
+         [capabilities]\n{capabilities}\n\
+         [[modes]]\nid = \"default\"\nname = \"Default\"\n\
+         [[modes]]\nid = \"bypassPermissions\"\nname = \"Bypass permissions\"\nbypass = true\n"
+    );
+    toml::from_str(&text).unwrap()
+}
+
 impl SessionHost for FakeHost {
     /// Every backend forks but `nofork`.
     fn can_fork(&self, backend: &str) -> bool {
         backend != "nofork"
+    }
+
+    /// `launch` takes its effort at launch (Claude), `turn` per turn
+    /// (Codex), `noeffort` none; each switches model and mode live and
+    /// takes `low` and `high`. `fake` and others: no manifest.
+    fn manifest(&self, backend: &str) -> Option<h7_backend_contract::BackendManifest> {
+        let live = "mode_live = true\nmodel_live = true\nefforts = [\"low\", \"high\"]";
+        let effort = match backend {
+            "launch" => "at-launch",
+            "turn" => "per-turn",
+            "noeffort" => "none",
+            _ => return None,
+        };
+        Some(fake_manifest(
+            backend,
+            &format!("{live}\neffort = \"{effort}\""),
+        ))
     }
 
     fn heat(
@@ -364,6 +396,30 @@ impl HotSession for FakeSession {
                         .unwrap()
                         .push((request_id, approval));
                     self.end_turn().await;
+                }
+                Input::SetModel { model } if model == "refused" => {
+                    return Err(EngineError::Gone);
+                }
+                Input::SetModel { model } => {
+                    self.seen
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .push(format!("model:{model}"));
+                }
+                Input::SetMode { mode } => {
+                    self.seen
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .push(format!("mode:{mode}"));
+                }
+                Input::SetEffort { effort } => {
+                    self.seen
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .push(format!("effort:{effort}"));
                 }
                 Input::Answer {
                     request_id,

@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.3.0"
+version = "1.4.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -95,6 +95,10 @@ cwd = { n = 15, type = "string?", visibility = "replicated" }
 # a new message (set after an interrupt, a failed turn or a restart).
 queued = { n = 16, type = "list<QueuedMessage>", visibility = "replicated" }
 queue_paused = { n = 17, type = "bool?", visibility = "replicated" }
+# The mode and the reasoning effort the thread runs with (thread.mode_changed,
+# thread.effort_changed). Unset effort means the backend's default.
+mode = { n = 18, type = "string?", visibility = "replicated" }
+effort = { n = 19, type = "string?", visibility = "replicated" }
 
 [nodes.Agent]
 doc = "An agent under a thread or another agent."

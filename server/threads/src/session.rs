@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_backend_contract::BackendManifest;
 use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{BoxFuture, EngineError, Input, SessionEvent, SessionStart};
@@ -48,6 +49,15 @@ pub trait SessionHost: Send + Sync + 'static {
     fn can_fork(&self, backend: &str) -> bool {
         let _ = backend;
         false
+    }
+
+    /// The manifest of `backend`: which modes and efforts it takes, and
+    /// what a running session can change live. `None` when the host does
+    /// not know it; the thread then checks nothing and lets the session
+    /// answer.
+    fn manifest(&self, backend: &str) -> Option<BackendManifest> {
+        let _ = backend;
+        None
     }
 }
 

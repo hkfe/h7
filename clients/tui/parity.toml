@@ -179,6 +179,7 @@
 "event:thread.context_attached" = "gap: context chips are not drawn on 0.6 (no decoder, no Thread node property)"
 "event:thread.context_removed" = "gap: context chips are not drawn on 0.6 (no decoder, no Thread node property)"
 "event:thread.created" = "supported"
+"event:thread.effort_changed" = "no: the effort shown is read from the catalog.Selection node"
 "event:thread.file_diff" = "gap: the log decoder drops it; no diff view (waits on Plan 9 blobs)"
 "event:thread.goal" = "gap: the log decoder passes it, but nothing draws a goal"
 "event:thread.limits" = "supported"
