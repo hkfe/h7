@@ -46,7 +46,7 @@ pub use panel::{
     MAX_ROWS, MAX_TEXT, TONES as PANEL_TONES,
 };
 pub use tree::{
-    CHARTS, COMPONENTS, MAX_ENTRIES, MAX_GRID, MAX_KEY, MAX_MOUNT_TEXT, MAX_NODES, TONES,
+    CHARTS, COMPONENTS, MAX_ENTRIES, MAX_GRID, MAX_KEY, MAX_MOUNT_TEXT, MAX_NODES, MOTIONS, TONES,
 };
 
 /// How many levels a mount's tree has at most, the root counting as one
@@ -55,6 +55,10 @@ pub const MAX_DEPTH: usize = 64;
 
 /// The longest mount Title, in bytes.
 pub const MAX_TITLE: usize = 256;
+
+/// The longest `problem` a mount carries, in bytes: the start of the
+/// error's first line.
+pub const MAX_PROBLEM: usize = 512;
 
 /// The longest mount Target, in bytes.
 pub const MAX_TARGET: usize = 1024;
@@ -593,6 +597,7 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         Ok(nodes) => nodes,
         Err(err) => {
             end_scope(lua, &scope);
+            show_problem(lua, ui, id, serial, &err);
             return Err(err);
         }
     };
@@ -622,6 +627,7 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         target: header.target,
         at: header.at,
         nodes,
+        problem: String::new(),
     });
     let posted = if ui.shown.borrow().get(id) != want.as_ref() {
         let sent = Outbox::post(
@@ -660,6 +666,61 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         }
     }
     posted
+}
+
+/// What a failed draw says to clients: the error's first line, without
+/// mlua's prefix, at most [`MAX_PROBLEM`] bytes.
+fn problem_of(err: &mlua::Error) -> String {
+    let text = err.to_string();
+    let line = text.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("runtime error: ").unwrap_or(line);
+    let mut end = line.len().min(MAX_PROBLEM);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_string()
+}
+
+/// A draw of mount `id` failed: clients get the mount with its last
+/// good tree (none if it never drew one) and the problem. Not sent when
+/// they already have it; a full outbox drops it (the plugin's log has the
+/// error either way).
+fn show_problem(lua: &Lua, ui: &Ui, id: &str, serial: u64, err: &mlua::Error) {
+    let header = match ui.mounts.borrow().get(id) {
+        Some(m) if m.serial == serial && !m.removed => m.header.clone(),
+        _ => return,
+    };
+    let problem = problem_of(err);
+    let want = match ui.shown.borrow().get(id) {
+        Some(m) if m.problem == problem => return,
+        Some(m) => MountOut {
+            problem,
+            ..m.clone()
+        },
+        None => MountOut {
+            slot: header.slot,
+            show: header.show,
+            title: header.title,
+            order: header.order,
+            target: header.target,
+            at: header.at,
+            nodes: Vec::new(),
+            problem,
+        },
+    };
+    let sent = Outbox::post(
+        lua,
+        Outgoing::Mount {
+            id: id.to_string(),
+            mount: Some(Box::new(want.clone())),
+        },
+    );
+    match sent {
+        Ok(()) => {
+            ui.shown.borrow_mut().insert(id.to_string(), want);
+        }
+        Err(e) => Vm::note(lua, &e),
+    }
 }
 
 /// Ends a draw: destroys the scope its Render ran in.

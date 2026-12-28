@@ -26,8 +26,12 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 /// official-tier plugins manage plugins, and tiers are parked (G7: still
 /// so in 0.6.0); `logs:read` (all of server.log) and `server:stop`
 /// (`h7 stop`) are only for the owner's own window, and `debug:tap`
-/// (every client link's envelopes) for the owner's `h7 debug`. Of the
-/// thread tools a plugin gets only what G4 approved: send and steer
+/// (every client link's envelopes) for the owner's `h7 debug`; and the
+/// vault is the person's: a plugin neither lists its names
+/// (`secrets:read`) nor changes it (`secrets:write`). A plugin's own
+/// secret settings need neither: `Secrets:Get` is the runtime's, and the
+/// net service reads the value for the calling plugin. Of the thread
+/// tools a plugin gets only what G4 approved: send and steer
 /// (`thread:send`), interrupt, model, mode, effort and backend
 /// (`thread:control`), rename and pin (`thread:edit`) and fork
 /// (`thread:fork`). Never `thread:approve` (one that sends to a thread
@@ -38,6 +42,8 @@ pub const NEVER_GRANTED: &[&str] = &[
     "logs:read",
     "server:stop",
     "debug:tap",
+    "secrets:read",
+    "secrets:write",
     "thread:approve",
     "thread:init",
     "thread:spawn",

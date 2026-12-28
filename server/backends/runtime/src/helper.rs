@@ -17,6 +17,7 @@ use h7_warden::Vault;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::codes;
+use crate::io_tap::{self, IoStream};
 use crate::launch::{self, LaunchSpec, SpawnError};
 
 /// One helper question.
@@ -120,8 +121,10 @@ pub async fn ask(
         mut stdin,
         mut stdout,
         mut stderr,
-        ..
+        pid,
     } = launch::spawn(&spec, vault)?;
+    let program = spec.program.display().to_string();
+    io_tap::emit_text(pid, &program, IoStream::In, &ask.prompt);
     let prompt = ask.prompt.clone().into_bytes();
     let run = async {
         let write = async move {
@@ -138,6 +141,8 @@ pub async fn ask(
             stderr.read_to_end(&mut err),
         );
         read.map_err(HelperError::Io)?;
+        io_tap::emit_text(pid, &program, IoStream::Out, &String::from_utf8_lossy(&out));
+        io_tap::emit_text(pid, &program, IoStream::Err, &String::from_utf8_lossy(&err));
         child.wait().await.map_err(HelperError::Io)?;
         Ok::<_, HelperError>(String::from_utf8_lossy(&out).into_owned())
     };
