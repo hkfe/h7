@@ -61,7 +61,9 @@ from_seq = { n = 8, type = "u64?" }
 # Who asked for the thread and that caller's verified limits, in the
 # frozen JSON form of h7_identity::Limits. The thread actor mints the
 # thread's grant no looser than these (spec 8: a child is never looser
-# than its parent's grant) and refuses an init where they are empty.
+# than its parent's grant) and refuses an init where they are empty. One
+# exception: a thread a client at I1 starts is the person's own and runs at
+# `[isolation] default`.
 creator = { n = 9, type = "address" }
 creator_limits = { n = 10, type = "string" }
 

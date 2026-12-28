@@ -211,7 +211,8 @@ impl ThreadActor {
 
     /// `thread.init`: makes this thread for the threads service. Its limits
     /// are a person's own thread's, met with the ones lent by whoever asked
-    /// for it: never looser than either (spec 8).
+    /// for it: never looser than either (spec 8), but for the level of a
+    /// thread a client starts (`init_thread`).
     async fn init_call(
         &mut self,
         ctx: &Ctx,
@@ -288,6 +289,16 @@ impl ThreadActor {
         )
         .map_err(|e| coded(&e))?;
         let mut limits = own.meet(&lent);
+        // A client links at I1, but a thread it starts is the person's own:
+        // it runs at `[isolation] default`, so its shells work. A client
+        // paired stricter than I1 keeps its level.
+        let by_client = req
+            .creator
+            .parse::<Address>()
+            .is_ok_and(|c| matches!(c.pairs().next(), Some(("client", _))));
+        if by_client && lent.isolation == Level::I1 {
+            limits.isolation = own.isolation;
+        }
         // The thread outlives the link its creator's grant was minted for;
         // the scope stays what was lent.
         limits.expires_at = own.expires_at;

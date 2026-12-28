@@ -138,7 +138,7 @@ fn init(lent: &Limits) -> pb::thread::InitRequest {
         backend: "fake".into(),
         cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         workspace: lent.workspace.as_ref().map(|w| w.handle.to_string()),
-        creator: Rig::client().to_string(),
+        creator: "h7://you/laptop/plugin/notes".into(),
         creator_limits: serde_json::to_string(lent).unwrap(),
         ..Default::default()
     }
@@ -185,6 +185,38 @@ async fn init_makes_a_thread_no_looser_than_what_was_lent() {
             .await,
     )
     .unwrap();
+}
+
+/// A person's own thread runs at the node's default level (I0 here).
+#[tokio::test]
+async fn a_thread_a_client_starts_runs_at_the_nodes_default_level() {
+    let client = "h7://you/laptop/client/app";
+    let below_a_plugin = "h7://you/laptop/plugin/notes/client/app";
+    for (i, (creator, level, runs_at)) in [
+        (client, Level::I1, Level::I0),
+        (client, Level::I2, Level::I2),
+        (below_a_plugin, Level::I1, Level::I1),
+        ("h7://you/laptop/thread/t9", Level::I1, Level::I1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut r = rig().await;
+        let t = a(&format!("h7://you/laptop/thread/t{i}"));
+        let svc = service(&r, &["thread:init"], Level::I0);
+        let lent = Limits {
+            isolation: level,
+            ..lent()
+        };
+        let mut req = init(&lent);
+        req.creator = creator.into();
+        assert_eq!(init_as(&mut r, &t, svc, &req).await, "ok");
+        let made = state(&r, &t).await.created.unwrap();
+        assert_eq!(made.chain[0].isolation, runs_at, "{creator} at {level}");
+        // The rest stays as lent.
+        assert_eq!(made.chain[0].tools, lent.tools);
+        assert_eq!(made.chain[0].workspace, lent.workspace);
+    }
 }
 
 #[tokio::test]
