@@ -242,19 +242,20 @@ async fn read_capped<R: AsyncRead + Unpin>(
 /// repository it was not pointed at; worktrees and submodules, found
 /// through a `.git` file, still work.
 ///
-/// Discovery stops at the workspace (`GIT_CEILING_DIRECTORIES`, see
-/// [`Dir`]): a workspace inside a larger repository is not in it.
+/// For a plugin, discovery stops at its workspace
+/// (`GIT_CEILING_DIRECTORIES`, see [`Dir`]).
 async fn run(dir: &Dir, args: &[&str]) -> Result<Output, GitError> {
     new_enough().await?;
     spawn(Some(dir), args).await
 }
 
-/// A folder the jail resolved, and the folder above the workspace that
-/// holds it: git looks for a repository from the folder up to the
-/// workspace's root and never above it, so a workspace that is a
-/// subfolder of another repository cannot read or change that one.
-/// `ceiling` is `None` only for a caller with no workspace (I0 with a
-/// root grant), whose folder is not jailed anyway.
+/// A folder the jail resolved, and for a plugin the folder above its
+/// workspace grant: git then looks for a repository from the folder up
+/// to the grant's root and never above it, so a plugin granted a
+/// subfolder of a repository cannot read or change that repository.
+/// The user's own threads and clients have no ceiling: a thread opened
+/// on a subfolder of a repository still sees that repository, as the
+/// agent CLIs do.
 #[derive(Debug, Clone)]
 struct Dir {
     path: PathBuf,
@@ -347,13 +348,14 @@ async fn checked(dir: &Dir, args: &[&str]) -> Result<String, GitError> {
 
 fn folder(ctx: &CallCtx, path: &str, write: bool) -> Result<Dir, GitError> {
     let path = ctx.resolve_one(path, write).map_err(GitError::Other)?;
+    let plugin = ctx.plugin_name().is_some();
     let ceiling = match ctx.limits().workspace {
-        Some(_) => ctx
+        Some(_) if plugin => ctx
             .workspace_root()
             .map_err(GitError::Other)?
             .parent()
             .map(Path::to_path_buf),
-        None => None,
+        _ => None,
     };
     Ok(Dir { path, ceiling })
 }

@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use h7_identity::Level;
 use h7_services_api::pb::git as g;
 use h7_services_host::Hosted;
 use h7_services_host::testing::{TestEnv, collect, unary};
@@ -217,33 +218,88 @@ fn outer_branches(env: &TestEnv) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-#[tokio::test]
-async fn status_does_not_see_a_repository_above_the_workspace() {
-    if !have_git() {
-        return;
+/// A call from plugin `notes` at I1, granted `subdir` of the workspace.
+fn plugin(env: &TestEnv, tools: &[&str], subdir: &str) -> h7_services_host::CallCtx {
+    let mut limits = env.limits(Level::I1, tools, false);
+    if let Some(ws) = limits.workspace.as_mut() {
+        ws.subdir = subdir
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
     }
-    let env = TestEnv::new();
-    outer_repo(&env);
-    let ctx = env.i1(&["git:read"]);
+    env.ctx("plugin/notes", limits)
+}
+
+async fn branch_at(ctx: &h7_services_host::CallCtx, folder: &str) -> Option<String> {
     let r: g::StatusReply = call(
         &Git,
-        &ctx,
+        ctx,
         "status",
-        g::StatusRequest { folder: ".".into() },
+        g::StatusRequest {
+            folder: folder.into(),
+        },
     )
     .await
     .unwrap();
-    assert!(r.status.is_none());
+    r.status.and_then(|s| s.branch)
 }
 
 #[tokio::test]
-async fn worktrees_above_the_workspace_are_not_a_repo() {
+async fn a_user_thread_in_a_repository_subfolder_sees_the_repository() {
     if !have_git() {
         return;
     }
     let env = TestEnv::new();
     outer_repo(&env);
     let ctx = env.i1(&["git:read"]);
+    assert_eq!(branch_at(&ctx, ".").await.as_deref(), Some("main"));
+}
+
+#[tokio::test]
+async fn a_plugin_does_not_see_a_repository_above_its_workspace() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = plugin(&env, &["git:read"], "");
+    assert_eq!(branch_at(&ctx, ".").await, None);
+}
+
+#[tokio::test]
+async fn a_plugin_granted_a_subfolder_does_not_see_the_workspace_repository() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    repo(&env, false);
+    std::fs::create_dir_all(env.root().join("sub")).unwrap();
+    let ctx = plugin(&env, &["git:read"], "sub");
+    assert_eq!(branch_at(&ctx, ".").await, None);
+}
+
+#[tokio::test]
+async fn a_plugin_finds_a_repository_inside_its_workspace_from_a_subfolder() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    repo(&env, false);
+    std::fs::create_dir_all(env.root().join("sub")).unwrap();
+    let ctx = plugin(&env, &["git:read"], "");
+    assert_eq!(branch_at(&ctx, "sub").await.as_deref(), Some("main"));
+}
+
+#[tokio::test]
+async fn worktrees_above_a_plugin_workspace_are_not_a_repo() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    outer_repo(&env);
+    let ctx = plugin(&env, &["git:read"], "");
     let err = call::<g::WorktreesReply>(
         &Git,
         &ctx,
@@ -256,13 +312,13 @@ async fn worktrees_above_the_workspace_are_not_a_repo() {
 }
 
 #[tokio::test]
-async fn delete_branch_leaves_a_repository_above_the_workspace_alone() {
+async fn a_plugin_delete_branch_leaves_a_repository_above_its_workspace_alone() {
     if !have_git() {
         return;
     }
     let env = TestEnv::new();
     outer_repo(&env);
-    let ctx = env.i1(&["git:write"]);
+    let ctx = plugin(&env, &["git:write"], "");
     let _ = call::<g::DeleteBranchReply>(
         &Git,
         &ctx,
@@ -275,29 +331,6 @@ async fn delete_branch_leaves_a_repository_above_the_workspace_alone() {
     )
     .await;
     assert!(outer_branches(&env).contains("outer"));
-}
-
-#[tokio::test]
-async fn a_repository_inside_the_workspace_is_still_found_from_a_subfolder() {
-    if !have_git() {
-        return;
-    }
-    let env = TestEnv::new();
-    outer_repo(&env);
-    repo(&env, false);
-    std::fs::create_dir_all(env.root().join("sub")).unwrap();
-    let ctx = env.i1(&["git:read"]);
-    let r: g::StatusReply = call(
-        &Git,
-        &ctx,
-        "status",
-        g::StatusRequest {
-            folder: "sub".into(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(r.status.unwrap().branch.as_deref(), Some("main"));
 }
 
 #[tokio::test]
