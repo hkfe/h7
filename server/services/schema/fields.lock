@@ -4596,6 +4596,30 @@ status = "string"
 tier = "string?"
 tokens = "u64"
 
+[messages."h7.svc.tree.ContextNode".live]
+body = 3
+kind = 2
+title = 1
+
+[messages."h7.svc.tree.ContextNode".retired]
+
+[messages."h7.svc.tree.ContextNode".types]
+body = "string"
+kind = "string"
+title = "string"
+
+[messages."h7.svc.tree.ContextView".live]
+body = 3
+kind = 2
+title = 1
+
+[messages."h7.svc.tree.ContextView".retired]
+
+[messages."h7.svc.tree.ContextView".types]
+body = "string"
+kind = "string"
+title = "string"
+
 [messages."h7.svc.tree.LimitsNode".live]
 budget_mb = 5
 helpers_waiting = 9
