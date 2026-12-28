@@ -9,7 +9,8 @@
 // the focus in view. Nothing here sends anything or keeps state: what is
 // typed, the list row picked and the focus come in `UiLook`.
 
-import { type DecodedOption, knownOptionKind, type MountView, type UiNodeView, type UiTone } from "@h7/client"
+import { type DecodedOption, knownOptionKind, type MountView, type UiMotion, type UiNodeView, type UiTone } from "@h7/client"
+import type { Anim } from "../model"
 import { box } from "./box"
 import { codeLine, markdownLines } from "../view/markdown"
 import { type Line, type Style, clip, cutTo, fill, plain, span, width, wrap } from "../view/text"
@@ -28,6 +29,32 @@ const TITLE: Style = { fg: "t0b", bold: true }
 /** A tone's colour: a meaning, drawn in this TUI's palette. */
 export const TONE_COLOR: Record<UiTone, string> = { normal: "t1", dim: "t3", accent: "accent", ok: "ok", warn: "look", error: "err" }
 const toneStyle = (t: UiTone): Style => ({ fg: TONE_COLOR[t] })
+
+/**
+ * A motion preset (spec 9.6) in this TUI's animations (`view/motion`),
+ * which the frame clock runs and reduced motion holds still. spin and
+ * twinkle turn a glyph before the words; pulse and sweep move the words'
+ * own colour towards the accent.
+ */
+const GLYPH: Partial<Record<UiMotion, { frame: string; anim: Anim }>> = {
+  spin: { frame: "⠋", anim: { preset: "spinner" } },
+  twinkle: { frame: "·", anim: { preset: "twinkle" } },
+}
+const COLOUR: Partial<Record<UiMotion, Anim>> = {
+  pulse: { preset: "pulse", to: "accent" },
+  sweep: { preset: "ember_sweep", to: "accent" },
+}
+
+/** `text` in `style`, moving as `motion` says. */
+function moving(text: string, style: Style, motion: UiMotion): Line {
+  const glyph = GLYPH[motion]
+  if (glyph) return [span(glyph.frame, { fg: "accent", anim: glyph.anim }), span(" ", style), span(text, style)]
+  const anim = COLOUR[motion]
+  return [span(text, anim ? { ...style, anim } : style)]
+}
+
+/** How many columns a motion adds before the words. */
+const glyphWidth = (m: UiMotion) => (GLYPH[m] ? 2 : 0)
 
 /** The colours a chart's series take, in turn. */
 const SERIES: readonly string[] = ["accent", "ok", "web", "look", "mcp", "err"]
@@ -95,7 +122,7 @@ function draw(n: UiNodeView, w: number, look: UiLook): Drawn {
     case "tabs":
       return tabs(n, w, look)
     case "text":
-      return just(wrap([span(n.text, toneStyle(n.tone))], w))
+      return just(wrap(moving(n.text, toneStyle(n.tone), n.motion), w))
     case "markdown":
       return just(markdownLines(n.text, w).map((l) => clip(l, w)))
     case "code":
@@ -199,11 +226,11 @@ function natural(n: UiNodeView): number | undefined {
     case "button":
       return width(n.text) + 2
     case "badge":
-      return width(n.text) + 2
+      return width(n.text) + 2 + glyphWidth(n.motion)
     case "toggle":
       return width(n.label) + 4
     case "text":
-      return n.text.includes("\n") ? undefined : width(n.text)
+      return n.text.includes("\n") ? undefined : width(n.text) + glyphWidth(n.motion)
     default:
       return undefined
   }
@@ -386,9 +413,11 @@ function progress(n: UiNodeView, w: number): Line {
 }
 
 function badge(n: UiNodeView): Line {
-  if (n.tone === "normal") return [span(` ${n.text} `, { fg: "t1", bg: "head_bg", bold: true })]
-  if (n.tone === "dim") return [span(` ${n.text} `, { fg: "t2", bg: "faint" })]
-  return [span(` ${n.text} `, { fg: "badge_fg", bg: TONE_COLOR[n.tone], bold: true })]
+  const style: Style = n.tone === "normal" ? { fg: "t1", bg: "head_bg", bold: true } : n.tone === "dim" ? { fg: "t2", bg: "faint" } : { fg: "badge_fg", bg: TONE_COLOR[n.tone], bold: true }
+  const glyph = GLYPH[n.motion]
+  if (glyph) return [span(" ", style), span(glyph.frame, { ...style, anim: glyph.anim }), span(` ${n.text} `, style)]
+  const anim = COLOUR[n.motion]
+  return [span(` ${n.text} `, anim ? { ...style, anim } : style)]
 }
 
 function divider(n: UiNodeView, w: number): Line {

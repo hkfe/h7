@@ -8,6 +8,9 @@
 //! - `h7:GetService` only for declared services (`h7/service_undeclared`;
 //!   the 0.6 local tables UI, Settings, Tasks and Input need no declaring),
 //!   and every declared service is used (`h7/service_unused`, a warning).
+//!   The local tables (Input, Settings, Tasks, UI) need no declaration, and
+//!   a 0.6 schema service declared at its 1.x range skips the 0.5 member
+//!   scopes.
 //!   Reading a handle's `.Session` (an Invocation's, a Window's...) uses
 //!   Sessions: H7 gives it only with sessions read;
 //! - every member called that needs a scope has it (`h7/scope_denied`);
@@ -433,6 +436,16 @@ impl<'a> Lints<'a> {
 
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
+        // A 0.6 schema service declared at a range its schema version
+        // matches (`plugins = "^1.0"`): its members are the generated
+        // tables', which the 0.5 scope vocabulary below does not describe.
+        if let Some(def) = crate::catalog::by_name(name)
+            && let Some(decl) = self.m.services.get(def.key)
+            && semver::Version::parse(def.version).is_ok_and(|v| decl.req.matches(&v))
+        {
+            self.used.insert(def.key);
+            return;
+        }
         // UI, Settings, Tasks and Input are the runtime's own tables on
         // 0.6 (catalog::LOCAL_KEYS): every plugin has them, declared or not.
         // So is Plugins' Export and Get (the plugin's own exports and its

@@ -13,7 +13,7 @@
 import { create, type DescEnum, fromBinary, toBinary } from "@bufbuild/protobuf"
 
 import { UiEventReplySchema, UiEventRequestSchema } from "../gen/pb/h7/svc/plugin_pb.js"
-import { AccentKindSchema, UiColorSchema, UiComponentSchema, type UiNode, UiNodeSchema, UiShowSchema, UiSlotSchema } from "../gen/pb/h7/svc/plugins_pb.js"
+import { AccentKindSchema, UiColorSchema, UiComponentSchema, UiMotionSchema, type UiNode, UiNodeSchema, UiShowSchema, UiSlotSchema } from "../gen/pb/h7/svc/plugins_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import type { H7Client } from "./client.js"
 import type { DecodedOption } from "./option.js"
@@ -26,6 +26,12 @@ export type UiSlot = "screen" | "sidebar" | "status" | "toast" | "decoration" | 
 export type UiShow = "listed" | "now" | "idle"
 /** What a node's words mean; each client picks its own look for it. */
 export type UiTone = "normal" | "dim" | "accent" | "ok" | "warn" | "error"
+/**
+ * How a text or badge moves (spec 9.6): a preset the client runs on its own
+ * clock, a still frame under reduced motion. "" for none, and for a preset
+ * this client does not know.
+ */
+export type UiMotion = "" | "spin" | "pulse" | "sweep" | "twinkle"
 /** The kinds of input a node answers. */
 export type UiEventKind = "press" | "toggle" | "select" | "change" | "submit"
 
@@ -80,6 +86,7 @@ export const UI_COMPONENTS: readonly Exclude<UiComponent, "unknown">[] = [
 ]
 
 const TONES: ReadonlySet<string> = new Set(["normal", "dim", "accent", "ok", "warn", "error"])
+const MOTIONS: ReadonlySet<string> = new Set(["spin", "pulse", "sweep", "twinkle"])
 const EVENTS: ReadonlySet<string> = new Set(["press", "toggle", "select", "change", "submit"])
 const KNOWN: ReadonlySet<string> = new Set(UI_COMPONENTS)
 
@@ -115,6 +122,8 @@ export interface UiNodeView {
   readonly events: readonly UiEventKind[]
   readonly text: string
   readonly tone: UiTone
+  /** text, badge: its motion preset, "" for none. */
+  readonly motion: UiMotion
   readonly title: string
   readonly label: string
   readonly detail: string
@@ -163,6 +172,11 @@ export interface MountView {
   readonly at: number
   /** The tree; undefined while it has none. */
   readonly root: UiNodeView | undefined
+  /**
+   * Why the plugin's latest draw failed (one line), "" when it drew: the
+   * tree is then the last good one, or none if it never drew.
+   */
+  readonly problem: string
 }
 
 export interface AccentView {
@@ -196,6 +210,10 @@ function enumName(e: DescEnum, p: Prop | undefined): string | undefined {
 }
 
 const tone = (s: string): UiTone => (TONES.has(s) ? (s as UiTone) : "normal")
+const motion = (p: Prop | undefined): UiMotion => {
+  const name = enumName(UiMotionSchema, p) ?? ""
+  return MOTIONS.has(name) ? (name as UiMotion) : ""
+}
 const clamp01 = (n: number) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0)
 const strings = (p: Prop | undefined) => list(p).filter((s): s is string => typeof s === "string")
 
@@ -222,6 +240,7 @@ function fromProto(n: UiNode): Flat {
     events: n.events.filter((e): e is UiEventKind => EVENTS.has(e)),
     text: n.text,
     tone: tone(n.tone),
+    motion: motion(n.motion),
     title: n.title,
     label: n.label,
     detail: n.detail,
@@ -272,6 +291,7 @@ function flatFrom(p: Prop): Flat | undefined {
     events: strings(field(p, "events")).filter((e): e is UiEventKind => EVENTS.has(e)),
     text: str(field(p, "text")),
     tone: tone(str(field(p, "tone"))),
+    motion: motion(field(p, "motion")),
     title: str(field(p, "title")),
     label: str(field(p, "label")),
     detail: str(field(p, "detail")),
@@ -358,6 +378,7 @@ export function mountOf(node: ReplicaNode, warnings?: Warnings): MountView | und
     target: str(node.props.get("target")),
     at: typeof at === "bigint" ? Number(at) : Math.max(0, Math.floor(num(at))),
     root: uiTree(list(node.props.get("nodes")), warnings, node.address),
+    problem: str(node.props.get("problem")),
   }
 }
 

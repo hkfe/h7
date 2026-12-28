@@ -167,3 +167,11 @@ name = { n = 1, type = "string", visibility = "replicated" }
 focus = { n = 2, type = "address", visibility = "replicated" }
 typing = { n = 3, type = "bool", visibility = "replicated", coalesce = true }
 seen_ms = { n = 4, type = "time", visibility = "replicated", coalesce = true }
+
+[nodes.Server]
+doc = "The server itself, at h7://<owner>/<node>/server/main: live state that is never logged and goes when the server stops."
+path = "server/{id}"
+visibility = "replicated"
+
+[nodes.Server.props]
+update_ready = { n = 1, type = "string?", visibility = "replicated", doc = "The H7 version h7 update waits to switch to, once no thread runs a turn or waits for an answer (commands.update_ready); unset when no update waits." }

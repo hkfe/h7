@@ -13,6 +13,7 @@ export const NODES = {
   Notice: { path: "notice/{id}", children: [] },
   Presence: { path: "client/{id}", children: [] },
   Prompt: { path: "prompt/{id}", children: [] },
+  Server: { path: "server/{id}", children: [] },
   Thread: { path: "thread/{id}", children: ["Agent", "Workflow", "Prompt", "Notice"] },
   Workflow: { path: "workflow/{id}", children: ["Agent", "Workflow", "Prompt", "Notice"] },
 } as const;
@@ -27,6 +28,8 @@ export type PresenceView = pb.PresenceView;
 export const PresenceViewSchema = pb.PresenceViewSchema;
 export type PromptView = pb.PromptView;
 export const PromptViewSchema = pb.PromptViewSchema;
+export type ServerView = pb.ServerView;
+export const ServerViewSchema = pb.ServerViewSchema;
 export type ThreadView = pb.ThreadView;
 export const ThreadViewSchema = pb.ThreadViewSchema;
 export type WorkflowView = pb.WorkflowView;

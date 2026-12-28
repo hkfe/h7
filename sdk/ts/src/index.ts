@@ -111,6 +111,7 @@ export {
   type UiEventKind,
   uiFormOptions,
   type UiItemView,
+  type UiMotion,
   uiNodeAt,
   type UiNodeView,
   type UiSeriesView,

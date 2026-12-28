@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "bun:test"
 import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 import { OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { UiEventReplySchema, UiEventRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
-import { AccentKind, UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
+import { AccentKind, UiComponent as C, UiMotion, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -18,7 +18,11 @@ import { char } from "../src/input/key"
 import { type AccentPicks, fileAccentStore } from "../src/state/accent_store"
 import { GUARD_MS } from "../src/state/app"
 import { IDLE_SCREEN_MS, MountFocus, TOAST_SHOW_MS } from "../src/state/plugin_ui"
+import { mountScreen, sidebarRows } from "../src/ui/mounts"
 import { drawUi } from "../src/ui/plugin_ui"
+import { Animator, FALLBACK_MOTION } from "../src/view/motion"
+import { FALLBACK } from "../src/view/palette"
+import { plain } from "../src/view/text"
 import { changedUntil, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
 
@@ -409,4 +413,50 @@ test("a plugin UI component this window does not know shows one notice, however 
   world.app.uiMounts()
   await mount(world, M, UiSlot.SIDEBAR, odd, { title: "again" })
   expect(notices(world).filter((n) => n.includes("does not know"))).toEqual([`a plugin sent a UI component this window does not know (99) at ${M}: it shows the plugin's fallback`])
+})
+
+test("every motion preset moves on the frame clock, and holds still under reduced motion", () => {
+  for (const motion of [UiMotion.SPIN, UiMotion.TWINKLE, UiMotion.PULSE, UiMotion.SWEEP]) {
+    const root = uiTree([
+      fromBinary(UiNodeSchema, node({ path: "", depth: 0, component: C.STACK })),
+      fromBinary(UiNodeSchema, node({ path: "0", depth: 1, component: C.TEXT, text: "Indexing the workspace", motion })),
+      fromBinary(UiNodeSchema, node({ path: "1", depth: 1, component: C.BADGE, text: "4 done", motion })),
+    ])!
+    const { lines } = drawUi(root, 40, { mount: { root } as never })
+    for (const reduced of [false, true]) {
+      const animator = new Animator()
+      animator.begin(1000)
+      animator.lines(lines, "screen", { ...FALLBACK_MOTION, reduced }, FALLBACK)
+      expect([UiMotion[motion], reduced, animator.next !== undefined]).toEqual([UiMotion[motion], reduced, !reduced])
+    }
+  }
+})
+
+test("a text with no motion is still", () => {
+  const root = uiTree([fromBinary(UiNodeSchema, node({ path: "", depth: 0, component: C.TEXT, text: "plain" }))])!
+  const animator = new Animator()
+  animator.begin(0)
+  animator.lines(drawUi(root, 40, { mount: { root } as never }).lines, "screen", FALLBACK_MOTION, FALLBACK)
+  expect(animator.next).toBeUndefined()
+})
+
+test("a mount whose draw failed shows why under its last good tree, and stops once it draws", async () => {
+  w = await sdkWorld()
+  const world = w
+  const tree = [node({ path: "", depth: 0, component: C.TEXT, text: "last good" })]
+  await mount(world, M, UiSlot.SIDEBAR, tree, { problem: "Motion is one of spin, pulse, sweep or twinkle" })
+  const shown = () => sidebarRows(world.app, 60, 40).map(plain).join("\n")
+  await changedUntil(world.app, () => shown().includes("could not draw"))
+  expect(shown()).toContain("last good")
+  expect(shown()).toContain("could not draw: Motion is one of spin")
+  await mount(world, M, UiSlot.SIDEBAR, tree, { problem: "" })
+  await changedUntil(world.app, () => !shown().includes("could not draw"))
+})
+
+test("a screen whose draw failed shows why", async () => {
+  w = await sdkWorld()
+  await mount(w, M, UiSlot.SCREEN, INPUTS, { problem: "boom" })
+  const m = w.app.uiMounts().find((x) => x.address === M)!
+  const { hint } = mountScreen(w.app, m, undefined, 80, 24, "back")
+  expect(hint.map(plain).join("\n")).toContain("could not draw: boom")
 })

@@ -49,18 +49,11 @@ const HELD: &[(&str, &str)] = &[
         "groups",
         "needs a workspace for plugins; grouping is in the clients' threads list",
     ),
-    ("manager", "not ported yet"),
     (
         "models",
         "model, effort and mode are catalog Options on 0.6",
     ),
-    ("notifications", "not ported yet"),
     ("status", "the status line is the clients' own on 0.6"),
-    (
-        "thinking",
-        "needs transcript decorations, thread events and helper completions",
-    ),
-    ("usage", "not ported yet"),
     ("worktrees", "needs a workspace for plugins"),
 ];
 
