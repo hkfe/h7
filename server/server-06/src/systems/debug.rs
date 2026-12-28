@@ -6,6 +6,10 @@
 //! `debug:tap`, a named-only tool (`*` does not cover it) that no plugin
 //! is ever granted. Each link a client makes gets a number, from 1.
 //!
+//! A tap that names `backend` also gets each line a backend process reads
+//! or prints (`h7_backend_runtime::io_tap`, set only while such a tap
+//! reads: one per server process).
+//!
 //! Nothing is built while nobody taps: the wire's hooks return at once
 //! when no stream reads. An envelope prints as `wire dump` prints it, so
 //! grant tokens, the payloads that carry a grant and the args of a vault
@@ -23,6 +27,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use h7_backend_runtime::io_tap::{self, IoLine, IoStream};
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Address, Body, Envelope, Kernel, Kind};
 use h7_services_api::debug::{self, DebugService};
@@ -65,7 +70,17 @@ pub enum Event {
     },
     Link(Address, u64),
     Unlink(Address, u64),
+    /// A line a backend process read or printed.
+    Backend {
+        pid: Option<u32>,
+        program: String,
+        stream: IoStream,
+        line: String,
+    },
 }
+
+/// The opt-in kind of backend lines.
+pub const BACKEND: &str = "backend";
 
 /// A link up now: its number and since when (unix ms).
 #[derive(Clone, Copy)]
@@ -95,6 +110,9 @@ pub struct DebugHub {
     home: PathBuf,
     node: Mutex<Option<Address>>,
     started: u64,
+    /// The streams that asked for backend lines; the backend tap is set
+    /// while there is one.
+    backend_readers: Mutex<usize>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -115,6 +133,7 @@ impl DebugHub {
             home: home.to_path_buf(),
             node: Mutex::new(None),
             started: now_ms(),
+            backend_readers: Mutex::new(0),
         })
     }
 
@@ -191,17 +210,42 @@ impl DebugHub {
         self.publish(|| Event::Unlink(peer.addr.clone(), link));
     }
 
-    /// A reader for a stream whose caller is `me`.
-    fn subscribe(self: &Arc<DebugHub>, me: &Address) -> Subscribed {
+    /// A reader for a stream whose caller is `me`; `backend`: it wants
+    /// backend lines.
+    fn subscribe(self: &Arc<DebugHub>, me: &Address, backend: bool) -> Subscribed {
         lock(&self.tappers).push(me.clone());
         // Count first: an event put on the hub after `subscribe` is never
         // skipped for want of a reader.
         self.readers.fetch_add(1, Ordering::Relaxed);
+        let rx = self.tx.subscribe();
+        if backend {
+            let mut n = lock(&self.backend_readers);
+            if *n == 0 {
+                io_tap::set_sink(Some(self.backend_sink()));
+            }
+            *n += 1;
+        }
         Subscribed {
-            rx: self.tx.subscribe(),
+            rx,
             hub: self.clone(),
             me: me.clone(),
+            backend,
         }
+    }
+
+    /// Backend lines onto the hub; holds the hub weakly.
+    fn backend_sink(self: &Arc<DebugHub>) -> io_tap::IoSink {
+        let hub = Arc::downgrade(self);
+        Arc::new(move |l: &IoLine<'_>| {
+            if let Some(hub) = hub.upgrade() {
+                hub.publish(|| Event::Backend {
+                    pid: l.pid,
+                    program: l.program.to_string(),
+                    stream: l.stream,
+                    line: l.line.to_string(),
+                });
+            }
+        })
     }
 
     /// The clients linked now, by address.
@@ -241,6 +285,12 @@ impl DebugHub {
             tappers,
         }
     }
+}
+
+/// `claude` for `/usr/bin/claude` or `C:\bin\claude.exe`.
+pub fn program_name(program: &str) -> &str {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    base.strip_suffix(".exe").unwrap_or(base)
 }
 
 /// A stream chunk from the debug service: what carries records to a tap.
@@ -284,10 +334,18 @@ struct Subscribed {
     rx: broadcast::Receiver<Arc<Tapped>>,
     hub: Arc<DebugHub>,
     me: Address,
+    backend: bool,
 }
 
 impl Drop for Subscribed {
     fn drop(&mut self) {
+        if self.backend {
+            let mut n = lock(&self.hub.backend_readers);
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                io_tap::set_sink(None);
+            }
+        }
         self.hub.readers.fetch_sub(1, Ordering::Relaxed);
         let mut tappers = lock(&self.hub.tappers);
         if let Some(at) = tappers.iter().position(|t| *t == self.me) {
@@ -498,6 +556,26 @@ impl Reader {
     fn render(&mut self, t: &Tapped) -> Option<d::Record> {
         let peer = match &t.event {
             Event::Envelope { peer, .. } | Event::Link(peer, _) | Event::Unlink(peer, _) => peer,
+            Event::Backend {
+                pid,
+                program,
+                stream,
+                line,
+            } => {
+                if !self.sub.backend {
+                    return None;
+                }
+                let kind = match stream {
+                    IoStream::In => "backend_in",
+                    IoStream::Out => "backend_out",
+                    IoStream::Err => "backend_err",
+                };
+                let name = match pid {
+                    Some(pid) => format!("{} {pid}", program_name(program)),
+                    None => program_name(program).to_string(),
+                };
+                return Some(record(t.at, kind, String::new(), name, line.clone()));
+            }
         };
         if self.mine(peer) {
             if matches!(t.event, Event::Unlink(..)) {
@@ -524,6 +602,7 @@ impl Reader {
                 r.thread = thread_of_env(env);
                 Some(r)
             }
+            Event::Backend { .. } => None,
             Event::Link(peer, link) | Event::Unlink(peer, link) => {
                 let kind = if matches!(t.event, Event::Link(..)) {
                     "link"
@@ -613,8 +692,9 @@ impl DebugService<CallCtx> for DebugTap {
         req: d::TapRequest,
     ) -> rt::BoxStream<'a, Result<d::TapReply, DebugError>> {
         let log = req.logs.then(|| LogTail::at_end(self.hub.log.clone()));
+        let backend = req.kinds.iter().any(|k| k == BACKEND);
         let reader = Reader::new(
-            self.hub.subscribe(ctx.caller()),
+            self.hub.subscribe(ctx.caller(), backend),
             ctx.caller().clone(),
             req.include_self.unwrap_or(false),
             log,
@@ -840,7 +920,7 @@ mod tests {
         let hub = hub_in(&dir);
         let me = a("h7://o/n/client/tui-1-debug");
         let other = a("h7://o/n/client/tui-1");
-        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), false, None);
+        let mut reader = Reader::new(hub.subscribe(&me, false), me.clone(), false, None);
         let env = call("h7://o/n/svc/commands", "run");
         for peer in [me.clone(), other.clone()] {
             let env = env.clone();
@@ -868,7 +948,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub_in(&dir);
         let me = a("h7://o/n/client/tui-1-debug");
-        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), true, None);
+        let mut reader = Reader::new(hub.subscribe(&me, false), me.clone(), true, None);
         let env = call("h7://o/n/svc/debug", "clients");
         hub.publish(|| Event::Envelope {
             dir: TapDir::In,
@@ -892,8 +972,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub_in(&dir);
         let (a_addr, b_addr) = (a("h7://o/n/client/a-debug"), a("h7://o/n/client/b-debug"));
-        let mut reader_a = Reader::new(hub.subscribe(&a_addr), a_addr.clone(), false, None);
-        let _reader_b = hub.subscribe(&b_addr);
+        let mut reader_a = Reader::new(hub.subscribe(&a_addr, false), a_addr.clone(), false, None);
+        let _reader_b = hub.subscribe(&b_addr, false);
         let tap = hub.peer_tap();
         tap(&peer(&b_addr), TapDir::Out, &chunk_from_debug(&b_addr));
         tap(
@@ -914,7 +994,7 @@ mod tests {
         let hub = hub_in(&dir);
         let me = a("h7://o/n/client/tui-1-debug");
         let tui = a("h7://o/n/client/tui-1");
-        let mut reader = Reader::new(hub.subscribe(&me), me.clone(), false, None);
+        let mut reader = Reader::new(hub.subscribe(&me, false), me.clone(), false, None);
         let up = hub.link_up();
         up(&peer(&tui));
         hub.link_down(&peer(&tui));
@@ -955,12 +1035,53 @@ mod tests {
         let hub = hub_in(&dir);
         hub.set_node(a("h7://o/n"));
         let me = a("h7://o/n/client/tui-1-debug");
-        let _sub = hub.subscribe(&me);
+        let _sub = hub.subscribe(&me, false);
         let info = hub.server_info();
         assert_eq!(info.pid, std::process::id());
         assert_eq!(info.node, "h7://o/n");
         assert_eq!(info.tappers, ["h7://o/n/client/tui-1-debug"]);
         assert!(info.started > 0);
+    }
+
+    /// The only test here that sets the process-wide backend tap.
+    #[tokio::test]
+    async fn backend_lines_reach_only_the_streams_that_named_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
+        let (a_addr, b_addr) = (a("h7://o/n/client/a-debug"), a("h7://o/n/client/b-debug"));
+        let mut wants = Reader::new(hub.subscribe(&a_addr, true), a_addr.clone(), false, None);
+        let mut plain = Reader::new(hub.subscribe(&b_addr, false), b_addr.clone(), false, None);
+        assert!(io_tap::on());
+        io_tap::emit(
+            Some(5),
+            "/usr/bin/fake_claude",
+            IoStream::Out,
+            "{\"type\":\"result\"}\n",
+        );
+        let tui = a("h7://o/n/client/tui-1");
+        hub.peer_tap()(
+            &peer(&tui),
+            TapDir::In,
+            &call("h7://o/n/svc/commands", "run"),
+        );
+        let first = wants.next().await.unwrap();
+        assert_eq!(
+            (
+                first.kind.as_str(),
+                first.name.as_str(),
+                first.body.as_str()
+            ),
+            ("backend_out", "fake_claude 5", "{\"type\":\"result\"}")
+        );
+        assert_eq!(plain.next().await.unwrap().kind, "in");
+        drop(wants);
+        assert!(!io_tap::on(), "the tap is off once no stream wants it");
+    }
+
+    #[test]
+    fn a_program_is_named_by_its_file() {
+        assert_eq!(program_name("/usr/bin/claude"), "claude");
+        assert_eq!(program_name("C:\\bin\\codex.exe"), "codex");
     }
 
     #[test]
