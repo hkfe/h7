@@ -40,7 +40,7 @@ use h7_threads::limits::HelperQueue;
 use h7_warden::{Action, Classify, budget_chain};
 use prost::Message;
 
-use super::helpers::{HELPER_SLOTS, QueuedHelper, helper_askers};
+use super::helpers::{HELPER_SLOTS, PlanLimits, QueuedHelper, helper_askers};
 use super::{System, SystemCtx, Tee, unknown};
 use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
@@ -314,7 +314,7 @@ impl ServicesSystem {
         self.subs.clone()
     }
 
-    /// The log followers of search and usage; the threads system chains
+    /// The log followers of search, usage and the helpers' plan limits; the threads system chains
     /// them into Plan 9's append hook.
     pub fn followers(&self) -> Vec<Arc<Follower>> {
         self.built
@@ -377,17 +377,25 @@ impl ServicesSystem {
         let backends = h7_backend_services::catalog(&backend_manifests()?);
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
+        let mut followers = vec![search_feed.clone(), usage_feed];
         let (budget_reader, helper): (
             Arc<dyn h7_svc_usage::BudgetReader>,
             Option<Arc<dyn h7_svc_backends::Helper>>,
         ) = match shared {
             Some(shared) => {
                 let vault = Arc::new(super::threads::vault(at.home)?);
+                let plan_limits = PlanLimits::new(store.clone());
+                followers.push(Follower::new(
+                    at.node.clone(),
+                    store.clone(),
+                    plan_limits.clone(),
+                ));
                 let helper = QueuedHelper::new(
                     shared.helpers.clone(),
                     helper_askers(vault, at.home.to_path_buf())?,
                     shared.budgets.clone(),
-                );
+                )
+                .with_plan_limits(plan_limits);
                 (
                     Arc::new(GrantTokens(shared.budgets.clone())),
                     Some(Arc::new(helper)),
@@ -428,7 +436,7 @@ impl ServicesSystem {
         ];
         Ok(Built {
             hosted,
-            followers: vec![search_feed, usage_feed],
+            followers,
             catalog,
         })
     }
