@@ -21,7 +21,7 @@ use h7_threads::approval::kept::ApprovalsConfig;
 use h7_threads::approve::WardenTools;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
-use h7_threads::host::{BackendHost, CliFactory, EngineFactory};
+use h7_threads::host::{BackendHost, CliFactory, EngineFactory, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
@@ -58,18 +58,35 @@ impl Classify<Body> for ThreadClassify {
 
 /// One engine per CLI backend this build ships. The only place outside
 /// `backends/` that names an agent (spec 15, I4; decision 19). Builds the
-/// factories only: no CLI starts until a thread needs one.
-pub fn engines(vault: Arc<Vault>) -> Result<Vec<Arc<dyn EngineFactory>>, ServerError> {
+/// factories only: no CLI starts until a thread needs one. With a `home`,
+/// each start runs the program its `config.toml` names for the backend
+/// ([`crate::programs`]), read again at each start.
+pub fn engines(
+    vault: Arc<Vault>,
+    home: Option<&Path>,
+) -> Result<Vec<Arc<dyn EngineFactory>>, ServerError> {
     let claude = h7_backend_claude::ClaudeBackend::new()
         .map_err(|e| ServerError::start("the claude backend", e))?;
     let codex = h7_backend_codex::CodexBackend::new()
         .map_err(|e| ServerError::start("the codex backend", e))?;
     let acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
+    let program_for: Option<ProgramFor> = home.map(|home| {
+        let home = home.to_path_buf();
+        Arc::new(move |id: &str| crate::programs::program_for(&home, id)) as ProgramFor
+    });
+    let factory = |backend: Arc<dyn h7_backend_runtime::CliBackend>| {
+        let f = CliFactory::new(backend, vault.clone());
+        let f = match &program_for {
+            Some(p) => f.with_program_for(p.clone()),
+            None => f,
+        };
+        Arc::new(f) as Arc<dyn EngineFactory>
+    };
     Ok(vec![
-        Arc::new(CliFactory::new(Arc::new(claude), vault.clone())) as Arc<dyn EngineFactory>,
-        Arc::new(CliFactory::new(Arc::new(codex), vault.clone())),
-        Arc::new(CliFactory::new(Arc::new(acp), vault)),
+        factory(Arc::new(claude)),
+        factory(Arc::new(codex)),
+        factory(Arc::new(acp)),
     ])
 }
 
@@ -225,7 +242,7 @@ impl System for ThreadsSystem {
                 ctx.store.clone(),
                 Arc::new(h7_backend_services::SchemaCodec::new()),
             );
-            for engine in engines(Arc::new(vault(&core.home)?))? {
+            for engine in engines(Arc::new(vault(&core.home)?), Some(&core.home))? {
                 host = host.with_backend(engine);
             }
             let backends = host.backends();

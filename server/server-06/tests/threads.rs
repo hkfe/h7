@@ -9,6 +9,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use h7_kernel::{Address, Body, Envelope, Kind};
 use h7_server_06::boot::boot;
+use h7_server_06::offers::{Probed, probe};
 use h7_server_06::systems::threads::{ThreadClassify, ThreadsSystem, engines};
 use h7_server_06::systems::{System, all, is_unknown};
 use h7_statetree::derive::Derivers;
@@ -20,7 +21,7 @@ fn addr(s: &str) -> Address {
 
 #[test]
 fn the_build_ships_its_cli_backends_as_engines() {
-    let ids: Vec<String> = engines(Arc::new(h7_warden::Vault::new()))
+    let ids: Vec<String> = engines(Arc::new(h7_warden::Vault::new()), None)
         .unwrap()
         .iter()
         .map(|e| e.manifest().backend.id.clone())
@@ -82,4 +83,39 @@ fn placement_and_thread_letters_are_classified() {
         Body::local(h7_placement::PlacementMsg::List),
     );
     assert_eq!(ThreadClassify.action(&place), Action::Call);
+}
+
+/// A thread's backend runs the program `config.toml` names for it
+/// (`[backends.<id>] program`, else for claude the top-level `claude`),
+/// read at each start. The programs here do not exist, so the start fails
+/// naming the one it ran; no CLI starts.
+#[tokio::test]
+async fn a_start_runs_the_program_config_names() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = |name: &str| home.path().join(name).display().to_string();
+    let rows = [
+        (
+            format!(
+                "[backends.claude]\nprogram = '{}'\n",
+                missing("table-claude")
+            ),
+            "table-claude",
+        ),
+        (
+            format!("claude = '{}'\n", missing("top-claude")),
+            "top-claude",
+        ),
+    ];
+    let claude = engines(Arc::new(h7_warden::Vault::new()), Some(home.path()))
+        .unwrap()
+        .into_iter()
+        .find(|e| e.manifest().backend.id == "claude")
+        .unwrap();
+    for (config, ran) in rows {
+        std::fs::write(home.path().join("config.toml"), &config).unwrap();
+        match probe(claude.as_ref(), home.path()).await {
+            Probed::Down(why) => assert!(why.contains(ran), "{config}: {why}"),
+            other => panic!("{config}: {other:?}"),
+        }
+    }
 }

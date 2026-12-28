@@ -3,6 +3,7 @@
 //! one fits, and a one-time version check per CLI backend (spec 11).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,7 +106,14 @@ pub struct CliFactory {
     /// The check runs once per factory, not per program: a start that
     /// names another `program` (a dev or test path) skips it.
     detected: Arc<OnceCell<()>>,
+    /// The program a start runs when it names none (see [`ProgramFor`]).
+    program_for: Option<ProgramFor>,
 }
+
+/// The program the person configured for a backend id (`config.toml`'s
+/// `[backends.<id>] program`), asked at each start; `None` runs the
+/// manifest's own.
+pub type ProgramFor = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 impl CliFactory {
     pub fn new(backend: Arc<dyn CliBackend>, vault: Arc<Vault>) -> CliFactory {
@@ -114,7 +122,15 @@ impl CliFactory {
             vault,
             options: ProcessOptions::default(),
             detected: Arc::new(OnceCell::new()),
+            program_for: None,
         }
+    }
+
+    /// Each start that names no `program` runs what `program_for` gives
+    /// for this backend's id, if anything.
+    pub fn with_program_for(mut self, program_for: ProgramFor) -> Self {
+        self.program_for = Some(program_for);
+        self
     }
 
     pub fn with_options(mut self, options: ProcessOptions) -> CliFactory {
@@ -161,7 +177,12 @@ impl EngineFactory for CliFactory {
         let vault = self.vault.clone();
         let options = self.options;
         let detected = self.detected.clone();
-        let start = start.clone();
+        let mut start = start.clone();
+        if start.program.is_none()
+            && let Some(program_for) = &self.program_for
+        {
+            start.program = program_for(&backend.manifest().backend.id);
+        }
         Box::pin(async move {
             detected
                 .get_or_try_init(|| detect(backend.as_ref(), &start))
