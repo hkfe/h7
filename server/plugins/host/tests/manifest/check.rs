@@ -560,3 +560,21 @@ fn map_keys_or_a_mode_unlike_plugin_toml_are_a_warning() {
     assert!(problems[0].message.contains("\"ctrl+x\""), "{problems:?}");
     assert!(problems[1].message.contains("\"surface\""), "{problems:?}");
 }
+
+#[test]
+fn a_declared_0_6_service_is_used_when_asked_for() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        root.path(),
+        "[services]\nnotices = { version = \"^1.0\", why = \"says hello\" }\n",
+    );
+    let code = "--!strict\nlocal Notices = h7:GetService(\"Notices\")\nlocal _ = Notices\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.starts_with("h7/service_undeclared") || p.starts_with("h7/service_unused")),
+        "{problems:?}"
+    );
+}

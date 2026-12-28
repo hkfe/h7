@@ -1,0 +1,23 @@
+# The Gemini CLI as an ACP agent: 0.5's built-in "gemini" backend. It
+# starts in ACP mode with --acp, or --experimental-acp where its --help
+# lists only that (older versions), as 0.5 chose. Capabilities as for any
+# ACP agent (../backend.toml); the agent's own answer narrows them.
+[backend]
+id = "gemini"
+name = "Gemini CLI"
+kind = "cli"
+protocol = "acp"
+
+[capabilities]
+fork = false
+resume = false
+subagents = "none"
+images = true
+text_deltas = true
+thinking = true
+mode_live = true
+model_live = true
+
+[install]
+program = "gemini"
+hint = "Install the Gemini CLI: npm install -g @google/gemini-cli"

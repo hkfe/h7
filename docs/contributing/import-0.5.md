@@ -83,9 +83,9 @@ for every backend record, `pb::thread::*Event` for `thread.rule_added` and
 | Claude chats with no 0.5 thread | not imported: the 0.6 history service lists them from Claude's own files |
 | `rules.json` | `<home>/threads/rules.json` (same `RulesFile` shape, checked with the 0.6 rules); written only when the 0.6 file is missing |
 | `config.toml [approvals] allow` | 0.6 `config.toml [approvals] allow` (strings only; `{rule, by = "install:..."}` entries dropped: plugin installs are not carried) |
-| `config.toml [plugins.<name>]` settings | 0.6 `config.toml [plugins.<name>]` (the plugin host reads it) |
+| `config.toml [plugins.<name>]` settings | `<home>/plugins/<name>/settings.toml`, the one place 0.6 keeps plugin settings (a value that file has already is kept). Every 0.6 start also moves a `[plugins.<name>]` table left in `config.toml` there once, with a comment in its place |
 | `config.toml` `claude`, `model`, `permission_mode`, `effort`, `[hooks]`, `[thinking]`, `[plugins.allowed]` | dropped: 0.6 picks these per thread from the catalog; plugin grants are given again at install |
-| `secrets.toml` (`[plugins.<name>]`) | dropped for now: 0.6 has no plugin secret store yet; kept in the backup, the report names the plugins |
+| `secrets.toml` (`[plugins.<name>]`) | the 0.6 `<home>/secrets.toml`, in the same `[plugins.<name>]` tables beside the vault's `[secrets]` (a value the 0.6 file has already is kept); only the plugin that owns one can have it sent, as a request header (`h7_svc_secrets::plugin_value`). The report names the plugins, never a value |
 | `scripts/`, `lock.json`, `consent.toml`, `plugin-data/`, `trusted.json` | dropped: 0.5 Lua plugins do not run on the 0.6 plugin API; the report lists them to reinstall from the registry |
 | `tools/`, `types/`, logs, crashes, locks | dropped: runtime files |
 
