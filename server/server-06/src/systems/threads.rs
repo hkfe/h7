@@ -23,11 +23,12 @@ use h7_threads::budgets::LogBudgets;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
+use h7_threads::limits::HelperQueue;
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
 use h7_warden::{Action, Classify, Vault};
 
-use super::services::ServicesSystem;
+use super::services::{ServicesSystem, Shared};
 use super::{System, SystemCtx, Tee, unknown};
 use crate::boot::Booted;
 use crate::error::ServerError;
@@ -147,18 +148,27 @@ pub struct ThreadsSystem {
     limits: h7_config::Limits,
     isolation: h7_config::Isolation,
     budgets: Arc<LogBudgets>,
+    /// The node's helper queue (the `backends` service runs helper calls
+    /// through it); the keeper reports who waits.
+    helpers: Arc<HelperQueue>,
     slot: Arc<KeeperSlot>,
     services: Option<Arc<ServicesSystem>>,
     system: Mutex<Option<ThreadSystem>>,
 }
 
 impl ThreadsSystem {
-    /// Reads `[limits]` and `[isolation]`; opens nothing.
-    pub fn new(booted: &Booted, services: Option<Arc<ServicesSystem>>) -> ThreadsSystem {
+    /// Reads `[limits]` and `[isolation]`; opens nothing. `shared` holds
+    /// the budgets and helper queue the services use too.
+    pub fn new(
+        booted: &Booted,
+        services: Option<Arc<ServicesSystem>>,
+        shared: Shared,
+    ) -> ThreadsSystem {
         ThreadsSystem {
             limits: booted.config.limits().clone(),
             isolation: *booted.config.isolation(),
-            budgets: Arc::new(LogBudgets::new()),
+            budgets: shared.budgets,
+            helpers: shared.helpers,
             slot: KeeperSlot::new(),
             services,
             system: Mutex::new(None),
@@ -236,6 +246,7 @@ impl System for ThreadsSystem {
                 host = host.with_backend(engine);
             }
             let backends = host.backends();
+            let helpers = self.helpers.clone();
             let deps = ThreadDeps::new(
                 core.store.clone(),
                 &core.home,
@@ -269,7 +280,7 @@ impl System for ThreadsSystem {
                 deps,
                 Box::new(SysinfoProbe::new()),
                 ctx.replicator.notices(),
-                |k| k.with_backends(backends),
+                |k| k.with_backends(backends).with_helpers(helpers),
             )
             .map_err(coded)?;
             *self.system() = Some(system);
