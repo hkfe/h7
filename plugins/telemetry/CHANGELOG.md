@@ -1,5 +1,9 @@
 # telemetry
 
+## 0.1.1
+
+- The README names the advanced `endpoint` setting.
+
 ## 0.1.0
 
 - New default plugin. Asks before sending anything; with a yes, sends an anonymous token count (random install id, tokens since the last send, H7 version, format number) once an hour.
