@@ -146,6 +146,13 @@ behaviour within a protocol is gated by a capability a client declares
   (`agents.threads`). Its `key` may be a chord, keys split by one space
   (`ctrl+space t`): the client sends the whole chord as the key. Older
   clients ignore `action` and never match a chord.
+- `SessionInfo.may_bypass`: the thread may run without approvals though
+  its `mode` does not say so. While no mode was chosen and Claude has not
+  said which it is in, `mode` is `default` whatever Claude's own settings
+  (`permissions.defaultMode`) start it in; this is true then if they name
+  `bypassPermissions`, or are not read yet (they are by the reply to
+  `session.open`). This server always sends it, 0.5.0 never does: without
+  it a client cannot tell.
 - `backend` (`{id, name}`) on a chat of `chats.list` and `chats_changed`,
   and on a session's record: the agent CLI it runs on, absent for Claude
   Code. `chats.list` also has the open threads of the other agents, which

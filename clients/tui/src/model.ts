@@ -122,6 +122,7 @@ export type SessionInfo = {
   backend?: BackendTag,
   model?: string,
   mode: string,
+  may_bypass?: boolean,
   effort?: string,
   busy: boolean,
   waiting: boolean,
