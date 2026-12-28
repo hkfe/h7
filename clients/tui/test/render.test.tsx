@@ -83,7 +83,7 @@ test("the window: the top line, the chat under it, the composer pinned at the bo
   const box = inputBox(rows)
   expect(box).toEqual([`┌${"─".repeat(98)}┐`, `│ ❯${" ".repeat(96)}│`, `└${"─".repeat(98)}┘`])
   expect(rows.indexOf(box[2]!)).toBe(22)
-  expect(rows[23]).toBe("  default")
+  expect(rows[23]).toStartWith("  default")
   expect(rows.join("\n")).not.toContain("claude-fable")
 })
 
@@ -131,10 +131,10 @@ test("script segments go on the right of the status line, in order of their keys
 
 test("the mode the server labels shows on the left of the status line, and follows the thread's selection", async () => {
   w = await catalogWorld()
-  expect(shown(w, 80, 20)[19]).toBe("  default")
+  expect(shown(w, 80, 20)[19]).toStartWith("  default")
   const thread = w.app.session!.session_id
   w.server.catalog.select(thread, { options: { mode: "acceptEdits" } })
-  await waitFor(() => shown(w, 80, 20)[19] === "  accept edits", "the new mode's label")
+  await waitFor(() => shown(w, 80, 20)[19]!.startsWith("  accept edits "), "the new mode's label")
 })
 
 test("the composer spans the window", async () => {
@@ -160,7 +160,7 @@ test("the layout fits at 120x40, 80x24 and 50x12", async () => {
     const box = inputBox(text)
     expect(box.length).toBe(3)
     expect(box[1]).toStartWith("│ ❯ ")
-    expect(text[rows - 1]).toBe("  default")
+    expect(text[rows - 1]).toStartWith("  default")
     for (const row of text) expect(width(row)).toBeLessThanOrEqual(columns)
     expect(s.cursor).toEqual([4, rows - 3])
   }
@@ -290,7 +290,7 @@ test("? shows the shortcuts in a box over the input", async () => {
   for (const key of keys) expect([key, box.join("\n").includes(key)]).toEqual([key, true])
   expect(box[box.length - 1]).toContain("? or esc close")
   expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(inputBox(rows)[0]!))
-  expect(rows[23]).toBe("  default")
+  expect(rows[23]).toStartWith("  default")
   type(w.app, "?")
   expect(titled(shown(w, 100, 24), "shortcuts")).toEqual([])
 })
@@ -439,7 +439,7 @@ test("an approval takes the composer's place: a rounded ember box, the ask on it
   )
   // It ends over the status line, where the composer was; the working line waits over it.
   expect(rows.indexOf(`╰${"─".repeat(59)} 1-2 or ↑↓ enter ──╯`)).toBe(22)
-  expect(rows[23]).toBe("  default")
+  expect(rows[23]).toStartWith("  default")
   expect(rows[top - 1]).toMatch(/^ ◆ waiting for you · 0:\d\d  ─+$/)
   expect(rows.join("\n")).not.toContain("❯ create")
   expect(s.cursor).toBeUndefined()

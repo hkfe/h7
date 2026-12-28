@@ -260,9 +260,6 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
         : [span("  "), ...(own ?? [span(app.selectionLabels().options[MODE_OPTION] ?? "", ACCB)])]
   const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
-  // The thread's model, context and cost first: the first to go when room is short.
-  const thread = threadSegment(app)
-  if (thread) segments.unshift(thread)
   const waiting = app.needYou()
   if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])
@@ -276,7 +273,13 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   // The plugins' views, before the rest, in what the rest leaves: they go first when room is short.
   const bar = span(SEGMENT_GAP, T4)
   const views = barSegments(app, "status", room - width(plain(pieces)) - (pieces.length > 0 ? width(SEGMENT_GAP) : 0), bar)
-  const right: Line = views.length > 0 && pieces.length > 0 ? [...views, bar, ...pieces] : [...views, ...pieces]
+  const drawn: Line = views.length > 0 && pieces.length > 0 ? [...views, bar, ...pieces] : [...views, ...pieces]
+  // The thread's model, context and cost (0.5's status plugin), first, in
+  // what the rest leaves: they go before the plugins' views.
+  const thread = threadSegment(app)
+  const threadRoom = room - width(plain(drawn)) - (drawn.length > 0 ? width(SEGMENT_GAP) : 0)
+  const mine = thread ? fitParts([thread], threadRoom) : []
+  const right: Line = mine.length > 0 && drawn.length > 0 ? [...mine, bar, ...drawn] : [...mine, ...drawn]
   if (right.length === 0) return clip(left, columns)
   const gap = Math.max(1, columns - 2 - width(plain(left)) - width(plain(right)))
   return clip([...left, span(" ".repeat(gap)), ...right], columns)
