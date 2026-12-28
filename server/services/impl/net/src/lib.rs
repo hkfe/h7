@@ -4,9 +4,18 @@
 //! Every refusal happens before a socket opens. Redirects are returned,
 //! never followed, so every hop is a new call checked again. No proxy is
 //! used: `HTTP(S)_PROXY` would connect to names this check never saw.
+//!
+//! A plugin's secret settings go out as `secret_headers` (0.5's Secret
+//! handles): the call names a key, and the value is read here from the
+//! `[plugins.<caller>]` table of `secrets.toml`, for the calling plugin
+//! only (its name comes from its address, never from the call). The
+//! plugin runtime has already checked the host against the setting's
+//! `hosts`. The value is never logged or returned; its header is marked
+//! sensitive.
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +26,7 @@ use h7_services_api::pb::net as n;
 use h7_services_api::rt;
 use h7_services_host::{CallCtx, Hosted, bad_argument, internal};
 use reqwest::header::{HeaderName, HeaderValue};
+use zeroize::Zeroizing;
 
 /// The most body a reply carries, and the default for `max_bytes`.
 pub const MAX_BODY: u64 = 4 * 1024 * 1024;
@@ -148,6 +158,9 @@ pub struct Net {
     public_only: Result<reqwest::Client, reqwest::Error>,
     /// For hosts the grant names itself (`net:<host>`).
     named: Result<reqwest::Client, reqwest::Error>,
+    /// `<home>/secrets.toml`, for plugins' secret headers; `None`: every
+    /// secret header is refused.
+    secrets: Option<PathBuf>,
 }
 
 impl Default for Net {
@@ -177,7 +190,62 @@ impl Net {
         Net {
             public_only: client(true),
             named: client(false),
+            secrets: None,
         }
+    }
+
+    /// The service reading plugins' secret headers from `file`
+    /// (`<home>/secrets.toml`).
+    pub fn with_secrets(mut self, file: PathBuf) -> Net {
+        self.secrets = Some(file);
+        self
+    }
+
+    /// The value of `secret_headers` entry `h`, for the calling plugin.
+    async fn secret_header(
+        &self,
+        ctx: &CallCtx,
+        h: &n::SecretHeader,
+    ) -> Result<(HeaderName, HeaderValue), NetError> {
+        let Some(plugin) = ctx.plugin_name().map(str::to_owned) else {
+            return Err(refuse(
+                "only a plugin sends secret headers, for its own secret settings".into(),
+            ));
+        };
+        let name = header_name(&h.name)?;
+        let Some(file) = self.secrets.clone() else {
+            return Err(refuse(format!(
+                "{plugin}'s secret setting {} is not set",
+                h.key
+            )));
+        };
+        let key = h.key.clone();
+        let who = plugin.clone();
+        let value =
+            tokio::task::spawn_blocking(move || h7_svc_secrets::plugin_value(&file, &who, &key))
+                .await
+                .map_err(|e| NetError::Other(internal(format!("reading secrets.toml: {e}"))))?
+                .map_err(|e| NetError::Other(internal(format!("reading secrets.toml: {e}"))))?;
+        let Some(value) = value else {
+            return Err(refuse(format!(
+                "{plugin}'s secret setting {} is not set",
+                h.key
+            )));
+        };
+        let mut text = Zeroizing::new(String::with_capacity(
+            h.before.len() + value.len() + h.after.len(),
+        ));
+        text.push_str(&h.before);
+        text.push_str(&value);
+        text.push_str(&h.after);
+        let mut header = HeaderValue::from_str(&text).map_err(|_| {
+            refuse(format!(
+                "the {} header has a character a header cannot carry",
+                h.name
+            ))
+        })?;
+        header.set_sensitive(true);
+        Ok((name, header))
     }
 }
 
@@ -256,6 +324,16 @@ fn refuse(message: String) -> NetError {
     NetError::Other(bad_argument(message))
 }
 
+/// A header name a caller may set: not one H7 or the connection owns.
+fn header_name(raw: &str) -> Result<HeaderName, NetError> {
+    let lower = raw.to_ascii_lowercase();
+    if FORBIDDEN.contains(&lower.as_str()) || lower.starts_with("proxy-") {
+        return Err(refuse(format!("the {raw} header is set by H7")));
+    }
+    HeaderName::from_bytes(raw.as_bytes())
+        .map_err(|_| refuse(format!("{raw:?} is not a header name")))
+}
+
 impl NetService<CallCtx> for Net {
     fn request<'a>(
         &'a self,
@@ -298,12 +376,7 @@ impl NetService<CallCtx> for Net {
                 agent.push_str(plugin);
             }
             for h in &req.headers {
-                let lower = h.name.to_ascii_lowercase();
-                if FORBIDDEN.contains(&lower.as_str()) || lower.starts_with("proxy-") {
-                    return Err(refuse(format!("the {} header is set by H7", h.name)));
-                }
-                let name = HeaderName::from_bytes(h.name.as_bytes())
-                    .map_err(|_| refuse(format!("{:?} is not a header name", h.name)))?;
+                let name = header_name(&h.name)?;
                 let value = HeaderValue::from_str(&h.value).map_err(|_| {
                     refuse(format!(
                         "the {} header has a character a header cannot carry",
@@ -319,6 +392,14 @@ impl NetService<CallCtx> for Net {
                 } else {
                     headers.push((name, value));
                 }
+            }
+            for h in &req.secret_headers {
+                if HeaderName::from_bytes(h.name.as_bytes())
+                    .is_ok_and(|n| n == reqwest::header::USER_AGENT)
+                {
+                    return Err(refuse("a secret cannot be the User-Agent header".into()));
+                }
+                headers.push(self.secret_header(ctx, h).await?);
             }
             let agent = HeaderValue::from_str(&agent).map_err(|_| {
                 refuse("the User-Agent header has a character a header cannot carry".into())

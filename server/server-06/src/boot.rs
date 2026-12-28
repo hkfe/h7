@@ -56,6 +56,10 @@ pub struct Booted {
     pub guard: Option<TraceGuard>,
     /// Flipped by the commands service's `stop` call (`h7 stop`).
     pub stop: crate::stop::StopSwitch,
+    /// The default plugins the server installs when it starts
+    /// (`defaults::EMBEDDED`; a test that wants an empty plugins folder
+    /// clears it).
+    pub default_plugins: &'static [crate::defaults::Embedded],
 }
 
 impl std::fmt::Debug for Booted {
@@ -269,5 +273,6 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
         log_dir,
         guard,
         stop: crate::stop::StopSwitch::new(),
+        default_plugins: crate::defaults::EMBEDDED,
     })
 }

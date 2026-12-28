@@ -42,7 +42,11 @@ pub const USAGE: &str = "\
   h7-server plugin publish [dir] --dry-run [--out <dir>]
                                          the build and the unsigned index.json CI makes for it
   h7-server plugin new <name> [--dir <parent>]
-                                         a new plugin folder that passes plugin check";
+                                         a new plugin folder that passes plugin check
+  h7-server plugin defaults [--json]     the default plugins this H7 ships, and the ones it
+                                         holds back because it cannot start them
+  h7-server plugin defaults --reset [--home <dir>] [name...]
+                                         install removed defaults again (all without names)";
 
 /// The plugin codes, each also in `h7_errors::BUILTIN`.
 pub mod codes {
@@ -74,6 +78,15 @@ pub enum PluginCommand {
     New {
         name: String,
         parent: PathBuf,
+    },
+    /// The embedded default plugins, and which ones this H7 holds back.
+    Defaults {
+        json: bool,
+    },
+    /// `defaults --reset`: brings removed defaults back.
+    ResetDefaults {
+        home: Option<PathBuf>,
+        names: Vec<String>,
     },
 }
 
@@ -243,6 +256,29 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
             let name = name.ok_or_else(|| usage("plugin new takes a name"))?;
             Ok(PluginCommand::New { name, parent })
         }
+        "defaults" => match rest {
+            [] => Ok(PluginCommand::Defaults { json: false }),
+            [flag] if flag == "--json" => Ok(PluginCommand::Defaults { json: true }),
+            [flag, more @ ..] if flag == "--reset" => {
+                let mut home = None;
+                let mut names = Vec::new();
+                let mut words = more.iter();
+                while let Some(w) = words.next() {
+                    match w.as_str() {
+                        "--home" => match words.next() {
+                            Some(dir) => home = Some(PathBuf::from(dir)),
+                            None => return Err(usage("--home takes a folder")),
+                        },
+                        flag if flag.starts_with("--") => {
+                            return Err(usage(format!("plugin defaults --reset has no {flag}")));
+                        }
+                        name => names.push(name.to_string()),
+                    }
+                }
+                Ok(PluginCommand::ResetDefaults { home, names })
+            }
+            _ => Err(usage("plugin defaults takes only --json")),
+        },
         "test" | "migrate" | "consent" | "dev" | "play" | "tools" | "install" | "update" => Err(
             usage(format!("plugin {verb} is not in H7 0.6 ({})", gone(verb))),
         ),
@@ -337,6 +373,48 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 "  wrote {}",
                 out.join("builds").join(packed.file_name()).display()
             );
+            Ok(())
+        }
+        PluginCommand::Defaults { json } => {
+            let rows: Vec<(String, Vec<String>)> = crate::defaults::EMBEDDED
+                .iter()
+                .map(|d| (d.name.to_string(), crate::defaults::held_why(d, &h7)))
+                .collect();
+            if json {
+                let shown: Vec<serde_json::Value> = rows
+                    .iter()
+                    .map(|(name, why)| {
+                        serde_json::json!({ "name": name, "ships": why.is_empty(), "held": why })
+                    })
+                    .collect();
+                println!("{}", serde_json::Value::Array(shown));
+            } else {
+                for (name, why) in &rows {
+                    match why.first() {
+                        None => println!("{name}: ships"),
+                        Some(first) => println!("{name}: held: {first}"),
+                    }
+                }
+            }
+            Ok(())
+        }
+        PluginCommand::ResetDefaults { home, names } => {
+            let known: Vec<&str> = crate::defaults::EMBEDDED.iter().map(|d| d.name).collect();
+            if let Some(bad) = names.iter().find(|n| !known.contains(&n.as_str())) {
+                return Err(usage(format!(
+                    "{bad} is not a default plugin of this H7 (h7-server plugin defaults lists them)"
+                )));
+            }
+            let home = crate::boot::resolve_home(home.as_deref());
+            let done = crate::defaults::reset(&home, &names, crate::defaults::EMBEDDED, &h7)
+                .map_err(|e| PluginCmdError::Write {
+                    path: h7_plugins_host::packages::lockfile::plugins_dir(&home),
+                    source: e,
+                })?;
+            for (name, outcome) in &done {
+                println!("{name}: {}", crate::defaults::describe(outcome));
+            }
+            println!("restart H7 (or /plugin reload <name>) to load what was installed");
             Ok(())
         }
         PluginCommand::New { name, parent } => {

@@ -291,6 +291,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         life: Arc::new(|_, _, _| {}),
         about,
         grant_lifetime,
+        secrets_file: None,
         settings: Arc::default(),
     });
     kernel.register_with(
