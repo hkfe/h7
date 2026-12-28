@@ -5,6 +5,8 @@
 //! through services: `/plugin` calls the plugins service and `/log` this
 //! service's `log` call with the caller's own grant, so the Warden checks
 //! it (spec 2.5): `/log` needs `logs:read` as well as `commands:run`.
+//! `stop` (`h7 stop`) stops the server it runs in through a
+//! [`service::Stopper`] and needs `server:stop`.
 
 pub mod actor;
 pub mod builtin;

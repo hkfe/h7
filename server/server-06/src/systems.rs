@@ -281,7 +281,7 @@ pub fn with_services(
         Arc::new(debug),
         services.clone(),
         Arc::new(threads::ThreadsSystem::new(booted, Some(services.clone()))),
-        Arc::new(plugins::PluginsSystem::new(booted, subs)),
+        Arc::new(plugins::PluginsSystem::new(booted, subs).with_catalog(services.clone())),
     ];
     (all, services, hub)
 }

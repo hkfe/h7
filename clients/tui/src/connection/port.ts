@@ -20,7 +20,7 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../protocol"
-import type { Catalog, Command as CatalogCommand } from "@h7/client"
+import type { Catalog, Command as CatalogCommand, PanelElementView, PanelView } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -165,6 +165,12 @@ export interface Server {
   onUpdate?(handler: (version: string | undefined) => void): void
   /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
   onClipboard?(handler: ClipboardHandler): void
+  /** The plugins' panels (spec 9.6), by plugin and then id; older or fake servers have none. */
+  panels?(): PanelView[]
+  /** A panel was set or removed. */
+  onPanels?(handler: () => void): void
+  /** Runs a panel button's command on the panel's own plugin; true when the plugin ran it. */
+  pressPanelButton?(panel: PanelView, button: Extract<PanelElementView, { kind: "button" }>): Promise<boolean>
   /** What waits on the server's limits (rate buckets, spawns, helpers), when it changes; older or fake servers may not have it. */
   onLimits?(handler: (waits: number) => void): void
   /** Plugin views (protocol 8); older or fake servers send none. */

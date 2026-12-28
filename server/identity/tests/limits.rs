@@ -322,6 +322,18 @@ fn tools_allow() {
             true,
         ),
         (
+            "every tool leaves out server:stop",
+            Tools::All,
+            "server:stop",
+            false,
+        ),
+        (
+            "every tool and logs:read still leaves out server:stop",
+            Tools::from_list(["*", "logs:read"]),
+            "server:stop",
+            false,
+        ),
+        (
             "every tool and logs:read allows it",
             Tools::from_list(["*", "logs:read"]),
             "logs:read",

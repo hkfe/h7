@@ -766,6 +766,14 @@ path = 1
 [messages."h7.svc.commands.CommandLogUnreadableDetails".types]
 path = "string"
 
+[messages."h7.svc.commands.CommandThreadsBusyDetails".live]
+threads = 1
+
+[messages."h7.svc.commands.CommandThreadsBusyDetails".retired]
+
+[messages."h7.svc.commands.CommandThreadsBusyDetails".types]
+threads = "string"
+
 [messages."h7.svc.commands.CommandUnknownDetails".live]
 name = 1
 
@@ -835,6 +843,18 @@ thread = 2
 client = "Client?"
 line = "string"
 thread = "address?"
+
+[messages."h7.svc.commands.StopReply".live]
+
+[messages."h7.svc.commands.StopReply".retired]
+
+[messages."h7.svc.commands.StopRequest".live]
+if_idle = 1
+
+[messages."h7.svc.commands.StopRequest".retired]
+
+[messages."h7.svc.commands.StopRequest".types]
+if_idle = "bool"
 
 [messages."h7.svc.config.ConfigBadSettingsDetails".live]
 why = 1
