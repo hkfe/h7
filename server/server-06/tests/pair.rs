@@ -97,14 +97,21 @@ fn an_upper_case_key_and_a_star_list_are_normalised() {
     assert!(adm.admit(&me, &Keypair::from_seed(KeyKind::Client, &[4; 32]).public()));
 }
 
-/// `*` leaves out logs:read: a default pairing (a paired device) cannot
-/// read server.log, and `*,logs:read` (the local owner's window) can.
+/// `*` leaves out the named-only tools: a default pairing (a paired
+/// device) cannot read server.log or stop the server, and
+/// `*,logs:read,server:stop` (the local owner's window) can.
 #[test]
-fn logs_read_needs_naming_beside_the_star() {
+fn named_only_tools_need_naming_beside_the_star() {
     let home = tempfile::tempdir().unwrap();
     let device = Pairing::new("phone", &key_hex(5), None, None).unwrap();
-    let owner = Pairing::new("tui-1", &key_hex(6), Some("*,logs:read,gateway:read"), None).unwrap();
-    assert_eq!(owner.tools, ["*", "logs:read"]);
+    let owner = Pairing::new(
+        "tui-1",
+        &key_hex(6),
+        Some("*,logs:read,gateway:read,server:stop"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(owner.tools, ["*", "logs:read", "server:stop"]);
     pair(home.path(), &device).unwrap();
     pair(home.path(), &owner).unwrap();
     let adm = ClientAdmission::load(&home.path().join(FILE)).unwrap();
@@ -117,8 +124,10 @@ fn logs_read_needs_naming_beside_the_star() {
             .clone()
     };
     assert!(!tools("phone").allows("logs:read"));
+    assert!(!tools("phone").allows("server:stop"));
     assert!(tools("phone").allows("commands:run"));
     assert!(tools("tui-1").allows("logs:read"));
+    assert!(tools("tui-1").allows("server:stop"));
     assert!(tools("tui-1").allows("commands:run"));
 }
 

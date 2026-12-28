@@ -32,7 +32,9 @@ use tokio::task::JoinHandle;
 use crate::boot::{Booted, boot, resolve_home};
 use crate::clients::{ClientForward, RouterLink, ToClients, ToGateway, system_clock};
 use crate::error::ServerError;
+use crate::import05;
 use crate::node::Core;
+use crate::stop::StopSwitch;
 use crate::systems::debug::DebugHub;
 use crate::systems::{self, ChainClassify, System, SystemCtx};
 
@@ -41,6 +43,9 @@ pub mod ws;
 /// The loopback WebSocket port a default `serve` listens on.
 pub const WS_PORT: u16 = 7457;
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
+/// How long `serve` lets the reply to a `stop` call go out before it
+/// closes the links.
+const STOP_REPLY_GRACE: Duration = Duration::from_millis(200);
 
 /// The pipe endpoint (named so it never meets a 0.5 server's) and loopback WebSocket.
 ///
@@ -129,6 +134,61 @@ async fn spine(
     })
 }
 
+/// Runs the 0.5 import of every backup no run has finished (spec 13),
+/// logging each run's result; the caller raises their notices once the
+/// notice sinks run. A failure is in a report, never an error: the server
+/// starts with what was imported.
+async fn import_pending(core: &Core, booted: &Booted) -> Vec<import05::Report> {
+    let now = import05::now_ms();
+    let limits = match h7_threads::grants::root_limits(
+        &core.name.owner,
+        None,
+        booted.config.isolation(),
+        now / 1000,
+    ) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!(
+                code = import05::codes::PARTIAL,
+                "the 0.5 import did not run: {e}"
+            );
+            return Vec::new();
+        }
+    };
+    let claude = import05::claude_dir();
+    let target = import05::Target {
+        home: &core.home,
+        store: &core.store,
+        node: &core.node,
+        limits: &limits,
+        claude_dir: claude.as_deref(),
+        now_ms: now,
+    };
+    let reports = match import05::run_pending(&target).await {
+        Ok(r) => r,
+        Err(e) => {
+            let report = import05::Report {
+                failed: vec![import05::Failed {
+                    item: "the home folder's 0.5 backups".into(),
+                    code: import05::codes::PARTIAL.into(),
+                    why: e.to_string(),
+                }],
+                ..import05::Report::default()
+            };
+            vec![report]
+        }
+    };
+    for r in &reports {
+        let n = r.notice(&core.node);
+        if r.failed.is_empty() {
+            tracing::info!(code = n.code, "{}", n.detail);
+        } else {
+            tracing::warn!(code = n.code, "{}", n.detail);
+        }
+    }
+    reports
+}
+
 /// A running server. [`Server::stop`] ends it and frees the home.
 pub struct Server {
     pub node: Address,
@@ -154,6 +214,8 @@ pub struct Server {
     probes: Vec<JoinHandle<()>>,
     /// `h7 debug`'s tap: the wire tells it what each client link does.
     debug: Arc<DebugHub>,
+    /// Flipped by the commands service's `stop` call.
+    stop_switch: StopSwitch,
 }
 
 impl Server {
@@ -171,11 +233,15 @@ impl Server {
         public: bool,
     ) -> Result<Server, ServerError> {
         let (systems, services, debug) = systems::with_services(&booted);
+        let stop_switch = booted.stop.clone();
         // The store and its lock first; systems' parts see the open store (decision 8).
         let core = Core::open(&booted, |at, parts| {
             systems.iter().try_for_each(|s| s.parts(at, parts))
         })?;
         let mailbox = usize::try_from(booted.config.limits().mailbox).unwrap_or(usize::MAX);
+        // The 0.5 import writes its logs before the state tree and the
+        // kernel open, so both fold them like any other log.
+        let imported = import_pending(&core, &booted).await;
         let spine = match spine(&core, &systems, mailbox).await {
             Ok(s) => s,
             Err(e) => {
@@ -203,6 +269,7 @@ impl Server {
             home: core.home.clone(),
             probes: Vec::new(),
             debug,
+            stop_switch,
         };
         drop(services);
         let ctx = SystemCtx {
@@ -214,6 +281,11 @@ impl Server {
             store: spine.store.clone(),
         };
         let linked = server.link(&ctx, listen, public).await;
+        if linked.is_ok() {
+            for report in &imported {
+                ctx.notices.notice(report.notice(&server.node));
+            }
+        }
         drop(ctx);
         drop(spine.kernel);
         drop(spine.replicator);
@@ -351,6 +423,11 @@ impl Server {
         Ok(())
     }
 
+    /// What a client's `stop` call (`h7 stop`) flips; `serve` waits on it.
+    pub fn stop_switch(&self) -> &StopSwitch {
+        &self.stop_switch
+    }
+
     /// Fills the catalog's providers: each of `engines` starts once in the
     /// background with no prompt and reports its models and commands (see
     /// [`crate::offers`]). `serve` passes the build's backends; tests pass
@@ -455,9 +532,10 @@ async fn stop_signal() {
     }
 }
 
-/// Boots with tracing (before the runtime, Plan 11a), serves until Ctrl-C,
-/// stops, and drops the trace guard only after the runtime is gone (its
-/// blocking OTLP client must not be dropped on a runtime worker).
+/// Boots with tracing (before the runtime, Plan 11a), serves until Ctrl-C
+/// (or SIGTERM, or a client's `stop` call), stops, and drops the trace
+/// guard only after the runtime is gone (its blocking OTLP client must not
+/// be dropped on a runtime worker).
 pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result<(), ServerError> {
     let home = resolve_home(home.as_deref());
     let mut booted = boot(&home, true)?;
@@ -476,7 +554,14 @@ pub fn serve(home: Option<PathBuf>, listen: Vec<String>, public: bool) -> Result
         for ep in &server.endpoints {
             println!("listening on {ep}");
         }
-        stop_signal().await;
+        let switch = server.stop_switch().clone();
+        tokio::select! {
+            _ = stop_signal() => {}
+            _ = switch.wait() => {
+                // The `stop` call's reply is on its way: let it out first.
+                tokio::time::sleep(STOP_REPLY_GRACE).await;
+            }
+        }
         server.stop().await;
         Ok(())
     });

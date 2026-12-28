@@ -9,8 +9,9 @@
 //! key = "<64 hex chars>" # the client's ed25519 public key
 //! tools = ["*"]         # or a list; missing or empty means no tools.
 //!                       # "*" leaves out the named-only tools
-//!                       # (h7_identity::NAMED_ONLY_TOOLS, e.g. logs:read):
-//!                       # list them beside it, ["*", "logs:read"]
+//!                       # (h7_identity::NAMED_ONLY_TOOLS: logs:read,
+//!                       # server:stop): list them beside it,
+//!                       # ["*", "logs:read", "server:stop"]
 //! isolation = "I1"      # I0, I1 or I2; default I1
 //!
 //! [websocket]
