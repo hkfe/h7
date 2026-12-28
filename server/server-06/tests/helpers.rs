@@ -328,8 +328,8 @@ async fn another_backends_limit_does_not_stop_claudes_helper() {
     complete(&w, &ask(None, None)).await.unwrap();
 }
 
-#[test]
-fn a_hit_limit_holds_until_its_reset_or_five_hours_after_the_report() {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hit_limit_holds_until_its_reset_or_five_hours_after_the_report() {
     let env = TestEnv::new();
     let limits = PlanLimits::new(env.store());
     let hour = 3_600_000;
