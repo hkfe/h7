@@ -33,7 +33,7 @@ import type { CommandRan, Decoders, Ports } from "./types"
  * `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first);
  * and `server/*` the server's own node (`update_ready`: the version `h7 update` waits to switch to).
  */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/*"]
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**"]
 /** The ui id prefix of what a built-in command said (`commandRan`). */
 export const COMMAND_UI = "h7:command:"
 /**
