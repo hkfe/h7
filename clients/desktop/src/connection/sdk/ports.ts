@@ -1,0 +1,260 @@
+// The service ports: the page's requests as H7 0.6.0 service calls, as the
+// TUI makes them (clients/tui/src/connection/sdk/ports.ts, Plan 12 Task 12).
+// It runs in the page: no Node modules. A thread is called at its own address (thread.toml); threads,
+// commands, backends and the catalog at svc/<name>. The model, mode and
+// commands lists are the catalog's, read through the SDK Catalog: a pick
+// is catalog.select, a setting catalog.set. Requests with no 0.6 service
+// say so with UNBOUND, so nothing pretends to work.
+
+import { fromBinary } from "@bufbuild/protobuf"
+import { Address, type H7Client, serviceAddress } from "@h7/client"
+import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+
+import type { Chat, SendResult } from "../../protocol"
+import { CLIENT_VERSION } from "../client"
+import { ServerError } from "../client"
+import type { Ports } from "./types"
+
+/** The ServerError details code of a port that is not bound yet. */
+export const UNBOUND = "h7/desktop_unbound"
+
+/** How many threads listChats reads, and how many of their first entries at once. */
+export const LIST_MAX = 200
+export const LIST_PARALLEL = 8
+
+/** ConnectOptions.addressOf for the app: a service named by a full h7:// address goes there. */
+export function appAddressOf(node: Address): (service: string) => Address {
+  return (service) => (service.startsWith("h7://") ? Address.parse(service) : serviceAddress(node, service))
+}
+
+/** A Transport that sends every service call to one address (a thread). */
+function at(t: Transport, address: string): Transport {
+  return {
+    call: (_s, method, req) => t.call(address, method, req),
+    stream: (_s, method, req) => t.stream(address, method, req),
+    subscribe: (_s, event, fn) => t.subscribe(address, event, fn),
+    fire: (_s, remote, payload, unreliable) => t.fire(address, remote, payload, unreliable),
+    invoke: (_s, remote, payload) => t.invoke(address, remote, payload),
+    listen: (_s, remote, fn) => t.listen(address, remote, fn),
+  }
+}
+
+/** The ports over a connected client; it must have been built with appAddressOf. */
+export function servicePorts(client: H7Client): Ports {
+  const probe = client.address.nodeAddress().child("thread", "probe").toString()
+  let routed: string | undefined
+  try {
+    routed = client.transport.addressOf(probe).toString()
+  } catch {
+    // The default addressOf builds svc/<an address>, which is no address.
+  }
+  if (routed !== probe) {
+    throw new ServerError("internal", "the H7 client was connected without addressOf: appAddressOf(node), so thread calls cannot reach a thread", false, undefined, {
+      code: "h7/desktop_no_address_of",
+    })
+  }
+  return portsOver(client.transport)
+}
+
+export interface ClientInfo {
+  name: string
+  version: string
+}
+
+function unbound(what: string): () => Promise<never> {
+  return async () => {
+    throw new ServerError("unavailable", `${what} is not in H7 0.6.0`, false, undefined, { code: UNBOUND })
+  }
+}
+
+const codeOf = (e: unknown) => (e as { code?: unknown } | null)?.code
+
+/** Runs fn over items, at most `n` at once, keeping their order. */
+async function pool<T, R>(items: readonly T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length)
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i] as T)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker))
+  return out
+}
+
+/** A top-level thread: <node>/thread/<id>. A subagent's thread sits below its parent's (spec 4, 7). */
+export function isTopThread(address: string): boolean {
+  const a = Address.tryParse(address)
+  return a !== undefined && a.kind === "thread" && a.parent()?.isNode() === true
+}
+
+/** A Windows path: a drive (`C:`) or a share (two backslashes). */
+const WINDOWS_PATH = /^(?:[a-zA-Z]:|\\\\)/
+
+/** A whole path without `.`, `..`, doubled or trailing separators; any case and either slash on Windows. */
+function normalFolder(path: string): string {
+  const windows = WINDOWS_PATH.test(path)
+  const sep = windows ? "\\" : "/"
+  const parts: string[] = []
+  const [head = "", ...rest] = (windows ? path.replaceAll("/", sep) : path).split(sep)
+  for (const part of rest) {
+    if (part === "" || part === ".") continue
+    if (part === "..") parts.pop()
+    else parts.push(part)
+  }
+  const out = [head, ...parts].join(sep) || sep
+  return windows ? out.toLowerCase() : out
+}
+
+/** A folder as listChats compares it: no trailing separator, no `..`, any case on Windows. */
+export function sameFolder(a: string, b: string): boolean {
+  return normalFolder(a) === normalFolder(b)
+}
+
+function decodeBase64(data: string): Uint8Array {
+  return Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+}
+
+/** The system the page runs on, as the browser says it. */
+function platformName(): string {
+  const said = (globalThis.navigator?.userAgent ?? "").toLowerCase()
+  if (said.includes("windows")) return "win32"
+  if (said.includes("mac")) return "darwin"
+  if (said.includes("linux")) return "linux"
+  return ""
+}
+
+/** @internal The ports over any Transport (servicePorts gives the client's). */
+export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}): Ports {
+  const threads = new threadsSvc.ThreadsClient(t)
+  const commands = new commandsSvc.CommandsClient(t)
+  const backends = new backendsSvc.BackendsClient(t)
+  const catalog = new catalogSvc.CatalogClient(t)
+  const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
+  const info = opts.clientInfo ?? { name: "desktop", version: CLIENT_VERSION }
+  let firstBackend: Promise<string> | undefined
+
+  /** The backend a new thread starts on: the first the server lists, read once. */
+  const backendId = (): Promise<string> => {
+    firstBackend ??= backends.list({}).then((r) => {
+      const id = r.backends[0]?.id
+      if (!id) throw new ServerError("unavailable", "no backend is installed")
+      return id
+    })
+    // A failed read is tried again on the next open.
+    firstBackend.catch(() => (firstBackend = undefined))
+    return firstBackend
+  }
+
+  /** One thread as a Chat from its first entry (thread.created); undefined when it cannot be read. */
+  const chatOf = async (address: string, updatedMs: bigint): Promise<Chat | undefined> => {
+    try {
+      for await (const r of threads.transcript({ thread: address, afterSeq: 0n, limit: 1 })) {
+        const e = r.entry
+        if (e?.kind !== "thread.created") return undefined
+        const c = fromBinary(CreatedEventSchema, e.payload)
+        // A subagent is a thread with a parent, not a chat.
+        if (c.parent) return undefined
+        return { id: address, title: c.title ?? "", cwd: c.cwd, updated_at: Number(updatedMs), pinned: false }
+      }
+    } catch {
+      // One unreadable thread does not hide the others.
+    }
+    return undefined
+  }
+
+  const openThread = async (address: string): Promise<{ thread: string }> => {
+    const r = await threads.get({ thread: address })
+    if (!r.info) throw new ServerError("not_found", `no thread ${address}`)
+    return { thread: address }
+  }
+
+  const ports: Ports = {
+    folder: async (address) => (await chatOf(address, 0n))?.cwd,
+    listChats: async (cwd, scope) => {
+      // limit 0 (the server default), not LIST_MAX: subagent threads are in
+      // the list too, and they must not push chats out of the first LIST_MAX.
+      const list = (await threads.list({ limit: 0 })).threads.filter((i) => isTopThread(i.address)).slice(0, LIST_MAX)
+      const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
+      return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
+    },
+    open: async (req) => {
+      if (req.thread) return openThread(req.thread)
+      if (req.chatId) {
+        if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId)
+        throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
+      }
+      // env has no 0.6 field: a thread's environment is its workspace's.
+      const r = await threads.create({ cwd: req.cwd, backend: await backendId() })
+      return { thread: r.thread }
+    },
+    // SdkServer stops following the log; 0.6 keeps no attach count.
+    detach: async () => {},
+    close: async (address) => {
+      await thread(address).close({})
+    },
+    send: async (req): Promise<SendResult | Record<string, never>> => {
+      const th = thread(req.thread)
+      // thread.steer has no images: a steer with images is sent as a normal
+      // (queued) message, so the images are not lost.
+      if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
+      // media_type has no 0.6 field: the server reads the bytes.
+      else await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
+      // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
+      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false } : {}
+    },
+    chipRemove: async (address, chip) => {
+      await thread(address).removeContext({ id: String(chip) })
+    },
+    approve: async (req) => {
+      // 0.6 has no "don't ask again" scope: `mode` switches the session's
+      // permission mode, so the App's scope is not sent, and "always" is a
+      // plain allow.
+      await thread(req.thread).approve({
+        requestId: req.requestId,
+        decision: req.decision === "always" ? "allow" : req.decision,
+        ...(req.input === undefined ? {} : { editedJson: JSON.stringify(req.input) }),
+        ...(req.reason ? { reason: req.reason } : {}),
+      })
+    },
+    // No 0.6 concept; SdkServer still sends it, so it must not fail.
+    seen: async () => {},
+    answer: async (address, requestId, answers) => {
+      await thread(address).answerQuestion({ requestId, answers })
+    },
+    interrupt: async (address) => {
+      await thread(address).interrupt({})
+    },
+    // 0.6 queues sends on the server and has no edit or move.
+    queue: unbound("editing the send queue"),
+    select: async (req) => {
+      await catalog.select(req)
+    },
+    set: async (id, value) => {
+      await catalog.set({ id, value })
+    },
+    runCommand: async (req) => {
+      try {
+        await commands.run({
+          line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
+          ...(req.thread ? { thread: req.thread } : {}),
+          client: { kind: "desktop", name: info.name, version: info.version, os: platformName(), arch: "" },
+        })
+        return { handled: true }
+      } catch (e) {
+        // Not a built-in: the App sends the line to the thread.
+        if (codeOf(e) === "h7/command_unknown") return { handled: false }
+        throw e
+      }
+    },
+    // No 0.6 service stops the node yet.
+    stop: unbound("stopping the server"),
+    // A plugin does not describe UI in 0.6 (spec 9.3).
+    viewEvent: unbound("plugin views"),
+    // No thread.delta remote: text arrives as finished thread.text blocks.
+    onDelta: () => () => {},
+  }
+  return ports
+}

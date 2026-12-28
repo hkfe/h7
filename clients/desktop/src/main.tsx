@@ -4,10 +4,11 @@
 import { invoke } from "@tauri-apps/api/core"
 import { render } from "solid-js/web"
 
-import { Client } from "./connection/client"
-import { Link } from "./connection/link"
+import { Client, OpenError } from "./connection/client"
+import { Link, type ServerLink } from "./connection/link"
 import { tauriNative } from "./connection/native"
 import { tauriTransport } from "./connection/tauri"
+import { connectWire } from "./connection/wire"
 import { smoke } from "./smoke"
 import { App } from "./state/app"
 import { Start } from "./state/start"
@@ -17,20 +18,35 @@ import { watchPresence } from "./ui/presence"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
-// A dropped connection comes back the way the first came: the server is
-// started if none listens. After `h7 stop` none is started: the window
-// waits for one (an upgrade), or for the user to ask.
-const connect = () => Client.connect(tauriTransport(true, (programs) => start.lacking(programs)))
-const find = () => Client.connect(tauriTransport(false))
+const lacking = (programs: readonly string[]) => start.lacking(programs)
 
-const start: Start = new Start(
-  async () => new Link(await connect(), { connect, find }),
-  (link) => {
-    const app = new App(link)
-    present(app.presence)
-    return app
-  },
-)
+// The 0.5 link, while h7-server is the 0.5 server. A dropped connection
+// comes back the way the first came: the server is started if none
+// listens. After `h7 stop` none is started: the window waits for one (an
+// upgrade), or for the user to ask.
+const connect05 = () => Client.connect(tauriTransport(true, lacking))
+const find05 = () => Client.connect(tauriTransport(false))
+
+/**
+ * The H7 0.6 link when a 0.6 server runs or is installed (the first link
+ * starts the server if none listens; @h7/client's redials only find one,
+ * and after them the window offers to start it); else the 0.5 link. The
+ * cutover makes `h7-server` the 0.6 server, and the 0.5 link goes.
+ */
+async function connect(): Promise<ServerLink> {
+  try {
+    return await connectWire(undefined, lacking)
+  } catch (error) {
+    if (!(error instanceof OpenError) || error.kind !== "nothing_listens") throw error
+  }
+  return new Link(await connect05(), { connect: connect05, find: find05 })
+}
+
+const start: Start = new Start(connect, (link) => {
+  const app = new App(link)
+  present(app.presence)
+  return app
+})
 const present = watchPresence(() => start.app?.presence)
 
 void restoreSize(tauriNative)

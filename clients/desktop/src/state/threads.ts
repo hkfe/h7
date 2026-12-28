@@ -3,7 +3,7 @@
 // are the `agents` plugin's threads list (plugins/agents/src/threads.luau).
 
 import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/client"
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { BackendTag, Chat, SessionInfo } from "../protocol"
 import { oneLine, revealed } from "../view/unseen"
 import type { Target } from "./session"

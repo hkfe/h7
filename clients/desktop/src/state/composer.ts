@@ -463,7 +463,7 @@ export class Composer {
       this.say(`Could not list the commands: ${app.commands.problem ?? "try again"}`, "error")
       return true
     }
-    const route = routeOf(text, commands, true)
+    const route = routeOf(text, commands, true, app.commands.here)
     if (route.kind === "send") return false
     if (route.kind === "refused") this.say(route.why, "warn")
     else {

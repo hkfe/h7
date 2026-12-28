@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { Link, type ServerLink } from "../src/connection/link"
 import type { ClientMessage, Event, SessionInfo } from "../src/protocol"
 import { App } from "../src/state/app"
 import type { Picture } from "../src/state/attachments"
@@ -16,7 +16,7 @@ import { MockServer, noNative } from "./mock"
 
 type Send = Extract<ClientMessage, { type: "session.send" }>
 
-const links: Link[] = []
+const links: ServerLink[] = []
 afterEach(() => {
   for (const link of links.splice(0)) link.close()
 })

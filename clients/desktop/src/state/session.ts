@@ -9,7 +9,7 @@
 // right after.
 
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/client"
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
@@ -364,6 +364,8 @@ export class Session {
     const newest = this.threads.get(info.session_id)
     if (newest && newer(newest, info)) {
       this.info = newest
+      // The working line and Stop follow the record too: H7 0.6 sends no `status` event.
+      this.setBusy(newest.busy)
       this.watch.changed()
     }
   }

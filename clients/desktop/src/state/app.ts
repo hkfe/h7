@@ -4,7 +4,7 @@
 // hands each message to its part. How changes reach the page: ./watch.ts.
 
 import type { SessionsChangedMessage, UiMessage, ViewMessage } from "../connection/client"
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import { type Native, tauriNative } from "../connection/native"
 import type { SessionInfo } from "../protocol"
 import { Views } from "../view/store"
