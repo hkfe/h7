@@ -683,6 +683,9 @@ test("an agent opened from the page of all goes back to it, on its row and as it
   expect(w.mock.requests("session.interrupt")).toEqual([])
 })
 
+/** Since when, as a row says it: begun before midnight, it has the day too. */
+const since = (at: number) => `since ${daysOf(at, at) === daysOf(Date.now(), Date.now()) ? "" : `${daysOf(at, at)} `}${timeOf(at)}`
+
 /** Presses `Table` or `Timeline` on the page of all agents. */
 const views = (w: { all: (selector: string) => { textContent: string; click: () => void; attributes: Map<string, string> }[] }) => (name: string) => w.all(".agents-views button").find((one) => one.textContent === name)!
 
@@ -704,14 +707,14 @@ test("the timeline has the table's rows with a bar for each, inside the line; ho
   expect(w.all(".agents-row").map((one) => /agent \d/.exec(one.textContent)?.[0])).toEqual(["agent 3", "agent 1", "agent 2", "agent 4"])
   /** When, as the row says it: over midnight it has the days too. */
   const ran = (from: number, to: number) => {
-    const day = daysOf(from, from) === daysOf(to, to) ? () => "" : (time: number) => `${daysOf(time, time)} `
+    const day = daysOf(at + from, at + from) === daysOf(at + to, at + to) ? () => "" : (time: number) => `${daysOf(time, time)} `
     return `${day(at + from)}${timeOf(at + from)} to ${day(at + to)}${timeOf(at + to)}`
   }
-  expect(words(3)).toBe(`agent 3, waits for your answer, 3 minutes, since ${timeOf(at)}`)
+  expect(words(3)).toBe(`agent 3, waits for your answer, 3 minutes, ${since(at)}`)
   expect(words(1)).toBe(`agent 1, done, 0 of 1 done, 1:00, ${ran(60_000, 120_000)}`)
   expect(words(2)).toBe(`agent 2, failed, 0:10, ${ran(30_000, 40_000)}`)
   expect(words(4)).toBe(`agent 4, stopped, 0:01, ${ran(90_000, 91_000)}`)
-  expect(w.all(".time-bar").map((bar) => bar.attributes.get("title"))).toEqual([`Waits for your answer\nsince ${timeOf(at)}`, `${ran(60_000, 120_000)}\n4.1k tokens`, `no runner\n${ran(30_000, 40_000)}`, `Stopped\n${ran(90_000, 91_000)}`])
+  expect(w.all(".time-bar").map((bar) => bar.attributes.get("title"))).toEqual([`Waits for your answer\n${since(at)}`, `${ran(60_000, 120_000)}\n4.1k tokens`, `no runner\n${ran(30_000, 40_000)}`, `Stopped\n${ran(90_000, 91_000)}`])
   const bars = w.all(".time-bar i").map(({ style }) => [Number(/^min\(([\d.]+)%/.exec(style.left!)![1]), Number.parseFloat(style.width!)] as const)
   // Three minutes of the 15 that the line shows.
   expect(bars[0]!.map(Math.round)).toEqual([80, 20])
@@ -743,7 +746,7 @@ test("a closed swarm says that one in it waits, and that it still works though t
   expect(lead()).toEqual({ words: `agent 1, done, 0 of 2 done, 1:00, ${ran}`, runs: false, waits: false, title: ran })
   w.row(1, ".agents-row").focus()
   w.press("ArrowLeft")
-  expect(lead()).toEqual({ words: `agent 1, done, 0 of 2 done, 1 waits for your answer, 1 still works, 9 minutes, since ${timeOf(at)}`, runs: true, waits: true, title: `1 waits for your answer\n1 still works\nsince ${timeOf(at)}` })
+  expect(lead()).toEqual({ words: `agent 1, done, 0 of 2 done, 1 waits for your answer, 1 still works, 9 minutes, ${since(at)}`, runs: true, waits: true, title: `1 waits for your answer\n1 still works\n${since(at)}` })
 })
 
 test("the timeline shows the part of the day the user chose, says how many ran before it, and stays so", async () => {
