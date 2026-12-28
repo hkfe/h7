@@ -13,6 +13,7 @@ use h7_services_api::pb;
 use h7_store::catchup::CatchUp;
 use h7_threads::approval::gate::{ApprovalHooks, GateRequest, Narrow, OfferChoice, Verdicts};
 use h7_threads::approval::kept::KeptRules;
+use h7_threads::approval::narrow::{ApprovalRules, RulesSource};
 use h7_threads::approve::tool_action;
 use h7_threads::grants::IssuedGrant;
 use h7_threads::kinds::tree;
@@ -317,6 +318,48 @@ async fn a_plugin_hook_can_deny_but_never_allow() {
         panic!("deny")
     };
     assert!(why.contains("guard") && why.contains("no .env"), "{why}");
+    assert!(prompts(&r, &t).await.0.is_empty());
+}
+
+/// One deny rule from the approvals service, for every folder.
+struct DenyCargo;
+
+impl RulesSource for DenyCargo {
+    fn rules_for(&self, _folder: &Path) -> BoxFuture<'static, Vec<pb::approvals::Rule>> {
+        Box::pin(async {
+            vec![pb::approvals::Rule {
+                id: "r".into(),
+                tool: "Bash".into(),
+                pattern: "cargo *".into(),
+                decision: "deny".into(),
+                ..pb::approvals::Rule::default()
+            }]
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_approvals_deny_rule_denies_what_a_kept_rule_would_allow() {
+    // G8: the gate applies the approvals service's deny and ask rules.
+    let mut r = rig_with(|d| {
+        d.with_hooks(Arc::new(ApprovalRules::new(Arc::new(DenyCargo))))
+            .with_kept(KeptRules::from_config(&["Bash(cargo test)".into()]).0)
+    })
+    .await;
+    let t = a("h7://you/laptop/thread/7");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("ask:Bash")).await;
+    r.until("the deny", || {
+        !r.host.seen.approvals.lock().unwrap().is_empty()
+    })
+    .await;
+    let Approval::Deny(why) = r.host.seen.approvals.lock().unwrap()[0].1.clone() else {
+        panic!("deny")
+    };
+    assert!(
+        why.contains("approvals") && why.contains("matches Bash(cargo *)"),
+        "{why}"
+    );
     assert!(prompts(&r, &t).await.0.is_empty());
 }
 
