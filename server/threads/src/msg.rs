@@ -79,6 +79,16 @@ pub struct CreateThread {
     pub chain: Vec<Limits>,
 }
 
+/// Where a fork starts (`thread.fork`): the thread it continues, the
+/// last entry of that thread it holds, and the backend session it forks
+/// on its first message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForkOf {
+    pub thread: Address,
+    pub seq: u64,
+    pub session: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Say {
     pub text: String,
@@ -120,6 +130,11 @@ pub struct ChildDone {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThreadMsg {
     Create(CreateThread),
+    /// A `Create` of a top-level thread that forks another (`thread.fork`).
+    Fork {
+        create: CreateThread,
+        of: ForkOf,
+    },
     Say(Say),
     Interrupt,
     Cool,

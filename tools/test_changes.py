@@ -43,10 +43,9 @@ FED_BY_APIS = {"python", "luau", "apis", "rust", "tui", "index"}
 PATHS = [
     
     ("protocol/conformance/hello-v6.toml", {"desktop", "rust"}),
-    # The golden captures: the TUI's tests read the frames.
-    ("qa/golden/v1/transcript/text.jsonl", {"tui"}),
-    ("qa/golden/v1/chats/fork.snap", {"tui"}),
-    ("qa/golden/v1/transcript/tool-kinds.snap", {"tui"}),
+    # The recorded 0.5 event streams: the desktop's transcript test reads them.
+    ("qa/golden/v1/transcript/text.jsonl", {"desktop"}),
+    ("qa/golden/README.md", {"desktop"}),
     # Read by Rust tests from the TUI's folder.
     ("clients/tui/snap/v05/declare.ts", {"tui"}),
     ("clients/tui/src/connection/env.ts", {"tui"}),
