@@ -12,9 +12,6 @@ use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, Letter};
-use h7_services_api::pb::common::{Call, call::Target};
-use h7_services_api::registry;
-use h7_services_host::HostClassify;
 use h7_services_host::follow::Follower;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
@@ -29,8 +26,6 @@ use h7_threads::msg::ThreadKind;
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
 use h7_warden::{Action, Classify, Vault};
-
-use prost::Message;
 
 use super::services::ServicesSystem;
 use super::{System, SystemCtx, Tee, unknown};
@@ -65,6 +60,9 @@ impl Classify<Body> for ThreadClassify {
 /// The tool a thread service call needs, when `env` is one. `init` is not:
 /// only the threads service makes a thread.
 fn thread_call(env: &Letter) -> Option<Action> {
+    use h7_services_api::pb::common::{Call, call::Target};
+    use prost::Message;
+
     ThreadKind::of(&env.to)?;
     let call = match env.payload.as_wire() {
         Some(bytes) => Call::decode(bytes.as_ref()).ok()?,
@@ -76,8 +74,8 @@ fn thread_call(env: &Letter) -> Option<Action> {
     if method == "init" {
         return None;
     }
-    registry::method("thread", &method)?;
-    Some(HostClassify::new().action(env))
+    h7_services_api::registry::method("thread", &method)?;
+    Some(h7_services_host::HostClassify::new().action(env))
 }
 
 /// One engine per CLI backend this build ships. The only place outside
