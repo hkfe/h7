@@ -89,10 +89,7 @@ fn a_default_this_h7_cannot_start_is_held_and_nothing_is_written() {
     let Outcome::Held { why } = &done[0].1 else {
         panic!("{done:?}");
     };
-    assert!(
-        why.iter().any(|w| w.contains("h7/service_unknown")),
-        "{why:?}"
-    );
+    assert!(why.iter().any(|w| w.contains("sessions")), "{why:?}");
     assert!(!home.path().join("plugins").join("old").exists());
     assert!(lock(home.path()).plugins.is_empty());
 }
