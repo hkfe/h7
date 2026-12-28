@@ -212,9 +212,8 @@ yourself before you open a pull request.
 | desktop | the page's tests; its Rust core's | see [clients/desktop](clients/desktop/README.md#test) |
 
 The TUI's and the desktop app's tests against the real server
-(`*.e2e.test.ts`, the snapshot scenes, the desktop smoke test) were
-written for the 0.5 server and do not run in CI until the clients move
-to 0.6.
+(`*.e2e.test.ts`, the desktop smoke test) were written for the 0.5
+server and do not run in CI until the clients move to 0.6.
 
 The profiles are in `.config/nextest.toml`
 ([cargo-nextest](https://nexte.st): `cargo install cargo-nextest`).
@@ -233,10 +232,11 @@ or use `~/.h7`.
 ### Snapshot scenes
 
 `clients/tui/snap/scenes/*.scene.ts` are screens of the real TUI (home,
-a chat, the `/` menu, ...) in a made-up world on a fixed clock, drawn as
+a chat, an approval, ...) in a made-up world on a fixed clock, drawn as
 cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`.
-They need the 0.5 server, so CI's `snap` job is gone until the TUI moves
-to 0.6. With a 0.5 `H7_SERVER`:
+They play over the SDK's `FakeGateway` (`snap/stage.tsx`), with no
+server; CI's `tui` job draws them on Linux and posts what a pull request
+changes. To take a change:
 
 ```
 cd clients\tui
