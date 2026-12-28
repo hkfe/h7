@@ -9,7 +9,7 @@ use h7_backend_contract::{SubagentStatus, TurnStatus};
 use h7_kernel::{Address, LogEntry};
 use h7_services_api::pb;
 use h7_statetree::Value;
-use h7_statetree::derive::{DeriveError, Deriver, Tx};
+use h7_statetree::derive::{DeriveError, Deriver, Tx, child};
 use prost::Message;
 
 use crate::facts::{Fact, RecordFacts};
@@ -30,13 +30,15 @@ use crate::msg::ThreadKind;
 /// effort.
 /// 9: an Agent's `action` (progress and tool calls), `tools` and
 /// `started_ms`.
-pub const RULES: u32 = 9;
+/// 10: a chip (`thread.context_attached`) is a Context node until
+/// `thread.context_removed`.
+pub const RULES: u32 = 10;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them.
-pub const THREAD_KINDS: [&str; 44] = [
+pub const THREAD_KINDS: [&str; 46] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
@@ -49,6 +51,8 @@ pub const THREAD_KINDS: [&str; 44] = [
     thread::IMAGES,
     thread::EFFORT_CHANGED,
     thread::BACKEND_SWAPPED,
+    thread::CONTEXT_ATTACHED,
+    thread::CONTEXT_REMOVED,
     backend::SESSION_STARTED,
     backend::TURN_STARTED,
     backend::TURN_ENDED,
@@ -304,6 +308,24 @@ impl Deriver for ThreadDeriver {
                     tx.set(me, "mode", or_null(e.mode));
                     tx.set(me, "effort", Value::Null);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
+                }
+            }
+            // A chip is a Context node under its thread (`context/<id>`).
+            thread::CONTEXT_ATTACHED => {
+                let e =
+                    pb::thread::ContextAttachedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has Context children (tree.toml).
+                if let Some(chip) = e.chip.filter(|_| is_thread) {
+                    let node = child(me, "context", &chip.id)?;
+                    tx.set(&node, "title", chip.title);
+                    tx.set(&node, "kind", chip.kind);
+                    tx.set(&node, "body", chip.body);
+                }
+            }
+            thread::CONTEXT_REMOVED => {
+                let e = pb::thread::ContextRemovedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                if is_thread {
+                    tx.remove(&child(me, "context", &e.id)?);
                 }
             }
             thread::EFFORT_CHANGED => {

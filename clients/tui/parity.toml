@@ -223,6 +223,7 @@
 "node:plugins.Panel" = "no: nothing writes it on 0.6; a panel is the screen mount panel.<id>, drawn with the plugin UI components"
 "node:plugins.Plugin" = "gap: no plugins view on 0.6"
 "node:tree.Agent" = "supported"
+"node:tree.Context" = "gap: the chips box does not read Context nodes yet"
 "node:tree.Limits" = "supported"
 "node:tree.Notice" = "supported"
 "node:tree.Presence" = "supported"

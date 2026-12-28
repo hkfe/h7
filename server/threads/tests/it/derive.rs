@@ -573,6 +573,38 @@ fn a_swap_sets_the_backend_and_resets_model_mode_and_effort() {
 }
 
 #[test]
+fn a_chip_is_a_context_node_until_it_goes() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let attached = pb::thread::ContextAttachedEvent {
+        chip: Some(pb::thread::ContextChip {
+            id: "3".into(),
+            title: "git: PR #2".into(),
+            kind: "log".into(),
+            body: "failing".into(),
+        }),
+    }
+    .encode_to_vec();
+    let m = run(&d, &t, thread::CONTEXT_ATTACHED, attached);
+    let chip = "h7://you/laptop/thread/1/context/3";
+    assert_eq!(get(&m, chip, "title"), Some(&Value::from("git: PR #2")));
+    assert_eq!(get(&m, chip, "body"), Some(&Value::from("failing")));
+    let removed = pb::thread::ContextRemovedEvent { id: "3".into() }.encode_to_vec();
+    let mut tx = Tx::new(&Empty);
+    d.derive(&t, &entry(&t, thread::CONTEXT_REMOVED, removed), &mut tx)
+        .unwrap();
+    let gone: Vec<String> = tx
+        .ops()
+        .iter()
+        .filter_map(|op| match op {
+            Op::Remove { addr } => Some(addr.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gone, vec![chip.to_string()]);
+}
+
+#[test]
 fn the_set_is_ordered_and_covers_every_kind_once() {
     let ds = derivers(Arc::new(JsonFacts));
     assert_eq!(ds.len(), 2);

@@ -3,10 +3,10 @@
 //! `interrupt`, `approve`, `answer_question`, `close`, `rename`, `pin`,
 //! `fork`, the send queue's `queue_edit`, `queue_withdraw`, `queue_move`
 //! and `queue_send_now` (`queue.rs`), and the settings `set_model`,
-//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`). The Warden
-//! has checked each call's tool (`thread:init`, `thread:send`,
-//! `thread:control`, ...)
-//! before it gets here. Prompt replies keep their own path (`approve.rs`).
+//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`), and the
+//! context chips `attach_context` and `remove_context` (`context.rs`). The
+//! Warden has checked each call's tool (`thread:init`, `thread:send`,
+//! `thread:control`, ...) before it gets here. Prompt replies keep their own path (`approve.rs`).
 
 use std::collections::BTreeMap;
 
@@ -33,7 +33,7 @@ use crate::signals::TierEvent;
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 18] = [
+const SERVED: [&str; 20] = [
     "init",
     "send",
     "steer",
@@ -52,6 +52,8 @@ const SERVED: [&str; 18] = [
     "set_mode",
     "set_effort",
     "swap_backend",
+    "attach_context",
+    "remove_context",
 ];
 
 /// The media type of an image a client sent, from its first bytes: the
@@ -263,6 +265,14 @@ impl ThreadActor {
             },
             "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
                 Ok(req) => self.swap_backend(ctx, letter.id, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "attach_context" => match pb::thread::AttachContextRequest::decode(args) {
+                Ok(req) => self.attach_context(ctx, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "remove_context" => match pb::thread::RemoveContextRequest::decode(args) {
+                Ok(req) => self.remove_context(ctx, &req.id).await,
                 Err(e) => Ok(bad_request(e)),
             },
             other => Ok(failed(rt::ServiceError::unknown_method("thread", other))),
