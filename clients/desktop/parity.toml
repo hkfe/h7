@@ -56,6 +56,7 @@
 "call:config.plugin_settings" = "gap: not triaged yet"
 "call:config.save_plugin_settings" = "gap: not triaged yet"
 "call:debug.clients" = "gap: not triaged yet"
+"call:debug.state" = "gap: not triaged yet"
 "call:debug.tap" = "gap: not triaged yet"
 "call:exec.has" = "gap: not triaged yet"
 "call:exec.run" = "gap: not triaged yet"

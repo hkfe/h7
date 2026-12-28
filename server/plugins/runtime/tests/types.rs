@@ -75,8 +75,14 @@ fn the_plugin_net_request_is_the_generated_one_without_secret_headers() {
 }
 
 #[test]
-fn the_plugin_secrets_declares_get_and_core_declares_secret() {
+fn the_plugin_secrets_declares_get_redact_and_names_in_and_core_declares_secret() {
     assert!(SECRETS_D_LUAU.contains("function Get(self, key: string): Secret?"));
+    // The redaction the runtime puts on every plugin's Secrets (scrub.rs).
+    assert!(
+        SECRETS_D_LUAU
+            .contains("function Redact(self, text: string, extraNames: { string }?): string")
+    );
+    assert!(SECRETS_D_LUAU.contains("function NamesIn(self, text: string): { string }"));
     assert!(CORE_D_LUAU.contains("declare extern type Secret with"));
     assert!(CORE_D_LUAU.contains("function Format(self, pattern: string): Secret"));
     // The plugin's h7:GetService gives these tables.

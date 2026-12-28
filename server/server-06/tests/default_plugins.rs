@@ -25,10 +25,6 @@ const HELD: &[(&str, &str)] = &[
         "the threads list, plan and agent cards are the clients' own on 0.6",
     ),
     (
-        "approvals",
-        "the thread approval gate does not read approval rules yet",
-    ),
-    (
         "autotitle",
         "needs thread events, thread rename and helper completions",
     ),

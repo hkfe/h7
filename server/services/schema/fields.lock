@@ -1006,6 +1006,8 @@ clients = "list<LinkedClient>"
 address = 1
 features = 4
 kind = 2
+link = 5
+since = 6
 version = 3
 
 [messages."h7.svc.debug.LinkedClient".retired]
@@ -1014,6 +1016,8 @@ version = 3
 address = "address"
 features = "list<string>"
 kind = "string"
+link = "u64?"
+since = "time?"
 version = "u32"
 
 [messages."h7.svc.debug.Record".live]
@@ -1021,7 +1025,9 @@ at = 1
 body = 5
 client = 3
 kind = 2
+link = 6
 name = 4
+thread = 7
 
 [messages."h7.svc.debug.Record".retired]
 
@@ -1030,7 +1036,41 @@ at = "time"
 body = "string"
 client = "string"
 kind = "string"
+link = "u64?"
 name = "string"
+thread = "address?"
+
+[messages."h7.svc.debug.ServerInfo".live]
+home = 4
+node = 5
+pid = 2
+started = 3
+tappers = 6
+version = 1
+
+[messages."h7.svc.debug.ServerInfo".retired]
+
+[messages."h7.svc.debug.ServerInfo".types]
+home = "string"
+node = "address"
+pid = "u32"
+started = "time"
+tappers = "list<string>"
+version = "string"
+
+[messages."h7.svc.debug.StateReply".live]
+clients = 2
+server = 1
+
+[messages."h7.svc.debug.StateReply".retired]
+
+[messages."h7.svc.debug.StateReply".types]
+clients = "list<LinkedClient>"
+server = "ServerInfo"
+
+[messages."h7.svc.debug.StateRequest".live]
+
+[messages."h7.svc.debug.StateRequest".retired]
 
 [messages."h7.svc.debug.TapReply".live]
 record = 1
@@ -1041,11 +1081,15 @@ record = 1
 record = "Record"
 
 [messages."h7.svc.debug.TapRequest".live]
+include_self = 2
+kinds = 3
 logs = 1
 
 [messages."h7.svc.debug.TapRequest".retired]
 
 [messages."h7.svc.debug.TapRequest".types]
+include_self = "bool?"
+kinds = "list<string>"
 logs = "bool"
 
 [messages."h7.svc.exec.ExecNotAllowedDetails".live]
