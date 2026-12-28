@@ -19,7 +19,7 @@ pub const RECORD_FAILED: &str = "h7/backend_record_failed";
 /// no version H7 can read.
 pub const VERSION: &str = "h7/backend_version";
 /// A helper call (a short one-off model call) ran but gave no answer.
-pub const HELPER_FAILED: &str = "h7/helper_failed";
+pub const HELPER_FAILED: &str = "h7/backend_helper_failed";
 
 /// Every code above.
 pub const ALL: [&str; 8] = [

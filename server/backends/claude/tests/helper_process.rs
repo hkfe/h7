@@ -138,7 +138,7 @@ async fn an_error_result_is_a_failed_call() {
         matches!(&err, HelperError::Failed { why, .. } if why == "overloaded"),
         "{err:?}"
     );
-    assert_eq!(err.code(), "h7/helper_failed");
+    assert_eq!(err.code(), "h7/backend_helper_failed");
 }
 
 #[tokio::test]
@@ -157,7 +157,7 @@ async fn a_cli_that_does_not_answer_in_time_is_stopped() {
         matches!(err, HelperError::TimedOut(t) if t == limit),
         "{err:?}"
     );
-    assert_eq!(err.code(), "h7/helper_failed");
+    assert_eq!(err.code(), "h7/backend_helper_failed");
 }
 
 #[tokio::test]
