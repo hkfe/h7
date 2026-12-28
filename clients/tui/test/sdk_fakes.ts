@@ -44,11 +44,15 @@ export function say(gw: FakeGateway, event: Event | LimitsEvent, thread = T1): v
   gw.append(thread, "test.event", new TextEncoder().encode(JSON.stringify(event)))
 }
 
+/** A backend config.toml has not turned on, as backends.list says it. */
+export const OFF_BACKEND = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
+
 export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void } {
   let deltaFn: ((d: Delta) => void) | undefined
   const none = async () => {}
   return {
     listChats: async () => [],
+    backends: async () => [{ id: "claude", name: "Claude Code" }, OFF_BACKEND],
     open: async (req) => {
       calls.push(`open ${req.cwd}`)
       return { thread: req.thread ?? T1 }

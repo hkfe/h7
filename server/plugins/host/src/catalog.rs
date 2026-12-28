@@ -25,8 +25,9 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
 /// official-tier plugins manage plugins, and tiers are parked; and
 /// `logs:read` (all of server.log) and `server:stop` (`h7 stop`) are only
-/// for the owner's own window.
-pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read", "server:stop"];
+/// for the owner's own window, and `debug:tap` (every client link's
+/// envelopes) for the owner's `h7 debug`.
+pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read", "server:stop", "debug:tap"];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
 /// schema service: declaring one grants no tool and is not refused, so
@@ -172,8 +173,8 @@ pub fn tools_for<'a>(
 /// The grant tool (`net:<host>`, the name the net service checks) for a
 /// normalized `[services] net` `hosts` entry: a bare host or an origin's
 /// host (the net service checks the host, not the scheme or port). A
-/// wildcard (`*.example.com`) gives none: the net service has no tool
-/// for a whole domain.
+/// wildcard (`*.example.com`) gives `net:*.example.com`, which the net
+/// service matches for names under the domain only (as in 0.5).
 pub fn net_tool(entry: &str) -> Option<String> {
     let host = match entry.split_once("://") {
         Some((_, rest)) => {
@@ -186,7 +187,7 @@ pub fn net_tool(entry: &str) -> Option<String> {
         }
         None => entry.to_string(),
     };
-    (!host.is_empty() && !host.starts_with("*.")).then(|| format!("net:{host}"))
+    (!host.is_empty()).then(|| format!("net:{host}"))
 }
 
 /// The first [`FORCED_EAGER`] scope `key` declared, as (`name`, scope).

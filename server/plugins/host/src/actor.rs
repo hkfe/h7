@@ -26,6 +26,7 @@ use h7_plugins_runtime::{bridge, exports, future, loader, tasks, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
+    UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::plugins::{PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent};
 use h7_services_api::rt::{self, ServiceError};
@@ -38,6 +39,7 @@ use crate::language::{SelfInfo, language};
 use crate::manifest::{Manifest, code_dir};
 use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
 use crate::settings::{self, SettingsBook};
+use crate::ui::{UiChange, UiSink, UiWriter};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -45,6 +47,8 @@ pub const FRAME: Duration = Duration::from_millis(33);
 pub const NEEDS_MIGRATE: Code = Code::new("h7/needs_migrate");
 /// `h7/plugin_unknown` (Task 9's schema).
 pub const PLUGIN_UNKNOWN: Code = Code::new("h7/plugin_unknown");
+/// `h7/plugin_ui_unknown` (`plugin.ui_event`, spec 9.6).
+pub const PLUGIN_UI_UNKNOWN: Code = Code::new("h7/plugin_ui_unknown");
 /// The tries a reply owed at stop gets while the caller is busy.
 const STOP_REPLY_TRIES: u32 = 3;
 
@@ -86,6 +90,8 @@ pub struct Shared {
     pub about: About,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// Where the plugins' UI mounts and accents go (spec 9.6).
+    pub ui: Arc<dyn UiSink>,
     /// `<home>/secrets.toml`, where the plugins' secret settings are
     /// (`None` in tests: every secret setting reads as unset).
     pub secrets_file: Option<PathBuf>,
@@ -116,6 +122,12 @@ pub enum Wake {
         seq: u64,
         panel: Option<Box<PanelOut>>,
     },
+    /// A mount or accent changed (spec 9.6). `seq` numbers the pump's UI
+    /// wakes as `Panel`'s does; the incarnation's `UiWriter` drops an
+    /// older one.
+    Ui { seq: u64, change: UiChange },
+    /// Writes that waited for the plugin's UI write limit may go now.
+    UiFlush,
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -175,6 +187,10 @@ struct Live {
     frame_armed: bool,
     /// The `seq` of the last panel wake written, by panel id.
     panels: BTreeMap<String, u64>,
+    /// The incarnation's mounts and accents in the state tree.
+    ui: UiWriter,
+    /// A `UiFlush` wake is set.
+    ui_armed: bool,
 }
 
 pub struct PluginActor {
@@ -434,6 +450,7 @@ impl PluginActor {
             name: self.name.clone(),
             inc: self.inc,
             panels: 0,
+            ui: 0,
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
@@ -444,6 +461,8 @@ impl PluginActor {
             uses,
             frame_armed: false,
             panels: BTreeMap::new(),
+            ui: UiWriter::new(ctx.addr().clone(), Arc::clone(&self.shared.ui)),
+            ui_armed: false,
         });
         self.shared
             .settings
@@ -528,6 +547,18 @@ impl PluginActor {
                     .await;
                 }
                 Wake::Panel { id, seq, panel } => self.panel(ctx, id, seq, panel).await?,
+                Wake::Ui { seq, change } => {
+                    if let Some(l) = self.live.as_mut() {
+                        l.ui.offer(seq, change);
+                    }
+                    self.write_ui(ctx);
+                }
+                Wake::UiFlush => {
+                    if let Some(l) = self.live.as_mut() {
+                        l.ui_armed = false;
+                    }
+                    self.write_ui(ctx);
+                }
                 Wake::Renew => {
                     // A failing mint will fail again: stop now (design D8).
                     let uses = self
@@ -682,6 +713,26 @@ impl PluginActor {
         self.append(ctx, e).await
     }
 
+    /// Writes the plugin's waiting UI changes as far as its write limit
+    /// allows, and sets a `UiFlush` wake for the rest.
+    fn write_ui(&mut self, ctx: &Ctx) {
+        let inc = self.inc;
+        let Some(l) = self.live.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(at) = l.ui.flush(now)
+            && !l.ui_armed
+        {
+            l.ui_armed = true;
+            let wake = Stamped {
+                inc,
+                wake: Wake::UiFlush,
+            };
+            let _ = ctx.timer_after(at.saturating_duration_since(now), Body::local(wake));
+        }
+    }
+
     /// The plugin service (Task 9). Every call gets a reply, a failing
     /// handler included (its fault is also counted).
     ///
@@ -743,6 +794,30 @@ impl PluginActor {
                         .encode_to_vec()),
                         Err,
                     )
+                }
+                Err(e) => Err(ServiceError::bad_request(e)),
+            },
+            "ui_event" => match UiEventRequest::decode(args.as_slice()) {
+                Ok(r) => {
+                    let (mount, path, kind) = (r.mount.clone(), r.path.clone(), r.kind.clone());
+                    let acted = self
+                        .job(faults, Entry::Key, move |lua| {
+                            ui::act(lua, &r.mount, &r.path, &r.kind, &r.value)
+                        })
+                        .await;
+                    match (handler_failed(faults), acted) {
+                        (Some(e), _) => Err(e),
+                        (None, Some(ui::Acted::Ran)) => {
+                            Ok(UiEventReply { handled: true }.encode_to_vec())
+                        }
+                        (None, Some(ui::Acted::Unknown)) => Err(ServiceError::new(
+                            PLUGIN_UI_UNKNOWN.as_str(),
+                            format!("{} has no {kind} at {mount} {path}", self.name),
+                            "the plugin's UI changed; try again on what it shows now",
+                        )),
+                        (None, Some(ui::Acted::Bad(why))) => Err(ServiceError::bad_request(why)),
+                        (None, None) => Err(self.not_running()),
+                    }
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),
             },
@@ -852,7 +927,9 @@ impl PluginActor {
     /// subscription is cancelled (one try each: review M4), and the
     /// replies owed to the invokes it served and did not answer come back
     /// for the caller to send (design D9).
-    fn release(&self, live: Live) -> (Ctx, Vec<Letter>) {
+    fn release(&self, mut live: Live) -> (Ctx, Vec<Letter>) {
+        // Its mounts and accents go with it (spec 9.6).
+        live.ui.clear();
         self.shared.pool.remove(&live.vm);
         self.shared.settings.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();

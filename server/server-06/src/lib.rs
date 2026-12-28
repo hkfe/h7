@@ -19,6 +19,7 @@ pub mod pair;
 pub mod plugin_cmd;
 pub mod plugin_settings;
 pub mod plugin_test;
+pub mod programs;
 pub mod scrub;
 pub mod selftest;
 pub mod serve;

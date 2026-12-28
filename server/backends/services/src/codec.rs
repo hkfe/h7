@@ -1,8 +1,12 @@
 //! Thread log entries in the schema's encoding: each record body becomes
 //! the `pb::thread::<Kind>Event` of its log kind `thread.<kind>`.
 
+use std::path::Path;
+
 use bytes::Bytes;
-use h7_backend_contract::{EventBody, Level, SubagentKind, SubagentStatus, TurnStatus, Usage};
+use h7_backend_contract::{
+    EventBody, Level, SubagentKind, SubagentStatus, ToolKind, ToolView, TurnStatus, Usage,
+};
 use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::mirror::{RecordBody, kinds};
 use h7_services_api::pb::thread as t;
@@ -144,6 +148,32 @@ fn level(l: Level) -> i32 {
     }
 }
 
+fn tool_kind(k: ToolKind) -> i32 {
+    match k {
+        ToolKind::Run => t::ToolKind::Run as i32,
+        ToolKind::Look => t::ToolKind::Look as i32,
+        ToolKind::Edit => t::ToolKind::Edit as i32,
+        ToolKind::Create => t::ToolKind::Create as i32,
+        ToolKind::Web => t::ToolKind::Web as i32,
+        ToolKind::Agent => t::ToolKind::Agent as i32,
+        ToolKind::Plan => t::ToolKind::Plan as i32,
+        ToolKind::Mcp => t::ToolKind::Mcp as i32,
+        ToolKind::Other => t::ToolKind::Other as i32,
+    }
+}
+
+/// What tool `name` called with `input` does, its paths relative to `cwd`
+/// (an empty `cwd` keeps them whole).
+fn tool_view(name: &str, input: &serde_json::Value, cwd: &Path) -> t::ToolView {
+    let v = ToolView::of(name, input, cwd);
+    t::ToolView {
+        kind: tool_kind(v.kind),
+        verb: v.verb,
+        target: v.target,
+        summary: v.summary,
+    }
+}
+
 fn usage(u: &Usage) -> t::Usage {
     t::Usage {
         input_tokens: u.input_tokens,
@@ -154,7 +184,7 @@ fn usage(u: &Usage) -> t::Usage {
     }
 }
 
-fn event(body: &EventBody) -> Result<Vec<u8>, CodecError> {
+fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
     Ok(match body {
         EventBody::Started {
             session_id,
@@ -197,6 +227,7 @@ fn event(body: &EventBody) -> Result<Vec<u8>, CodecError> {
             id: id.clone(),
             name: name.clone(),
             input_json: json(input),
+            view: Some(tool_view(name, input, cwd)),
         }
         .encode_to_vec(),
         EventBody::ToolResult {
@@ -219,6 +250,7 @@ fn event(body: &EventBody) -> Result<Vec<u8>, CodecError> {
             tool: tool.clone(),
             input_json: json(input),
             tool_use_id: tool_use_id.clone(),
+            view: Some(tool_view(tool, input, cwd)),
         }
         .encode_to_vec(),
         EventBody::Question {
@@ -403,10 +435,11 @@ fn folded(body: &EventBody) -> Option<t::AgentProgressEvent> {
     })
 }
 
-impl EntryCodec for SchemaCodec {
-    fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError> {
+impl SchemaCodec {
+    /// `encode` for a session in folder `cwd`.
+    fn encode_at(body: &RecordBody, cwd: &Path) -> Result<Bytes, CodecError> {
         let bytes = match body {
-            RecordBody::Event(e) => event(e)?,
+            RecordBody::Event(e) => event(e, cwd)?,
             RecordBody::AgentStarted {
                 child,
                 parent,
@@ -474,6 +507,36 @@ impl EntryCodec for SchemaCodec {
         Ok(Bytes::from(bytes))
     }
 
+    /// `encode_as` for a session in folder `cwd`.
+    fn encode_as_at(
+        record_kind: &'static str,
+        body: &RecordBody,
+        cwd: &Path,
+    ) -> Result<Bytes, CodecError> {
+        if record_kind == kinds::AGENT_PROGRESS
+            && let RecordBody::Event(e) = body
+            && let Some(progress) = folded(e)
+        {
+            return Ok(Bytes::from(progress.encode_to_vec()));
+        }
+        match natural_kind(body) {
+            // Live-only bodies: `encode` returns the typed refusal.
+            None => SchemaCodec::encode_at(body, cwd),
+            Some(own) if own == record_kind => SchemaCodec::encode_at(body, cwd),
+            Some(own) => Err(CodecError::Encode(Box::new(KindMismatch {
+                asked: record_kind,
+                body: own,
+            }))),
+        }
+    }
+}
+
+impl EntryCodec for SchemaCodec {
+    /// With no folder known, a tool call's paths are shown whole.
+    fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError> {
+        SchemaCodec::encode_at(body, Path::new(""))
+    }
+
     fn kind(&self, record_kind: &'static str) -> String {
         format!("thread.{record_kind}")
     }
@@ -483,20 +546,16 @@ impl EntryCodec for SchemaCodec {
     /// subagent lifecycle events become `AgentProgressEvent`; any other body
     /// asked to be stored under a kind that is not its own is refused.
     fn encode_as(&self, record_kind: &'static str, body: &RecordBody) -> Result<Bytes, CodecError> {
-        if record_kind == kinds::AGENT_PROGRESS
-            && let RecordBody::Event(e) = body
-            && let Some(progress) = folded(e)
-        {
-            return Ok(Bytes::from(progress.encode_to_vec()));
-        }
-        match natural_kind(body) {
-            // Live-only bodies: `encode` returns the typed refusal.
-            None => self.encode(body),
-            Some(own) if own == record_kind => self.encode(body),
-            Some(own) => Err(CodecError::Encode(Box::new(KindMismatch {
-                asked: record_kind,
-                body: own,
-            }))),
-        }
+        SchemaCodec::encode_as_at(record_kind, body, Path::new(""))
+    }
+
+    /// `encode_as`, with a tool call's paths relative to `cwd` in its view.
+    fn encode_in(
+        &self,
+        record_kind: &'static str,
+        body: &RecordBody,
+        cwd: &Path,
+    ) -> Result<Bytes, CodecError> {
+        SchemaCodec::encode_as_at(record_kind, body, cwd)
     }
 }

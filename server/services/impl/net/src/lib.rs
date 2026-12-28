@@ -355,7 +355,10 @@ impl NetService<CallCtx> for Net {
             }
             let host = host_of(&mut url).ok_or_else(bad)?;
             let tool = format!("net:{host}");
-            if !ctx.allows(&tool) {
+            // By name, or under a `net:*.<domain>` tool (a plugin's
+            // wildcard hosts entry, as in 0.5); a wildcard never names the
+            // host, so it never reaches a private address (below).
+            if !ctx.allows(&tool) && !ctx.grant().effective.tools.net_wildcard_covers(&host) {
                 return Err(NetError::NetHostNotAllowed { host });
             }
 

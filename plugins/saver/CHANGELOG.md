@@ -1,5 +1,11 @@
 # saver
 
+## 0.6.0
+
+- Runs on H7 0.6: the Game of Life is a cell grid in a screen mount that clients show when you are idle (`Show = "idle"`), gone at your next key. Each client draws the cells in its own look, brighter towards the middle.
+- The idle wait is your client's, not the plugin's.
+- Not on 0.6 yet: the caption with thread counts, the star's twinkle and reduced motion (no motion presets in plugin UI).
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: the life grid, the caption and the generation timer are typed. No change in behaviour.

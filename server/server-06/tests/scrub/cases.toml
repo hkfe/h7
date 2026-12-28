@@ -1,4 +1,4 @@
-# What the scrubber (server/server-06/src/scrub.luau) does to text, run
+# What the scrubber (server/plugins/runtime/src/scrub.luau) does to text, run
 # against the Rust `Scrubber` (tests/scrub.rs). Each case: `input` (a string, or parts joined so that
 # secret scanners do not take a fake key for a real one), `want` (omitted:
 # the input stays as it is) and `names` (extra user names; default
