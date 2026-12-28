@@ -1604,6 +1604,20 @@ pub struct ReadValue {
 }
 
 impl ReadValue {
+    /// Whether `Set` takes a value: a live `Value`, not a `Computed`, a
+    /// `For` list or a core proxy. A UI node's two-way prop (spec 9.6)
+    /// answers its event only then.
+    pub fn writable(&self) -> bool {
+        self.graph.upgrade().is_some_and(|graph| {
+            graph
+                .inner
+                .borrow()
+                .nodes
+                .get(&self.id)
+                .is_some_and(|n| matches!(n.kind, Kind::Value))
+        })
+    }
+
     /// Its `Changed` signal, for host code (an export's mirror).
     #[allow(dead_code, reason = "used by exports, Plan 10 Task 11")]
     pub(crate) fn changed(&self, lua: &Lua) -> mlua::Result<Signal> {
