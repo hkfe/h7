@@ -165,6 +165,18 @@ test("on the H7 0.6 link its built-ins /help, /version and /log run here; /quit 
   expect(routeOf("/help", all, true, here)).toEqual({ kind: "refused", why: "/help needs a thread: write a message first" })
 })
 
+test("on the H7 0.6 link a command only the terminal has yet is refused, never sent to the agent as words", () => {
+  const here = hereOf({ catalog: {} })
+  for (const name of ["rename", "pin", "unpin", "fork", "backend", "effort"]) {
+    expect(routeOf(`/${name} x`, [], false, here)).toEqual({ kind: "refused", why: `/${name} is not in the app yet: it runs in the terminal window` })
+    // The user's own command of that name is Claude's to run.
+    expect(routeOf(`/${name} x`, [command(name, "project")], false, here)).toEqual({ kind: "send" })
+    // The 0.5 server lists what it has: a name it lacks is text.
+    expect(routeOf(`/${name} x`, [])).toEqual({ kind: "send" })
+  }
+  expect(routeOf("/usr/bin is full", [], false, here)).toEqual({ kind: "send" })
+})
+
 test("H7's other commands stay here with why, and never go to Claude as words", () => {
   for (const name of ["info", "help", "quit", "constructor", "toString"]) {
     expect(routeOf(`/${name} x`, [command(name, "script")])).toEqual({ kind: "refused", why: `/${name} runs in the terminal window only` })

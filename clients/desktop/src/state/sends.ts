@@ -149,6 +149,11 @@ export class Sends {
     return true
   }
 
+  /** The link is H7 0.6's: the page runs these commands itself. */
+  private get on06(): boolean {
+    return this.app.link.catalog !== undefined
+  }
+
   /** Resolves once `f` is out, not once it is answered. It never rejects. */
   private async go(f: Followed, before: Promise<void>, steer: boolean): Promise<void> {
     await before
@@ -164,9 +169,15 @@ export class Sends {
         if (route.kind === "refused") throw new Error(route.why)
         if (route.kind === "run") {
           // The `chats` plugin's opens a thread nobody wrote in yet: here the first message makes it. A script's own is run.
-          if (route.own === undefined && route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && /^chats[\\/]/.test(detail ?? ""))) {
+          if (route.own === undefined && route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && (this.on06 || /^chats[\\/]/.test(detail ?? "")))) {
             this.forget(f)
             if (this.app.session.info?.session_id === session_id) this.app.newThread(cwd)
+            return
+          }
+          // On H7 0.6 no plugin has it: the page's own list of chats.
+          if (this.on06 && route.name === "resume") {
+            this.forget(f)
+            if (this.app.session.info?.session_id === session_id) this.app.pickChat?.()
             return
           }
           if (route.own === undefined && route.name === "mode") {

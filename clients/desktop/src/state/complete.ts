@@ -96,6 +96,13 @@ const HERE: Here = {
   dispatch: "some",
 }
 
+/**
+ * On H7 0.6 the commands of the TUI's own (clients/tui/src/connection/sdk)
+ * that the page does not have yet. The server lists none of them, so typed
+ * they would go to the agent as words.
+ */
+const NOT_YET: ReadonlySet<string> = new Set(["rename", "pin", "unpin", "fork", "backend", "effort"])
+
 /** On the H7 0.6 link, its built-ins run here too (`src-tauri/src/wire/gate.rs`); `/plugin` is above. */
 const HERE_06: Here = { ...HERE, help: "none", version: "none", log: "some", model: "none" }
 
@@ -193,6 +200,7 @@ const noMode = (word: string) =>
 export function routeOf(text: string, commands: readonly Command[], home = false, here: Here = HERE): Route {
   const parsed = parseCommand(text)
   const runs = parsed && commands.find((command) => command.runs && command.name === parsed.name)
+  if (here === HERE_06 && parsed && !runs && NOT_YET.has(parsed.name)) return { kind: "refused", why: `/${parsed.name} is not in the app yet: it runs in the terminal window` }
   if (!parsed || !runs || !ours(runs)) return { kind: "send" }
   const { name, args } = parsed
   const own = ownOf(runs)

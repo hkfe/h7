@@ -11,7 +11,8 @@ import { ServerError } from "../src/connection/client"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
-import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
+import { WAITING_UI } from "../src/connection/sdk/prompts"
+import { SdkServer, TREE_PATTERNS } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, say, T1 } from "./sdk_fakes"
@@ -40,7 +41,7 @@ async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Po
 }
 
 test("the window subscribes where its nodes live", () => {
-  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**"])
+  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"])
 })
 
 test("threadOf finds the thread an address is under", () => {
