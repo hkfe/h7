@@ -318,6 +318,35 @@ fn limits_become_the_limits_node() {
 }
 
 #[test]
+fn a_rename_sets_the_title_and_a_pin_sets_pinned_on_a_thread_only() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let ag = a("h7://you/laptop/thread/1/agent/2");
+    let renamed = pb::thread::RenamedEvent {
+        title: "new name".into(),
+    }
+    .encode_to_vec();
+    let m = run(&d, &t, thread::RENAMED, renamed.clone());
+    assert_eq!(
+        get(&m, "h7://you/laptop/thread/1", "title"),
+        Some(&Value::from("new name"))
+    );
+    let m = run(&d, &ag, thread::RENAMED, renamed);
+    assert_eq!(
+        get(&m, "h7://you/laptop/thread/1/agent/2", "name"),
+        Some(&Value::from("new name"))
+    );
+    let pinned = pb::thread::PinnedEvent { pinned: true }.encode_to_vec();
+    let m = run(&d, &t, thread::PINNED, pinned.clone());
+    assert_eq!(
+        get(&m, "h7://you/laptop/thread/1", "pinned"),
+        Some(&Value::Bool(true))
+    );
+    // tree.toml gives only a Thread node `pinned`.
+    assert!(run(&d, &ag, thread::PINNED, pinned).is_empty());
+}
+
+#[test]
 fn the_set_is_ordered_and_covers_every_kind_once() {
     let ds = derivers(Arc::new(JsonFacts));
     assert_eq!(ds.len(), 2);
