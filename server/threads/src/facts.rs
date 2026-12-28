@@ -61,6 +61,11 @@ pub enum Fact {
     AgentUsage {
         total_tokens: u64,
     },
+    /// A tool call: what it does in a few words (`Read src/lib.rs`, else
+    /// the tool's name).
+    ToolCalled {
+        words: String,
+    },
 }
 
 pub trait RecordFacts: Send + Sync + 'static {
@@ -132,6 +137,9 @@ impl RecordFacts for JsonFacts {
             }),
             backend::AGENT_USAGE => Some(Fact::AgentUsage {
                 total_tokens: num("total_tokens")?,
+            }),
+            backend::TOOL_CALL => Some(Fact::ToolCalled {
+                words: text("name").unwrap_or_default(),
             }),
             _ => None,
         }
@@ -259,6 +267,15 @@ impl RecordFacts for SchemaFacts {
             stored::AGENT_PROGRESS => {
                 let e: t::AgentProgressEvent = decode(payload)?;
                 Some(Fact::AgentProgress { summary: e.summary })
+            }
+            stored::TOOL_CALL => {
+                let e: t::ToolCallEvent = decode(payload)?;
+                let words = e
+                    .view
+                    .map(|v| format!("{} {}", v.verb, v.target).trim().to_owned())
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or(e.name);
+                Some(Fact::ToolCalled { words })
             }
             stored::AGENT_USAGE => {
                 let e: t::AgentUsageEvent = decode(payload)?;
