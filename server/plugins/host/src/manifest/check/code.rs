@@ -5,7 +5,8 @@
 //!   `Theme:Register`), and in a plugin
 //!   with `ui`, every colour prop field written as a literal is a theme
 //!   token (`h7/raw_colour`);
-//! - `h7:GetService` only for declared services (`h7/service_undeclared`),
+//! - `h7:GetService` only for declared services (`h7/service_undeclared`;
+//!   the 0.6 local tables UI, Settings, Tasks and Input need no declaring),
 //!   and every declared service is used (`h7/service_unused`, a warning).
 //!   Reading a handle's `.Session` (an Invocation's, a Window's...) uses
 //!   Sessions: H7 gives it only with sessions read;
@@ -432,7 +433,11 @@ impl<'a> Lints<'a> {
 
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
-        let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
+        // UI, Settings, Tasks and Input are the runtime's own tables on
+        // 0.6 (catalog::LOCAL_KEYS): every plugin has them, declared or not.
+        let declared = services::by_name(name).filter(|d| {
+            self.m.services.contains_key(d.key) || crate::catalog::LOCAL_KEYS.contains(&d.key)
+        });
         // A 0.6 schema service the 0.5 vocabulary does not know (Notices,
         // say): declared, it is used; its members are the generated
         // tables', which this check does not know.
