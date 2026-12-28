@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use h7_backend_contract::{EventBody, ProviderCommand, ProviderModel};
+use h7_backend_contract::{EventBody, ProviderCommand, ProviderModel, mode_option, with_option};
 use h7_backend_runtime::{SessionEvent, SessionStart};
 use h7_backend_services::offers::{provider_down, provider_set};
 use h7_svc_catalog::Catalog;
@@ -115,6 +115,8 @@ pub async fn offer(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, c
             if models.is_empty() {
                 tracing::warn!(backend = %id, "the backend listed no models");
             }
+            // Modes from the manifest where the provider reports none.
+            let models = with_option(models, mode_option(&manifest.modes));
             provider_set(id, label, order, models, commands)
         }
         Probed::Down(why) => {
