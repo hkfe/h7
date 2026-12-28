@@ -274,7 +274,7 @@ impl PumpParts {
         if matches!(info.requires.workspace, rt::Workspace::None) {
             return Ok(None);
         }
-        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.write() {
+        if PLUGIN_WRITES.contains(&(service, method)) && !self.grants.consents().write {
             let r = Refusal::ReadOnly(format!("{service}.{method}"));
             return Err((
                 r.code(),

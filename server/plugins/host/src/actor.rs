@@ -40,7 +40,7 @@ use crate::manifest::{Manifest, code_dir};
 use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
 use crate::settings::{self, SettingsBook};
 use crate::ui::{UiChange, UiSink, UiWriter};
-use crate::workspaces::{WorkspaceFinder, WorkspaceGrants};
+use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -74,9 +74,10 @@ pub struct PluginSpec {
     pub manifest: Manifest,
     pub origin: Origin,
     pub tier: &'static str,
-    /// The person let it change files in their workspaces when they
-    /// installed it (G6). Every plugin reads them.
-    pub write: bool,
+    /// What the person let it do when they installed it: change files in
+    /// their workspaces (G6), run commands, fetch from git remotes. Every
+    /// plugin reads their workspaces.
+    pub consents: Consents,
 }
 
 /// What every plugin actor of a node shares: the plugin host's state.
@@ -441,7 +442,7 @@ impl PluginActor {
             uses.clone(),
             s.plugin_agents,
             s.grant_lifetime,
-            spec.write,
+            spec.consents,
         );
         let pump = Pump::start(PumpParts {
             ctx: ctx.clone(),

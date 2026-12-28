@@ -1779,7 +1779,7 @@ export const Plugins: GenService<{
     output: typeof LogReplySchema;
   },
   /**
-   * Takes back an installed plugin's leave to change files in your workspaces (given at install) and restarts it: it reads them only. Installing it again asks again.
+   * Takes back what an installed plugin was let do at install (change files in your workspaces, run commands, fetch from git remotes and add worktrees) and restarts it: it reads your workspaces only. Installing it again asks again.
    *
    * @generated from rpc h7.svc.plugins.Plugins.ReadOnly
    */

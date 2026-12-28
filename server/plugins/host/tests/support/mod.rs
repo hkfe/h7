@@ -297,7 +297,10 @@ pub fn start_opts(
                 manifest,
                 origin: Origin::Dev,
                 tier: "unverified",
-                write,
+                consents: h7_plugins_host::workspaces::Consents {
+                    write,
+                    ..Default::default()
+                },
             },
         );
     }
