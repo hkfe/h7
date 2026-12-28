@@ -1,6 +1,7 @@
-//! `<home>/plugins/lock.json`: what is installed from the registry.
-//! Ported from 0.5's `server/h7-server/src/seed.rs` without seeding: H7
-//! ships no plugins (spec 12).
+//! `<home>/plugins/lock.json`: what is installed from the registry, and
+//! the default plugins the server installed (`source = "default"`, see
+//! the server's `defaults.rs`). Ported from 0.5's
+//! `server/h7-server/src/seed.rs`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,18 +10,18 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// What 0.5 recorded its seeded defaults as. 0.6 ships none, but a lock
-/// carried over from 0.5 may name it.
-const FROM_DEFAULTS: &str = "default";
+/// What a default plugin the server installed is recorded as (and what
+/// 0.5 recorded its seeded defaults as).
+pub const FROM_DEFAULTS: &str = "default";
 
-/// What is installed, and the defaults a 0.5 user removed.
+/// What is installed, and the defaults the person removed.
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Lock {
     #[serde(default = "lock_version")]
     pub version: u32,
     #[serde(default)]
     pub plugins: BTreeMap<String, Entry>,
-    /// Defaults the user removed in 0.5. Kept as written.
+    /// Defaults the person removed: the server never installs them again.
     #[serde(default)]
     pub removed: Vec<String>,
     /// Keys a newer H7 wrote, kept as they are.

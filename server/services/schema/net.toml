@@ -1,15 +1,21 @@
 #:schema ./schema.json
 # HTTP to hosts the grant names (tool "net:<host>"). Never follows a
-# redirect itself. Secret headers are parked (spec 8).
+# redirect itself. A plugin sends its own secret settings as
+# secret_headers: by name only; the service reads the value from the
+# plugins' tables of secrets.toml for the calling plugin.
 [service]
 name = "Net"
 key = "net"
-version = "1.0.0"
+version = "1.1.0"
 doc = "HTTP requests to allowed hosts."
 
 [types.Header]
 doc = "One HTTP header."
 fields = { name = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+
+[types.SecretHeader]
+doc = "A header whose value is one of the calling plugin's secret settings: before, the value, after."
+fields = { name = { n = 1, type = "string" }, key = { n = 2, type = "string" }, before = { n = 3, type = "string" }, after = { n = 4, type = "string" } }
 
 [calls.request]
 doc = "Sends one HTTP request; the body is cut at max_bytes (default and maximum 4 MiB)."
@@ -24,6 +30,7 @@ headers = { n = 3, type = "list<Header>", doc = "Logged with the call: use the v
 body = { n = 4, type = "bytes?" }
 timeout_ms = { n = 5, type = "u32?" }
 max_bytes = { n = 6, type = "u64?" }
+secret_headers = { n = 7, type = "list<SecretHeader>", doc = "Only a plugin, for its own secret settings; the plugin runtime fills it from Secret header values." }
 
 [errors.net_host_not_allowed]
 doc = "The grant does not name this host."

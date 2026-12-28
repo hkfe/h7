@@ -2033,6 +2033,7 @@ body = 4
 headers = 3
 max_bytes = 6
 method = 1
+secret_headers = 7
 timeout_ms = 5
 url = 2
 
@@ -2043,8 +2044,23 @@ body = "bytes?"
 headers = "list<Header>"
 max_bytes = "u64?"
 method = "string"
+secret_headers = "list<SecretHeader>"
 timeout_ms = "u32?"
 url = "string"
+
+[messages."h7.svc.net.SecretHeader".live]
+after = 4
+before = 3
+key = 2
+name = 1
+
+[messages."h7.svc.net.SecretHeader".retired]
+
+[messages."h7.svc.net.SecretHeader".types]
+after = "string"
+before = "string"
+key = "string"
+name = "string"
 
 [messages."h7.svc.notices.ClearReply".live]
 cleared = 1
