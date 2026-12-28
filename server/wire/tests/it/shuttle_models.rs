@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! RUSTFLAGS="--cfg shuttle" CARGO_TARGET_DIR=target-shuttle \
-//!   cargo test -p h7-wire --test shuttle_models --release
+//!   cargo test -p h7-wire --test it shuttle_models:: --release
 //! ```
 //!
 //! `SHUTTLE_ITERS` (default 10000) sets the schedules per model and

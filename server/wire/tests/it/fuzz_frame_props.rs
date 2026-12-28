@@ -17,7 +17,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "../fuzz/frame.rs"]
+#[path = "../../fuzz/frame.rs"]
 mod frame;
 
 use std::path::Path;

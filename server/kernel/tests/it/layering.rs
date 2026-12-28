@@ -49,7 +49,7 @@ fn h7_dependencies(manifest: &str) -> Vec<String> {
 
 #[test]
 fn kernel_depends_on_no_other_h7_crate() {
-    let bad = h7_dependencies(include_str!("../Cargo.toml"));
+    let bad = h7_dependencies(include_str!("../../Cargo.toml"));
     assert!(bad.is_empty(), "h7-kernel must not depend on: {bad:?}");
 }
 

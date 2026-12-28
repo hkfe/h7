@@ -3,7 +3,7 @@
 //! Plan 1B Task 6: park drains, flushes and evicts; wake is lazy; the
 //! admission count and the restart budget survive park and wake.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

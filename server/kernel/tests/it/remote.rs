@@ -3,7 +3,7 @@
 //! Plan 1B Task 12: letters for another node go to the remote link, after a
 //! busy probe and the gate; local letters stay local.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

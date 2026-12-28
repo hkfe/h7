@@ -9,7 +9,7 @@
 //! Constraints). The spec 1.2 timing (< 20 µs) is the criterion bench
 //! `kernel.runtime/actor_to_actor_rtt` in `benches/latency.rs`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

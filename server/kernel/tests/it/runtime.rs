@@ -3,7 +3,7 @@
 //! Plan 1B Task 5: router, directory, admission, gate, ensure, span hook,
 //! what actors' letters carry, routes and depth.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
