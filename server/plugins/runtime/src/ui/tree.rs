@@ -323,7 +323,10 @@ impl Convert<'_> {
             UiComponent::Text | UiComponent::Badge => {
                 n.text = self.string(at, need(f, "Text"), "Text")?;
                 n.tone = self.tone(at, f.remove("Tone"), "Tone")?;
-                n.motion = self.motion(at, f.remove("Motion"))? as i32;
+                n.motion = match self.motion(at, f.remove("Motion"))? {
+                    UiMotion::Unspecified => None,
+                    m => Some(m as i32),
+                };
             }
             UiComponent::Markdown => n.text = self.string(at, need(f, "Text"), "Text")?,
             UiComponent::Code => {

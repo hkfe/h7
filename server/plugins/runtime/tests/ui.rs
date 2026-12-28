@@ -460,11 +460,11 @@ fn text_and_badge_take_a_motion_preset() {
                 r#"UI.Row({{ Children = {{ UI.Text({{ Text = "a", Motion = "{motion}" }}), UI.Badge({{ Text = "b", Motion = "{motion}" }}) }} }})"#
             ),
         );
-        assert_eq!(nodes[1].motion, want as i32, "{motion}");
-        assert_eq!(nodes[2].motion, want as i32, "{motion}");
+        assert_eq!(nodes[1].motion, Some(want as i32), "{motion}");
+        assert_eq!(nodes[2].motion, Some(want as i32), "{motion}");
     }
     let still = draw(&mut vm, &mut rx, r#"UI.Text({ Text = "a" })"#);
-    assert_eq!(still[0].motion, UiMotion::Unspecified as i32);
+    assert_eq!(still[0].motion, None);
     for src in [
         r#"UI.Text({ Text = "a", Motion = "bounce" })"#,
         r#"UI.Button({ Text = "a", Motion = "spin" })"#,

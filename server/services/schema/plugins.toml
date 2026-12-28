@@ -108,7 +108,7 @@ legend = { n = 26, type = "list<UiItem>", doc = "grid: the tone of each characte
 pixels = { n = 27, type = "bool", doc = "grid: draw each cell in the legend as a filled block, not as its character." }
 options = { n = 28, type = "list<string>", doc = "form: ids of the plugin's own catalog Options." }
 submit = { n = 29, type = "string", doc = "form: the submit label; empty when the form has none." }
-motion = { n = 30, type = "UiMotion", doc = "text, badge: how it moves; unset is still." }
+motion = { n = 30, type = "UiMotion?", doc = "text, badge: how it moves; unset is still." }
 
 [types.LogLine]
 doc = "One line of a plugin's log."
@@ -240,7 +240,7 @@ order = { n = 4, type = "f64", visibility = "replicated" }
 target = { n = 5, type = "string", visibility = "replicated", doc = "decoration, card: the thread (h7://...)." }
 at = { n = 6, type = "u64", visibility = "replicated", doc = "decoration: the entry seq it goes under; card: the entry it follows, 0 for the end." }
 nodes = { n = 7, type = "list<UiNode>", visibility = "replicated", coalesce = true }
-problem = { n = 8, type = "string", visibility = "replicated", doc = "Why the plugin's latest draw of this mount failed (a refused tree, h7/bad_argument, or an error in its Render), in the error's words; nodes still hold the last good tree, if any. Empty when the tree shown is the latest." }
+problem = { n = 8, type = "string?", visibility = "replicated", doc = "Why the plugin's latest draw of this mount failed (a refused tree, h7/bad_argument, or an error in its Render), in the error's words; nodes still hold the last good tree, if any. Empty when the tree shown is the latest." }
 
 [nodes.Accent]
 doc = "One of a plugin's accents (spec 9.6), at plugin/<name>/accent/<id>: a named palette or working-line words the person can pick in a client. Live state like Mount."
