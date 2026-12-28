@@ -4,6 +4,7 @@
 //! Add a new test file here as a module, never as a new tests/*.rs
 //! (devtools/test-rules/check.py fails on one).
 
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "../support/mod.rs"]
 mod support;
 
