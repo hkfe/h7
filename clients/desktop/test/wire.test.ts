@@ -81,17 +81,28 @@ test("the link is up through the core: the core signs the handshake of the link 
   expect(await link.request({ type: "sessions.list" })).toEqual({ sessions: [] })
 })
 
-test("the / menu lists the catalog's commands in its order; H7's own run on the server", async () => {
+test("the / menu lists the catalog's commands in its order; one of each name runs, a built-in first", async () => {
   const gw = await FakeGateway.create(NODE)
   const command = (name: string, source: string, argsHint = "") => toBinary(CommandSchema, create(CommandSchema, { name, description: `${name} it`, source, argsHint }))
-  gw.set(CATALOG, "Catalog", "commands", [command("clear", "builtin"), command("review", "skill:claude", "[file]"), command("ship", "plugin:ship"), command("init", "claude")])
+  gw.set(CATALOG, "Catalog", "commands", [
+    command("clear", "builtin"),
+    command("review", "skill:claude", "[file]"),
+    command("ship", "plugin:ship"),
+    command("init", "claude"),
+    command("review", "claude"),
+    command("log", "claude"),
+    command("log", "builtin"),
+  ])
   const { link } = await linked(gw)
-  await waitFor(() => link.catalog?.commands().length === 4, "the catalog")
+  await waitFor(() => link.catalog?.commands().length === 7, "the catalog")
   expect((await link.request({ type: "commands.list", cwd: "/work" })).commands).toEqual([
     { name: "clear", description: "clear it", source: "h7", runs: true },
-    { name: "review", description: "review it", source: "skill", detail: "[file]", runs: false },
-    { name: "ship", description: "ship it", source: "plugin", runs: false },
-    { name: "init", description: "init it", source: "claude", runs: false },
+    { name: "review", description: "review it", source: "skill", detail: "[file]", runs: true },
+    { name: "ship", description: "ship it", source: "plugin", runs: true },
+    { name: "init", description: "init it", source: "claude", runs: true },
+    { name: "review", description: "review it", source: "claude", runs: false },
+    { name: "log", description: "log it", source: "claude", runs: false },
+    { name: "log", description: "log it", source: "h7", runs: true },
   ])
 })
 

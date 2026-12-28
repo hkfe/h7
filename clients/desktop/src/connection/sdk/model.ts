@@ -18,7 +18,13 @@ export function threadOf(address: string): string | undefined {
   return m?.[1]
 }
 
-export function sessionInfo(node: ReplicaNode, rev: number, attached: number): SessionInfo {
+/** What a Thread node does not carry, from elsewhere: its folder (its first entry, thread.created) and its mode (the catalog's selection). */
+export interface Known {
+  cwd?: string
+  mode?: string
+}
+
+export function sessionInfo(node: ReplicaNode, rev: number, attached: number, known: Known = {}): SessionInfo {
   const p = node.props
   const status = text(p.get("status"))
   const info: SessionInfo = {
@@ -26,14 +32,15 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number): S
     rev,
     title: text(p.get("title")),
     pinned: p.get("pinned") === true,
-    cwd: text(p.get("cwd")),
-    mode: text(p.get("mode")) || "default",
-    busy: status === "running",
+    cwd: known.cwd ?? text(p.get("cwd")),
+    mode: known.mode ?? (text(p.get("mode")) || "default"),
+    // A turn that waits for an answer is still a turn: Stop ends it, and so does a plain no.
+    busy: status === "running" || status === "waiting",
     waiting: status === "waiting",
     attached_clients: attached,
   }
-  const chat = opt(p.get("chat_id"))
-  if (chat) info.chat_id = chat
+  // A 0.6 thread is its own chat: the Recent list (listChats) names it by its address.
+  info.chat_id = opt(p.get("chat_id")) ?? node.address
   const name = opt(p.get("name"))
   if (name) info.name = name
   const model = opt(p.get("model"))

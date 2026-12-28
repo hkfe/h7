@@ -25,7 +25,7 @@ import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, Ses
 import { ServerError } from "../client"
 import type { ServerLink } from "../link"
 import { toServerError } from "./errors"
-import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
+import { agentInfo, type Known, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
 import type { CatalogPick, Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
@@ -38,6 +38,13 @@ export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
 export const WAITING_UI = "h7:waiting"
 const TYPING_MS = 2_000
+/**
+ * How long a request that was on its way when the connection dropped waits
+ * for its answer once the connection is back. An unacked call goes again
+ * and is answered at once; one the server took and then lost (it stopped,
+ * or crashed) is never answered, so it fails here instead of hanging.
+ */
+export const ANSWER_AFTER_BACK_MS = 15_000
 
 /**
  * Requests that only inform the server: nothing in 0.6.0 needs them yet.
@@ -68,6 +75,8 @@ interface Open {
 export interface SdkServerOptions {
   /** How long `session.open` waits for the thread's log to go live (default OPEN_TIMEOUT_MS). */
   openTimeoutMs?: number
+  /** How long a request on its way at a loss waits once the connection is back (default ANSWER_AFTER_BACK_MS). */
+  answerAfterBackMs?: number
 }
 
 /** A catalog command's source as the page's `/` menu tells them apart: H7's own run on the server. */
@@ -80,6 +89,8 @@ function sourceOf(source: string): Source {
 
 export class SdkServer implements ServerLink {
   readonly caps: string[] = [...CAPS]
+  /** The core shows no system dialog on this link yet: an answer is sent as it is. */
+  readonly dialogs = false
   /** This window's id: views mount in window 0. */
   readonly conn = 0
   /** ProtoWire's version: the app shows it with the server's. */
@@ -109,6 +120,7 @@ export class SdkServer implements ServerLink {
   /** The catalog warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
   private readonly openTimeoutMs: number
+  private readonly answerAfterBackMs: number
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
@@ -122,6 +134,13 @@ export class SdkServer implements ServerLink {
   private waitingShown = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
+  /** Each thread's folder, which its Thread node does not carry: from threads this window made, else read once from the thread's first entry. */
+  private readonly folders = new Map<string, string>()
+  private readonly asked = new Set<string>()
+  /** Sends whose user row has not come back yet, oldest first, by thread: the row takes the send's id, so the page drops its dimmed copy. */
+  private readonly sent = new Map<string, { text: string; sendId: string }[]>()
+  /** Requests on their way: a loss gives each a deadline once the connection is back. */
+  private readonly pending = new Set<{ fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
 
   constructor(
     private readonly client: H7Client,
@@ -130,6 +149,7 @@ export class SdkServer implements ServerLink {
     options: SdkServerOptions = {},
   ) {
     this.openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS
+    this.answerAfterBackMs = options.answerAfterBackMs ?? ANSWER_AFTER_BACK_MS
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
@@ -142,6 +162,8 @@ export class SdkServer implements ServerLink {
     // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
     this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
+    // A thread's mode is its catalog selection: the thread's record changes with it.
+    this.stops.push(this.catalogTree.replica.changed.connect((c) => this.selectionChanged(c)))
     this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
     this.stops.push(
       ports.onDelta((d) => {
@@ -219,10 +241,19 @@ export class SdkServer implements ServerLink {
   }
 
   async request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
+    // Settled by the answer, or failed by the deadline after a loss (see ANSWER_AFTER_BACK_MS).
+    let entry!: { fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }
+    const lost = new Promise<never>((_, reject) => {
+      entry = { fail: reject }
+    })
+    this.pending.add(entry)
     try {
-      return (await this.handle(request, attached)) as Results[R["type"]]
+      return (await Promise.race([this.handle(request, attached), lost])) as Results[R["type"]]
     } catch (e) {
       throw toServerError(e)
+    } finally {
+      if (entry.timer !== undefined) clearTimeout(entry.timer)
+      this.pending.delete(entry)
     }
   }
 
@@ -242,6 +273,7 @@ export class SdkServer implements ServerLink {
         return {}
       }
       case "session.send":
+        if (r.send_id) this.sent.set(r.session_id, [...(this.sent.get(r.session_id) ?? []), { text: r.text, sendId: r.send_id }])
         return p.send({ thread: r.session_id, text: r.text, attachments: r.attachments ?? [], ...(r.send_id ? { sendId: r.send_id } : {}), ...(r.steer ? { steer: true } : {}) })
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
@@ -304,15 +336,86 @@ export class SdkServer implements ServerLink {
     }
   }
 
-  /** The catalog's commands, in its order, as the `/` menu lists them. */
+  /**
+   * The catalog's commands, in its order, as the `/` menu lists them. One
+   * entry of each name runs (the others are shadowed): a built-in, which
+   * the server runs (commands.run takes it first), else the first listed.
+   */
   private commands(thread: string | undefined): Command[] {
-    return this.catalog.commands(thread ? { where: thread } : {}).map((c) => ({
+    const listed = this.catalog.commands(thread ? { where: thread } : {})
+    const winner = new Map<string, (typeof listed)[number]>()
+    for (const c of listed) {
+      const had = winner.get(c.name)
+      if (!had || (c.source === "builtin" && had.source !== "builtin")) winner.set(c.name, c)
+    }
+    return listed.map((c) => ({
       name: c.name,
       description: c.description,
       source: sourceOf(c.source),
       ...(c.argsHint ? { detail: c.argsHint } : {}),
-      runs: c.source === "builtin",
+      runs: winner.get(c.name) === c,
     }))
+  }
+
+  /** What a thread's node does not say: its folder (asked for once when not known) and its mode. */
+  private known(thread: string): Known {
+    const cwd = this.folders.get(thread)
+    if (cwd === undefined) this.learnFolder(thread)
+    const mode = this.modeOf(thread)
+    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }) }
+  }
+
+  /** The thread's mode, as its catalog selection has it (else the mode Option's default). */
+  private modeOf(thread: string): string | undefined {
+    const option = this.catalog.effortOptions(thread).find((o) => o.id === "mode")
+    const value = option?.value ?? option?.default
+    return typeof value === "string" && value !== "" ? value : undefined
+  }
+
+  /** Reads a thread's folder from its first entry, once; the thread's record then says it. */
+  private learnFolder(thread: string): void {
+    if (this.asked.has(thread) || !this.ports.folder) return
+    this.asked.add(thread)
+    void this.ports.folder(thread).then(
+      (cwd) => {
+        if (cwd === undefined || this.closed) return
+        this.folders.set(thread, cwd)
+        this.threadChanged(thread)
+      },
+      // Unreadable now: asked again the next time its record is made.
+      () => this.asked.delete(thread),
+    )
+  }
+
+  /** Tells the App a thread's record changed, when its node is known. */
+  private threadChanged(thread: string): void {
+    const node = this.node(thread)
+    if (!node || node.type !== "Thread") return
+    const rev = (this.revs.get(thread) ?? 0) + 1
+    this.revs.set(thread, rev)
+    const msg: SessionsChangedMessage = { type: "sessions_changed", sessions: [sessionInfo(node, rev, this.attachedTo(thread), this.known(thread))] }
+    for (const fn of this.sessionsFns) fn(msg)
+  }
+
+  /** A selection changed in the catalog: its thread's mode may have. */
+  private selectionChanged(c: Changes): void {
+    const threads = new Set<string>()
+    for (const address of c.changed) {
+      const thread = threadOf(address)
+      if (thread && address !== thread) threads.add(thread)
+    }
+    for (const thread of threads) this.threadChanged(thread)
+  }
+
+  /** A user row of a send of this window's carries the send's id: the page then drops its dimmed copy. */
+  private stamp(thread: string, event: Event): Event {
+    if (event.kind !== "user" || event.send_id !== undefined) return event
+    const sends = this.sent.get(thread)
+    const at = sends?.findIndex((s) => s.text === event.text) ?? -1
+    if (!sends || at < 0) return event
+    const [{ sendId }] = sends.splice(at, 1) as [{ text: string; sendId: string }]
+    if (sends.length === 0) this.sent.delete(thread)
+    return { ...event, send_id: sendId }
   }
 
   /** The thread this window shows: the one whose open answered last. */
@@ -339,6 +442,8 @@ export class SdkServer implements ServerLink {
       ...(r.chat_id ? { chatId: r.chat_id } : {}),
       ...(r.env ? { env: r.env } : {}),
     })
+    // A thread made just now is in the folder it was made in.
+    if (!r.session_id && !r.chat_id && r.cwd) this.folders.set(thread, r.cwd)
     // Closed while the open was on its way: nothing is followed.
     if (this.closed) throw new ServerError("unavailable", "the window closed")
     if ((this.closedAt.get(thread) ?? 0) > start) throw new ServerError("unavailable", `${thread} was closed while it opened`)
@@ -421,7 +526,7 @@ export class SdkServer implements ServerLink {
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = this.decoders.decode(toRecord(thread, e))
-        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
+        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.stamp(thread, event) })
         else transcript.push(...events)
       }
       if (b.live) {
@@ -503,8 +608,8 @@ export class SdkServer implements ServerLink {
 
   private session(thread: string): SessionInfo {
     const node = this.node(thread)
-    if (!node) return { session_id: thread, rev: 0, title: "", pinned: false, cwd: "", mode: "default", busy: false, waiting: false, attached_clients: 1 }
-    return sessionInfo(node, this.revs.get(thread) ?? 0, this.attachedTo(thread))
+    if (!node) return { session_id: thread, rev: 0, title: "", pinned: false, cwd: this.folders.get(thread) ?? "", mode: "default", busy: false, waiting: false, attached_clients: 1, chat_id: thread }
+    return sessionInfo(node, this.revs.get(thread) ?? 0, this.attachedTo(thread), this.known(thread))
   }
 
   /** A node from whichever subscription holds it. */
@@ -528,7 +633,7 @@ export class SdkServer implements ServerLink {
   }
 
   private sessions(): SessionInfo[] {
-    return this.ofType("Thread").map((n) => sessionInfo(n, this.revs.get(n.address) ?? 0, this.attachedTo(n.address)))
+    return this.ofType("Thread").map((n) => sessionInfo(n, this.revs.get(n.address) ?? 0, this.attachedTo(n.address), this.known(n.address)))
   }
 
   private treeChanged(c: Changes): void {
@@ -540,7 +645,7 @@ export class SdkServer implements ServerLink {
       if (node.type === "Thread") {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
-        changedSessions.push(sessionInfo(node, rev, this.attachedTo(address)))
+        changedSessions.push(sessionInfo(node, rev, this.attachedTo(address), this.known(address)))
       } else if (node.type === "Prompt") this.promptChanged(node)
       else if (node.type === "Notice") this.noticeChanged(node)
     }
@@ -610,6 +715,11 @@ export class SdkServer implements ServerLink {
     } else if (s === "up" && this.wasDown) {
       this.wasDown = false
       this.epoch++
+      // What was on its way when the connection dropped gets its answer soon, or fails.
+      for (const p of this.pending) {
+        if (p.timer !== undefined) continue
+        p.timer = setTimeout(() => p.fail(new ServerError("unavailable", "the server did not answer: it may have stopped before it did")), this.answerAfterBackMs)
+      }
       // A server that came back is a new run, whatever this window asked before.
       this.stopping = false
       for (const fn of this.backFns) fn()

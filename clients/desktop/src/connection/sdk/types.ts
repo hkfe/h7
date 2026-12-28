@@ -41,6 +41,8 @@ export interface LogRecord {
 
 export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
+  /** A thread's folder, from its first entry (thread.created); none when it cannot be read, or for a subagent's thread. */
+  folder?(thread: string): Promise<string | undefined>
   open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>

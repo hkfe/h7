@@ -71,8 +71,11 @@ const GROUPS: Record<Command["source"], string> = {
 }
 const ORDER = Object.keys(GROUPS)
 
+/** Which of H7's own commands work here, and whether they take words after them. */
+export type Here = Readonly<Record<string, "none" | "some">>
+
 /** H7's own commands that work here (`gate/settings.rs`; those of the user's plugins all do), and whether they take words after them. */
-const HERE: Record<string, "none" | "some"> = {
+const HERE: Here = {
   clear: "none",
   resume: "none",
   pin: "none",
@@ -93,11 +96,19 @@ const HERE: Record<string, "none" | "some"> = {
   dispatch: "some",
 }
 
+/** On the H7 0.6 link, its built-ins run here too (`src-tauri/src/wire/gate.rs`); `/plugin` is above. */
+const HERE_06: Here = { ...HERE, help: "none", version: "none", log: "some" }
+
+/** The commands of H7's own that work on `link`'s server. */
+export function hereOf(link: { readonly catalog?: unknown }): Here {
+  return link.catalog === undefined ? HERE : HERE_06
+}
+
 /** Commands H7 runs itself; the others are Claude Code's. */
 const ours = (command: Command) => command.source === "h7" || command.source === "script"
 
 /** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what needs no thread. */
-const offered = (command: Command, home: boolean) => !ours(command) || ((Object.hasOwn(HERE, command.name) || ownOf(command) !== undefined) && (!home || (command.name === "resume" && ownOf(command) === undefined)))
+const offered = (command: Command, home: boolean, here: Here = HERE) => !ours(command) || ((Object.hasOwn(here, command.name) || ownOf(command) !== undefined) && (!home || (command.name === "resume" && ownOf(command) === undefined)))
 
 /** Where it comes from: the plugin (`chats` of `chats/src/init.luau`), else `source · detail`. */
 function origin({ source, detail }: Command): string {
@@ -179,15 +190,15 @@ const noMode = (word: string) =>
  * text: `/usr/bin is full`. `home`: there is no thread yet, so of H7's
  * commands only `/resume` can run.
  */
-export function routeOf(text: string, commands: readonly Command[], home = false): Route {
+export function routeOf(text: string, commands: readonly Command[], home = false, here: Here = HERE): Route {
   const parsed = parseCommand(text)
   const runs = parsed && commands.find((command) => command.runs && command.name === parsed.name)
   if (!parsed || !runs || !ours(runs)) return { kind: "send" }
   const { name, args } = parsed
   const own = ownOf(runs)
-  const words = Object.hasOwn(HERE, name) ? HERE[name] : undefined
+  const words = Object.hasOwn(here, name) ? here[name] : undefined
   if (own === undefined && words === undefined) return { kind: "refused", why: `/${name} runs in the terminal window only` }
-  if (home && !offered(runs, home)) return { kind: "refused", why: `/${name} needs a thread: write a message first` }
+  if (home && !offered(runs, home, here)) return { kind: "refused", why: `/${name} needs a thread: write a message first` }
   if (own !== undefined) return { kind: "run", name, args, own }
   const why = name === "plugin" ? notHere(args) : name === "mode" && args !== "" && modeOf(args) === undefined ? noMode(args) : undefined
   if (why !== undefined) return { kind: "refused", why }
@@ -255,6 +266,11 @@ export class Commands {
   private pending: Promise<void> | undefined
 
   constructor(private readonly link: Link) {}
+
+  /** The commands of H7's own that work on this link's server. */
+  get here(): Here {
+    return hereOf(this.link)
+  }
 
   get loading(): boolean {
     return this.pending !== undefined
@@ -448,10 +464,11 @@ export class Complete {
     const all = this.commands.of(place)
     if (!all) return note(this.commands.problem === undefined ? "Looking for commands" : `Could not list the commands: ${this.commands.problem}`)
     const home = place.session_id === undefined
-    const rows = grouped(filter(all.filter((command) => offered(command, home)), typed), typed)
+    const here = this.commands.here
+    const rows = grouped(filter(all.filter((command) => offered(command, home, here)), typed), typed)
     if (rows.length === 0) {
       // One that is left out says why, once it is typed in full.
-      const route = routeOf(`/${typed}`, all, home)
+      const route = routeOf(`/${typed}`, all, home, here)
       if (route.kind === "refused") return note(route.why)
       this.rows = []
       return this.show(undefined)

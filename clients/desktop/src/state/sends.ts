@@ -160,7 +160,7 @@ export class Sends {
       if (this.closed.has(session_id)) throw new Error("it was closed")
       if (text.startsWith("/")) {
         const commands = await this.commandsOf(session)
-        const route = routeOf(text, commands)
+        const route = routeOf(text, commands, false, this.app.commands.here)
         if (route.kind === "refused") throw new Error(route.why)
         if (route.kind === "run") {
           // The `chats` plugin's opens a thread nobody wrote in yet: here the first message makes it. A script's own is run.

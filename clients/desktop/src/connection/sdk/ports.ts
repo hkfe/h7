@@ -172,6 +172,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   }
 
   const ports: Ports = {
+    folder: async (address) => (await chatOf(address, 0n))?.cwd,
     listChats: async (cwd, scope) => {
       // limit 0 (the server default), not LIST_MAX: subagent threads are in
       // the list too, and they must not push chats out of the first LIST_MAX.

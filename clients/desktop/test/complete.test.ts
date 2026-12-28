@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import type { Link } from "../src/connection/link"
 import type { Command } from "../src/protocol"
-import { Commands, Complete, countOf, exactAt, exactOnly, filter, fuzzy, grouped, listHeight, mentionAt, menuAria, parseCommand, type Place, query, routeOf, tag } from "../src/state/complete"
+import { Commands, Complete, countOf, exactAt, exactOnly, filter, fuzzy, grouped, hereOf, listHeight, mentionAt, menuAria, parseCommand, type Place, query, routeOf, tag } from "../src/state/complete"
 import { ownView } from "../src/state/plugins"
 import { noNative } from "./mock"
 
@@ -151,6 +151,18 @@ test("every command the core lets through is offered here, or left out on purpos
   expect(rule).toContain('"backend" if args.is_empty() && thread.is_some() => Ok(None)')
   // Alone each runs: `/rename`, `/usage`, `/wt` and `/backend` open their plugin's view.
   for (const name of passes) expect(routeOf(`/${name}`, all)).toEqual({ kind: "run", name, args: "" })
+})
+
+test("on the H7 0.6 link its built-ins /help, /version and /log run here; /quit stays in the terminal", () => {
+  const here = hereOf({ catalog: {} })
+  expect(hereOf({})).not.toBe(here)
+  const all = ["help", "version", "log", "quit"].map((name) => command(name, "h7"))
+  expect(routeOf("/help", all, false, here)).toEqual({ kind: "run", name: "help", args: "" })
+  expect(routeOf("/version", all, false, here)).toEqual({ kind: "run", name: "version", args: "" })
+  expect(routeOf("/log 20 warn", all, false, here)).toEqual({ kind: "run", name: "log", args: "20 warn" })
+  expect(routeOf("/help me", all, false, here)).toEqual({ kind: "refused", why: "/help takes nothing after it" })
+  expect(routeOf("/quit", all, false, here)).toEqual({ kind: "refused", why: "/quit runs in the terminal window only" })
+  expect(routeOf("/help", all, true, here)).toEqual({ kind: "refused", why: "/help needs a thread: write a message first" })
 })
 
 test("H7's other commands stay here with why, and never go to Claude as words", () => {

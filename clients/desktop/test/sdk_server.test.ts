@@ -14,7 +14,7 @@ import type { SdkServerOptions } from "../src/connection/sdk/server"
 import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
-import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, NODE, say, T1 } from "./sdk_fakes"
 
 const closers: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -348,4 +348,53 @@ test("a server.stop that fails leaves the next loss one this window did not ask 
   await gw.drop()
   await waitFor(() => seen.length > 0, "the loss")
   expect(seen[0]).toBe("lost false")
+})
+
+test("a live thread's record has its folder from its first entry, its address as its chat, and is busy while it waits", async () => {
+  const { gw, server, sessions } = await setup({ ports: (p) => (p.folder = async (t) => (t === T1 ? "/work/one" : undefined)) })
+  gw.set(T1, "Thread", "title", "one", T1)
+  gw.set(T1, "Thread", "status", "waiting", T1)
+  await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.cwd === "/work/one")), "the folder")
+  const { sessions: all } = await server.request({ type: "sessions.list" })
+  expect(all[0]).toMatchObject({ session_id: T1, cwd: "/work/one", chat_id: T1, busy: true, waiting: true })
+})
+
+test("a thread made by session.open is in the folder it was made in", async () => {
+  const { gw, server } = await setup({ ports: (p) => (p.folder = async () => undefined) })
+  gw.set(T1, "Thread", "title", "new", T1)
+  const opened = await server.request({ type: "session.open", cwd: "/work/new" })
+  expect(opened.session.cwd).toBe("/work/new")
+})
+
+test("the user row of this window's send takes the send's id", async () => {
+  const { gw, server, events } = await setup()
+  gw.set(T1, "Thread", "title", "one", T1)
+  await server.request({ type: "session.open", session_id: T1, cwd: "/work" })
+  await server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s1" })
+  say(gw, { kind: "user", text: "someone else" })
+  say(gw, { kind: "user", text: "hi" })
+  await waitFor(() => events.length === 2, "the rows")
+  expect(events.map((m) => m.event)).toEqual([
+    { kind: "user", text: "someone else" },
+    { kind: "user", text: "hi", send_id: "s1" },
+  ])
+})
+
+test("a request on its way when the connection dropped fails if the server that came back never answers it", async () => {
+  let started!: () => void
+  const sending = new Promise<void>((resolve) => (started = resolve))
+  const { gw, server } = await setup({
+    options: { answerAfterBackMs: 20 },
+    ports: (p) =>
+      (p.send = () => {
+        started()
+        return new Promise(() => {})
+      }),
+  })
+  const sent = server.request({ type: "session.send", session_id: T1, text: "hi" })
+  await sending
+  await gw.drop()
+  const e = await sent.catch((error: unknown) => error)
+  expect(e).toBeInstanceOf(ServerError)
+  expect((e as ServerError).code).toBe("unavailable")
 })

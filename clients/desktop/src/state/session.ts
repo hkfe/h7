@@ -364,6 +364,8 @@ export class Session {
     const newest = this.threads.get(info.session_id)
     if (newest && newer(newest, info)) {
       this.info = newest
+      // The working line and Stop follow the record too: H7 0.6 sends no `status` event.
+      this.setBusy(newest.busy)
       this.watch.changed()
     }
   }

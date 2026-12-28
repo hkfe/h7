@@ -249,7 +249,8 @@ export class Asks {
 
   private approve(card: Card, decision: Decision, more: { input?: unknown; reason?: string; scope?: ApproveScope }, stops = false) {
     const { requestId: request_id } = card
-    this.send(card, more.input !== undefined || more.scope !== undefined ? "dialog" : "sending", async (session_id) => {
+    const asked = this.link.dialogs !== false && (more.input !== undefined || more.scope !== undefined)
+    this.send(card, asked ? "dialog" : "sending", async (session_id) => {
       await this.link.request({ type: "session.approve", session_id, request_id, decision, ...more })
       // Only once the no counts: another window may have said yes. If it cannot be stopped, Claude still knows to stop.
       if (stops) this.link.request({ type: "session.interrupt", session_id }).catch(() => {})
@@ -405,7 +406,7 @@ export class Asks {
     }
     const why = this.notNow()
     if (why) return put({ to, stage: "open", said: why })
-    const sent: ModeChange = { to, stage: LOOSER.includes(to) ? "dialog" : "sending" }
+    const sent: ModeChange = { to, stage: LOOSER.includes(to) && this.link.dialogs !== false ? "dialog" : "sending" }
     put(sent)
     const done = (said?: Refusal) => {
       // Another thread's change may have taken its place.

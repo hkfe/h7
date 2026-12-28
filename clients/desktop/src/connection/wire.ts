@@ -132,9 +132,11 @@ function queueOf(link: number, write: (env: Envelope) => Promise<void>, incoming
 
 /**
  * Connects the window: the first link tells who the app is on which node,
- * then @h7/client says the handshake on it and redials through the core
- * (starting the server again if none listens). `lacking` hears what a
- * server the core started will not find.
+ * then @h7/client says the handshake on it and redials through the core.
+ * Only the first link starts a server: a redial finds one, never starts
+ * one, so `h7 stop` stays stopped while the window waits (an upgrade's
+ * server is found; after the redials the window offers to start it).
+ * `lacking` hears what a server the core started will not find.
  */
 export async function connectWire(core: Core = tauriCore, lacking: (programs: string[]) => void = () => {}): Promise<ServerLink> {
   const first = await openConn(core, true)
@@ -147,7 +149,7 @@ export async function connectWire(core: Core = tauriCore, lacking: (programs: st
     const conn = spare
     spare = undefined
     if (conn) return conn
-    const next = await openConn(core, true)
+    const next = await openConn(core, false)
     current = next.opened.link
     if (next.opened.lacks) lacking(next.opened.lacks)
     return next.conn
