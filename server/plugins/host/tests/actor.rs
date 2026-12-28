@@ -265,6 +265,56 @@ async fn a_service_call_leaves_as_a_common_call_and_passes_a_real_tool_check() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_thread_action_goes_to_the_threads_own_address_and_passes_a_tool_check() {
+    // G4: `Thread:At(thread)` sends the call to the thread, where the
+    // gate checks `thread:edit` against the plugin's grant.
+    let fx = start_with(
+        &["act"],
+        Check::Tools,
+        h7_plugins_host::grant::GRANT_LIFETIME,
+    );
+    let seen = support::record(&fx.kernel, "h7://you/laptop/thread/t1", Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    fx.kernel
+        .router()
+        .send(command("act", "rename", "h7://you/laptop/thread/t1"))
+        .unwrap();
+    let call = until("the call", || seen.lock().unwrap().first().cloned()).await;
+    let call = Call::decode(call.as_slice()).unwrap();
+    assert_eq!(call.target, Some(Target::Method("rename".into())));
+    let req = h7_services_api::pb::thread::RenameRequest::decode(call.args.as_slice()).unwrap();
+    assert_eq!(req.title, "notes");
+    state_is(&fx, "act", "the answer", |s| s == "answered").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_action_at_an_address_that_is_not_a_thread_fails_with_bad_argument() {
+    let fx = start(&["act"]);
+    let seen = support::record(&fx.kernel, "h7://you/laptop/svc/plugins", Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    fx.kernel
+        .router()
+        .send(command("act", "rename", "h7://you/laptop/svc/plugins"))
+        .unwrap();
+    state_is(&fx, "act", "the failure", |s| s == "failed h7/bad_argument").await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing left the plugin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_action_at_an_actor_inside_a_thread_fails_with_bad_argument() {
+    let fx = start(&["act"]);
+    let inside = "h7://you/laptop/thread/t1/prompt/p1";
+    let seen = support::record(&fx.kernel, inside, Vec::new());
+    fx.kernel.ensure(&addr("act")).await.unwrap();
+    fx.kernel
+        .router()
+        .send(command("act", "rename", inside))
+        .unwrap();
+    state_is(&fx, "act", "the failure", |s| s == "failed h7/bad_argument").await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing left the plugin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exports_between_plugins_pass_a_real_tool_check_and_wake_a_lazy_library() {
     // plugin:invoke is in every plugin grant (review C1); lib is lazy and
     // wakes on the invoke letter (decision 12).

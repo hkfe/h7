@@ -560,3 +560,72 @@ fn a_stream_item_that_does_not_decode_ends_the_stream_with_internal() {
         .unwrap();
     assert_eq!(code, "h7/internal");
 }
+
+#[test]
+fn an_addressed_call_goes_to_the_address_given_to_at() {
+    // G4: a plugin acts on one thread at its own address.
+    let (mut vm, mut rx) = vm_with(&["Thread"], vec![]);
+    vm.run(Entry::Event, |lua| {
+        lua.load("F = h7:GetService('Thread'):At('h7://you/laptop/thread/t1'):Rename('notes')")
+            .exec()
+    })
+    .unwrap();
+    let Ok(Outgoing::Call {
+        service,
+        method,
+        at,
+        request,
+        ..
+    }) = rx.try_recv()
+    else {
+        panic!("not a call, or the table subscribed to thread events")
+    };
+    assert_eq!((service, method), ("thread", "rename"));
+    assert_eq!(at.as_deref(), Some("h7://you/laptop/thread/t1"));
+    let req = h7_services_api::pb::thread::RenameRequest::decode(request.as_slice()).unwrap();
+    assert_eq!(req.title, "notes");
+}
+
+#[test]
+fn an_addressed_service_without_at_throws_naming_at() {
+    let (mut vm, mut rx) = vm_with(&["Thread"], vec![]);
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return h7:GetService('Thread'):Rename('notes')")
+                .eval::<mlua::Value>()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    assert!(
+        err.to_string().contains("Thread:At(address):Rename"),
+        "{err}"
+    );
+    assert!(rx.try_recv().is_err(), "nothing was sent");
+}
+
+#[test]
+fn at_takes_a_non_empty_address_with_a_colon() {
+    let (mut vm, _rx) = vm_with(&["Thread"], vec![]);
+    for code in [
+        "return h7:GetService('Thread'):At('')",
+        "return h7:GetService('Thread'):At(3)",
+        "return h7:GetService('Thread').At('h7://you/laptop/thread/t1')",
+    ] {
+        let err = vm
+            .run(Entry::Event, |lua| lua.load(code).eval::<mlua::Value>())
+            .unwrap_err();
+        assert!(err.to_string().contains("h7/bad_argument"), "{code}: {err}");
+    }
+}
+
+#[test]
+fn an_undeclared_addressed_service_throws_service_undeclared() {
+    let (mut vm, _rx) = vm_with(&[], vec![]);
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return h7:GetService('Thread')")
+                .eval::<mlua::Value>()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/service_undeclared"), "{err}");
+}

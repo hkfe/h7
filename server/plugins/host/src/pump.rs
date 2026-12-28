@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use h7_kernel::error::SendError;
 use h7_kernel::{Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
-use h7_plugins_runtime::error::UNAVAILABLE;
+use h7_plugins_runtime::error::{BAD_ARGUMENT, UNAVAILABLE};
 use h7_plugins_runtime::future::Failure;
 use h7_plugins_runtime::outbox::{CallId, Outgoing};
 use h7_plugins_runtime::rt::{Entry, VmHandle};
-use h7_plugins_runtime::{bridge, exports};
+use h7_plugins_runtime::{bridge, exports, stream};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::pb::plugin::{InvokeReply, InvokeRequest};
 use h7_services_api::rt::{self, ServiceError};
@@ -112,6 +112,40 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The service actor for a schema service key: `<node>/svc/<key>`.
 pub(crate) fn svc_addr(ctx: &Ctx, key: &str) -> Option<Address> {
     ctx.addr().node_address().child("svc", key).ok()
+}
+
+/// Where a call to `service` goes: its actor at `<node>/svc/<key>`, or,
+/// for `Thread:At(address)`, that address when its first kind is the
+/// service's key (`thread/<id>`, a subagent below it too). The Warden then
+/// checks the owner and the call's tool as for any other call (G4).
+/// `Err` is the code and the message the call fails with.
+pub(crate) fn call_addr(
+    ctx: &Ctx,
+    service: &str,
+    at: Option<&str>,
+) -> Result<Address, (&'static str, String)> {
+    let Some(at) = at else {
+        return svc_addr(ctx, service).ok_or_else(|| {
+            (
+                UNAVAILABLE.as_str(),
+                format!("{service} has no address on this node"),
+            )
+        });
+    };
+    let bad = |why: String| (BAD_ARGUMENT.as_str(), why);
+    let addr: Address = at
+        .parse()
+        .map_err(|e| bad(format!("{at:?} is not an address: {e}")))?;
+    // A thread or a thread under it (a subagent), never another actor
+    // inside one (its prompts): the first and the last kind are the service.
+    let first = addr.pairs().next().is_some_and(|(kind, _)| kind == service);
+    let last = addr.pairs().last().is_some_and(|(kind, _)| kind == service);
+    let fits = first && last;
+    if fits {
+        Ok(addr)
+    } else {
+        Err(bad(format!("{at} is not a {service} address")))
+    }
 }
 
 /// Another plugin's actor: `<node>/plugin/<name>`.
@@ -217,6 +251,20 @@ impl PumpParts {
         });
     }
 
+    /// A stream that never opened ends with its code.
+    fn failed_stream(&self, id: CallId, code: &str, message: String) {
+        let f = Failure {
+            code: code.to_string(),
+            message,
+            next: "the plugin's log has the call that failed".to_string(),
+        };
+        self.vm.post(move |vm| {
+            if let Some(vm) = vm {
+                let _ = vm.run(Entry::Event, |lua| stream::end(lua, id, Some(f)));
+            }
+        });
+    }
+
     /// Hands a mount or accent change to the actor, numbered.
     fn ui_wake(&mut self, change: UiChange) {
         self.ui += 1;
@@ -235,9 +283,11 @@ impl PumpParts {
                 service,
                 method,
                 request,
+                at,
             } => {
-                let Some(to) = svc_addr(&self.ctx, service) else {
-                    return self.failed(id, UNAVAILABLE.as_str(), self.no_route(service));
+                let to = match call_addr(&self.ctx, service, at.as_deref()) {
+                    Ok(to) => to,
+                    Err((code, why)) => return self.failed(id, code, why),
                 };
                 let l = letter(
                     &self.ctx,
@@ -255,9 +305,11 @@ impl PumpParts {
                 service,
                 method,
                 request,
+                at,
             } => {
-                let Some(to) = svc_addr(&self.ctx, service) else {
-                    return self.failed(id, UNAVAILABLE.as_str(), self.no_route(service));
+                let to = match call_addr(&self.ctx, service, at.as_deref()) {
+                    Ok(to) => to,
+                    Err((code, why)) => return self.failed_stream(id, code, why),
                 };
                 let l = letter(
                     &self.ctx,
