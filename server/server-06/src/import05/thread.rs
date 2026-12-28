@@ -23,8 +23,8 @@ use h7_threads::state::encode_created;
 use prost::Message;
 use serde_json::Value;
 
-use super::codes;
 use super::old::{OldChat, OldThread, read_snapshot};
+use super::{ImportError, codes};
 
 /// The most bytes of text one imported entry carries; longer text is cut
 /// (the backup, or the agent's own file, keeps the whole).
@@ -159,12 +159,12 @@ pub fn snapshot_items(events: Vec<Value>) -> Vec<Item> {
 }
 
 /// A chat the agent CLI stores itself, read with the backend's own reader.
-fn cli_items(claude_dir: &Path, chat_id: &str) -> Result<Option<Vec<Item>>, String> {
+fn cli_items(claude_dir: &Path, chat_id: &str) -> Result<Option<Vec<Item>>, ImportError> {
     use h7_backend_claude::history::{Entry, find_chat, load_timed_transcript};
     let Some(found) = find_chat(claude_dir, chat_id) else {
         return Ok(None);
     };
-    let entries = load_timed_transcript(&found.path).map_err(|e| e.to_string())?;
+    let entries = load_timed_transcript(&found.path).map_err(ImportError::ChatFile)?;
     let items = entries
         .into_iter()
         .map(|(at, e)| {
@@ -253,10 +253,10 @@ impl Writer {
         });
     }
 
-    fn record(&mut self, at: Option<u64>, body: &RecordBody) -> Result<(), String> {
+    fn record(&mut self, at: Option<u64>, body: &RecordBody) -> Result<(), ImportError> {
         let codec = SchemaCodec::new();
-        let kind = record_kind(body).ok_or("a live-only record")?;
-        let payload = codec.encode_as(kind, body).map_err(|e| e.to_string())?;
+        let kind = record_kind(body).ok_or(ImportError::LiveOnly)?;
+        let payload = codec.encode_as(kind, body)?;
         self.push(at, codec.kind(kind), payload.to_vec());
         Ok(())
     }
@@ -285,10 +285,10 @@ pub fn build(
     old: &OldThread,
     chat: Option<&OldChat>,
     ctx: &Ctx<'_>,
-) -> Result<Built, String> {
+) -> Result<Built, ImportError> {
     // The transcript: H7's own snapshot (Codex threads, and threads that
     // changed agent), else the CLI's own file.
-    let mut problems: Vec<String> = Vec::new();
+    let mut problems: Vec<ImportError> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     if let Some(name) = &old.transcript_file {
         match read_snapshot(ctx.backup, name) {
@@ -303,10 +303,9 @@ pub fn build(
     {
         match cli_items(dir, &old.chat_id) {
             Ok(Some(found)) => items = found,
-            Ok(None) => problems.push(format!(
-                "the agent's own file for chat {} was not found",
-                old.chat_id
-            )),
+            Ok(None) => problems.push(ImportError::ChatMissing {
+                chat: old.chat_id.clone(),
+            }),
             Err(why) => problems.push(why),
         }
     }
@@ -335,7 +334,7 @@ pub fn build(
         mirrored: false,
         chain: vec![ctx.limits.clone()],
     };
-    let payload = encode_created(&created, me, None).map_err(|e| e.to_string())?;
+    let payload = encode_created(&created, me, None)?;
     w.push(None, tk::CREATED.to_string(), payload);
 
     if chat.is_some_and(|c| c.pinned) {

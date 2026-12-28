@@ -30,6 +30,49 @@ use crate::boot::BACKUP_PREFIX;
 use old::Unreadable;
 use settings::Carried;
 
+/// Why one item of a backup could not be carried.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error("{name} is not a transcript file name")]
+    SnapshotName { name: String },
+    #[error("{name}: {source}")]
+    SnapshotRead {
+        name: String,
+        source: std::io::Error,
+    },
+    #[error("{name}: {source}")]
+    SnapshotJson {
+        name: String,
+        source: serde_json::Error,
+    },
+    #[error("the agent's chat file: {0}")]
+    ChatFile(#[source] std::io::Error),
+    #[error("the agent's own file for chat {chat} was not found")]
+    ChatMissing { chat: String },
+    #[error("config.toml: {0}")]
+    Config(#[from] toml::de::Error),
+    #[error("a record only a live turn has")]
+    LiveOnly,
+    #[error("a record could not be encoded: {0}")]
+    Encode(#[from] h7_backend_runtime::codec::CodecError),
+    #[error("the thread could not be created: {0}")]
+    Create(#[from] h7_threads::error::ThreadError),
+}
+
+impl ImportError {
+    /// The code a report gives this failure.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ImportError::SnapshotName { .. }
+            | ImportError::SnapshotRead { .. }
+            | ImportError::SnapshotJson { .. }
+            | ImportError::ChatFile(_)
+            | ImportError::ChatMissing { .. } => codes::TRANSCRIPT,
+            _ => codes::PARTIAL,
+        }
+    }
+}
+
 /// Where the records of past runs go, in the home.
 pub const MARKERS: &str = "imports";
 /// Every imported thread's id starts with this.
@@ -229,7 +272,7 @@ pub async fn import(target: &Target<'_>, backup: &Path) -> Report {
         let built = match thread::build(&me, old, chats.get(&old.chat_id), &ctx) {
             Ok(b) => b,
             Err(why) => {
-                report.failed.push(failed(label, codes::PARTIAL, why));
+                report.failed.push(failed(label, why.code(), why));
                 continue;
             }
         };

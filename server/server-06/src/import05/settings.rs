@@ -8,6 +8,7 @@ use std::path::Path;
 use h7_threads::approval::kept::{RULES_FILE, RulesFile, everywhere_ok};
 use h7_threads::approval::rules::Rule;
 
+use super::ImportError;
 use super::old::{CONFIG, RULES, Unreadable, read_text};
 
 /// What happened to one settings file.
@@ -70,8 +71,8 @@ pub fn carry_rules(backup: &Path, home: &Path) -> Result<Carried, Unreadable> {
 /// the `[approvals] allow` rules 0.6 accepts (an install rule, `{ rule, by }`,
 /// is left out: plugins are installed again), and each plugin's
 /// `[plugins.<name>]` table (not `[plugins.allowed]`, the 0.5 grants).
-pub fn carried_config(text: &str) -> Result<toml::Table, String> {
-    let old: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+pub fn carried_config(text: &str) -> Result<toml::Table, ImportError> {
+    let old: toml::Table = toml::from_str(text)?;
     let mut out = toml::Table::new();
     let allow: Vec<toml::Value> = old
         .get("approvals")

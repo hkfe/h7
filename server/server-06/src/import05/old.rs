@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::ImportError;
+
 /// The thread lists, in the order 0.5 read them.
 pub const THREADS: &str = "threads.json";
 pub const BACKEND_THREADS: &str = "backend-threads.json";
@@ -222,12 +224,17 @@ pub fn snapshot_name_ok(name: &str) -> bool {
 
 /// A transcript snapshot: a JSON array of 0.5 events, kept as values (the
 /// importer reads the kinds it carries and skips the rest).
-pub fn read_snapshot(dir: &Path, name: &str) -> Result<Vec<Value>, String> {
-    if !snapshot_name_ok(name) {
-        return Err(format!("{name} is not a transcript file name"));
+pub fn read_snapshot(dir: &Path, name: &str) -> Result<Vec<Value>, ImportError> {
+    let name = name.to_string();
+    if !snapshot_name_ok(&name) {
+        return Err(ImportError::SnapshotName { name });
     }
-    let bytes = std::fs::read(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
-    serde_json::from_slice::<Vec<Value>>(&bytes).map_err(|e| format!("{name}: {e}"))
+    let bytes = match std::fs::read(dir.join(&name)) {
+        Ok(b) => b,
+        Err(source) => return Err(ImportError::SnapshotRead { name, source }),
+    };
+    serde_json::from_slice::<Vec<Value>>(&bytes)
+        .map_err(|source| ImportError::SnapshotJson { name, source })
 }
 
 /// The 0.5 plugins installed in `dir/scripts` (folder names), sorted.
