@@ -10,6 +10,7 @@ name: Site
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "site/**"
       - "vercel.json"
@@ -50,11 +51,17 @@ permissions:
   contents: read
 
 concurrency:
+  # A newer push to a pull request or a work branch cancels the older run.
+  # Pushes to master, staging and core-0.6 never cancel each other.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || !contains(fromJSON('["refs/heads/master","refs/heads/staging","refs/heads/core-0.6"]'), github.ref) }}
 
 jobs:
   site:
+    # Not on the core-0.6 to staging sync pull request unless labelled
+    # `ci:sync` (core-0.6's own push runs test those commits), and not on
+    # a draft: marking it ready for review runs this.
+    if: (github.event_name != 'pull_request' || github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync')) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

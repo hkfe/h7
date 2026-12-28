@@ -1,7 +1,8 @@
 // A pick-list with a filter: the chat picker (Ctrl+R, /resume) and
 // plugin pick-lists.
 
-import type { Chat } from "../protocol"
+import type { Chat } from "../model"
+import { byFolder, folderKey } from "./folders"
 
 export class Picker<T> {
   filter = ""
@@ -47,10 +48,21 @@ export class Picker<T> {
 /** The title a chat shows: its H7 name, else its title. */
 export const chatTitle = (chat: Chat) => chat.name || chat.title
 
-/** A picker over chats, matching title, id prefix or folder. */
-export function chatPicker(chats: Chat[]): Picker<Chat> {
+/**
+ * The chats grouped by folder, the window's folder (`here`) first, then
+ * each folder where its first chat is; within a folder, in the order given.
+ */
+export function byChatFolder(chats: readonly Chat[], here?: string): Chat[] {
+  const groups = byFolder(chats, (c) => c.cwd)
+  const mine = here === undefined ? -1 : groups.findIndex((g) => folderKey(g.folder) === folderKey(here))
+  if (mine > 0) groups.unshift(...groups.splice(mine, 1))
+  return groups.flatMap((g) => g.items)
+}
+
+/** A picker over chats, grouped by folder (`here` first), matching title, id prefix or folder. */
+export function chatPicker(chats: Chat[], here?: string): Picker<Chat> {
   return new Picker(
-    chats,
+    byChatFolder(chats, here),
     (chat, filter) =>
       chatTitle(chat).toLowerCase().includes(filter) ||
       chat.id.startsWith(filter) ||

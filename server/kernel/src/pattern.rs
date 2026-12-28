@@ -125,13 +125,32 @@ impl AddrPattern {
         }
         // No address has the kind `node`. Kind positions are fixed before
         // the first `**` (even offsets from the start) and after the last
-        // one (even offsets from the end); between two `**` they are not.
+        // one (even offsets from the end). Between two `**` a run of other
+        // segments can shift by one, but its segments keep their parity
+        // relative to each other: a run with `node` at both an even and an
+        // odd offset (`**/node/node/**`) puts one at a kind position
+        // wherever it lands.
         let reserved = PatternSegment::literal(NODE_KIND);
         let first = path.iter().position(|seg| *seg == PatternSegment::Many);
+        let last = path.iter().rposition(|seg| *seg == PatternSegment::Many);
         let head = &path[..first.unwrap_or(path.len())];
-        let tail = match path.iter().rposition(|seg| *seg == PatternSegment::Many) {
+        let tail = match last {
             Some(last) => &path[last + 1..],
             None => &[],
+        };
+        let middle = match (first, last) {
+            (Some(first), Some(last)) if first < last => &path[first + 1..last],
+            _ => &[],
+        };
+        let mixed_parity = |run: &[PatternSegment]| {
+            let mut parities = run
+                .iter()
+                .enumerate()
+                .filter(|(_, seg)| **seg == reserved)
+                .map(|(i, _)| i % 2);
+            parities
+                .next()
+                .is_some_and(|parity| parities.any(|other| other != parity))
         };
         if head.iter().step_by(2).any(|seg| *seg == reserved)
             || tail
@@ -140,6 +159,9 @@ impl AddrPattern {
                 .skip(1)
                 .step_by(2)
                 .any(|seg| *seg == reserved)
+            || middle
+                .split(|seg| *seg == PatternSegment::Many)
+                .any(mixed_parity)
         {
             return Err(PatternError::NodeKind);
         }

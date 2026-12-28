@@ -16,12 +16,21 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 
+DESKTOP_FILES = [
+    "clients/desktop/package.json",
+    "clients/desktop/package-lock.json",
+    "clients/desktop/src-tauri/Cargo.toml",
+    "clients/desktop/src-tauri/Cargo.lock",
+]
+
+
 class ReleaseTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
         (self.dir / "clients" / "tui").mkdir(parents=True)
-        for name in ["Cargo.toml", "CHANGELOG.md", "clients/tui/package.json", "clients/tui/package-lock.json"]:
+        (self.dir / "clients" / "desktop" / "src-tauri").mkdir(parents=True)
+        for name in ["Cargo.toml", "CHANGELOG.md", "clients/tui/package.json", "clients/tui/package-lock.json", *DESKTOP_FILES]:
             shutil.copy(ROOT / name, self.dir / name)
         for attr, name in [
             ("ROOT", ""),
@@ -29,6 +38,7 @@ class ReleaseTest(unittest.TestCase):
             ("CHANGELOG", "CHANGELOG.md"),
             ("TUI_PACKAGE", "clients/tui/package.json"),
             ("TUI_LOCK", "clients/tui/package-lock.json"),
+            ("DESKTOP", "clients/desktop"),
         ]:
             old = getattr(release, attr)
             setattr(release, attr, self.dir / name if name else self.dir)
@@ -47,6 +57,57 @@ class ReleaseTest(unittest.TestCase):
         for name, entry in before["packages"].items():
             if name:
                 self.assertEqual(lock["packages"][name].get("version"), entry.get("version"), name)
+
+    def changed_lines(self, name):
+        """(before, after) of each line set_version changed in a file."""
+        before = (ROOT / name).read_text(encoding="utf-8").splitlines()
+        after = (self.dir / name).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(before), len(after), name)
+        return [(a, b) for a, b in zip(before, after) if a != b]
+
+    def test_set_version_moves_the_desktop_too(self):
+        import tomllib
+
+        release.set_version("9.8.7-rc.1")
+        desktop = self.dir / "clients" / "desktop"
+        self.assertEqual(json.loads((desktop / "package.json").read_text(encoding="utf-8"))["version"], "9.8.7-rc.1")
+        npm = json.loads((desktop / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual((npm["version"], npm["packages"][""]["version"]), ("9.8.7-rc.1", "9.8.7-rc.1"))
+        manifest = tomllib.loads((desktop / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["package"]["version"], "9.8.7-rc.1")
+        lock = tomllib.loads((desktop / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8"))
+        moved = {p["name"] for p in lock["package"] if p["version"] == "9.8.7-rc.1"}
+        self.assertEqual(moved, {"h7-desktop", "h7-client", "h7-protocol"})
+        # Nothing else changes: the layout and every dependency stay.
+        for name, count in zip(DESKTOP_FILES, (1, 2, 1, 3)):
+            changed = self.changed_lines(name)
+            self.assertEqual(len(changed), count, name)
+            for before, _ in changed:
+                self.assertRegex(before, r'^\s*"?version"?\s*[:=]', name)
+
+    def test_the_desktops_lock_lists_every_path_crate(self):
+        # A new path dependency of the desktop needs its version bumped too.
+        import tomllib
+
+        lock = tomllib.loads((ROOT / "clients/desktop/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+        self.assertEqual({p["name"] for p in lock["package"] if "source" not in p}, set(release.DESKTOP_CRATES))
+
+    def test_a_registry_crate_of_the_same_name_is_not_ours(self):
+        import contextlib
+        import io
+
+        lock = self.dir / "Cargo.lock"
+        text = '[[package]]\nname = "h7-client"\nversion = "1.0.0"\nsource = "registry+x"\n'
+        lock.write_text(text, encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            release.set_toml_versions(lock, "[[package]]", ["h7-client"], "9.9.9")
+        self.assertEqual(lock.read_text(encoding="utf-8"), text)
+
+    def test_set_version_without_a_desktop_app(self):
+        # A hotfix branch from before it.
+        shutil.rmtree(self.dir / "clients" / "desktop")
+        release.set_version("9.8.7")
+        self.assertEqual(release.current_version(), "9.8.7")
 
     def test_the_first_release_lists_no_pull_requests(self):
         prs = self.dir / "prs.json"

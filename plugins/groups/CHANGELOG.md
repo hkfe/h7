@@ -1,5 +1,10 @@
 # groups
 
+## 0.5.2
+
+- No longer a default plugin: H7 0.6's chat picker groups threads by folder itself. On H7 0.5 it still works when installed.
+- Its 0.5 harness specs are gone (the 0.6 harness runs every changed plugin's specs, and groups does not run on 0.6); `tests/remote.spec.luau` tests the origin label.
+
 ## 0.5.1
 
 - Takes in what 0.4 kept: the grouping chosen with `/group by` and each

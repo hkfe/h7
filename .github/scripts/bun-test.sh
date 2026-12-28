@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the TUI's tests (bun test) for CI, from clients/tui/:
+# Runs a client's tests (bun test) for CI, from clients/tui/ or clients/desktop/:
 #
 #   bun-test.sh OUT_DIR NAME [FILTER...]
 #
@@ -12,8 +12,8 @@
 # --parallel, which also gives each file a fresh global object).
 #
 # Env: JOB names the job in the report; NO_SKIPS=1 fails on any skipped
-# test and on a run that passed none (the e2e job); BUN_TEST_SERIAL=1 runs
-# the files one after another in one process.
+# test and on a run that passed none (the e2e and desktop jobs);
+# BUN_TEST_SERIAL=1 runs the files one after another in one process.
 set -uo pipefail
 
 out="$1"
@@ -38,7 +38,9 @@ if [ "$code" -ne 0 ]; then
         echo "::error::bun test failed (exit $code) and wrote no JUnit report"
         exit "$code"
     fi
-    mapfile -t files < <("$py" "$report" failed-files "$first" | tr -d '\r')
+    # Not mapfile: macOS has bash 3.2.
+    files=()
+    while IFS= read -r file; do files+=("$file"); done < <("$py" "$report" failed-files "$first" | tr -d '\r')
     if [ "${#files[@]}" -eq 0 ]; then
         echo "::error::bun test failed (exit $code) outside any test"
         exit "$code"

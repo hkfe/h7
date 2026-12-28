@@ -1,0 +1,26 @@
+#:schema ./schema.json
+# OS notifications over h7-notify (spec 15: re-pointed at the services).
+[service]
+name = "Notify"
+key = "notify"
+version = "1.0.0"
+doc = "Shows notifications from the operating system."
+
+[calls.send]
+doc = "Shows a notification. urgency is low, normal (default) or critical; a tag groups notes about one thing."
+args = { title = { n = 1, type = "string" }, body = { n = 2, type = "string" }, tag = { n = 3, type = "string?" }, urgency = { n = 4, type = "string?" } }
+returns = { shown = { n = 1, type = "bool" } }
+requires = { tool = "notify:send" }
+errors = ["h7/notify_failed", "h7/notify_bad_urgency"]
+
+[errors.notify_failed]
+doc = "The operating system did not show it."
+message = "the notification was not shown: {why}"
+next = "check that notifications are allowed for H7"
+fields = { why = { n = 1, type = "string" } }
+
+[errors.notify_bad_urgency]
+doc = "Unknown urgency."
+message = "{urgency} is not an urgency"
+next = "use low, normal or critical"
+fields = { urgency = { n = 1, type = "string" } }

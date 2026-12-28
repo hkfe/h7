@@ -44,6 +44,9 @@ pub mod router;
 pub mod runtime;
 pub mod store;
 mod supervisor;
+/// Fakes and contract suites for tests; see the module docs.
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod timer;
 
 pub use actor::{Behaviour, Ctx, Factory};
@@ -51,3 +54,4 @@ pub use error::{ActorFault, KernelError, SendError};
 pub use letter::{Body, Letter};
 pub use router::Router;
 pub use runtime::{Kernel, KernelConfig, KernelStats, Presence, SpanHook};
+pub use timer::Timer;
