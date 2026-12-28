@@ -162,3 +162,10 @@ test("/model typed opens the model list, as the button does: the page's own comm
   expect(routeOf("/model", commands, false, here)).toEqual({ kind: "run", name: "model", args: "" })
   expect(routeOf("/model opus", commands, false, here)).toEqual({ kind: "refused", why: "/model takes nothing after it" })
 })
+
+test("the smoke run gives its new thread a model with catalog.select", async () => {
+  const { app, selects } = await world()
+  await app.openForSmoke()
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, model: "opus", options: {} })}`])
+  expect(app.session.info?.session_id).toBe(T1)
+})
