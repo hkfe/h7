@@ -213,7 +213,7 @@ impl ThreadDeriver {
 fn micro_usd(cost: f64) -> Option<i64> {
     let micro = (cost * 1_000_000.0).round();
     // `as` saturates; the bound keeps a huge cost from reading as i64::MAX.
-    (micro.is_finite() && micro >= 1.0 && micro < 1e15).then_some(micro as i64)
+    (1.0..1e15).contains(&micro).then_some(micro as i64)
 }
 
 impl Deriver for ThreadDeriver {
