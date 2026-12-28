@@ -313,6 +313,12 @@ async fn adopt(pre: Prestarted, start: &SessionStart) -> Option<Prestarted> {
 }
 
 impl SessionHost for BackendHost {
+    fn can_fork(&self, backend: &str) -> bool {
+        self.factories
+            .get(backend)
+            .is_some_and(|f| f.manifest().capabilities.fork)
+    }
+
     fn heat(
         &self,
         req: HeatRequest,

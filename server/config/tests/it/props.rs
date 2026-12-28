@@ -39,7 +39,7 @@ const fn nk(key: &'static str, min: u32, max: u32, default: u32) -> NumKey {
 
 /// Every number in `[limits]` but `hot_memory_mb`, with its inclusive range
 /// and spec default.
-const NUMS: [NumKey; 8] = [
+const NUMS: [NumKey; 9] = [
     nk("warm_threads", 0, 1_000_000, 500),
     nk("mailbox", 1, 1_048_576, 1024),
     nk("helper_queue", 1, 65_536, 32),
@@ -48,13 +48,14 @@ const NUMS: [NumKey; 8] = [
     nk("sync_window_ms", 1, 5_000, 50),
     nk("log_size_mb", 1, 1_024, 10),
     nk("log_files", 1, 100, 5),
+    nk("process_pool", 0, 16, 0),
 ];
 
 const HOT_MIN: u64 = 256;
 const I64_MAX: u64 = i64::MAX as u64;
 const RATE_MAX: u32 = 1_000_000;
 const ISO_KEYS: [&str; 3] = ["default", "swarm_workers", "max"];
-const LIMIT_KEYS: [&str; 10] = [
+const LIMIT_KEYS: [&str; 11] = [
     "hot_memory_mb",
     "warm_threads",
     "mailbox",
@@ -64,6 +65,7 @@ const LIMIT_KEYS: [&str; 10] = [
     "sync_window_ms",
     "log_size_mb",
     "log_files",
+    "process_pool",
     "rate",
 ];
 
@@ -132,7 +134,7 @@ impl RateVal {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Model {
     hot: Option<HotMemory>,
-    nums: [Option<u32>; 8],
+    nums: [Option<u32>; 9],
     rate: BTreeMap<String, RateVal>,
     iso: [Option<Level>; 3],
 }
@@ -198,7 +200,7 @@ fn all_keys(rate: &BTreeMap<String, RateVal>) -> Vec<String> {
 struct Want {
     hot: HotMemory,
     hot_mb: u64,
-    nums: [u32; 8],
+    nums: [u32; 9],
     rate: BTreeMap<String, RateLimit>,
     iso: [Level; 3],
 }
@@ -223,7 +225,7 @@ fn want(m: &Model, ram: u64) -> Want {
         HotMemory::Auto => model_auto(ram),
         HotMemory::Mb(n) => n,
     };
-    let mut nums = [0; 8];
+    let mut nums = [0; 9];
     for (i, k) in NUMS.iter().enumerate() {
         nums[i] = m.nums[i].unwrap_or(k.default);
     }
@@ -255,6 +257,7 @@ fn got(c: &Config) -> Want {
             l.sync_window_ms,
             l.log_size_mb,
             l.log_files,
+            l.process_pool,
         ],
         rate: l.rate().iter().map(|(k, v)| (k.to_string(), v)).collect(),
         iso: [i.default, i.swarm_workers, i.max],
@@ -948,7 +951,7 @@ fn apply(f: &Fault, m: &mut Model, ram: u64) -> (Injected, WantErr) {
                 "isolation"
             } else {
                 m.hot = None;
-                m.nums = [None; 8];
+                m.nums = [None; 9];
                 m.rate.clear();
                 "limits"
             };

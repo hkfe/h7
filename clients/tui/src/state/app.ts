@@ -24,7 +24,7 @@ import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "..
 import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../model"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"

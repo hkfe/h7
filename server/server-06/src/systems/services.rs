@@ -7,9 +7,11 @@
 //! hosted here except those in [`HOSTED_ELSEWHERE`]; a test holds that, so
 //! a new schema service cannot be left unhosted.
 //!
-//! Ports with no implementation yet take Plan 7's null forms: `tools` runs
-//! no tool ([`NoRunner`]), `usage` reads no budgets (`NoBudgets`) and
-//! `backends` has no helper queue (`h7/backends_no_helper`).
+//! With the threads system's [`Shared`] parts, `usage` reads the caller's
+//! tokens from the thread budgets ([`GrantTokens`]) and `backends` answers
+//! helper calls through the node's helper queue ([`QueuedHelper`]); without
+//! them (tests) they take Plan 7's null forms (`NoBudgets`,
+//! `h7/backends_no_helper`). `tools` runs no tool yet ([`NoRunner`]).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use bytes::Bytes;
 use h7_backend_contract::{Backend, BackendManifest};
-use h7_identity::{Level, Limits, Tools, mint};
+use h7_identity::{Level, Limits, Tools, VerifiedGrant, mint};
 use h7_kernel::Address;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
@@ -33,12 +35,16 @@ use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_svc_catalog::{AppendHook, Builtins, Catalog, CatalogDeriver, PluginSettings, TomlSettings};
 use h7_svc_workspace::WorkspaceBook;
-use h7_warden::{Action, Classify};
+use h7_threads::budgets::LogBudgets;
+use h7_threads::limits::HelperQueue;
+use h7_warden::{Action, Classify, budget_chain};
 use prost::Message;
 
+use super::helpers::{HELPER_SLOTS, PlanLimits, QueuedHelper, helper_askers};
 use super::{System, SystemCtx, Tee, unknown};
 use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
+use h7_svc_usage::PluginLedger;
 
 /// Seconds a service grant lives. It is minted at every start, so a restart renews it.
 const GRANT_TTL_S: u64 = 10 * 365 * 24 * 3600;
@@ -67,8 +73,43 @@ struct Running {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+/// What the services share with the threads system (Plan 9): the budgets
+/// the Warden and the thread actors charge, and the node's one helper
+/// queue, whose waiting callers the limits keeper reports.
+#[derive(Clone)]
+pub struct Shared {
+    pub budgets: Arc<LogBudgets>,
+    pub helpers: Arc<HelperQueue>,
+}
+
+impl Shared {
+    /// Empty budgets, and a helper queue sized by `[limits] helper_queue`
+    /// and `helper_timeout_s`.
+    pub fn new(limits: &h7_config::Limits) -> Shared {
+        Shared {
+            budgets: Arc::new(LogBudgets::new()),
+            helpers: Arc::new(HelperQueue::from_limits(limits, HELPER_SLOTS)),
+        }
+    }
+}
+
+/// `usage.budget`'s `tokens_used`: what the caller's own grant level has
+/// used (its turns, its finished children, its helper calls), as the
+/// thread budgets count it.
+pub struct GrantTokens(pub Arc<LogBudgets>);
+
+impl h7_svc_usage::BudgetReader for GrantTokens {
+    fn tokens_used(&self, grant: &VerifiedGrant) -> Option<u64> {
+        // The chain is root first: the caller's own level is the last.
+        let own = budget_chain(grant).last()?.key;
+        Some(self.0.tokens_used(&own))
+    }
+}
+
 #[derive(Default)]
 pub struct ServicesSystem {
+    /// The threads system's parts; `None` serves the null forms.
+    shared: Option<Shared>,
     built: OnceLock<Built>,
     running: Mutex<Running>,
     /// The node's one event bus (Plan 10 decision 10): every hosted service
@@ -253,6 +294,14 @@ impl ServicesSystem {
         ServicesSystem::default()
     }
 
+    /// The services over the threads system's budgets and helper queue.
+    pub fn with_shared(shared: Shared) -> ServicesSystem {
+        ServicesSystem {
+            shared: Some(shared),
+            ..ServicesSystem::default()
+        }
+    }
+
     /// The keys of the services built, in build order (empty before `parts`).
     pub fn keys(&self) -> Vec<&'static str> {
         self.built
@@ -266,7 +315,7 @@ impl ServicesSystem {
         self.subs.clone()
     }
 
-    /// The log followers of search and usage; the threads system chains
+    /// The log followers of search, usage and the helpers' plan limits; the threads system chains
     /// them into Plan 9's append hook.
     pub fn followers(&self) -> Vec<Arc<Follower>> {
         self.built
@@ -288,6 +337,7 @@ impl ServicesSystem {
         book: Arc<WorkspaceBook>,
         replicator: Arc<OnceLock<Replicator>>,
         subs: Arc<Subscriptions>,
+        shared: Option<&Shared>,
     ) -> Result<Built, ServerError> {
         let store = at.store.clone();
         let config_at = service_address(at.node, "config")
@@ -328,6 +378,36 @@ impl ServicesSystem {
         let backends = h7_backend_services::catalog(&backend_manifests()?);
         let history: Arc<dyn h7_svc_history::HistorySource> =
             Arc::new(h7_backend_services::ClaudeHistory::new(claude_dir()));
+        let mut followers = vec![search_feed.clone(), usage_feed];
+        let (budget_reader, helper): (
+            Arc<dyn h7_svc_usage::BudgetReader>,
+            Option<Arc<dyn h7_svc_backends::Helper>>,
+        ) = match shared {
+            Some(shared) => {
+                let vault = Arc::new(super::threads::vault(at.home)?);
+                let plan_limits = PlanLimits::new(store.clone());
+                followers.push(Follower::new(
+                    at.node.clone(),
+                    store.clone(),
+                    plan_limits.clone(),
+                ));
+                let helper = QueuedHelper::new(
+                    shared.helpers.clone(),
+                    helper_askers(vault, at.home.to_path_buf())?,
+                    shared.budgets.clone(),
+                )
+                .with_plan_limits(plan_limits)
+                .with_ledger(Arc::new(
+                    PluginLedger::new(store.clone(), at.node)
+                        .map_err(|e| ServerError::start("the plugin usage ledger", e))?,
+                ));
+                (
+                    Arc::new(GrantTokens(shared.budgets.clone())),
+                    Some(Arc::new(helper)),
+                )
+            }
+            None => (Arc::new(h7_svc_usage::NoBudgets), None),
+        };
         let hosted: Vec<Arc<dyn Hosted>> = vec![
             Arc::new(h7_svc_workspace::Workspace::new(book)),
             Arc::new(h7_svc_files::Files),
@@ -355,16 +435,13 @@ impl ServicesSystem {
             ))),
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
             Arc::new(h7_svc_history::History::new(vec![history])),
-            Arc::new(h7_svc_usage::Usage::new(
-                store,
-                Arc::new(h7_svc_usage::NoBudgets),
-            )),
-            Arc::new(h7_svc_backends::Backends::new(Arc::new(backends), None)),
+            Arc::new(h7_svc_usage::Usage::new(store, budget_reader)),
+            Arc::new(h7_svc_backends::Backends::new(Arc::new(backends), helper)),
             catalog.clone(),
         ];
         Ok(Built {
             hosted,
-            followers: vec![search_feed, usage_feed],
+            followers,
             catalog,
         })
     }
@@ -406,7 +483,13 @@ impl System for ServicesSystem {
         let book = WorkspaceBook::open(at.home, &at.name.owner, &at.name.node)
             .map_err(|e| ServerError::start("workspaces.toml", e))?;
         parts.workspaces = book.clone();
-        let built = ServicesSystem::build(at, book, self.replicator.clone(), self.subs())?;
+        let built = ServicesSystem::build(
+            at,
+            book,
+            self.replicator.clone(),
+            self.subs(),
+            self.shared.as_ref(),
+        )?;
         if self.built.set(built).is_err() {
             return Err(ServerError::start("the services", Misuse::PartsTwice));
         }

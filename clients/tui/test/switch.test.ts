@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { MockClient as Client } from "../mock/client"
 import type { Attached, EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
-import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/protocol"
+import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/model"
 import { App, GUARD_MS, type Server } from "../src/state/app"
 import { homeScreen } from "../src/ui/home"
 import { plain } from "../src/view/text"

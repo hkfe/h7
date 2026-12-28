@@ -22,7 +22,7 @@ use crate::approval::rules::Rule;
 use crate::budgets::Restored;
 use crate::facts::{Fact, RecordFacts};
 use crate::kinds::{backend, thread, tree};
-use crate::msg::{CreateThread, ThreadInfo, ThreadKind, Tier};
+use crate::msg::{CreateThread, ForkOf, ThreadInfo, ThreadKind, Tier};
 
 /// The thread's first entry, as read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +41,9 @@ pub struct Created {
     pub parent: Option<Address>,
     /// `time_ms` of the `thread.created` entry.
     pub at_ms: u64,
+    /// A fork: the backend session its first heat forks.
+    #[serde(default)]
+    pub fork_session: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +107,13 @@ pub struct ThreadState {
     pub open_prompts: BTreeSet<String>,
     pub progress: Option<String>,
     pub bad_entries: u64,
+    /// `thread.pinned`: kept at the top of recent chats.
+    #[serde(default)]
+    pub pinned: bool,
+    /// The seq of the last turn start or end: a fork holds the whole
+    /// conversation from here on.
+    #[serde(default)]
+    pub turn_seq: u64,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -142,6 +152,24 @@ pub fn encode_created(
     me: &Address,
     parent: Option<&Address>,
 ) -> Result<Vec<u8>, ThreadError> {
+    created_event(c, me, parent).map(|e| e.encode_to_vec())
+}
+
+/// The `thread.created` payload of a fork: `encode_created`'s, naming the
+/// thread it continues, the entry it ends at and the session it forks.
+pub fn encode_fork(c: &CreateThread, me: &Address, of: &ForkOf) -> Result<Vec<u8>, ThreadError> {
+    let mut e = created_event(c, me, None)?;
+    e.forked_from = Some(of.thread.to_string());
+    e.from_seq = Some(of.seq);
+    e.fork_session = Some(of.session.clone());
+    Ok(e.encode_to_vec())
+}
+
+fn created_event(
+    c: &CreateThread,
+    me: &Address,
+    parent: Option<&Address>,
+) -> Result<pb::thread::CreatedEvent, ThreadError> {
     let chain = c
         .chain
         .iter()
@@ -160,8 +188,7 @@ pub fn encode_created(
         parent: parent.map(|p| p.to_string()),
         mirrored: Some(c.mirrored),
         ..Default::default()
-    }
-    .encode_to_vec())
+    })
 }
 
 impl ThreadState {
@@ -186,6 +213,8 @@ impl ThreadState {
             open_prompts: BTreeSet::new(),
             progress: None,
             bad_entries: 0,
+            pinned: false,
+            turn_seq: 0,
         }
     }
 
@@ -200,6 +229,12 @@ impl ThreadState {
             thread::CREATED => self.created(entry),
             thread::TITLED => pb::thread::TitledEvent::decode(payload)
                 .map(|e| self.title = e.title)
+                .is_ok(),
+            thread::RENAMED => pb::thread::RenamedEvent::decode(payload)
+                .map(|e| self.title = e.title)
+                .is_ok(),
+            thread::PINNED => pb::thread::PinnedEvent::decode(payload)
+                .map(|e| self.pinned = e.pinned)
                 .is_ok(),
             thread::TIER => {
                 let tier = pb::thread::TierEvent::decode(payload)
@@ -301,6 +336,7 @@ impl ThreadState {
             chain,
             parent,
             at_ms: entry.time_ms,
+            fork_session: e.fork_session.filter(|s| !s.is_empty()),
         });
         true
     }
@@ -357,10 +393,12 @@ impl ThreadState {
             }
             Fact::TurnStarted => {
                 self.turn_open = true;
+                self.turn_seq = self.head_seq;
                 self.status = Status::Running;
             }
             Fact::TurnEnded { status, tokens, .. } => {
                 self.turn_open = false;
+                self.turn_seq = self.head_seq;
                 self.turns = self.turns.saturating_add(1);
                 self.tokens = self.tokens.saturating_add(tokens);
                 self.status = if status == TurnStatus::Failed {
