@@ -9,6 +9,7 @@ use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Body, Kernel, Kind, Letter};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::{registry, rt};
+use h7_services_host::subscribe;
 use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_warden::{Action, Classify, Paths};
@@ -237,7 +238,20 @@ impl Classify<Body> for SchemaClassify {
         if !matches!(env.kind, Kind::Call | Kind::StreamOpen) {
             return refused();
         }
-        decide(method_of(&env.payload).and_then(|m| registry::method(key, &m)))
+        let method = method_of(&env.payload);
+        // `subscribe` is no schema method: every service with events answers it, and it needs
+        // `<key>:subscribe`, as `HostClassify` says for hosted services.
+        if env.kind == Kind::StreamOpen
+            && method.as_deref() == Some(subscribe::SUBSCRIBE)
+            && registry::method(key, subscribe::SUBSCRIBE).is_none()
+        {
+            return Action::Tool {
+                name: subscribe::tool(key),
+                paths: Paths::None,
+                web: false,
+            };
+        }
+        decide(method.and_then(|m| registry::method(key, &m)))
     }
 }
 
