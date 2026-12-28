@@ -360,6 +360,7 @@ describe("listChats", () => {
     const t: Transport = {
       ...recording([]),
       call: async (service, method) => {
+        if (service === "history") throw new Error("none")
         expect(`${service}.${method}`).toBe("threads.list")
         return bin(ths.ListReplySchema, { threads: [...subs, ...tops] })
       },

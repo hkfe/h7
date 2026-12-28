@@ -4,6 +4,7 @@
 // what the user does to the queue and to the turn. It is the TUI's `submit`,
 // `reconcile` and `unsent` (clients/tui/src/state/app.ts).
 
+import { isStored, READ_ONLY } from "../connection/read_only"
 import type { EventMessage, Results, SessionsChangedMessage } from "../connection/client"
 import type { Command, Event, Queued, SessionInfo } from "../protocol"
 import type { App } from "./app"
@@ -111,7 +112,8 @@ export class Sends {
 
   /** Why nothing can be sent now, if so: the words stay in the composer. */
   blocked(): string | undefined {
-    return this.unready("send once it is back", "send once it is shown")
+    const { info } = this.app.session
+    return this.unready("send once it is back", "send once it is shown") ?? (info && isStored(info) ? READ_ONLY : undefined)
   }
 
   /** Why the server cannot be asked about the thread shown now, if so. */

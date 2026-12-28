@@ -3,6 +3,7 @@
 // It is the TUI's composer (clients/tui/src/input/composer.ts, and the queue
 // in state/app.ts) without the text editing, which the page's text box does.
 
+import { READ_ONLY } from "../connection/read_only"
 import type { SessionsChangedMessage } from "../connection/client"
 import type { Level, Queued, SessionInfo } from "../protocol"
 import { oneLine } from "../view/unseen"
@@ -342,6 +343,8 @@ export class Composer {
     const why = sends.blocked()
     // Too large, or meant for the thread that opens: `sends` said it.
     if (why === undefined || session.switching) return
+    // It never can go there.
+    if (why === READ_ONLY) return this.say(why, "warn")
     const goes = session.info !== undefined && status !== "gone" && this.draft.sent === undefined
     this.held = { draft: this.draft, goes }
     if (goes) this.say(why.replace(": send once", ": this goes once"), "warn")
