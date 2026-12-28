@@ -132,9 +132,9 @@ test("a refusal on a retry after the start is kept as the cause", async () => {
   expect((e as Error).cause).toBe(refused)
 })
 
-test("a port with no 0.6 service (stop) says so instead of pretending", async () => {
+test("a port with no 0.6 service (plugin views) says so instead of pretending", async () => {
   const ports = portsOver(undefined as never)
-  const e = await ports.stop().catch((x: unknown) => x)
+  const e = await ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 }).catch((x: unknown) => x)
   expect(e).toBeInstanceOf(ServerError)
   expect((e as ServerError).code).toBe("unavailable")
   expect(((e as ServerError).details as { code?: string }).code).toBe(UNBOUND)
@@ -282,7 +282,7 @@ test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail
   const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
-      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read"])
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop"])
       env = opts.env
       return child as never
     },
