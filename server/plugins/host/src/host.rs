@@ -907,7 +907,15 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     for dir in installed_dirs(home)? {
         let folder = folder_name(&dir);
         let (tier, write) = tiers.get(&folder).copied().unwrap_or((UNVERIFIED, false));
-        put(read_one(&dir, Origin::Registry, tier, write));
+        // Consent is the lock entry's, so it holds only for the plugin
+        // that entry names: a folder whose manifest names another plugin
+        // reads only.
+        put(
+            read_one(&dir, Origin::Registry, tier, write).map(|mut spec| {
+                spec.write &= spec.name == folder;
+                spec
+            }),
+        );
     }
     // A dev plugin was never installed, so never consented to: it reads.
     for dir in dev {
