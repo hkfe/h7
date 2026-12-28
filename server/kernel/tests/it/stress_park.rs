@@ -802,13 +802,9 @@ const CAP: usize = 8;
 /// room frees, then wake a successor that inherits the count). A sampler
 /// reads `depth` all along.
 ///
-/// `limit` is the bound on admitted letters. A read may sit above it by one
-/// per writer with a refused send in flight: a refused `admit` adds one,
-/// then takes it back (mailbox.rs `Admission::admit`, a known issue). One
-/// writer refuses at a time per stream, so reads stay within
-/// `limit + senders`.
+/// `limit` is the bound on admitted letters, and no read of `depth` is
+/// above it: a refused `admit` never moves the depth.
 async fn full_mailbox_wake(test: &str, cycles: u64, senders: u64, limit: usize) {
-    let limit = limit + usize::try_from(senders).unwrap();
     let seed = seed(test);
     let t0 = Instant::now();
     let rig = Rig::new(CAP);
@@ -979,4 +975,78 @@ async fn racing_wakes_overshoot_by_at_most_the_racers_heavy() {
         CAP - 1 + usize::try_from(SENDERS).unwrap(),
     )
     .await;
+}
+
+/// A refused `Admission::admit` never moves the depth, so `Kernel::depth`
+/// never reads over the cap while a full mailbox refuses senders. Nothing
+/// parks here: the mailbox is held full and one task keeps sending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "nightly"]
+async fn depth_never_reads_over_the_cap_while_full() {
+    let t0 = Instant::now();
+    let rig = Rig::new(CAP);
+    let k = rig.kernel.clone();
+    let t = thread(0);
+    let sem = Arc::new(Semaphore::new(0));
+    push(&k, call(&t, TestMsg::Hold(sem.clone())))
+        .await
+        .unwrap();
+    let mut accepted = Vec::new();
+    for i in 1..CAP {
+        let text = format!("f:{i}");
+        k.router().send(append_letter(&t, text.clone())).unwrap();
+        accepted.push(text);
+    }
+    assert_eq!(k.depth(&t), CAP, "held full");
+    let stop = Arc::new(AtomicBool::new(false));
+    let refuser = tokio::spawn({
+        let (k, t, stop) = (k.clone(), t.clone(), stop.clone());
+        async move {
+            let mut refused = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                match k.router().send(append_letter(&t, "over:0".to_owned())) {
+                    Err(SendError::Busy { .. }) => refused += 1,
+                    Ok(()) => panic!("a letter was admitted over the cap"),
+                    Err(e) => panic!("send failed: {e}"),
+                }
+                if refused.is_multiple_of(64) {
+                    tokio::task::yield_now().await;
+                }
+            }
+            refused
+        }
+    });
+    let (mut deepest, mut samples) = (0usize, 0u64);
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end && deepest <= CAP {
+        deepest = deepest.max(k.depth(&t));
+        samples += 1;
+        if samples.is_multiple_of(1_024) {
+            tokio::task::yield_now().await;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let refused = bounded("the refuser", Duration::from_secs(10), refuser)
+        .await
+        .unwrap();
+    sem.add_permits(1);
+    rig.park_all(
+        std::slice::from_ref(&t),
+        "depth_never_reads_over_the_cap_while_full",
+    )
+    .await;
+    check_log(
+        &rig.store,
+        &t,
+        &accepted,
+        "depth_never_reads_over_the_cap_while_full",
+    );
+    println!(
+        "{{\"test\":\"depth_never_reads_over_the_cap_while_full\",\"refused\":{refused},\"samples\":{samples},\"max_depth\":{deepest},\"elapsed_ms\":{}}}",
+        t0.elapsed().as_millis()
+    );
+    assert!(
+        deepest <= CAP,
+        "depth read {deepest} while the mailbox was held at {CAP} and every other send was refused"
+    );
 }

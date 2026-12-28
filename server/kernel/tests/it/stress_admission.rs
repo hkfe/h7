@@ -220,11 +220,6 @@ fn parse(text: &[u8]) -> (usize, usize) {
 
 /// Worker threads of every test here.
 const WORKERS: usize = 8;
-/// How far a sampled depth may read over the cap while the known bug in
-/// `Admission::admit` (mailbox.rs) stands: one in-flight refused `admit` per
-/// thread that can send (the workers and the test's own thread).
-const PHANTOM: usize = WORKERS + 1;
-
 struct Steady {
     senders: usize,
     per_sender: usize,
@@ -289,13 +284,9 @@ async fn steady_state(test: &str, p: Steady) {
     let (max_depth, samples) = sampler.join();
 
     assert!(samples > 0, "the sampler ran");
-    // Known bug: a refused `Admission::admit` (mailbox.rs) adds one before
-    // it takes it back, so `Kernel::depth` can read over the cap by one per
-    // thread inside `admit` at that instant. What is admitted never exceeds
-    // the cap. Drop `PHANTOM` here once admit uses a compare-exchange loop.
     assert!(
-        max_depth <= p.cap + PHANTOM,
-        "sampled depth {max_depth} over the cap {} (+{PHANTOM} in-flight refusals)",
+        max_depth <= p.cap,
+        "sampled depth {max_depth} over the cap {}",
         p.cap
     );
     assert!(!busy.is_empty(), "a held cap answers busy");
@@ -616,4 +607,67 @@ async fn fan_out_to_many_addresses_is_never_busy_fast() {
 async fn fan_out_to_many_addresses_is_never_busy() {
     let (busy, max_depth, elapsed) = fan_out(1_000).await;
     report("fan_out", busy, max_depth, elapsed);
+}
+
+// ---- the strict bound on the observed depth
+
+/// With the actor held and the mailbox full, senders hammer it: every
+/// send is refused. `Kernel::depth` must still never read over the cap (a
+/// refused `Admission::admit` never moves the depth).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "nightly"]
+async fn depth_never_reads_over_the_cap() {
+    let cap = 4;
+    let (fx, _store) = start(cap);
+    let k = Arc::new(fx.kernel);
+    let t = thread(1);
+    within(10, "ensure", k.ensure(&t)).await.unwrap();
+    let sem = hold(&k, &t);
+    for i in 0..cap - 1 {
+        let (letter, _) = append_letter(&t, format!("s{i}:0"));
+        k.router().send(letter).expect("room below the cap");
+    }
+    assert_eq!(k.depth(&t), cap, "full");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let sampler = Sampler::start(k.clone(), t.clone());
+    let mut tasks = Vec::new();
+    for s in 0..WORKERS {
+        let (k, t, stop) = (k.clone(), t.clone(), stop.clone());
+        tasks.push(tokio::spawn(async move {
+            let (mut letter, _) = append_letter(&t, format!("x{s}:0"));
+            let mut refused = 0u64;
+            while !stop.load(Ordering::Acquire) {
+                match k.router().send(letter) {
+                    Err(err @ SendError::Busy { .. }) => {
+                        letter = err.into_letter().unwrap();
+                        refused += 1;
+                    }
+                    Ok(()) => panic!("a full, held mailbox admitted a letter"),
+                    Err(e) => panic!("send failed: {e}"),
+                }
+                if refused.is_multiple_of(64) {
+                    tokio::task::yield_now().await;
+                }
+            }
+            refused
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stop.store(true, Ordering::Release);
+    let mut refused = 0;
+    within(30, "the hammering senders stop", async {
+        for task in tasks {
+            refused += task.await.expect("a sender panicked");
+        }
+    })
+    .await;
+    let (max_depth, samples) = sampler.join();
+    sem.add_permits(1);
+    within(30, "the mailbox drains", drained(&k, &t)).await;
+    assert!(samples > 0 && refused > 0);
+    assert!(
+        max_depth <= cap,
+        "Kernel::depth read {max_depth} with cap {cap} ({refused} refusals, {samples} samples)"
+    );
 }
