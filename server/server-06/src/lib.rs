@@ -9,6 +9,7 @@ pub mod args;
 pub mod boot;
 pub mod clients;
 pub mod error;
+pub mod import05;
 pub mod node;
 pub mod offers;
 pub mod pair;
@@ -67,6 +68,17 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
         Command::SelfTest { dir } => {
             println!("{}", selftest::self_test(&dir)?);
             Ok(())
+        }
+        Command::Import05 { home, backup } => {
+            let report = import05::cli(home.as_deref(), &backup)?;
+            let (code, detail, next) = report.summary();
+            if report.failed.is_empty() {
+                println!("{code}: {detail}");
+                Ok(())
+            } else {
+                let e = h7_errors::H7Error::new(h7_errors::Code::new(code), detail).with_next(next);
+                Err(ServerError::Coded(e))
+            }
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
     }
