@@ -182,3 +182,32 @@ test("0.5's authoring commands say they are not in H7 0.6.0; help prints the usa
     expect(out).toEqual([PLUGIN_USAGE])
   }
 })
+
+test("plugin test runs h7-server plugin test on this terminal, with no server, and exits with its code", async () => {
+  for (const code of [0, 1]) {
+    const { deps } = io()
+    const runs: [string, string[], string | undefined][] = []
+    let opened = false
+    const open = async () => {
+      opened = true
+      return fakeLink({}).link
+    }
+    const run = (program: string, args: string[], env: NodeJS.ProcessEnv) => {
+      runs.push([program, args, env.H7_HOME])
+      return code
+    }
+    const env = { H7_HOME: "/h", H7_SERVER: "/bin/h7-server" }
+    expect(await runPlugin(["test", "plugins/usage", "-k", "usage >"], env, { ...deps, open, run })).toBe(code)
+    expect(runs).toEqual([["/bin/h7-server", ["plugin", "test", "plugins/usage", "-k", "usage >"], "/h"]])
+    expect(opened).toBe(false)
+  }
+})
+
+test("plugin test says how to point at h7-server when it cannot run it", async () => {
+  const { err, deps } = io()
+  const run = () => {
+    throw new Error("spawnSync /nowhere/h7-server ENOENT")
+  }
+  expect(await runPlugin(["test"], { H7_HOME: "/h", H7_SERVER: "/nowhere/h7-server" }, { ...deps, run })).toBe(1)
+  expect(err.join("\n")).toContain("set H7_SERVER")
+})
