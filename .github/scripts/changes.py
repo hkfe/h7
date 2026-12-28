@@ -6,7 +6,7 @@
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
         (rust, tui, sdk, desktop, python, index, luau, plugins, apis,
         actionlint, build, upload, coverage), the legs (windows, macos,
-        python_windows) and `full`. FILE holds the changed paths
+        python_windows), `sync` and `full`. FILE holds the changed paths
         (or the labels), one per line. --diffed says FILE is a push's own
         diff (see below). A Markdown table of the plan goes to
         $GITHUB_STEP_SUMMARY when that is set.
@@ -74,6 +74,13 @@ not start the legs. The desktop job's macOS leg follows `macos` too. The
 python job's Windows leg runs when Python code changes
 (`python_windows`), not when only what its tests read does (apis/, docs,
 server files).
+
+The sync pull request (head SYNC_HEADS, core-0.6, into another branch)
+plans nothing unless it is labelled `ci:sync`: its diff is huge, so every
+push to core-0.6 started a full run of it on every system, which the
+push run of core-0.6 itself already does. The plan says `sync=true`, and
+the gate then fails with a note to add the label, so the sync is never
+merged on an empty run.
 
 The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
 for people.
@@ -429,6 +436,10 @@ PLATFORM_NAMES = re.compile(
 # The python job's Windows leg: Python code, and the Windows shims.
 PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "scripts/dev", "tools/h7up/*", "tools/h7pkg/*", "devtools/dev/*"]
 
+# Branches whose pull requests into another branch are syncs (see above).
+SYNC_HEADS = ("core-0.6",)
+SYNC_LABEL = "ci:sync"
+
 # Events that always run everything. A push does too, unless it is to a
 # DIFF_REFS branch and the workflow listed its files (--diffed).
 FULL_EVENTS = {"merge_group", "workflow_dispatch", "schedule"}
@@ -444,11 +455,14 @@ MAX_COMPARE_FILES = 300
 
 KEYS = [
     "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
-    "upload", "coverage", "windows", "macos", "python_windows",
+    "upload", "coverage", "windows", "macos", "python_windows", "sync",
 ]
 
 # Not jobs: which systems some jobs' matrices include (the legs above).
 LEGS = ["windows", "macos", "python_windows"]
+
+# Not jobs either: plan keys that say something about the whole run.
+FLAGS = ["sync"]
 
 # The jobs whose windows-latest leg follows `windows` (check-workflow). The
 # other jobs' Windows legs take a minute or two and always run.
@@ -543,6 +557,11 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     `base` and `head` the pull request's branches; `diffed` that `files` is
     a push's diff (a push without one runs everything)."""
     labels = set(labels)
+    if event == "pull_request" and head in SYNC_HEADS and base != head and SYNC_LABEL not in labels:
+        result = {key: False for key in KEYS}
+        result["sync"] = True
+        result["full"] = False
+        return result
     files = [f for f in files if not matches(f, SPIKE) and not matches(f, RELEASE_LAYER)]
     push = event == "push"
     if push:
@@ -580,6 +599,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     result["python_windows"] = result["python"] and (
         full or push or any(matches(f, CI_ITSELF) or matches(f, PYTHON_WINDOWS) for f in files)
     )
+    result["sync"] = False
     result["full"] = full
     return result
 
@@ -620,6 +640,10 @@ def gate(needs):
         result = changes.get("result") if changes else "missing"
         return [f"changes: {result} (the plan is unknown)"]
     outputs = changes.get("outputs") or {}
+    if outputs.get("sync") == "true":
+        problems.append(
+            f"the sync pull request ran nothing: add the `{SYNC_LABEL}` label and re-run for a full run before merging"
+        )
     for job, info in sorted(needs.items()):
         result = info.get("result")
         if result in ("failure", "cancelled"):

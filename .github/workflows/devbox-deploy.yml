@@ -90,7 +90,8 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      vars.AZURE_PLAN_CLIENT_ID != ''
+      vars.AZURE_PLAN_CLIENT_ID != '' &&
+      (github.head_ref != 'core-0.6' || contains(github.event.pull_request.labels.*.name, 'ci:sync'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
