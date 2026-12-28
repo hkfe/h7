@@ -176,6 +176,17 @@ describe("open refusals", () => {
     expect(await code(ports.open({ cwd: "/w" }))).toBe("unavailable")
   })
 
+  test("a thread this window just made opens although the server does not list it yet", async () => {
+    const { gw, ports } = await world()
+    let calls = 0
+    gw.handle("threads", "get", () => (++calls < 3 ? bin(ths.GetReplySchema, {}) : bin(ths.GetReplySchema, { info: { address: T1 } })))
+    gw.handle("threads", "create", () => bin(ths.CreateReplySchema, { thread: T1 }))
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [CLAUDE] }))
+    await ports.open({ cwd: "/w" })
+    expect(await ports.open({ thread: T1, cwd: "/w" })).toEqual({ thread: T1 })
+    expect(calls).toBe(3)
+  })
+
   test("a service error comes through with its H7 code", async () => {
     const { gw, ports } = await world()
     gw.handle("1", "send", () => {
