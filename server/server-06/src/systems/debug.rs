@@ -308,11 +308,9 @@ pub fn thread_of(addr: &Address) -> Option<String> {
     Some(format!("{}/thread/{id}", &text[..at]))
 }
 
-/// The thread an envelope goes to or comes from, empty when neither is one.
-fn thread_of_env(env: &Envelope) -> String {
-    thread_of(&env.to)
-        .or_else(|| thread_of(&env.from))
-        .unwrap_or_default()
+/// The thread an envelope goes to or comes from, if either is one.
+fn thread_of_env(env: &Envelope) -> Option<String> {
+    thread_of(&env.to).or_else(|| thread_of(&env.from))
 }
 
 fn linked_client(p: Peer, info: Option<LinkInfo>) -> d::LinkedClient {
@@ -326,8 +324,8 @@ fn linked_client(p: Peer, info: Option<LinkInfo>) -> d::LinkedClient {
         kind: kind.to_string(),
         version: p.ver,
         features: p.features.into_iter().collect(),
-        link: info.map_or(0, |i| i.link),
-        since: info.map_or(0, |i| i.since),
+        link: info.map(|i| i.link),
+        since: info.map(|i| i.since),
     }
 }
 
@@ -513,8 +511,8 @@ fn record(at: u64, kind: &str, client: String, name: String, body: String) -> d:
         client,
         name,
         body,
-        link: 0,
-        thread: String::new(),
+        link: None,
+        thread: None,
     }
 }
 
@@ -600,7 +598,7 @@ impl Reader {
                 };
                 let body = shape_body(&self.dumper.line(env));
                 let mut r = record(t.at, kind, peer.to_string(), name_of(env), body);
-                r.link = *link;
+                r.link = (*link > 0).then_some(*link);
                 r.thread = thread_of_env(env);
                 Some(r)
             }
@@ -612,7 +610,7 @@ impl Reader {
                     "unlink"
                 };
                 let mut r = record(t.at, kind, peer.to_string(), String::new(), String::new());
-                r.link = *link;
+                r.link = (*link > 0).then_some(*link);
                 Some(r)
             }
         }
@@ -698,7 +696,7 @@ impl DebugService<CallCtx> for DebugTap {
         let reader = Reader::new(
             self.hub.subscribe(ctx.caller(), backend),
             ctx.caller().clone(),
-            req.include_self,
+            req.include_self.unwrap_or(false),
             log,
         );
         Box::pin(futures_util::stream::unfold(reader, |mut r| async move {
@@ -962,7 +960,7 @@ mod tests {
         let first = reader.next().await.unwrap();
         assert_eq!(
             (first.client.as_str(), first.name.as_str(), first.link),
-            ("h7://o/n/client/tui-1-debug", "call debug.clients", 4)
+            ("h7://o/n/client/tui-1-debug", "call debug.clients", Some(4))
         );
         assert!(reader.next().await.is_none());
     }
@@ -1010,10 +1008,14 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("link".to_string(), 1, String::new()),
-                ("unlink".to_string(), 1, String::new()),
-                ("link".to_string(), 2, String::new()),
-                ("in".to_string(), 2, "h7://o/n/thread/3".to_string()),
+                ("link".to_string(), Some(1), None),
+                ("unlink".to_string(), Some(1), None),
+                ("link".to_string(), Some(2), None),
+                (
+                    "in".to_string(),
+                    Some(2),
+                    Some("h7://o/n/thread/3".to_string())
+                ),
             ]
         );
     }
