@@ -54,6 +54,18 @@ fn schema_value(e: &EnumDescriptor, n: i32) -> String {
         .to_ascii_lowercase()
 }
 
+/// Value `n` of enum `full_name` (`h7.svc.<key>.<Name>`) as a plugin reads
+/// it: `screen` for `UI_SLOT_SCREEN`.
+pub fn enum_value(full_name: &str, n: i32) -> mlua::Result<String> {
+    let pool = POOL
+        .as_ref()
+        .ok_or_else(|| bad("the schema descriptors do not decode"))?;
+    let e = pool
+        .get_enum_by_name(full_name)
+        .ok_or_else(|| bad(format!("the schema has no enum {full_name}")))?;
+    Ok(schema_value(&e, n))
+}
+
 fn enum_number(e: &EnumDescriptor, name: &str, what: &str) -> mlua::Result<i32> {
     if let Some(v) = e.values().find(|v| schema_value(e, v.number()) == name) {
         return Ok(v.number());

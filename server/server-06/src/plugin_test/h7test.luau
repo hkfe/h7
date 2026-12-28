@@ -18,6 +18,8 @@ local METHODS = {
 	"Refused",
 	"Node",
 	"Panel",
+	"Mount",
+	"Accent",
 	"Log",
 	"Status",
 	"Notices",
