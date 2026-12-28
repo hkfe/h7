@@ -15,7 +15,7 @@ import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
+import { decoders, type FakeThread, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
 
 type Handler = (event: Happened) => void
 type Listener = { type: string; handler: Handler; capture: boolean }
@@ -309,7 +309,7 @@ export function openWindow(mock: MockServer, clock: Clock, id?: string, { narrow
  * 1). The service ports are the fakes of ./sdk_fakes, which a test may
  * change; `calls` is what they were asked.
  */
-export async function openSdkWindow(clock: Clock, titles: readonly string[], open?: number, { narrow = false } = {}) {
+export async function openSdkWindow(clock: Clock, titles: readonly FakeThread[], open?: number, { narrow = false } = {}) {
   const { gw, threads } = await sdkGateway(titles)
   const calls: string[] = []
   const ports = fakePorts(calls)

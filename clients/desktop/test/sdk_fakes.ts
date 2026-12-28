@@ -63,11 +63,11 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
   }
 }
 
-/** An H7Client on a FakeGateway, redialing fast. */
-export async function fakeClient(gw: FakeGateway): Promise<H7Client> {
+/** An H7Client on a FakeGateway, redialing fast; another window is another `name`. */
+export async function fakeClient(gw: FakeGateway, name = "desktop"): Promise<H7Client> {
   return H7Client.connect({
     endpoint: "mem:",
-    client: NODE.child("client", "desktop"),
+    client: NODE.child("client", name),
     signer: await signerFromSeed(newSeed()),
     dial: gw.dial,
     wire: { redialInitialMs: 5, redialMaxMs: 20 },
@@ -79,7 +79,7 @@ export async function fakeClient(gw: FakeGateway): Promise<H7Client> {
  * threads are `titles` (thread/1, thread/2, ...), all listed. The tests of
  * the page move here from the 0.5 MockServer.
  */
-export async function sdkApp(...titles: string[]) {
+export async function sdkApp(...titles: FakeThread[]) {
   const { gw, threads } = await sdkGateway(titles)
   const calls: string[] = []
   const server = new SdkServer(await fakeClient(gw), fakePorts(calls), decoders)
@@ -88,13 +88,16 @@ export async function sdkApp(...titles: string[]) {
   return { gw, app, server, calls, threads, close: () => server.close() }
 }
 
-/** A FakeGateway whose threads are `titles`: thread/1, thread/2, ... */
-export async function sdkGateway(titles: readonly string[]): Promise<{ gw: FakeGateway; threads: string[] }> {
+/** A thread of a FakeGateway: its title, or its Thread node's props. */
+export type FakeThread = string | { title: string; status?: string; updated_ms?: number }
+
+/** A FakeGateway whose threads are `threads`: thread/1, thread/2, ... */
+export async function sdkGateway(threads: readonly FakeThread[]): Promise<{ gw: FakeGateway; threads: string[] }> {
   const gw = await FakeGateway.create(NODE)
-  const threads = titles.map((title, i) => {
+  const addresses = threads.map((one, i) => {
     const thread = `${NODE}/thread/${i + 1}`
-    gw.set(thread, "Thread", "title", title, thread)
+    for (const [prop, value] of Object.entries(typeof one === "string" ? { title: one } : one)) gw.set(thread, "Thread", prop, value, thread)
     return thread
   })
-  return { gw, threads }
+  return { gw, threads: addresses }
 }
