@@ -293,7 +293,7 @@ cancelled one fails it.
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
-| `devtools/test-rules/` (the testing rules check) | python (its unittests); the `test-rules` job runs the check itself on every change |
+| `devtools/test-rules/` (the testing rules check) | python (its unittests); the `lint` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
 | `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
@@ -329,6 +329,16 @@ check-workflow`: every gated job is in `ci`'s needs, every plan key is
 an output, every macOS leg, the rust job's Windows leg and the python job's Windows leg follow the
 plan). The TUI always runs all its tests: they are fast.
 
+Small checks share a job, since at busy times each job waits minutes for
+a runner: `lint` holds the testing rules, client parity, `actionlint`,
+`apis` and `luau` (each step runs when the plan says so); `ts` holds the
+TUI's and the TS SDK's steps, one job per system; `ci` reports flaky tests
+and then gates. On a pull request clippy covers the affected packages, as
+the tests do (the whole workspace on a push or when all are affected).
+An ordinary pull request that changes a build input builds two release
+targets (x86_64 Linux and Windows); pushes, the nightly, the `build` and
+`preview` labels and release pull requests build all six.
+
 On a pull request, `rust` runs on Linux, and on Windows too when the
 change can behave differently there: a build, toolchain, packaging or
 updater input (`build.rs`, `scripts/build*`, `rust-toolchain.toml`,
@@ -351,8 +361,8 @@ when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
 `tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
 tests read changes. The required check is `ci` alone.
 
-A draft pull request runs the lints only (`changes`, `test-rules`,
-`client-parity`, `actionlint`, `apis`), and the path-filtered workflows
+A draft pull request runs the lints only (`changes` and `lint`: the
+testing rules, client parity, `actionlint`, `apis`), and the path-filtered workflows
 (nightly suites, devbox, docker, install, site, upgrade) skip it. Marking
 it ready for review starts the full run. Open a pull request as a draft
 while you are still pushing to it.

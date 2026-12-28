@@ -137,7 +137,7 @@ if [ "$FULL" = true ] || [ "$RUST" != true ] || [ -z "$packages" ]; then package
 echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
 echo "Rust packages to test: \\`$packages\\`" >> "$GITHUB_STEP_SUMMARY\""""
 
-CLIPPY = """if [ "$OS" = ubuntu-latest ] || [ "$PACKAGES" = all ]; then
+CLIPPY = """if [ "$PACKAGES" = all ]; then
   cargo clippy --locked --workspace --all-targets -- -D warnings
 else
   read -ra pkgs <<< "$PACKAGES"
@@ -227,17 +227,17 @@ JOBS = [
         Step("Workflow lint", "python3 .github/scripts/changes.py check-workflow .github/workflows/ci.yml"),
     ]),
     # The layer-1 testing rules: every pull request runs them.
-    Job("test-rules", None, "test-rules", [
+    Job("test-rules", None, "lint", [
         Step("test-rules", "python3 devtools/test-rules/check.py"),
     ]),
     # The client parity ledger and the choice-list lint: every pull request runs them.
-    Job("client-parity", None, "client-parity", [
+    Job("client-parity", None, "lint", [
         Step("Every client marks every ledger item", CLIENT_PARITY),
         Step("No hard-coded choice lists in client code", CHOICE_LINT),
     ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),
-        Step("clippy", CLIPPY, env={"OS": "ubuntu-latest"}),
+        Step("clippy", CLIPPY, env={"PACKAGES": "${PACKAGES:-all}"}),
     ]),
     Job("rust-test", "rust", "rust", [
         Step("Lock dir backstop", LOCK_DIR_RUST),
@@ -254,7 +254,7 @@ JOBS = [
         Step("Unit tests", UNIT),
         Step("Integration tests", INTEGRATION, run=INTEGRATION_BOX, why=INTEGRATION_WHY, always=True),
     ], setup=NEXTEST_SETUP, env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
-    Job("tui", "tui", "tui", [
+    Job("tui", "tui", "ts", [
         Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/tui"),
         Step("typecheck", "npm run typecheck", run="bun run typecheck", why=BUN_WHY, cwd="clients/tui"),
         Step("Unit tests", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" tui', cwd="clients/tui",
@@ -291,7 +291,7 @@ JOBS = [
         Step("devtools (the snapshot comment's checks)",
              'python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v'),
     ], setup=PYTHON_SETUP, env={"PYTHONDONTWRITEBYTECODE": "1"}),
-    Job("actionlint", "actionlint", "actionlint", [
+    Job("actionlint", "actionlint", "lint", [
         Step("Install actionlint", ACTIONLINT_INSTALL),
         Step("Run actionlint", "./actionlint -color"),
     ], setup=SHELLCHECK_SETUP, env={"ACTIONLINT_VERSION": "1.7.12"}),
@@ -301,14 +301,14 @@ JOBS = [
         Step("registry.toml and plugins/index.json", "python devtools/registry/build_index.py check"),
         Step("Install handler and dispatch bot tests", "python -m unittest discover -s tools -v"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
-    Job("luau", "luau", "luau", [
+    Job("luau", "luau", "lint", [
         Step("The apis/ type bundle", LUAU_APIS),
         Step("The generated type fixtures", LUAU_FIXTURES, always=True),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0",
             "LUAU_LSP_VERSION": "1.71.0",
             "LUAU_LSP_SHA256": "8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2"},
         link_target=True),
-    Job("apis", "apis", "apis", [
+    Job("apis", "apis", "lint", [
         Step("Generated files are up to date", "python devtools/apigen/gen.py --check"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1"}),
 ]
@@ -350,29 +350,34 @@ SKIPPED = {
         ('npm run package -- --out "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
         (KILL_SERVERS, KILL_WHY),
     ],
-    "apis": [
+    "lint": [
         ("python devtools/apigen/gen.py semver --base HEAD^1",
          "it compares with HEAD^1, the base only in CI's merge commit of a pull request"),
+    ],
+    # The TS SDK's steps in the ts job: GitHub ci gates sdk/ts.
+    "ts": [
+        ("echo \"version=$(sed -n 's/^NODE_VERSION=v//p' scripts/node.sh)\"", "the sdk steps: see NOT_RUN"),
+        ("bash scripts/check.sh", "the sdk steps: see NOT_RUN"),
     ],
 }
 
 # What only GitHub CI checks: say so, so nobody takes a local pass for all of CI.
 NOT_RUN = [
     ("rust (windows, macos)", "the box is Linux"),
-    ("tui, python (windows)", "the box is Linux"),
+    ("ts, python (windows)", "the box is Linux"),
     ("desktop (windows, macos)", "the box is Linux"),
     ("desktop's clippy, cargo test and app build", "skipped while the box lacks Tauri's libraries (webkit2gtk-4.1)"),
     ("desktop's installers", "they are built and tried on the systems they are for"),
     ("python on its oldest versions", "CI's first five python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),
-    ("report, ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
+    ("ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
     ("plugins", "plugins.yml's publish gates read the pull request's files and reviews"),
     ("apis semver", "it needs CI's merge commit, whose first parent is the base"),
-    ("sdk", "GitHub ci gates sdk/ts (scripts/check.sh); the devbox is manual-only"),
+    ("sdk (the ts job's sdk steps)", "GitHub ci gates sdk/ts (scripts/check.sh); the devbox is manual-only"),
 ]
 # ci.yml jobs with no counterpart in JOBS, on purpose.
-NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "plugins", "sdk"}
+NOT_RUN_JOBS = {"build", "coverage", "ci", "plugins"}
 
 
 # ---------------------------------------------------------------- ci.yml

@@ -537,6 +537,30 @@ class LegsTest(unittest.TestCase):
                 self.assertIn("python_windows", legs([path]))
 
 
+class BuildTargetsTest(unittest.TestCase):
+    """An ordinary pull request builds two release targets; the rest build
+    on pushes, the nightly, labels and release pull requests."""
+
+    def test_an_ordinary_pull_request_builds_two_targets(self):
+        result = changes.plan("pull_request", ["Cargo.lock"], [])
+        self.assertTrue(result["build"])
+        self.assertFalse(result["build_all"])
+
+    def test_labels_pushes_and_release_pull_requests_build_all(self):
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], ["build"])["build_all"])
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], ["preview"])["build_all"])
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], [], base="master")["build_all"])
+        self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], [], head="release/v0.6.0")["build_all"])
+        self.assertTrue(changes.plan("push", ["Cargo.lock"], [], "refs/heads/core-0.6", diffed=True)["build_all"])
+        self.assertTrue(changes.plan("workflow_dispatch", [], [])["build_all"])
+
+    def test_the_build_job_passes_the_targets(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("targets: ${{ needs.changes.outputs.build_all == 'true' && 'all' || 'pr' }}", ci)
+        build = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertIn("inputs.targets == 'pr'", build)
+
+
 class DraftTest(unittest.TestCase):
     """A draft pull request runs the lints only."""
 
@@ -593,13 +617,11 @@ class SyncTest(unittest.TestCase):
         self.assertIn("ci:sync", problems[0])
         self.assertEqual(changes.gate(needs({"sync": "false", "rust": "false"}, rust="skipped")), [])
 
-    def test_the_jobs_outside_the_plan_skip_an_unlabelled_sync(self):
+    def test_the_lint_job_skips_an_unlabelled_sync(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        for job in ["test-rules", "client-parity"]:
-            start = ci.index(f"\n  {job}:\n")
-            body = ci[start:ci.index("\n    steps:", start)]
-            self.assertIn("github.head_ref != 'core-0.6'", body, job)
-            self.assertIn("'ci:sync'", body, job)
+        start = ci.index("\n  lint:\n")
+        body = ci[start:ci.index("\n    steps:", start)]
+        self.assertIn("if: needs.changes.outputs.sync != 'true'", body)
 
 
 class PlatformHintTest(unittest.TestCase):
@@ -702,8 +724,9 @@ class GateTest(unittest.TestCase):
     def test_desktop_is_gated(self):
         self.assertEqual(len(changes.gate(needs({"desktop": "true"}, desktop="skipped"))), 1)
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        for key in changes.JOB_KEYS.values():
-            self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
+        for keys in changes.JOB_KEYS.values():
+            for key in keys:
+                self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
 
     def test_coverage_is_gated(self):
         self.assertEqual(len(changes.gate(needs({"coverage": "true"}, coverage="skipped"))), 1)
@@ -729,11 +752,19 @@ class GateTest(unittest.TestCase):
         self.assertEqual(changes.DIFF_REFS, ("refs/heads/staging", "refs/heads/core-0.6", "refs/heads/v2"))
 
     def test_every_gated_job_skipped_against_its_plan_fails(self):
-        for job, key in changes.JOB_KEYS.items():
-            with self.subTest(job=job):
-                problems = changes.gate(needs({key: "true"}, **{job: "skipped"}))
-                self.assertEqual(len(problems), 1)
-                self.assertIn("should run", problems[0])
+        for job, keys in changes.JOB_KEYS.items():
+            for key in keys:
+                with self.subTest(job=job, key=key):
+                    problems = changes.gate(needs({key: "true"}, **{job: "skipped"}))
+                    self.assertEqual(len(problems), 1)
+                    self.assertIn("should run", problems[0])
+
+    def test_the_lint_job_must_run_unless_the_sync_skips_it(self):
+        self.assertEqual(len(changes.gate(needs({"sync": "false"}, lint="skipped"))), 1)
+        problems = changes.gate(needs({"sync": "true"}, lint="skipped"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("ci:sync", problems[0])
+        self.assertEqual(changes.gate(needs({"sync": "false"}, lint="success")), [])
 
     def test_a_failed_plan_fails(self):
         data = needs({}, rust="skipped")
@@ -752,7 +783,7 @@ def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=
     a job-level `env:` holding `job_env`, if any), and a `ci` job that needs
     `gate`. The rust job has Windows and macOS legs, the python job a
     Windows leg."""
-    gate = sorted(changes.JOB_KEYS) if gate is None else gate
+    gate = sorted(list(changes.JOB_KEYS) + changes.ALWAYS_JOBS) if gate is None else gate
     outputs = changes.KEYS + ["full"] if outputs is None else outputs
     matrix = "needs.changes.outputs.macos == 'true' && " if macos_reads_plan else ""
     rust_windows = (
@@ -761,7 +792,8 @@ def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=
     windows = "needs.changes.outputs.python_windows == 'true' && " if windows_reads_plan else ""
     others = "".join(
         f"  {job}:\n    needs: changes\n    runs-on: ubuntu-latest\n"
-        for job in sorted(changes.JOB_KEYS)
+        + "".join(f"      - if: needs.changes.outputs.{key} == 'true'\n" for key in changes.STEP_KEYS.get(job, []))
+        for job in sorted(list(changes.JOB_KEYS) + changes.ALWAYS_JOBS)
         if job not in ("rust", "python")
     )
     return (
@@ -792,11 +824,18 @@ def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=
 
 
 class CheckWorkflowTest(unittest.TestCase):
+    def test_a_step_key_its_job_does_not_read_fails(self):
+        text = workflow().replace("      - if: needs.changes.outputs.luau == 'true'\n", "")
+        problems = changes.check_workflow(text)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("lint", problems[0])
+        self.assertIn("luau", problems[0])
+
     def test_a_workflow_that_agrees_passes(self):
         self.assertEqual(changes.check_workflow(workflow()), [])
 
     def test_a_gated_job_missing_from_ci_needs_fails(self):
-        gate = [job for job in sorted(changes.JOB_KEYS) if job != "desktop"]
+        gate = [job for job in sorted(list(changes.JOB_KEYS) + changes.ALWAYS_JOBS) if job != "desktop"]
         problems = changes.check_workflow(workflow(gate=gate))
         self.assertEqual(len(problems), 1)
         self.assertIn("desktop", problems[0])
