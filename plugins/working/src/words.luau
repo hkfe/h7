@@ -30,4 +30,13 @@ M.WORDS = {
 	"Marinating",
 }
 
+--- `words` in place of the built-in list (when set), then `extra`.
+function M.list(words: { string }?, extra: { string }): { string }
+	local out = if words ~= nil then table.clone(words) else table.clone(M.WORDS)
+	for _, word in extra do
+		table.insert(out, word)
+	end
+	return out
+end
+
 return M

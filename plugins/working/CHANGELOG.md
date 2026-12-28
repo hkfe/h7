@@ -3,7 +3,7 @@
 ## 0.6.0
 
 - Runs on H7 0.6: the words are a words accent (`UI:Words`) that you pick in your client, which sets the pace.
-- The `words`, `extra_words` and `every_s` settings are gone for now: the client chooses the pace, and your own words come back with plugin settings on 0.6.
+- `words` and `extra_words` work as before. `every_s` is read by H7 0.5 only: on 0.6 your client sets the pace.
 
 ## 0.5.1
 

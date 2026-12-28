@@ -14,3 +14,23 @@ min = "0.5.0"
 # The words are offered from the start.
 [load]
 eager = true
+
+[settings.words]
+type = "list"
+item = "string"
+optional = true
+title = "Words"
+help = "These words instead of the built-in list; one word works too."
+
+[settings.extra_words]
+type = "list"
+item = "string"
+default = []
+title = "Extra words"
+help = "These words as well as the built-in list."
+
+[settings.every_s]
+type = "float"
+default = 4
+title = "Seconds per word"
+help = "Read by H7 0.5 only: on 0.6 your client sets the pace."
