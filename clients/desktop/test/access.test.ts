@@ -10,8 +10,9 @@ const read = (name: string) => readFileSync(join(ui, name), "utf8").replace(/\/\
 const sheets = readdirSync(ui).filter((name) => name.endsWith(".css") && name !== "tokens.css")
 const tokens = new Map([...read("tokens.css").matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!]))
 
-/** The `#rrggbb` a token is in the end. */
+/** The `#rrggbb` a token, or a colour itself, is in the end. */
 function hex(name: string): string {
+  if (name.startsWith("#")) return name
   const value = tokens.get(name)!
   const other = /^var\((--[\w-]+)\)$/.exec(value)
   return other ? hex(other[1]!) : value
@@ -37,6 +38,13 @@ const GROUNDS = ["--color-bg", "--color-panel", "--color-raised", "--color-faint
 /** Colours that are no text to read: a slash between two names, a key that does nothing now. */
 const SIGNS = new Set([".slash", "button.key:disabled", ".queue-acts button:disabled"])
 
+/** What the sheets set `name` to. */
+function values(name: string): string[] {
+  const set = sheets.flatMap((sheet) => [...read(sheet).matchAll(new RegExp(`${name}:\\s*([^;]+);`, "g"))].map((m) => m[1]!))
+  if (set.length === 0) throw new Error(`no sheet sets ${name}`)
+  return set
+}
+
 /** Every `color` a sheet sets with a token, by its selector; a later sheet's word is the last. */
 function colours(): Map<string, string> {
   const found = new Map<string, string>()
@@ -44,7 +52,10 @@ function colours(): Map<string, string> {
   for (const name of order.filter((one) => sheets.includes(one))) {
     for (const [, selector, body] of read(name).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       const colour = /(?:^|[;\s])color:\s*var\((--[\w-]+)\)/.exec(body!)
-      if (colour) found.set(selector!.trim(), colour[1]!)
+      if (!colour) continue
+      if (tokens.has(colour[1]!)) found.set(selector!.trim(), colour[1]!)
+      // A sheet's own, which may be another in each place it is set.
+      else for (const own of values(colour[1]!)) found.set(`${selector!.trim()} as ${own}`, own)
     }
   }
   return found

@@ -58,7 +58,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   // REDIALS tries. A refusal on the first dial (an old client, a key the
   // server does not admit) comes back from openSdk in the SDK's words, and
   // main prints it.
-  const client = await openSdk(h7Home(), { log: join(h7Home(), "server.log") })
+  const client = await openSdk(h7Home(), { log: join(h7Home(), "logs", "server.log") })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv() })
   unsent = () => app.draft()
   let leaving = false

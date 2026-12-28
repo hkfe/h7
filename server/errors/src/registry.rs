@@ -203,6 +203,14 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "An actor sent a client a local value the server cannot encode. It is a bug in H7.",
     },
     ErrorSpec {
+        code: Code::new("h7/bug_report"),
+        title: "h7 bug could not write or file its report",
+        next: "nothing was sent; fix the cause and run h7 bug again",
+        doc: "h7 bug (h7-server bug) writes a scrubbed report on this machine. A section that \
+              could not be read or scrubbed, a crash id not on file or a file that could not be \
+              written leaves no report; --issue without a terminal files nothing.",
+    },
+    ErrorSpec {
         code: Code::new("h7/svc_call_failed"),
         title: "A service could not reach another actor",
         next: "try again; if it keeps failing, see /log",

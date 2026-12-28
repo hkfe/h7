@@ -14,7 +14,8 @@ import { inexact } from "../view/unseen"
 import type { Approval, Asking, Card, Option } from "./cards"
 import { Questions, type Step } from "./questions"
 import type { Session } from "./session"
-import { trustedFolder } from "./trust"
+import { sameFolder } from "./threads"
+import { onlyLoads, trustedFolder } from "./trust"
 import { Watch } from "./watch"
 
 /** How long a card takes no answer after it came into sight, and after a typed character: the TUI's, and the core's. */
@@ -326,9 +327,21 @@ export class Asks {
     if (folder === undefined) return this.unpick(ui_id)
     const { title, options } = piece
     if (this.picks.some((pick) => pick.uiId === ui_id && pick.title === title)) return
-    this.picks = [...this.picks.filter((pick) => pick.uiId !== ui_id), { uiId: ui_id, folder, title, options, stage: "open" }]
+    // Asked twice about one folder, as when a thread opened while the server was asked, the latest will do.
+    const others = this.picks.filter((pick) => pick.uiId !== ui_id && (pick.title !== title || pick.stage !== "open"))
+    this.picks = [...others, { uiId: ui_id, folder, title, options, stage: "open" }]
     this.look()
     this.watch.changed()
+  }
+
+  /** The next thread starts in `cwd`: what was asked about the settings of other folders, and not answered, goes. The folders it was about. */
+  leave(cwd: string): string[] {
+    const left = this.picks.filter((pick) => pick.stage === "open" && onlyLoads(pick.options) && !sameFolder(pick.folder, cwd))
+    if (left.length === 0) return []
+    this.picks = this.picks.filter((pick) => !left.includes(pick))
+    this.look()
+    this.watch.changed()
+    return left.map((pick) => pick.folder)
   }
 
   /** Answers `pick`: option 0 trusts the folder, 1 does not, null closes the question, which does not either. */

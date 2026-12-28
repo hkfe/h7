@@ -27,21 +27,22 @@
   max-height: calc(100vh - var(--bars) - 112px);
 }
 
-/* A part of what is asked is below the fold. Over it: in the layout it would change what fits. */
+/* A part of what is asked is below the fold. Under it, on one line, and never over the command. */
 .card-more {
-  position: absolute;
-  inset: auto 16px 0;
-  padding: 4px 14px;
-  border-radius: var(--radius-sm);
-  background: var(--color-faint);
+  flex: none;
+  padding: 0 14px;
+  overflow: hidden;
   color: var(--color-look);
   font-size: var(--text-xs);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .answers {
   flex: 0 1 auto;
   min-height: 0;
-  padding: 10px 8px 12px;
+  padding: 6px 6px;
   overflow: hidden auto;
 }
 
@@ -60,16 +61,17 @@
   flex: 0 1 auto;
   min-height: 72px;
   overflow: hidden auto;
-  scroll-padding-bottom: 26px;
+  scroll-padding-bottom: 20px;
 }
 
 /* It stays at the foot of what scrolls, and takes no room there: that would change what fits. */
 .answers-body > .card-more {
   position: sticky;
   bottom: 0;
-  height: 26px;
-  margin: -26px 10px 0;
-  white-space: nowrap;
+  height: 20px;
+  margin: -20px 0 0;
+  padding: 0 8px;
+  background: var(--color-raised);
 }
 
 /* `button`: in the transcript `.answer` is what Claude said. */
@@ -77,8 +79,8 @@ button.answer {
   display: flex;
   gap: 10px;
   width: 100%;
-  min-height: 32px;
-  padding: 6px 10px 6px 6px;
+  min-height: 28px;
+  padding: 4px 8px;
   border-radius: var(--radius-sm);
   color: var(--color-t1);
   line-height: 20px;
@@ -106,9 +108,9 @@ button.answer:hover:not([aria-disabled="true"]) {
 }
 
 .answer-note {
-  display: block;
   color: var(--color-t2);
   font-size: var(--text-xs);
+  margin-left: 10px;
 }
 
 .answer-hint {
@@ -121,6 +123,11 @@ button.answer[data-current] {
   background: var(--color-selected);
   color: var(--color-t0);
   font-weight: 600;
+}
+
+/* The highlight says where the focus is; in high contrast, which takes it away, the line is drawn. */
+button.answer[data-current]:focus-visible {
+  outline-color: transparent;
 }
 
 button.answer[data-current] .answer-n {
@@ -142,8 +149,7 @@ button.answer[data-current] .answer-note {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
-  padding: 6px 10px 2px 6px;
+  padding: 4px 8px;
   border-radius: var(--radius-sm);
   color: var(--color-t2);
   font-size: var(--text-xs);
@@ -155,7 +161,7 @@ button.answer[data-current] .answer-note {
 
 .answer-field {
   display: block;
-  padding: 0 10px 10px;
+  padding: 0 8px 8px;
   color: var(--color-t1);
   overflow-wrap: anywhere;
 }
@@ -164,8 +170,8 @@ button.answer[data-current] .answer-note {
   display: block;
   width: 100%;
   max-height: 40vh;
-  margin-top: 6px;
-  padding: 8px 10px;
+  margin-top: 4px;
+  padding: 6px 8px;
   border: 1px solid var(--color-t4);
   border-radius: var(--radius-sm);
   background: var(--color-bg);
@@ -213,14 +219,14 @@ button.answer[data-current] .answer-note {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: 0 8px 2px;
 }
 
 .card-keys {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
-  padding: 10px 6px 0;
+  gap: 4px 16px;
+  padding: 4px 8px 0;
   font-size: var(--text-xs);
 }
 
@@ -230,7 +236,7 @@ button.answer[data-current] .answer-note {
 
 /* Why an answer did not count; what the user did themselves stays quiet. */
 .answer-said {
-  padding: 8px 10px 0;
+  padding: 4px 8px 0;
   color: var(--color-look);
   font-size: var(--text-xs);
   overflow-wrap: anywhere;

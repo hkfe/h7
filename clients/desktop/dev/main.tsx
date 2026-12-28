@@ -12,7 +12,8 @@
 // must close at once, the bundled plugins' views `usage`, `turns`, `rename`,
 // `worktrees` and `agents`, one this window does `not-shown`, `lacks` or `tell`), `?link=reconnecting`, `stopped` or `gone` shows
 // the window without a server, and `?still` keeps everything from moving,
-// for a screenshot. What is written is answered, unless `still`: `ask` with
+// for a screenshot. `?empty` has no threads and no chats, as on a new
+// machine, and `?name=<name>` another user at the bottom of the sidebar. What is written is answered, unless `still`: `ask` with
 // an approval, `fail` with a failure. The browser's own question stands in
 // for the system's dialog. In the console, `mock` is the server
 // (`mock.kill()`, `mock.start()`, `mock.answer(..)`,
@@ -25,6 +26,7 @@ import { Link } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
+import { watchPresence } from "../src/ui/presence"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
 import { MockServer } from "../test/mock"
@@ -33,8 +35,8 @@ import { ANSWERS, fill, run, SHOWS, systemOf } from "./scenes"
 const asked = new URLSearchParams(location.search)
 const down = asked.get("link")
 const mock = new MockServer()
-fill(mock)
-if (!asked.has("still")) run(mock)
+if (!asked.has("empty")) fill(mock)
+if (!asked.has("still") && !asked.has("empty")) run(mock)
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -48,6 +50,7 @@ mock.confirm = async ({ title, text, yes }) => {
 
 const native: Native = {
   ...systemOf(mock),
+  ...(asked.has("name") ? { accountName: async () => asked.get("name")! } : {}),
   openLink: async (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 }
 
@@ -59,8 +62,13 @@ const start = new Start(
     if (mock.down) mock.start()
     return new Link(await connect(), { connect, windowMs: down === "gone" ? 0 : Number.POSITIVE_INFINITY })
   },
-  (link) => new App(link, native),
+  (link) => {
+    const app = new App(link, native)
+    present(app.presence)
+    return app
+  },
 )
+const present = watchPresence(() => start.app?.presence)
 
 render(() => <Window start={start} />, document.getElementById("root")!)
 Object.assign(window, { mock, start })

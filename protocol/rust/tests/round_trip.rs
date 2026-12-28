@@ -1221,10 +1221,11 @@ fn shapes_and_results() {
             cwd: "/w".into(),
             mode: "default".into(),
             backend: Some(codex),
+            may_bypass: Some(false),
             ..SessionInfo::default()
         },
         json!({"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w","mode":"default",
-               "busy":false,"waiting":false,"attached_clients":0,
+               "may_bypass":false,"busy":false,"waiting":false,"attached_clients":0,
                "backend":{"id":"codex","name":"Codex"}}),
     );
     check(

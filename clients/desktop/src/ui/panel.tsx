@@ -60,7 +60,7 @@ export function Panel(props: PanelProps) {
 
   /** Round at the ends. */
   const tab = (event: KeyboardEvent) => {
-    const stops = [...panel.querySelectorAll<HTMLElement>("button, a[href], [tabindex]")].filter((stop) => stop.tabIndex >= 0)
+    const stops = [...panel.querySelectorAll<HTMLElement>("button, a[href], input, textarea, select, [tabindex]")].filter((stop) => stop.tabIndex >= 0 && !stop.matches(":disabled"))
     event.preventDefault()
     const at = stops.indexOf(document.activeElement as HTMLElement)
     const next = event.shiftKey ? (at <= 0 ? stops.at(-1) : stops[at - 1]) : stops[at + 1] ?? stops[0]
