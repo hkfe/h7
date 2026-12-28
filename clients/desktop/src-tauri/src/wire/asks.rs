@@ -74,6 +74,8 @@ struct Thread {
     /// As its log says: where it runs, and the mode it is in.
     folder: String,
     mode: String,
+    /// The coding agent it runs on, as its log says.
+    backend: String,
 }
 
 /// An ask: when it came up, and for an approval what it would run.
@@ -100,8 +102,12 @@ impl Thread {
         let text = |n| pb::text_at(payload, n).unwrap_or_default().to_owned();
         match kind {
             CLOSED => self.open.clear(),
-            // thread.created: cwd = 4, mode = 10.
-            "thread.created" => (self.folder, self.mode) = (text(4), text(10)),
+            // thread.created: backend = 2, cwd = 4, mode = 10.
+            "thread.created" => {
+                (self.backend, self.folder, self.mode) = (text(2), text(4), text(10));
+            }
+            // thread.backend_swapped: backend = 1, mode = 4.
+            "thread.backend_swapped" => (self.backend, self.mode) = (text(1), text(4)),
             // thread.session_started: cwd = 3, mode = 4.
             "thread.session_started" => (self.folder, self.mode) = (text(3), text(4)),
             "thread.mode_changed" => self.mode = text(1),
@@ -303,6 +309,11 @@ impl Asks {
     pub fn without_approvals(&self, thread: &str) -> bool {
         self.unasked.contains(thread)
             || (self.threads.get(thread)).is_some_and(Thread::without_approvals)
+    }
+
+    /// The coding agent `thread` runs on; empty when its log did not say.
+    pub fn backend(&self, thread: &str) -> &str {
+        self.threads.get(thread).map_or("", |t| t.backend.as_str())
     }
 
     /// What a dialog calls `thread`: its title, else its address, and its

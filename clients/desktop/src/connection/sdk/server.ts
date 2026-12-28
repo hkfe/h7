@@ -184,6 +184,12 @@ export class SdkServer implements ServerLink {
     return this.ports.select({ thread, ...this.catalog.named(thread, pick) })
   }
 
+  /** The thread goes on with agent `to`: through the catalog, so its selection follows, where that lists the agent's models. */
+  async swapAgent(thread: string, to: string): Promise<void> {
+    if (this.catalog.selection(thread) && this.catalog.models({ provider: to }).length > 0) return this.ports.select({ thread, provider: to, options: {} })
+    return this.ports.swapBackend(thread, to)
+  }
+
   /** catalog.set: a setting's value. */
   set(id: string, value: string): Promise<void> {
     return this.ports.set(id, value)
@@ -339,7 +345,15 @@ export class SdkServer implements ServerLink {
     const cwd = this.folders.get(thread)
     if (cwd === undefined) this.learnFolder(thread)
     const mode = this.modeOf(thread)
-    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }) }
+    const agent = this.agentOf(thread)
+    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(agent === undefined ? {} : { agent }) }
+  }
+
+  /** The name of the thread's coding agent; none for Claude Code. */
+  private agentOf(thread: string): string | undefined {
+    const id = this.node(thread)?.props.get("backend")
+    if (typeof id !== "string" || id === "" || id === "claude") return undefined
+    return this.catalog.providers().find((one) => one.id === id)?.label || id
   }
 
   /** The thread's mode, as its catalog selection has it (else the mode Option's default). */

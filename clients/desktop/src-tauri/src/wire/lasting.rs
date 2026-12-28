@@ -95,6 +95,30 @@ pub fn mode(thread: &str, mode: &str, named: &str) -> Option<Question> {
     })
 }
 
+/// Another coding agent for `thread`: it gets the conversation, and only
+/// the user ever changes it. `from` is empty when it is not known.
+pub fn agent(thread: &str, from: &str, to: &str, named: &str) -> Question {
+    let name = |id: &str| match id {
+        "claude" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        id => quoted(id, NAME).text,
+    };
+    let to_name = name(to);
+    let left = match from {
+        "" => String::new(),
+        from => format!(" {} no longer answers here.", name(from)),
+    };
+    Question {
+        title: format!("Go on with {to_name} in this chat?"),
+        text: format!(
+            "{named}\n\nYour next message sends this conversation to {to_name}, \
+             which goes on with it.{left} You can change back at any time."
+        ),
+        yes: "Change agent".into(),
+        about: format!("agent {thread} {from} {to}"),
+    }
+}
+
 /// An answer `said` to the thread's prompt `question` that keeps a rule:
 /// for the thread as the page says, beyond it only if the user says so in
 /// the dialog too. None when it asks nothing more.
