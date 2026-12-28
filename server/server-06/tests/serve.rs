@@ -7,7 +7,7 @@ use std::sync::Arc;
 use h7_identity::{KeyKind, Keypair};
 use h7_server_06::boot::boot;
 use h7_server_06::serve::Server;
-use h7_services_api::pb::commands::{RunReply, RunRequest};
+use h7_services_api::pb::commands::{RunReply, RunRequest, StopRequest};
 use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
 use h7_wire::{Transport, WireConfig};
 use prost::Message;
@@ -69,6 +69,35 @@ async fn log_needs_logs_read_beside_the_star() {
         RunReply::decode(bytes.as_slice()).unwrap().action(),
         h7_services_api::pb::commands::Action::Show
     );
+    server.stop().await;
+}
+
+async fn stop_reply(client: &Client, server: &h7_server_06::serve::Server) -> Reply {
+    let commands = server.node.child("svc", "commands").unwrap();
+    let req = StopRequest { if_idle: true }.encode_to_vec();
+    let answer = client.call(&commands, "stop", req).await;
+    Reply::decode(answer.payload.clone()).unwrap()
+}
+
+/// `stop` (`h7 stop`) needs `server:stop`, which `*` leaves out: a client
+/// paired with the default `*` (a paired device) is refused by the Warden
+/// and the server keeps running; the owner's window, paired with
+/// `*,server:stop`, stops it (an idle server stops with `if_idle` too).
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_needs_server_stop_beside_the_star() {
+    let (_home, server, client) = paired_server(23).await;
+    let Some(ReplyResult::Error(e)) = stop_reply(&client, &server).await.result else {
+        panic!("stop was not refused at the default pairing")
+    };
+    assert_eq!(e.code, "h7/tool_not_granted", "{e:?}");
+    assert!(!server.stop_switch().requested());
+    server.stop().await;
+
+    let (_home, server, client) = paired_server_with(24, Some("*,server:stop")).await;
+    let Some(ReplyResult::Ok(_)) = stop_reply(&client, &server).await.result else {
+        panic!("stop failed with server:stop")
+    };
+    assert!(server.stop_switch().requested());
     server.stop().await;
 }
 
@@ -152,10 +181,22 @@ fn default_endpoints_are_local_only() {
 #[tokio::test]
 async fn the_websocket_listener_refuses_a_public_address() {
     use h7_server_06::serve::ws::OriginWs;
-    let adm = Arc::new(h7_gateway::admit::ClientAdmission::new(
-        Vec::new(),
-        Vec::new(),
+    // No clients.toml: nobody is paired.
+    let home = tempfile::tempdir().unwrap();
+    let grants = Arc::new(h7_gateway::grants::ClientGrants::new(
+        Arc::new(Keypair::generate(KeyKind::Node).unwrap()),
+        h7_gateway::grants::client_limits("you", h7_identity::Tools::only(["gateway:attach"])),
+        std::time::Duration::from_secs(60),
     ));
+    let adm = Arc::new(
+        h7_gateway::admit::LiveAdmission::load(
+            &home.path().join("clients.toml"),
+            grants,
+            "you",
+            &"h7://you/laptop".parse().unwrap(),
+        )
+        .unwrap(),
+    );
     let t = OriginWs::new(adm, WireConfig::default().max_frame);
     let err = t
         .listen("0.0.0.0:0")

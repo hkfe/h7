@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use h7_services_api::pb::plugins::{AccentKind, PanelElement, UiColor, UiNode, UiShow, UiSlot};
 use tokio::sync::mpsc;
 
 use crate::error::{INTERNAL, PLUGIN_FLOOD, thrown};
@@ -70,9 +71,28 @@ pub enum Outgoing {
     Exports { id: CallId, plugin: String },
     /// Wake this plugin after `after` with timer `id`.
     Timer { id: CallId, after: Duration },
-    /// A surface changed. Boxed: it is far larger than the other items,
+    /// One of the plugin's UI mounts (spec 9.6) changed, whole: `mount`
+    /// None = it was taken down. Sent only when it differs from the last
+    /// one sent for `id`. Boxed: it is far larger than the other items,
     /// and `send` hands items back by value.
-    View(Box<ViewUpdate>),
+    Mount {
+        id: String,
+        mount: Option<Box<MountOut>>,
+    },
+    /// One of the plugin's accents (spec 9.6) changed, whole: `accent`
+    /// None = it was removed. Sent only when it differs from the last one
+    /// sent for `id`.
+    Accent {
+        id: String,
+        accent: Option<Box<AccentOut>>,
+    },
+    /// One of the plugin's panels (spec 9.6) changed, whole: `panel` None
+    /// = it was removed. Sent only when it differs from the last one sent
+    /// for `id`. Boxed, like `View`.
+    Panel {
+        id: String,
+        panel: Option<Box<PanelOut>>,
+    },
     /// The answer to the incoming `plugin.invoke` the host numbered `id`:
     /// the JSON result, or the error.
     Answer {
@@ -81,14 +101,38 @@ pub enum Outgoing {
     },
 }
 
-/// A surface's new state (`Outgoing::View`); `tree` None = it was removed.
+/// A mount as the plugin host writes it to `plugin/<name>/ui/<id>`: the
+/// `Mount` node's props. `target` and `at` are only set for the
+/// decoration and card slots, `show` only for screen.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ViewUpdate {
-    pub surface: String,
+pub struct MountOut {
+    pub slot: UiSlot,
+    pub show: UiShow,
     pub title: String,
-    pub place: String,
     pub order: f64,
-    pub tree: Option<serde_json::Value>,
+    pub target: String,
+    pub at: u64,
+    /// The tree in pre-order.
+    pub nodes: Vec<UiNode>,
+}
+
+/// An accent as the plugin host writes it to `plugin/<name>/accent/<id>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccentOut {
+    pub kind: AccentKind,
+    pub label: String,
+    /// palette: one colour per tone, in tone order.
+    pub colors: Vec<UiColor>,
+    /// words: the working-line words.
+    pub words: Vec<String>,
+}
+
+/// A panel as `UI:SetPanel` set it: its title and its elements, checked
+/// and built into the schema's `PanelElement`s.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PanelOut {
+    pub title: String,
+    pub elements: Vec<PanelElement>,
 }
 
 enum Offer {

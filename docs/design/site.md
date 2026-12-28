@@ -33,8 +33,9 @@ file. The base stylesheet (`site/style.css`) implements the tokens below.
   the manifest, the contract, the API) are not on the site.
 - **The screenshots' thread title is "Fake answer".** fake-claude's
   default reply became the chat's title when the README frames were
-  rendered. Re-rendering needs cargo (`clients/tui/scripts/render-readme-images.tsx`
-  with a `complete` set for the title). The README frames that were in
+  rendered. `clients/tui/scripts/render-readme-images.tsx` now plays the
+  snapshot world over the SDK's fake gateway, with a real title, and
+  needs no cargo build. The README frames that were in
   `site/img/shots/` had their title row cropped off for that reason; the
   landing's frames in `site/img/landing/` are drawn again with a real
   title and replace them.
@@ -139,11 +140,10 @@ of shell commands wraps the same way instead of scrolling.
   When 50 columns would cut text the caption or the reader needs, draw
   that frame wider, up to 60 columns (about 0.7 scale at 390 wide), so
   the text shows whole.
-- New frames: headless only (`render-readme-images.tsx`, which needs a
-  cargo build of h7-server and fake-claude). Do not recapture from a real
-  desktop. Never show the test harness's "Fake answer" title: a
-  `fake-claude.control.json` with `{"complete": "..."}` in the project
-  folder names the chat. The landing's frames in `site/img/landing` are
+- New frames: headless only (`render-readme-images.tsx`, which plays the
+  snapshot world over the SDK's fake gateway). Do not recapture from a
+  real desktop. Never show a test harness's placeholder title: the scene
+  sets the thread's title. The landing's frames in `site/img/landing` are
   that world at 128x42 cells, drawn to PNG with `h7-snap render` and
   cropped to what the caption is about. On phones a frame is never the
   whole window: the chat is 50 columns, cut after the first edit's diff;

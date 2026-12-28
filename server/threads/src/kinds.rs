@@ -10,7 +10,9 @@ pub mod thread {
     pub const CHILD_SPAWNED: &str = "thread.child_spawned";
     pub const CHILD_DONE: &str = "thread.child_done";
     pub const IMAGES: &str = "thread.images";
-    pub const ALL: [&str; 7] = [
+    pub const RENAMED: &str = "thread.renamed";
+    pub const PINNED: &str = "thread.pinned";
+    pub const ALL: [&str; 9] = [
         CREATED,
         TITLED,
         TIER,
@@ -18,6 +20,8 @@ pub mod thread {
         CHILD_SPAWNED,
         CHILD_DONE,
         IMAGES,
+        RENAMED,
+        PINNED,
     ];
 }
 

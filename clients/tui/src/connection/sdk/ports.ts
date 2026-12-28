@@ -10,9 +10,10 @@ import { posix, win32 } from "node:path"
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, type H7Client, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Chat, SendResult } from "../../protocol"
+import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../../version"
 import { ServerError } from "../port"
 import type { Ports } from "./types"
@@ -61,6 +62,13 @@ export function servicePorts(client: H7Client): Ports {
 export interface ClientInfo {
   name: string
   version: string
+}
+
+/** commands.Action as the window acts on it (0 and unknown values show the text). */
+function commandAction(action: commandsPb.Action): "show" | "quit" | "help" {
+  if (action === commandsPb.Action.QUIT) return "quit"
+  if (action === commandsPb.Action.HELP) return "help"
+  return "show"
 }
 
 function unbound(what: string): () => Promise<never> {
@@ -211,20 +219,22 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     runCommand: async (req) => {
       try {
-        await commands.run({
+        const ran = await commands.run({
           line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
           ...(req.thread ? { thread: req.thread } : {}),
           client: { kind: "tui", name: info.name, version: info.version, os: process.platform, arch: process.arch },
         })
-        return { handled: true }
+        return { handled: true, text: ran.text, action: commandAction(ran.action) }
       } catch (e) {
         // Not a built-in: the App sends the line to the thread.
         if (codeOf(e) === "h7/command_unknown") return { handled: false }
         throw e
       }
     },
-    // No 0.6 service stops the node yet.
-    stop: unbound("stopping the server"),
+    // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
+    stop: async (ifIdle = false) => {
+      await commands.stop({ ifIdle })
+    },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.

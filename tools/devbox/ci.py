@@ -326,6 +326,8 @@ fi"""
 KILL_WHY = "it kills by name, which on the shared box would stop other slots' servers; the tests stop their own"
 INSTALLERS_WHY = "the box's glibc is newer than the users', and its programs name NixOS's own loader: no installer for them"
 
+SNAP_WHY = "the snapshot scenes are GitHub CI's (they post pictures); run `npm run snap` in clients/tui"
+
 # ci.yml steps of the jobs above that `devbox ci` does not run, matched by
 # their first line, and why.
 SKIPPED = {
@@ -340,6 +342,14 @@ SKIPPED = {
         ("mkdir -p junit", "flaky and timing reports for GitHub"),
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" .github/scripts/ci_summary.py",
          "a failure summary for GitHub; the failing output is in the job log"),
+    ],
+    # The snapshot scenes: their pictures are for a pull request's comment.
+    "tui": [
+        ("cargo build --locked -p h7-snap", SNAP_WHY),
+        ("node_modules/.bin/bun snap/run.ts", SNAP_WHY),
+        ("set +e\ntarget/debug/h7-snap check", SNAP_WHY),
+        ('base="$RUNNER_TEMP/base"', SNAP_WHY),
+        ('test "$CODE" = 0', SNAP_WHY),
     ],
     # The Windows leg's tools/ step without h7up (it ran on the oldest
     # Python); the box runs the Linux leg's whole tools/ step.

@@ -42,6 +42,8 @@ pub enum ServerError {
     Bug(#[from] crate::bug::BugError),
     #[error(transparent)]
     Coded(#[from] H7Error),
+    #[error(transparent)]
+    Plugin(#[from] crate::plugin_cmd::PluginCmdError),
 }
 
 impl ServerError {
@@ -66,6 +68,7 @@ impl Coded for ServerError {
             ServerError::Unencodable => codes::SERVER_UNENCODABLE,
             ServerError::Bug(_) => codes::BUG_REPORT,
             ServerError::Coded(e) => e.code(),
+            ServerError::Plugin(e) => e.code(),
         }
     }
 
@@ -90,6 +93,7 @@ impl Coded for ServerError {
                 Some("nothing was sent; fix the cause and run h7 bug again".into())
             }
             ServerError::Coded(e) => e.next_step().map(str::to_string),
+            ServerError::Plugin(e) => e.next_step(),
         }
     }
 }

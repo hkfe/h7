@@ -2,10 +2,15 @@
 //! `<node>/plugin/<name>`, the plugins service at `svc/plugins`, plugin UI
 //! as replicated view nodes.
 //!
+//! The host lists every plugin it can start in the catalog (spec 9.5): its
+//! manifest commands and its settings as Options, kept current on start,
+//! reload, install, update and remove.
+//!
 //! The host is started last (plugins call services and threads), after the
 //! kernel and before clients link. Its notice sink is the outermost one, so
 //! a plugin's stop becomes the one `h7/plugin_error` notice the person sees.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
@@ -19,15 +24,18 @@ use h7_kernel::{AddrPattern, Body, Grant, Kernel};
 use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_host::grant::GRANT_LIFETIME;
-use h7_plugins_host::host::{PluginHost, PluginHostConfig};
+use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{INDEX_URL, Web};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_host::now_ms;
 use h7_services_host::subscribe::Subscriptions;
 use h7_statetree::derive::Derivers;
+use h7_svc_catalog::{Catalog, PluginOffer};
 use h7_warden::Classify;
+use tokio::sync::watch;
 
+use super::services::ServicesSystem;
 use super::{Route, SchemaClassify, System, SystemCtx};
 use crate::boot::Booted;
 use crate::error::ServerError;
@@ -53,6 +61,8 @@ struct Running {
     kernel: Weak<Kernel>,
     patterns: Vec<AddrPattern>,
     host: Option<PluginHost>,
+    /// Feeds the host's listings to the catalog.
+    feed: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub struct PluginsSystem {
@@ -60,6 +70,8 @@ pub struct PluginsSystem {
     /// Plan 11a's Config has no `[plugins]` table yet: no dev folders (owner question 12).
     dev: Vec<PathBuf>,
     plugin_agents: u32,
+    /// The default plugins installed at start (`Booted::default_plugins`).
+    defaults: &'static [crate::defaults::Embedded],
     /// Fault books, shared by `PluginNotices` and the host.
     books: Books,
     /// Set by `wrap_notices`; attached to the kernel in `start`.
@@ -67,6 +79,8 @@ pub struct PluginsSystem {
     /// The node's one event bus, shared with the hosted services.
     subs: Arc<Subscriptions>,
     running: Mutex<Running>,
+    /// The catalog's owner, once `with_catalog` named it.
+    services: Option<Arc<ServicesSystem>>,
 }
 
 impl PluginsSystem {
@@ -76,11 +90,20 @@ impl PluginsSystem {
             home: booted.home.clone(),
             dev: Vec::new(),
             plugin_agents: booted.config.limits().plugin_agents,
+            defaults: booted.default_plugins,
             books: Books::default(),
             notices: OnceLock::new(),
             subs,
             running: Mutex::default(),
+            services: None,
         }
+    }
+
+    /// Lists the plugins' commands and settings in the catalog of
+    /// `services` (built by its `parts`, before this system starts).
+    pub fn with_catalog(mut self, services: Arc<ServicesSystem>) -> PluginsSystem {
+        self.services = Some(services);
+        self
     }
 
     fn wrap(&self, next: Arc<dyn NoticeSink>) -> Arc<dyn NoticeSink> {
@@ -134,6 +157,19 @@ impl PluginsSystem {
             .await
             .map_err(|e| ServerError::start("the plugins folder", e))?
             .map_err(|e| ServerError::start("the plugins folder", e))?;
+        // The default plugins this H7 can start, before the host reads the
+        // folder. Never fatal: a failure leaves the plugins as they were.
+        let home = self.home.clone();
+        let h7v = crate::plugin_cmd::this_h7();
+        let defaults = self.defaults;
+        let installed =
+            tokio::task::spawn_blocking(move || crate::defaults::install(&home, defaults, &h7v))
+                .await;
+        match installed {
+            Ok(Ok(done)) => crate::defaults::log(&done),
+            Ok(Err(e)) => tracing::warn!(error = %e, "the default plugins were not installed"),
+            Err(e) => tracing::warn!(error = %e, "the default plugins were not installed"),
+        }
         let rep = ctx.replicator.clone();
         let keys = Keys::embedded()
             .map_err(|e| ServerError::start("the plugin keys", std::io::Error::other(e)))?;
@@ -163,7 +199,14 @@ impl PluginsSystem {
         let host = PluginHost::start(ctx.kernel, cfg)
             .await
             .map_err(|e| ServerError::start("the plugin host", e))?;
-        self.running().host = Some(host);
+        let feed = self
+            .services
+            .as_ref()
+            .and_then(|s| s.catalog())
+            .map(|catalog| tokio::spawn(feed_catalog(host.listings(), catalog)));
+        let mut running = self.running();
+        running.host = Some(host);
+        running.feed = feed;
         Ok(())
     }
 
@@ -181,6 +224,38 @@ impl PluginsSystem {
         }
         running.kernel = Weak::new();
         running.host = None;
+        if let Some(feed) = running.feed.take() {
+            feed.abort();
+        }
+    }
+}
+
+/// The host's listings as the catalog's offers.
+fn offers(listings: &Listings) -> BTreeMap<String, PluginOffer> {
+    listings
+        .iter()
+        .map(|(name, l)| {
+            let offer = PluginOffer {
+                commands: l.commands.clone(),
+                options: l.options.clone(),
+            };
+            (name.clone(), offer)
+        })
+        .collect()
+}
+
+/// Offers the host's listings to the catalog now and after each change,
+/// until the host is gone. A failed offer is logged; the next change
+/// offers every plugin again.
+async fn feed_catalog(mut listings: watch::Receiver<Listings>, catalog: Arc<Catalog>) {
+    loop {
+        let now = offers(&listings.borrow_and_update());
+        if let Err(e) = catalog.offer_plugins(now).await {
+            tracing::warn!(code = %e.code, "the plugins' commands and settings were not listed: {}", e.message);
+        }
+        if listings.changed().await.is_err() {
+            return;
+        }
     }
 }
 

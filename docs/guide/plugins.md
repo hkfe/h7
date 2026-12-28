@@ -4,7 +4,7 @@ order: 5
 description: The default plugins, the library, h7 plugin, and the services a plugin asks for.
 ---
 
-Plugins are Luau programs the server runs, each in its own sandbox. They add commands, keys, status segments, panels and full-window screens. Each one lists the services it uses, and H7 shows you that list before you install it. Plugins live in `~/.h7/scripts/<name>/`, and the server reloads one when a file changes. A plugin's error never stops H7: `/plugins` shows it, with the plugin's log. A chat folder's own `.h7/scripts` no longer load: H7 tells you once.
+Plugins are Luau programs the server runs, each in its own sandbox. They add commands, keys and their own UI: a tree of fixed components in a slot (a screen, a sidebar section, a status segment, a toast, a card or a line under a transcript entry), which every client draws in its own look. They can also offer palettes and working-line words for you to pick. Each one lists the services it uses, and H7 shows you that list before you install it. Plugins live in `~/.h7/scripts/<name>/`, and the server reloads one when a file changes. A plugin's error never stops H7: `/plugins` shows it, with the plugin's log. A chat folder's own `.h7/scripts` no longer load: H7 tells you once.
 
 ## The defaults
 

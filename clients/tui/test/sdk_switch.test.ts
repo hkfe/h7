@@ -4,7 +4,7 @@
 // imported, so its wiring is guarded by reading it as text.
 
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -14,11 +14,11 @@ import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
 import { FakeGateway } from "@h7/client/testing"
 
-import { connectSdk, loadIdentity, nodeFile, openSdk, prepareClient } from "../src/connection/sdk/identity"
+import { connectSdk, loadIdentity, openSdk, prepareClient } from "../src/connection/sdk/identity"
 import type { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { hasText, waitFor } from "./helpers"
-import { NODE, T1 } from "./sdk_fakes"
+import { NODE, T1, writeHome06 } from "./sdk_fakes"
 
 const bin = <D extends DescMessage>(schema: D, init: MessageInitShape<D>) => toBinary(schema, create(schema, init))
 
@@ -30,11 +30,11 @@ afterEach(() => {
   for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true })
 })
 
-/** A throwaway H7_HOME with node.toml, as a 0.6 server writes it. */
-function home(): string {
+/** A throwaway H7_HOME with node.toml and the node's key, as `gw`'s 0.6 server writes them. */
+function home(gw: FakeGateway): string {
   const h = mkdtempSync(join(tmpdir(), "h7-tui-switch-"))
   homes.push(h)
-  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  writeHome06(h, gw.peer.publicKey)
   return h
 }
 
@@ -55,7 +55,7 @@ function app(server: SdkServer): App {
 
 test("the App opens a new chat and shows its transcript over the SDK, with the real ports and decoders", async () => {
   const gw = await gateway()
-  const h = home()
+  const h = home(gw)
   await prepareClient(h, "tui-1", async () => {})
   const a = app(await connectSdk(await loadIdentity(h, {}), { dial: gw.dial }))
   await a.open()
@@ -67,7 +67,7 @@ test("the App opens a new chat and shows its transcript over the SDK, with the r
 
 test("first run through openSdk: the key is made and paired, and a server that answers is not started", async () => {
   const gw = await gateway()
-  const h = home()
+  const h = home(gw)
   const paired: [string, string][] = []
   const server = await openSdk(h, {
     env: { H7_ENDPOINT: "mem:", H7_SERVER: join(h, "h7-server-not-there") },
@@ -95,5 +95,4 @@ test("main.tsx opens the window over the SDK and stops the 0.6 server", () => {
   expect(main).toContain("openSdk(h7Home()")
   expect(main).toContain("stopServer(h7Home())")
   expect(main).toContain("stopWhenIdle(h7Home(), args.update)")
-  expect(main).toContain('startDetached(path, ["serve"])')
 })

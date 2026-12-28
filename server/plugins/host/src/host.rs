@@ -35,19 +35,20 @@ use h7_kernel::{
     AddrPattern, Address, AddressError, Grant, Kernel, KernelError, PatternError, Presence,
 };
 use h7_plugins_runtime::error::DEP_MISSING;
-use h7_plugins_runtime::faults::{LogLine, next_step};
+use h7_plugins_runtime::faults::{Level, LogLine, next_step};
 use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
 use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::plugins::PluginInfo;
 use h7_services_host::subscribe::Subscriptions;
 use semver::Version;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 use crate::actor::{
     Appended, Life, NEEDS_MIGRATE, Origin, PLUGIN_UNKNOWN, PluginFactory, PluginSpec, Shared,
 };
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
+use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest};
 use crate::packages::install::{InstallError, Installer};
 use crate::packages::keys::Keys;
@@ -158,6 +159,10 @@ pub(crate) struct Broken {
     pub tier: &'static str,
 }
 
+/// Every plugin the host can start, eager, lazy and stopped ones (not the
+/// broken ones), with what its manifest offers the catalog, by name.
+pub type Listings = Arc<BTreeMap<String, Listing>>;
+
 /// The prompts an install waits on, by prompt id (first answer wins).
 pub(crate) type Asks = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
@@ -193,6 +198,9 @@ pub(crate) struct HostState {
     /// Set once `PluginHost::start` has started the eager plugins: a
     /// plugin made eager after that is started by whoever made it eager.
     pub ready: AtomicBool,
+    /// The plugins' catalog listings, sent again on every change of the
+    /// specs (start, reload, install, update, remove).
+    pub listings: watch::Sender<Listings>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -300,6 +308,28 @@ impl HostState {
         out
     }
 
+    /// Sends the listings of the current specs to [`PluginHost::listings`]'s
+    /// receivers, when they changed.
+    fn send_listings(&self) {
+        let now: BTreeMap<String, Listing> = read(&self.shared.specs)
+            .values()
+            .map(|s| {
+                let l = listing(&s.manifest);
+                if !l.left_out.is_empty() {
+                    tracing::debug!(plugin = %s.name, settings = ?l.left_out, "settings no catalog option kind can hold are not listed");
+                }
+                (s.name.clone(), l)
+            })
+            .collect();
+        self.listings.send_if_modified(|old| {
+            if **old == now {
+                return false;
+            }
+            *old = Arc::new(now);
+            true
+        });
+    }
+
     fn notice_broken(&self, b: &Broken) {
         notice_broken(&self.notices, &self.node, b);
     }
@@ -317,6 +347,7 @@ impl HostState {
                 write(&self.broken).insert(name.to_string(), *b);
             }
         }
+        self.send_listings();
     }
 }
 
@@ -357,6 +388,8 @@ impl PluginHost {
             life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
             about: cfg.about.clone(),
             grant_lifetime: cfg.grant_lifetime,
+            secrets_file: Some(cfg.home.join("secrets.toml")),
+            settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -384,7 +417,9 @@ impl PluginHost {
             manage: tokio::sync::Mutex::new(()),
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
+            listings: watch::Sender::new(Arc::default()),
         });
+        state.send_listings();
         state.recompute_eager();
         kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
         kernel.register(
@@ -410,6 +445,13 @@ impl PluginHost {
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
         Ok(host)
+    }
+
+    /// The catalog listings of every plugin the host can start, now and on
+    /// each change. The sender lives as long as the host: `changed()` fails
+    /// once the host is gone.
+    pub fn listings(&self) -> watch::Receiver<Listings> {
+        self.0.listings.subscribe()
     }
 
     /// Every plugin, broken ones too, by name.
@@ -467,6 +509,47 @@ impl PluginHost {
             self.ensure_plugin(name).await?;
         }
         Ok(())
+    }
+
+    /// `name`'s settings file was saved (`config.plugin_settings_saved`):
+    /// a running `name` reads the new values in place and
+    /// `Settings.Changed` fires, or it reloads when a changed setting is
+    /// declared `reload = true`. Each saved value not used writes a
+    /// warning to its log. A plugin that is not running reads the file
+    /// when it starts.
+    pub async fn settings_saved(&self, name: &str) {
+        let s = &self.0;
+        let Some(spec) = s.spec(name) else { return };
+        if spec.manifest.settings.is_empty() {
+            return;
+        }
+        let book = Arc::clone(&s.shared.settings);
+        let (home, manifest) = (book.home().map(Path::to_path_buf), spec.manifest.clone());
+        let Ok(loaded) =
+            tokio::task::spawn_blocking(move || crate::settings::load(&manifest, home.as_deref()))
+                .await
+        else {
+            return;
+        };
+        let Some(changed) = book.differ(name, &loaded.values) else {
+            return;
+        };
+        s.shared.books.with(name, |b| {
+            for w in &loaded.warnings {
+                b.write(Level::Warn, w);
+            }
+        });
+        let reload =
+            (spec.manifest.settings.iter()).any(|st| st.reload && changed.contains(&st.key));
+        if reload {
+            if let Err(e) = self.reload(name).await {
+                tracing::warn!(plugin = %name, error = %e, "reloading a plugin for its settings failed");
+            }
+            return;
+        }
+        if let Some((inc, ctx)) = book.apply(name, &loaded.values) {
+            crate::actor::wake_settings(&ctx, inc);
+        }
     }
 
     /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a
@@ -619,6 +702,7 @@ impl PluginHost {
             if let Some(b) = broken {
                 write(&s.broken).insert(name.to_string(), b);
             }
+            s.send_listings();
             s.recompute_eager();
             if s.is_eager(name)
                 && let Err(err) = self.ensure_plugin(name).await
@@ -627,6 +711,7 @@ impl PluginHost {
             }
             return Err(e);
         }
+        s.send_listings();
         if !parks {
             return Ok(());
         }

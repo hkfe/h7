@@ -12,6 +12,8 @@ pub mod glue;
 pub mod loader;
 pub mod outbox;
 pub mod rt;
+pub mod secrets;
+pub mod settings;
 pub mod stdlib;
 pub mod stream;
 pub mod tasks;
