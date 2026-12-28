@@ -14,7 +14,8 @@
 //! sent.
 //!
 //! Accents ([`accent`]) and panels ([`panel`]) are set whole and sent
-//! only when they changed.
+//! only when they changed. A panel goes out as a listed screen mount
+//! whose id starts with [`PANEL_PREFIX`].
 //!
 //! The state lives in the VM's app data. No app data reference and no
 //! `RefCell` borrow is held while Lua runs: a Render or a handler may call
@@ -42,11 +43,11 @@ mod tree;
 
 pub use accent::{COLOR_TONES, MAX_ACCENTS, MAX_WORDS};
 pub use panel::{
-    KINDS as PANEL_KINDS, MAX_COLUMNS, MAX_ELEMENTS, MAX_OPTIONS, MAX_PANEL_BYTES, MAX_PANELS,
-    MAX_ROWS, MAX_TEXT, TONES as PANEL_TONES,
+    KINDS as PANEL_KINDS, MAX_COLUMNS, MAX_ELEMENTS, MAX_OPTIONS, MAX_PANEL_BYTES, MAX_PANEL_ID,
+    MAX_PANELS, MAX_ROWS, MAX_TEXT, PANEL_PREFIX, TONES as PANEL_TONES,
 };
 pub use tree::{
-    CHARTS, COMPONENTS, MAX_ENTRIES, MAX_GRID, MAX_KEY, MAX_MOUNT_TEXT, MAX_NODES, TONES,
+    CHARTS, COMPONENTS, MAX_ENTRIES, MAX_GRID, MAX_KEY, MAX_MOUNT_TEXT, MAX_NODES, MOTIONS, TONES,
 };
 
 /// How many levels a mount's tree has at most, the root counting as one
@@ -55,6 +56,10 @@ pub const MAX_DEPTH: usize = 64;
 
 /// The longest mount Title, in bytes.
 pub const MAX_TITLE: usize = 256;
+
+/// The longest `problem` a mount carries, in bytes: the start of the
+/// error's first line.
+pub const MAX_PROBLEM: usize = 512;
 
 /// The longest mount Target, in bytes.
 pub const MAX_TARGET: usize = 1024;
@@ -136,7 +141,7 @@ struct Ui {
     keys: RefCell<BTreeMap<String, Handler>>,
     /// The last panel sent for each id (the panel differ). An id with no
     /// entry has no panel.
-    panels: RefCell<BTreeMap<String, crate::outbox::PanelOut>>,
+    panels: RefCell<BTreeMap<String, panel::PanelOut>>,
     /// The last accent sent for each id.
     accents: RefCell<BTreeMap<String, AccentOut>>,
 }
@@ -346,8 +351,20 @@ fn header(spec: &Table) -> mlua::Result<Header> {
             )));
         }
         (false, None) => String::new(),
+        // A status segment may name the thread it is about: it shows only
+        // while that thread is on screen.
+        (false, Some(t)) if slot == UiSlot::Status => {
+            if !t.starts_with("h7://") || t.len() > MAX_TARGET {
+                return Err(refused(format!(
+                    "Target is a thread address (h7://..., at most {MAX_TARGET} bytes), got {t:?}"
+                )));
+            }
+            t
+        }
         (false, Some(_)) => {
-            return Err(refused("Target is for the decoration and card slots only"));
+            return Err(refused(
+                "Target is for the decoration, card and status slots only",
+            ));
         }
     };
     let at = match (slot, spec.raw_get::<Value>("At")?) {
@@ -394,6 +411,11 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
     if !valid_id(&id) || id == "." || id == ".." {
         return Err(refused(format!(
             "Id is one address segment (A-Z a-z 0-9 - _ . ~), got {id:?}"
+        )));
+    }
+    if id.starts_with(PANEL_PREFIX) {
+        return Err(refused(format!(
+            "Id {id:?} starts with {PANEL_PREFIX:?}, which is kept for UI:SetPanel's panels"
         )));
     }
     let header = header(&spec)?;
@@ -593,6 +615,7 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         Ok(nodes) => nodes,
         Err(err) => {
             end_scope(lua, &scope);
+            show_problem(lua, ui, id, serial, &err);
             return Err(err);
         }
     };
@@ -622,6 +645,7 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         target: header.target,
         at: header.at,
         nodes,
+        problem: String::new(),
     });
     let posted = if ui.shown.borrow().get(id) != want.as_ref() {
         let sent = Outbox::post(
@@ -660,6 +684,61 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         }
     }
     posted
+}
+
+/// What a failed draw says to clients: the error's first line, without
+/// mlua's prefix, at most [`MAX_PROBLEM`] bytes.
+fn problem_of(err: &mlua::Error) -> String {
+    let text = err.to_string();
+    let line = text.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("runtime error: ").unwrap_or(line);
+    let mut end = line.len().min(MAX_PROBLEM);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_string()
+}
+
+/// A draw of mount `id` failed: clients get the mount with its last
+/// good tree (none if it never drew one) and the problem. Not sent when
+/// they already have it; a full outbox drops it (the plugin's log has the
+/// error either way).
+fn show_problem(lua: &Lua, ui: &Ui, id: &str, serial: u64, err: &mlua::Error) {
+    let header = match ui.mounts.borrow().get(id) {
+        Some(m) if m.serial == serial && !m.removed => m.header.clone(),
+        _ => return,
+    };
+    let problem = problem_of(err);
+    let want = match ui.shown.borrow().get(id) {
+        Some(m) if m.problem == problem => return,
+        Some(m) => MountOut {
+            problem,
+            ..m.clone()
+        },
+        None => MountOut {
+            slot: header.slot,
+            show: header.show,
+            title: header.title,
+            order: header.order,
+            target: header.target,
+            at: header.at,
+            nodes: Vec::new(),
+            problem,
+        },
+    };
+    let sent = Outbox::post(
+        lua,
+        Outgoing::Mount {
+            id: id.to_string(),
+            mount: Some(Box::new(want.clone())),
+        },
+    );
+    match sent {
+        Ok(()) => {
+            ui.shown.borrow_mut().insert(id.to_string(), want);
+        }
+        Err(e) => Vm::note(lua, &e),
+    }
 }
 
 /// Ends a draw: destroys the scope its Render ran in.
@@ -710,12 +789,26 @@ pub enum Acted {
 /// for the root) of the tree last drawn. Runs the node's handler (or sets
 /// its two-way Value) and draws the mount again at the next flush. An
 /// error is the handler's own: the plugin's fault.
-pub fn act(lua: &Lua, mount: &str, path: &str, kind: &str, value: &str) -> mlua::Result<Acted> {
+///
+/// A panel's mount ([`PANEL_PREFIX`]) answers only a press on a button:
+/// it runs the button's command with its Args, and with `thread`, the
+/// thread the client showed.
+pub fn act(
+    lua: &Lua,
+    mount: &str,
+    path: &str,
+    kind: &str,
+    value: &str,
+    thread: Option<&str>,
+) -> mlua::Result<Acted> {
     if !EVENTS.contains(&kind) {
         return Ok(Acted::Bad(format!(
             "the event kind is one of {}, got {kind:?}",
             EVENTS.join(", ")
         )));
+    }
+    if let Some(id) = mount.strip_prefix(PANEL_PREFIX) {
+        return panel::press(lua, id, path, kind, thread);
     }
     let Some(ui) = state(lua) else {
         return Ok(Acted::Unknown);
@@ -750,8 +843,7 @@ pub fn act(lua: &Lua, mount: &str, path: &str, kind: &str, value: &str) -> mlua:
 /// Forgets every mount, accent, panel, command and key (the plugin
 /// stopped) and ends their scopes. Returns the mounts it had, drawn or
 /// not, in id order. Nothing is posted: the host removes the plugin's
-/// mounts and accents itself when it stops, and the plugin's start and
-/// stop entries remove its panels.
+/// mounts (its panels' among them) and accents itself when it stops.
 pub fn clear(lua: &Lua) -> Vec<String> {
     let Some(ui) = state(lua) else {
         return Vec::new();

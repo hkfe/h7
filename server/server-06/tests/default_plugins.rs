@@ -25,47 +25,18 @@ const HELD: &[(&str, &str)] = &[
         "the threads list, plan and agent cards are the clients' own on 0.6",
     ),
     (
-        "autotitle",
-        "needs thread events, thread rename and helper completions",
-    ),
-    (
         "backend",
         "the provider is part of the catalog selection on 0.6",
-    ),
-    (
-        "chats",
-        "rename, pin, fork and recent chats are core thread actions on 0.6",
     ),
     (
         "dispatch",
         "needs a workspace for plugins, helper completions and thread actions",
     ),
-    ("fork", "fork is a core thread action on 0.6"),
-    (
-        "git",
-        "needs a workspace for plugins; the branch segment is client-drawn",
-    ),
-    (
-        "groups",
-        "needs a workspace for plugins; grouping is in the clients' threads list",
-    ),
-    ("manager", "not ported yet"),
     (
         "models",
         "model, effort and mode are catalog Options on 0.6",
     ),
-    (
-        "motion",
-        "plugin UI has no animation presets: motion is the clients' own on 0.6",
-    ),
-    ("notifications", "not ported yet"),
     ("status", "the status line is the clients' own on 0.6"),
-    (
-        "thinking",
-        "needs transcript decorations, thread events and helper completions",
-    ),
-    ("usage", "not ported yet"),
-    ("worktrees", "needs a workspace for plugins"),
 ];
 
 fn held(name: &str) -> bool {

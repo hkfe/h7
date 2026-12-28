@@ -17,8 +17,23 @@ pub const ALL_TOOLS: &str = "*";
 /// the server (`h7 stop`), so the local owner's window names them and a
 /// paired device does not get them by default. `debug:tap` sees every
 /// envelope of every client link (`h7 debug`): only the owner's own debug
-/// client is paired with it.
-pub const NAMED_ONLY_TOOLS: &[&str] = &["logs:read", "server:stop", "debug:tap"];
+/// client is paired with it. [`CONSENT_EXEC`] and [`CONSENT_GIT`] let a
+/// plugin make calls whose schema is I0: only a plugin the person
+/// consented for at install has one.
+pub const NAMED_ONLY_TOOLS: &[&str] = &[
+    "logs:read",
+    "server:stop",
+    "debug:tap",
+    CONSENT_EXEC,
+    CONSENT_GIT,
+];
+
+/// A plugin may run commands (`exec.run`) at I1: the person said so when
+/// they installed it (owner decision, 28 Dec).
+pub const CONSENT_EXEC: &str = "consent:exec";
+/// A plugin may fetch from git remotes and add worktrees (`git.fetch`,
+/// `git.add_worktree`) at I1: the person said so when they installed it.
+pub const CONSENT_GIT: &str = "consent:git";
 
 /// The start of a wildcard net tool, `net:*.<domain>`: any host under
 /// `<domain>` (see [`Tools::net_wildcard_covers`]).

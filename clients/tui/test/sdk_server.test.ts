@@ -36,7 +36,7 @@ async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Po
 }
 
 test("the window subscribes where its nodes live", () => {
-  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "svc/notices/**"])
+  expect([...TREE_PATTERNS]).toEqual(["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"])
 })
 
 test("threadOf finds the thread an address is under", () => {

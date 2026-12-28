@@ -182,7 +182,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
       }
       // env has no 0.6 field: a thread's environment is its workspace's.
-      const r = await threads.create({ cwd: req.cwd, backend: await backendId() })
+      const r = await threads.create({ cwd: req.cwd, backend: req.backend ?? (await backendId()), ...(req.title ? { title: req.title } : {}) })
       return { thread: r.thread }
     },
     // SdkServer stops following the log; 0.6 keeps no attach count.
@@ -224,6 +224,13 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     // 0.6 queues sends on the server and has no edit or move.
     queue: unbound("editing the send queue"),
+    control: async (address, what, value) => {
+      const th = thread(address)
+      if (what === "model") await th.setModel({ model: value })
+      else if (what === "effort") await th.setEffort({ effort: value })
+      else await th.setMode({ mode: value })
+    },
+    swapBackend: async (address, backend) => (await thread(address).swapBackend({ backend })).swapped,
     select: async (req) => {
       await catalog.select(req)
     },
@@ -251,6 +258,10 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
     stop: async (ifIdle = false) => {
       await commands.stop({ ifIdle })
+    },
+    // h7 update: every window's status line says the version is ready. Needs server:stop too.
+    updateReady: async (version) => {
+      await commands.updateReady({ version })
     },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),

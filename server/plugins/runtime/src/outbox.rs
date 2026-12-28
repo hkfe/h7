@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use h7_services_api::pb::plugins::{AccentKind, PanelElement, UiColor, UiNode, UiShow, UiSlot};
+use h7_services_api::pb::plugins::{AccentKind, UiColor, UiNode, UiShow, UiSlot};
 use tokio::sync::mpsc;
 
 use crate::error::{INTERNAL, PLUGIN_FLOOD, thrown};
@@ -39,18 +39,22 @@ pub struct AnswerError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outgoing {
     /// A unary call to a schema service: `request` is the encoded `<Call>Request`.
+    /// `at` is None for the service's actor at `<node>/svc/<key>`, else the
+    /// address of the one actor it goes to (`Thread:At(thread)`).
     Call {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
+        at: Option<String>,
     },
-    /// A stream call.
+    /// A stream call; `at` as for `Call`.
     Open {
         id: CallId,
         service: &'static str,
         method: &'static str,
         request: Vec<u8>,
+        at: Option<String>,
     },
     /// Close the stream `id` early.
     Close { id: CallId },
@@ -72,7 +76,8 @@ pub enum Outgoing {
     /// Wake this plugin after `after` with timer `id`.
     Timer { id: CallId, after: Duration },
     /// One of the plugin's UI mounts (spec 9.6) changed, whole: `mount`
-    /// None = it was taken down. Sent only when it differs from the last
+    /// None = it was taken down. A panel (`UI:SetPanel`) goes out as a
+    /// mount too, its id starting with `ui::PANEL_PREFIX`. Sent only when it differs from the last
     /// one sent for `id`. Boxed: it is far larger than the other items,
     /// and `send` hands items back by value.
     Mount {
@@ -85,13 +90,6 @@ pub enum Outgoing {
     Accent {
         id: String,
         accent: Option<Box<AccentOut>>,
-    },
-    /// One of the plugin's panels (spec 9.6) changed, whole: `panel` None
-    /// = it was removed. Sent only when it differs from the last one sent
-    /// for `id`. Boxed, like `View`.
-    Panel {
-        id: String,
-        panel: Option<Box<PanelOut>>,
     },
     /// The answer to the incoming `plugin.invoke` the host numbered `id`:
     /// the JSON result, or the error.
@@ -112,8 +110,11 @@ pub struct MountOut {
     pub order: f64,
     pub target: String,
     pub at: u64,
-    /// The tree in pre-order.
+    /// The tree in pre-order; empty when the mount never drew one and
+    /// `problem` says why.
     pub nodes: Vec<UiNode>,
+    /// Why the latest draw failed; empty when `nodes` is the latest tree.
+    pub problem: String,
 }
 
 /// An accent as the plugin host writes it to `plugin/<name>/accent/<id>`.
@@ -125,14 +126,6 @@ pub struct AccentOut {
     pub colors: Vec<UiColor>,
     /// words: the working-line words.
     pub words: Vec<String>,
-}
-
-/// A panel as `UI:SetPanel` set it: its title and its elements, checked
-/// and built into the schema's `PanelElement`s.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct PanelOut {
-    pub title: String,
-    pub elements: Vec<PanelElement>,
 }
 
 enum Offer {

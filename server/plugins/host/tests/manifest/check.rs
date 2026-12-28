@@ -163,6 +163,18 @@ fn notify_send_on_an_unknown_handle_is_not_a_session_send() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
+#[test]
+fn a_thread_call_is_not_a_session_call_when_thread_is_declared() {
+    // G4: `Thread:At(thread)` calls need the `thread` service, not 0.5's
+    // sessions drive scope.
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nthread = \"^1.0\"\n");
+    let code = "--!strict\nlocal Thread = h7:GetService(\"Thread\")\nlocal t = Thread:At(\"h7://you/laptop/thread/t1\")\nt:SetModel(\"opus\")\nt:Send(\"hi\", {})\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
 // An Invocation's or a Window's Session is nil without sessions read, so a
 // plugin that reads `.Session` uses Sessions without GetService.
 #[test]
@@ -580,6 +592,38 @@ fn a_declared_0_6_service_is_used_when_asked_for() {
 }
 
 #[test]
+fn a_0_6_plugin_needs_no_entry_for_its_own_tables_nor_0_5_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        root.path(),
+        "[services]\nplugins = { version = \"^1.0\", why = \"lists plugins\" }\n\
+         [commands.manager]\ndescription = \"Read again\"\n",
+    );
+    let code = "--!strict\nlocal Plugins = h7:GetService(\"Plugins\")\n\
+                local Input = h7:GetService(\"Input\")\n\
+                local UI = h7:GetService(\"UI\")\n\
+                local Tasks = h7:GetService(\"Tasks\")\n\
+                Input:Command(\"manager\", function() Tasks:Spawn(function() Plugins:Log(\"x\"):Await() end) end)\n\
+                local _ = UI\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<_> = check_dir(&dir)
+        .into_iter()
+        .map(|p| format!("{} {}", p.code.as_str(), p.message))
+        .filter(|p| {
+            [
+                "h7/service_undeclared",
+                "h7/scope_denied",
+                "h7/lazy_undeclared",
+                "h7/binding_undeclared",
+            ]
+            .iter()
+            .any(|c| p.starts_with(c))
+        })
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
 fn the_0_6_local_tables_need_no_declaring_and_a_palette_holds_raw_colours() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "");
@@ -604,4 +648,20 @@ fn a_raw_colour_outside_a_palette_is_still_refused_without_ui_declared() {
     let problems = lint_problems(&dir);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
+}
+
+#[test]
+fn plugins_export_needs_no_declaration() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let code = "--!strict\nlocal Plugins = h7:GetService(\"Plugins\")\n\
+                Plugins:Export({ Ease = function(x: number) return x end })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.starts_with("h7/service_undeclared")),
+        "{problems:?}"
+    );
 }

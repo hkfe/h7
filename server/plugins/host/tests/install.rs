@@ -413,6 +413,9 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         tier: "community".into(),
         tools: vec!["plugins:read".into(), "threads:write".into()],
         dependencies: vec!["git 1.0.0".into()],
+        writes: Vec::new(),
+        runs: Vec::new(),
+        git_remotes: Vec::new(),
     };
     assert_eq!(
         ask.question(),
@@ -426,6 +429,183 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         "Install manager 1.2.0 (community)? It uses no services."
     );
     assert_eq!(CHOICES, ["install", "cancel"]);
+}
+
+#[test]
+fn the_question_says_which_plugins_may_change_files_in_your_workspaces() {
+    let mut ask = Ask {
+        name: "dispatch".into(),
+        version: Version::new(1, 0, 0),
+        tier: "official".into(),
+        tools: vec!["threads:create".into()],
+        dependencies: Vec::new(),
+        writes: vec!["dispatch".into()],
+        runs: Vec::new(),
+        git_remotes: Vec::new(),
+    };
+    assert_eq!(
+        ask.question(),
+        "Install dispatch 1.0.0 (official)? It may use: threads:create. \
+         It may change files in your workspaces."
+    );
+    ask.writes = vec!["dispatch".into(), "worktrees".into()];
+    assert!(
+        ask.question()
+            .ends_with(" These may change files in your workspaces: dispatch, worktrees."),
+        "{}",
+        ask.question()
+    );
+}
+
+#[test]
+fn the_question_says_which_plugins_may_run_commands_and_reach_git_remotes() {
+    let mut ask = Ask {
+        name: "worktrees".into(),
+        version: Version::new(1, 0, 0),
+        tier: "official".into(),
+        tools: vec!["exec:git".into()],
+        dependencies: Vec::new(),
+        writes: Vec::new(),
+        runs: vec!["worktrees".into()],
+        git_remotes: vec!["worktrees".into()],
+    };
+    assert_eq!(
+        ask.question(),
+        "Install worktrees 1.0.0 (official)? It may use: exec:git. \
+         It may run commands on your machine. \
+         It may fetch from git remotes and add worktrees."
+    );
+    ask.runs = vec!["worktrees".into(), "runner".into()];
+    assert!(
+        ask.question()
+            .contains(" These may run commands on your machine: worktrees, runner."),
+        "{}",
+        ask.question()
+    );
+}
+
+fn with_services(name: &str, services: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "plugin.toml",
+            format!(
+                "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[services]\n{services}"
+            ),
+        ),
+        ("src/init.luau", String::new()),
+    ]
+}
+
+#[tokio::test]
+async fn consent_to_a_plugin_that_writes_is_recorded_in_the_lock_and_can_be_taken_back() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "writer",
+            "1.0.0",
+            &[],
+            &with_services("writer", "files = \"^1\"\n"),
+        )
+        .add(
+            "reader",
+            "1.0.0",
+            &[],
+            &with_services(
+                "reader",
+                "git = { version = \"^1\", scopes = [\"read\"] }\n",
+            ),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("writer", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    inst.install("reader", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    let writes: Vec<Vec<String>> = (asked.0.lock().unwrap().iter())
+        .map(|a| a.writes.clone())
+        .collect();
+    assert_eq!(writes, [vec!["writer".to_string()], Vec::new()]);
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["writer"].other["workspace"], "write");
+    assert!(!lock.plugins["reader"].other.contains_key("workspace"));
+
+    inst.read_only("writer").unwrap();
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["writer"].other["workspace"], "read");
+    let unknown = inst.read_only("nobody").unwrap_err();
+    assert_eq!(unknown.code(), "h7/plugin_unknown");
+}
+
+#[tokio::test]
+async fn consent_to_run_commands_and_reach_git_remotes_is_recorded_and_taken_back() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "runner",
+            "1.0.0",
+            &[],
+            &with_services(
+                "runner",
+                "exec = { version = \"^1\", programs = [\"npm\"] }\n\
+                 git = { version = \"^1\", scopes = [\"read\", \"write\"] }\n",
+            ),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("runner", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    let ask = asked.0.lock().unwrap()[0].clone();
+    assert_eq!(
+        (ask.writes, ask.runs, ask.git_remotes),
+        (
+            vec!["runner".to_string()],
+            vec!["runner".to_string()],
+            vec!["runner".to_string()]
+        )
+    );
+    let lock = inst.installed().unwrap();
+    let other = &lock.plugins["runner"].other;
+    assert_eq!(other["exec"], "run");
+    assert_eq!(other["git"], "remote");
+
+    inst.read_only("runner").unwrap();
+    let lock = inst.installed().unwrap();
+    let other = &lock.plugins["runner"].other;
+    assert!(!other.contains_key("exec") && !other.contains_key("git"));
+    assert_eq!(other["workspace"], "read");
+}
+
+#[tokio::test]
+async fn a_plugin_that_runs_nothing_is_not_asked_to() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add(
+            "reader",
+            "1.0.0",
+            &[],
+            &with_services(
+                "reader",
+                "git = { version = \"^1\", scopes = [\"read\"] }\n",
+            ),
+        )
+        .write();
+    let inst = installer(reg.path(), home.path(), keys);
+    let asked = Record::default();
+    inst.install("reader", &VersionReq::STAR, &asked)
+        .await
+        .unwrap();
+    let ask = asked.0.lock().unwrap()[0].clone();
+    assert!(ask.runs.is_empty() && ask.git_remotes.is_empty());
+    let lock = inst.installed().unwrap();
+    assert!(!lock.plugins["reader"].other.contains_key("exec"));
 }
 
 #[test]

@@ -18,7 +18,7 @@ use h7_kernel::{
 };
 use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
 use h7_plugins_runtime::faults::{Level, Stopped, Verdict};
-use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox, PanelOut};
+use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox};
 use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
 };
@@ -28,7 +28,7 @@ use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
     UiEventReply, UiEventRequest,
 };
-use h7_services_api::pb::plugins::{PanelRemovedEvent, PanelSetEvent, StartedEvent, StoppedEvent};
+use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
 
@@ -37,9 +37,12 @@ use crate::catalog::{self, Uses};
 use crate::grant::{mint_for, renew_after};
 use crate::language::{SelfInfo, language};
 use crate::manifest::{Manifest, code_dir};
-use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
+use crate::pump::{
+    Answers, Pending, Pump, PumpParts, Waiting, call_body, letter, lock, send_waiting,
+};
 use crate::settings::{self, SettingsBook};
 use crate::ui::{UiChange, UiSink, UiWriter};
+use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -73,6 +76,10 @@ pub struct PluginSpec {
     pub manifest: Manifest,
     pub origin: Origin,
     pub tier: &'static str,
+    /// What the person let it do when they installed it: change files in
+    /// their workspaces (G6), run commands, fetch from git remotes. Every
+    /// plugin reads their workspaces.
+    pub consents: Consents,
 }
 
 /// What every plugin actor of a node shares: the plugin host's state.
@@ -90,6 +97,8 @@ pub struct Shared {
     pub about: About,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
+    /// The node's workspaces, for calls that need one (G6).
+    pub workspaces: Arc<dyn WorkspaceFinder>,
     /// Where the plugins' UI mounts and accents go (spec 9.6).
     pub ui: Arc<dyn UiSink>,
     /// `<home>/secrets.toml`, where the plugins' secret settings are
@@ -111,20 +120,10 @@ pub enum Wake {
     Renew,
     /// The host changed some `Settings` values: fire `Settings.Changed`.
     Settings,
-    /// The plugin set (`panel` Some) or removed (None) its panel `id`
-    /// (spec 9.6): the actor writes `plugins.panel_set` or
-    /// `plugins.panel_removed` to the plugin's own log. `seq` numbers the
-    /// pump's panel wakes in the order the VM sent them: wake letters
-    /// are separate timers and may arrive out of order, so one older than
-    /// the last written for its id is dropped.
-    Panel {
-        id: String,
-        seq: u64,
-        panel: Option<Box<PanelOut>>,
-    },
-    /// A mount or accent changed (spec 9.6). `seq` numbers the pump's UI
-    /// wakes as `Panel`'s does; the incarnation's `UiWriter` drops an
-    /// older one.
+    /// A mount (a panel's among them) or an accent changed (spec 9.6).
+    /// `seq` numbers the pump's UI wakes in the order the VM sent them:
+    /// wake letters are separate timers and may arrive out of order, so
+    /// the incarnation's `UiWriter` drops an older one.
     Ui { seq: u64, change: UiChange },
     /// Writes that waited for the plugin's UI write limit may go now.
     UiFlush,
@@ -185,8 +184,6 @@ struct Live {
     answers: Answers,
     uses: Uses,
     frame_armed: bool,
-    /// The `seq` of the last panel wake written, by panel id.
-    panels: BTreeMap<String, u64>,
     /// The incarnation's mounts and accents in the state tree.
     ui: UiWriter,
     /// A `UiFlush` wake is set.
@@ -419,9 +416,14 @@ impl PluginActor {
             .and_then(|x| x.version.as_ref())
             .map(ToString::to_string)
             .unwrap_or_default();
+        // A test harness's clock (`crate::clock`), read before the code runs.
+        let clock = crate::clock::of(ctx.addr());
         let load = ask(vm.run(Entry::Load, move |lua| {
             outbox.install(lua);
             future::install(lua)?;
+            if let Some(clock) = clock {
+                tasks::set_clock(lua, std::rc::Rc::new(move || clock.now_ms()));
+            }
             exports::set_version(lua, &version);
             loader::load(lua, &code)?;
             exports::loaded(lua);
@@ -435,6 +437,15 @@ impl PluginActor {
 
         let pending: Pending = Arc::default();
         let answers: Answers = Arc::default();
+        let s = &self.shared;
+        let grants = WorkspaceGrants::new(
+            Arc::clone(&s.key),
+            &s.owner,
+            uses.clone(),
+            s.plugin_agents,
+            s.grant_lifetime,
+            spec.consents,
+        );
         let pump = Pump::start(PumpParts {
             ctx: ctx.clone(),
             rx,
@@ -444,7 +455,8 @@ impl PluginActor {
             books: self.shared.books.clone(),
             name: self.name.clone(),
             inc: self.inc,
-            panels: 0,
+            workspaces: Arc::clone(&self.shared.workspaces),
+            grants: Arc::new(grants),
             ui: 0,
         });
         self.live = Some(Live {
@@ -455,7 +467,6 @@ impl PluginActor {
             answers,
             uses,
             frame_armed: false,
-            panels: BTreeMap::new(),
             ui: UiWriter::new(ctx.addr().clone(), Arc::clone(&self.shared.ui)),
             ui_armed: false,
         });
@@ -541,7 +552,6 @@ impl PluginActor {
                     })
                     .await;
                 }
-                Wake::Panel { id, seq, panel } => self.panel(ctx, id, seq, panel).await?,
                 Wake::Ui { seq, change } => {
                     if let Some(l) = self.live.as_mut() {
                         l.ui.offer(seq, change);
@@ -651,61 +661,42 @@ impl PluginActor {
                 })
                 .await;
             }
-            (Kind::StreamClose, Some(Waiting::Events { service, event, .. })) => {
-                self.shared.books.with(&self.name, |b| {
-                    b.write(
-                        Level::Warn,
-                        &format!("the {service}.{event} subscription closed"),
+            (Kind::StreamClose, Some(Waiting::Events { service, event, to })) => {
+                // A service that gave up on a subscriber that fell behind
+                // closes with `h7/svc_busy` and says to subscribe again: the
+                // events in between are lost, the later ones still come.
+                let busy = bytes_of::<StreamClose>(&letter.payload)
+                    .and_then(|b| StreamClose::decode(b.as_slice()).ok())
+                    .and_then(|c| c.error)
+                    .is_some_and(|e| e.code == h7_services_host::codes::BUSY);
+                let open = self
+                    .live
+                    .as_ref()
+                    .map(|l| (l.ctx.clone(), Arc::clone(&l.pending)));
+                let again = match open {
+                    Some((ctx, pending)) if busy => {
+                        resubscribe(&ctx, &pending, service, event, to).await
+                    }
+                    _ => false,
+                };
+                let (level, said) = if again {
+                    (
+                        Level::Info,
+                        format!("the {service}.{event} subscription fell behind; subscribed again"),
                     )
-                });
+                } else {
+                    (
+                        Level::Warn,
+                        format!("the {service}.{event} subscription closed"),
+                    )
+                };
+                self.shared
+                    .books
+                    .with(&self.name, |b| b.write(level, &said));
             }
             // A late reply to a call the plugin no longer waits for.
             _ => {}
         }
-    }
-
-    /// Writes a panel change to the plugin's own log, where the plugin
-    /// deriver makes it the `Panel` node at `plugin/<name>/panel/<id>`.
-    ///
-    /// Warden scoping by construction (spec 9.6): the entry goes to this
-    /// actor's own log, and the deriver only shapes nodes under the log's
-    /// own plugin address, so a plugin can only ever write its own
-    /// `plugin/<name>/panel/**`. The VM never names the plugin: `name` is
-    /// the actor's.
-    async fn panel(
-        &mut self,
-        ctx: &Ctx,
-        id: String,
-        seq: u64,
-        panel: Option<Box<PanelOut>>,
-    ) -> Result<(), ActorFault> {
-        let Some(live) = self.live.as_mut() else {
-            return Ok(());
-        };
-        if live.panels.get(&id).is_some_and(|last| *last >= seq) {
-            return Ok(());
-        }
-        live.panels.insert(id.clone(), seq);
-        let e = match panel {
-            Some(p) => {
-                let PanelOut { title, elements } = *p;
-                let ev = PanelSetEvent {
-                    name: self.name.clone(),
-                    id,
-                    title,
-                    elements,
-                };
-                self.entry(ctx, "plugins.panel_set", ev.encode_to_vec())
-            }
-            None => {
-                let ev = PanelRemovedEvent {
-                    name: self.name.clone(),
-                    id,
-                };
-                self.entry(ctx, "plugins.panel_removed", ev.encode_to_vec())
-            }
-        };
-        self.append(ctx, e).await
     }
 
     /// Writes the plugin's waiting UI changes as far as its write limit
@@ -733,9 +724,10 @@ impl PluginActor {
     ///
     /// `command` runs a handler of this plugin's VM only: a caller
     /// addresses `plugin/<name>`, so a panel's button (spec 9.6), which
-    /// clients send as this same call to the panel owner's address, can
-    /// only ever run the owner's own commands. `UI:SetPanel` already
-    /// refuses a button whose command the VM has not registered.
+    /// clients press as a `ui_event` on the panel's mount at the panel
+    /// owner's address, can only ever run the owner's own commands.
+    /// `UI:SetPanel` already refuses a button whose command the VM has
+    /// not registered.
     async fn serve_call(&mut self, ctx: &Ctx, letter: Letter, faults: &mut Vec<Fault>) {
         let call = bytes_of::<Call>(&letter.payload).and_then(|b| Call::decode(b.as_slice()).ok());
         let Some(Call {
@@ -797,7 +789,14 @@ impl PluginActor {
                     let (mount, path, kind) = (r.mount.clone(), r.path.clone(), r.kind.clone());
                     let acted = self
                         .job(faults, Entry::Key, move |lua| {
-                            ui::act(lua, &r.mount, &r.path, &r.kind, &r.value)
+                            ui::act(
+                                lua,
+                                &r.mount,
+                                &r.path,
+                                &r.kind,
+                                &r.value,
+                                r.thread.as_deref(),
+                            )
                         })
                         .await;
                     match (handler_failed(faults), acted) {
@@ -1048,4 +1047,25 @@ impl Behaviour for PluginActor {
             }
         })
     }
+}
+
+/// Opens `service`'s `event` subscription again, at the address the closed
+/// one went to; false when the send failed for good.
+async fn resubscribe(
+    ctx: &Ctx,
+    pending: &Pending,
+    service: &'static str,
+    event: &'static str,
+    to: Address,
+) -> bool {
+    let body = call_body("subscribe", event.as_bytes().to_vec());
+    let l = letter(ctx, Kind::StreamOpen, to.clone(), body, None);
+    let id = l.id;
+    // Recorded before the send, so a fast event always finds it.
+    lock(pending).insert(id, Waiting::Events { service, event, to });
+    if send_waiting(ctx, l, None).await.is_err() {
+        lock(pending).remove(&id);
+        return false;
+    }
+    true
 }

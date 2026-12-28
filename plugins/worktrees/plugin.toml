@@ -1,6 +1,6 @@
 schema = 3
 name = "worktrees"
-version = "0.5.2"
+version = "0.6.0"
 description = "/wt starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees"
 authors = ["h7"]
 license = "MIT"
@@ -12,27 +12,17 @@ default = true
 min = "0.5.0"
 
 [services]
-input = "^2.0"
-ui = "^2.0"
-git = { version = "^2.0", scopes = ["write"], why = "adds, lists and removes the worktrees of your threads' repositories" }
-agents = { version = "^2.0", scopes = ["start"], why = "starts a thread in a new worktree with your task" }
-windows = { version = "^2.0", scopes = ["drive"], why = "opens that thread, or a worktree's live thread, in your window" }
-workspace = "^2.0"
-sessions = { version = "^2.0", scopes = ["read"], why = "knows which thread's repository you ran /wt in" }
-settings = "^2.0"
-tasks = "^2.0"
+git = { version = "^1.0", scopes = ["write"], why = "adds, lists and removes the worktrees of your threads' repositories" }
+exec = { version = "^1.0", programs = ["git"], why = "checks out a branch that already exists in a new worktree" }
+files = { version = "^1.0", why = "keeps .worktrees/ out of git status with a .gitignore inside it" }
+threads = { version = "^1.1", why = "finds each thread's folder, and starts a thread in a new worktree" }
+thread = { version = "^1.0", why = "gives the new thread your task" }
 
 [load]
 on = ["command:wt"]
 
 [commands.wt]
 description = "Start a thread in a git worktree, list worktrees or clean them up"
-
-[settings.dir]
-type = "path"
-default = ""
-title = "Worktrees folder"
-help = "Puts <repo>/<branch> under this folder. Empty: <repo>.worktrees beside the repository. A relative folder starts at the main repository."
 
 [settings.model]
 type = "model"

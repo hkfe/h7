@@ -28,6 +28,7 @@ use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
 use crate::consent::{Ask, Consent};
 use crate::manifest::Manifest;
+use crate::workspaces::Consents;
 
 pub const PLUGIN_INSTALL: Code = Code::new("h7/plugin_install");
 pub const PLUGIN_DECLINED: Code = Code::new("h7/plugin_declined");
@@ -101,6 +102,8 @@ fn coded(e: &impl Coded) -> String {
 struct Fetched {
     pick: Pick,
     files: Vec<(String, Vec<u8>)>,
+    /// What it would be let do beyond reading the person's workspaces.
+    consents: Consents,
 }
 
 /// What the first, read-only half of a change found.
@@ -284,6 +287,24 @@ impl Installer {
     }
 }
 
+impl Installer {
+    /// Takes back what the person let `name` do: its lock entry says
+    /// `read` for workspaces (G6) and no longer lets it run commands or
+    /// fetch from git remotes. Blocking: call it off
+    /// the async workers.
+    pub fn read_only(&self, name: &str) -> Result<(), InstallError> {
+        let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
+        let mut lock = self.installed().map_err(|e| failed(name, e))?;
+        let Some(entry) = lock.plugins.get_mut(name) else {
+            return Err(InstallError::Unknown { name: name.into() });
+        };
+        entry.other.insert(WORKSPACE.into(), "read".into());
+        entry.other.remove(EXEC);
+        entry.other.remove(GIT);
+        lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
+    }
+}
+
 /// Whether the person asked for this plugin (not only a dependency).
 fn explicit(e: &lockfile::Entry) -> bool {
     e.other.get("explicit").and_then(|v| v.as_bool()) == Some(true)
@@ -425,8 +446,13 @@ fn prepare(
         let files = tarball::unpack(&gz).map_err(|e| failed(&name, e))?;
         let manifest = check_manifest(&pick, &files, h7).map_err(|e| failed(&name, e))?;
         let uses = crate::catalog::uses(&manifest).map_err(|e| failed(&name, coded(&e)))?;
+        let consents = Consents::asked(&uses);
         tools.extend(uses.tools);
-        fetched.push(Fetched { pick, files });
+        fetched.push(Fetched {
+            pick,
+            files,
+            consents,
+        });
     }
     let ask = Ask {
         name: first.name.clone(),
@@ -446,6 +472,9 @@ fn prepare(
                 )
             })
             .collect(),
+        writes: asked(&fetched, |c| c.write),
+        runs: asked(&fetched, |c| c.exec),
+        git_remotes: asked(&fetched, |c| c.git),
     };
     Ok(Prepared {
         lock,
@@ -481,12 +510,26 @@ fn commit(
             }
         }
     };
-    for Fetched { pick, files } in fetched {
+    for Fetched {
+        pick,
+        files,
+        consents,
+    } in fetched
+    {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| fail(&name, e, &done))?;
         place(&lockfile::plugins_dir(home), &name, &files)
             .map_err(|e| fail(&name, e.to_string(), &done))?;
-        let entry = entry(&lock, &pick, registry, mark_explicit);
+        let mut entry = entry(&lock, &pick, registry, mark_explicit);
+        if consents.write {
+            entry.other.insert(WORKSPACE.into(), WRITE.into());
+        }
+        if consents.exec {
+            entry.other.insert(EXEC.into(), EXEC_RUN.into());
+        }
+        if consents.git {
+            entry.other.insert(GIT.into(), GIT_REMOTE.into());
+        }
         lock.record(name.clone(), entry);
         lockfile::write(home, &lock).map_err(|e| fail(&name, e.to_string(), &done))?;
         done.push((name, pick.version));
@@ -532,6 +575,30 @@ fn place(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> io::Result<()> 
     let _ = std::fs::remove_dir_all(dir.join(".trash"));
     let _ = std::fs::remove_dir_all(dir.join(".staging"));
     Ok(())
+}
+
+/// The lock entry key that records the person let the plugin change files
+/// in their workspaces (G6): [`WRITE`], or `"read"` once they took it back.
+pub const WORKSPACE: &str = "workspace";
+pub const WRITE: &str = "write";
+/// The lock entry key that records the person let the plugin run the
+/// programs it declares (`consent:exec`): [`EXEC_RUN`]; gone once they
+/// took it back.
+pub const EXEC: &str = "exec";
+pub const EXEC_RUN: &str = "run";
+/// The lock entry key that records the person let the plugin fetch from
+/// git remotes and add worktrees (`consent:git`): [`GIT_REMOTE`]; gone
+/// once they took it back.
+pub const GIT: &str = "git";
+pub const GIT_REMOTE: &str = "remote";
+
+/// The plugins of an install asked for one consent.
+fn asked(fetched: &[Fetched], which: impl Fn(Consents) -> bool) -> Vec<String> {
+    fetched
+        .iter()
+        .filter(|f| which(f.consents))
+        .map(|f| f.pick.name.clone())
+        .collect()
 }
 
 /// The lock entry, as 0.5's engine wrote it (`Entry::other` keys). Only an

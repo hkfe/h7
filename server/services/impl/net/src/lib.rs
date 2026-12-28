@@ -1,16 +1,20 @@
 //! The net service: HTTP to hosts the caller's grant names. The address
 //! rules are 0.5's (`server/h7-server/src/net.rs`).
 //!
-//! Every refusal happens before a socket opens. Redirects are returned,
-//! never followed, so every hop is a new call checked again. No proxy is
+//! Every refusal happens before a socket opens. A plugin's request
+//! follows redirects as on 0.5 (at most [`MAX_HOPS`]); every hop passes the
+//! same host and address checks before anything is sent to it, and a hop
+//! to another origin drops `Authorization`, `Cookie` and every secret
+//! header. Any other caller gets a redirect back as the reply. No proxy is
 //! used: `HTTP(S)_PROXY` would connect to names this check never saw.
 //!
 //! A plugin's secret settings go out as `secret_headers` (0.5's Secret
 //! handles): the call names a key, and the value is read here from the
 //! `[plugins.<caller>]` table of `secrets.toml`, for the calling plugin
 //! only (its name comes from its address, never from the call). The
-//! plugin runtime has already checked the host against the setting's
-//! `hosts`. The value is never logged or returned; its header is marked
+//! plugin runtime has already checked the URL's host against the
+//! setting's `hosts`; a redirect keeps the header only within that
+//! origin. The value is never logged or returned; its header is marked
 //! sensitive.
 
 use std::future::Future;
@@ -28,8 +32,10 @@ use h7_services_host::{CallCtx, Hosted, bad_argument, internal};
 use reqwest::header::{HeaderName, HeaderValue};
 use zeroize::Zeroizing;
 
-/// The most body a reply carries, and the default for `max_bytes`.
-pub const MAX_BODY: u64 = 4 * 1024 * 1024;
+/// The body a reply carries when the call names no `max_bytes`, and the
+/// most it may name (0.5's limits: 8 MiB, at most 32 MiB).
+pub const DEFAULT_BODY: u64 = 8 << 20;
+pub const MAX_BODY: u64 = 32 << 20;
 
 /// `timeout_ms` when the call names none, and the most it may name.
 const DEFAULT_TIMEOUT_MS: u32 = 30_000;
@@ -39,6 +45,11 @@ const MAX_TIMEOUT_MS: u32 = 120_000;
 /// `MAX_TIMEOUT_MS` and at least 1 ms (0 would fail every call at once).
 fn timeout_of(asked: Option<u32>) -> u32 {
     asked.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, MAX_TIMEOUT_MS)
+}
+
+/// The body a call keeps: `max_bytes` or the default, at most `MAX_BODY`.
+fn body_limit(asked: Option<u64>) -> u64 {
+    asked.unwrap_or(DEFAULT_BODY).min(MAX_BODY)
 }
 
 /// Runs `fut` for at most `ms`; `None` when the time ran out.
@@ -334,6 +345,128 @@ fn header_name(raw: &str) -> Result<HeaderName, NetError> {
         .map_err(|_| refuse(format!("{raw:?} is not a header name")))
 }
 
+/// The most redirects a plugin's request follows (0.5's limit).
+pub const MAX_HOPS: usize = 5;
+
+/// Headers a redirect to another origin drops, with every secret header,
+/// as on 0.5 (`proxy-` headers are never sent at all).
+const CREDENTIALS: [&str; 2] = ["authorization", "cookie"];
+
+/// The statuses a plugin's request follows when they carry a `Location`.
+fn redirects(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// The checks on a URL before anything is sent to it, on the first hop
+/// and on every redirect: http(s), no user or password, and a host the
+/// grant allows by name (`net:<host>`) or under a `net:*.<domain>` tool (a
+/// plugin's wildcard hosts entry, as in 0.5). Returns the host and its
+/// `net:<host>` tool.
+fn gate(ctx: &CallCtx, url: &mut url::Url) -> Result<(String, String), NetError> {
+    let seen = shown(url.as_str());
+    let bad = || NetError::NetBadUrl { url: seen.clone() };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(bad());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(refuse(
+            "a URL cannot carry a user or password; use a header".into(),
+        ));
+    }
+    let host = host_of(url).ok_or_else(bad)?;
+    let tool = format!("net:{host}");
+    // A wildcard never names the host, so it never reaches a private
+    // address (`Net::reach`).
+    if !ctx.allows(&tool) && !ctx.grant().effective.tools.net_wildcard_covers(&host) {
+        return Err(NetError::NetHostNotAllowed { host });
+    }
+    Ok((host, tool))
+}
+
+/// What is left of a call's `ms` since `started`, in ms.
+fn left_ms(ms: u32, started: Instant) -> u64 {
+    u64::from(ms).saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The call ran out of time while talking to `url`.
+fn late(url: &url::Url, ms: u32) -> NetError {
+    NetError::NetFailed {
+        url: shown(url.as_str()),
+        why: format!("no answer in {ms} ms"),
+    }
+}
+
+/// A request to `url` that failed.
+fn failed(e: reqwest::Error, url: &url::Url, ms: u32) -> NetError {
+    if e.is_timeout() {
+        return late(url, ms);
+    }
+    NetError::NetFailed {
+        url: shown(url.as_str()),
+        why: why(&e.without_url()),
+    }
+}
+
+impl Net {
+    /// The client for one hop to `url` (which `gate` passed), after the
+    /// private-address rule: only a grant that names the host itself may
+    /// reach a loopback, private or metadata address.
+    async fn reach(
+        &self,
+        ctx: &CallCtx,
+        url: &url::Url,
+        host: &str,
+        tool: &str,
+        ms: u32,
+        started: Instant,
+    ) -> Result<&reqwest::Client, NetError> {
+        let private_ok = names(ctx, tool);
+        if !private_ok {
+            let ips: Vec<IpAddr> = match url.host() {
+                Some(url::Host::Ipv4(ip)) => vec![IpAddr::V4(ip)],
+                Some(url::Host::Ipv6(ip)) => vec![IpAddr::V6(ip)],
+                _ => {
+                    // Inside the call's time: a slow resolver must not
+                    // hold the call past `timeout_ms`.
+                    let port = url.port_or_known_default().unwrap_or(80);
+                    within(left_ms(ms, started), tokio::net::lookup_host((host, port)))
+                        .await
+                        .ok_or_else(|| late(url, ms))?
+                        .map(|a| a.map(|a| a.ip()).collect())
+                        .unwrap_or_default()
+                }
+            };
+            // A name with no public address at all gets a clear code
+            // here; `Pinned` drops any private address a name also has
+            // (and any a later lookup returns). A name that does not
+            // resolve fails in `Pinned` as `net_failed`.
+            if !ips.is_empty() && !ips.iter().copied().any(public) {
+                return Err(NetError::NetPrivateAddress {
+                    host: host.to_owned(),
+                });
+            }
+        }
+        let client = if private_ok {
+            &self.named
+        } else {
+            &self.public_only
+        };
+        client.as_ref().map_err(|e| {
+            NetError::Other(internal(format!(
+                "the HTTP client could not start: {}",
+                why(e)
+            )))
+        })
+    }
+}
+
+/// One header to send; `secret`: its value is a plugin's secret setting.
+struct Outgoing {
+    name: HeaderName,
+    value: HeaderValue,
+    secret: bool,
+}
+
 impl NetService<CallCtx> for Net {
     fn request<'a>(
         &'a self,
@@ -341,26 +474,10 @@ impl NetService<CallCtx> for Net {
         req: n::RequestRequest,
     ) -> rt::BoxFuture<'a, Result<n::RequestReply, NetError>> {
         Box::pin(async move {
-            let bad = || NetError::NetBadUrl {
+            let mut url = url::Url::parse(&req.url).map_err(|_| NetError::NetBadUrl {
                 url: shown(&req.url),
-            };
-            let mut url = url::Url::parse(&req.url).map_err(|_| bad())?;
-            if !matches!(url.scheme(), "http" | "https") {
-                return Err(bad());
-            }
-            if !url.username().is_empty() || url.password().is_some() {
-                return Err(refuse(
-                    "a URL cannot carry a user or password; use a header".into(),
-                ));
-            }
-            let host = host_of(&mut url).ok_or_else(bad)?;
-            let tool = format!("net:{host}");
-            // By name, or under a `net:*.<domain>` tool (a plugin's
-            // wildcard hosts entry, as in 0.5); a wildcard never names the
-            // host, so it never reaches a private address (below).
-            if !ctx.allows(&tool) && !ctx.grant().effective.tools.net_wildcard_covers(&host) {
-                return Err(NetError::NetHostNotAllowed { host });
-            }
+            })?;
+            let (mut host, mut tool) = gate(ctx, &mut url)?;
 
             let upper = req.method.to_ascii_uppercase();
             if !METHODS.contains(&upper.as_str()) {
@@ -369,10 +486,10 @@ impl NetService<CallCtx> for Net {
                     req.method
                 )));
             }
-            let method = reqwest::Method::from_bytes(upper.as_bytes())
+            let mut method = reqwest::Method::from_bytes(upper.as_bytes())
                 .map_err(|_| refuse(format!("{} is not an HTTP method", req.method)))?;
 
-            let mut headers = Vec::with_capacity(req.headers.len());
+            let mut headers = Vec::with_capacity(req.headers.len() + req.secret_headers.len());
             let mut agent = format!("h7/{}", env!("CARGO_PKG_VERSION"));
             if let Some(plugin) = ctx.plugin_name() {
                 agent.push_str(" plugin/");
@@ -393,7 +510,11 @@ impl NetService<CallCtx> for Net {
                         agent.push_str(own);
                     }
                 } else {
-                    headers.push((name, value));
+                    headers.push(Outgoing {
+                        name,
+                        value,
+                        secret: false,
+                    });
                 }
             }
             for h in &req.secret_headers {
@@ -402,7 +523,12 @@ impl NetService<CallCtx> for Net {
                 {
                     return Err(refuse("a secret cannot be the User-Agent header".into()));
                 }
-                headers.push(self.secret_header(ctx, h).await?);
+                let (name, value) = self.secret_header(ctx, h).await?;
+                headers.push(Outgoing {
+                    name,
+                    value,
+                    secret: true,
+                });
             }
             let agent = HeaderValue::from_str(&agent).map_err(|_| {
                 refuse("the User-Agent header has a character a header cannot carry".into())
@@ -410,78 +536,66 @@ impl NetService<CallCtx> for Net {
 
             let ms = timeout_of(req.timeout_ms);
             let started = Instant::now();
-            let late = || NetError::NetFailed {
-                url: shown(&req.url),
-                why: format!("no answer in {ms} ms"),
-            };
-
-            // The private-address rule: only a grant that names the host
-            // itself may reach a loopback, private or metadata address.
-            let private_ok = names(ctx, &tool);
-            if !private_ok {
-                let ips: Vec<IpAddr> = match url.host() {
-                    Some(url::Host::Ipv4(ip)) => vec![IpAddr::V4(ip)],
-                    Some(url::Host::Ipv6(ip)) => vec![IpAddr::V6(ip)],
-                    _ => {
-                        // Inside the call's time: a slow resolver must not
-                        // hold the call past `timeout_ms`.
-                        let port = url.port_or_known_default().unwrap_or(80);
-                        within(
-                            u64::from(ms),
-                            tokio::net::lookup_host((host.as_str(), port)),
-                        )
-                        .await
-                        .ok_or_else(late)?
-                        .map(|a| a.map(|a| a.ip()).collect())
-                        .unwrap_or_default()
-                    }
-                };
-                // A name with no public address at all gets a clear code
-                // here; `Pinned` drops any private address a name also has
-                // (and any a later lookup returns). A name that does not
-                // resolve fails in `Pinned` as `net_failed`.
-                if !ips.is_empty() && !ips.iter().copied().any(public) {
-                    return Err(NetError::NetPrivateAddress { host });
+            // A plugin's request follows redirects as on 0.5; any other
+            // caller gets the 3xx back. Every hop passes `gate` and
+            // `reach` again before anything is sent to it.
+            let follow = ctx.plugin_name().is_some();
+            let mut body = req.body;
+            let mut hop = 0;
+            let mut resp = loop {
+                let client = self.reach(ctx, &url, &host, &tool, ms, started).await?;
+                // What the lookups and earlier hops used is gone from the
+                // request's time.
+                let left = left_ms(ms, started);
+                if left == 0 {
+                    return Err(late(&url, ms));
                 }
-            }
-
-            let client = if private_ok {
-                &self.named
-            } else {
-                &self.public_only
-            };
-            let client = client.as_ref().map_err(|e| {
-                NetError::Other(internal(format!(
-                    "the HTTP client could not start: {}",
-                    why(e)
-                )))
-            })?;
-            // What the lookup above used is gone from the request's time.
-            let left = u64::from(ms)
-                .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
-                .max(1);
-            let failed = |e: reqwest::Error| {
-                let reason = if e.is_timeout() {
-                    format!("no answer in {ms} ms")
-                } else {
-                    why(&e.without_url())
-                };
-                NetError::NetFailed {
-                    url: shown(&req.url),
-                    why: reason,
+                let mut builder = client
+                    .request(method.clone(), url.clone())
+                    .timeout(Duration::from_millis(left))
+                    .header(reqwest::header::USER_AGENT, agent.clone());
+                for h in &headers {
+                    builder = builder.header(h.name.clone(), h.value.clone());
                 }
+                if let Some(body) = body.clone() {
+                    builder = builder.body(body);
+                }
+                let resp = builder.send().await.map_err(|e| failed(e, &url, ms))?;
+                let status = resp.status().as_u16();
+                let location = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let (true, true, Some(location)) = (follow, redirects(status), location) else {
+                    break resp;
+                };
+                if hop == MAX_HOPS {
+                    return Err(NetError::NetFailed {
+                        url: shown(url.as_str()),
+                        why: format!("more than {MAX_HOPS} redirects"),
+                    });
+                }
+                let mut next = url.join(&location).map_err(|_| NetError::NetFailed {
+                    url: shown(url.as_str()),
+                    why: "a redirect to something that is not a URL".into(),
+                })?;
+                (host, tool) = gate(ctx, &mut next)?;
+                if next.origin() != url.origin() {
+                    // Another origin: no credentials and no secret, as on
+                    // 0.5, whatever hosts the secret's setting lists.
+                    headers.retain(|h| !h.secret && !CREDENTIALS.contains(&h.name.as_str()));
+                }
+                let to_get = (status == 303 && method != reqwest::Method::HEAD)
+                    || (matches!(status, 301 | 302) && method == reqwest::Method::POST);
+                if to_get {
+                    method = reqwest::Method::GET;
+                    body = None;
+                    headers.retain(|h| h.name != reqwest::header::CONTENT_TYPE);
+                }
+                url = next;
+                hop += 1;
             };
-            let mut builder = client
-                .request(method, url)
-                .timeout(Duration::from_millis(left))
-                .header(reqwest::header::USER_AGENT, agent);
-            for (name, value) in headers {
-                builder = builder.header(name, value);
-            }
-            if let Some(body) = req.body.clone() {
-                builder = builder.body(body);
-            }
-            let mut resp = builder.send().await.map_err(failed)?;
 
             let status = u32::from(resp.status().as_u16());
             let headers = resp
@@ -492,11 +606,10 @@ impl NetService<CallCtx> for Net {
                     value: String::from_utf8_lossy(v.as_bytes()).into_owned(),
                 })
                 .collect();
-            let max = usize::try_from(req.max_bytes.unwrap_or(MAX_BODY).min(MAX_BODY))
-                .unwrap_or(usize::MAX);
+            let max = usize::try_from(body_limit(req.max_bytes)).unwrap_or(usize::MAX);
             let mut body = Vec::new();
             let mut truncated = false;
-            while let Some(chunk) = resp.chunk().await.map_err(failed)? {
+            while let Some(chunk) = resp.chunk().await.map_err(|e| failed(e, &url, ms))? {
                 let room = max.saturating_sub(body.len());
                 if chunk.len() > room {
                     body.extend_from_slice(&chunk[..room]);
@@ -510,6 +623,7 @@ impl NetService<CallCtx> for Net {
                 headers,
                 body,
                 truncated,
+                url: Some(url.to_string()),
             })
         })
     }
@@ -537,7 +651,7 @@ impl Hosted for Net {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{MAX_TIMEOUT_MS, host_of, shown, timeout_of, within};
+    use super::{MAX_BODY, MAX_TIMEOUT_MS, body_limit, host_of, shown, timeout_of, within};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -546,6 +660,15 @@ mod tests {
         assert_eq!(timeout_of(Some(0)), 1);
         assert_eq!(timeout_of(Some(300)), 300);
         assert_eq!(timeout_of(Some(u32::MAX)), MAX_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn body_limits_are_0_5_s() {
+        assert_eq!(body_limit(None), 8 << 20);
+        assert_eq!(body_limit(Some(2)), 2);
+        assert_eq!(body_limit(Some(20 << 20)), 20 << 20);
+        assert_eq!(body_limit(Some(u64::MAX)), MAX_BODY);
+        assert_eq!(MAX_BODY, 32 << 20);
     }
 
     #[tokio::test]

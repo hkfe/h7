@@ -6,7 +6,25 @@ import { H7Error } from "@h7/client"
 
 import { DEBUG_TOOLS } from "../src/connection/sdk/identity"
 import { writeHome06 } from "./sdk_fakes"
-import { type DebugLink, type DebugRecord, fromWire, globRe, linkDebug, matches, parseDebug, redact, runDebug, Sink } from "../src/debug"
+import {
+  clientKind,
+  clientsTable,
+  type DebugLink,
+  type DebugRecord,
+  fromWire,
+  globRe,
+  line,
+  linkDebug,
+  matches,
+  parseDebug,
+  redact,
+  runDebug,
+  Sink,
+  type ServerState,
+  stateText,
+  type TapAsk,
+  tapAsk,
+} from "../src/debug"
 
 const temp = () => mkdtempSync(join(tmpdir(), "h7-tui-debug-"))
 const WINDOW = "h7://you/laptop/client/tui-1"
@@ -32,6 +50,58 @@ test("the filters read groups, lists and globs", () => {
   expect(globRe("*threads.*").test("event threads.created")).toBe(true)
 })
 
+test("--session, --conn and --client-kind pick a thread, a link and a kind of client", () => {
+  const o = filterOf(["--session", "3", "--conn", "2,5", "--client-kind", "TUI"])
+  const sent: DebugRecord = { ...rec("in", "call send"), link: 2, thread: "h7://you/laptop/thread/3" }
+  expect(matches(o.filter, sent)).toBe(true)
+  expect(matches(o.filter, { ...sent, thread: "h7://you/laptop/thread/33" })).toBe(false)
+  expect(matches(o.filter, { ...sent, link: 4 })).toBe(false)
+  expect(matches(o.filter, { ...sent, client: "h7://you/laptop/client/tui-1-debug" })).toBe(false)
+  expect(matches(filterOf(["--session", "h7://you/laptop/thread/3"]).filter, sent)).toBe(true)
+  // A record about no link or thread is not one of them.
+  expect(matches(o.filter, rec("log", "INFO", "x", ""))).toBe(false)
+  // Lost records always pass: the reader must know it missed some.
+  expect(matches(o.filter, rec("lost", "", "3", ""))).toBe(true)
+  expect(() => parseDebug(["--conn", "x"])).toThrow()
+})
+
+test("a client's kind is its name without its number, or what the address is", () => {
+  expect(clientKind("h7://you/laptop/client/tui-1")).toBe("tui")
+  expect(clientKind("h7://you/laptop/client/tui-1-debug")).toBe("debug")
+  expect(clientKind("h7://you/laptop/client/tui-2-cli")).toBe("cli")
+  expect(clientKind("h7://you/laptop/client/desktop-1")).toBe("desktop")
+  expect(clientKind("h7://you/laptop/plugin/motion")).toBe("plugin")
+  expect(clientKind("h7://you/desk")).toBe("node")
+  expect(clientKind("")).toBe("")
+})
+
+test("backend lines show only when named, and claude names them as in 0.5", () => {
+  const out = rec("backend_out", "claude 42", '{"type":"result"}', "")
+  expect(matches(filterOf([]).filter, out)).toBe(false)
+  expect(matches(filterOf(["--kind", "backend"]).filter, out)).toBe(true)
+  expect([...filterOf(["--kind", "claude"]).filter.kinds].sort()).toEqual(["backend_err", "backend_in", "backend_out"])
+  expect([...filterOf(["--kind", "claude_out"]).filter.kinds]).toEqual(["backend_out"])
+  expect(matches(filterOf([]).filter, rec("plugin", "motion event", { us: 1 }, "h7://you/laptop/plugin/motion"))).toBe(true)
+})
+
+test("a live tap asks for the log, its own link and the opt-in kinds only as named", () => {
+  const ask = (argv: string[]) => tapAsk(filterOf(argv).filter)
+  expect(ask([])).toEqual({ logs: true, includeSelf: false, kinds: [] })
+  expect(ask(["--kind", "in", "--self"])).toEqual({ logs: false, includeSelf: true, kinds: [] })
+  expect(ask(["--kind", "claude_in,plugin,log"])).toEqual({ logs: true, includeSelf: false, kinds: ["backend", "plugin"] })
+  expect(() => parseDebug(["view", "f", "--self"])).toThrow()
+})
+
+test("a plugin entry and a backend line read as one line each; --redact drops the line", () => {
+  const plugin: DebugRecord = { at: 0, kind: "plugin", client: "h7://you/laptop/plugin/git", name: "git event", body: { us: 3100, outcome: "error", fault: "boom" } }
+  expect(line(plugin)).toBe("00:00:00.000  plugin  git  git event  3.1 ms error: boom")
+  const sent: DebugRecord = { ...rec("backend_in", "claude 42", '{"type":"user","text":"my secret plan"}', ""), at: 0 }
+  expect(line(sent)).toContain("claude 42  {\"type\":\"user\"")
+  expect(JSON.stringify(redact(sent))).not.toContain("secret")
+  const linked: DebugRecord = { ...rec("in", "call threads.send", null), link: 7, thread: "h7://you/laptop/thread/3" }
+  expect(line(linked)).toBe("00:00:00.000  in      #7  tui-1  thread 3  call threads.send")
+})
+
 test("--grep matches the body in any case", () => {
   const o = filterOf(["--grep", "Hello"])
   expect(matches(o.filter, rec("in", "call x", { payload: { body: { text: "say hello" } } }))).toBe(true)
@@ -43,6 +113,8 @@ test("bad arguments are refused", () => {
     expect(() => parseDebug(argv)).toThrow()
   }
   expect(parseDebug(["clients", "--json"])).toEqual({ kind: "clients", json: true })
+  expect(parseDebug(["state"])).toEqual({ kind: "state", json: false })
+  expect(() => parseDebug(["state", "--kind", "in"])).toThrow()
   expect(parseDebug(["--help"])).toEqual({ kind: "help" })
 })
 
@@ -50,7 +122,10 @@ test("an envelope body comes back as JSON; a cut one stays text", () => {
   const r = fromWire({ at: 5n, kind: "in", client: WINDOW, name: "call commands.run", body: '{"kind":"call","payload":null}' })
   expect(r).toEqual({ at: 5, kind: "in", client: WINDOW, name: "call commands.run", body: { kind: "call", payload: null } })
   expect(fromWire({ at: 1n, kind: "out", client: WINDOW, name: "reply", body: "{cut" }).body).toBe("{cut")
-  expect(fromWire({ at: 1n, kind: "link", client: WINDOW, name: "", body: "" }).body).toBeNull()
+  expect(fromWire({ at: 1n, kind: "link", client: WINDOW, name: "", body: "", link: 3n })).toEqual({ at: 1, kind: "link", client: WINDOW, name: "", body: null, link: 3 })
+  const sent = fromWire({ at: 1n, kind: "in", client: WINDOW, name: "call x", body: "{}", link: 3n, thread: "h7://you/laptop/thread/3" })
+  expect([sent.link, sent.thread]).toEqual([3, "h7://you/laptop/thread/3"])
+  expect(fromWire({ at: 1n, kind: "plugin", client: "", name: "git event", body: '{"us":5}' }).body).toEqual({ us: 5 })
 })
 
 test("--redact keeps ids and the target, never what was said", () => {
@@ -116,7 +191,7 @@ test("it pairs its own client beside the window's and links as it", async () => 
   expect(DEBUG_TOOLS).toBe("gateway:attach,debug:tap")
 })
 
-test("a server that does not know its client yet is told to restart", async () => {
+test("a server that does not admit its client says what clients.toml must hold, not to restart", async () => {
   const linked = await linkDebug(homeWithNode(), {
     env: {},
     pair: async () => {},
@@ -124,13 +199,23 @@ test("a server that does not know its client yet is told to restart", async () =
       throw new H7Error("h7/wire_not_admitted", "not admitted")
     },
   })
-  expect(linked.link ? "" : linked.text).toContain("run h7 stop, open h7 again")
+  const text = linked.link ? "" : linked.text
+  expect(text).toContain("did not admit its client tui-1-debug")
+  expect(text).toContain(DEBUG_TOOLS)
+  expect(text).not.toContain("h7 stop")
 })
 
-function fakeLink(records: DebugRecord[], closed = { n: 0 }): DebugLink {
+const STATE: ServerState = {
+  server: { version: "0.6.0", pid: 42, started: 0, home: "/h", node: "h7://you/laptop", tappers: ["h7://you/laptop/client/tui-1-debug"] },
+  clients: [{ address: WINDOW, kind: "client", version: 1, features: [], link: 3, since: 0 }],
+}
+
+function fakeLink(records: DebugRecord[], closed = { n: 0 }, asked: TapAsk[] = []): DebugLink {
   return {
-    clients: async () => [{ address: WINDOW, kind: "client", version: 1, features: [] }],
-    tap: async function* () {
+    clients: async () => STATE.clients,
+    state: async () => STATE,
+    tap: async function* (ask: TapAsk) {
+      asked.push(ask)
       yield* records
     },
     close: () => void closed.n++,
@@ -142,13 +227,15 @@ test("a live tap prints the records it is asked for and closes its link", async 
   const out = join(h, "t.jsonl")
   const printed: string[] = []
   const closed = { n: 0 }
-  const code = await runDebug(["--type", "call *", "--count", "1", "--out", out, "--json"], {
+  const asked: TapAsk[] = []
+  const code = await runDebug(["--type", "call *", "--count", "1", "--out", out, "--json", "--self"], {
     env: { H7_HOME: h },
     pair: async () => {},
-    connect: async () => fakeLink([rec("link"), rec("in", "call commands.run"), rec("in", "call threads.list")], closed),
+    connect: async () => fakeLink([rec("link"), rec("in", "call commands.run"), rec("in", "call threads.list")], closed, asked),
     print: (t) => printed.push(t),
   })
   expect(code).toBe(0)
+  expect(asked).toEqual([{ logs: true, includeSelf: true, kinds: [] }])
   expect(printed.map((p) => (JSON.parse(p) as DebugRecord).name)).toEqual(["call commands.run"])
   expect(readFileSync(out, "utf8")).toBe(`${printed[0]}\n`)
   expect(closed.n).toBeGreaterThan(0)
@@ -163,6 +250,23 @@ test("h7 debug clients lists the linked clients", async () => {
     print: (t) => printed.push(t),
   })
   expect(code).toBe(0)
-  expect(printed).toHaveLength(1)
-  expect(printed[0]).toContain(WINDOW)
+  expect(printed).toEqual(clientsTable(STATE.clients))
+  expect(printed[0]).toMatch(/^LINK +NAME +KIND +WIRE +SINCE +ADDRESS$/)
+  expect(printed[1]).toMatch(/^3 +tui-1 +tui +v1 +00:00:00\.000 +h7:\/\/you\/laptop\/client\/tui-1$/)
+})
+
+test("h7 debug state names the server, who taps and the links", async () => {
+  const printed: string[] = []
+  const code = await runDebug(["state"], {
+    env: { H7_HOME: homeWithNode() },
+    pair: async () => {},
+    connect: async () => fakeLink([]),
+    print: (t) => printed.push(t),
+  })
+  expect(code).toBe(0)
+  expect(printed).toEqual(stateText(STATE))
+  expect(printed.slice(0, 4)).toEqual(["h7-server 0.6.0  pid 42  up since 1970-01-01T00:00:00.000Z", "node h7://you/laptop", "home /h", "tapping now: tui-1-debug"])
+  const json: string[] = []
+  await runDebug(["state", "--json"], { env: { H7_HOME: homeWithNode() }, pair: async () => {}, connect: async () => fakeLink([]), print: (t) => json.push(t) })
+  expect(JSON.parse(json[0]!)).toEqual(STATE)
 })

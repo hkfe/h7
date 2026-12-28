@@ -12,8 +12,6 @@ import {
   type DecodedOption,
   isActionId,
   type MountView,
-  panelFormOptions,
-  type PanelView,
   type PickRequest,
   pickTargetFor,
   type SelectionLabels,
@@ -63,7 +61,7 @@ import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
 import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
-import { PanelBrowser, type PanelForm, type PanelStep } from "./panels"
+import { type BrowserStep, UiBrowser } from "./browser"
 import { type AccentPicks, type AccentStore, accentKey } from "./accent_store"
 import { IDLE_SCREEN_MS, MountFocus, SLOT_NAMES, stopsOf, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
 import { Picker, chatPicker } from "./picker"
@@ -313,10 +311,10 @@ export class App {
   picks: PromptPick[] = []
   /** The settings form (`ui.open_settings`), the whole window while open. */
   settings: SettingsForm | undefined
-  /** Which of the catalog's settings the form shows: a panel's form shows only its own (undefined: all). */
+  /** Which of the catalog's settings the form shows: a plugin form shows only its own (undefined: all). */
   private settingsScope: ((all: DecodedOption[]) => DecodedOption[]) | undefined
-  /** The plugins' panels (`ui.open_panels`), the whole window while open; the settings form opens over it. */
-  panelBrowser: PanelBrowser | undefined
+  /** The plugin UI list (`ui.open_panels`), the whole window while open; the settings form opens over it. */
+  uiBrowser: UiBrowser | undefined
   /** Plugin UI (spec 9.6): each screen mount's focus, by the mount's address. */
   private readonly mountFoci = new Map<string, MountFocus>()
   /** Screens shown at once (show now) that the person closed: they show again only once mounted anew. */
@@ -619,10 +617,6 @@ export class App {
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
-    server.onPanels?.(() => {
-      this.panelBrowser?.adopt(this.pluginPanels(), this.browserOthers())
-      this.changed()
-    })
     server.onMounts?.(() => this.mountsChanged())
     server.onLimits?.((waits) => {
       this.serverWaits = waits
@@ -747,7 +741,7 @@ export class App {
     if (this.pager) return "pager"
     if (this.settings) return "settings"
     if (this.idleScreen !== undefined) return "idle"
-    if (this.panelBrowser) return "panels"
+    if (this.uiBrowser) return "panels"
     const now = this.nowMount()
     if (now) return `ui:${now.address}`
     const screen = this.pluginViews.topScreen()
@@ -2600,8 +2594,8 @@ export class App {
     // The settings form is the whole window: a picker opened under it could not be seen.
     if (this.settings) return
     if (action === "ui.open_settings") this.openSettings()
-    else if (action === "ui.open_panels") this.panelBrowser = new PanelBrowser()
-    else if (this.panelBrowser) return
+    else if (action === "ui.open_panels") this.uiBrowser = new UiBrowser()
+    else if (this.uiBrowser) return
     else this.openOptionPicker(action)
     this.changed()
   }
@@ -2640,16 +2634,6 @@ export class App {
     this.settingsScope = undefined
   }
 
-  /** The plugins' panels (spec 9.6), as the server has them now. */
-  pluginPanels(): PanelView[] {
-    return this.server.panels?.() ?? []
-  }
-
-  /** A panel's form: the settings form over the catalog's settings of the panel's own plugin that the form names. */
-  formOptions(panel: PanelView, form: PanelForm): DecodedOption[] {
-    return panelFormOptions(panel, form, this.server.catalog?.settings() ?? [])
-  }
-
   // Plugin UI (spec 9.6).
 
   /** The plugins' UI mounts as the server has them now; with `slot`, only those. */
@@ -2675,13 +2659,13 @@ export class App {
     return uiFormOptions(mount, form, this.server.catalog?.settings() ?? [])
   }
 
-  /** The screen mount the panels browser shows, if it shows one. */
+  /** The screen mount the plugin UI list shows, if it shows one. */
   browserMount(): MountView | undefined {
-    const shown = this.panelBrowser?.shown
+    const shown = this.uiBrowser?.shown
     return shown === undefined ? undefined : this.uiMounts("screen").find((m) => m.address === shown)
   }
 
-  /** The browser's rows after the panels: listed screens, then the mounts in view that take keys, then palettes and words. */
+  /** The plugin UI list's rows: listed screens, then the mounts in view that take keys, then palettes and words. */
   browserEntries(): { address: string; title: string; right: string }[] {
     const screens = this.uiMounts("screen")
       .filter((m) => m.show === "listed")
@@ -2761,7 +2745,7 @@ export class App {
     for (const m of all) if (m.slot === "toast" && !this.toastsSeen.has(m.address)) this.toastsSeen.set(m.address, now)
     if (this.idleScreen !== undefined && !live.has(this.idleScreen)) this.idleScreen = undefined
     if (this.inlineMount !== undefined && !live.has(this.inlineMount)) this.inlineMount = undefined
-    this.panelBrowser?.adopt(this.pluginPanels(), this.browserOthers())
+    this.uiBrowser?.adopt(this.browserOthers())
     this.applyAccents()
     this.changed()
   }
@@ -2818,18 +2802,18 @@ export class App {
     }
   }
 
-  /** What a key in the panels did: close them, press a button (its outcome shows under the panel), or open a form. */
-  private panelStep(step: PanelStep) {
-    const browser = this.panelBrowser
+  /** What a key in the plugin UI list did: close it, or open or pick an entry. */
+  private browserStep(step: BrowserStep) {
+    const browser = this.uiBrowser
     if (!browser) return
-    if (step.kind === "close") this.panelBrowser = undefined
+    if (step.kind === "close") this.uiBrowser = undefined
     else if (step.kind === "entry") {
       const accent = this.pluginAccents().find((a) => a.address === step.address)
       const inline = this.inlineMounts().find((m) => m.address === step.address)
       if (accent) this.pickAccent(accent)
       else if (inline) {
         // The list closes; the keys go to the mount where it shows.
-        this.panelBrowser = undefined
+        this.uiBrowser = undefined
         this.inlineMount = inline.address
         this.mountFocus(inline.address).adopt(inline)
       } else {
@@ -2837,24 +2821,6 @@ export class App {
         const mount = this.browserMount()
         if (mount) this.mountFocus(mount.address).adopt(mount)
       }
-    }
-    else if (step.kind === "form") {
-      const { panel, form } = step
-      this.settingsScope = (all) => panelFormOptions(panel, form, all)
-      this.settings = new SettingsForm(this.formOptions(panel, form))
-    } else if (step.kind === "press") {
-      const press = this.server.pressPanelButton
-      if (!press) return
-      press
-        .call(this.server, step.panel, step.button)
-        .then((ran) => {
-          browser.note = ran ? undefined : { text: `${step.panel.pluginName} has no command ${step.button.command}`, error: true }
-          this.changed()
-        })
-        .catch((error: unknown) => {
-          browser.note = { text: error instanceof Error ? error.message : String(error), error: true }
-          this.changed()
-        })
     }
   }
 
@@ -2924,7 +2890,14 @@ export class App {
 
   /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`). */
   commandList(filter = ""): CatalogCommand[] {
-    return this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
+    const listed = this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
+    // The window's own commands come first, and a catalog row of the same name is left out: it would not run.
+    const own = this.server.localCommands?.() ?? []
+    if (own.length === 0) return listed
+    const q = filter.toLowerCase()
+    const mine = own.filter((c) => q === "" || c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q))
+    const names = new Set(own.map((c) => c.name))
+    return [...mine, ...listed.filter((c) => !names.has(c.name))]
   }
 
   /** The `/` menu entries for what is typed, if the menu is open. */
@@ -3274,13 +3247,13 @@ export class App {
       else this.settingsKey(key)
       return
     }
-    // The panels are the whole window too; ctrl+c closes them.
-    if (this.panelBrowser) {
-      const browser = this.panelBrowser
+    // The plugin UI list is the whole window too; ctrl+c closes it.
+    if (this.uiBrowser) {
+      const browser = this.uiBrowser
       const mount = this.browserMount()
-      if (ctrlC) this.panelBrowser = undefined
+      if (ctrlC) this.uiBrowser = undefined
       else if (mount) this.mountKey(mount, key, () => (browser.shown = undefined))
-      else this.panelStep(browser.key(key, this.pluginPanels(), this.browserOthers()))
+      else this.browserStep(browser.key(key, this.browserOthers()))
       return
     }
     // A plugin's screen shown at once (show now): the whole window until closed.

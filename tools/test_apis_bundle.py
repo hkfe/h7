@@ -1669,6 +1669,9 @@ class BundleTest(unittest.TestCase):
             "ModelMock", "ExecMock", "NetMock", "GitMock", "ChatMock", "ThemeMock", "BackendsMock", "HistoryMock",
             "PluginsMock", "AgentsMock",
             "PresenceMock", "FakeApprovalSpec", "H7TestHarness",
+            "H7TestError", "H7TestCall", "H7TestRefusal", "H7TestNotice", "H7TestPanel",
+            "H7TestMount", "H7TestAccent",
+            "H7TestOption",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")

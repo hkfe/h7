@@ -237,8 +237,13 @@ address; only a host named on its own does.
 Method = "POST", Headers = { Authorization = secret }, Body = { ... } })`,
 and `Net:Get(url, headers)` and `Net:Post(url, body, headers)` are back:
 these answer 0.5's `{ Status, Headers, Body, Url, Json }` with 0.5's error
-codes. The net service follows no redirect (a 3xx is a response) and
-cuts a body at 4 MiB, which fails such a request with `h7/net_too_large`.
+codes. A request follows up to 5 redirects, as on 0.5: every hop must be
+one of the plugin's hosts and passes the private-address rule again, and a
+hop to another origin drops `Authorization`, `Cookie` and every Secret
+header (a hop within the origin keeps them). `Url` is the URL that
+answered. A body
+over `MaxBytes` (default 8 MiB, at most 32 MiB, as on 0.5) fails such a
+request with `h7/net_too_large`.
 
 ### Errors
 
