@@ -87,8 +87,8 @@ impl Limiter {
 /// emptied), for `/plugin info` and the one-time notice.
 pub const SETUP_HELP: &str = "Discord shows nothing yet: H7 has no Discord app id. Create an app \
      at https://discord.com/developers/applications, then set its Application ID as \
-     client_id under [plugins.discord] in config.toml, the discord plugin's setting \
-     (docs/discord.md has the steps).";
+     client_id in plugins/discord/settings.toml in the H7 folder, the discord plugin's \
+     setting (docs/discord.md has the steps).";
 
 /// The app id to use: the plugin's, else [`DEFAULT_CLIENT_ID`].
 pub fn client_id(configured: Option<&str>) -> String {
