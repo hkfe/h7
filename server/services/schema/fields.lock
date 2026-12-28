@@ -3311,6 +3311,7 @@ input_json = 3
 request_id = 1
 tool = 2
 tool_use_id = 4
+view = 5
 
 [messages."h7.svc.thread.ApprovalNeededEvent".retired]
 
@@ -3319,6 +3320,7 @@ input_json = "string"
 request_id = "string"
 tool = "string"
 tool_use_id = "string?"
+view = "ToolView?"
 
 [messages."h7.svc.thread.ApproveReply".live]
 
@@ -3944,6 +3946,7 @@ title = "string"
 id = 1
 input_json = 3
 name = 2
+view = 4
 
 [messages."h7.svc.thread.ToolCallEvent".retired]
 
@@ -3951,6 +3954,7 @@ name = 2
 id = "string"
 input_json = "string"
 name = "string"
+view = "ToolView?"
 
 [messages."h7.svc.thread.ToolResultEvent".live]
 id = 1
@@ -3963,6 +3967,20 @@ output = 2
 id = "string"
 is_error = "bool"
 output = "string"
+
+[messages."h7.svc.thread.ToolView".live]
+kind = 1
+summary = 4
+target = 3
+verb = 2
+
+[messages."h7.svc.thread.ToolView".retired]
+
+[messages."h7.svc.thread.ToolView".types]
+kind = "ToolKind"
+summary = "string"
+target = "string"
+verb = "string"
 
 [messages."h7.svc.thread.TurnEndedEvent".live]
 context_tokens = 3
@@ -5106,6 +5124,19 @@ info = 1
 warn = 2
 
 [enums."h7.svc.thread.Level".retired]
+
+[enums."h7.svc.thread.ToolKind".live]
+agent = 6
+create = 4
+edit = 3
+look = 2
+mcp = 8
+other = 9
+plan = 7
+run = 1
+web = 5
+
+[enums."h7.svc.thread.ToolKind".retired]
 
 [enums."h7.svc.thread.TurnStatus".live]
 completed = 1
