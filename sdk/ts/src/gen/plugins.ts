@@ -49,7 +49,7 @@ export class PluginsClient {
     return fromBinary(pb.LogReplySchema, reply);
   }
 
-  /** Takes back an installed plugin's leave to change files in your workspaces (given at install) and restarts it: it reads them only. Installing it again asks again. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_unknown, h7/plugin_install. */
+  /** Takes back what an installed plugin was let do at install (change files in your workspaces, run commands, fetch from git remotes and add worktrees) and restarts it: it reads your workspaces only. Installing it again asks again. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_unknown, h7/plugin_install. */
   async readOnly(request: MessageInitShape<typeof pb.ReadOnlyRequestSchema>): Promise<pb.ReadOnlyReply> {
     const reply = await this.transport.call(SERVICE, "read_only", toBinary(pb.ReadOnlyRequestSchema, create(pb.ReadOnlyRequestSchema, request)));
     return fromBinary(pb.ReadOnlyReplySchema, reply);
