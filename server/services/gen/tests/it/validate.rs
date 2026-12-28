@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod common;
+use crate::common;
 
 use h7_services_gen::types::parse_type;
 use h7_services_gen::validate::{is_pascal, is_snake, placeholders, validate};

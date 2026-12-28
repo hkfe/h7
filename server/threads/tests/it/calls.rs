@@ -3,7 +3,7 @@
 //! The thread service's calls a thread serves over the wire: rename, pin
 //! and fork (thread.toml).
 
-mod support;
+use crate::support;
 
 use h7_kernel::{Address, Body};
 use h7_services_api::pb;

@@ -35,7 +35,7 @@ use proptest::test_runner::Config;
 // The checks the cargo-fuzz targets run, so the PR gate builds them and
 // runs them at a low case count.
 #[allow(dead_code)]
-#[path = "../fuzz/checks.rs"]
+#[path = "../../fuzz/checks.rs"]
 mod checks;
 
 use checks::{OTHER, SAMPLE, SAMPLE_LOCK, SHARED, lock_invariants, schema_files};

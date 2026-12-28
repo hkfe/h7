@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod common;
+use crate::common;
 
 use h7_services_gen::emit::rust_luau;
 use h7_services_gen::fmt::format_rust;

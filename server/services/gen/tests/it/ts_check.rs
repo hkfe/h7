@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod common;
+use crate::common;
 
 /// The protobuf-es and tsc check (`tests/ts/check.sh`): the emitted TS
 /// clients type-check against protobuf-es output from the emitted .proto

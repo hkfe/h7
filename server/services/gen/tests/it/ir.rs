@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod common;
+use crate::common;
 
 use h7_services_gen::ir::{self, Origin};
 use h7_services_gen::load;

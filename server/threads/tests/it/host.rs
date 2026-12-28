@@ -339,7 +339,7 @@ fn helper_prints_version() {
 }
 
 const HELPER_ARGS: &str =
-    "[\"--exact\", \"helper_prints_version\", \"--nocapture\", \"--include-ignored\"]";
+    "[\"--exact\", \"host::helper_prints_version\", \"--nocapture\", \"--include-ignored\"]";
 
 /// A CLI factory whose installed program is `program` (missing unless a
 /// start names this test binary) and whose version check runs the helper.

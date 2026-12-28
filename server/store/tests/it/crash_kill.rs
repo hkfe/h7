@@ -435,7 +435,7 @@ impl Harness {
         let child = Command::new(exe)
             .args([
                 "--exact",
-                "child_writer",
+                "crash_kill::child_writer",
                 "--nocapture",
                 "--test-threads=1",
                 "--ignored",
