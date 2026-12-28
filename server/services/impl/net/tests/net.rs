@@ -594,7 +594,11 @@ async fn a_plugin_follows_a_redirect_within_the_origin_with_its_headers() {
     .unwrap();
     assert_eq!(
         (r.status, r.body.as_slice(), r.url),
-        (200, &b"there"[..], format!("http://127.0.0.1:{port}/b?q=1"))
+        (
+            200,
+            &b"there"[..],
+            Some(format!("http://127.0.0.1:{port}/b?q=1"))
+        )
     );
     let _first = seen.recv().await.unwrap();
     let asked = seen.recv().await.unwrap().to_ascii_lowercase();
@@ -624,7 +628,7 @@ async fn a_redirect_to_another_origin_drops_credentials_and_secrets() {
     let mut req = plugin_post(format!("http://127.0.0.1:{first}/a"));
     req.headers.push(header("Authorization", "Basic plain"));
     let r = plugin_call(&net, &ctx, req).await.unwrap();
-    assert_eq!((r.status, r.url), (200, to));
+    assert_eq!((r.status, r.url), (200, Some(to)));
     let asked_first = at_first.recv().await.unwrap().to_ascii_lowercase();
     assert!(
         asked_first.contains("x-token: bearer fake-w-token"),

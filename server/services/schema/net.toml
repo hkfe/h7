@@ -21,7 +21,7 @@ fields = { name = { n = 1, type = "string" }, key = { n = 2, type = "string" }, 
 
 [calls.request]
 doc = "Sends one HTTP request; a plugin's follows up to 5 redirects, each hop checked like the first. The body is cut at max_bytes (default 8 MiB, at most 32 MiB)."
-returns = { status = { n = 1, type = "u32" }, headers = { n = 2, type = "list<Header>" }, body = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" }, url = { n = 5, type = "string", doc = "The URL that answered, after redirects." } }
+returns = { status = { n = 1, type = "u32" }, headers = { n = 2, type = "list<Header>" }, body = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" }, url = { n = 5, type = "string?", doc = "The URL that answered, after redirects." } }
 requires = { tool = "net:request" }
 errors = ["h7/net_host_not_allowed", "h7/net_private_address", "h7/net_bad_url", "h7/net_failed"]
 

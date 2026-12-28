@@ -623,7 +623,7 @@ impl NetService<CallCtx> for Net {
                 headers,
                 body,
                 truncated,
-                url: url.to_string(),
+                url: Some(url.to_string()),
             })
         })
     }
