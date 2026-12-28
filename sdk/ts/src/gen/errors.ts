@@ -13,6 +13,7 @@ export const ERRORS = {
   "h7/catalog_unknown_option": { message: "no option {id}", next: "pick one the client lists" },
   "h7/command_failed": { message: "{what} did not answer", next: "try again; /log shows what the server wrote" },
   "h7/command_log_unreadable": { message: "cannot read {path}", next: "check that H7 can read its home folder, then run /log again" },
+  "h7/command_threads_busy": { message: "the server keeps running: {threads}", next: "wait until those threads are done, or stop the server now with h7 stop" },
   "h7/command_unknown": { message: "/{name} is not a built-in command", next: "type /help to see the commands" },
   "h7/command_usage": { message: "usage: {usage}", next: "fix the command and run it again; /help shows every command" },
   "h7/config_bad_settings": { message: "those settings are not valid: {why}", next: "send a TOML table for a plugin name of a-z, 0-9 and -" },

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use h7_services_api::commands::CommandsService;
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::commands::{
-    ListReply, ListRequest, LogReply, LogRequest, RunReply, RunRequest,
+    ListReply, ListRequest, LogReply, LogRequest, RunReply, RunRequest, StopReply, StopRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
 
@@ -54,6 +54,17 @@ impl Caller for NoCaller {
     }
 }
 
+/// The server the commands run in, as the `stop` call reaches it.
+pub trait Stopper: Send + Sync {
+    /// The threads that run a turn or wait for an answer, one line each
+    /// (a title, and what it does). Empty when every one is idle.
+    fn busy(&self) -> Vec<String>;
+
+    /// Asks the server to stop. It must not stop before this call returns,
+    /// so the reply can still go out.
+    fn stop(&self);
+}
+
 /// The commands service.
 pub struct Commands {
     about: About,
@@ -61,15 +72,19 @@ pub struct Commands {
     /// Who offers the commands that are not built in; none: no plugin
     /// command runs.
     plugins: Option<Arc<dyn PluginCommands>>,
+    stopper: Option<Arc<dyn Stopper>>,
 }
 
 impl Commands {
     /// `log_dir` holds `server.log` (Plan 11a's `RotatingLog`), for /log.
+    /// It has no [`Stopper`] until [`Commands::with_stopper`]: `stop` then
+    /// fails `h7/command_failed`.
     pub fn new(about: About, log_dir: PathBuf) -> Commands {
         Commands {
             about,
             log_dir,
             plugins: None,
+            stopper: None,
         }
     }
 
@@ -77,6 +92,31 @@ impl Commands {
     pub fn with_plugins(mut self, plugins: Arc<dyn PluginCommands>) -> Commands {
         self.plugins = Some(plugins);
         self
+    }
+
+    /// What `stop` stops.
+    pub fn with_stopper(mut self, stopper: Arc<dyn Stopper>) -> Commands {
+        self.stopper = Some(stopper);
+        self
+    }
+
+    /// `stop`: with `if_idle`, only when no thread is busy.
+    pub fn stop_server(&self, req: &StopRequest) -> Result<StopReply, CommandsError> {
+        let Some(stopper) = &self.stopper else {
+            return Err(CommandsError::CommandFailed {
+                what: "the server's stop".to_string(),
+            });
+        };
+        if req.if_idle {
+            let busy = stopper.busy();
+            if !busy.is_empty() {
+                return Err(CommandsError::CommandThreadsBusy {
+                    threads: busy.join("\n"),
+                });
+            }
+        }
+        stopper.stop();
+        Ok(StopReply {})
     }
 
     pub fn about(&self) -> &About {
@@ -160,5 +200,14 @@ impl<C: Caller + ?Sized> CommandsService<C> for Commands {
             let q = crate::log::query(&req)?;
             crate::log::read(&self.log_dir, &q).map(|text| LogReply { text })
         })
+    }
+
+    /// Stops the server; the Warden has already checked `server:stop`.
+    fn stop<'a>(
+        &'a self,
+        _ctx: &'a C,
+        req: StopRequest,
+    ) -> BoxFuture<'a, Result<StopReply, CommandsError>> {
+        Box::pin(async move { self.stop_server(&req) })
     }
 }

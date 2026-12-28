@@ -45,10 +45,10 @@ requires = { tool = "history:read", isolation = "I0" }
 errors = ["h7/history_unknown_backend", "h7/history_failed"]
 
 [calls.usage]
-doc = "Tokens by day and model since since_ms, from the CLI's own files."
+doc = "Tokens by day and model since since_ms, from the CLI's own files: counts only, no chat text, so it has its own tool (0.5's usage scope)."
 args = { backend = { n = 1, type = "string?" }, since_ms = { n = 2, type = "time?" } }
 returns = { rows = { n = 1, type = "list<UsageRow>" } }
-requires = { tool = "history:read" }
+requires = { tool = "history:usage" }
 errors = ["h7/history_unknown_backend", "h7/history_failed"]
 
 [errors.history_unknown_backend]

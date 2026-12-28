@@ -2,8 +2,8 @@
 [service]
 name = "Commands"
 key = "commands"
-version = "1.1.0"
-doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log. They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`."
+version = "1.2.0"
+doc = "H7's built-in commands (spec 12): /help /quit /version /plugin /log, and `stop` (h7 stop). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` `server:stop`."
 
 [enums.Action]
 doc = "What the client does after it shows the text."
@@ -36,6 +36,13 @@ returns = { text = { n = 1, type = "string" } }
 requires = { tool = "logs:read" }
 errors = ["h7/command_usage", "h7/command_log_unreadable"]
 
+[calls.stop]
+doc = "Stops the server (h7 stop): it replies, then stops as on Ctrl-C. With if_idle it stops only when no thread runs a turn or waits for an answer, else it fails h7/command_threads_busy and keeps running (h7 stop --when-idle asks again until it stops). Needs `server:stop`, which `*` does not cover: the local owner's window has it, a paired device only when the owner names it."
+args = { if_idle = { n = 1, type = "bool" } }
+returns = {}
+requires = { tool = "server:stop" }
+errors = ["h7/command_threads_busy", "h7/command_failed"]
+
 [errors.command_unknown]
 doc = "The line names no built-in command and no plugin command."
 message = "/{name} is not a built-in command"
@@ -59,3 +66,9 @@ doc = "A command reached a service that did not answer."
 message = "{what} did not answer"
 next = "try again; /log shows what the server wrote"
 fields = { what = { n = 1, type = "string" } }
+
+[errors.command_threads_busy]
+doc = "h7 stop --when-idle: a thread still runs a turn or waits for an answer, so the server keeps running."
+message = "the server keeps running: {threads}"
+next = "wait until those threads are done, or stop the server now with h7 stop"
+fields = { threads = { n = 1, type = "string", doc = "The busy threads, one per line: a title (or folder) and what it does." } }

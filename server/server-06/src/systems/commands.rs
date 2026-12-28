@@ -1,6 +1,7 @@
 //! The built-in commands (spec 12) as a system: the commands actor at
-//! `<node>/svc/commands` and its classifier. A name that is not built in
-//! but that the catalog lists for a plugin runs as that plugin's command.
+//! `<node>/svc/commands` and its classifier. Its `stop` call flips the
+//! server's [`StopSwitch`] (`h7 stop`). A name that is not built in but
+//! that the catalog lists for a plugin runs as that plugin's command.
 
 use std::sync::{Arc, Weak};
 
@@ -16,32 +17,35 @@ use super::{Route, SchemaClassify, System, SystemCtx};
 use crate::boot::Booted;
 use crate::error::ServerError;
 use crate::node::Core;
+use crate::stop::{ServerStopper, StopSwitch};
 
 /// `svc/commands`: `Tool { name: <the schema's requires.tool> }`.
 pub const COMMANDS_CLASSIFY: SchemaClassify = SchemaClassify::new(&[Route::Svc("commands")]);
 
 pub struct CommandsSystem {
-    svc: Arc<Commands>,
+    about: About,
+    log_dir: std::path::PathBuf,
+    switch: StopSwitch,
+    /// Who offers the commands that are not built in.
+    plugins: Option<Arc<dyn PluginCommands>>,
 }
 
 impl CommandsSystem {
     pub fn new(booted: &Booted) -> CommandsSystem {
         CommandsSystem {
-            svc: Arc::new(Self::commands(booted)),
+            about: About::of_this_build(env!("CARGO_PKG_VERSION")),
+            log_dir: booted.log_dir.clone(),
+            switch: booted.stop.clone(),
+            plugins: None,
         }
     }
 
     /// Also runs the plugin commands the catalog of `services` lists.
     pub fn with_catalog(booted: &Booted, services: &Arc<ServicesSystem>) -> CommandsSystem {
-        let plugins = Arc::new(CatalogCommands(Arc::downgrade(services)));
         CommandsSystem {
-            svc: Arc::new(Self::commands(booted).with_plugins(plugins)),
+            plugins: Some(Arc::new(CatalogCommands(Arc::downgrade(services)))),
+            ..CommandsSystem::new(booted)
         }
-    }
-
-    fn commands(booted: &Booted) -> Commands {
-        let about = About::of_this_build(env!("CARGO_PKG_VERSION"));
-        Commands::new(about, booted.log_dir.clone())
     }
 }
 
@@ -79,9 +83,18 @@ impl System for CommandsSystem {
         Box::pin(async move {
             let addr =
                 address(&ctx.core.node).map_err(|e| ServerError::start("the commands actor", e))?;
+            // The stopper reads busy threads from the state tree, so it is
+            // made here, where the replicator is.
+            let stopper =
+                ServerStopper::new(self.switch.clone(), ctx.replicator.clone(), &ctx.core.node);
+            let mut svc = Commands::new(self.about.clone(), self.log_dir.clone())
+                .with_stopper(Arc::new(stopper));
+            if let Some(plugins) = &self.plugins {
+                svc = svc.with_plugins(plugins.clone());
+            }
             ctx.kernel.register(
                 AddrPattern::exact(&addr),
-                Arc::new(CommandsFactory::new(self.svc.clone())),
+                Arc::new(CommandsFactory::new(Arc::new(svc))),
             );
             Ok(())
         })

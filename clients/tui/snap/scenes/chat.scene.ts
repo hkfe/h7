@@ -1,15 +1,14 @@
 // A chat after one turn: tools, an edit and the answer.
-import { type Scene, statusShows } from "../scene"
+import type { Scene } from "../scene"
+import { FIRST_STEP, REST, THREAD } from "../world"
 
 export default {
   name: "chat",
   size: [100, 30],
-  world: "acme",
   async play(s) {
-    await s.until(() => s.app.recent.length === 4, "the recent chats")
-    await s.send("Tokens that expire at exactly `exp` are still accepted. Fix it.")
-    // The title comes from a call of its own, after the turn.
-    await s.until(() => s.app.title() === "Fake answer", "the chat's title")
-    await statusShows(s, "opus 5.5", "$0.38")
+    s.set(THREAD, "Thread", "title", "Fix the token expiry check")
+    s.say(...FIRST_STEP, ...REST)
+    await s.until(() => s.app.title() === "Fix the token expiry check", "the chat's title")
+    await s.until(() => JSON.stringify(s.app.transcript.items).includes("All 14 auth tests pass"), "the answer")
   },
 } satisfies Scene
