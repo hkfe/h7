@@ -130,7 +130,7 @@ Every component takes `Key`, `Visible` and `Fallback`. `Fallback` is the text a 
 
 `Text` and `Badge` take a `Motion` preset: `spin` (a spinner before the words, for work in progress), `twinkle` (a glinting star before them), `pulse` (the colour breathes towards the accent) or `sweep` (a light crosses the words). The client runs it on its own clock, and shows the still frame when the person turned motion down. You never send frames or speeds.
 
-```luau
+```luau-fragment
 UI.Text({ Text = "Indexing", Tone = "dim", Motion = "spin" })
 UI.Badge({ Text = "4 done", Tone = "ok", Motion = "twinkle" })
 ```
