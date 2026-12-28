@@ -40,6 +40,8 @@ export interface PanelsInput {
   panels: readonly PanelView[]
   /** A form's Options: the catalog's settings of the panel's own plugin that it names. */
   formOptions: (panel: PanelView, form: PanelForm) => DecodedOption[]
+  /** The list's rows after the panels: plugin UI screens and accents, each a title and what goes on its right. */
+  others?: readonly { title: string; right: string }[]
 }
 
 function keysLine(keys: [string, string][]): Line {
@@ -58,16 +60,17 @@ function head(title: string, right: string, columns: number): Line[] {
 }
 
 function listLines(input: PanelsInput, columns: number): Line[] {
-  const { panels, browser } = input
+  const { browser } = input
+  const panels = [...input.panels.map((p) => ({ title: p.title || p.id, right: p.pluginName })), ...(input.others ?? [])]
   if (panels.length === 0) return [[span("  No plugin has a panel.", T3)]]
-  const nameWidth = Math.min(24, Math.max(...panels.map((p) => width(p.pluginName))))
+  const nameWidth = Math.min(24, Math.max(...panels.map((p) => width(p.right))))
   return panels.map((p, i) => {
     const on = i === browser.at
     return clip(
       [
         span(on ? " ▌ " : "   ", ACCENT),
-        ...fill([span(cutTo(p.title || p.id, columns - nameWidth - 8), on ? TITLE : T1)], columns - nameWidth - 6),
-        span(cutTo(p.pluginName, nameWidth), T3),
+        ...fill([span(cutTo(p.title, columns - nameWidth - 8), on ? TITLE : T1)], columns - nameWidth - 6),
+        span(cutTo(p.right, nameWidth), T3),
       ],
       columns,
     )

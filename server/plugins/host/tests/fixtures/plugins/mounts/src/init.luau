@@ -1,0 +1,6 @@
+local UI = h7:GetService("UI")
+local Clicks = h7.Root:Value(0)
+UI:Mount({ Id = "count", Slot = "status", Title = "Clicks", Render = function()
+	return UI.Button({ Text = "clicked " .. Clicks:Get(), OnPress = function() Clicks:Set(Clicks:Get() + 1) end })
+end })
+UI:Palette("dusk", { Label = "Dusk", Colors = { accent = "#ffaa00" } })

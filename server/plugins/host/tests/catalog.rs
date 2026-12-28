@@ -64,6 +64,13 @@ fn tools_for_never_grants_the_owners_tools() {
 }
 
 #[test]
+fn tools_for_never_grants_debug_tap() {
+    // `debug` sees every client link's envelopes: no plugin gets it.
+    let got = catalog::tools_for("debug", &declared(&[]), &[], ["debug:tap"]);
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
     let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();
@@ -178,7 +185,7 @@ fn no_local_key_is_a_schema_service_with_calls_or_events() {
 }
 
 #[test]
-fn net_hosts_grant_the_net_tool_of_each_named_host() {
+fn net_hosts_grant_the_net_tool_of_each_host_or_wildcard() {
     let m = manifest(
         "net = { version = \"^1\", hosts = [\"API.Example.com\", \"*.cdn.example.com\", \"http://localhost:8080\"] }\n",
     );
@@ -190,9 +197,9 @@ fn net_hosts_grant_the_net_tool_of_each_named_host() {
         uses.tools
     );
     assert!(uses.tools.contains("net:localhost"), "{:?}", uses.tools);
-    // A wildcard names no one host: no tool.
+    // A wildcard gives the net service's wildcard tool.
     assert!(
-        !uses.tools.iter().any(|t| t.contains('*')),
+        uses.tools.contains("net:*.cdn.example.com"),
         "{:?}",
         uses.tools
     );
@@ -200,5 +207,8 @@ fn net_hosts_grant_the_net_tool_of_each_named_host() {
         catalog::net_tool("https://[::1]:8443").as_deref(),
         Some("net:[::1]")
     );
-    assert_eq!(catalog::net_tool("*.example.com"), None);
+    assert_eq!(
+        catalog::net_tool("*.example.com").as_deref(),
+        Some("net:*.example.com")
+    );
 }
