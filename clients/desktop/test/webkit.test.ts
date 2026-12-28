@@ -319,6 +319,34 @@ if (process.platform === "darwin") {
     expect(seen).toMatchObject({ taken: [false, false, false, true], none: 0, one: 1, hint: expect.stringMatching(/^cmd\+alt\+1/) })
   })
 
+  page("on the home screen the model's button starts the thread with its list; until something is said the folder can still change, and what is written and the model stay", async () => {
+    const seen = await inPage("", async ({ start, box, type, key, until, $ }) => {
+      const app = start.app!
+      box().focus()
+      await type("fix the login")
+      $("button.model").click()
+      await until(() => app.models.float, "the list")
+      const first = app.session.info!
+      const early = [box().value, $(".folder-name").textContent!.trim()]
+      void app.models.choose("sonnet")
+      await until(() => app.session.info?.model === "sonnet", "the model")
+      app.models.close()
+      await until(() => !app.models.float, "no list")
+      $(".folder-name").click()
+      const other = [...document.querySelectorAll<HTMLElement>('.folder-menu [role="menuitemradio"]')].find((row) => row.title !== first.cwd)!
+      const to = other.title
+      other.click()
+      await until(() => app.session.info?.cwd === to && app.session.info.model === "sonnet", "the thread in the other folder")
+      const moved = [box().value, app.session.info!.session_id !== first.session_id]
+      box().focus()
+      await key("Enter")
+      await until(() => app.session.info?.busy || app.session.info?.chat_id, "the message sent")
+      await until(() => !document.querySelector(".folder-name"), "the folder to be only said")
+      return { early, moved, says: $(".folder-is").title === to, left: box().value }
+    })
+    expect(seen).toMatchObject({ early: ["fix the login", expect.stringMatching(/\S/)], moved: ["fix the login", true], says: true, left: "" })
+  })
+
   page("the folder cannot be changed while the first message is looked at", async () => {
     const seen = await inPage("", async ({ mock, start, box, type, key, until, $ }) => {
       const off = () => $<HTMLButtonElement>(".folder-name").disabled

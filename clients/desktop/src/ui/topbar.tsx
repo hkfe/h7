@@ -1,18 +1,17 @@
-// The top line: the shown thread's title, its folder, and the plugins'
-// `top` segments (the git branch). Inside a subagent it is the way back:
+// The top line: the shown thread's title and its agent; its folder, its
+// branch and its model are at the box under it (./foot.tsx). Inside a subagent it is the way back:
 // `← thread / agent`, its state, and how many wait for you.
 
 import { Show } from "solid-js"
 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
-import { label } from "../state/threads"
+import { backendName, label } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { beside } from "./keys"
-import { Key } from "./marks"
-import { ModelButton } from "./model"
-import { agentState, shortPath } from "./says"
-import { Segments } from "./segments"
+import { Backend, Key } from "./marks"
+import { agentState } from "./says"
+import { SwarmButton } from "./swarm"
 import { nowEvery, read } from "./watch"
 
 export interface BarProps {
@@ -21,6 +20,9 @@ export interface BarProps {
   openSide: () => void
   /** It shows. */
   side: boolean
+  /** The agents' sidebar (./swarm.tsx) shows. */
+  swarm: boolean
+  showSwarm: () => void
 }
 
 /** Only in a narrow window (style.css): the sidebar is always there in a wide one. */
@@ -40,15 +42,10 @@ export function TopBar(props: BarProps) {
     <header class="topbar">
       <SideButton open={props.openSide} shown={props.side} />
       <h1 class="title">{info() ? label(info()!) : "Home"}</h1>
-      <Show when={info()?.cwd}>
-        {(cwd) => (
-          <span class="path" title={oneLine(cwd())}>
-            {shortPath(cwd())}
-          </span>
-        )}
-      </Show>
-      <Segments app={props.app} bar="top" />
-      <ModelButton app={props.app} />
+      <Backend name={info() ? backendName(info()!) : ""} />
+      <span class="topbar-end">
+        <SwarmButton app={props.app} shown={props.swarm} show={props.showSwarm} />
+      </span>
     </header>
   )
 }
@@ -74,6 +71,7 @@ export function AgentBar(props: BarProps & { id: string }) {
   const info = read(session.watch, () => session.info)
   const agents = read(session.watch, () => session.agents)
   const agent = () => agents().find((a) => a.id === props.id)
+  const starter = read(session.watch, () => session.starterOf(props.id))
   const waiting = () => agents().filter((a) => a.state === "waiting").length
   const step = (by: 1 | -1) => {
     const other = beside(agents(), props.id, by)
@@ -89,6 +87,17 @@ export function AgentBar(props: BarProps & { id: string }) {
         <span>{info() ? label(info()!) : "Main chat"}</span>
       </button>
       <span class="slash">/</span>
+      {/* One in a swarm of another's: the way to that one. */}
+      <Show when={starter()}>
+        {(by) => (
+          <>
+            <button type="button" class="back starter" onClick={() => session.view(by().id)}>
+              <span>{oneLine(by().name) || "agent"}</span>
+            </button>
+            <span class="slash">/</span>
+          </>
+        )}
+      </Show>
       <h1 class="title">{oneLine(agent()?.name ?? "agent")}</h1>
       <Show when={agent()}>
         {(a) => (
@@ -117,6 +126,7 @@ export function AgentBar(props: BarProps & { id: string }) {
           <Key name="esc" />
           <span>back</span>
         </span>
+        <SwarmButton app={props.app} shown={props.swarm} show={props.showSwarm} />
       </span>
     </header>
   )

@@ -20,14 +20,25 @@ What is inside (`packaging/docker/h7-server.Dockerfile`):
 - user `h7` (uid 1000), `H7_HOME=/data/h7`,
   `CLAUDE_CONFIG_DIR=/home/h7/.claude`.
 
-It runs `h7-server` in the foreground. The server listens on its local
-socket only (`/data/h7/h7.sock`), so nothing is exposed on the network:
-you talk to it with `docker exec`. `docker stop` stops it the way `h7
-stop` does, so plugins' pending writes are kept.
+It runs `h7-server serve` in the foreground on two endpoints (the image's
+`CMD`):
+
+- the home's socket, `/data/h7/run/h7.sock`, for `docker exec -it h7 h7`;
+- a WebSocket on port 7457 of every address inside the container
+  (`--listen ws:0.0.0.0:7457 --public`), so a port you publish reaches it.
+  A container's own loopback is not reachable from the host, which is why
+  the image needs `--public`; outside a container the server refuses a
+  non-loopback WebSocket address without it.
+
+Only paired clients link on either endpoint: a client's key must be paired
+first (below). The WebSocket is plain `ws://`, so its grant tokens travel
+in clear: publish the port on the host's loopback (`-p 127.0.0.1:7457:7457`)
+or put a TLS proxy in front of it. `docker stop` stops the server cleanly.
 
 ```sh
 export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token`; not in the command line
 docker run -d --name h7 --restart unless-stopped \
+  -p 127.0.0.1:7457:7457 \
   -e CLAUDE_CODE_OAUTH_TOKEN \
   -v h7-home:/data/h7 \
   -v h7-claude:/home/h7/.claude \
@@ -38,13 +49,26 @@ docker exec -it h7 h7          # the terminal client, inside the container
 docker logs h7                 # the server's output
 ```
 
+To link a client from outside the container, pair its public key, then
+restart the server so it reads the pairing:
+
+```sh
+docker exec h7 h7-server pair laptop <client key hex>
+docker restart h7
+```
+
+The client then connects to `ws:127.0.0.1:7457` (`H7_ENDPOINT` for the
+terminal client). To serve the socket only, as before 0.6, give the
+arguments yourself: `docker run ... ghcr.io/hkfe/h7-server serve --listen
+pipe:/data/h7/run/h7.sock`.
+
 - **Sign-in.** Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` (make one with
   `claude setup-token` on a machine with a browser) or
   `ANTHROPIC_API_KEY`. Neither is ever baked into the image.
 - **Volumes.** `/data/h7` is the H7 home (config, chats index, plugins),
   `/home/h7/.claude` is Claude Code's config and chats, and `/work` holds
   the repositories it works on. Mount them, or they go with the container.
-- **Health.** The container is healthy once the socket exists.
+- **Health.** The container is healthy once `/data/h7/run/h7.sock` exists.
 - **Updating.** Pull the new tag and recreate the container. `h7 update`
   inside it is not the way: the image is the unit of update.
 - **Visibility.** The first push makes the package; on GitHub, under
