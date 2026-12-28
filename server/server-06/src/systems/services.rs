@@ -213,10 +213,16 @@ pub fn backend_manifests() -> Result<Vec<BackendManifest>, ServerError> {
         .map_err(|e| ServerError::start("the codex backend", e))?;
     let acp =
         h7_backend_acp::AcpBackend::new().map_err(|e| ServerError::start("the acp backend", e))?;
+    let gemini = h7_backend_acp::AcpBackend::gemini()
+        .map_err(|e| ServerError::start("the gemini backend", e))?;
+    let opencode = h7_backend_acp::AcpBackend::opencode()
+        .map_err(|e| ServerError::start("the opencode backend", e))?;
     Ok(vec![
         claude.manifest().clone(),
         codex.manifest().clone(),
         acp.manifest().clone(),
+        gemini.manifest().clone(),
+        opencode.manifest().clone(),
     ])
 }
 
