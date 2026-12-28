@@ -451,3 +451,15 @@ test("limits waits: the window keeps what waits on the server's Limits nodes", a
   w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 0n)
   await waitFor(() => w!.app.serverWaits === 0, "none waiting")
 })
+
+test("update: the server node's update_ready is the status line's ready update, and h7 update sets it", async () => {
+  w = await sdkWorld()
+  const node = "h7://you/laptop/server/main"
+  w.gw.set(node, "Server", "update_ready", "0.6.1")
+  await untilApp(w.app, () => w!.app.updateReady === "0.6.1")
+  w.gw.set(node, "Server", "update_ready", undefined)
+  await untilApp(w.app, () => w!.app.updateReady === undefined)
+  // `h7 stop --when-idle --update` tells the server with commands.update_ready.
+  await w.server.request({ type: "server.update_ready", version: "0.6.2" })
+  expect(w.calls).toContain("update_ready 0.6.2")
+})
