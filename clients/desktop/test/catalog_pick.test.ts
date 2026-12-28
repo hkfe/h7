@@ -185,6 +185,31 @@ test("/model typed opens the model list, as the button does: the page's own comm
   expect(routeOf("/model opus", commands, false, here)).toEqual({ kind: "refused", why: "/model takes nothing after it" })
 })
 
+test("/clear, /resume and /mode typed do what their buttons do on the 0.6 link, and none asks the server", async () => {
+  const { app } = await world()
+  let picked = 0
+  let modes = 0
+  app.pickChat = () => void picked++
+  app.modeAsked.on(() => void modes++)
+  const asked: string[] = []
+  const request = app.link.request.bind(app.link)
+  app.link.request = ((r: { type: string }) => {
+    if (r.type === "command.run" || r.type === "session.send") asked.push(r.type)
+    return request(r as never)
+  }) as never
+  const enter = async (text: string) => {
+    app.composer.type(text)
+    await app.composer.enter()
+  }
+  await enter("/resume")
+  await waitFor(() => picked === 1, "the list of chats")
+  await enter("/mode")
+  await waitFor(() => modes === 1, "the list of modes")
+  await enter("/clear")
+  await waitFor(() => app.session.info === undefined, "the home screen")
+  expect(asked).toEqual([])
+})
+
 test("the smoke run gives its new thread a model with catalog.select, once the server lists it", async () => {
   const { app, gw, selects } = await world()
   gw.remove(`${CLAUDE}/model/opus`, "Model")

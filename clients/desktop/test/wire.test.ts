@@ -103,8 +103,10 @@ test("the / menu lists the catalog's commands in its order; one of each name run
     { name: "review", description: "review it", source: "claude", runs: false },
     { name: "log", description: "log it", source: "claude", runs: false },
     { name: "log", description: "log it", source: "h7", runs: true },
-    // The page's own (state/sends.ts opens the model list).
+    // The page's own (state/sends.ts runs them), but for one the server has.
+    { name: "resume", description: "Open another chat", source: "h7", runs: true },
     { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true },
+    { name: "mode", description: "Choose what is asked before it is done", source: "h7", runs: true },
   ])
 })
 
