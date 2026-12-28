@@ -117,15 +117,30 @@ export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "re
 /** `h7 plugin` commands the Python handler runs: registry reads, no server. */
 export const PKG_VERBS: readonly string[] = ["search", "info"]
 /** `h7 plugin` commands the h7-server binary runs itself (`h7-server plugin <command>`), with no server running. */
-export const CLI_VERBS: readonly string[] = ["test"]
+export const CLI_VERBS: readonly string[] = ["test", "new", "check", "pack", "publish", "defaults"]
 
 export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]
        h7 plugin search <words> | info <name>
-       h7 plugin test [dir] [--json] [-k <text>]`
+       h7 plugin test [dir] [--json] [-k <text>]
+       h7 plugin new <name> [--dir <parent>] | check [--json] [--strict] [dir...]
+       h7 plugin pack [dir] [--out <dir>] [--json] | publish [dir] --dry-run [--out <dir>]
+       h7 plugin defaults [--json] | reset-defaults [name...]`
 
-/** What `h7 plugin <verb>` says for a 0.5 command H7 0.6.0 has no server side for. */
+/** 0.5 `h7 plugin` commands H7 0.6.0 does not have, and what to use instead. */
+export const REPLACED: Readonly<Record<string, string>> = {
+  tools: "h7 plugin check runs no Luau tools in 0.6, so there is nothing to install",
+  dev: "put the plugin folder in <H7 home>/plugins/<name>, then h7 plugin reload <name> after each change",
+  play: "h7 plugin test runs a plugin's specs; there is no playground in 0.6",
+  consent: "h7 plugin install <name> asks for what the plugin needs, on this terminal or in a window",
+  migrate: "every official plugin is schema 3; h7 plugin check says what a plugin needs",
+}
+
+/** What `h7 plugin <verb>` says for a 0.5 command H7 0.6.0 does not have. */
 export function notIn06(verb: string): string {
-  return `h7 plugin ${verb} is not in H7 0.6.0: the 0.5 plugin tools went with the 0.5 server.\n${PLUGIN_USAGE}`
+  const instead = REPLACED[verb]
+  return instead === undefined
+    ? `h7 plugin ${verb} is not a command.\n${PLUGIN_USAGE}`
+    : `h7 plugin ${verb} is not in H7 0.6.0: ${instead}.`
 }
 
 /** The link `h7 plugin` runs `/plugin` over (an SdkServer; tests give fakes). */
@@ -278,6 +293,8 @@ export async function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process
   }
   if (SERVER_VERBS.includes(verb)) return runOnServer(argv, { env, ...deps })
   if (CLI_VERBS.includes(verb)) return runServerCli(argv, env, deps)
+  // 0.5's reset-defaults: the 0.6 server's `plugin defaults --reset`.
+  if (verb === "reset-defaults") return runServerCli(["defaults", "--reset", ...argv.slice(1)], env, deps)
   if (!PKG_VERBS.includes(verb)) {
     ;(deps.err ?? ((t: string) => void process.stderr.write(`${t}\n`)))(notIn06(verb))
     return 1
