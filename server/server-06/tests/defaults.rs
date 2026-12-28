@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use h7_plugins_host::packages::lockfile;
-use h7_server_06::defaults::{Embedded, Outcome, install};
+use h7_server_06::defaults::{Embedded, Outcome, install, reset};
 use h7_server_06::plugin_cmd::this_h7;
 
 const FITS_1: &[(&str, &[u8])] = &[
@@ -131,4 +131,22 @@ fn a_removed_default_and_a_plugin_of_the_persons_own_are_never_touched() {
     assert_eq!(done[0].1, Outcome::Theirs);
     assert_eq!(fs::read_to_string(own.join("mine.txt")).unwrap(), "mine");
     assert!(!own.join("plugin.toml").exists());
+}
+
+#[test]
+fn reset_brings_back_a_removed_default_and_forgets_its_removal() {
+    let home = tempfile::tempdir().unwrap();
+    let mut removed = lock(home.path());
+    removed.removed = vec!["fits".into(), "other".into()];
+    lockfile::write(home.path(), &removed).unwrap();
+    let done = reset(home.path(), &[], &[fits(FITS_1)], &this_h7()).unwrap();
+    assert_eq!(
+        done[0].1,
+        Outcome::Installed {
+            version: "1.0.0".into()
+        }
+    );
+    assert!(home.path().join("plugins/fits/plugin.toml").is_file());
+    // Only the defaults reset are forgotten.
+    assert_eq!(lock(home.path()).removed, ["other"]);
 }

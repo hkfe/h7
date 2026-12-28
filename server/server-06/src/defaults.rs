@@ -82,6 +82,41 @@ pub fn install(
         tracing::info!("the plugins lock is busy: default plugins wait for the next start");
         return Ok(Vec::new());
     };
+    install_held(home, defaults, h7)
+}
+
+/// `h7-server plugin defaults --reset`: forgets that the person removed
+/// `names` (every default when empty), then installs those defaults as a
+/// start would. Waits up to 10 s for the plugins lock. A default the
+/// person installed from the registry, or a folder of their own, stays
+/// theirs.
+pub fn reset(
+    home: &Path,
+    names: &[String],
+    defaults: &[Embedded],
+    h7: &Version,
+) -> io::Result<Vec<(String, Outcome)>> {
+    let _held = plugins_lock::exclusive(home, std::time::Duration::from_secs(10))?;
+    let chosen: Vec<Embedded> = defaults
+        .iter()
+        .filter(|d| names.is_empty() || names.iter().any(|n| n == d.name))
+        .copied()
+        .collect();
+    let mut lock = lockfile::read(home)?;
+    let before = lock.removed.len();
+    lock.removed
+        .retain(|r| !chosen.iter().any(|d| d.name == r.as_str()));
+    if lock.removed.len() != before {
+        lockfile::write(home, &lock)?;
+    }
+    install_held(home, &chosen, h7)
+}
+
+fn install_held(
+    home: &Path,
+    defaults: &[Embedded],
+    h7: &Version,
+) -> io::Result<Vec<(String, Outcome)>> {
     let dir = lockfile::plugins_dir(home);
     fs::create_dir_all(&dir)?;
     let mut lock = lockfile::read(home)?;
@@ -225,4 +260,18 @@ fn names(done: &[(String, Outcome)], pick: fn(&Outcome) -> bool) -> Vec<&str> {
         .filter(|(_, o)| pick(o))
         .map(|(n, _)| n.as_str())
         .collect()
+}
+
+/// One line for what [`install`] or [`reset`] did with a default.
+pub fn describe(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Installed { version } => format!("installed {version}"),
+        Outcome::Updated { from, to } => format!("updated {from} to {to}"),
+        Outcome::Current => "already installed".into(),
+        Outcome::Theirs => "left alone: installed from the registry or a folder of your own".into(),
+        Outcome::Held { why } => format!(
+            "held: this H7 cannot start it ({})",
+            why.first().map(String::as_str).unwrap_or("no reason given")
+        ),
+    }
 }
