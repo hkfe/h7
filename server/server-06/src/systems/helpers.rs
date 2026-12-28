@@ -25,6 +25,7 @@ use h7_kernel::{Address, genesis_hash};
 use h7_services_api::errors::BackendsError;
 use h7_services_api::pb::backends as b;
 use h7_services_api::pb::thread as t;
+use h7_services_api::pb::usage as u;
 use h7_services_api::rt;
 use h7_services_host::follow::{FollowError, FollowSink};
 use h7_services_host::{CallCtx, now_ms};
@@ -32,6 +33,7 @@ use h7_store::catchup::CatchUp;
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
 use h7_svc_backends::Helper;
+use h7_svc_usage::PluginLedger;
 use h7_threads::limits::HelperQueue;
 use h7_warden::{Budgets, Vault, budget_chain};
 use prost::Message;
@@ -253,6 +255,7 @@ pub struct QueuedHelper {
     askers: BTreeMap<String, Arc<dyn Asker>>,
     budgets: Arc<dyn Budgets>,
     limits: Option<Arc<PlanLimits>>,
+    ledger: Option<Arc<PluginLedger>>,
 }
 
 impl QueuedHelper {
@@ -266,6 +269,7 @@ impl QueuedHelper {
             askers,
             budgets,
             limits: None,
+            ledger: None,
         }
     }
 
@@ -276,12 +280,34 @@ impl QueuedHelper {
         self
     }
 
-    /// Charges what a call used to every level of the caller's grant.
-    fn charge(&self, ctx: &CallCtx, usage: &HelperUsage) {
+    /// Books plugins' calls in the usage service's ledger (0.5's /usage
+    /// Plugins tab).
+    pub fn with_ledger(mut self, ledger: Arc<PluginLedger>) -> QueuedHelper {
+        self.ledger = Some(ledger);
+        self
+    }
+
+    /// Charges what a call used to every level of the caller's grant, and
+    /// books a plugin's call (`model` when the CLI named none).
+    async fn charge(&self, ctx: &CallCtx, usage: &HelperUsage, model: &str) {
         let tokens = usage.input_tokens.saturating_add(usage.output_tokens);
         if tokens > 0 {
             self.budgets
                 .record_tokens(&budget_chain(ctx.grant()), tokens);
+        }
+        let (Some(ledger), Some(plugin)) = (&self.ledger, ctx.plugin_name()) else {
+            return;
+        };
+        let call = u::PluginCalledEvent {
+            plugin: plugin.to_owned(),
+            model: usage.model.clone().unwrap_or_else(|| model.to_owned()),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cost_usd: usage.cost_usd,
+        };
+        // The answer stands even when the ledger cannot be written.
+        if let Err(e) = ledger.record(ctx.caller(), &call, ctx.taint().bits()).await {
+            tracing::warn!(plugin, error = %e, "a plugin's helper call was not booked");
         }
     }
 }
@@ -335,7 +361,7 @@ impl Helper for QueuedHelper {
             };
             match self.queue.run(asker.ask(&ask)).await {
                 Ok(Ok(answer)) => {
-                    self.charge(ctx, &answer.usage);
+                    self.charge(ctx, &answer.usage, &ask.model).await;
                     Ok(b::CompleteReply {
                         text: answer.text,
                         input_tokens: answer.usage.input_tokens,
@@ -344,7 +370,7 @@ impl Helper for QueuedHelper {
                 }
                 Ok(Err(e)) => {
                     if let Some(usage) = e.usage() {
-                        self.charge(ctx, usage);
+                        self.charge(ctx, usage, &ask.model).await;
                     }
                     // A missing CLI names how to install it.
                     let next = h7_errors::Coded::next_step(&e);
