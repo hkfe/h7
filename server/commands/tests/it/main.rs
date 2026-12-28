@@ -10,4 +10,5 @@ mod calls;
 mod log;
 mod parse;
 mod plugin;
+mod plugin_command;
 mod stop;
