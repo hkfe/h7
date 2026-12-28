@@ -38,8 +38,12 @@ fn every_schema_node_has_a_node_type() {
     for n in registry::NODES {
         assert!(t.for_name(n.node).is_some(), "{} is missing", n.node);
     }
-    assert_eq!(t.for_kind("client").unwrap().lifetime, Lifetime::Ephemeral);
-    for n in t.iter().filter(|n| n.kind != "client") {
+    // Presence, and plugin UI mounts and accents (spec 9.6), are live.
+    const LIVE: [&str; 3] = ["client", "ui", "accent"];
+    for kind in LIVE {
+        assert_eq!(t.for_kind(kind).unwrap().lifetime, Lifetime::Ephemeral);
+    }
+    for n in t.iter().filter(|n| !LIVE.contains(&n.kind)) {
         assert_eq!(n.lifetime, Lifetime::Derived, "{} is not derived", n.name);
     }
 }
