@@ -1,6 +1,8 @@
 // A small, honest gateway for tests: attach, tree (with resume by marks),
 // summary, log, first-wins prompts, presence, other services' calls, and
-// server-to-client remotes, over TestPeer. Not exported from "@h7/client".
+// server-to-client remotes, over TestPeer, for one client or several at
+// once (each connection its own streams, as on the real gateway). Not
+// exported from "@h7/client".
 //
 // Its refusals use the real gateway's codes, messages and next steps
 // (server/gateway/src/error.rs), listed in GATEWAY_REFUSALS; a test checks
@@ -29,12 +31,12 @@ import { generatedNodeTypes } from "../replica/types.js"
 import { type Prop, toPbValue } from "../replica/value.js"
 import type { DialFn } from "../wire/dialer.js"
 import { Signal } from "../signal.js"
-import { TestPeer } from "./peer.js"
+import { type Connection, TestPeer } from "./peer.js"
 
 export type CallHandler = (args: Uint8Array, from: Address) => Uint8Array | Promise<Uint8Array>
 
 type DeltaInit = MessageInitShape<typeof DeltaSchema>
-interface Stream { kind: "attach" | "tree" | "summary" | "log"; open: Envelope; pattern?: string; thread?: string; held?: boolean }
+interface Stream { kind: "attach" | "tree" | "summary" | "log"; open: Envelope; conn?: Connection; pattern?: string; thread?: string; held?: boolean }
 interface Logged { seq: bigint; kind: string; actor: string; payload: Uint8Array }
 
 const types = generatedNodeTypes()
@@ -106,6 +108,10 @@ export class FakeGateway {
     private readonly clock: Clock,
   ) {
     peer.handler = { onEnvelope: (env) => void this.on(env) }
+    // A connection's streams, its attach too, end with it; the others' go on.
+    peer.onClose = (conn) => {
+      for (const [key, s] of this.streams) if (s.conn === conn) this.streams.delete(key)
+    }
   }
 
   /** `clock` dates the grants' expiry and the log entries; pass the client's fakeClock(). */
@@ -186,7 +192,9 @@ export class FakeGateway {
   /**
    * Ends every connection. Streams, the attach too, belong to a connection,
    * so they go: one attach per connection, as the real session actor
-   * (a second attach before a drop is refused with h7/gateway_already_attached).
+   * (a second attach on the same connection is refused with
+   * h7/gateway_already_attached). Several clients may be connected at once,
+   * each with its own streams; all see the same nodes and logs.
    */
   async drop(): Promise<void> {
     this.streams.clear()
@@ -250,10 +258,11 @@ export class FakeGateway {
     if (method in this.opens) this.opens[method as keyof typeof this.opens]++
     this.opened.fire(method)
     if (method === "attach") {
-      const refused = this.refuseAttach.shift() ?? ([...this.streams.values()].some((s) => s.kind === "attach") ? GATEWAY_REFUSALS.alreadyAttached.code : undefined)
+      const conn = this.peer.connectionOf(env)
+      const refused = this.refuseAttach.shift() ?? ([...this.streams.values()].some((s) => s.kind === "attach" && s.conn === conn) ? GATEWAY_REFUSALS.alreadyAttached.code : undefined)
       if (refused) return this.close(env, refused, "attach refused")
       this.attaches++
-      const s: Stream = { kind: "attach", open: env }
+      const s: Stream = { kind: "attach", open: env, ...(conn ? { conn } : {}) }
       this.streams.set(key, s)
       if (this.holdAttach) s.held = true
       else this.sendAttach(s)
@@ -261,27 +270,32 @@ export class FakeGateway {
       const req = fromBinary(TreeRequestSchema, args)
       const refused = this.refuseTrees.get(req.pattern)
       if (refused) return this.close(env, refused, `pattern ${req.pattern} refused`)
-      const s: Stream = { kind: "tree", open: env, pattern: req.pattern }
+      const s: Stream = { kind: "tree", open: env, pattern: req.pattern, ...this.connOf(env) }
       this.streams.set(key, s)
       this.sendTree(s, req.resume && req.rules === this.rules ? req.marks : undefined)
     } else if (method === "summary") {
       const req = fromBinary(SummaryRequestSchema, args)
       const refused = this.refuseSummaries.get(req.pattern)
       if (refused) return this.close(env, refused, `pattern ${req.pattern} refused`)
-      const s: Stream = { kind: "summary", open: env, pattern: req.pattern }
+      const s: Stream = { kind: "summary", open: env, pattern: req.pattern, ...this.connOf(env) }
       this.streams.set(key, s)
       this.sendSummary(s)
     } else if (method === "log") {
       const req = fromBinary(LogRequestSchema, args)
       const refused = this.refuseLogs.get(req.thread)
       if (refused) return this.close(env, refused, `log ${req.thread} refused`)
-      const s: Stream = { kind: "log", open: env, thread: req.thread }
+      const s: Stream = { kind: "log", open: env, thread: req.thread, ...this.connOf(env) }
       this.streams.set(key, s)
       const after = req.from?.seq ?? 0n
       if (!this.holdLogs) this.sendLog(s, (this.logs.get(req.thread) ?? []).filter((e) => e.seq > after))
     } else {
       this.close(env, "h7/gateway_no_handler", method)
     }
+  }
+
+  private connOf(env: Envelope): { conn?: Connection } {
+    const conn = this.peer.connectionOf(env)
+    return conn ? { conn } : {}
   }
 
   private sendAttach(s: Stream): void {
