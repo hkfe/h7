@@ -4,11 +4,11 @@ Deny and ask lists on top of H7's own approval rules. It can only narrow:
 it can refuse a tool call, or make H7 ask you about one, but it can never
 allow one.
 
+In `/plugins`, or `<home>/plugins/approvals/settings.toml`:
+
 ```toml
-[plugins.approvals]
 deny = ["Bash(rm -rf *)", "Write(**/.env)", "Edit(**/.env)"]
 ask = ["Bash(git push*)", "WebFetch(*.internal)"]
-offer_scopes = ["session"]
 ```
 
 ## Settings
@@ -17,18 +17,12 @@ offer_scopes = ["session"]
   "matches Bash(rm -rf *)".
 - `ask`: tool calls H7 always shows you, even when a rule you kept would
   allow them.
-- `offer_scopes`: where "don't ask again" may keep a rule (`session`,
-  `folder`, `global`). Unset, H7 offers what it always does; `[]` offers
-  nothing.
 
-![Two tool rows it marked, and which pattern matched](assets/gutter.png)
-
-A tool row it turned into Ask or Deny gets a `!` in its gutter: red for
-refused, amber for asked. Enter on the row in transcript mode says which
-pattern matched.
-
-With nothing set, the plugin registers no narrower, so approvals never wait
-for it.
+Each entry becomes one rule of H7's Approvals service, which H7's gate
+applies in every thread before the rules you kept. Change a list and the
+rules follow at once. The plugin touches only the rules it added; an
+entry that is neither `Tool` nor `Tool(glob)` is skipped and named in its
+log.
 
 ## Patterns
 
@@ -52,4 +46,4 @@ inside quotes, so a list asks or denies more, never less.
 Lists are a convenience, not a sandbox: a command can reach the same thing
 in ways a glob does not see (a script, a variable, `$(...)`).
 
-If the plugin fails, or takes too long to answer, H7 asks you.
+The rules stay while the plugin is stopped: H7's gate, not the plugin, applies them.
