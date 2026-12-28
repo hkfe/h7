@@ -39,8 +39,8 @@ test("the endpoint and the name need no file; a throwaway home gets its own endp
   expect(endpointFor(a, { H7_ENDPOINT: "ws:127.0.0.1:9" })).toBe("ws:127.0.0.1:9")
   expect(clientName({})).toBe("tui-1")
   expect(clientName({ H7_CLIENT_NAME: "win-2" })).toBe("win-2")
-  expect(serverPath06({ H7_SERVER: "/x/h7-server-06" })).toBe("/x/h7-server-06")
-  expect(serverPath06({}, "/opt/h7/h7").endsWith(process.platform === "win32" ? "h7-server-06.exe" : "h7-server-06")).toBe(true)
+  expect(serverPath06({ H7_SERVER: "/x/h7-server" })).toBe("/x/h7-server")
+  expect(serverPath06({}, "/opt/h7/h7").endsWith(process.platform === "win32" ? "h7-server.exe" : "h7-server")).toBe(true)
 })
 
 test("before a server wrote node.toml the identity is 'nothing listens'; after, it is the node's", async () => {
@@ -279,7 +279,7 @@ function fakeChild() {
 test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail of its stderr", async () => {
   const child = fakeChild()
   let env: NodeJS.ProcessEnv = {}
-  const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server-06", { KEEP: "1" }, {
+  const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
       expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read,server:stop"])

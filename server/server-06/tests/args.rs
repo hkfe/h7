@@ -28,7 +28,7 @@ fn bad_arguments_are_coded_with_the_usage() {
     assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
     assert!(err.to_string().contains("frob"));
     assert!(p(&["check", "--home"]).is_err());
-    assert!(USAGE.contains("h7-server-06 check"));
+    assert!(USAGE.contains("h7-server check"));
 }
 
 #[test]

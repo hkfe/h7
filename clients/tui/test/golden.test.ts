@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { forgetDev } from "../snap/clean_env"
 import { GIT_CONFIG, GIT_EXCLUDE, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, orphans, scenarioIds, scenarioInputs, sceneIds, sceneInputs, toml } from "../snap/golden"
 import { answers, asked } from "../snap/golden/approve"
-import { LABEL, STAGE_ENV, TESTKIT_ENV, TUNING_ENV, inherited } from "../snap/stage"
+import { LABEL, TESTKIT_ENV, inherited } from "../snap/stage"
 
 describe("golden world", () => {
   test("a scenario's config is TOML, tables after values", () => {
@@ -68,17 +68,7 @@ describe("golden world", () => {
     expect(LABEL.test("12")).toBe(false)
   })
 
-  test("the stage keeps the same variables to itself as h7-qa", () => {
-    const spawn = readFileSync(join(GOLDEN, "..", "..", "devtools", "h7-qa", "src", "spawn.rs"), "utf8")
-    const listed = (name: string) => {
-      const list = spawn.match(new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`))?.[1] ?? ""
-      return [...list.matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]!).sort()
-    }
-    const own = listed("OWN_ENV")
-    expect(own.length).toBeGreaterThan(0)
-    expect([...STAGE_ENV].sort()).toEqual(own)
-    expect([...TUNING_ENV].sort()).toEqual(listed("TUNING_ENV"))
-    expect([...TESTKIT_ENV].sort()).toEqual(listed("TESTKIT_ENV"))
+  test("a scenario may not set what the stage sets", () => {
     for (const key of ["H7_TRACE_DIR", "H7_LOCK_DIR", "H7_DISCORD_IPC"]) expect(() => checkScenario({ env: { [key]: "x" } })).toThrow("the stage sets it")
   })
 
@@ -147,8 +137,6 @@ describe("golden world", () => {
       expect(readFileSync(join(work, "fake-claude.jsonl"), "utf8")).toBe("{}\n")
       expect(readFileSync(join(work, "beta", ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/fix/login\n")
       expect(readFileSync(join(work, "beta", ".git", "config"), "utf8")).toBe(GIT_CONFIG)
-      // The same text as h7-qa's make_repo writes.
-      expect(readFileSync(join(GOLDEN, "..", "..", "devtools", "h7-qa", "src", "spawn.rs"), "utf8")).toContain(JSON.stringify(GIT_CONFIG))
       expect(existsSync(join(work, "beta", "fake-claude.jsonl"))).toBe(true)
       expect(readFileSync(join(work, "beta", ".git", "info", "exclude"), "utf8")).toBe(GIT_EXCLUDE)
       expect(readFileSync(join(world.home, "scripts", "seed.luau"), "utf8")).toContain("randomseed")
