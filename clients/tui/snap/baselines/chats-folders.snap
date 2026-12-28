@@ -4,8 +4,8 @@ size 100x24
 cursor 21 4
 palette
   0 fg=#cccccc bg=- a=
-  1 fg=#ff8f40 bg=- a=b
-  2 fg=#a8602e bg=- a=
+  1 fg=#ff6a1f bg=- a=b
+  2 fg=#a8562e bg=- a=
   3 fg=#ffd08a bg=- a=
   4 fg=#ffa552 bg=- a=
   5 fg=#f47d30 bg=- a=
@@ -15,7 +15,7 @@ palette
   9 fg=#8c8c8c bg=- a=
   10 fg=#cccccc bg=- a=b
   11 fg=#8c8c8c bg=- a=b
-  12 fg=#ff8f40 bg=- a=
+  12 fg=#ff6a1f bg=- a=
 text
 | h7.dev                                                                                             |
 |                                                                                                    |

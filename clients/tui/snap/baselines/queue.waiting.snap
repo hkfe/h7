@@ -4,14 +4,14 @@ size 100x30
 cursor 27 4
 palette
   0 fg=#cccccc bg=- a=
-  1 fg=#ff8f40 bg=- a=b
-  2 fg=#a8602e bg=- a=
+  1 fg=#ff6a1f bg=- a=b
+  2 fg=#a8562e bg=- a=
   3 fg=#8c8c8c bg=- a=
-  4 fg=#cccccc bg=#2a1d13 a=
-  5 fg=#ff8f40 bg=#2a1d13 a=
-  6 fg=#fff4ea bg=#2a1d13 a=b
-  7 fg=#cccccc bg=#2a1d13 a=b
-  8 fg=#ff8f40 bg=- a=
+  4 fg=#cccccc bg=#2a1b13 a=
+  5 fg=#ff6a1f bg=#2a1b13 a=
+  6 fg=#fff4ea bg=#2a1b13 a=b
+  7 fg=#cccccc bg=#2a1b13 a=b
+  8 fg=#ff6a1f bg=- a=
   9 fg=#d2ccc6 bg=- a=
   10 fg=#e2bf8a bg=- a=
   11 fg=#a8a29c bg=- a=b

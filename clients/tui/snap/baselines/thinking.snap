@@ -4,15 +4,15 @@ size 100x16
 cursor 13 4
 palette
   0 fg=#cccccc bg=- a=
-  1 fg=#ff8f40 bg=- a=b
-  2 fg=#a8602e bg=- a=
+  1 fg=#ff6a1f bg=- a=b
+  2 fg=#a8562e bg=- a=
   3 fg=#8c8c8c bg=- a=
   4 fg=#9d8f84 bg=- a=
   5 fg=#5f5f5f bg=- a=
   6 fg=#363636 bg=- a=
-  7 fg=#ff8f40 bg=- a=
+  7 fg=#ff6a1f bg=- a=
   8 fg=#d2ccc6 bg=- a=
-  9 fg=#ffb27a bg=- a=
+  9 fg=#ffa87a bg=- a=
 text
 | h7.dev  Fix the token expiry check                                                                 |
 |                                                                                                    |

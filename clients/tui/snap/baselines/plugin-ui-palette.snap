@@ -5,14 +5,14 @@ cursor 37 4
 palette
   0 fg=#cccccc bg=- a=
   1 fg=#5fb3e8 bg=- a=b
-  2 fg=#a8602e bg=- a=
+  2 fg=#a8562e bg=- a=
   3 fg=#8c8c8c bg=- a=
   4 fg=#5f5f5f bg=- a=
   5 fg=#cccccc bg=- a=b
-  6 fg=#cccccc bg=#2a1d13 a=
-  7 fg=#5fb3e8 bg=#2a1d13 a=
-  8 fg=#fff4ea bg=#2a1d13 a=b
-  9 fg=#cccccc bg=#2a1d13 a=b
+  6 fg=#cccccc bg=#2a1b13 a=
+  7 fg=#5fb3e8 bg=#2a1b13 a=
+  8 fg=#fff4ea bg=#2a1b13 a=b
+  9 fg=#cccccc bg=#2a1b13 a=b
   10 fg=#cccccc bg=#7fd1b0 a=b
   11 fg=#1a0e06 bg=#7fd1b0 a=b
   12 fg=#5fb3e8 bg=- a=
@@ -22,7 +22,7 @@ palette
   16 fg=#a8a29c bg=- a=b
   17 fg=#a8a29c bg=- a=
   18 fg=#24323c bg=- a=
-  19 fg=#ffb27a bg=- a=
+  19 fg=#ffa87a bg=- a=
   20 fg=#7fd1b0 bg=- a=
   21 fg=#ef7a68 bg=- a=
   22 fg=#cccccc bg=#2a1512 a=

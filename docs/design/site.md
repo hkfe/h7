@@ -108,8 +108,8 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 | `--t1` | `#cccccc` | body (12.2:1) |
 | `--t2` | `#8c8c8c` | captions, meta, footer (5.8:1) |
 | `--t3`, `--t4` | `#5f5f5f`, `#363636` | never text: ornaments, borders |
-| `--accent` | `#ff8f40` | focus ring, the current page, one primary action per view (8.6:1) |
-| `--accent-dim` | `#a8602e` | link underlines |
+| `--accent` | `#ff6a1f` | focus ring, the current page, one primary action per view (6.8:1) |
+| `--accent-dim` | `#a8562e` | link underlines |
 
 The accent is a signal, not a fill: no orange headings, no orange
 section backgrounds, no orange code, no gradients, no glows, no shadows.

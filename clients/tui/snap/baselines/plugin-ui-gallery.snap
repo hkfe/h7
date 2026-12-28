@@ -16,18 +16,18 @@ palette
   10 fg=#cccccc bg=#e2bf8a a=b
   11 fg=#1a0e06 bg=#e2bf8a a=b
   12 fg=#a3cf8a bg=- a=
-  13 fg=#ff8f40 bg=- a=
+  13 fg=#ff6a1f bg=- a=
   14 fg=#2e2a27 bg=- a=
-  15 fg=#ff8f40 bg=- a=b
+  15 fg=#ff6a1f bg=- a=b
   16 fg=#e2bf8a bg=- a=
-  17 fg=#ff8f40 bg=#a3cf8a a=
-  18 fg=#a3cf8a bg=#ff8f40 a=
-  19 fg=#ff8f40 bg=#ef7a68 a=
-  20 fg=#ef7a68 bg=#ff8f40 a=
+  17 fg=#ff6a1f bg=#a3cf8a a=
+  18 fg=#a3cf8a bg=#ff6a1f a=
+  19 fg=#ff6a1f bg=#ef7a68 a=
+  20 fg=#ef7a68 bg=#ff6a1f a=
   21 fg=#8c8c8c bg=- a=b
   22 fg=#f6f2ee bg=- a=b
   23 fg=#d2ccc6 bg=- a=
-  24 fg=#ffb27a bg=- a=
+  24 fg=#ffa87a bg=- a=
   25 fg=#d2ccc6 bg=- a=i
   26 fg=#ececec bg=- a=
   27 fg=#c9c48a bg=- a=
