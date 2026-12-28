@@ -193,6 +193,8 @@ folder = 1
 folder = "string"
 
 [messages."h7.svc.backends.BackendInfo".live]
+enabled = 12
+experimental = 13
 fork = 4
 id = 1
 images = 7
@@ -204,10 +206,13 @@ name = 2
 resume = 5
 steer = 8
 subagents = 6
+why = 14
 
 [messages."h7.svc.backends.BackendInfo".retired]
 
 [messages."h7.svc.backends.BackendInfo".types]
+enabled = "bool?"
+experimental = "bool?"
 fork = "bool"
 id = "string"
 images = "bool"
@@ -219,6 +224,7 @@ name = "string"
 resume = "bool"
 steer = "bool"
 subagents = "string"
+why = "string?"
 
 [messages."h7.svc.backends.BackendsNoHelperDetails".live]
 why = 1
