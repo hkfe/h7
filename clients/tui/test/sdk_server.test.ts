@@ -166,6 +166,25 @@ test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed 
   expect(waiting().at(-1)!.piece).toMatchObject({ kind: "notice" })
 })
 
+test("what waits on the server's limits is the sum over its Limits nodes, sent when it changes", async () => {
+  const { gw, server } = await setup()
+  const sent: number[] = []
+  server.onLimits((n) => sent.push(n))
+  const waits = () => sent
+  const main = "h7://you/laptop/limits/main"
+  gw.set(main, "Limits", "rate_waiting", 2n)
+  gw.set(main, "Limits", "spawns_waiting", 1n)
+  gw.set(main, "Limits", "helpers_waiting", 1n)
+  await waitFor(() => waits().at(-1) === 4, "4 waiting")
+  // A count that stays the same sends nothing.
+  gw.set(main, "Limits", "hot", 3n)
+  gw.set(main, "Limits", "rate_waiting", 0n)
+  gw.set(main, "Limits", "spawns_waiting", 0n)
+  gw.set(main, "Limits", "helpers_waiting", 0n)
+  await waitFor(() => waits().at(-1) === 0, "none waiting")
+  expect(waits().filter((n, i, all) => i > 0 && n === all[i - 1])).toEqual([])
+})
+
 test("window.state is presence: the focused window's thread, typing, and the last known focus", async () => {
   const { gw, server } = await setup()
   expect(server.caps).toContain("window.state")
