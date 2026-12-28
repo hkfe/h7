@@ -16,12 +16,21 @@ use h7_statetree::{TreeError, Value};
 use support::*;
 
 /// status: payload is the status text. agent: payload is an agent id.
-/// agent_done: removes that agent. usage: 8 bytes LE tokens. bad: always fails.
+/// agent_done: removes that agent. gone: removes the thread. usage: 8 bytes
+/// LE tokens. bad: always fails.
 /// panic: panics (a deriver bug).
 struct Test;
 impl Deriver for Test {
     fn kinds(&self) -> &'static [&'static str] {
-        &["status", "agent", "agent_done", "usage", "bad", "panic"]
+        &[
+            "status",
+            "agent",
+            "agent_done",
+            "gone",
+            "usage",
+            "bad",
+            "panic",
+        ]
     }
     fn rules(&self) -> u32 {
         1
@@ -32,6 +41,7 @@ impl Deriver for Test {
             "status" => tx.set(thread, "status", text()),
             "agent" => tx.set(&child(thread, "agent", &text())?, "status", "running"),
             "agent_done" => tx.remove(&child(thread, "agent", &text())?),
+            "gone" => tx.remove(thread),
             "usage" => {
                 let n: [u8; 8] = e.payload[..].try_into().map_err(|_| DeriveError::Payload {
                     kind: e.kind.clone(),
@@ -164,6 +174,28 @@ async fn only_ephemeral_nodes_take_ephemeral_writes() {
     assert_eq!(rep.remove_ephemeral(&me).unwrap().len(), 1);
     assert!(rep.remove_ephemeral(&a(T1)).is_err());
     assert!(changed.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn a_derived_remove_leaves_the_ephemeral_nodes_below() {
+    let (src, rep) = setup(256);
+    let t = a(T1);
+    let live = a("h7://you/laptop/thread/1/client/tui-1");
+    src.append(&t, "agent", "a1", 1);
+    rep.appended(&t);
+    rep.drain().await.unwrap();
+    rep.set_ephemeral(&live, "typing", Value::Bool(true))
+        .unwrap();
+    src.append(&t, "gone", "", 2);
+    rep.appended(&t);
+    rep.drain().await.unwrap();
+    let tree = rep.read();
+    assert_eq!(
+        tree.get(&a("h7://you/laptop/thread/1/agent/a1"), "status"),
+        None,
+        "the derived subtree went"
+    );
+    assert_eq!(tree.get(&live, "typing"), Some(&Value::Bool(true)));
 }
 
 #[tokio::test(start_paused = true)]

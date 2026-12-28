@@ -215,6 +215,8 @@ pub struct Fx {
     pub shared: Arc<Shared>,
     /// Every reply [`PROBE`] got: (cause, `pb::common::Reply` bytes).
     pub replies: Replies,
+    /// Every UI mount and accent write (spec 9.6).
+    pub ui: Arc<h7_plugins_host::testing::FakeUiSink>,
 }
 
 /// A client stand-in that reads plugin state through `plugin.invoke`.
@@ -277,6 +279,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         arch: "x86_64".into(),
         home: "/tmp/h7".into(),
     };
+    let ui = h7_plugins_host::testing::fake_ui_sink();
     let shared = Arc::new(Shared {
         owner: "you".into(),
         key,
@@ -291,6 +294,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         life: Arc::new(|_, _, _| {}),
         about,
         grant_lifetime,
+        ui: ui.clone(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
@@ -306,6 +310,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         notices,
         shared,
         replies,
+        ui,
     }
 }
 
@@ -534,6 +539,7 @@ pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
         subs,
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
+        ui: Arc::new(h7_plugins_host::ui::NoUi),
     };
     let host = PluginHost::start(&kernel, cfg).await.unwrap();
     Host {
