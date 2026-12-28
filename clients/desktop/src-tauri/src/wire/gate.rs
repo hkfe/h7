@@ -84,6 +84,8 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         }
         (["svc", "commands"], Target::Method(m)) => matches!(m, "list" | "run"),
         (["svc", "backends"], Target::Method(m)) => m == "list",
+        // The chats Claude Code stored itself: to list and to read.
+        (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
         (["svc", "catalog"], Target::Method(m)) => m == "select",
         // A thread, or a subagent's thread below it.
         (["thread", _, ..], Target::Method(m)) => matches!(
@@ -381,6 +383,8 @@ mod tests {
             ("svc/threads", "list"),
             ("svc/threads", "create"),
             ("svc/backends", "list"),
+            ("svc/history", "list"),
+            ("svc/history", "read"),
             ("thread/7", "send"),
             ("thread/7/thread/9", "interrupt"),
         ] {
@@ -400,6 +404,8 @@ mod tests {
     fn anything_else_is_refused() {
         for (to, name) in [
             ("svc/threads", "delete"),
+            ("svc/history", "scan"),
+            ("svc/history", "usage"),
             ("svc/catalog", "set_plugin_options"),
             ("svc/exec", "run"),
             ("svc/files", "write"),

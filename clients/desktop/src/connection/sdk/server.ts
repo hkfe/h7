@@ -25,6 +25,7 @@ import type { Host } from "./host"
 import { agentInfo, type Known, sessionInfo, threadOf, toRecord } from "./model"
 import { Prompts } from "./prompts"
 import { Sends } from "./sends"
+import { READ_ONLY } from "../read_only"
 import type { CatalogPick, Decoders, Ports } from "./types"
 
 /**
@@ -180,7 +181,8 @@ export class SdkServer implements ServerLink {
   }
 
   /** catalog.select: a pick from the catalog's lists for `thread`. */
-  select(thread: string, pick: CatalogPick): Promise<void> {
+  async select(thread: string, pick: CatalogPick): Promise<void> {
+    if (this.ports.stored?.has(thread)) throw new ServerError("unavailable", READ_ONLY)
     return this.ports.select({ thread, ...this.catalog.named(thread, pick) })
   }
 
@@ -258,6 +260,11 @@ export class SdkServer implements ServerLink {
 
   private async handle(r: Request, attached?: Attached): Promise<unknown> {
     const p = this.ports
+    // Nothing is asked of a chat made outside H7 but to be read.
+    if ("session_id" in r && r.session_id !== undefined && p.stored?.has(r.session_id)) {
+      if (r.type === "session.detach" || r.type === "session.close") return {}
+      if (r.type.startsWith("session.") && r.type !== "session.open") throw new ServerError("unavailable", READ_ONLY)
+    }
     switch (r.type) {
       case "chats.list":
         return { chats: await p.listChats(r.cwd, r.scope) }
@@ -396,11 +403,21 @@ export class SdkServer implements ServerLink {
     if (this.shown === thread) this.shown = undefined
   }
 
+  /** A chat made outside H7, to be read: no log is followed, and the window is on no thread. */
+  private async openStored(id: string, stored: NonNullable<Ports["stored"]>, attached?: Attached): Promise<SessionResult> {
+    const res: SessionResult = { ...(await stored.open(id)), more: false, seq: 0 }
+    for (const thread of [...this.open.keys()]) if (this.open.get(thread)?.answered) this.drop(thread, `the open of ${thread} was replaced`)
+    attached?.(res)
+    return res
+  }
+
   /**
    * `full` is not needed: every answer carries the whole transcript, as
    * the log comes again from #1 on each open.
    */
   private async openSession(r: Extract<Request, { type: "session.open" }>, attached?: Attached): Promise<SessionResult> {
+    const { stored } = this.ports
+    if (r.chat_id && !r.session_id && stored?.has(r.chat_id)) return this.openStored(r.chat_id, stored, attached)
     const start = this.closes
     const { thread } = await this.ports.open({
       cwd: r.cwd,

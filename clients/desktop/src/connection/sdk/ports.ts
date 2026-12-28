@@ -9,11 +9,12 @@
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, type H7Client, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
-import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../protocol"
 import { CLIENT_VERSION } from "../client"
 import { ServerError } from "../client"
+import { Stored } from "./stored"
 import type { Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
@@ -126,6 +127,9 @@ function platformName(): string {
   return ""
 }
 
+/** How many of a thread's first entries are read for the id of its chat: it comes with the first message. */
+const FIRST_ENTRIES = 12
+
 /** How long the server may take to list a thread this window made. */
 const NEW_MS = 2000
 
@@ -151,21 +155,35 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     return firstBackend
   }
 
+  /** The agent's own id of each thread's chat, once read from its log: Claude Code stores that chat too. */
+  const agentChats = new Map<string, string>()
+  const stored = new Stored(t)
+
   /** One thread as a Chat from its first entry (thread.created); undefined when it cannot be read. */
   const chatOf = async (address: string, updatedMs: bigint): Promise<Chat | undefined> => {
+    let chat: Chat | undefined
+    // The import from 0.5 writes the chat's id last. Looked for once: such a log only grows after it.
+    const imported = /\/thread\/v05-[^/]*$/.test(address)
+    const limit = agentChats.has(address) ? 1 : imported ? 0 : FIRST_ENTRIES
     try {
-      for await (const r of threads.transcript({ thread: address, afterSeq: 0n, limit: 1 })) {
+      for await (const r of threads.transcript({ thread: address, afterSeq: 0n, limit })) {
         const e = r.entry
-        if (e?.kind !== "thread.created") return undefined
-        const c = fromBinary(CreatedEventSchema, e.payload)
-        // A subagent is a thread with a parent, not a chat.
-        if (c.parent) return undefined
-        return { id: address, title: c.title ?? "", cwd: c.cwd, updated_at: Number(updatedMs), pinned: false }
+        if (!chat) {
+          if (e?.kind !== "thread.created") return undefined
+          const c = fromBinary(CreatedEventSchema, e.payload)
+          // A subagent is a thread with a parent, not a chat.
+          if (c.parent) return undefined
+          chat = { id: address, title: c.title ?? "", cwd: c.cwd, updated_at: Number(updatedMs), pinned: false }
+          if (limit === 1) break
+        } else if (e?.kind === "thread.session_started") {
+          agentChats.set(address, fromBinary(SessionStartedEventSchema, e.payload).sessionId)
+          break
+        }
       }
     } catch {
       // One unreadable thread does not hide the others.
     }
-    return undefined
+    return chat
   }
 
   /** When this window made each thread: the server's list has a new one some 50 ms later, so `get` may not find it yet. */
@@ -186,7 +204,8 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       // limit 0 (the server default), not LIST_MAX: subagent threads are in
       // the list too, and they must not push chats out of the first LIST_MAX.
       const list = (await threads.list({ limit: 0 })).threads.filter((i) => isTopThread(i.address)).slice(0, LIST_MAX)
-      const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
+      const own = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
+      const chats = [...own, ...(await stored.list(new Set(agentChats.values())))]
       return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
     open: async (req) => {
@@ -200,6 +219,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       made.set(r.thread, Date.now())
       return { thread: r.thread }
     },
+    stored,
     // SdkServer stops following the log; 0.6 keeps no attach count.
     detach: async () => {},
     close: async (address) => {
