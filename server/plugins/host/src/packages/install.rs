@@ -101,6 +101,8 @@ fn coded(e: &impl Coded) -> String {
 struct Fetched {
     pick: Pick,
     files: Vec<(String, Vec<u8>)>,
+    /// It would change files in the person's workspaces (G6).
+    writes: bool,
 }
 
 /// What the first, read-only half of a change found.
@@ -284,6 +286,21 @@ impl Installer {
     }
 }
 
+impl Installer {
+    /// Takes back `name`'s leave to change files in the person's
+    /// workspaces (G6): its lock entry says `read`. Blocking: call it off
+    /// the async workers.
+    pub fn read_only(&self, name: &str) -> Result<(), InstallError> {
+        let _held = plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| failed(name, e))?;
+        let mut lock = self.installed().map_err(|e| failed(name, e))?;
+        let Some(entry) = lock.plugins.get_mut(name) else {
+            return Err(InstallError::Unknown { name: name.into() });
+        };
+        entry.other.insert(WORKSPACE.into(), "read".into());
+        lockfile::write(&self.home, &lock).map_err(|e| failed(name, e))
+    }
+}
+
 /// Whether the person asked for this plugin (not only a dependency).
 fn explicit(e: &lockfile::Entry) -> bool {
     e.other.get("explicit").and_then(|v| v.as_bool()) == Some(true)
@@ -425,8 +442,13 @@ fn prepare(
         let files = tarball::unpack(&gz).map_err(|e| failed(&name, e))?;
         let manifest = check_manifest(&pick, &files, h7).map_err(|e| failed(&name, e))?;
         let uses = crate::catalog::uses(&manifest).map_err(|e| failed(&name, coded(&e)))?;
+        let writes = crate::workspaces::writes(&uses);
         tools.extend(uses.tools);
-        fetched.push(Fetched { pick, files });
+        fetched.push(Fetched {
+            pick,
+            files,
+            writes,
+        });
     }
     let ask = Ask {
         name: first.name.clone(),
@@ -445,6 +467,10 @@ fn prepare(
                     f.pick.build.tier.as_str()
                 )
             })
+            .collect(),
+        writes: (fetched.iter())
+            .filter(|f| f.writes)
+            .map(|f| f.pick.name.clone())
             .collect(),
     };
     Ok(Prepared {
@@ -481,12 +507,20 @@ fn commit(
             }
         }
     };
-    for Fetched { pick, files } in fetched {
+    for Fetched {
+        pick,
+        files,
+        writes,
+    } in fetched
+    {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| fail(&name, e, &done))?;
         place(&lockfile::plugins_dir(home), &name, &files)
             .map_err(|e| fail(&name, e.to_string(), &done))?;
-        let entry = entry(&lock, &pick, registry, mark_explicit);
+        let mut entry = entry(&lock, &pick, registry, mark_explicit);
+        if writes {
+            entry.other.insert(WORKSPACE.into(), WRITE.into());
+        }
         lock.record(name.clone(), entry);
         lockfile::write(home, &lock).map_err(|e| fail(&name, e.to_string(), &done))?;
         done.push((name, pick.version));
@@ -533,6 +567,11 @@ fn place(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> io::Result<()> 
     let _ = std::fs::remove_dir_all(dir.join(".staging"));
     Ok(())
 }
+
+/// The lock entry key that records the person let the plugin change files
+/// in their workspaces (G6): [`WRITE`], or `"read"` once they took it back.
+pub const WORKSPACE: &str = "workspace";
+pub const WRITE: &str = "write";
 
 /// The lock entry, as 0.5's engine wrote it (`Entry::other` keys). Only an
 /// install makes a plugin the person's own: `update git` keeps a dependency

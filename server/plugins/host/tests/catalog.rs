@@ -65,6 +65,40 @@ fn a_plugin_never_holds_the_vaults_tools() {
 }
 
 #[test]
+fn declaring_thread_grants_the_thread_actions_but_never_approve() {
+    // G4: each action a plugin takes on a thread is a tool of the grant,
+    // so the install prompt lists it and the Warden checks it.
+    let uses = catalog::uses(&manifest("thread = { version = \"^1\" }\n")).unwrap();
+    assert!(uses.names.contains("Thread"));
+    for tool in [
+        "thread:send",
+        "thread:control",
+        "thread:edit",
+        "thread:fork",
+    ] {
+        assert!(uses.tools.contains(tool), "{tool}: {:?}", uses.tools);
+    }
+    for tool in [
+        "thread:approve",
+        "thread:init",
+        "thread:spawn",
+        "thread:close",
+    ] {
+        assert!(!uses.tools.contains(tool), "{tool}: {:?}", uses.tools);
+    }
+}
+
+#[test]
+fn a_plugin_that_does_not_declare_thread_gets_no_thread_tool() {
+    let uses = catalog::uses(&manifest("threads = { version = \"^1\" }\n")).unwrap();
+    assert!(
+        uses.tools.iter().all(|t| !t.starts_with("thread:")),
+        "{:?}",
+        uses.tools
+    );
+}
+
+#[test]
 fn tools_for_never_grants_the_owners_tools() {
     // Declaring `commands` to run /help must not hand out server.log or
     // the server's stop.

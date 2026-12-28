@@ -685,6 +685,8 @@ impl Node {
             policy: RestartPolicy::plugin(),
             grant_lifetime: GRANT_LIFETIME,
             ui: ui.clone(),
+            // A spec's fake H7 has no workspaces: workspace calls are refused.
+            workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
         };
         let host = PluginHost::start(&kernel, cfg).await?;
         let grant = all_tools(&key, "you", GRANT_LIFETIME)?;
