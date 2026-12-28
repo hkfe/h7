@@ -10,6 +10,7 @@ pub mod faults;
 pub mod future;
 pub mod glue;
 pub mod loader;
+pub mod net05;
 pub mod outbox;
 pub mod rt;
 pub mod secrets;
