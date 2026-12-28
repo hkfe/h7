@@ -23,21 +23,23 @@ use crate::msg::ThreadKind;
 /// 4: a Thread's context and cost (`context_tokens`, `context_window`,
 /// `cost_micro_usd`) from its turn ends.
 /// 5: a Thread's `cwd` from `thread.created`.
-/// 6: a Thread's `mode` and `effort` (`thread.mode_changed`,
+/// 6: `thread.queue` sets a Thread's `queued` and `queue_paused`.
+/// 7: a Thread's `mode` and `effort` (`thread.mode_changed`,
 /// `thread.effort_changed`, and the mode it was created with).
-/// 7: `thread.backend_swapped` sets a Thread's backend, model, mode and
+/// 8: `thread.backend_swapped` sets a Thread's backend, model, mode and
 /// effort.
-pub const RULES: u32 = 7;
+pub const RULES: u32 = 8;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
 /// the server stores them (`backend::stored`) and as the JSON test codec
 /// names them.
-pub const THREAD_KINDS: [&str; 41] = [
+pub const THREAD_KINDS: [&str; 42] = [
     thread::CREATED,
     thread::TITLED,
     thread::RENAMED,
     thread::PINNED,
+    thread::QUEUE,
     thread::TIER,
     thread::RULE_ADDED,
     thread::CHILD_SPAWNED,
@@ -308,6 +310,27 @@ impl Deriver for ThreadDeriver {
                 // Only a Thread node has `pinned` (tree.toml).
                 if is_thread {
                     tx.set(me, "pinned", Value::Bool(e.pinned));
+                }
+            }
+            thread::QUEUE => {
+                let e = pb::thread::QueueEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a Thread node has a queue (tree.toml).
+                if is_thread {
+                    let queued = e
+                        .items
+                        .iter()
+                        .map(|i| {
+                            let shown = pb::tree::QueuedMessage {
+                                id: i.id.clone(),
+                                rev: i.rev,
+                                text: i.text.clone(),
+                                images: u32::try_from(i.hashes.len()).unwrap_or(u32::MAX),
+                            };
+                            Value::Bytes(shown.encode_to_vec().into())
+                        })
+                        .collect();
+                    tx.set(me, "queued", Value::List(queued));
+                    tx.set(me, "queue_paused", Value::Bool(e.paused.unwrap_or(false)));
                 }
             }
             thread::TIER => {

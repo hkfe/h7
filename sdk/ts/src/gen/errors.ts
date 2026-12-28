@@ -69,6 +69,8 @@ export const ERRORS = {
   "h7/thread_closed": { message: "{thread} is closed", next: "open a new thread, or fork this one" },
   "h7/thread_exists": { message: "{thread} already exists", next: "create the thread with a new address" },
   "h7/thread_no_request": { message: "nothing is waiting for an answer with id {request_id}", next: "it was answered or withdrawn already; nothing to do" },
+  "h7/thread_queue_changed": { message: "queued message {id} was sent, withdrawn or changed since", next: "read the queue again and retry on what it holds now" },
+  "h7/thread_queue_full": { message: "{thread} has {max} messages waiting already", next: "wait for the queue to send some, or withdraw one" },
   "h7/threads_bad_cwd": { message: "{cwd} is not a folder", next: "pick an existing folder" },
   "h7/threads_bad_position": { message: "entry {seq} with that hash is not on this thread's log", next: "read again from 0, or from a position a page returned" },
   "h7/threads_not_found": { message: "no thread {thread}", next: "list threads with threads.list" },

@@ -266,6 +266,9 @@ pub struct ThreadActor {
     /// `Fork` letter sent to it (memory only: a restart drops them and
     /// the caller's call times out).
     pub(crate) forks: BTreeMap<MsgId, crate::calls::PendingFork>,
+    /// A message went to the session and its turn has not ended: the
+    /// next one waits in the queue (`queue.rs`).
+    pub(crate) asked: bool,
     /// A setting the running session takes only at launch (an effort on
     /// Claude, a mode a backend cannot switch live) changed: the next
     /// message restarts the session, resuming it, before it is sent (as
@@ -323,6 +326,7 @@ impl ThreadActor {
             reported: false,
             turn_done: None,
             forks: BTreeMap::new(),
+            asked: false,
             relaunch: false,
         }
     }
@@ -623,6 +627,7 @@ impl ThreadActor {
             self.sync_state().await?;
             self.report_done(ctx, status).await;
         }
+        self.asked = false;
         let Some(hot) = self.hot.take() else {
             return Ok(());
         };
@@ -748,6 +753,25 @@ impl ThreadActor {
                 what,
             }));
         }
+        // A turn runs, or older messages wait: this one waits behind them.
+        if self.asked || !self.state.queue.is_empty() {
+            let reply = self.hold(ctx, say).await?;
+            if !self.asked && matches!(reply, ThreadReply::Accepted) {
+                return self.send_next(ctx, cause).await;
+            }
+            return Ok(reply);
+        }
+        self.send_say(ctx, say, cause).await
+    }
+
+    /// Sends a message to the session (heated first) and marks the turn
+    /// asked for.
+    pub(crate) async fn send_say(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+        cause: MsgId,
+    ) -> Result<ThreadReply, ActorFault> {
         self.relaunch_now(ctx).await?;
         // The first message to a backend the thread moved to carries the
         // conversation so far.
@@ -780,6 +804,7 @@ impl ThreadActor {
             };
             return Ok(ThreadReply::failed(&err));
         }
+        self.asked = true;
         self.deps.tiers.tier(TierEvent::Busy {
             thread: self.me.clone(),
             busy: true,
@@ -904,6 +929,7 @@ impl ThreadActor {
         self.sync_state().await?;
         if let Some(status) = self.turn_done.take() {
             self.report_done(ctx, status).await;
+            self.turn_ended(ctx, status).await?;
         }
         self.snapshot(false).await;
         self.arm_drain(ctx);
@@ -940,6 +966,7 @@ impl ThreadActor {
                 self.deps.tiers.tier(TierEvent::Active {
                     thread: self.me.clone(),
                 });
+                self.asked = false;
                 self.turn_done = Some(status);
             }
             body @ (EventBody::ApprovalNeeded { .. }
@@ -1024,6 +1051,7 @@ impl ThreadActor {
                 })
             }
             ThreadMsg::Interrupt => {
+                self.pause_queue(ctx).await?;
                 if let Some(hot) = &self.hot
                     && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
                 {
@@ -1057,6 +1085,8 @@ impl Behaviour for ThreadActor {
             }
             self.cancel_asks(ctx).await?;
             self.drop_queued(ctx).await?;
+            // A restart sends nothing by itself (`queue.rs`).
+            self.pause_queue(ctx).await?;
             // An address that was never created is no thread to count
             // (`on_create` signals `Woke` when it is created).
             if self.state.created.is_some() {

@@ -8,7 +8,7 @@
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, type H7Client, serviceAddress } from "@h7/client"
+import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
@@ -237,6 +237,10 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     set: async (id, value) => {
       await catalog.set({ id, value })
     },
+    rename: (address, title) => renameThread(t, address, title),
+    pin: (address, pinned) => pinThread(t, address, pinned),
+    fork: (address, title) => forkThread(t, address, title ? { title } : {}),
+    clearNotice: (address) => clearNotice(t, address),
     runCommand: async (req) => {
       try {
         const ran = await commands.run({

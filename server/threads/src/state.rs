@@ -23,6 +23,7 @@ use crate::budgets::Restored;
 use crate::facts::{Fact, RecordFacts};
 use crate::kinds::{backend, thread, tree};
 use crate::msg::{CreateThread, ForkOf, ThreadInfo, ThreadKind, Tier};
+use crate::queue::Queue;
 
 /// The thread's first entry, as read back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -114,6 +115,9 @@ pub struct ThreadState {
     /// conversation from here on.
     #[serde(default)]
     pub turn_seq: u64,
+    /// The send queue, as the last `thread.queue` left it.
+    #[serde(default)]
+    pub queue: Queue,
     /// The mode the thread runs in (`thread.mode_changed`, else the one
     /// it was created with).
     #[serde(default)]
@@ -228,6 +232,7 @@ impl ThreadState {
             bad_entries: 0,
             pinned: false,
             turn_seq: 0,
+            queue: Queue::default(),
             mode: None,
             effort: None,
             handoff: false,
@@ -251,6 +256,9 @@ impl ThreadState {
                 .is_ok(),
             thread::PINNED => pb::thread::PinnedEvent::decode(payload)
                 .map(|e| self.pinned = e.pinned)
+                .is_ok(),
+            thread::QUEUE => pb::thread::QueueEvent::decode(payload)
+                .map(|e| self.queue = Queue::from_event(&e))
                 .is_ok(),
             thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
                 .map(|e| self.swapped(e))
