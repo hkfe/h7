@@ -1,6 +1,7 @@
 //! [`Commands`]: the generated `CommandsService` over the command table.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use h7_services_api::commands::CommandsService;
 use h7_services_api::errors::CommandsError;
@@ -10,7 +11,8 @@ use h7_services_api::pb::commands::{
 use h7_services_api::rt::{BoxFuture, ServiceError};
 
 use crate::builtin::{self, About};
-use crate::parse::{Line, parse};
+use crate::parse::{Line, ParseError, parse};
+use crate::plugin_command::{self, PluginCommands};
 
 /// How a command reaches another service: by schema key and method, with
 /// the caller's own grant (the actor's call context implements it, Task 5),
@@ -23,6 +25,18 @@ pub trait Caller: Send + Sync {
         method: &'a str,
         args: Vec<u8>,
     ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>>;
+
+    /// Calls `method` of the plugin service at `plugin/<plugin>`, the same
+    /// way. A caller that reaches no plugin fails `h7/command_failed`.
+    fn call_plugin<'a>(
+        &'a self,
+        plugin: &'a str,
+        method: &'a str,
+        _args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        let what = format!("plugin/{plugin} {method}");
+        Box::pin(async move { Err(CommandsError::CommandFailed { what }.into()) })
+    }
 }
 
 /// A caller that reaches nothing: every call fails `h7/command_failed`.
@@ -44,12 +58,25 @@ impl Caller for NoCaller {
 pub struct Commands {
     about: About,
     log_dir: PathBuf,
+    /// Who offers the commands that are not built in; none: no plugin
+    /// command runs.
+    plugins: Option<Arc<dyn PluginCommands>>,
 }
 
 impl Commands {
     /// `log_dir` holds `server.log` (Plan 11a's `RotatingLog`), for /log.
     pub fn new(about: About, log_dir: PathBuf) -> Commands {
-        Commands { about, log_dir }
+        Commands {
+            about,
+            log_dir,
+            plugins: None,
+        }
+    }
+
+    /// Runs a name the catalog lists for a plugin as that plugin's command.
+    pub fn with_plugins(mut self, plugins: Arc<dyn PluginCommands>) -> Commands {
+        self.plugins = Some(plugins);
+        self
     }
 
     pub fn about(&self) -> &About {
@@ -66,7 +93,12 @@ impl Commands {
         req: RunRequest,
         caller: &C,
     ) -> Result<RunReply, CommandsError> {
-        match parse(&req.line).map_err(|e| e.into_error())? {
+        let line = match parse(&req.line) {
+            Ok(line) => line,
+            Err(ParseError::Unknown(typed)) => return self.run_plugin(req, typed, caller).await,
+            Err(e) => return Err(e.into_error()),
+        };
+        match line {
             Line::Help => Ok(builtin::help()),
             Line::Quit => Ok(builtin::quit()),
             Line::Version => Ok(builtin::version(
@@ -77,6 +109,27 @@ impl Commands {
             Line::Log(q) => crate::log::run(&q, caller).await.map(builtin::show),
             Line::Plugin(verb) => crate::plugin::run(verb, caller).await.map(builtin::show),
         }
+    }
+
+    /// A name that is not built in: the plugin the catalog lists for it
+    /// runs it, else it is `h7/command_unknown`.
+    async fn run_plugin<C: Caller + ?Sized>(
+        &self,
+        req: RunRequest,
+        typed: String,
+        caller: &C,
+    ) -> Result<RunReply, CommandsError> {
+        let unknown = || CommandsError::CommandUnknown {
+            name: typed.clone(),
+        };
+        let (Some(plugins), Some((name, args))) = (&self.plugins, plugin_command::split(&req.line))
+        else {
+            return Err(unknown());
+        };
+        let Some(plugin) = plugins.owner(&name).await else {
+            return Err(unknown());
+        };
+        plugin_command::run(caller, &plugin, &name, args, req.thread.clone()).await
     }
 }
 
