@@ -23,7 +23,7 @@
 //! Layer 1 runs 32 cases per property. Nightly sets `PROPTEST_CASES` and
 //! also runs the `#[ignore = "nightly"]` soaks. A failing case prints
 //! `H7_CHAOS_REPLAY=<plan>`; replay it with
-//! `H7_CHAOS_REPLAY=<plan> cargo test -p h7-wire --test delivery_props replay -- --ignored --nocapture`.
+//! `H7_CHAOS_REPLAY=<plan> cargo test -p h7-wire --test it delivery_props::replay -- --ignored --nocapture`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

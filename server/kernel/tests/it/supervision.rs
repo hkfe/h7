@@ -5,7 +5,7 @@
 //! the incarnation, counts the queued letters, charges the budget, says so
 //! with coded notices, and the next letter wakes a fresh incarnation.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -15,7 +15,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[allow(dead_code)]
-#[path = "../fuzz/codec.rs"]
+#[path = "../../fuzz/codec.rs"]
 mod checks;
 
 use std::path::{Path, PathBuf};

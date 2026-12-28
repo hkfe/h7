@@ -5,7 +5,7 @@
 //! announced); incarnation timers wake the actor itself and end with the
 //! incarnation.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};

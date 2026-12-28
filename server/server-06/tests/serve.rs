@@ -181,10 +181,22 @@ fn default_endpoints_are_local_only() {
 #[tokio::test]
 async fn the_websocket_listener_refuses_a_public_address() {
     use h7_server_06::serve::ws::OriginWs;
-    let adm = Arc::new(h7_gateway::admit::ClientAdmission::new(
-        Vec::new(),
-        Vec::new(),
+    // No clients.toml: nobody is paired.
+    let home = tempfile::tempdir().unwrap();
+    let grants = Arc::new(h7_gateway::grants::ClientGrants::new(
+        Arc::new(Keypair::generate(KeyKind::Node).unwrap()),
+        h7_gateway::grants::client_limits("you", h7_identity::Tools::only(["gateway:attach"])),
+        std::time::Duration::from_secs(60),
     ));
+    let adm = Arc::new(
+        h7_gateway::admit::LiveAdmission::load(
+            &home.path().join("clients.toml"),
+            grants,
+            "you",
+            &"h7://you/laptop".parse().unwrap(),
+        )
+        .unwrap(),
+    );
     let t = OriginWs::new(adm, WireConfig::default().max_frame);
     let err = t
         .listen("0.0.0.0:0")

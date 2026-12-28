@@ -4,7 +4,7 @@
 
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
 
-import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../protocol"
+import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../model"
 import type { ThreadUsage } from "../port"
 import type { LogRecord } from "./types"
 

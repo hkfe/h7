@@ -49,7 +49,7 @@ PATHS = [
     # Read by Rust tests from the TUI's folder.
     ("clients/tui/snap/v05/declare.ts", {"tui"}),
     ("clients/tui/src/connection/env.ts", {"tui"}),
-    ("clients/tui/src/protocol.ts", {"rust", "tui"}),
+    ("clients/tui/src/model.ts", {"tui"}),
     ("clients/tui/src/view/app.tsx", {"tui"}),
     ("clients/tui/snap/golden/chats/fork.scene.ts", {"tui"}),
     ("clients/tui/src/view/palette.ts", {"python", "tui"}),

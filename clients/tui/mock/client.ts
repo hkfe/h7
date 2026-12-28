@@ -3,7 +3,7 @@
 // way in order, one I/O turn later, as a pipe would deliver them. Never
 // shipped: H7 0.6 windows link over @h7/client (src/connection/sdk).
 
-import type { ClientMessage, Event, ServerMessage, SessionResult } from "../src/protocol"
+import type { ClientMessage, Event, ServerMessage, SessionResult } from "../src/model"
 import {
   type Attached,
   type ChatsChangedMessage,

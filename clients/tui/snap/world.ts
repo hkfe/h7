@@ -3,7 +3,7 @@
 // world every time: fixed names, fixed times from BASE, POSIX paths under
 // a home shown as `~`. Nothing is read from or written to disk.
 
-import type { Chat, Event } from "../src/protocol"
+import type { Chat, Event } from "../src/model"
 
 /** The clock every scene starts at: 2026-01-01T00:00:00Z. */
 export const BASE = Date.UTC(2026, 0, 1)

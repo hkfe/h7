@@ -51,8 +51,8 @@ server/ names (`plugins/<name>`) also runs `rust`.
 
 The desktop app (clients/desktop/) is a Cargo workspace of its own with a
 job of its own: a change to it alone runs `desktop`, not the Rust and TUI
-jobs. The two files generated into it are checked where the TUI's are
-(protocol.ts from `rust`, components.ts from `python` and `apis`).
+jobs. The two files generated into it are checked by `rust`
+(protocol.ts) and by `python` and `apis` (components.ts).
 
 Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no pull request
 job: they run on release pull requests.
@@ -120,14 +120,13 @@ RUST_INPUTS = [
 
 GROUPS = {
     # h7-manifest's tests read tools/h7pkg (scaffold.py), qa/fixtures and
-    # apis/ (design spec 12.4), and h7-protocol checks the TUI's and the
-    # desktop's generated protocol.ts. Plugins are not here: their gates
+    # apis/ (design spec 12.4), and h7-protocol checks the desktop's
+    # generated protocol.ts. Plugins are not here: their gates
     # are `plugins`, and plan() adds the ones Rust tests read.
     "rust": RUST_INPUTS
     + [
         "tools/h7pkg/*",
         ".gitattributes",
-        "clients/tui/src/protocol.ts",
         "clients/desktop/src/protocol.ts",
         "qa/fixtures/*",
         "apis/*",

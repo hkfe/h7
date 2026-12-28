@@ -11,7 +11,7 @@ use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::log::NewEntry;
 use h7_store::store::Store;
-use h7_svc_usage::{NoBudgets, Usage, UsageSink, day_of};
+use h7_svc_usage::{NoBudgets, PluginLedger, Usage, UsageSink, day_of};
 use prost::Message;
 
 #[test]
@@ -329,4 +329,109 @@ async fn budget_reports_the_grant() {
     assert_eq!(b.concurrency, Some(2));
     assert_eq!(b.expires_at, expires_at * 1000, "seconds become ms");
     assert_eq!((b.isolation.as_str(), b.tokens_used), ("I1", None));
+}
+
+fn called(plugin: &str, model: &str, input: u64, cost: Option<f64>) -> u::PluginCalledEvent {
+    u::PluginCalledEvent {
+        plugin: plugin.into(),
+        model: model.into(),
+        input_tokens: input,
+        output_tokens: 1,
+        cost_usd: cost,
+    }
+}
+
+async fn plugins(
+    svc: &Usage,
+    ctx: &CallCtx,
+    since: Option<&str>,
+) -> Result<Vec<u::PluginUsage>, String> {
+    let args = u::PluginsRequest {
+        since_day: since.map(String::from),
+    }
+    .encode_to_vec();
+    match unary(svc.dispatch(ctx, "plugins", &args)).await {
+        Ok(reply) => Ok(u::PluginsReply::decode(reply.as_slice()).unwrap().rows),
+        Err(e) => Err(e.code),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_calls_sum_by_day_plugin_and_model() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let ledger = PluginLedger::new(store.clone(), &env.node).unwrap();
+    let autotitle = env.addr("plugin/autotitle");
+    let dispatch = env.addr("plugin/dispatch");
+    for (by, call) in [
+        (&autotitle, called("autotitle", "haiku", 10, Some(0.5))),
+        (&autotitle, called("autotitle", "haiku", 5, Some(f64::NAN))),
+        (&dispatch, called("dispatch", "", 7, None)),
+        (&autotitle, called("autotitle", "sonnet", 1, Some(0.25))),
+    ] {
+        ledger.record(by, &call, 0).await.unwrap();
+    }
+    let svc = Usage::new(store.clone(), Arc::new(NoBudgets));
+    let ctx = env.i1(&["usage:read"]);
+    let mut rows = plugins(&svc, &ctx, None).await.unwrap();
+    // A run that crosses UTC midnight splits rows by day: sum the days.
+    rows.sort_by(|a, b| (&a.plugin, &a.model).cmp(&(&b.plugin, &b.model)));
+    let mut seen: Vec<(String, String, u32, u64, u64, f64)> = Vec::new();
+    for r in rows {
+        match seen.last_mut() {
+            Some(s) if s.0 == r.plugin && s.1 == r.model => {
+                s.2 += r.calls;
+                s.3 += r.input_tokens;
+                s.4 += r.output_tokens;
+                s.5 += r.cost_usd;
+            }
+            _ => seen.push((
+                r.plugin,
+                r.model,
+                r.calls,
+                r.input_tokens,
+                r.output_tokens,
+                r.cost_usd,
+            )),
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![
+            ("autotitle".into(), "haiku".into(), 2, 15, 2, 0.5),
+            ("autotitle".into(), "sonnet".into(), 1, 1, 1, 0.25),
+            ("dispatch".into(), "unknown".into(), 1, 7, 1, 0.0),
+        ],
+        "a bad cost counts as 0 and a missing model as unknown"
+    );
+    // A later call is folded in on the next read.
+    ledger
+        .record(&dispatch, &called("dispatch", "", 3, None), 0)
+        .await
+        .unwrap();
+    let calls: u32 = plugins(&svc, &ctx, None)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.calls)
+        .sum();
+    assert_eq!(calls, 5);
+    assert!(
+        plugins(&svc, &ctx, Some("9999-01-01"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        plugins(&svc, &ctx, Some("yesterday")).await.unwrap_err(),
+        "h7/usage_failed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_plugin_calls_is_an_empty_list() {
+    let env = TestEnv::new();
+    let svc = Usage::new(env.store(), Arc::new(NoBudgets));
+    let ctx = env.i1(&["usage:read"]);
+    assert!(plugins(&svc, &ctx, None).await.unwrap().is_empty());
 }

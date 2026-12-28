@@ -3,7 +3,7 @@
 //! Plan 1B Task 5: catch-in-place restarts, the restart budget, held
 //! addresses and counted dead letters.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
