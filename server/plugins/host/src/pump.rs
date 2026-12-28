@@ -332,7 +332,12 @@ impl PumpParts {
             }
             // Only Task 16's dependency check asks for exports.
             Outgoing::Exports { .. } => {}
-            Outgoing::Timer { id, after } => self.wake(Wake::Timer(id), after),
+            Outgoing::Timer { id, after } => {
+                if let Some(clock) = crate::clock::of(self.ctx.addr()) {
+                    clock.armed(after);
+                }
+                self.wake(Wake::Timer(id), after);
+            }
             // The parity design has no server-described UI: clients draw
             // the catalog's commands and settings, so no node holds a view.
             Outgoing::View(_) => {}

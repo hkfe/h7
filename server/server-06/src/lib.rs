@@ -13,6 +13,7 @@ pub mod error;
 pub mod node;
 pub mod offers;
 pub mod pair;
+pub mod plugin_test;
 pub mod scrub;
 pub mod selftest;
 pub mod serve;

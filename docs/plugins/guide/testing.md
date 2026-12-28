@@ -1,22 +1,24 @@
 ---
 title: Testing
 order: 3
-description: Specs, the H7Test harness, its mocks, the clock and snapshots.
+description: Specs, the H7Test harness, stubs, events, refusals and the test clock.
 ---
 
-Every plugin has at least one spec in `tests/*.spec.luau`. `h7 plugin test` runs them headless: no network, no real Claude, no terminal. Registry CI runs exactly the same command, so a plugin that passes locally passes there.
+Every plugin has at least one spec in `tests/*.spec.luau`. `h7 plugin test` (or `h7-server plugin test` on a machine without the TUI) runs them headless. A run does not use the network, your H7 home, your agents or the system clock. Registry CI runs the same command, so a plugin that passes on your machine passes there too.
 
 ```
-h7 plugin test               every spec
-h7 plugin test -k counts     only tests whose name matches
-h7 plugin test --update      write the snapshots again
+h7 plugin test [dir]              every spec of the plugin in dir (default: here)
+h7 plugin test -k "usage >"       only the cases whose name contains the text
+h7 plugin test --json             the results as JSON
 ```
+
+The output has one `ok N - name` or `not ok N - name` line per case, with the reason under each failure, then `X passed, Y failed`. A case is named `<spec> > <describe> > <it>`. The exit code is 0 when every case passed and 1 otherwise. A spec that does not load counts as one failed case, named `<spec> (load)`, even when `-k` would leave out its cases.
 
 ## Specs
 
-A spec file uses `describe`, `it`, `beforeEach` and `expect`. The matchers are `toBe`, `toEqual`, `toMatch`, `toContain`, `toBeNil`, `toBeTruthy`, `toThrow` and `toMatchSnapshot`, and `.never` turns any of them around.
+A spec file uses `describe`, `it`, `beforeEach` and `expect`. The matchers are `toBe`, `toEqual` (deep), `toMatch` (a Luau pattern), `toContain` (a substring, or an item of a list), `toBeNil`, `toBeTruthy` and `toThrow(text?)`. Put `.never` in front of any matcher to turn it around: `expect(x).never:toBe(1)`. Snapshots are not supported: assert the values you expect.
 
-Pure modules need no harness at all. Require them from the spec and call them:
+You can test pure modules without the harness. Require them from the spec with a path relative to the spec file, and call them:
 
 ```luau
 --!strict
@@ -30,75 +32,94 @@ describe("Format.duration", function()
 end)
 ```
 
+A spec can only require files inside its plugin's folder. The `h7` global is not connected in a spec, so calling `h7:GetService` there raises an error. To run code that uses H7, start an `H7Test`.
+
 ## The harness
 
-`H7Test.new()` loads your plugin's `src/init.luau` in a fresh VM, as H7 would. It gives a mock for every service the manifest declares and refuses the others, exactly as H7 does, so a missing `[services]` entry fails the test too.
+`H7Test.new()` makes a fake H7 that runs your plugin as H7 would. It uses the real plugin host, your manifest and its grant, the Warden that checks every call, and the real `Plugins` service. Every other schema service (`Usage`, `History`, `Approvals` and the rest) is a fake that you control from the spec. Each case gets fresh fakes: every `H7Test` a case makes is stopped when the case ends.
 
 ```luau
 --!strict
--- tests/waiting.spec.luau
-describe("the waiting list", function()
-	it("lists threads that wait, and opens one", function()
+-- tests/usage.spec.luau
+describe("/usage", function()
+	it("shows the days the Usage service reports", function()
 		local h = H7Test.new()
-		local a = h:Session({ Cwd = "/repo", Title = "fix the login", State = "waiting" })
-		h:Session({ Cwd = "/repo", Title = "docs", State = "busy" })
-		local win = h:Window({ Columns = 80, Rows = 24 })
+		h:Stub("Usage", "Days", function(args)
+			return { { Day = args.SinceDay, Model = "opus", InputTokens = 1200 } }
+		end)
 		h:Start()
 
-		win:Command("/waiting")
-		expect(win:Front()):toContain("fix the login")
-		expect(win:Front()).never:toContain("docs")
-
-		win:Press("enter")
-		expect(win.Actions[1]):toContain(a.Id)
+		expect(h:Command("usage", "7")):toBe(true)
+		expect(h:Calls("Usage")[1].Args.SinceDay):toBe("2025-12-25")
+		expect(h:Panel("usage").Title):toBe("Usage, last 7 days")
 	end)
 end)
 ```
 
-- `h:Session{...}` makes a fake thread; `session:Set("State", "busy")` changes one of its live values. `h:Window{...}` makes a fake window.
-- `h:Start()` loads the plugin. Lazy triggers are ignored, so it loads at once.
-- A fake window draws text: `win:Bar("status")`, `win:Transcript()`, `win:Front()` (the top float or screen) and `win:Screen()` (everything).
-- It acts as the user would: `win:Command("/name args")`, `win:Press("ctrl+b")`, `win:FocusRow(id)`.
-- What the plugin did is recorded: `win.Actions`, `win.Toasts`, and on the harness `h.Logs`, `h.Problems` and `h.Notes`.
+| Method | What it does |
+| --- | --- |
+| `H7Test.new({ Now = ms }?)` | a fake H7 whose clock starts at `Now` (Unix ms; by default 2026-01-01T00:00:00Z) |
+| `h:Start()` | starts the host with your plugin. An eager plugin loads now. A lazy one loads when one of its triggers comes, as in H7 |
+| `h:Command(name, args?)` | runs a plugin command as a person would. Returns whether a handler ran |
+| `h:Key(action)` | runs a key action |
+| `h:Invoke(fn, ...)` | calls one of your exports (`Plugins:Export`) and returns its result. Use it to read state that only the plugin can see |
+| `h:Stub(service, call, value or fn)` | how a fake service answers a call. See [Stubs](#stubs) |
+| `h:Emit(service, event, value)` | sends a service event to every subscriber. Returns how many subscribers it reached |
+| `h:Advance(ms)` | moves the clock on and runs every timer that comes due, in order |
+| `h:Now()` | the clock, in Unix ms |
+| `h:Calls(service?)` | every call the fake services received, oldest first: `{ Service, Method, From, Args }` |
+| `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Code }` |
+| `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (`"panel/usage"`), as clients see them. `nil` when the node does not exist |
+| `h:Panel(id)` | a panel (spec 9.6): `{ Title, Elements }`, or `nil` |
+| `h:Status()` | your plugin as `/plugins` lists it: `Status` (`running`, `waiting`, `stopped`...), `Origin`, `Restarts`, `Code`, `Message` |
+| `h:Log()` | your plugin's log lines, such as `"warn: ..."` |
+| `h:Notices()` | the notices H7 raised about your plugin: `{ Code, Detail }` |
+| `h:Reload()` | reloads the plugin, as `/plugin reload` does |
 
-## Signals and async code
+Every method returns only after the plugin and the fake services have finished all the work they can do at the current time. A spec therefore never waits or sleeps. When H7 refuses a harness method (for example, the plugin is not running), the method raises an `{ code, message, next }` error at the spec's line. Use `expect(function() ... end):toThrow("h7/...")` to test for it.
 
-`h:Fire("Sessions.TurnEnded", session, result)` runs every handler and every task they start until all of them are done or waiting on the clock. Mocked calls (`Model`, `Exec`, `Net`, `Git`) resolve at once, so async code reads straight through in a test.
+## Stubs
+
+The fakes answer nothing on their own. If no stub answers a call, the call fails with `h7/unavailable`, and the message names the stub that is missing.
+
+- Service and call names can be written as the schema writes them (`usage`, `days`) or as your code does (`Usage`, `Days`).
+- A value answers every call. A function gets the call's arguments as a table (`{ SinceDay = "2025-12-25" }`) and returns the answer.
+- Return what your code gets back. A reply with one field is that field's value. For example, `Usage:Days` returns its list of rows, not `{ Rows = ... }`. A reply with more fields is a table with every field you set.
+- A streaming call's stub returns a list with one item per message.
+- `H7Test.Error(code, message?, next?)` fails the call: `h:Stub("Usage", "Days", H7Test.Error("h7/usage_failed"))`.
+- An unknown service, call or field raises an error at the stub and lists the names that exist. A typo fails loudly and never answers `nil`.
+
+## Grants and refusals
+
+The fake H7 checks your plugin's grant exactly as H7 does. Your plugin can only call the services that its manifest's `[services]` table declares, and only with the scopes it declares. Calls that need a workspace are refused, because plugins have none. A refused call fails in your code with the Warden's code, it shows up in `h:Refused()`, and it never reaches a fake:
+
+```luau-fragment
+h:Command("chats")                 -- calls History:List, which needs history's "read" scope
+expect(#h:Refused()):toBe(1)
+expect(h:Refused()[1].Action):toContain("history:read")
+```
+
+## Events
+
+`Service.Event:Connect(fn)` subscribes your plugin as it would in H7. `h:Emit` sends an event to every subscriber. As with replies, an event with one field is that field's value:
+
+```luau-fragment
+h:Emit("Approvals", "RuleRemoved", "rule-1")
+expect(h:Invoke("LastRemoved")):toBe("rule-1")
+```
 
 ## Time
 
-The clock is fake. `h.Clock:Advance(ms)` moves it on and runs the timers that fall due, in order:
+The clock is fake and stands still until the spec moves it. `Tasks:Now()` reads it. `Tasks:Delay` and `Tasks:Every` timers fire only inside `h:Advance`, in the order they come due:
 
 ```luau-fragment
-h:Start()
-h.Clock:Advance(5 * 60_000)        -- five idle minutes pass
-expect(win:Front()):toContain("screensaver")
+h:Command("remind", "5m")
+h:Advance(5 * 60_000 - 1)
+expect(h:Invoke("Reminded")):toBe(false)
+h:Advance(1)
+expect(h:Invoke("Reminded")):toBe(true)
 ```
 
-## Mocks
+## In CI
 
-| Mock | Use |
-| --- | --- |
-| `h.Model:Reply(fn)` | answer every `Model:Complete` with `fn`'s text, an `Answer`, or an `H7Error` to fail with; a spec H7 refuses fails with `h7/model_invalid` first; `h.Model.Calls` lists what was asked |
-| `h.Model:SetModels(models)` | what `Model:List` gives |
-| `h.Exec:Stub(program, args, result)` | what `Exec:Run` returns; `h.Exec.Calls` |
-| `h.Net:Stub(url, response)` | what a request gets; `h.Net.Calls` |
-| `h.Git:SetStatus(folder, status)` | what `Git:Watch` and `Git:Status` return (nil: not a repository) |
-| `h.History:SetChats(chats)`, `h.History:SetEntries(chatId, entries)` | the stored chats `History:Scan` lists and the entries `History:Read` returns; `h.History.Calls` |
-| `h:SetSetting(key, value)` | a setting, as `config.toml` would set it |
-
-Nothing in a test reaches the network, the disk outside a temporary home, or a real program.
-
-`h:Deny(item)` declines what a user can decline at install: a service (`"net"`) or a parameter (`"fs.write"`) leaves the service out, so `GetService` fails with `h7/service_undeclared`. A scope (`"history.read"`) keeps the service, and what needs that scope fails with `h7/scope_denied` as in H7, unless another granted scope implies it. `h:Grant(item)` undoes it. History's mock is the one that checks scopes so far.
-
-## Persistence
-
-`h:Restart()` unloads the plugin and loads it again with the same store contents. Use it to test that state survives, and that a store migration (`Storage:Migrate`) turns old data into new. `h:Store(name)` shows a store's raw contents.
-
-## Snapshots
-
-`expect(win:Screen()):toMatchSnapshot("open")` compares against `tests/snapshots/<spec>.open.txt`. Run `h7 plugin test --update` to write it the first time, or after a change you meant, and commit the file. The text is what the TUI draws, so a snapshot diff in review shows exactly what changed on screen.
-
-## Trying it by hand
-
-`h7 plugin play` starts a sandboxed H7 with a fake Claude, your plugin loaded and hot reload on. `--scenario` picks a scripted session (a turn with tools, a batch of subagents, an approval, a long turn), and `--list` lists them. To get the screenshot the registry asks for, take one of the playground by hand and save it in `assets/` (PNG or GIF): `--record`, which will write one for you, is not available in 0.5.0.
+The plugins workflow runs `h7-server plugin check` and then `h7-server plugin test` on every plugin a pull request changes, and before every publish. A plugin with no specs fails the test step.

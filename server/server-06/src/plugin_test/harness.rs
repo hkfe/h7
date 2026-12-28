@@ -1,0 +1,769 @@
+//! `H7Test`: what a spec drives. Each `H7Test.new()` is one fake H7
+//! ([`Node`]) for the plugin under test; its methods act as a client or
+//! as the person (commands, keys, exports), as a service (stubs and
+//! events), or as time passing, and read what the plugin left behind
+//! (calls, refusals, state nodes, panels, its log and status).
+//!
+//! Every method settles before it returns: the plugin and the fake
+//! services have done all they can at the current time. A method that
+//! the plugin or H7 refuses returns `(false, H7Error)` to the Luau
+//! wrapper in `h7test.luau`, which raises the error at the spec's line.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use h7_kernel::{Address, SendError};
+use h7_plugins_host::derive::PluginDeriver;
+use h7_plugins_runtime::error::UNAVAILABLE;
+use h7_services_api::pb::plugin::{
+    CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
+};
+use h7_services_api::registry;
+use h7_services_api::rt::ServiceError;
+use h7_statetree::Value as Sv;
+use h7_statetree::derive::{Deriver, Op, Tx};
+use h7_statetree::traits::TreeRead;
+use heck::ToSnakeCase;
+use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value as Lv};
+use prost::Message;
+
+use super::codec;
+use super::node::{Answer, Incoming, Node, Parts, answer_of, lock, max_rounds, yields};
+
+/// The named registry value holding the metatable of `H7Test.Error`.
+pub(crate) const ERROR_MT: &str = "h7test.error";
+
+/// The plugin a spec tests.
+pub(crate) struct Plugin {
+    pub dir: PathBuf,
+    pub name: String,
+}
+
+/// One `H7Test.new()`.
+pub(crate) struct Test {
+    plugin: Rc<Plugin>,
+    /// Unix ms the clock starts at.
+    start_ms: u64,
+    stubs: RefCell<HashMap<(String, String), Lv>>,
+    node: RefCell<Option<Node>>,
+    /// Set while a method runs: a stub may read, not drive.
+    busy: Cell<bool>,
+}
+
+/// The `H7Test`s a spec made; the runner stops them after each case.
+pub(crate) type Made = Rc<RefCell<Vec<Rc<Test>>>>;
+
+/// What the Luau side holds.
+pub(crate) struct TestRef(pub Rc<Test>);
+
+/// 2026-01-01T00:00:00Z: where every test clock starts unless told.
+pub const EPOCH_MS: u64 = 1_767_225_600_000;
+
+/// An error and its causes, on one line.
+fn chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        text.push_str(": ");
+        text.push_str(&c.to_string());
+        cause = c.source();
+    }
+    text
+}
+
+fn bad(why: impl std::fmt::Display) -> mlua::Error {
+    mlua::Error::runtime(why.to_string())
+}
+
+impl Test {
+    pub(crate) fn new(plugin: Rc<Plugin>, opts: Option<Table>) -> mlua::Result<Test> {
+        let mut start_ms = EPOCH_MS;
+        if let Some(opts) = opts {
+            for pair in opts.pairs::<String, Lv>() {
+                let (k, v) = pair?;
+                match (k.as_str(), v) {
+                    ("Now", Lv::Integer(n)) if n >= 0 => start_ms = n as u64,
+                    ("Now", Lv::Number(x)) if x >= 0.0 && x.fract() == 0.0 => start_ms = x as u64,
+                    (other, _) => {
+                        return Err(bad(format!(
+                            "H7Test.new: unknown or bad option {other} (it takes Now, Unix ms)"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(Test {
+            plugin,
+            start_ms,
+            stubs: RefCell::default(),
+            node: RefCell::default(),
+            busy: Cell::new(false),
+        })
+    }
+
+    /// Stops this H7Test's fake H7 (the end of a case).
+    pub(crate) fn stop(&self) {
+        let node = self.node.borrow_mut().take();
+        drop(node);
+    }
+}
+
+/// The schema key a spec names a service by: `usage` or `Usage`.
+fn service_key(name: &str) -> mlua::Result<String> {
+    let key = name.to_snake_case();
+    let known = registry::METHODS.iter().any(|m| m.service == key)
+        || registry::EVENTS.iter().any(|e| e.service == key);
+    if known {
+        Ok(key)
+    } else {
+        Err(bad(format!("H7 has no service {name}")))
+    }
+}
+
+/// `(true, ...)` for the Luau wrapper.
+fn done(lua: &Lua, values: impl mlua::IntoLuaMulti) -> mlua::Result<MultiValue> {
+    let mut out = values.into_lua_multi(lua)?;
+    out.push_front(Lv::Boolean(true));
+    Ok(out)
+}
+
+/// `(false, { code, message, next })` for the Luau wrapper to raise.
+fn failed(lua: &Lua, code: &str, message: &str, next: &str) -> mlua::Result<MultiValue> {
+    let t = lua.create_table()?;
+    t.raw_set("code", code)?;
+    t.raw_set("message", message)?;
+    t.raw_set("next", next)?;
+    let mut out = MultiValue::new();
+    out.push_back(Lv::Boolean(false));
+    out.push_back(Lv::Table(t));
+    Ok(out)
+}
+
+fn send_failed(lua: &Lua, e: &SendError) -> mlua::Result<MultiValue> {
+    let code = match e {
+        SendError::Refused { code, .. } => code,
+        _ => UNAVAILABLE.as_str(),
+    };
+    failed(lua, code, &e.to_string(), "")
+}
+
+/// `H7Test.Error(...)` values: a stub's way to fail a call.
+fn as_error(lua: &Lua, v: &Lv) -> mlua::Result<Option<ServiceError>> {
+    let Lv::Table(t) = v else { return Ok(None) };
+    let mt: Table = lua.named_registry_value(ERROR_MT)?;
+    if t.metatable().as_ref() != Some(&mt) {
+        return Ok(None);
+    }
+    let code: String = t.raw_get("code")?;
+    let message: Option<String> = t.raw_get("message")?;
+    let next: Option<String> = t.raw_get("next")?;
+    Ok(Some(ServiceError::new(
+        &code,
+        message.unwrap_or_else(|| code.clone()),
+        next.unwrap_or_default(),
+    )))
+}
+
+/// Runs the spec's stub for one call: the reply items, or the error.
+fn run_stub(
+    lua: &Lua,
+    test: &Test,
+    inc: &Incoming,
+) -> mlua::Result<Result<Vec<Vec<u8>>, ServiceError>> {
+    let Some(info) = registry::method(&inc.key, &inc.method) else {
+        return Ok(Err(ServiceError::unknown_method(&inc.key, &inc.method)));
+    };
+    let stub = test
+        .stubs
+        .borrow()
+        .get(&(inc.key.clone(), inc.method.clone()))
+        .cloned();
+    let Some(stub) = stub else {
+        return Ok(Err(ServiceError::new(
+            UNAVAILABLE.as_str(),
+            format!("no stub for {}.{} in this test", inc.key, inc.method),
+            format!(
+                "h:Stub(\"{}\", \"{}\", value) answers it",
+                inc.key, inc.method
+            ),
+        )));
+    };
+    let value = match stub {
+        Lv::Function(f) => {
+            let req = codec::message(info.request)?;
+            let args = codec::decode_to_lua(lua, &req, &inc.args)?;
+            f.call::<Lv>(args)?
+        }
+        other => other,
+    };
+    if let Some(e) = as_error(lua, &value)? {
+        return Ok(Err(e));
+    }
+    let reply = codec::message(info.reply)?;
+    let what = format!("the {}.{} stub", inc.key, inc.method);
+    if !inc.stream {
+        return Ok(Ok(vec![codec::encode_from_lua(&reply, value, &what)?]));
+    }
+    let Lv::Table(items) = value else {
+        return Err(bad(format!(
+            "{what}: {}.{} streams, so its stub gives a list of items",
+            inc.key, inc.method
+        )));
+    };
+    let mut out = Vec::new();
+    for item in items.sequence_values::<Lv>() {
+        out.push(codec::encode_from_lua(&reply, item?, &what)?);
+    }
+    Ok(Ok(out))
+}
+
+/// Answers every call waiting at the fake services.
+fn serve(lua: &Lua, test: &Test, parts: &Parts) -> mlua::Result<()> {
+    loop {
+        let next = lock(&parts.fakes.inbox).pop_front();
+        let Some(inc) = next else { return Ok(()) };
+        let result = run_stub(lua, test, &inc)?;
+        parts.answer(&inc, result);
+    }
+}
+
+async fn yield_some() {
+    for _ in 0..yields() {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Waits for the plugin's reply, answering service calls meanwhile (an
+/// exported function may wait on one). `None`: the reply can never come.
+async fn wait_reply(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    mut rx: tokio::sync::oneshot::Receiver<bytes::Bytes>,
+) -> mlua::Result<Option<Answer>> {
+    loop {
+        serve(lua, test, parts)?;
+        tokio::select! {
+            r = &mut rx => return Ok(r.ok().map(|b| answer_of(&b))),
+            () = parts.fakes.notify.notified() => {}
+        }
+    }
+}
+
+/// Runs until nothing more happens at the current time: no letter was
+/// delivered and no call waits for a stub in a whole round. A round ends
+/// with a call to the plugin itself, so all it was sent before is done.
+async fn settle(lua: &Lua, test: &Test, parts: &Parts) -> mlua::Result<()> {
+    for _ in 0..max_rounds() {
+        let before = parts.activity();
+        serve(lua, test, parts)?;
+        yield_some().await;
+        if parts.plugin_live()
+            && let Ok(rx) = parts.send_plugin("exports", Vec::new())
+        {
+            wait_reply(lua, test, parts, rx).await?;
+        }
+        yield_some().await;
+        if parts.activity() == before && lock(&parts.fakes.inbox).is_empty() {
+            return Ok(());
+        }
+    }
+    Err(bad(format!(
+        "the plugin was still busy after {} rounds: does it keep sending without waiting for time to pass?",
+        max_rounds()
+    )))
+}
+
+/// Calls the plugin service of the plugin under test, then settles.
+async fn call_plugin(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    method: &str,
+    args: Vec<u8>,
+) -> mlua::Result<Result<Vec<u8>, MultiValue>> {
+    let rx = match parts.send_plugin(method, args) {
+        Ok(rx) => rx,
+        Err(e) => return Ok(Err(send_failed(lua, &e)?)),
+    };
+    let answer = wait_reply(lua, test, parts, rx).await?;
+    settle(lua, test, parts).await?;
+    match answer {
+        Some(Answer::Ok(bytes)) => Ok(Ok(bytes)),
+        Some(Answer::Failed(e)) => Ok(Err(failed(lua, &e.code, &e.message, &e.next)?)),
+        None => Ok(Err(failed(
+            lua,
+            UNAVAILABLE.as_str(),
+            "the plugin never answered",
+            "",
+        )?)),
+    }
+}
+
+/// The plugin's state nodes, derived from its log as the server derives them.
+#[derive(Default)]
+struct Tree(BTreeMap<(Address, String), Sv>);
+
+impl TreeRead for Tree {
+    fn get(&self, addr: &Address, prop: &str) -> Option<&Sv> {
+        self.0.get(&(addr.clone(), prop.to_string()))
+    }
+
+    fn exists(&self, addr: &Address) -> bool {
+        self.0.keys().any(|(a, _)| a == addr)
+    }
+}
+
+fn derive(parts: &Parts) -> Tree {
+    let mut tree = Tree::default();
+    let deriver = PluginDeriver;
+    for e in parts.plugin_log() {
+        if !deriver.kinds().contains(&e.kind.as_str()) {
+            continue;
+        }
+        let ops = {
+            let mut tx = Tx::new(&tree);
+            if deriver.derive(&parts.plugin, &e, &mut tx).is_err() {
+                continue;
+            }
+            tx.into_ops()
+        };
+        for op in ops {
+            match op {
+                Op::Set { addr, prop, value } => {
+                    if value.is_null() {
+                        tree.0.remove(&(addr, prop));
+                    } else {
+                        tree.0.insert((addr, prop), value);
+                    }
+                }
+                Op::Add { addr, prop, n } => {
+                    let cur = match tree.0.get(&(addr.clone(), prop.clone())) {
+                        Some(Sv::U64(v)) => *v,
+                        _ => 0,
+                    };
+                    let v = if n >= 0 {
+                        cur.saturating_add(n.unsigned_abs())
+                    } else {
+                        cur.saturating_sub(n.unsigned_abs())
+                    };
+                    tree.0.insert((addr, prop), Sv::U64(v));
+                }
+                Op::Remove { addr } => tree.0.retain(|(a, _), _| !a.is_within(&addr)),
+            }
+        }
+    }
+    tree
+}
+
+fn tree_value(lua: &Lua, v: &Sv) -> mlua::Result<Lv> {
+    Ok(match v {
+        Sv::Null => Lv::Nil,
+        Sv::Bool(b) => Lv::Boolean(*b),
+        Sv::I64(n) => Lv::Number(*n as f64),
+        Sv::U64(n) | Sv::Time(n) => Lv::Number(*n as f64),
+        Sv::F64(x) => Lv::Number(*x),
+        Sv::Str(s) => Lv::String(lua.create_string(s)?),
+        Sv::Bytes(b) => Lv::Buffer(lua.create_buffer(b.as_ref())?),
+        Sv::Addr(a) => Lv::String(lua.create_string(a.to_string())?),
+        Sv::List(items) => {
+            let t = lua.create_table()?;
+            for (i, item) in items.iter().enumerate() {
+                t.raw_set(i + 1, tree_value(lua, item)?)?;
+            }
+            Lv::Table(t)
+        }
+        Sv::Map(entries) => {
+            let t = lua.create_table()?;
+            for (k, item) in entries {
+                t.raw_set(k.as_str(), tree_value(lua, item)?)?;
+            }
+            Lv::Table(t)
+        }
+    })
+}
+
+/// `panel/usage` below the plugin's node; "" is the plugin's node itself.
+fn node_at(plugin: &Address, path: &str) -> mlua::Result<Address> {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() % 2 != 0 {
+        return Err(bad(format!(
+            "{path:?} is not a node path: kind/id pairs, such as panel/usage"
+        )));
+    }
+    let mut at = plugin.clone();
+    for pair in parts.chunks(2) {
+        at = at
+            .child(pair[0], pair[1])
+            .map_err(|e| bad(format!("{path:?}: {e}")))?;
+    }
+    Ok(at)
+}
+
+fn props(lua: &Lua, tree: &Tree, at: &Address) -> mlua::Result<Option<Table>> {
+    let mut found = false;
+    let t = lua.create_table()?;
+    for ((a, prop), v) in &tree.0 {
+        if a == at {
+            found = true;
+            t.raw_set(prop.as_str(), tree_value(lua, v)?)?;
+        }
+    }
+    Ok(found.then_some(t))
+}
+
+impl TestRef {
+    /// Runs `f` on the running fake H7 inside its runtime, then settles.
+    fn drive<R>(
+        &self,
+        lua: &Lua,
+        f: impl AsyncFnOnce(&Lua, &Test, &Parts) -> mlua::Result<R>,
+    ) -> mlua::Result<R> {
+        let test = &*self.0;
+        if test.busy.get() {
+            return Err(bad(
+                "a stub cannot drive its H7Test: return the reply, and act after the call",
+            ));
+        }
+        let node = test.node.borrow();
+        let Some(node) = node.as_ref() else {
+            return Err(bad("the H7Test has not started: call h:Start() first"));
+        };
+        let (Some(rt), Some(parts)) = (node.rt(), node.parts.as_ref()) else {
+            return Err(bad("the H7Test has stopped"));
+        };
+        test.busy.set(true);
+        let out = rt.block_on(async {
+            let r = f(lua, test, parts).await?;
+            settle(lua, test, parts).await?;
+            Ok(r)
+        });
+        test.busy.set(false);
+        out
+    }
+
+    /// Reads the running fake H7 without moving it.
+    fn read<R>(&self, f: impl FnOnce(&Node, &Parts) -> mlua::Result<R>) -> mlua::Result<R> {
+        let node = self.0.node.borrow();
+        let Some(node) = node.as_ref() else {
+            return Err(bad("the H7Test has not started: call h:Start() first"));
+        };
+        let Some(parts) = node.parts.as_ref() else {
+            return Err(bad("the H7Test has stopped"));
+        };
+        f(node, parts)
+    }
+}
+
+impl UserData for TestRef {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method(
+            "Stub",
+            |lua, this, (service, method, value): (String, String, Lv)| {
+                let key = service_key(&service)?;
+                let name = method.to_snake_case();
+                if registry::method(&key, &name).is_none() {
+                    let have: Vec<&str> = registry::METHODS
+                        .iter()
+                        .filter(|x| x.service == key)
+                        .map(|x| x.method)
+                        .collect();
+                    return Err(bad(format!(
+                        "{key} has no call {method} (it has {})",
+                        have.join(", ")
+                    )));
+                }
+                this.0.stubs.borrow_mut().insert((key, name), value);
+                done(lua, ())
+            },
+        );
+
+        m.add_method("Start", |lua, this, ()| {
+            let test = &*this.0;
+            if test.busy.get() {
+                return Err(bad("a stub cannot start an H7Test"));
+            }
+            if test.node.borrow().is_some() {
+                return Err(bad("the H7Test has started already"));
+            }
+            let node = Node::start(&test.plugin.dir, &test.plugin.name, test.start_ms)
+                .map_err(|e| bad(chain(&e)))?;
+            *test.node.borrow_mut() = Some(node);
+            this.drive(lua, async |_, _, _| Ok(()))?;
+            done(lua, ())
+        });
+
+        m.add_method(
+            "Command",
+            |lua, this, (name, args, thread): (String, Option<String>, Option<String>)| {
+                let req = CommandRequest {
+                    name,
+                    args: args.unwrap_or_default(),
+                    thread,
+                }
+                .encode_to_vec();
+                this.drive(lua, async |lua, test, parts| {
+                    match call_plugin(lua, test, parts, "command", req).await? {
+                        Ok(b) => {
+                            let ran = CommandReply::decode(b.as_slice())
+                                .map_err(mlua::Error::external)?
+                                .ran;
+                            done(lua, ran)
+                        }
+                        Err(f) => Ok(f),
+                    }
+                })
+            },
+        );
+
+        m.add_method(
+            "Key",
+            |lua, this, (action, thread): (String, Option<String>)| {
+                let req = KeyRequest { action, thread }.encode_to_vec();
+                this.drive(lua, async |lua, test, parts| {
+                    match call_plugin(lua, test, parts, "key", req).await? {
+                        Ok(b) => {
+                            let ran = KeyReply::decode(b.as_slice())
+                                .map_err(mlua::Error::external)?
+                                .ran;
+                            done(lua, ran)
+                        }
+                        Err(f) => Ok(f),
+                    }
+                })
+            },
+        );
+
+        m.add_method(
+            "Invoke",
+            |lua, this, (function, args): (String, MultiValue)| {
+                let list: Vec<serde_json::Value> = args
+                    .into_iter()
+                    .map(|v| lua.from_value::<serde_json::Value>(v))
+                    .collect::<mlua::Result<_>>()?;
+                let req = InvokeRequest {
+                    function,
+                    args: serde_json::Value::Array(list).to_string(),
+                    depth: 0,
+                }
+                .encode_to_vec();
+                this.drive(lua, async |lua, test, parts| {
+                    match call_plugin(lua, test, parts, "invoke", req).await? {
+                        Ok(b) => {
+                            let json = InvokeReply::decode(b.as_slice())
+                                .map_err(mlua::Error::external)?
+                                .result;
+                            let value: serde_json::Value =
+                                serde_json::from_str(&json).map_err(mlua::Error::external)?;
+                            done(lua, lua.to_value(&value)?)
+                        }
+                        Err(f) => Ok(f),
+                    }
+                })
+            },
+        );
+
+        m.add_method(
+            "Emit",
+            |lua, this, (service, event, value): (String, String, Lv)| {
+                let key = service_key(&service)?;
+                let name = event.to_snake_case();
+                let Some(info) = registry::event(&key, &name) else {
+                    return Err(bad(format!("{key} has no event {event}")));
+                };
+                let desc = codec::message(info.message)?;
+                let bytes =
+                    codec::encode_from_lua(&desc, value, &format!("the {key}.{name} event"))?;
+                this.drive(lua, async |lua, _, parts| {
+                    let svc = parts
+                        .node
+                        .child("svc", &key)
+                        .map_err(|e| bad(format!("svc/{key}: {e}")))?;
+                    let sent = parts.subs.publish(&svc, info.event, &bytes);
+                    done(lua, sent)
+                })
+            },
+        );
+
+        m.add_method("Advance", |lua, this, ms: f64| {
+            if ms.is_nan() || ms < 0.0 || ms.fract() != 0.0 {
+                return Err(bad(
+                    "Advance takes a whole number of milliseconds, 0 or more",
+                ));
+            }
+            this.drive(lua, async |lua, test, parts| {
+                let clock = this
+                    .0
+                    .node
+                    .borrow()
+                    .as_ref()
+                    .map(|n| n.clock.clone())
+                    .ok_or_else(|| bad("the H7Test has stopped"))?;
+                let target = clock.now().saturating_add(ms as u64);
+                loop {
+                    settle(lua, test, parts).await?;
+                    let now = clock.now();
+                    if now >= target {
+                        break;
+                    }
+                    let next = clock.next_due(target).unwrap_or(target);
+                    clock.set(next);
+                    tokio::time::advance(Duration::from_millis(next - now)).await;
+                }
+                done(lua, ())
+            })
+        });
+
+        m.add_method("Now", |lua, this, ()| {
+            let now = match this.0.node.borrow().as_ref() {
+                Some(n) => n.clock.now(),
+                None => this.0.start_ms,
+            };
+            done(lua, now as f64)
+        });
+
+        m.add_method("Calls", |lua, this, service: Option<String>| {
+            let key = service.as_deref().map(service_key).transpose()?;
+            this.read(|_, parts| {
+                let calls = lock(&parts.fakes.calls).clone();
+                let out = lua.create_table()?;
+                for c in calls {
+                    if key.as_ref().is_some_and(|k| *k != c.key) {
+                        continue;
+                    }
+                    let Some(info) = registry::method(&c.key, &c.method) else {
+                        continue;
+                    };
+                    let req = codec::message(info.request)?;
+                    let t = lua.create_table()?;
+                    t.raw_set("Service", c.key.as_str())?;
+                    t.raw_set("Method", c.method.as_str())?;
+                    t.raw_set("From", c.from.to_string())?;
+                    t.raw_set("Args", codec::decode_to_lua(lua, &req, &c.args)?)?;
+                    out.raw_push(t)?;
+                }
+                done(lua, out)
+            })
+        });
+
+        m.add_method("Refused", |lua, this, ()| {
+            this.read(|_, parts| {
+                let out = lua.create_table()?;
+                for r in parts.refused() {
+                    let t = lua.create_table()?;
+                    t.raw_set("To", r.to)?;
+                    t.raw_set("Action", r.action)?;
+                    t.raw_set("Code", r.code)?;
+                    out.raw_push(t)?;
+                }
+                done(lua, out)
+            })
+        });
+
+        m.add_method("Node", |lua, this, path: Option<String>| {
+            this.read(|_, parts| {
+                let at = node_at(&parts.plugin, path.as_deref().unwrap_or(""))?;
+                let tree = derive(parts);
+                done(lua, props(lua, &tree, &at)?)
+            })
+        });
+
+        m.add_method("Panel", |lua, this, id: String| {
+            this.read(|_, parts| {
+                let at = node_at(&parts.plugin, &format!("panel/{id}"))?;
+                let tree = derive(parts);
+                if !tree.exists(&at) {
+                    return done(lua, Lv::Nil);
+                }
+                let element = codec::message("h7.svc.plugins.PanelElement")?;
+                let t = lua.create_table()?;
+                if let Some(Sv::Str(title)) = tree.get(&at, "title") {
+                    t.raw_set("Title", title.as_str())?;
+                }
+                let elements = lua.create_table()?;
+                if let Some(Sv::List(items)) = tree.get(&at, "elements") {
+                    for item in items {
+                        if let Sv::Bytes(b) = item {
+                            elements.raw_push(codec::decode_to_lua(lua, &element, b)?)?;
+                        }
+                    }
+                }
+                t.raw_set("Elements", elements)?;
+                done(lua, t)
+            })
+        });
+
+        m.add_method("Log", |lua, this, ()| {
+            this.read(|node, parts| {
+                let lines = parts.host.log(&node.name).map_err(mlua::Error::external)?;
+                let out = lua.create_table()?;
+                for l in lines {
+                    let level = match l.level {
+                        h7_plugins_runtime::faults::Level::Info => "info",
+                        h7_plugins_runtime::faults::Level::Warn => "warn",
+                        h7_plugins_runtime::faults::Level::Error => "error",
+                    };
+                    out.raw_push(format!("{level}: {}", l.text))?;
+                }
+                done(lua, out)
+            })
+        });
+
+        m.add_method("Status", |lua, this, ()| {
+            this.read(|node, parts| {
+                let info = parts.host.list().into_iter().find(|p| p.name == node.name);
+                let Some(info) = info else {
+                    return done(lua, Lv::Nil);
+                };
+                let desc = codec::message("h7.svc.plugins.PluginInfo")?;
+                done(
+                    lua,
+                    codec::decode_to_lua(lua, &desc, &info.encode_to_vec())?,
+                )
+            })
+        });
+
+        m.add_method("Notices", |lua, this, ()| {
+            this.read(|_, parts| {
+                let out = lua.create_table()?;
+                for n in parts.notices() {
+                    if !n.addr.is_within(&parts.plugin) {
+                        continue;
+                    }
+                    let t = lua.create_table()?;
+                    t.raw_set("Code", n.code)?;
+                    t.raw_set("Detail", n.detail)?;
+                    out.raw_push(t)?;
+                }
+                done(lua, out)
+            })
+        });
+
+        m.add_method("Reload", |lua, this, ()| {
+            let name = this.0.plugin.name.clone();
+            this.drive(lua, async |lua, _, parts| {
+                match parts.host.reload(&name).await {
+                    Ok(()) => done(lua, ()),
+                    Err(e) => failed(lua, UNAVAILABLE.as_str(), &e.to_string(), ""),
+                }
+            })
+        });
+    }
+}
+
+/// The `H7Test` table specs use: the Luau wrapper over the native methods.
+pub(crate) fn h7test(lua: &Lua, plugin: Rc<Plugin>, made: Made) -> mlua::Result<Table> {
+    let new = lua.create_function(move |lua, opts: Option<Table>| {
+        let test = Rc::new(Test::new(Rc::clone(&plugin), opts)?);
+        made.borrow_mut().push(Rc::clone(&test));
+        lua.create_userdata(TestRef(test))
+    })?;
+    let error_mt = lua.create_table()?;
+    lua.set_named_registry_value(ERROR_MT, &error_mt)?;
+    lua.load(include_str!("h7test.luau"))
+        .set_name("=H7Test")
+        .call((new, error_mt))
+}
