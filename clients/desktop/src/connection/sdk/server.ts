@@ -94,6 +94,8 @@ export class SdkServer implements ServerLink {
   readonly caps: string[] = [...CAPS]
   /** The core shows no system dialog on this link yet: an answer is sent as it is. */
   readonly dialogs = false
+  /** The server's prompts that are not a thread's ask are drawn as they are. */
+  readonly serverPrompts = true
   /** This window's id: views mount in window 0. */
   readonly conn = 0
   /** ProtoWire's version: the app shows it with the server's. */

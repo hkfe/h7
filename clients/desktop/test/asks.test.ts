@@ -74,6 +74,7 @@ async function window(...events: Event[]) {
   await open("s1")
   const w = {
     app,
+    link,
     asks: app.asks,
     session: app.session,
     server,
@@ -676,6 +677,39 @@ test("a plugin's pick that only begins like the server's question is not shown i
   await w.pick("u3", "/w", { options: trustPick("/w").options.map((o, i) => (i ? { ...o, label: "Give it my token" } : o)) })
   await w.pick("u4", "/w", { options: trustPick("/w").options.map((o) => ({ ...o, description: "" })) })
   expect(w.asks.picks).toEqual([])
+})
+
+test("on 0.6 the server's other prompts show after the folders, and are answered by their choice", async () => {
+  const w = await window(ask("r1"))
+  // The 0.6 link draws them (SdkServer.serverPrompts); the 0.5 one does not, as above.
+  Object.assign(w.link, { serverPrompts: true })
+  const prompt = (ui_id: string, title: string, labels: string[], more: Record<string, unknown> = {}) =>
+    w.server.say({ type: "ui", ui_id, piece: { kind: "pick", title, options: labels.map((label) => ({ label })) }, ...more } as never)
+  prompt("p1", "Install notes 1.0?", ["install", "cancel"])
+  // A thread's prompt is its card, and one with no choices is no question.
+  prompt("p2", "Bash: ls", ["allow", "deny"], { session_id: "s1" })
+  prompt("p3", "Wait", [])
+  await w.sync()
+  expect(w.asks.prompts.map((p) => p.uiId)).toEqual(["p1"])
+  expect(w.app.cardWaits).toBe(true)
+  // An install is asked again in the system's dialog: a no there leaves it open, with why.
+  w.asks.answerPrompt(w.asks.prompts[0]!, 0)
+  expect(w.asks.prompts[0]!.stage).toBe("dialog")
+  const held = await w.next()
+  expect(held.message).toMatchObject({ type: "ui.reply", ui_id: "p1", value: 0 })
+  held.reply({ type: "error", code: "forbidden", message: DECLINED })
+  await w.sync()
+  expect(w.asks.prompts[0]).toMatchObject({ stage: "open", said: { kind: "declined" } })
+  w.asks.answerPrompt(w.asks.prompts[0]!, 1)
+  expect(w.asks.prompts[0]!.stage).toBe("sending")
+  await w.take()
+  expect(w.asks.prompts).toEqual([])
+  // Answered in another window, it goes.
+  prompt("p4", "Install todo 2.0?", ["install", "cancel"])
+  await w.sync()
+  w.server.say({ type: "ui", ui_id: "p4", piece: { kind: "answered", ui_id: "p4" } } as never)
+  await w.sync()
+  expect(w.asks.prompts).toEqual([])
 })
 
 test("an answer on its way is not let go, however many others are begun", async () => {

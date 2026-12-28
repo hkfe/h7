@@ -22,6 +22,7 @@ import { ModeButton } from "./mode"
 import { ModelButton } from "./model"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
 import { Segments } from "./segments"
+import { PromptCard } from "./prompt"
 import { TrustCard } from "./trust"
 import { nowEvery, read, tick } from "./watch"
 
@@ -171,6 +172,8 @@ export function Foot(props: { app: App; start: Start }) {
   /** Whether to trust a folder comes before the cards, as in the TUI, and is asked on the home screen too. */
   const pick = read(app.asks.watch, () => app.asks.picks[0]?.uiId)
   const folder = read(app.asks.watch, () => app.asks.picks[0]?.folder)
+  /** The server's other questions with choices come next, before the cards (H7 0.6). */
+  const prompt = read(app.asks.watch, () => app.asks.prompts[0]?.uiId)
   const opening = read(session.watch, () => session.switching)
   const problem = read(session.watch, () => session.problem)
   /** The subagent's page shown lacks something: the server could not give it. */
@@ -225,8 +228,12 @@ export function Foot(props: { app: App; start: Start }) {
       </Show>
       {/* It stays while the link is down: what is asked can still be read. */}
       <Show when={viewing() === undefined && pick()} keyed fallback={
-        <Show when={inChat() && cards()[0]} keyed>
-          {(card) => <AskCard app={app} card={card} />}
+        <Show when={viewing() === undefined && prompt()} keyed fallback={
+          <Show when={inChat() && cards()[0]} keyed>
+            {(card) => <AskCard app={app} card={card} />}
+          </Show>
+        }>
+          {(id) => <PromptCard app={app} id={id} />}
         </Show>
       }>
         {(id) => <TrustCard app={app} id={id} />}
