@@ -5,7 +5,7 @@ import { accents, Address, type DecodedOption, H7Client, mountOf, mounts, mounts
 import { FakeGateway } from "@h7/client/testing"
 
 import { UiEventReplySchema, UiEventRequestSchema } from "../src/gen/pb/h7/svc/plugin_pb.js"
-import { AccentKind, UiColorSchema, UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "../src/gen/pb/h7/svc/plugins_pb.js"
+import { AccentKind, UiColorSchema, UiComponent as C, UiMotion, UiNodeSchema, UiShow, UiSlot } from "../src/gen/pb/h7/svc/plugins_pb.js"
 
 const NODE = Address.parse("h7://you/laptop")
 const ME = NODE.child("client", "tui-1")
@@ -89,6 +89,41 @@ test("nodes written as dicts read the same as encoded ones", async () => {
   expect(m.slot).toBe("sidebar")
   expect(m.show).toBe("listed")
   expect(m.root).toMatchObject({ component: "list", selected: "a", events: ["select", "press"], items: [{ id: "a", label: "main", detail: "2 ahead", depth: 0, tone: "normal" }] })
+})
+
+test("a text or badge carries its motion preset; one this client does not know is still", async () => {
+  const { replica } = await setup((gw) =>
+    mount(gw, M1, UiSlot.SCREEN, {
+      nodes: [
+        node({ path: "", depth: 0, component: C.STACK }),
+        node({ path: "0", depth: 1, component: C.TEXT, text: "Indexing", motion: UiMotion.SPIN }),
+        node({ path: "1", depth: 1, component: C.BADGE, text: "4 done", motion: UiMotion.TWINKLE }),
+        node({ path: "2", depth: 1, component: C.TEXT, text: "later", motion: 99 as UiMotion }),
+        node({ path: "3", depth: 1, component: C.TEXT, text: "still" }),
+      ],
+    }),
+  )
+  const root = mountOf(replica.node(M1)!)!.root!
+  expect(root.children.map((c) => c.motion)).toEqual(["spin", "twinkle", "", ""])
+})
+
+test("nodes written as dicts read their motion by name", async () => {
+  const { replica } = await setup((gw) => mount(gw, M1, "sidebar", { nodes: [{ path: "", depth: 0, component: "text", text: "x", motion: "pulse" }] }))
+  expect(mountOf(replica.node(M1)!)!.root!.motion).toBe("pulse")
+})
+
+test("a mount carries the problem of its plugin's failed draw, and none when it drew", async () => {
+  const { replica } = await setup((gw) => {
+    mount(gw, M1, UiSlot.SIDEBAR, { problem: "Motion is one of spin, pulse, sweep or twinkle", nodes: [node({ path: "", depth: 0, component: C.TEXT, text: "last good" })] })
+    mount(gw, `${GIT}/ui/never`, UiSlot.SIDEBAR, { problem: "boom" })
+    mount(gw, `${GIT}/ui/fine`, UiSlot.SIDEBAR, { nodes: [node({ path: "", depth: 0, component: C.TEXT, text: "ok" })] })
+  })
+  const stale = mountOf(replica.node(M1)!)!
+  expect(stale.problem).toBe("Motion is one of spin, pulse, sweep or twinkle")
+  expect(stale.root!.text).toBe("last good")
+  const never = mountOf(replica.node(`${GIT}/ui/never`)!)!
+  expect([never.problem, never.root]).toEqual(["boom", undefined])
+  expect(mountOf(replica.node(`${GIT}/ui/fine`)!)!.problem).toBe("")
 })
 
 test("an unknown component is kept with a warning; a node that cannot be read is skipped with what hangs under it", async () => {

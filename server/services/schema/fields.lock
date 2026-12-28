@@ -862,6 +862,18 @@ if_idle = 1
 [messages."h7.svc.commands.StopRequest".types]
 if_idle = "bool"
 
+[messages."h7.svc.commands.UpdateReadyReply".live]
+
+[messages."h7.svc.commands.UpdateReadyReply".retired]
+
+[messages."h7.svc.commands.UpdateReadyRequest".live]
+version = 1
+
+[messages."h7.svc.commands.UpdateReadyRequest".retired]
+
+[messages."h7.svc.commands.UpdateReadyRequest".types]
+version = "string"
+
 [messages."h7.svc.config.ConfigBadSettingsDetails".live]
 why = 1
 
@@ -2520,6 +2532,7 @@ name = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2531,6 +2544,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2540,6 +2554,7 @@ title = "string"
 at = 6
 nodes = 7
 order = 4
+problem = 8
 show = 2
 slot = 1
 target = 5
@@ -2551,6 +2566,7 @@ title = 3
 at = "u64"
 nodes = "list<UiNode>"
 order = "f64"
+problem = "string?"
 show = "UiShow"
 slot = "UiSlot"
 target = "string"
@@ -2852,6 +2868,7 @@ key = 4
 label = 10
 language = 12
 legend = 26
+motion = 30
 multiline = 22
 on = 19
 options = 28
@@ -2885,6 +2902,7 @@ key = "string"
 label = "string"
 language = "string"
 legend = "list<UiItem>"
+motion = "UiMotion?"
 multiline = "bool"
 on = "bool"
 options = "list<string>"
@@ -4614,6 +4632,22 @@ deadline_ms = "time"
 question = "string"
 status = "string"
 
+[messages."h7.svc.tree.ServerNode".live]
+update_ready = 1
+
+[messages."h7.svc.tree.ServerNode".retired]
+
+[messages."h7.svc.tree.ServerNode".types]
+update_ready = "string?"
+
+[messages."h7.svc.tree.ServerView".live]
+update_ready = 1
+
+[messages."h7.svc.tree.ServerView".retired]
+
+[messages."h7.svc.tree.ServerView".types]
+update_ready = "string?"
+
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
 context_tokens = 12
@@ -5127,6 +5161,14 @@ toggle = 18
 tree = 11
 
 [enums."h7.svc.plugins.UiComponent".retired]
+
+[enums."h7.svc.plugins.UiMotion".live]
+pulse = 2
+spin = 1
+sweep = 3
+twinkle = 4
+
+[enums."h7.svc.plugins.UiMotion".retired]
 
 [enums."h7.svc.plugins.UiShow".live]
 idle = 3

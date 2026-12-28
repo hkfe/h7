@@ -435,8 +435,12 @@ impl<'a> Lints<'a> {
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
         // UI, Settings, Tasks and Input are the runtime's own tables on
         // 0.6 (catalog::LOCAL_KEYS): every plugin has them, declared or not.
+        // So is Plugins' Export and Get (the plugin's own exports and its
+        // dependencies'); only its generated calls need it declared.
         let declared = services::by_name(name).filter(|d| {
-            self.m.services.contains_key(d.key) || crate::catalog::LOCAL_KEYS.contains(&d.key)
+            self.m.services.contains_key(d.key)
+                || crate::catalog::LOCAL_KEYS.contains(&d.key)
+                || d.key == "plugins"
         });
         // A 0.6 schema service the 0.5 vocabulary does not know (Notices,
         // say): declared, it is used; its members are the generated

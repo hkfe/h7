@@ -58,6 +58,8 @@ export interface Ports {
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRan>
   /** commands.stop; with ifIdle the server stops only when no thread is busy (else h7/command_threads_busy). */
   stop(ifIdle?: boolean): Promise<void>
+  /** commands.update_ready: the server shows the version as ready (h7 update) until it stops. */
+  updateReady(version: string): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void
