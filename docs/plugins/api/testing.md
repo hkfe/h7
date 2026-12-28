@@ -6,6 +6,156 @@ Only in the test bundle, for `tests/*.spec.luau`.
 
 ## H7TestHarness
 
+### `H7TestHarness:Stub`
+
+```luau
+function Stub(self, service: string, call: string, answer: any): ()
+```
+
+How a fake service answers `call` (`"Days"` or `"days"`) of `service` (`"Usage"` or `"usage"`): a value for every call, a function of the call's arguments, or H7Test.Error(...). A reply with one field is that field's value; a streaming call's answer is a list of items. A call with no stub fails with h7/unavailable.
+
+Since 2.0.
+
+### `H7TestHarness:Command`
+
+```luau
+function Command(self, name: string, args: string?): boolean
+```
+
+Run a plugin command as a person would: whether a handler ran.
+
+Since 2.0.
+
+### `H7TestHarness:Key`
+
+```luau
+function Key(self, action: string): boolean
+```
+
+Run a key action: whether a handler ran.
+
+Since 2.0.
+
+### `H7TestHarness:Invoke`
+
+```luau
+function Invoke(self, fn: string, ...: any): any
+```
+
+Call one of the plugin's exports (Plugins:Export) and return its result.
+
+Since 2.0.
+
+### `H7TestHarness:Emit`
+
+```luau
+function Emit(self, service: string, event: string, value: any): number
+```
+
+Send a service event to every subscriber: how many it reached. An event with one field is that field's value.
+
+Since 2.0.
+
+### `H7TestHarness:Advance`
+
+```luau
+function Advance(self, ms: number): ()
+```
+
+Move the clock on by ms, running every Tasks timer that comes due.
+
+Since 2.0.
+
+### `H7TestHarness:Now`
+
+```luau
+function Now(self): number
+```
+
+The clock, in Unix ms (2026-01-01T00:00:00Z unless H7Test.new said).
+
+Since 2.0.
+
+### `H7TestHarness:Calls`
+
+```luau
+function Calls(self, service: string?): {H7TestCall}
+```
+
+The calls the fake services got (of one service, if named), oldest first.
+
+Since 2.0.
+
+### `H7TestHarness:Refused`
+
+```luau
+function Refused(self): {H7TestRefusal}
+```
+
+The plugin's calls that H7 refused.
+
+Since 2.0.
+
+### `H7TestHarness:Node`
+
+```luau
+function Node(self, path: string?): {[string]: any}?
+```
+
+The properties of the plugin's state node, or of one below it ("panel/usage"); nil when there is none.
+
+Since 2.0.
+
+### `H7TestHarness:Panel`
+
+```luau
+function Panel(self, id: string): H7TestPanel?
+```
+
+A panel of the plugin's, or nil.
+
+Since 2.0.
+
+### `H7TestHarness:Status`
+
+```luau
+function Status(self): {[string]: any}?
+```
+
+The plugin as /plugins lists it (Status, Origin, Restarts, Code...).
+
+Since 2.0.
+
+### `H7TestHarness:Log`
+
+```luau
+function Log(self): {string}
+```
+
+The plugin's log lines ("warn: ...").
+
+Since 2.0.
+
+### `H7TestHarness:Notices`
+
+```luau
+function Notices(self): {H7TestNotice}
+```
+
+The notices H7 raised about the plugin.
+
+Since 2.0.
+
+### `H7TestHarness:Reload`
+
+```luau
+function Reload(self): ()
+```
+
+Reload the plugin, as /plugin reload does.
+
+Since 2.0.
+
 ### `H7TestHarness.Clock`
 
 ```luau
@@ -250,7 +400,7 @@ Since 2.0.
 function Start(self): ()
 ```
 
-Load the plugin (runs src/init.luau). Lazy triggers are ignored.
+Start the plugin host with the plugin: an eager plugin loads now, a lazy one on its triggers, as in H7.
 
 Since 2.0.
 
@@ -445,7 +595,7 @@ Extra arguments are ignored, so expect(string.find(s, "x")) checks the first val
 ### `H7Test`
 
 ```luau
-declare H7Test: {new: () -> H7TestHarness}
+declare H7Test: {new: (opts: {Now: number?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
 ```
 
 ## Types
@@ -462,7 +612,7 @@ export type Expectation = {
 	toBeNil: (self: Expectation) -> (),
 	toBeTruthy: (self: Expectation) -> (),
 	toThrow: (self: Expectation, code: string?) -> (),
-	--- Compare with tests/snapshots/<spec>.<name>.txt; `--update` rewrites.
+	--- 0.5. H7 0.6 has no snapshots: it raises an error.
 	toMatchSnapshot: (self: Expectation, name: string) -> (),
 	never: Expectation,
 }
@@ -920,5 +1070,55 @@ export type WorkspaceMock = {
 ```
 
 The Workspace mock. It counts every thread the test made, dormant ones too ("ended" stands for a closed one); Folders are sorted by Key. Key follows h7:About's Os ("windows": backslashes, lower case; else the path as given, case kept), so compare Keys with each other, never with a literal. Describe, FindUp and Inside check their arguments as H7 does. Without sessions read, Folder.Sessions holds read-only tables with only an Id, as in H7.
+
+Since 2.0.
+
+### `H7TestError`
+
+```luau
+export type H7TestError = { code: string, message: string, next: string }
+```
+
+What a stub returns to fail the call it answers: H7Test.Error(code).
+
+Since 2.0.
+
+### `H7TestCall`
+
+```luau
+export type H7TestCall = { Service: string, Method: string, From: string, Args: { [string]: any } }
+```
+
+A call a fake service got: its arguments by field (`{ SinceDay = ... }`).
+
+Since 2.0.
+
+### `H7TestRefusal`
+
+```luau
+export type H7TestRefusal = { To: string, Action: string, Code: string }
+```
+
+A call of the plugin's that H7 refused: the grant's tool in Action.
+
+Since 2.0.
+
+### `H7TestNotice`
+
+```luau
+export type H7TestNotice = { Code: string, Detail: string }
+```
+
+A notice H7 raised about the plugin.
+
+Since 2.0.
+
+### `H7TestPanel`
+
+```luau
+export type H7TestPanel = { Title: string?, Elements: { { [string]: any } } }
+```
+
+A panel (spec 9.6) as clients see it.
 
 Since 2.0.

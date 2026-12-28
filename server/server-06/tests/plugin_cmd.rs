@@ -67,14 +67,30 @@ fn the_plugin_commands_parse() {
             parent: PathBuf::from("d"),
         }))
     );
+    assert_eq!(
+        p(&["plugin", "test", "plugins/x", "--json", "-k", "usage >"]),
+        Ok(Command::Plugin(PluginCommand::Test {
+            dir: PathBuf::from("plugins/x"),
+            json: true,
+            filter: Some("usage >".into()),
+        }))
+    );
+    assert_eq!(
+        p(&["plugin", "test"]),
+        Ok(Command::Plugin(PluginCommand::Test {
+            dir: PathBuf::from("."),
+            json: false,
+            filter: None,
+        }))
+    );
 }
 
 #[test]
 fn a_real_publish_and_the_0_5_commands_are_usage_errors_that_say_what_to_do() {
     let publish = p(&["plugin", "publish", "x"]).unwrap_err();
     assert!(publish.contains("--dry-run"), "{publish}");
-    let test = p(&["plugin", "test", "x"]).unwrap_err();
-    assert!(test.contains("plugin check"), "{test}");
+    let update = p(&["plugin", "test", "--update"]).unwrap_err();
+    assert!(update.contains("snapshots"), "{update}");
     for old in ["plugin-check", "plugin-test", "plugin-migrate", "seed"] {
         let err = parse([old.to_string()]).unwrap_err();
         assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage", "{old}");
@@ -92,6 +108,14 @@ fn a_new_plugin_checks_clean_starts_on_this_h7_and_packs() {
     // A second one in the same place is refused, and nothing is written over.
     let again = create("hello-there", temp.path()).unwrap_err();
     assert_eq!(h7_errors::Coded::code(&again), "h7/plugin_folder");
+}
+
+#[test]
+fn a_new_plugin_passes_its_own_tests() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = create("hello-tests", temp.path()).unwrap();
+    let report = h7_server_06::plugin_test::run(&dir, None).unwrap();
+    assert_eq!((report.passed, report.failed), (2, 0), "{}", report.text());
 }
 
 #[test]

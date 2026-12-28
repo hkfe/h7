@@ -62,6 +62,25 @@ fn commands_calls_need_their_schema_tool() {
 }
 
 #[test]
+fn a_subscription_to_a_schema_service_needs_its_subscribe_tool() {
+    use h7_server_06::systems::plugins::PLUGINS_CLASSIFY;
+    let open = letter(
+        Kind::StreamOpen,
+        "h7://o/n/svc/plugins",
+        Target::Method("subscribe".into()),
+    );
+    let Action::Tool { name, paths, web } = PLUGINS_CLASSIFY.action(&open) else {
+        panic!("not a tool")
+    };
+    assert_eq!(name, "plugins:subscribe");
+    assert!(matches!(paths, Paths::None) && !web);
+    // Only as a stream open: a plain call to subscribe is no method.
+    assert!(is_refused(
+        &PLUGINS_CLASSIFY.action(&call("h7://o/n/svc/plugins", "subscribe"))
+    ));
+}
+
+#[test]
 fn schema_routes_by_kind_and_never_judges_a_call_with_paths() {
     static ROUTES: &[Route] = &[Route::Kind("client", "commands")];
     let by_kind = SchemaClassify::new(ROUTES);

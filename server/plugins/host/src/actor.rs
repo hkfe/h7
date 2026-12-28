@@ -419,9 +419,14 @@ impl PluginActor {
             .and_then(|x| x.version.as_ref())
             .map(ToString::to_string)
             .unwrap_or_default();
+        // A test harness's clock (`crate::clock`), read before the code runs.
+        let clock = crate::clock::of(ctx.addr());
         let load = ask(vm.run(Entry::Load, move |lua| {
             outbox.install(lua);
             future::install(lua)?;
+            if let Some(clock) = clock {
+                tasks::set_clock(lua, std::rc::Rc::new(move || clock.now_ms()));
+            }
             exports::set_version(lua, &version);
             loader::load(lua, &code)?;
             exports::loaded(lua);
