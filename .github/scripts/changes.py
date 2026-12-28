@@ -365,6 +365,8 @@ NO_JOB = [
     "scripts/check-site-links.sh",
     "scripts/site-build.sh",
     "scripts/pr-label.sh",
+    # Line coverage of the 0.6 crates: run by hand on the devbox, no CI job.
+    "scripts/coverage-06.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
     # Who reviews what: read by GitHub, not by any build or test.
