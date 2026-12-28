@@ -29,14 +29,14 @@ use crate::kinds::backend::stored;
 use crate::kinds::thread as tk;
 use crate::state::Created;
 
-/// The code of a value the thread cannot take.
-const BAD_ARGUMENT: &str = "h7/bad_argument";
-
 /// The effort that clears a set one (the backend's own default).
 pub const DEFAULT_EFFORT: &str = "default";
 
 fn bad_argument(message: impl Into<String>, next: &str) -> Option<Body> {
-    failed(rt::ServiceError::new(BAD_ARGUMENT, message, next))
+    failed(
+        // The plugin runtime owns the code; the text is shared.
+        rt::ServiceError::new("h7/bad_argument", message, next),
+    )
 }
 
 /// The efforts `manifest` lists: its own and its models', in order, once.
