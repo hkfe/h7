@@ -76,7 +76,7 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
   // server does not admit) comes back from openSdk in the SDK's words, and
   // main prints it.
   const client = await openSdk(h7Home(), {
-    log: join(h7Home(), "server.log"),
+    log: join(h7Home(), "logs", "server.log"),
     ...(playground?.start ? { start: playground.start } : {}),
   })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv() })

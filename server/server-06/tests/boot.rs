@@ -106,6 +106,7 @@ fn the_registry_holds_builtin_schema_and_binary_codes() {
         codes::SERVER_OLD_HOME,
         codes::PAIR_INVALID,
         codes::SERVER_UNENCODABLE,
+        codes::BUG_REPORT,
     ] {
         assert!(reg.get(code).is_some(), "{code}");
     }
