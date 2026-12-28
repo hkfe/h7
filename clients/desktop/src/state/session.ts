@@ -14,6 +14,7 @@ import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
+import { keepModel, keptModel } from "./new_model"
 import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
 import { label, sameFolder, type Threads } from "./threads"
@@ -32,7 +33,7 @@ export interface Turn {
   started?: number
   /** Output tokens so far, or of the last turn. */
   tokens: number
-  /** How long the last turn took, once one ended here. */
+  /** How long the last turn took, once one ended here; none for one over within a second. */
   worked?: number
 }
 
@@ -41,6 +42,9 @@ export interface Notice {
   text: string
   level: Level
 }
+
+/** Whether it works no more. */
+const over = (agent: Agent) => agent.state === "done" || agent.state === "failed"
 
 /** Events that come many times a second, or a frame with many subagents. */
 const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
@@ -74,6 +78,8 @@ export class Session {
   cards: readonly Card[] = []
   /** The thread's subagents, by their number. */
   agents: readonly Agent[] = []
+  /** The subagents that had ended when the user last sent a message, by id. */
+  past: ReadonlySet<string> = new Set()
   /** Claude's todo list of the main chat, the latest. */
   todos: readonly Todo[] = []
   /** The subagent whose page is shown in place of the chat. */
@@ -94,6 +100,12 @@ export class Session {
   /** No thread shows any more. Set by the app. */
   onLeft: (() => void) | undefined
 
+  /**
+   * The thread `startNew` made last, its agent then (empty: Claude Code),
+   * and whether its model was set before the agent ran: by the user, as an
+   * agent names its own only together with the chat's id.
+   */
+  private made: { id: string; backend: string; set: boolean } | undefined
   /** How often a thread, or the home screen, was asked for: only the last shows. */
   private asks = 0
   /** Opens without a reply yet. */
@@ -188,6 +200,9 @@ export class Session {
       await this.link.request({ type: "session.open", cwd, full: true }, (reply) => {
         this.on = reply.session.session_id
         if (n !== this.asks) return void (this.behind = true)
+        this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: false }
+        // The user's config.toml names one.
+        if (reply.session.model) keepModel({ model: reply.session.model, backend: this.made.backend })
         this.show(reply.session, reply.transcript)
         shown = true
       })
@@ -202,6 +217,14 @@ export class Session {
     }
     if (drop === this.drops) await this.settle()
     return shown && n === this.asks
+  }
+
+  /** The model the thread shown runs on, or for a new one, there or yet to come, the one it is to get, if known. */
+  get model(): string | undefined {
+    const { info, made } = this
+    if (info && (info.model || made?.id !== info.session_id)) return info.model
+    const kept = keptModel()
+    return !info || kept?.backend === (info.backend?.id ?? "") ? kept?.model : undefined
   }
 
   /** Leaves the thread (`session.detach`) and shows the home screen; an open on its way does not show. */
@@ -364,6 +387,7 @@ export class Session {
     this.problem = old.problem
     this.cards = old.cards
     this.agents = old.agents
+    this.past = old.past
     this.todos = old.todos
     this.viewing = old.viewing
     this.turn = old.turn
@@ -512,6 +536,7 @@ export class Session {
   private empty() {
     this.cards = []
     this.agents = []
+    this.past = new Set()
     this.todos = []
     this.context = { used: 0, window: 0 }
     this.cost = 0
@@ -527,6 +552,7 @@ export class Session {
     const old = again ? this.page : undefined
     const cards = again ? this.cards : []
     this.info = session
+    const elsewhere = !sameFolder(session.cwd, this.threads.folder)
     this.threads.folder = session.cwd
     this.opening = undefined
     this.starting = undefined
@@ -561,6 +587,8 @@ export class Session {
     if (!this.agents.some((agent) => agent.id === this.viewing)) this.viewing = undefined
     this.onShown?.(session, transcript, before)
     this.watch.changed()
+    // The sidebar may show the threads of this folder only.
+    if (elsewhere) this.threads.watch.changed()
     if (this.viewing !== undefined && !this.agentTranscripts.isComplete(this.viewing)) this.fetchAgent(this.viewing)
   }
 
@@ -588,8 +616,14 @@ export class Session {
       case "usage":
         this.turn = { ...this.turn, tokens: event.output_tokens }
         return true
+      case "user":
+        // A replay has each agent where it last changed: those before this one had ended.
+        this.past = new Set(this.agents.filter(over).map((agent) => agent.id))
+        return true
       case "agent":
         this.keepAgent(event.agent)
+        // It works again.
+        if (!over(event.agent) && this.past.has(event.agent.id)) this.past = new Set([...this.past].filter((id) => id !== event.agent.id))
         return true
       case "todos":
         this.todos = event.todos
@@ -612,14 +646,18 @@ export class Session {
       case "status":
         if (!live || !info) return false
         this.info = { ...info, model: event.model, mode: event.mode, effort: event.effort, busy: event.busy }
+        this.noteSet(this.info)
         this.setBusy(event.busy)
         return true
       case "session_updated":
         if (!info || !newer(event.session, info)) return false
         this.info = event.session
+        this.noteSet(this.info)
         return true
       case "started":
         if (!live || !info) return false
+        // Nobody chose it, so the next new thread gets it too.
+        if (this.made?.id === info.session_id && !this.made.set && this.made.backend === (info.backend?.id ?? "")) keepModel({ model: event.model, backend: this.made.backend })
         // Claude may resume a chat under a new id: this is the one now.
         this.info = { ...info, model: event.model, chat_id: event.session_id }
         return true
@@ -637,6 +675,10 @@ export class Session {
     this.cards = known ? this.cards.map((c) => (c.requestId === card.requestId ? card : c)) : [...this.cards, card]
   }
 
+  private noteSet({ session_id, model, chat_id }: SessionInfo) {
+    if (this.made?.id === session_id && model && !chat_id) this.made.set = true
+  }
+
   private keepAgent(agent: Agent) {
     const at = this.agents.findIndex((a) => a.id === agent.id)
     this.agents = at >= 0 && this.agents[at]!.n === agent.n ? this.agents.with(at, agent) : [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
@@ -645,7 +687,9 @@ export class Session {
   private setBusy(busy: boolean) {
     const { started, tokens } = this.turn
     if (busy && started === undefined) this.turn = { started: this.now(), tokens: 0 }
-    if (!busy && started !== undefined) this.turn = { tokens, worked: this.now() - started }
+    if (busy || started === undefined) return
+    const worked = this.now() - started
+    this.turn = { tokens, ...(worked >= 1000 ? { worked } : {}) }
   }
 
   /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */

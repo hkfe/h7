@@ -22,6 +22,8 @@ export interface MenuButtonProps {
   class?: string
   /** What the button and its menu are, for a screen reader. */
   label: string
+  /** For a button that shows an icon alone. */
+  title?: string
   items: readonly MenuItem[]
   /** Dim, and it does not open. It keeps the focus. */
   off?: boolean
@@ -100,7 +102,7 @@ export function MenuButton(props: MenuButtonProps) {
 
   return (
     <span class="menu-root" ref={root} onKeyDown={keydown} onFocusOut={left}>
-      <button type="button" ref={button} class={props.class} aria-label={props.label} aria-haspopup="menu" aria-expanded={open()} aria-disabled={props.off ?? false} onClick={() => (open() ? close(true) : show())}>
+      <button type="button" ref={button} class={props.class} aria-label={props.label} title={props.title} aria-haspopup="menu" aria-expanded={open()} aria-disabled={props.off ?? false} onClick={() => (open() ? close(true) : show())}>
         {props.children}
       </button>
       <Show when={open()}>

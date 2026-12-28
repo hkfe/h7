@@ -7,6 +7,7 @@ import { createEffect, onCleanup, Show } from "solid-js"
 import type { App } from "../state/app"
 import { type Mode, MODES } from "../state/asks"
 import { modeName } from "../view/words"
+import { Icon } from "./marks"
 import { MenuButton } from "./menu"
 import { MODE_MEANS, modeSays } from "./says"
 import { read } from "./watch"
@@ -32,6 +33,7 @@ export function ModeButton(props: { app: App; mode: string }) {
       <Show when={thread()} keyed>
         <MenuButton
           class="mode"
+          title="Mode"
           label={`Mode: ${modeName(props.mode)}`}
           items={items()}
           off={status() !== "connected" || change().stage !== "open"}
@@ -39,7 +41,11 @@ export function ModeButton(props: { app: App; mode: string }) {
           asked={app.modeAsked}
           choose={(id) => asks.setMode(id as Mode)}
         >
-          {modeName(props.mode)}
+          {/* The usual one goes without saying. */}
+          <Show when={props.mode !== "default"} fallback={<Icon name="mode" />}>
+            {modeName(props.mode)}
+            <Icon name="fold" small />
+          </Show>
         </MenuButton>
       </Show>
       {/* Always there, or a screen reader would not hear it change. */}

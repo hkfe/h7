@@ -452,6 +452,14 @@ test("the turn's clock and tokens, the context and the cost follow the thread", 
   expect(h.session.context).toEqual({ used: 0, window: 0 })
 })
 
+test("a turn over within a second has no time to say", async () => {
+  const h = await held()
+  await h.show("s1", [user("one")])
+  h.advance(900)
+  h.event("s1", { kind: "status", mode: "default", model: "opus", busy: false })
+  expect(h.session.turn).toEqual({ tokens: 0 })
+})
+
 test("the newest record of the thread wins, from its events and from the list", async () => {
   const h = await held()
   await h.show("s1", [{ kind: "status", mode: "old", model: "old", busy: false }], { rev: 3, model: "opus" })
@@ -516,6 +524,21 @@ test("a problem goes when the user dismisses it, and the thread stays", async ()
 })
 
 // Subagents.
+
+test("the subagents that had ended when the user last wrote are the past ones, live and in a replay", async () => {
+  const h = await held()
+  const said = (id: string, n: number, state: "running" | "failed" | "done"): Event => ({ kind: "agent", agent: agent(id, n, { state }) })
+  await h.show("s1", [user("one"), said("a1", 1, "failed"), said("a2", 2, "running"), user("two"), said("a3", 3, "failed")])
+  expect([...h.session.past]).toEqual(["a1"])
+  h.event("s1", said("a2", 2, "done"))
+  expect([...h.session.past]).toEqual(["a1"])
+  h.event("s1", user("three"))
+  expect([...h.session.past]).toEqual(["a1", "a2", "a3"])
+  h.event("s1", said("a1", 1, "running"))
+  expect([...h.session.past]).toEqual(["a2", "a3"])
+  await h.show("s2", [user("other")])
+  expect([...h.session.past]).toEqual([])
+})
 
 const task: Event = { kind: "tool_call", id: "a1", name: "Task", input: { prompt: "Look for the bug" } }
 
