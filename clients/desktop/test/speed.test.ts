@@ -6,8 +6,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 
 import { long } from "../dev/scenes"
-import { Client, type EventMessage } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { sdkLink } from "../dev/sdk"
+import type { EventMessage } from "../src/connection/client"
 import type { Agent, Event } from "../src/protocol"
 import { App } from "../src/state/app"
 import { eachFrame } from "../src/state/pace"
@@ -16,6 +16,7 @@ import { Heights } from "../src/ui/heights"
 import { Markdown } from "../src/view/markdown"
 import { Transcript } from "../src/view/transcript"
 import { drawn } from "./drawn"
+import { waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
 
 const { Brief, agentCounts } = await import("../src/ui/agent")
@@ -172,13 +173,15 @@ test("what waits for a frame runs once, and without a frame a little later", () 
 
 const agent = (n: number, more: Partial<Agent> = {}): Agent => ({ id: `task${n}`, n, name: `part ${n}`, kind: "general-purpose", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [], ...more })
 
+/** A window on H7 0.6 with the threads of `mock` (dev/sdk.ts), opened by their ids there. */
 async function windowOn(mock: MockServer) {
-  const connect = () => Client.connect(mock.open)
-  const app = new App(new Link(await connect(), { connect }), noNative)
+  const { link, ids } = await sdkLink(mock)
+  const app = new App(link, noNative)
   await app.enter()
+  await waitFor(() => app.sessions.length === ids.size, "the threads")
   const open = async (id: string) => {
-    const { chat_id, cwd } = mock.record(id)
-    await app.session.open({ session_id: id, chat_id, cwd, title: id } as Target)
+    const { cwd } = mock.record(id)
+    await app.session.open({ session_id: ids.get(id)!, cwd, title: id } as Target)
   }
   const play = (event: Event) => app.session.event({ type: "event", session_id: app.session.info!.session_id, seq: 0, event } as EventMessage)
   return { app, open, play }

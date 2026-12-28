@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { dimensions, fuzzy, imageOf, MAX_MESSAGE, mention, mentionAt, messageTooBig, pastedPath, sniff } from "../src/input/attach"
 import { Composer } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
-import type { ClientMessage } from "../src/protocol"
+import type { ClientMessage } from "../src/model"
 import { frameText, screen } from "../src/ui/screen"
 import { catalogWorld, press, type, waitFor, type World, world } from "./helpers"
 

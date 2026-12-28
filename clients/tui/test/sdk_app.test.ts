@@ -103,6 +103,17 @@ test("prompt: choosing a pick sends one answer_prompt with that choice", async (
   expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
 })
 
+test("prompt: a default plugin's first-use consent shows as a pick and allow is one answer_prompt", async () => {
+  w = await sdkWorld()
+  const p = "h7://you/laptop/svc/plugins/prompt/consent-1"
+  w.gw.set(p, "Prompt", "status", "open")
+  w.gw.set(p, "Prompt", "question", "dispatch, a default plugin, asks for your permission. It may run commands on your machine.")
+  w.gw.set(p, "Prompt", "choices", ["allow", "deny"])
+  await untilApp(w.app, () => w!.app.picker?.kind === "pick" && w!.app.picker.uiId === p)
+  await choose(w)
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "allow"]])
+})
+
 test("prompt: a lost answer shows the server's message and next step once, and the pick closes", async () => {
   w = await sdkWorld()
   const p = await openPrompt(w)
@@ -166,12 +177,14 @@ async function onOpus(world: World, options: (typeof EFFORT & { value?: string }
   await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
 }
 
-test("catalog: the / menu is the catalog's commands", async () => {
+test("catalog: the / menu is the window's own commands, then the catalog's; a catalog row of an own name is left out", async () => {
   w = await sdkWorld()
-  w.gw.set(CATALOG, "Catalog", "commands", [toBinary(CommandSchema, create(CommandSchema, { name: "plan", description: "Make a plan", source: "builtin" }))])
-  await changedUntil(w.app, () => w!.app.commandList().length === 1)
+  const row = (name: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source: "plugin:x" }))
+  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model")])
+  await changedUntil(w.app, () => w!.app.commandList().some((c) => c.name === "plan"))
   type(w.app, "/")
-  expect(w.app.menu()!.map((c) => c.name)).toEqual(["plan"])
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "model", "effort", "mode", "backend", "plan"])
+  expect(w.app.menu()!.find((c) => c.name === "model")!.source).toBe("builtin")
 })
 
 test("catalog: an effort pick is catalog.select", async () => {
@@ -327,4 +340,70 @@ test("prompt: a free-text prompt answered elsewhere takes its card away", async 
   await changedUntil(w.app, () => w!.app.cards.length > 0)
   w.gw.set(at, "Prompt", "status", "answered", T1)
   await changedUntil(w.app, () => w!.app.cards.length === 0)
+})
+
+test("usage limits: the window keeps the account's limits as the thread's backend last reported them", async () => {
+  w = await sdkWorld()
+  expect(w.app.usageLimits).toBeUndefined()
+  say(w.gw, { kind: "limits", session: 0.42, weekly: 0.18, limited: false })
+  await waitFor(() => w!.app.usageLimits?.session === 0.42, "the limits")
+  expect(w.app.usageLimits).toEqual({ session: 0.42, weekly: 0.18, resetsAtMs: undefined, limited: false })
+  say(w.gw, { kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true })
+  await waitFor(() => w!.app.usageLimits?.limited === true, "limited")
+  expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: 1_800_000, limited: true })
+})
+
+test("thread usage: the window reads the shown thread's context and cost from its Thread node", async () => {
+  w = await sdkWorld()
+  expect(w.app.threadUsage()?.costUsd).toBeUndefined()
+  w.gw.set(T1, "Thread", "context_tokens", 46_000n, T1)
+  w.gw.set(T1, "Thread", "context_window", 200_000n, T1)
+  w.gw.set(T1, "Thread", "cost_micro_usd", 380_000n, T1)
+  await waitFor(() => w!.app.threadUsage()?.costUsd === 0.38, "the cost")
+  expect(w.app.threadUsage()).toEqual({ contextTokens: 46_000, contextWindow: 200_000, costUsd: 0.38 })
+})
+
+test("limits waits: the window keeps what waits on the server's Limits nodes", async () => {
+  w = await sdkWorld()
+  w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 3n)
+  await waitFor(() => w!.app.serverWaits === 3, "3 waiting")
+  w.gw.set("h7://you/laptop/limits/main", "Limits", "rate_waiting", 0n)
+  await waitFor(() => w!.app.serverWaits === 0, "none waiting")
+})
+
+test("rename: the action puts /rename and the title in the input, and Enter is thread.rename", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.rename_thread")
+  expect(w.app.composer.text()).toStartWith("/rename ")
+  w.app.composer.clear()
+  type(w.app, "/rename the new name")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes(`rename ${T1} the new name`), "the rename")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("pin and fork: the actions are thread.pin and thread.fork on the open thread", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.pin_thread")
+  await waitFor(() => w!.calls.includes(`pin ${T1} true`), "the pin")
+  w.app.runAction("ui.fork_thread")
+  await waitFor(() => w!.calls.includes(`fork ${T1}`), "the fork")
+})
+
+test("clear notice: with nothing the server can clear, the action says so", async () => {
+  w = await sdkWorld()
+  w.app.runAction("ui.clear_notice")
+  await waitFor(() => w!.app.toast?.text.includes("No notice") === true, "the toast")
+})
+
+test("update: the server node's update_ready is the status line's ready update, and h7 update sets it", async () => {
+  w = await sdkWorld()
+  const node = "h7://you/laptop/server/main"
+  w.gw.set(node, "Server", "update_ready", "0.6.1")
+  await untilApp(w.app, () => w!.app.updateReady === "0.6.1")
+  w.gw.set(node, "Server", "update_ready", undefined)
+  await untilApp(w.app, () => w!.app.updateReady === undefined)
+  // `h7 stop --when-idle --update` tells the server with commands.update_ready.
+  await w.server.request({ type: "server.update_ready", version: "0.6.2" })
+  expect(w.calls).toContain("update_ready 0.6.2")
 })

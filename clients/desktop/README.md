@@ -41,29 +41,89 @@ JetBrains Mono, OFL-1.1) come with the app; their licences are in
 When the connection drops, the thread stays in sight and opens again once
 the server is back, by the ids the new connection names. One that cannot be
 opened again gives way to the home screen, which says why; the TUI makes a
-new chat there.
+new chat there. Enter pressed meanwhile sends the message once the thread is
+back, unless the user presses Esc or writes on; once the app gave up, the
+message waits in the box for another Enter, and it says so.
 
 Started without a terminal (Finder, the start menu, a launcher), the app
 knows little of the user's PATH, and nothing of what a shell sets. When it
-then has to start the server, it asks the login shell, for 3 seconds at most,
+then has to start the server, it asks the login shell, for 10 seconds at most,
 and gives the server its PATH and its other variables, as a terminal would:
 `ANTHROPIC_API_KEY`, a proxy, `CLAUDE_CONFIG_DIR`
 (`src-tauri/src/search_path.rs`). They go to that server only, never to the
 page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
 from the system's settings, and the app has the variables set there already;
-those of a PowerShell profile are not read. From a terminal the app keeps what
+those of a PowerShell profile are not read. A shell that does not answer in
+time is said in a line over the thread, with how to try again: the server has
+none of its variables then. From a terminal the app keeps what
 it has. Either way the folders where `claude` is usually found come last.
+The usual folders are there even before anything is installed in them.
 If `claude` is still not found, and `config.toml` names none, a line over the
-thread says so. A second app started is a second window on the same server.
+thread says so, and what to install. A turn that fails as nobody is signed in
+to Claude Code says to do that in a terminal. A second app started is a second window on the same server.
 
-The sidebar lists the threads the server holds, as the TUI does, and under
-them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
+**Notifications** are the server's (`plugins/notifications`), with or without
+a terminal. The window tells it whether it has the focus and is in sight, when
+the last key or click was, and which card is on the screen
+(`src/state/presence.ts`), so none comes for what the user looks at. On macOS
+they have the name and icon of H7 when the packaged app started the server, and
+a click opens the app, on the thread it was on. From a server that the TUI or a
+build outside an app started they are Terminal's, and a click opens that. On
+Windows and Linux a click does nothing.
+
+The sidebar has the threads the server holds, each in one place: a thread or
+chat in which this app has seen subagents is under "Swarms", the others are
+under "Threads", what waits for you first. The filter there shows all of
+them, those that need you, or this folder's. The row of the open thread says
+how many of its agents are at work (`6 agents`); they are listed on the
+right. The plus beside "Swarms", on a new machine "Start a swarm", opens a
+new thread with the first words of its message in the box, and sends
+nothing. At the bottom, "In progress" lists the threads at work and
+"Archived" the latest 50 stored chats that are not open in H7; both open in
+the place of the threads, and `esc` or their head goes back. H7 has no
+archive of its own: no chat is moved. Your name at the bottom is this
+computer's account's and stays in the window; it opens a menu with the
+server's version, the state of the connection and the keys. The button at
+the top right hides the sidebar, also for the next start; the button in the
+top bar or `ctrl+b` brings it back.
+
+A press on the thread's title in the top bar, or Enter on it, makes it a field:
+Enter or leaving it renames the chat, `esc` does not (`src/state/rename.ts`). It
+is `/rename` of the chats plugin; a name that was not kept is told, and the
+words are back in the field.
+
+A thread or chat on another coding agent than Claude Code has that agent's
+name beside its title there. An open thread's agent stands under the message
+box, Claude Code too.
+
+While a thread's subagents work, a sidebar on the right lists them, the agents
+of a workflow too: those that need you, that work, that failed since your last
+message and that are finished, each with its tokens and its time. One that
+works is under the one that started it, whose row counts them all (`4 of 9`);
+with more than eight at work the swarms are closed and each has one line. The
+numbers at the top are those of the sections under them. A
+press shows one's page in the chat's place, and "Main agent" is the way back.
+The button with two corners shows all of them as a table in the chat's place, to
+filter and to sort by a column; `esc` or its close button goes back, and from
+an agent opened there `esc` goes back to where it was opened, as it was left.
+"Timeline" there shows the same rows by when each began, with a bar for when it
+ran, under the time of day: the last 15 minutes, 1, 6 or 24 hours. The arrows
+beside the date, or the wheel sideways, go to what ran before and after, past
+the time in which none did; only those that ran in what is shown have a row. An
+outline still works, a filled orange one waits for you. A closed swarm's bar
+covers all that is in it, with an orange diamond at its end while one of them
+waits for you. The brightest times are those of the swarms and of the one in
+each that took longest.
+
+In a window narrower than 1,100 pixels (830 while the left sidebar is hidden)
+the sidebar opens over the chat, with the button "Agents" in the top bar, which
+also brings it back once it was closed.
 
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
 | `ctrl+n` | the next thread that waits for you |
-| `ctrl+b` | to the list of threads and back; then the arrows and Enter |
+| `ctrl+b` | to the list of threads and back, also when the sidebar is hidden; then the arrows and Enter |
 | `ctrl+1` to `ctrl+9` | a thread by its place in the sidebar |
 | `ctrl+tab`, `ctrl+shift+tab` or `ctrl+pgdn`, `ctrl+pgup` | the next thread, the previous one |
 | `ctrl+t` | the thread's tasks, with the subagents that do them |
@@ -71,7 +131,9 @@ them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 | `home`, `end`; `ctrl+home`, `ctrl+end` | the start and the end of the chat |
 | `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
 | `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
-| `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| `esc` | in "In progress" and "Archived": back to the threads |
+| `esc`, `[`, `]` | in a subagent: back (to the tasks or the table of all agents, if it was opened there), the one before, the one after |
+| arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
 | `ctrl+c` | copy what is selected |
 | `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |
@@ -101,32 +163,46 @@ was not for it. It stays until the server says that it was answered, and
 says why when an answer did not count; one answered in another window goes.
 A no may say what to do instead; one that says nothing stops the turn, unless
 a subagent asked. The app never offers bypass mode: a thread that is in it
-shows so, and can be taken out of it. The server asks whether to trust a
-folder when a window comes to it from another; about the first folder of a
-window it asks only in the terminal window, and until then the folder stays
-untrusted.
+shows so, and can be taken out of it.
+
+Whether to trust a folder that has Claude settings of its own, or an
+`.h7/env.toml`, is asked before Claude starts there: on the home screen, for
+the folder named under the box, the first one too (`App.meet`, which sends
+`ui.load` as the TUI does at its start). A message is not sent before the
+answer. A yes lasts, and the system's dialog asks for it again. After a no the
+chat works without the folder's settings, and H7 does not ask again until it
+restarts. Codex and other agents run only in a trusted folder, so for them it
+is asked of any folder, with the first message; that comes back into the box,
+to be sent again after a yes.
 
 ## Writing
 
 **A new thread** starts with its first message, written on the home screen, in
-the folder named there. A click on the name offers the known folders and the
-system's folder picker. `New thread` and `/clear` go to the home screen; the
-TUI makes the thread at once. If the user's own `config.toml` starts threads in
-bypass mode, the page says so and sends the first message only on a second
-`enter`; the core does not hold it back.
+the folder named under the box. A click on the name offers the known folders
+and the system's folder picker, until that message; then the folder stays. `New thread` and `/clear` go to the home screen; the
+TUI makes the thread at once. If the user's own `config.toml` or Claude's own
+settings (`defaultMode`) start threads in bypass mode, the page says so and
+sends the first message only on a second `enter`; then the core asks in a
+system dialog, whatever the page did ([below](#what-the-page-may-ask)).
 
 | Key in the text box | What it does |
 | --- | --- |
 | `enter` | sends; while a turn runs the server queues the message. In the empty box of a thread whose turn was cut: goes on with it |
+| `ctrl+enter`, `cmd+enter` | sends to the front of the queue while a turn runs; into the turn once an agent can take it |
 | `shift+enter`, `alt+enter`, `ctrl+j` | a new line |
 | `up`, `down` | in the empty box: the queued messages, then those sent before |
 | `esc` | closes the menu, leaves the queue, or stops the turn; on an idle thread it cancels a wait to resume after a usage limit |
 | `/`, `@` | the commands, and the files of the folder |
 
 On a queued message `enter` edits, `s` sends it now, `del` takes it out and
-`shift+up` and `shift+down` move it; its buttons do the same. There is no key
-that sends into a running turn (the TUI's `ctrl+enter`), as the core refuses
-`steer`.
+`shift+up` and `shift+down` move it; its buttons do the same.
+
+**Steering** is the TUI's `ctrl+enter`. Today the message goes to the front of
+the queue, and a line in the chat says why: the server steers no coding agent
+yet (`STEER_SINCE` in `server/h7-claude/src/steer.rs`). Once an agent can take
+one, it goes into the running turn while that waits on an approval, which it
+does not answer; a command never does. With no turn running it is sent as with
+`enter`.
 
 **Pictures** are pasted, dropped anywhere in the window, or chosen with the
 button in the box: PNG, JPEG, GIF or WebP, at most 10, of 3.75 MB and 8000
@@ -136,12 +212,25 @@ whole.
 
 **`/`** has Claude's commands and those of H7 that work here: `/clear`,
 `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/model`,
-`/usage`, `/wt` and `/backend`. Alone, `/model`, `/rename`, `/usage`, `/wt` and
+`/usage`, `/wt`, `/backend`, `/mode`, `/plugin`, `/plugins` and `/dispatch`.
+Alone, `/model`, `/rename`, `/usage`, `/wt` and
 `/backend` open their plugin's list, field or screen. `/wt new`, `/wt rm` and
 `/wt prune` first ask in a system dialog, and so does the choice in the list of
-`/backend`, which takes no words here. Another one of H7's (`/plugin`, `/mode`,
-`/dispatch`) says that it runs in the terminal window, and is never sent to
-Claude as words.
+`/backend`, which takes no words here. `/mode` opens
+the list at the foot of the window, and `/mode plan` sets the mode as that list
+does: never bypass mode. `/plugins` lists the plugins,
+and `/plugin` alone, `list`, `info` and `search` say what they do in
+the terminal; `list`, `info` and `search` need an installed H7's server.
+`/dispatch status` shows the reports, and a new one asks in a system dialog
+first.
+Installing, updating, removing, reloading, turning on or off and setting up
+plugins stay in the terminal window, and so do `/info`, `/help`, `/version` and
+`/quit`: the window says so, and never sends them to Claude as words.
+
+**Commands of the user's own plugins and scripts** run too, in a thread. The
+first use of each such plugin asks in a system dialog, once until the app is
+closed. Their floats and screens are drawn; their splits, pop-ups, settings
+forms and key bindings are not.
 
 **Nothing written is lost.** Each thread has its own draft, and so has the home
 screen. A message goes with an id, so that one whose answer was lost with the
@@ -157,12 +246,17 @@ are in no box, the 20 newest stay. An edit of a queued message is not kept.
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
 
-The model's button in the top bar opens the models plugin's own list, first
-the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). The
+The model's button in the box opens the models plugin's own list, first the
+models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It opens
+on the one the thread runs on, which has a tick. Only a
+thread has models to list, so on the home screen it starts the thread first; until
+then it says the model the last new thread got without a choice
+(`src/state/new_model.ts`), as the server knows it only once the agent runs. The
 button runs `/model`, and so does `/model` alone in the text box. The other
-views of H7's own plugins that show here are in `src/state/surfaces.ts`. Any
-other float, split or screen is closed as it comes, and the window says to open
-it in the terminal. A bar's segment and what is on a row draw no fields, tables,
+views of H7's own plugins that show here are in `src/state/surfaces.ts`, and
+floats and screens of the user's own plugins all do. Any other float or screen,
+and every split, is closed as it comes, and the window says to open it in the
+terminal. A bar's segment and what is on a row draw no fields, tables,
 trees or tabs, but their fallback text: nothing there goes to a plugin.
 
 On the rows of a thread it draws what three of H7's plugins put there: the card
@@ -188,12 +282,15 @@ On now:
 | `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
 | `session.detach`, `session.agent` | this connection opened the thread |
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
-| `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; never with `steer` |
+| `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; with `steer` or without |
 | `session.queue`, `session.interrupt` | this connection opened the thread |
-| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; never `/plugin`, `/mode` or `/dispatch` |
+| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt`, `/plugins` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; `/plugin` alone or with `help`, `list`, `info` or `search` and plain words; `/dispatch` alone or with `status` or `clean`, and with a report, in a thread, once the user said yes to its words; never `/mode`. Or it is of a plugin of the user's own, by the last `commands.list`, and they said yes to that plugin |
 | `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
 | `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
+| `session.seen` | this connection is on the thread, and the ask is the oldest open one there: the card on the screen |
+| `window.state` | it is about this window, by the number the server gave the connection |
 | `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
+| `ui.load` | the folder is known or picked: the server says what it asks about it |
 | `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
 | `view.event` | `esc`, to a plugin's float, split or screen this window has; in the views of the table below also what it says; on a mark of the approvals plugin, in a thread opened here, a press |
 
@@ -213,6 +310,16 @@ closed:
 | `chats/rename` | float | `change` of the name, one line of at most 1024 bytes; `enter` |
 | `worktrees/worktrees` | float | `select` and `activate` of a row |
 | `backend/pick` | float | `select` of an agent; `enter` asks first |
+| `manager/plugins` | screen | `select` and `activate` of a tab or row, the filter, and the keys that show something else; never `i`, `u`, `U`, `x`, `r`, `d` or `s` |
+| `manager/plugin` | screen | `select` of a row; `tab`, `l`, `c`, `q` |
+| `dispatch/confirm` | float | `enter`: `/dispatch` asked for the words |
+| `dispatch/status` | float | `select` and `activate` of a row |
+| any of a plugin of the user's own | float, screen | the keys it takes and what its nodes are for, with values they can have, once the user said yes to that plugin |
+
+The core cannot know what such a plugin does with a command or a press, nor
+whether it was the user or the page that asked. So the yes is the system's, for
+one plugin by name (`src-tauri/src/gate/plugins.rs`), and until the app is
+closed. It adds nothing for H7's own plugins, which keep to this table.
 
 A plugin of the user's own that has the name of one of H7's is not told apart:
 nothing the server sends does. It gets these events and commands, and no others.
@@ -220,23 +327,36 @@ nothing the server sends does. It gets these events and commands, and no others.
 What outlives the moment (a rule kept for a folder, an edited command, a
 trusted folder, `acceptEdits` or `auto` mode, a worktree made or removed,
 another agent for a thread) also needs the user's yes in a
-system dialog, which the page cannot draw or press. So does the first message
-to a thread in bypass mode, or a change to one queued there: nothing else
+system dialog, which the page cannot draw or press. So do the first words of
+the page's own to a thread in bypass mode, be it a message, a change to one
+queued there, a typed answer or a no with a reason: nothing else
 would ask before Claude acts on it. That yes is for the one thread, until its
-mode is changed or the app is closed. The request waits
+mode is changed or the app is closed. A thread whose mode was not chosen starts
+in the one of Claude's own settings, which H7 knows only once Claude runs: if
+they name bypass mode, its first message asks too (`may_bypass` in the thread's
+record). H7 0.5.0's server cannot tell; there the first message to such a thread
+asks once for all threads, until the app is closed. The request waits
 meanwhile and others go on. A no is `forbidden`, with a message that starts
 "declined". Neither the box nor an approval takes a yes in its first second.
 One box is up at a time, and after two noes in a row the next has to wait
 (`busy`), longer with each no. An edited command may change only the fields
 that were asked for, and only as much as the box can show whole.
 
-The page's other ways out are six commands:
+The window itself stays on the app's own page (in a dev build, the page's dev
+server): a link or script that would take it to another address does nothing,
+and no new window opens (`src-tauri/src/app.rs`, `onNewWindow` in
+`src-tauri/tauri.conf.json`).
+
+The page's other ways out are seven commands:
 
 - `pick_folder`: the system's folder picker.
 - `open_link`: opens only http, https and mailto addresses.
 - `zoom`: sizes the window's contents, from 80 to 200 percent.
+- `account_name`: the first name of the account on this computer, for the
+  sidebar; it is sent to no server and not logged.
 - `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
-  name each: at most 200, 64 MiB in all, and no other file.
+  name each: at most 200, 64 MiB in all, and no other file. Those of windows
+  that are gone are taken over up to that; the rest wait for a later window.
 - `list_files`: the names of the files below a folder, for `@`; never what
   is in them. The folder must be one a new thread may use, and not a whole
   drive. Links are not followed, folders such as `.git` and `node_modules`
@@ -253,6 +373,57 @@ To turn a request on, in the change whose page code sends it:
    (`what_is_off_is_refused_only_because_it_is_off`).
 3. Add it to `src-tauri/tests/server.rs`, against the real server, and move
    it in the lists above.
+
+### On H7 0.6
+
+The core also links the page to an H7 0.6 server (`src-tauri/src/wire/`).
+It finds `H7_SERVER_06`, else `h7-server-06` (the same places as above),
+and starts it as `serve --home <home>` when nothing listens on the home's
+pipe. While `h7-server` is the 0.5 server, a window with no 0.6 server
+running and none to start takes the 0.5 link; the cutover renames the 0.6
+server to `h7-server`, and this fallback goes.
+The app is the client `desktop` of the node: its key is
+`identity/client/desktop.key` in the home, made on first use and paired
+with `h7-server pair` when `clients.toml` (read as TOML, so an entry edited
+by hand is kept) does not list it; the key never reaches the page. The
+core signs nothing until the server has proved it is this home's node: its
+welcome names the node and the node's key in `identity/known.toml`, and its
+proof verifies with that key. The page runs
+`@h7/client` over `wire_open`, `wire_send`, `wire_sign` and `wire_close`:
+the core passes each ProtoWire envelope whole, signs only the link's own
+handshake transcript, and reads every envelope the page writes first
+(`src-tauri/src/wire/gate.rs`). Before the handshake is over only the
+handshake passes. After it only these pass, on the link's own node:
+
+| To | Calls |
+| --- | --- |
+| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence` |
+| `svc/threads` | `create`, `get`, `list`, `transcript` |
+| `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
+| `svc/backends` | `list` |
+| `svc/catalog` | `select`, never with the mode without approvals |
+| a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
+
+Anything else is answered `h7/denied`, as the server would. An envelope
+larger than 16 MiB ends the link.
+
+An answer counts only to what the server put up on this link: an ask in the
+log of a thread the window follows (`thread.approval_needed`,
+`thread.question`), or a `Prompt` node of its tree. The core reads both on
+their way to the page (`src-tauri/src/wire/asks.rs`), and takes no answer
+in the first second, as on 0.5; an ask behind another comes up when that one
+goes.
+
+What outlives the moment waits for the user's yes in a system dialog, which
+the page cannot draw or press (`src-tauri/src/wire/lasting.rs`), as on 0.5:
+an `always:folder` or `always:global` answer to a prompt (`always:session`
+keeps the rule for the thread only, and passes), a folder trusted, a
+plugin's install, an approval with an edited input, a mode that asks less
+(`acceptEdits`, `auto`), and the first words to a thread that its log or the
+tree says runs without approvals (asked once, until its mode changes or the app
+closes). The core acks the call at once and holds it; after a yes it is
+checked again and goes on, after a no the page hears why. The dialogs are
+the 0.5 links' own: one at a time, and fewer after each no.
 
 ## Install
 
@@ -377,6 +548,11 @@ root does not run its tests.
 and tries keys, presses, scrolling and copies there. It runs on macOS only;
 elsewhere the file has no tests, and the smoke run below tries less.
 
+`test/robot/` uses the app as a person does, with real clicks and keys, a real
+server and `fake-claude`: on Linux the real app in its window, on macOS the
+built page with the app's Rust core. `npm test` does not run it;
+[its README](test/robot/README.md) says how.
+
 `node_modules/.bin/bun scripts/speed.ts [long|stream|agents|switches]`
 (macOS only) times the window in the system's WebKit
 with 20,000 items, a 1 MB answer and 200 subagents. The data side of it is
@@ -409,7 +585,8 @@ beside them. Claude Code itself is not in them: `claude` has to be installed.
   `%LOCALAPPDATA%\H7`. The window is drawn by Microsoft's WebView2, which
   Windows 11 has and Windows 10 nearly always. Where it is missing, the
   installer fetches it from Microsoft; without the internet it says so and
-  stops. This installer has not been run on a Windows yet.
+  stops. CI installs, updates and removes it on Windows; nobody has tried it
+  by hand yet.
 - **macOS**: open the .dmg, drag H7 to Applications, and open it from there.
   Opened from the .dmg, its server would run from the .dmg, which then cannot
   be ejected.
@@ -474,6 +651,33 @@ working stop then; what they did so far is kept.
 
 `~/.h7`, with the settings the terminal's `h7` uses too, always stays. On
 Windows, tick *Delete the application data* to remove the window's own data.
+
+### Try a branch on a Mac
+
+The app of a branch, built on your own Mac without waiting for CI. It needs
+Rust (rustup), Node.js and `xcode-select --install`:
+
+```
+git clone --branch desktop/agents-sidebar https://github.com/hkfe/h7 h7-desktop
+cd h7-desktop/clients/desktop
+npm ci
+npm run package
+open src-tauri/target/installers/*.dmg
+```
+
+Drag H7 to Applications. An installed H7 has a server of its own, which the
+app would use, without what the branch changed in `server/`. This opens the
+app with the server that came with it, in a home of its own beside `~/.h7`:
+
+```
+open -n --env H7_SERVER=/Applications/H7.app/Contents/MacOS/h7-server \
+  --env H7_HOME="$HOME/.h7-desktop-try" /Applications/H7.app
+```
+
+Claude Code's own chats show there too. For a newer state of the branch:
+`git pull`, then again from `npm ci`. Stop the old server before you open the
+new app: "h7-server" in Activity Monitor, the one whose open files are in
+`~/.h7-desktop-try`.
 
 ### Build them
 

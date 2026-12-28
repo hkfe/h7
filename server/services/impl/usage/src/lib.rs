@@ -13,6 +13,10 @@
 //! `days` sums the thread books when it is called. There is no node total
 //! to keep in step with the threads, so a failed write can leave nothing
 //! half done: the next round writes the same values again.
+//!
+//! Plugins' helper calls (0.5's per-plugin ledger) are a log at the
+//! service's own address: [`PluginLedger`] appends `usage.plugin_called`,
+//! and `plugins` folds it (the fold kept at `usage/plugins`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,6 +28,7 @@ use h7_services_api::pb::{thread as t, usage as u};
 use h7_services_api::rt;
 use h7_services_api::usage::{self, UsageService};
 use h7_services_host::follow::{FollowError, FollowSink};
+use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
@@ -44,6 +49,9 @@ impl BudgetReader for NoBudgets {
 }
 
 const THREADS: &str = "usage/threads";
+const PLUGIN_CALLED: &str = "usage.plugin_called";
+/// The redb key of the folded plugin calls.
+const PLUGINS: &str = "usage/plugins";
 const UNKNOWN_MODEL: &str = "unknown";
 const USAGE_FAILED: &str = "h7/usage_failed";
 
@@ -389,6 +397,96 @@ impl FollowSink for UsageSink {
     }
 }
 
+/// Writes plugins' helper calls to the usage service's log at `log`
+/// (`svc/usage` on this node), where `plugins` reads them.
+pub struct PluginLedger {
+    store: Arc<Store>,
+    log: Address,
+}
+
+impl PluginLedger {
+    /// `node` is this node's address (or any address on it).
+    pub fn new(store: Arc<Store>, node: &Address) -> Result<PluginLedger, rt::ServiceError> {
+        Ok(PluginLedger {
+            store,
+            log: usage_log(node)?,
+        })
+    }
+
+    /// Books one call: `actor` made it, `taint` is its entry taint bits.
+    pub async fn record(
+        &self,
+        actor: &Address,
+        call: &u::PluginCalledEvent,
+        taint: u32,
+    ) -> Result<(), rt::ServiceError> {
+        append_event(
+            &self.store,
+            &self.log,
+            actor,
+            PLUGIN_CALLED,
+            call,
+            None,
+            taint,
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+/// The usage service's own log on the node of `at`.
+fn usage_log(at: &Address) -> Result<Address, rt::ServiceError> {
+    at.node_address().child("svc", "usage").map_err(|e| {
+        rt::ServiceError::new(
+            USAGE_FAILED,
+            format!("the usage log address: {e}"),
+            "report it",
+        )
+    })
+}
+
+/// Counts one `usage.plugin_called` entry into the book, which stays
+/// sorted by day, plugin and model.
+fn book_call(book: &mut u::PluginBook, e: &StoredEntry) {
+    if e.entry.kind != PLUGIN_CALLED {
+        return;
+    }
+    // An undecodable payload is skipped, as in the thread books.
+    let Ok(ev) = u::PluginCalledEvent::decode(e.entry.payload.as_ref()) else {
+        return;
+    };
+    let day = day_of(e.entry.time_ms);
+    let model = if ev.model.is_empty() {
+        UNKNOWN_MODEL.to_owned()
+    } else {
+        ev.model
+    };
+    let key = (day.as_str(), ev.plugin.as_str(), model.as_str());
+    let at = book
+        .rows
+        .binary_search_by(|r| (r.day.as_str(), r.plugin.as_str(), r.model.as_str()).cmp(&key));
+    let i = match at {
+        Ok(i) => i,
+        Err(i) => {
+            book.rows.insert(
+                i,
+                u::PluginUsage {
+                    day: day.clone(),
+                    plugin: ev.plugin.clone(),
+                    model: model.clone(),
+                    ..Default::default()
+                },
+            );
+            i
+        }
+    };
+    let r = &mut book.rows[i];
+    r.calls = r.calls.saturating_add(1);
+    r.input_tokens = r.input_tokens.saturating_add(ev.input_tokens);
+    r.output_tokens = r.output_tokens.saturating_add(ev.output_tokens);
+    r.cost_usd += cost(ev.cost_usd);
+}
+
 /// The `usage` service (hosted under the key `"usage"`).
 pub struct Usage {
     store: Arc<Store>,
@@ -418,6 +516,26 @@ impl UsageService<CallCtx> for Usage {
                 .await
                 .map_err(failed)??;
             Ok(u::DaysReply {
+                rows: book.rows.into_iter().filter(|r| r.day >= since).collect(),
+            })
+        })
+    }
+
+    fn plugins<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: u::PluginsRequest,
+    ) -> rt::BoxFuture<'a, Result<u::PluginsReply, UsageError>> {
+        Box::pin(async move {
+            let since = req.since_day.unwrap_or_default();
+            if !since.is_empty() && !is_day(&since) {
+                return Err(failed(format!("since_day {since:?} is not YYYY-MM-DD")));
+            }
+            let log = usage_log(ctx.service()).map_err(UsageError::Other)?;
+            let book: u::PluginBook = folded(&self.store, &log, PLUGINS, book_call)
+                .await
+                .map_err(UsageError::Other)?;
+            Ok(u::PluginsReply {
                 rows: book.rows.into_iter().filter(|r| r.day >= since).collect(),
             })
         })

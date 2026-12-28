@@ -4,9 +4,11 @@
 // it says so and is never sent to Claude as words. The files are matched as
 // in the TUI (clients/tui/src/input/attach.ts); the core lists them.
 
-import type { Link } from "../connection/link"
+import type { ServerLink as Link } from "../connection/link"
 import type { Native } from "../connection/native"
 import type { Command } from "../protocol"
+import { MODES } from "./asks"
+import { notHere, ownOf } from "./plugins"
 import { Watch } from "./watch"
 
 /** Where the composer writes: a thread, or on the home screen the folder of the next one. */
@@ -53,7 +55,7 @@ export interface Replacement {
 export type Route =
   | { kind: "send" }
   /** One of H7's commands: `command.run`; if the server says it is not its, it is sent. */
-  | { kind: "run"; name: string; args: string }
+  | { kind: "run"; name: string; args: string; /** The user's own plugin or script that has it. */ own?: string }
   /** Not from this window: the words stay. */
   | { kind: "refused"; why: string }
 
@@ -69,8 +71,11 @@ const GROUPS: Record<Command["source"], string> = {
 }
 const ORDER = Object.keys(GROUPS)
 
-/** The H7 commands that work here, and whether they take words after them. */
-const HERE: Record<string, "none" | "some"> = {
+/** Which of H7's own commands work here, and whether they take words after them. */
+export type Here = Readonly<Record<string, "none" | "some">>
+
+/** H7's own commands that work here (`gate/settings.rs`; those of the user's plugins all do), and whether they take words after them. */
+const HERE: Here = {
   clear: "none",
   resume: "none",
   pin: "none",
@@ -84,13 +89,33 @@ const HERE: Record<string, "none" | "some"> = {
   wt: "some",
   // What it does to the thread is said, and asked, in its list only.
   backend: "none",
+  // The app's own list of modes, never the plugin's, which has bypass mode.
+  mode: "some",
+  plugin: "some",
+  plugins: "some",
+  dispatch: "some",
+}
+
+/**
+ * On H7 0.6 the commands of the TUI's own (clients/tui/src/connection/sdk)
+ * that the page does not have yet. The server lists none of them, so typed
+ * they would go to the agent as words.
+ */
+const NOT_YET: ReadonlySet<string> = new Set(["rename", "pin", "unpin", "fork", "backend", "effort"])
+
+/** On the H7 0.6 link, its built-ins run here too (`src-tauri/src/wire/gate.rs`); `/plugin` is above. */
+const HERE_06: Here = { ...HERE, help: "none", version: "none", log: "some", model: "none" }
+
+/** The commands of H7's own that work on `link`'s server. */
+export function hereOf(link: { readonly catalog?: unknown }): Here {
+  return link.catalog === undefined ? HERE : HERE_06
 }
 
 /** Commands H7 runs itself; the others are Claude Code's. */
 const ours = (command: Command) => command.source === "h7" || command.source === "script"
 
 /** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what needs no thread. */
-const offered = (command: Command, home: boolean) => !ours(command) || (Object.hasOwn(HERE, command.name) && (!home || command.name === "resume"))
+const offered = (command: Command, home: boolean, here: Here = HERE) => !ours(command) || ((Object.hasOwn(here, command.name) || ownOf(command) !== undefined) && (!home || (command.name === "resume" && ownOf(command) === undefined)))
 
 /** Where it comes from: the plugin (`chats` of `chats/src/init.luau`), else `source · detail`. */
 function origin({ source, detail }: Command): string {
@@ -161,19 +186,30 @@ export function parseCommand(text: string): { name: string; args: string } | und
   return match ? { name: match[1]!, args: (match[2] ?? "").trim() } : undefined
 }
 
+/** The mode `/mode word` sets, in any case as in the TUI; none that the app may not set. */
+export const modeOf = (word: string) => MODES.find((mode) => mode.toLowerCase() === word.toLowerCase())
+
+const noMode = (word: string) =>
+  word.toLowerCase() === "bypasspermissions" ? "The app never turns approvals off: bypass mode is for the terminal window only" : `The mode is one of ${MODES.join(", ")}`
+
 /**
  * What is done with `text`, by the server's list. A name nobody has is
  * text: `/usr/bin is full`. `home`: there is no thread yet, so of H7's
  * commands only `/resume` can run.
  */
-export function routeOf(text: string, commands: readonly Command[], home = false): Route {
+export function routeOf(text: string, commands: readonly Command[], home = false, here: Here = HERE): Route {
   const parsed = parseCommand(text)
   const runs = parsed && commands.find((command) => command.runs && command.name === parsed.name)
+  if (here === HERE_06 && parsed && !runs && NOT_YET.has(parsed.name)) return { kind: "refused", why: `/${parsed.name} is not in the app yet: it runs in the terminal window` }
   if (!parsed || !runs || !ours(runs)) return { kind: "send" }
   const { name, args } = parsed
-  const words = Object.hasOwn(HERE, name) ? HERE[name] : undefined
-  if (words === undefined) return { kind: "refused", why: `/${name} runs in the terminal window only` }
-  if (home && !offered(runs, home)) return { kind: "refused", why: `/${name} needs a thread: write a message first` }
+  const own = ownOf(runs)
+  const words = Object.hasOwn(here, name) ? here[name] : undefined
+  if (own === undefined && words === undefined) return { kind: "refused", why: `/${name} runs in the terminal window only` }
+  if (home && !offered(runs, home, here)) return { kind: "refused", why: `/${name} needs a thread: write a message first` }
+  if (own !== undefined) return { kind: "run", name, args, own }
+  const why = name === "plugin" ? notHere(args) : name === "mode" && args !== "" && modeOf(args) === undefined ? noMode(args) : undefined
+  if (why !== undefined) return { kind: "refused", why }
   if (words === "none" && args !== "") return { kind: "refused", why: `/${name} takes nothing after it` }
   return { kind: "run", name, args }
 }
@@ -238,6 +274,11 @@ export class Commands {
   private pending: Promise<void> | undefined
 
   constructor(private readonly link: Link) {}
+
+  /** The commands of H7's own that work on this link's server. */
+  get here(): Here {
+    return hereOf(this.link)
+  }
 
   get loading(): boolean {
     return this.pending !== undefined
@@ -431,10 +472,11 @@ export class Complete {
     const all = this.commands.of(place)
     if (!all) return note(this.commands.problem === undefined ? "Looking for commands" : `Could not list the commands: ${this.commands.problem}`)
     const home = place.session_id === undefined
-    const rows = grouped(filter(all.filter((command) => offered(command, home)), typed), typed)
+    const here = this.commands.here
+    const rows = grouped(filter(all.filter((command) => offered(command, home, here)), typed), typed)
     if (rows.length === 0) {
       // One that is left out says why, once it is typed in full.
-      const route = routeOf(`/${typed}`, all, home)
+      const route = routeOf(`/${typed}`, all, home, here)
       if (route.kind === "refused") return note(route.why)
       this.rows = []
       return this.show(undefined)

@@ -21,11 +21,11 @@ use h7_protocol::{ClientKind, ErrorCode, MIN_PROTOCOL, PROTOCOL, ServerMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::runtime::Handle;
-use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::address::Address;
 use crate::app::VERSION;
-use crate::dialogs::{Answer, Dialogs, GUARD, Question};
+use crate::dialogs::{self, Answer, Asker, Dialogs, Question};
 use crate::error::{Kind, OpenError};
 use crate::files::{self, Listed};
 use crate::gate::{Gate, Line, MAX_SEND, Picked, Reach, Request, UNKNOWN_FOLDER, Verdict};
@@ -49,14 +49,6 @@ const QUEUE: usize = 256;
 
 /// The most bytes of them: two of the largest messages and small ones.
 const QUEUE_BYTES: usize = 2 * MAX_SEND + 4 * 1024 * 1024;
-
-/// How long no dialog comes up after the second no in a row; it doubles
-/// with each one more, up to the longest.
-const PAUSE: Duration = Duration::from_secs(1);
-const LONGEST_PAUSE: Duration = Duration::from_secs(30);
-
-/// How long after a no the next one is not in a row with it.
-const FORGOTTEN: Duration = Duration::from_secs(120);
 
 /// How long the page waits for a list of files. The walk ends itself long
 /// before, but not while a network drive keeps it waiting.
@@ -169,10 +161,33 @@ fn older_protocol(error: &ServerError) -> Option<u32> {
     else {
         return None;
     };
+    let theirs = lowest_protocol(message)?.try_into().ok()?;
+    (MIN_PROTOCOL..PROTOCOL).contains(&theirs).then_some(theirs)
+}
+
+/// The lowest protocol a server that refused ours says it speaks.
+fn lowest_protocol(message: &str) -> Option<u64> {
     let (_, rest) = message.split_once("speaks protocol ")?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-    let theirs = digits.parse().ok()?;
-    (MIN_PROTOCOL..PROTOCOL).contains(&theirs).then_some(theirs)
+    digits.parse().ok()
+}
+
+/// What to do about a server that shares no protocol with this app: the
+/// README's "Which server it uses" says the same. A newer one is not to be
+/// stopped: the installed H7 would start the same again.
+fn other_version(message: &str) -> String {
+    match lowest_protocol(message) {
+        Some(theirs) if theirs > u64::from(PROTOCOL) => format!(
+            "h7-server is another version: this H7 is older than h7-server, which speaks \
+             protocol {theirs} and not {PROTOCOL}. Install a newer H7 desktop app; `h7 update` \
+             does not touch it"
+        ),
+        _ => format!(
+            "h7-server is another version ({message}). Run `h7 update`, then `h7 stop`, and open \
+             H7 again. Without `h7` in a terminal, close all H7 windows, end the h7-server \
+             process and open H7 again"
+        ),
+    }
 }
 
 fn hello_error(error: ServerError, address: &Address) -> OpenError {
@@ -186,12 +201,7 @@ fn hello_error(error: ServerError, address: &Address) -> OpenError {
             code: ErrorCode::ProtocolMismatch,
             message,
             ..
-        } => OpenError::new(
-            Kind::ProtocolMismatch,
-            format!(
-                "h7-server is another version ({message}); stop it with `h7 stop` and open H7 again"
-            ),
-        ),
+        } => OpenError::new(Kind::ProtocolMismatch, other_version(&message)),
         ServerError::TimedOut => OpenError::failed(format!(
             "h7-server at {at} did not answer hello within {} s: it may be stuck. \
              Run `h7 stop`; if that hangs too, end the h7-server process",
@@ -205,46 +215,11 @@ fn hello_error(error: ServerError, address: &Address) -> OpenError {
 /// and the folders picked in them.
 pub struct Links {
     open: Mutex<Open>,
-    dialogs: Arc<dyn Dialogs>,
+    /// The system's dialogs, one at a time: the 0.6 links share them.
+    asker: Asker,
     picked: Arc<Picked>,
-    /// Held while a system dialog is up: one at a time, and fewer after
-    /// each no, so a page gone wrong cannot bury the user in them.
-    dialog: Arc<tokio::sync::Mutex<Noes>>,
     /// Held while files are listed: one walk at a time.
     listing: Arc<tokio::sync::Mutex<()>>,
-}
-
-/// The user's noes in a row, to the dialogs of every link.
-#[derive(Default)]
-struct Noes {
-    count: u32,
-    last: Option<Instant>,
-}
-
-impl Noes {
-    fn answered(&mut self, yes: bool, now: Instant) {
-        if yes || self.since(now).is_none_or(|since| since >= FORGOTTEN) {
-            *self = Noes::default();
-        }
-        if !yes {
-            self.count += 1;
-            self.last = Some(now);
-        }
-    }
-
-    fn since(&self, now: Instant) -> Option<Duration> {
-        self.last.map(|last| now.saturating_duration_since(last))
-    }
-
-    /// Whether the next dialog may come up. After a single no it may: the
-    /// user may have clicked wrong, and asks again at once.
-    fn over(&self, now: Instant) -> bool {
-        let pause = match self.count {
-            0 | 1 => Duration::ZERO,
-            n => (PAUSE * 2_u32.saturating_pow((n - 2).min(5))).min(LONGEST_PAUSE),
-        };
-        self.since(now).is_none_or(|since| since >= pause)
-    }
 }
 
 #[derive(Default)]
@@ -368,15 +343,19 @@ impl Links {
     pub fn new(dialogs: Arc<dyn Dialogs>) -> Links {
         Links {
             open: Mutex::default(),
-            dialogs,
+            asker: Asker::new(dialogs),
             picked: Arc::default(),
-            dialog: Arc::default(),
             listing: Arc::default(),
         }
     }
 
     fn open(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The system's dialogs and the turn to show one, for the 0.6 links.
+    pub fn asker(&self) -> Asker {
+        self.asker.clone()
     }
 
     /// The folders a new thread may use besides the known ones.
@@ -426,17 +405,6 @@ impl Links {
         Some(id)
     }
 
-    /// The right to show a dialog, or why there is none now.
-    fn dialog(&self) -> Result<OwnedMutexGuard<Noes>, String> {
-        let Ok(noes) = self.dialog.clone().try_lock_owned() else {
-            return Err("another dialog waits for an answer already".into());
-        };
-        if !noes.over(Instant::now()) {
-            return Err("too many dialogs were declined: wait a moment".into());
-        }
-        Ok(noes)
-    }
-
     /// Queues the page's `line` for the server. One the link's gate does
     /// not pass is answered with an error instead; one that needs the
     /// user's yes waits for it, while others go on. A link that has ended
@@ -453,23 +421,16 @@ impl Links {
             };
             (held, link.runtime.clone())
         };
-        let mut noes = match self.dialog() {
+        let mut noes = match self.asker.turn() {
             Ok(noes) => noes,
             Err(why) => return self.answered(link, held, Err((ErrorCode::Busy, why))),
         };
-        let answer = self.dialogs.confirm(held.question.clone());
+        let answer = self.asker.confirm(held.question.clone());
         let links = self.clone();
         runtime.spawn(async move {
             // The box stays up if the link ends: only its answer frees the
             // next one, and then no link is there to take it.
-            let answer = match answer.await.unwrap_or(Answer::No) {
-                Answer::Yes(after) if after >= GUARD => Ok(()),
-                // A page gone wrong can time the box to come up under a
-                // click meant for the page.
-                Answer::Yes(_) => Err("answered less than a second after it came up: ask again"),
-                Answer::No => Err("declined in the system's dialog"),
-            };
-            noes.answered(answer.is_ok(), Instant::now());
+            let answer = dialogs::said(&mut noes, answer.await.unwrap_or(Answer::No));
             drop(noes);
             let answer = answer.map_err(|why| (ErrorCode::Forbidden, why.into()));
             links.answered(link, held, answer);
@@ -485,8 +446,8 @@ impl Links {
     /// Lets the user pick a folder a new thread may then use, on every
     /// link. None if they cancel.
     pub async fn pick_folder(&self) -> Result<Option<String>, String> {
-        let mut noes = self.dialog()?;
-        let picked = self.dialogs.pick_folder().await.ok().flatten();
+        let mut noes = self.asker.turn()?;
+        let picked = self.asker.dialogs().pick_folder().await.ok().flatten();
         noes.answered(picked.is_some(), Instant::now());
         drop(noes);
         let Some(folder) = picked else {
@@ -533,7 +494,14 @@ impl Links {
 
     /// Opens a web or mail address outside the app.
     pub fn open_link(&self, url: &str) -> Result<(), String> {
-        self.dialogs.open_link(url)
+        self.asker.dialogs().open_link(url)
+    }
+
+    /// `link` is window `conn` to the server, as its `hello_ok` said.
+    pub fn is_window(&self, link: u32, conn: Option<u64>) {
+        if let Some(link) = self.open().links.get(&link) {
+            lock(&link.gate).is_window(conn);
+        }
     }
 
     /// The page has taken all it was sent before it was asked.

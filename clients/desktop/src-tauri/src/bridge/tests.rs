@@ -9,6 +9,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::dialogs::fake::{Shown, fake};
+use crate::dialogs::{FORGOTTEN, GUARD, Noes, PAUSE};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -511,7 +512,7 @@ async fn a_link_that_ends_drops_what_it_held() {
     let (_, code, _) = refused(&mut seen).await;
     assert_eq!(code, "busy");
     yes.send(YES).unwrap();
-    drop(timeout(WAIT, links.dialog.lock()).await.unwrap());
+    drop(timeout(WAIT, links.asker.turn.lock()).await.unwrap());
     links.send(next, &ask(4), Reach::Page);
     assert_eq!(far.line().await.unwrap()["id"], 4);
     links.close(next);
@@ -626,7 +627,15 @@ async fn a_hello_that_fails_says_which_way() {
     })
     .await;
     assert_eq!(wrong.unwrap_err().kind, Kind::NotOurs);
-    for theirs in ["9 to 10", "5", "8", "99999999999"] {
+    let update_app = "Install a newer H7 desktop app";
+    let update_server = "Run `h7 update`, then `h7 stop`";
+    for (theirs, says, not) in [
+        // Stopped, the installed H7 would start the same server again.
+        ("9 to 10", update_app, "h7 stop"),
+        ("99999999999", update_app, "h7 stop"),
+        ("5", update_server, update_app),
+        ("8", update_server, update_app),
+    ] {
         let (_, other) = greet(|hello, _| {
             json!({"type":"error","id":hello["id"],"code":"protocol_mismatch",
                    "message":format!("the server speaks protocol {theirs}, not 8")})
@@ -634,7 +643,12 @@ async fn a_hello_that_fails_says_which_way() {
         .await;
         let other = serde_json::to_value(other.unwrap_err()).unwrap();
         assert_eq!(other["kind"], "protocol_mismatch");
-        assert!(other["message"].as_str().unwrap().contains("h7 stop"));
+        let message = other["message"].as_str().unwrap();
+        assert!(message.starts_with("h7-server is another version"));
+        assert!(
+            message.contains(says) && !message.contains(not),
+            "{message}"
+        );
     }
 }
 

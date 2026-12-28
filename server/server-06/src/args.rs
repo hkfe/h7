@@ -8,10 +8,12 @@ use crate::error::ServerError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Serves until Ctrl-C. `listen` empty: the default endpoints
-    /// (`serve::default_endpoints`).
+    /// (`serve::default_endpoints`). `public`: a WebSocket endpoint may
+    /// be a non-loopback address (a container's).
     Serve {
         home: Option<PathBuf>,
         listen: Vec<String>,
+        public: bool,
     },
     Help,
     Version,
@@ -34,27 +36,44 @@ pub enum Command {
     SelfTest {
         dir: PathBuf,
     },
+    /// `import-0.5 <backup folder>`: imports a 0.5 home's backup again.
+    Import05 {
+        home: Option<PathBuf>,
+        backup: PathBuf,
+    },
     /// `wire dump`: frames from a capture file or stdin to JSON lines.
     WireDump {
         opts: crate::wiredump::DumpOptions,
         input: Option<PathBuf>,
     },
+    /// `plugin ...`: the plugin author's commands (`plugin_cmd`).
+    Plugin(crate::plugin_cmd::PluginCommand),
+    /// `bug`: a scrubbed bug report written on this machine (`h7 bug`).
+    Bug(crate::bug::BugOptions),
 }
 
 pub const USAGE: &str = "\
 usage:
-  h7-server-06 [serve] [--home <dir>] [--listen <scheme:addr>]...
-                                         serve until Ctrl-C (default: the local pipe and ws:127.0.0.1:7457)
-  h7-server-06 --help | --version
-  h7-server-06 check [--home <dir>]      check the home and config.toml, then exit
-  h7-server-06 pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
+  h7-server [serve] [--home <dir>] [--listen <scheme:addr>]... [--public]
+                                         serve until Ctrl-C (default: the local pipe and ws:127.0.0.1:7457);
+                                         --public lets a ws: endpoint use a non-loopback address
+                                         (only paired clients link; ws is plain: put TLS in front)
+  h7-server --help | --version
+  h7-server check [--home <dir>]         check the home and config.toml, then exit
+  h7-server pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
                                          let a client key link as client/<name>;
-                                         * leaves out logs:read (/log): add it, *,logs:read
-  h7-server-06 unpair <name> [--home <dir>]
+                                         * leaves out logs:read (/log) and server:stop (h7 stop):
+                                         add them, *,logs:read,server:stop
+  h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
-  h7-server-06 wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
+  h7-server import-0.5 <backup folder> [--home <dir>]
+                                         import the H7 0.5 data of a backup-0.5-<time> folder
+                                         again (the server must be stopped)
+  h7-server wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
                                          ProtoWire frames (file or stdin) as JSON lines
-  h7-server-06 --self-test <dir>         serve <dir>/home on a pipe of its own, dial it, stop";
+  h7-server bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>]
+                                         write a scrubbed bug report on this machine (h7 bug); sends nothing
+  h7-server --self-test <dir>            serve <dir>/home on a pipe of its own, dial it, stop";
 
 fn usage(why: impl Into<String>) -> ServerError {
     ServerError::Usage(why.into())
@@ -98,6 +117,20 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
             }),
             None => Err(usage("unpair takes a client name")),
         },
+        "plugin" => Ok(Command::Plugin(crate::plugin_cmd::parse(rest)?)),
+        // The 0.5 server's commands: say what replaced them.
+        old @ ("plugin-check" | "plugin-test" | "plugin-migrate" | "seed") => Err(usage(format!(
+            "{old} was an H7 0.5 command: {}",
+            crate::plugin_cmd::gone(old)
+        ))),
+        "import-0.5" => match rest.split_first() {
+            Some((backup, flags)) if !backup.starts_with("--") => Ok(Command::Import05 {
+                home: home_only(flags)?,
+                backup: PathBuf::from(backup),
+            }),
+            _ => Err(usage("import-0.5 takes a backup-0.5-<time> folder")),
+        },
+        "bug" => Ok(Command::Bug(crate::bug::parse(rest)?)),
         "wire" => match rest.split_first() {
             Some((sub, words)) if sub == "dump" => wire_dump(words),
             _ => Err(usage("wire takes one command: dump")),
@@ -106,11 +139,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
     }
 }
 
-/// `serve [--home <dir>] [--listen <endpoint>]...`.
+/// `serve [--home <dir>] [--listen <endpoint>]... [--public]`.
 fn serve_args(words: &[String]) -> Result<Command, ServerError> {
-    let (mut home, mut listen) = (None, Vec::new());
+    let (mut home, mut listen, mut public) = (None, Vec::new(), false);
     let mut it = words.iter();
     while let Some(flag) = it.next() {
+        if flag == "--public" {
+            public = true;
+            continue;
+        }
         let value = it
             .next()
             .ok_or_else(|| usage(format!("{flag} needs a value")))?;
@@ -120,7 +157,11 @@ fn serve_args(words: &[String]) -> Result<Command, ServerError> {
             other => return Err(usage(format!("unknown flag {other}"))),
         }
     }
-    Ok(Command::Serve { home, listen })
+    Ok(Command::Serve {
+        home,
+        listen,
+        public,
+    })
 }
 
 /// `pair <name> <key> [--tools ..] [--isolation ..] [--home ..]`.

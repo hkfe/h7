@@ -12,8 +12,8 @@ import type { Composer as Writing } from "../state/composer"
 import { oneLine } from "../view/unseen"
 import { change, Chips, takePaste } from "./attachments"
 import { CompleteMenu } from "./complete"
-import { boxKey, composes, menuKey, outsideKey, repeats } from "./keys"
-import { Key } from "./marks"
+import { boxKey, composes, menuKey, outsideKey, repeats, typesIn } from "./keys"
+import { Icon, Key } from "./marks"
 import { read, tick } from "./watch"
 
 /** The last of `calls` a text box answered: one may come while there is no box (a new thread asked for from a subagent's page). */
@@ -28,8 +28,8 @@ const OPEN = ".picker, [role=menu], [role=dialog]"
 function hintOf({ session, composer, sends }: App): string {
   if (sends.clearing) return "Going to a new thread"
   if (composer.editing) return "Esc keeps the queued message as it was"
-  if (!session.info) return "Ask h7 to change, explain or run something"
-  if (session.cards.length > 0) return "Claude waits for your answer: what you send now is queued"
+  if (!session.info || session.unsaid) return "Ask h7 anything, @ to add files, / for commands"
+  if (session.cards.length > 0) return "Answer above, or queue a message"
   if (composer.goesOn) return "Enter goes on with the turn that was cut"
   return "Reply, / for commands, @ for files"
 }
@@ -150,6 +150,9 @@ export function Composer(props: { app: App }) {
       case "send":
         void composer.enter()
         return true
+      case "steer":
+        void composer.enter(true)
+        return true
       case "line":
         newLine()
         return true
@@ -180,7 +183,16 @@ export function Composer(props: { app: App }) {
   const before = () => {
     covered = taken()
   }
+  /** ctrl+Enter while a card has the keys: what is written goes, and the card stays. A button of it must not take the key for a press. */
+  const pastCard = (e: KeyboardEvent): boolean => {
+    if (!app.cardWaits || composes(e) || boxKey(e) !== "steer" || typesIn(e.target)) return false
+    if (e.target !== document.body && !(e.target as Element).closest?.(".card, .transcript")) return false
+    e.preventDefault()
+    if (!e.repeat && !root.closest("[inert]") && !document.querySelector(OPEN)) void composer.enter(true)
+    return true
+  }
   const outside = (e: KeyboardEvent) => {
+    if (!e.defaultPrevented && pastCard(e)) return
     if (covered || e.defaultPrevented || composes(e) || composer.busy) return
     if (e.target instanceof Element && e.target.closest(HAS_KEYS)) return
     if (repeats(e)) return e.preventDefault()
@@ -313,12 +325,10 @@ export function Composer(props: { app: App }) {
         row.place
         if (current()) element.scrollIntoView({ block: "nearest" })
       })
-      const act = (name: string, does: () => unknown, drawing: string, off = false) => (
+      const act = (name: string, does: () => unknown, icon: Parameters<typeof Icon>[0]["name"], off = false) => (
         // The text box keeps the focus.
         <button type="button" aria-label={`${name}: message ${row.place + 1}`} title={name} disabled={off} onMouseDown={(e) => e.preventDefault()} onClick={() => void does()}>
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-            <path d={drawing} />
-          </svg>
+          <Icon name={icon} />
         </button>
       )
       return (
@@ -332,13 +342,13 @@ export function Composer(props: { app: App }) {
           </Show>
           <Show when={edited() !== row.id}>
             <span class="queue-acts">
-              {act("Edit", () => composer.edit(item()!), "M2.5 11.5V9l6.5-6.5 2.5 2.5-6.5 6.5z")}
-              {act("Send now", () => sends.sendNow(item()!), "M7 12V2.5M3 6.5l4-4 4 4")}
+              {act("Edit", () => composer.edit(item()!), "edit")}
+              {act("Send now", () => sends.sendNow(item()!), "send")}
               <Show when={ids().length > 1}>
-                {act("Move up", () => sends.move(item()!, row.place - 1), "M3.5 8.5 7 5l3.5 3.5", row.place === 0)}
-                {act("Move down", () => sends.move(item()!, row.place + 1), "M3.5 5.5 7 9l3.5-3.5", row.place === ids().length - 1)}
+                {act("Move up", () => sends.move(item()!, row.place - 1), "up", row.place === 0)}
+                {act("Move down", () => sends.move(item()!, row.place + 1), "down", row.place === ids().length - 1)}
               </Show>
-              {act("Take out", () => composer.withdraw(item()!), "M3.5 3.5l7 7M10.5 3.5l-7 7")}
+              {act("Take out", () => composer.withdraw(item()!), "close")}
             </span>
           </Show>
         </li>
@@ -370,9 +380,7 @@ export function SendButton(props: { app: App }) {
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => void composer.enter()}
     >
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-        <path d="M7 12V2.5M3 6.5l4-4 4 4" />
-      </svg>
+      <Icon name="send" />
     </button>
   )
 }

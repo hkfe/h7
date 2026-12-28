@@ -80,7 +80,8 @@ export async function dialWs(endpoint: string, cfg: WireConfig = DEFAULT_WIRE): 
       const bytes = encodeEnvelope(env)
       if (bytes.length > cfg.maxFrame) throw H7Error.sdk("h7/sdk_frame_too_large", `${bytes.length} bytes, the limit is ${cfg.maxFrame}`)
       if (ws.readyState !== WebSocket.OPEN) throw H7Error.sdk("h7/sdk_closed")
-      ws.send(bytes)
+      // Typed for the DOM too, where send takes only ArrayBuffer-backed views.
+      ws.send(bytes as Uint8Array<ArrayBuffer>)
     },
     incoming,
     () => {

@@ -21,6 +21,13 @@ use crate::search_path::{self, Found};
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_millis(100);
 
+/// The app's id (`identifier` in tauri.conf.json), and the variable that
+/// makes the server's notifications this app's on macOS: they have its name
+/// and icon, and a click on one opens it, not Terminal (h7-notify's
+/// `APP_ENV`).
+const APP_ID: &str = "lol.adam.h7";
+const NOTIFY_APP: &str = "H7_NOTIFY_APP";
+
 /// The most of the log's end read for its last line.
 const LOG_TAIL: u64 = 64 * 1024;
 
@@ -42,6 +49,17 @@ fn find_server(
     home: &Path,
     beside: Option<&Path>,
 ) -> Result<PathBuf, OpenError> {
+    find_server_named(set, home, beside, &["h7-server"])
+}
+
+/// `find_server` for the first of `names` found in each place: the
+/// installed H7's, then beside this executable.
+pub(crate) fn find_server_named(
+    set: Option<PathBuf>,
+    home: &Path,
+    beside: Option<&Path>,
+    names: &[&str],
+) -> Result<PathBuf, OpenError> {
     if let Some(path) = set {
         // A bare name (no folder) is looked up on PATH.
         if path.components().count() > 1 && !path.is_file() {
@@ -58,18 +76,21 @@ fn find_server(
         }
         return Ok(path);
     }
-    let name = format!("h7-server{}", std::env::consts::EXE_SUFFIX);
+    let names: Vec<String> = (names.iter())
+        .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        .collect();
     let installed = fs::read_to_string(home.join("current"))
         .ok()
         .map(|version| version.trim().to_string())
         .filter(|version| !version.is_empty())
-        .map(|version| home.join("versions").join(version).join(&name));
-    let beside = beside.map(|dir| dir.join(&name));
-    (installed.into_iter().chain(beside))
+        .map(|version| home.join("versions").join(version));
+    (installed.into_iter().chain(beside.map(Path::to_path_buf)))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|path| path.is_file())
         .ok_or_else(|| {
             OpenError::failed(format!(
-                "h7-server not found: no H7 is installed in {} (install H7, or set H7_SERVER)",
+                "h7-server not found: no H7 is installed in {}. Install it as \
+                 github.com/hkfe/h7 says, then try again (or set H7_SERVER)",
                 home.display()
             ))
         })
@@ -110,6 +131,14 @@ pub fn command(path: &Path, home: &Path) -> Command {
     command
 }
 
+/// Whether `exe` is the program of a macOS app: only one of those can
+/// notifications come from, not a build run from its target folder.
+fn in_app(exe: &Path) -> bool {
+    let dir = exe.parent().filter(|dir| dir.ends_with("Contents/MacOS"));
+    dir.and_then(|dir| dir.ancestors().nth(2))
+        .is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
+}
+
 /// Runs `command` in a session of its own, which has no terminal.
 #[cfg(unix)]
 pub(crate) fn own_session(command: &mut Command) {
@@ -144,11 +173,18 @@ fn keep_own_output() {
 }
 
 /// A server that was started: why it exited, once it has.
-struct Started {
+pub(crate) struct Started {
     exit: Arc<OnceLock<String>>,
 }
 
-fn start(mut command: Command) -> Result<Started, OpenError> {
+impl Started {
+    /// Why it exited; none while it runs.
+    pub(crate) fn exited(&self) -> Option<&String> {
+        self.exit.get()
+    }
+}
+
+pub(crate) fn start(mut command: Command) -> Result<Started, OpenError> {
     let path = PathBuf::from(command.get_program());
     let cannot = |e: io::Error| OpenError::failed(format!("cannot start {}: {e}", path.display()));
     #[cfg(windows)]
@@ -180,7 +216,7 @@ fn exited(status: ExitStatus) -> String {
 
 /// The last line of the server's log, without its time, if it was written
 /// since `since`.
-fn last_log_line(log: &Path, since: SystemTime) -> Option<String> {
+pub(crate) fn last_log_line(log: &Path, since: SystemTime) -> Option<String> {
     let mut file = fs::File::open(log).ok()?;
     let meta = file.metadata().ok()?;
     // An older line is an earlier server's: this one exited before it wrote.
@@ -210,7 +246,7 @@ fn nothing_listens(error: &io::Error) -> bool {
 
 /// A connect error, said plainly: a pipe the app may not open belongs to a
 /// server started as administrator (or by another user).
-fn connect_error(error: &io::Error, endpoint: &Path) -> OpenError {
+pub(crate) fn connect_error(error: &io::Error, endpoint: &Path) -> OpenError {
     let at = endpoint.display();
     if error.kind() == io::ErrorKind::PermissionDenied {
         return OpenError::new(
@@ -337,6 +373,9 @@ async fn launch(
         if let Some(on) = on {
             command.env("PATH", on);
         }
+        if std::env::current_exe().is_ok_and(|exe| in_app(&exe)) {
+            command.env(NOTIFY_APP, APP_ID);
+        }
         Ok(command)
     };
     // Another window may have started one meanwhile: that one is taken.
@@ -385,6 +424,21 @@ mod tests {
         assert!(found.is_absolute() && found.ends_with(relative));
         let gone = find_server(Some(temp.path().join("no/server")), &home, None);
         assert!(gone.unwrap_err().message.contains("H7_SERVER"));
+    }
+
+    #[test]
+    fn notifications_are_the_app_s_only_when_it_is_one() {
+        for (exe, app) in [
+            ("/Applications/H7.app/Contents/MacOS/h7-desktop", true),
+            ("/Users/a/h7/target/debug/h7-desktop", false),
+            ("/Users/a/Contents/MacOS/h7-desktop", false),
+            ("/usr/bin/h7-desktop", false),
+        ] {
+            assert_eq!(in_app(Path::new(exe)), app, "{exe}");
+        }
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["identifier"], APP_ID);
     }
 
     // `current` can name a version an update has since removed.

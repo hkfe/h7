@@ -6,7 +6,7 @@ import type { App } from "./app"
 import type { Target } from "./session"
 import type { Group, ThreadRow } from "./threads"
 
-/** The sidebar's rows from top to bottom, the recent chats too: what the user counts. */
+/** The sidebar's rows from top to bottom: what the user counts. */
 const rowsOf = (groups: readonly Group[]) => groups.flatMap((group) => group.rows)
 
 /** The row of `target`: by its thread, or by its chat, which another thread may have by now. */
@@ -14,11 +14,11 @@ const isOf = (target: Target) => (row: ThreadRow) =>
   row.key === target.session_id || (target.chat_id !== undefined && row.target.chat_id === target.chat_id)
 
 /**
- * The thread `step` rows from `current`'s, round at the ends. Only threads
- * the server holds: stepping through stored chats would open each of them.
+ * The thread `step` rows from `current`'s, round at the ends. The groups have
+ * no stored chats: stepping through them would open each.
  */
 export function besideThread(groups: readonly Group[], current: Target | undefined, step: 1 | -1): ThreadRow | undefined {
-  const rows = rowsOf(groups.filter((group) => group.key !== "recent"))
+  const rows = rowsOf(groups)
   const at = current ? rows.findIndex(isOf(current)) : -1
   if (at < 0) return rows.at(step > 0 ? 0 : -1)
   const other = rows[(at + step + rows.length) % rows.length]

@@ -3,7 +3,8 @@
 # from it and the folders.
 #
 #   tier      "official" (hkfe, in hkfe/h7) or "community". Required.
-#   default   H7 ships and seeds it (server/h7-server/build.rs). Official only.
+#   default   H7 ships it (server/server-06/build.rs) and installs it on start
+#             when that H7 can run it (`h7-server plugin defaults`). Official only.
 #   verified  a maintainer checked the publisher. Community only.
 #   yanked    a table of "version" = "reason".
 #
@@ -13,7 +14,6 @@
 
 [plugins.agents]
 tier = "official"
-default = true
 
 [plugins.approvals]
 tier = "official"
@@ -25,7 +25,6 @@ default = true
 
 [plugins.backend]
 tier = "official"
-default = true
 
 [plugins.chats]
 tier = "official"
@@ -48,7 +47,6 @@ default = true
 
 [plugins.groups]
 tier = "official"
-default = true
 
 [plugins.manager]
 tier = "official"
@@ -56,7 +54,6 @@ default = true
 
 [plugins.models]
 tier = "official"
-default = true
 
 [plugins.motion]
 tier = "official"
@@ -72,6 +69,9 @@ default = true
 
 [plugins.status]
 tier = "official"
+
+[plugins.telemetry]
+tier = "official"
 default = true
 
 [plugins.themes]
@@ -80,7 +80,6 @@ default = true
 
 [plugins.thinking]
 tier = "official"
-default = true
 
 [plugins.usage]
 tier = "official"

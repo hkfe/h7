@@ -183,7 +183,7 @@ impl BackendSession {
         let (status_tx, status_rx) = watch::channel(SessionStatus::Running);
         let (cmds_tx, cmds_rx) = mpsc::channel(16);
         let (phase_tx, phase_rx) = watch::channel(Phase::Running);
-        let pump = Pump::new(parts, status_tx, phase_rx);
+        let pump = Pump::new(parts, &start, status_tx, phase_rx);
         let pump = tokio::spawn(pump.run(events, cmds_rx));
         BackendSession {
             engine,
@@ -276,6 +276,7 @@ struct Pump {
 impl Pump {
     fn new(
         parts: SessionParts,
+        start: &SessionStart,
         status: watch::Sender<SessionStatus>,
         phase: watch::Receiver<Phase>,
     ) -> Pump {
@@ -295,7 +296,7 @@ impl Pump {
             None => Mirror::new(root.clone(), taint),
         }
         .with_support(support);
-        let mut recorder = Recorder::new(store, codec, root.clone());
+        let mut recorder = Recorder::new(store, codec, root.clone()).with_cwd(start.cwd.clone());
         if let Some(live) = live {
             recorder = recorder.with_live(live);
         }
@@ -481,8 +482,10 @@ impl Pump {
                     self.queued.remove(0);
                 }
                 self.queued.push(cause);
+                // The agent gets a swap's handoff; the log keeps only what
+                // the person wrote.
                 let body = RecordBody::UserMessage {
-                    text,
+                    text: crate::handoff::without_frame(&text).to_owned(),
                     images: images.len(),
                 };
                 vec![Routed::Log(Record {

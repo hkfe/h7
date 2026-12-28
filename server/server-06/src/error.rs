@@ -13,6 +13,7 @@ pub mod codes {
     pub const SERVER_OLD_HOME: Code = Code::new("h7/server_old_home");
     pub const PAIR_INVALID: Code = Code::new("h7/pair_invalid");
     pub const SERVER_UNENCODABLE: Code = Code::new("h7/server_unencodable");
+    pub const BUG_REPORT: Code = Code::new("h7/bug_report");
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -36,8 +37,13 @@ pub enum ServerError {
     },
     #[error("an actor sent a client a value the server cannot encode")]
     Unencodable,
+    /// `h7 bug` could not write or file its report.
+    #[error(transparent)]
+    Bug(#[from] crate::bug::BugError),
     #[error(transparent)]
     Coded(#[from] H7Error),
+    #[error(transparent)]
+    Plugin(#[from] crate::plugin_cmd::PluginCmdError),
 }
 
 impl ServerError {
@@ -60,19 +66,21 @@ impl Coded for ServerError {
             ServerError::Pair(_) => codes::PAIR_INVALID,
             ServerError::Start { .. } => codes::SERVER_START,
             ServerError::Unencodable => codes::SERVER_UNENCODABLE,
+            ServerError::Bug(_) => codes::BUG_REPORT,
             ServerError::Coded(e) => e.code(),
+            ServerError::Plugin(e) => e.code(),
         }
     }
 
     fn next_step(&self) -> Option<String> {
         match self {
-            ServerError::Usage(_) => Some("run h7-server-06 --help for the commands".into()),
+            ServerError::Usage(_) => Some("run h7-server --help for the commands".into()),
             ServerError::OldHome { backup, .. } => Some(format!(
                 "stop any H7 0.5 server (h7 stop), then start again; what was moved is in {}, nothing was deleted",
                 backup.display()
             )),
             ServerError::Pair(_) => Some(
-                "h7-server-06 pair <name> <64-hex key> [--tools a,b|*] [--isolation I1]".into(),
+                "h7-server pair <name> <64-hex key> [--tools a,b|*] [--isolation I1]".into(),
             ),
             ServerError::Start { .. } => Some(
                 "read the cause; server.log in the home's logs folder has the details".into(),
@@ -81,7 +89,11 @@ impl Coded for ServerError {
                 "it was logged in server.log; /log h7/server_unencodable shows it, attach those lines to a bug report"
                     .into(),
             ),
+            ServerError::Bug(_) => {
+                Some("nothing was sent; fix the cause and run h7 bug again".into())
+            }
             ServerError::Coded(e) => e.next_step().map(str::to_string),
+            ServerError::Plugin(e) => e.next_step(),
         }
     }
 }

@@ -23,7 +23,7 @@ function said(error: unknown): string {
 }
 
 /** Why `link_open` refused; a failure of Tauri's own is `failed`. */
-function openError(error: unknown): OpenError {
+export function openError(error: unknown): OpenError {
   const kind = (error as { kind?: unknown } | null | undefined)?.kind
   return new OpenError(KINDS.has(kind) ? (kind as OpenErrorKind) : "failed", said(error))
 }

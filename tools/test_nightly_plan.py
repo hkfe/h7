@@ -66,7 +66,7 @@ TARGETS = [f"t{i:02}" for i in range(14)]
 
 class PlanTest(unittest.TestCase):
     def setUp(self):
-        self.ws = Workspace(CRATES, TARGETS, {"server/backends/claude": ["loom"], "server/wire": ["shuttle"]})
+        self.ws = Workspace(CRATES, TARGETS, {"server/backends/claude": ["h7_loom"], "server/wire": ["shuttle"]})
         self.addCleanup(self.ws.close)
 
     def test_six_fuzz_targets_a_night_and_every_target_within_three_nights(self):
@@ -132,6 +132,13 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.ws.plan()["suites"], ["ignores", "deep", "fuzz"])
         self.assertEqual(self.ws.plan(suites="fuzz")["suites"], ["ignores", "fuzz"])
         self.assertEqual(self.ws.plan(suites="fuzz,deep")["suites"], ["ignores", "deep", "fuzz"])
+
+    def test_smoke_runs_one_deep_shard_and_one_fuzz_target(self):
+        smoke = self.ws.plan(smoke=True)
+        full = self.ws.plan()
+        self.assertEqual(smoke["deep"], [1])
+        self.assertEqual(smoke["deep_shards"], full["deep_shards"])
+        self.assertEqual(smoke["fuzz"], full["fuzz"][:1])
 
     def test_smoke_cuts_fuzzing_to_two_minutes(self):
         self.assertEqual(self.ws.plan()["fuzz_seconds"], 900)

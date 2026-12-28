@@ -2,7 +2,8 @@
 //! `list`, `log`, `reload`, `install`, `update`, `remove`, the prompt
 //! desk's `reply`, the event-trigger subscriptions of lazy plugins
 //! (decisions 10 and 12), and the `started` and `stopped` subscriptions
-//! of others.
+//! of others, and its own subscription to `config.plugin_settings_saved`
+//! (each save gives the running plugin its new `Settings` values).
 //!
 //! `list`, `log`, `reply` and subscriptions answer inside `handle`.
 //! `reload`, `install`, `update` and `remove` wait on a park, a start or a
@@ -27,10 +28,11 @@ use h7_errors::Coded;
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{ActorFault, Address, Behaviour, Body, Ctx, Kind, Letter, MsgId};
 use h7_plugins_runtime::faults::{Level, LogLine};
-use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::common::{Call, Event, call::Target};
+use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest,
-    ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
+    ReadOnlyRequest, ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
@@ -43,8 +45,10 @@ use tokio::sync::oneshot;
 
 use crate::actor::Appended;
 use crate::consent::{Ask, CHOICES, Consent};
+use crate::first_use::{self, Answer};
 use crate::host::{Asks, HostState, MANAGE_SLOTS, PluginHost, lock};
 use crate::packages::install::InstallError;
+use crate::workspaces::Leave;
 
 /// How long an install waits for a person (spec 9.3: a timeout, never a
 /// server blocked on a client).
@@ -67,6 +71,7 @@ impl h7_kernel::Factory for Factory {
         Box::new(PluginsServiceActor {
             state: Arc::clone(&self.0),
             opens: HashMap::new(),
+            settings: None,
         })
     }
 }
@@ -83,7 +88,13 @@ pub struct PluginsServiceActor {
     /// Our own opens, by id: one per (service, event) (Task 18 keeps one
     /// subscription per subscriber, service and event).
     opens: HashMap<MsgId, Waiting>,
+    /// Our `config.plugin_settings_saved` subscription: its open and the
+    /// config service's address.
+    settings: Option<(MsgId, Address)>,
 }
+
+/// The config event that tells of a saved settings file.
+const SETTINGS_SAVED: &str = "plugin_settings_saved";
 
 /// The body's bytes: wire bytes, or a local prost value.
 fn bytes_of<T: Message + Default + 'static>(body: &Body) -> Option<Vec<u8>> {
@@ -286,6 +297,41 @@ impl PluginsServiceActor {
         }
     }
 
+    /// Follows `config.plugin_settings_saved` for as long as `svc/plugins`
+    /// runs. Without it a plugin still reads a saved value when it starts.
+    fn subscribe_settings(&mut self, ctx: &Ctx) {
+        let Ok(config) = self.state.node.child("svc", "config") else {
+            return;
+        };
+        let call = Call {
+            target: Some(Target::Method("subscribe".into())),
+            args: SETTINGS_SAVED.as_bytes().to_vec(),
+        };
+        let open = ctx.letter(
+            config.clone(),
+            Kind::StreamOpen,
+            Body::wire(call.encode_to_vec()),
+        );
+        let id = open.id;
+        match ctx.send_letter(open) {
+            Ok(_) => self.settings = Some((id, config)),
+            Err(e) => tracing::warn!(
+                error = %e,
+                "plugins read saved settings only when they start: the config subscription failed"
+            ),
+        }
+    }
+
+    /// A settings file was saved: its plugin, if running, gets the values.
+    fn on_settings_saved(&self, letter: &Letter) {
+        let saved = bytes_of::<Event>(&letter.payload)
+            .and_then(|b| Event::decode(b.as_slice()).ok())
+            .and_then(|e| PluginSettingsSavedEvent::decode(e.body.as_slice()).ok());
+        let Some(saved) = saved else { return };
+        let host = self.host();
+        tokio::spawn(async move { host.settings_saved(&saved.plugin).await });
+    }
+
     /// A `subscribe` open: `started` and `stopped` of the plugins.
     fn on_open(&self, ctx: &Ctx, letter: &Letter) {
         let st = &self.state;
@@ -329,6 +375,14 @@ impl PluginsServiceActor {
     /// subscribes itself once it runs.
     fn on_event(&mut self, ctx: &Ctx, letter: &Letter) {
         let Some(open) = letter.cause else { return };
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|(id, from)| *id == open && *from == letter.from)
+        {
+            self.on_settings_saved(letter);
+            return;
+        }
         // Only the service we subscribed to fires the trigger.
         match self.opens.get(&open) {
             Some(w) if w.service == letter.from => {}
@@ -362,6 +416,13 @@ impl PluginsServiceActor {
     /// The service refused or ended one of our trigger subscriptions.
     fn on_close(&mut self, letter: &Letter) {
         let Some(open) = letter.cause else { return };
+        if self.settings.as_ref().is_some_and(|(id, _)| *id == open) {
+            self.settings = None;
+            tracing::warn!(
+                "the config service ended the settings subscription; plugins read saved settings when they start"
+            );
+            return;
+        }
         let Some(w) = self.opens.remove(&open) else {
             return;
         };
@@ -401,10 +462,10 @@ impl PluginsServiceActor {
             .ok()
             .and_then(|a| a.id().map(String::from))
             .unwrap_or_else(|| req.prompt.clone());
-        let Some(tx) = lock(&self.state.asks).remove(&key) else {
+        let Some((yes_word, tx)) = lock(&self.state.asks).remove(&key) else {
             return Ok(Vec::new());
         };
-        let yes = !req.timed_out && req.answer.as_deref() == Some(CHOICES[0]);
+        let yes = !req.timed_out && req.answer.as_deref() == Some(yes_word);
         let closed = PromptClosedEvent {
             id: key,
             outcome: if req.timed_out {
@@ -472,7 +533,7 @@ impl PluginsServiceActor {
                     .map_err(|e| coded(&e))
             })),
             "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
-            "reload" | "install" | "update" | "remove" => self
+            "reload" | "install" | "update" | "remove" | "read_only" => self
                 .spawn_call(ctx, &letter, method.as_str(), args)
                 .err()
                 .map(Err),
@@ -507,6 +568,7 @@ impl PluginsServiceActor {
                 "reload" => reload(&host, &args).await,
                 "install" => install(&ctx, &state, &host, &args).await,
                 "update" => update(&ctx, &state, &host, &args).await,
+                "read_only" => read_only(&host, &args).await,
                 _ => remove(&host, &args).await,
             };
             answer(&ctx, from, id, result).await;
@@ -521,6 +583,13 @@ fn reply_body(result: Result<Vec<u8>, ServiceError>) -> Body {
 
 async fn reload(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
     let r: ReloadRequest = decode(args)?;
+    host.reload(&r.name).await.map_err(|e| coded(&e))?;
+    Ok(Vec::new())
+}
+
+async fn read_only(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: ReadOnlyRequest = decode(args)?;
+    host.take_write(&r.name).await.map_err(|e| coded(&e))?;
     host.reload(&r.name).await.map_err(|e| coded(&e))?;
     Ok(Vec::new())
 }
@@ -603,8 +672,10 @@ impl Behaviour for PluginsServiceActor {
     fn start<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async move {
             ctx.set_grant(self.state.grant.clone());
+            *lock(&self.state.svc_ctx) = Some(ctx.clone());
             self.opens.clear();
             self.subscribe_triggers(ctx);
+            self.subscribe_settings(ctx);
             Ok(())
         })
     }
@@ -658,41 +729,82 @@ impl PromptConsent {
     }
 }
 
+impl PromptConsent {
+    /// Opens a prompt with `choices` (yes first) and waits for the first
+    /// answer: `Some(true)` for the first choice, `Some(false)` for
+    /// another, `None` when nobody answered in time or it could not open.
+    async fn choose(
+        &self,
+        kind: &str,
+        question: String,
+        choices: [&'static str; 2],
+    ) -> Option<bool> {
+        let now = ms(SystemTime::now());
+        let id = format!("{kind}-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = oneshot::channel();
+        lock(&self.asks).insert(id.clone(), (choices[0], tx));
+        let open = PromptOpenEvent {
+            id: id.clone(),
+            question,
+            choices: choices.iter().map(|c| c.to_string()).collect(),
+            timeout_ms: Some(u64::try_from(PROMPT_TIMEOUT.as_millis()).unwrap_or(u64::MAX)),
+        };
+        if !self.append("tree.prompt_open", open.encode_to_vec()).await {
+            lock(&self.asks).remove(&id);
+            return None;
+        }
+        match tokio::time::timeout(PROMPT_TIMEOUT, rx).await {
+            Ok(Ok(yes)) => Some(yes),
+            _ => {
+                // First wins: a reply that took the ask already closed it.
+                if lock(&self.asks).remove(&id).is_some() {
+                    let closed = PromptClosedEvent {
+                        id,
+                        outcome: "timed_out".into(),
+                        answer: None,
+                        by: None,
+                    };
+                    self.append("tree.prompt_closed", closed.encode_to_vec())
+                        .await;
+                }
+                None
+            }
+        }
+    }
+}
+
 impl Consent for PromptConsent {
     fn ask<'a>(&'a self, ask: Ask) -> crate::consent::BoxFuture<'a, bool> {
         Box::pin(async move {
-            let now = ms(SystemTime::now());
-            let id = format!("install-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
-            let (tx, rx) = oneshot::channel();
-            lock(&self.asks).insert(id.clone(), tx);
-            let open = PromptOpenEvent {
-                id: id.clone(),
-                question: ask.question(),
-                choices: CHOICES.iter().map(|c| c.to_string()).collect(),
-                timeout_ms: Some(u64::try_from(PROMPT_TIMEOUT.as_millis()).unwrap_or(u64::MAX)),
-            };
-            if !self.append("tree.prompt_open", open.encode_to_vec()).await {
-                lock(&self.asks).remove(&id);
-                return false;
-            }
-            match tokio::time::timeout(PROMPT_TIMEOUT, rx).await {
-                Ok(Ok(yes)) => yes,
-                _ => {
-                    // First wins: a reply that took the ask already closed it.
-                    if lock(&self.asks).remove(&id).is_some() {
-                        let closed = PromptClosedEvent {
-                            id,
-                            outcome: "timed_out".into(),
-                            answer: None,
-                            by: None,
-                        };
-                        self.append("tree.prompt_closed", closed.encode_to_vec())
-                            .await;
-                    }
-                    false
-                }
-            }
+            self.choose("install", ask.question(), CHOICES)
+                .await
+                .unwrap_or(false)
         })
+    }
+}
+
+/// Asks the person, through the prompt desk, whether a default plugin may
+/// have `leave` (`first_use`). Unanswered when `svc/plugins` has not
+/// started yet or nobody answered in time.
+pub(crate) async fn ask_first_use(state: &Arc<HostState>, plugin: &str, leave: Leave) -> Answer {
+    let Some(ctx) = lock(&state.svc_ctx).clone() else {
+        return Answer::Unanswered;
+    };
+    let writes = state
+        .shared
+        .specs
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(plugin)
+        .is_some_and(|s| s.consents.write);
+    let question = first_use::question(plugin, leave, writes);
+    match consent(&ctx, state)
+        .choose("consent", question, first_use::CHOICES)
+        .await
+    {
+        Some(true) => Answer::Yes,
+        Some(false) => Answer::No,
+        None => Answer::Unanswered,
     }
 }
 

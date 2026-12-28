@@ -1,20 +1,31 @@
-//! `h7-server-06`, the H7 0.6 server (spec 3, 15): one per home. It wires
+//! `h7-server`, the H7 server (spec 3, 15): one per home. It wires
 //! the kernel, the store, the wire, the Warden, the services, the backends,
 //! the gateway and the plugins, and owns nothing else: every rule lives in
 //! the crate it wires.
 //!
-//! `h7-server-06 --help` lists its commands.
+//! `h7-server --help` lists its commands.
 
 pub mod args;
+pub mod backend_switch;
 pub mod boot;
+pub mod bug;
 pub mod clients;
+pub mod defaults;
 pub mod error;
+pub mod import05;
 pub mod node;
 pub mod offers;
 pub mod pair;
+pub mod plugin_cmd;
+pub mod plugin_settings;
+pub mod plugin_test;
+pub mod programs;
+pub mod scrub;
 pub mod selftest;
 pub mod serve;
+pub mod stop;
 pub mod systems;
+pub mod term;
 pub mod wiredump;
 
 use args::Command;
@@ -23,13 +34,17 @@ use error::ServerError;
 /// Runs one command. A command that serves blocks until the server stops.
 pub fn run(cmd: Command) -> Result<(), ServerError> {
     match cmd {
-        Command::Serve { home, listen } => serve::serve(home, listen),
+        Command::Serve {
+            home,
+            listen,
+            public,
+        } => serve::serve(home, listen, public),
         Command::Help => {
-            println!("{}", args::USAGE);
+            println!("{}\n{}", args::USAGE, plugin_cmd::USAGE);
             Ok(())
         }
         Command::Version => {
-            println!("h7-server-06 {}", env!("CARGO_PKG_VERSION"));
+            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Command::Check { home } => {
@@ -68,7 +83,20 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             println!("{}", selftest::self_test(&dir)?);
             Ok(())
         }
+        Command::Import05 { home, backup } => {
+            let report = import05::cli(home.as_deref(), &backup)?;
+            let (code, detail, next) = report.summary();
+            if report.failed.is_empty() {
+                println!("{code}: {detail}");
+                Ok(())
+            } else {
+                let e = h7_errors::H7Error::new(h7_errors::Code::new(code), detail).with_next(next);
+                Err(ServerError::Coded(e))
+            }
+        }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
+        Command::Plugin(cmd) => plugin_cmd::run(cmd),
+        Command::Bug(opts) => bug::run(opts),
     }
 }
 

@@ -57,8 +57,13 @@ pub fn root_limits(
         wall_budget_ms: None,
         concurrency: None,
         isolation: level.asked,
-        expires_at: now_secs.saturating_add(GRANT_DAYS * DAY_SECS),
+        expires_at: root_expiry(now_secs),
     })
+}
+
+/// When a root grant minted at `now_secs` expires: `GRANT_DAYS` later.
+pub(crate) fn root_expiry(now_secs: u64) -> u64 {
+    now_secs.saturating_add(GRANT_DAYS * DAY_SECS)
 }
 
 /// The limits of a child: the parent's met with what the parent asks.
@@ -201,7 +206,7 @@ pub struct IssuedGrant {
     pub verified: VerifiedGrant,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

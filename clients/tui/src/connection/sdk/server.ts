@@ -1,18 +1,60 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
 // and logs through @h7/client, other requests through the service ports.
 
-import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
+import {
+  type AnswerResult,
+  answerPrompt,
+  Catalog,
+  type Changes,
+  type ClientWarning,
+  H7Error,
+  type H7Client,
+  type LinkStatus,
+  type LogSub,
+  type AccentView,
+  accents,
+  type MountView,
+  mounts,
+  noticeIdOf,
+  sendUiEvent,
+  type UiEvent,
+  type ReplicaNode,
+  serverText,
+  type TreeSub,
+} from "@h7/client"
 
-import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
-import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
+import type { Agent, Chat, CommandRunResult, Event, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
+import { entrySeqs } from "../../view/transcript"
+import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
+import { homedir } from "node:os"
+
+import { AgentsLists, type ThreadInfo } from "./agents"
+import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
 import { toServerError } from "./errors"
-import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord } from "./model"
-import type { Decoders, Ports } from "./types"
+import { isTopThread } from "./ports"
+import { agentInfo, chipOf, limitsWaiting, noticePiece, promptPiece, queuedOf, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
+import type { CommandRan, Decoders, Ports } from "./types"
+
+/** The code thread.queue_* refuses a sent, withdrawn or changed message with (thread.toml). */
+export const QUEUE_CHANGED = "h7/thread_queue_changed"
+
+/** An H7 error's code: a raw H7Error's, or the one a ServerError keeps in its details. */
+const codeOf = (e: unknown): unknown => (e as { details?: { code?: unknown } } | null)?.details?.code ?? (e as { code?: unknown } | null)?.code
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
-/** `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words. */
-export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**"]
+/**
+ * `limits/**` holds the limits keeper's notices (a bad approval rule, a rate wait), in the server's words;
+ * `prompt/<id>` under `svc/<name>` the prompts a service asks the person (a plugin install asks first);
+ * `server/*` the server's own node (`update_ready`: the version `h7 update` waits to switch to);
+ * and `svc/notices/**` the notices service's notices, the ones notices.clear clears.
+ */
+export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"]
+/** The ui id prefix of what a built-in command said (`commandRan`). */
+export const COMMAND_UI = "h7:command:"
+
+/** `/name`s this window runs as thread calls (thread.toml rename, pin, fork), not as server commands. */
+export const THREAD_COMMANDS: ReadonlySet<string> = new Set(["rename", "pin", "unpin", "fork"])
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
@@ -51,6 +93,8 @@ interface Open {
 export interface SdkServerOptions {
   /** How long `session.open` waits for the thread's log to go live (default OPEN_TIMEOUT_MS). */
   openTimeoutMs?: number
+  /** The home folder, shown as `~` in the threads list's folder headings (default the user's). */
+  home?: string
 }
 
 export class SdkServer implements LinkedServer {
@@ -64,6 +108,10 @@ export class SdkServer implements LinkedServer {
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
+  private readonly chipsFns = new Set<(m: ChipsMessage) => void>()
+  private readonly mountsFns = new Set<() => void>()
+  private readonly limitsFns = new Set<(waits: number) => void>()
+  private readonly updateFns = new Set<(version: string | undefined) => void>()
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
@@ -77,7 +125,7 @@ export class SdkServer implements LinkedServer {
   private readonly closedAt = new Map<string, number>()
   /** Subscriptions whose refusal was told once already. */
   private readonly treeFailed = new Set<string>()
-  /** The catalog warnings shown, by notice id: each once. */
+  /** The catalog and plugin UI warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
   private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
@@ -85,8 +133,16 @@ export class SdkServer implements LinkedServer {
   /** Free-text prompts shown as a question card, by address (each is its own request id). */
   private readonly textPrompts = new Set<string>()
   private readonly notices = new Set<string>()
+  /** How many built-in commands said something: each its own ui id. */
+  private commands = 0
+  /** Forks this window made, for each fork notice's own id. */
+  private forks = 0
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
-  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
+  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number; todo?: string }>()
+  /** Each followed thread's todos, as its last TodoWrite call left them. */
+  private readonly todos = new Map<string, Todo[]>()
+  /** The threads list (ctrl+b) and the plan (ctrl+t): 0.5's agents plugin, built in. */
+  private readonly agentsLists: AgentsLists
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
   private status: LinkStatus = "up"
@@ -95,8 +151,14 @@ export class SdkServer implements LinkedServer {
   private stopping = false
   /** The waiting count last shown; 0 when none is. */
   private waitingShown = 0
+  /** What waits on the server's limits, as last sent to the App. */
+  private serverWaits = 0
+  /** The ready update, as last sent to the App. */
+  private updateShown: string | undefined
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
+  /** The TUI's own `/` commands (/model, /backend, /clear...), run before commands.run. */
+  private readonly builtins: BuiltinCommands
 
   constructor(
     private readonly client: H7Client,
@@ -110,9 +172,29 @@ export class SdkServer implements LinkedServer {
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.agentsLists = new AgentsLists(options.home ?? homedir(), {
+      threads: () => this.threadInfos(),
+      agents: (thread) =>
+        this.ofType("Agent")
+          .filter((n) => threadOf(n.address) === thread)
+          .map((n) => this.agentOf(n))
+          .sort((a, b) => a.n - b.n),
+      todos: (thread) => this.todos.get(thread) ?? [],
+      shown: () => this.shown,
+      backends: () => this.ports.backends(),
+      ui: (m) => this.ui(m),
+    })
+    this.builtins = new BuiltinCommands({
+      catalog: this.catalog,
+      ports,
+      thread: (address) => this.node(address),
+      ui: (m) => this.ui(m),
+    })
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
+      // Plugin UI this window cannot draw (a component or slot from a newer server, a node it cannot read): each shows once.
+      if (t.pattern === "plugin/**") this.stops.push(t.warnings.connect((w) => this.pluginWarned(w)))
     }
     // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
@@ -133,6 +215,11 @@ export class SdkServer implements LinkedServer {
     )
   }
 
+  /** The commands this window runs itself (/model, /backend, /clear...), for the `/` menu and /help. */
+  localCommands(): readonly CatalogCommand[] {
+    return TUI_COMMANDS
+  }
+
   /** catalog.select: a pick from the catalog's lists for `thread`. */
   select(thread: string, pick: CatalogPick): Promise<void> {
     return this.ports.select({ thread, ...pick })
@@ -141,6 +228,11 @@ export class SdkServer implements LinkedServer {
   /** catalog.set: a setting's value. */
   set(id: string, value: string): Promise<void> {
     return this.ports.set(id, value)
+  }
+
+  /** secrets.set_plugin: a plugin's secret setting, write-only. */
+  setSecret(plugin: string, key: string, value: string): Promise<void> {
+    return this.ports.setSecret(plugin, key, value)
   }
 
   /** Resolves once the threads' tree has its first copy (or its subscription failed). */
@@ -163,12 +255,73 @@ export class SdkServer implements LinkedServer {
     this.events.add(handler)
   }
 
+  /** A thread's context chips, from its Context nodes (`thread.attach_context`), whenever they change. */
+  onChips(handler: (message: ChipsMessage) => void): void {
+    this.chipsFns.add(handler)
+  }
+
   onUi(handler: (message: UiMessage) => void): void {
     this.uis.add(handler)
   }
 
   onSessions(handler: (message: SessionsChangedMessage) => void): void {
     this.sessionsFns.add(handler)
+  }
+
+  /**
+   * Asks the server to stop (`h7 stop`); with `ifIdle` only when no thread
+   * runs a turn or waits for an answer (`h7 stop --when-idle`), else it
+   * fails h7/command_threads_busy and the server keeps running.
+   */
+  async stopServer(ifIdle: boolean): Promise<void> {
+    this.stopping = true
+    try {
+      await this.ports.stop(ifIdle)
+    } catch (e) {
+      // Not stopped: the next loss is not one this window asked for.
+      this.stopping = false
+      throw e
+    }
+  }
+
+  /** `h7 stop --when-idle`'s last step: stops only if every thread is idle. */
+  stopIfIdle(): Promise<void> {
+    return this.stopServer(true)
+  }
+
+  threadUsage(thread: string): ThreadUsage | undefined {
+    const node = this.node(thread)
+    return node?.type === "Thread" ? threadUsage(node) : undefined
+  }
+
+  /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
+  mounts(): MountView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? mounts(t.replica, t.warnings) : []))
+  }
+
+  accents(): AccentView[] {
+    return this.trees.flatMap((t) => (t.pattern === "plugin/**" ? accents(t.replica) : []))
+  }
+
+  onMounts(handler: () => void): void {
+    this.mountsFns.add(handler)
+  }
+
+  sendUiEvent(mount: MountView, event: UiEvent): Promise<boolean> {
+    return sendUiEvent(this.client, mount, event, this.shown)
+  }
+
+  backends(): Promise<BackendState[]> {
+    return this.ports.backends()
+  }
+
+  onLimits(handler: (waits: number) => void): void {
+    this.limitsFns.add(handler)
+  }
+
+  /** The version `h7 update` waits to switch to (the Server node's `update_ready`); undefined when none waits. */
+  onUpdate(handler: (version: string | undefined) => void): void {
+    this.updateFns.add(handler)
   }
 
   onLost(handler: (stopped: boolean) => void): void {
@@ -207,7 +360,7 @@ export class SdkServer implements LinkedServer {
     const p = this.ports
     switch (r.type) {
       case "chats.list":
-        return { chats: await p.listChats(r.cwd, r.scope) }
+        return { chats: (await p.listChats(r.cwd, r.scope)).map((c) => this.withNode(c)) }
       case "session.open":
         return this.openSession(r, attached)
       case "session.detach":
@@ -243,29 +396,38 @@ export class SdkServer implements LinkedServer {
       case "session.interrupt":
         return p.interrupt(r.session_id).then(() => ({}))
       case "session.queue":
-        return p.queue(r.session_id, r.item, r.rev, r.op)
+        return this.queue(r.session_id, r.item, r.rev, r.op)
       case "session.agent": {
-        const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
+        const address = `${r.session_id}/agent/${r.agent_id}`
+        const node = this.node(address)
         if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
-        return { agent: this.agentOf(node), events: [], more: false, next: 0 }
+        const events = await this.agentLog(address)
+        return { agent: this.agentOf(node), events, more: false, next: events.length }
       }
+      case "ui.key":
+        this.agentsLists.key(r.key, r.view, r.row)
+        return {}
       case "sessions.list":
         return { sessions: this.sessions() }
-      case "command.run":
-        return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+      case "command.run": {
+        if (THREAD_COMMANDS.has(r.name)) return this.threadCommand(r.name, r.args, r.session_id)
+        if (await this.builtins.run(r.name, r.args, r.session_id, r.cwd)) return { handled: true }
+        const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+        if (ran.handled) this.commandRan(ran, r.session_id)
+        return { handled: ran.handled }
+      }
+      case "notice.clear":
+        return { cleared: await this.clearNewestNotice() }
       case "ui.reply": {
+        if (await this.builtins.reply(r.ui_id, r.value)) return {}
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
       }
       case "server.stop":
-        this.stopping = true
-        try {
-          await p.stop()
-        } catch (e) {
-          // Not stopped: the next loss is not one this window asked for.
-          this.stopping = false
-          throw e
-        }
+        await this.stopServer(false)
+        return {}
+      case "server.update_ready":
+        await p.updateReady(r.version)
         return {}
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
@@ -280,6 +442,40 @@ export class SdkServer implements LinkedServer {
         if (INFORMS.has(r.type)) return {}
         throw new ServerError("unavailable", `${r.type} is not in H7 0.6.0`)
     }
+  }
+
+  /** A chat with the title and pin its Thread node has now (rename and pin change the node, not the first entry). */
+  private withNode(chat: Chat): Chat {
+    const props = this.node(chat.id)?.props
+    if (!props) return chat
+    const title = props.get("title")
+    return { ...chat, ...(typeof title === "string" && title !== "" ? { title } : {}), pinned: props.get("pinned") === true }
+  }
+
+  /**
+   * `/rename <title>`, `/pin`, `/unpin` and `/fork [title]` (and the
+   * ui.rename_thread, ui.pin_thread and ui.fork_thread keys, which send
+   * them): thread calls, not server commands. The server checks and words
+   * any refusal.
+   */
+  private async threadCommand(name: string, args: string, thread: string | undefined): Promise<CommandRunResult> {
+    if (!thread) throw new ServerError("not_found", `/${name} needs an open thread`)
+    const p = this.ports
+    if (name === "rename") await p.rename(thread, args)
+    else if (name === "pin" || name === "unpin") await p.pin(thread, name === "pin")
+    else {
+      await p.fork(thread, args.trim() || undefined)
+      this.ui({ type: "ui", ui_id: `fork:${thread}:${++this.forks}`, session_id: thread, piece: { kind: "notice", text: "Forked into a new thread: it is in recent chats", level: "info" } })
+    }
+    return { handled: true }
+  }
+
+  /** notices.clear for the newest notice this window shows that the notices service raised. */
+  private async clearNewestNotice(): Promise<boolean> {
+    for (const address of [...this.notices].reverse()) {
+      if (noticeIdOf(address) !== undefined) return this.ports.clearNotice(address)
+    }
+    return false
   }
 
   /** The thread this window shows: the one whose open answered last. */
@@ -359,6 +555,8 @@ export class SdkServer implements LinkedServer {
         }
       }
       this.shown = thread
+      // ctrl+b and ctrl+t: the threads list and the plan.
+      this.ui(this.agentsLists.keysPiece())
       const session = this.session(thread)
       // The thread's agents as the tree has them now: the replay draws them.
       const agents = this.ofType("Agent")
@@ -392,6 +590,11 @@ export class SdkServer implements LinkedServer {
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = this.decoders.decode(toRecord(thread, e))
+        for (const event of events) {
+          entrySeqs.set(event, entry.seq)
+          const todos = todosOf(event)
+          if (todos) this.todosChanged(thread, todos)
+        }
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
         else transcript.push(...events)
       }
@@ -439,6 +642,20 @@ export class SdkServer implements LinkedServer {
     return {}
   }
 
+  /**
+   * What a built-in command said, in the window that ran it: `/quit` quits,
+   * `/help` shows the window's help, anything else its text as a notice in
+   * the thread it ran in (nothing when it said nothing).
+   */
+  private commandRan(ran: CommandRan, thread?: string): void {
+    const ui_id = `${COMMAND_UI}${++this.commands}`
+    if (ran.action === "quit" || ran.action === "help") {
+      this.ui({ type: "ui", ui_id, piece: { kind: "action", name: ran.action }, ...(thread ? { session_id: thread } : {}) })
+      return
+    }
+    if (ran.text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: ran.text, level: "info" }, ...(thread ? { session_id: thread } : {}) })
+  }
+
   /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
   private say(ui_id: string, text: string, level: "warn" | "error"): void {
     if (text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level } })
@@ -470,6 +687,53 @@ export class SdkServer implements LinkedServer {
     this.catalogWarnings.add(ui_id)
     const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : w.kind === "unknown_node" ? "a node type" : "an entry"
     this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the server sent ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
+  }
+
+  /**
+   * Plugin UI this window does not know (spec 9.6): a component it draws
+   * as its fallback, a slot whose mount it leaves out, or a node it cannot
+   * read. A notice, once per warning for the window's life.
+   */
+  private pluginWarned(w: ClientWarning): void {
+    const at = w.address ? ` at ${w.address}` : ""
+    const text =
+      w.kind === "unknown_ui_component"
+        ? `a plugin sent a UI component this window does not know (${w.detail})${at}: it shows the plugin's fallback`
+        : w.kind === "unknown_ui_slot"
+          ? `a plugin sent a UI slot this window does not know (${w.detail})${at}: that mount does not show`
+          : w.kind === "bad_value"
+            ? `a plugin sent a UI node this window cannot read${at}: it is left out`
+            : undefined
+    if (!text) return
+    const ui_id = `h7:plugin-ui:${w.kind}:${w.address ?? ""}:${w.detail}`
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level: "warn" } })
+  }
+
+  /**
+   * A change to a thread's send queue. `get` reads the message from the
+   * Thread node. The server refuses a sent, withdrawn or changed message
+   * with one code (h7/thread_queue_changed): still queued, it changed in
+   * another window (bad_request); else it went (not_found).
+   */
+  private async queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>> {
+    const now = () => {
+      const node = this.node(thread)
+      return node ? queuedOf(node).find((q) => q.id === item) : undefined
+    }
+    if (op.kind === "get") {
+      const q = now()
+      if (!q) throw new ServerError("not_found", `${item} is no longer queued`)
+      return { rev: q.rev, text: q.text }
+    }
+    try {
+      return await this.ports.queue(thread, item, rev, op)
+    } catch (e) {
+      if (codeOf(e) !== QUEUE_CHANGED) throw e
+      const message = e instanceof Error ? e.message : String(e)
+      throw new ServerError(now() ? "bad_request" : "not_found", message, false, undefined, { code: QUEUE_CHANGED })
+    }
   }
 
   private session(thread: string): SessionInfo {
@@ -526,6 +790,13 @@ export class SdkServer implements LinkedServer {
         this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
       }
     }
+    // A Mount or Accent node, or a plugin whose stop dropped them.
+    const isUi = (a: string) => /\/plugin\/[^/]+(\/(ui|accent)\/[^/]+)?$/.test(a)
+    if (c.full || [...c.changed].some(isUi) || [...c.removed].some(isUi)) for (const fn of this.mountsFns) fn()
+    this.chipsChanged(c)
+    this.limitsChanged()
+    this.updateChanged()
+    this.agentsLists.changed()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -534,6 +805,26 @@ export class SdkServer implements LinkedServer {
         ...(c.full ? { full: true } : {}),
       }
       for (const fn of this.sessionsFns) fn(msg)
+    }
+  }
+
+  /** The chips of each thread whose Context nodes changed (every thread on a full change), oldest first. */
+  private chipsChanged(c: Changes): void {
+    if (this.chipsFns.size === 0) return
+    const isChip = (a: string) => /\/context\/[^/]+$/.test(a)
+    const threads = new Set<string>()
+    if (c.full) for (const n of this.ofType("Thread")) threads.add(n.address)
+    for (const a of [...c.changed, ...c.removed]) {
+      const t = isChip(a) ? threadOf(a) : undefined
+      if (t) threads.add(t)
+    }
+    for (const thread of threads) {
+      const chips = this.ofType("Context")
+        .filter((n) => n.address.startsWith(`${thread}/context/`))
+        .map((n) => chipOf(n))
+        .sort((x, y) => x.id - y.id)
+      const msg: ChipsMessage = { type: "chips", session_id: thread, chips }
+      for (const fn of this.chipsFns) fn(msg)
     }
   }
 
@@ -548,16 +839,74 @@ export class SdkServer implements LinkedServer {
     let seen = this.agentsSeen.get(node.address)
     if (!seen) {
       const n = [...this.agentsSeen.keys()].filter((a) => threadOf(a) === thread).length + 1
-      seen = { n, started: Date.now() }
+      // The todo it took: the one in progress when this window first saw it.
+      const todo = this.todos.get(thread)?.find((t) => t.status === "in_progress")?.content
+      seen = { n, started: Date.now(), ...(todo ? { todo } : {}) }
       this.agentsSeen.set(node.address, seen)
     }
     const agent = agentInfo(node, seen.n)
     agent.id = node.address.slice(`${thread}/agent/`.length)
-    agent.started_at = seen.started
+    // The server's start time (tree 1.5), else when this window first saw it.
+    if (agent.started_at === 0) agent.started_at = seen.started
     const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
     if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
     if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()
+    if (seen.todo) agent.todo = seen.todo
     return agent
+  }
+
+  /** Every top-level Thread node as the threads list reads it. */
+  private threadInfos(): ThreadInfo[] {
+    return this.ofType("Thread")
+      .filter((n) => isTopThread(n.address))
+      .map((n) => {
+        const p = n.props
+        const str = (k: string) => {
+          const v = p.get(k)
+          return typeof v === "string" ? v : ""
+        }
+        const since = p.get("updated_ms")
+        return {
+          address: n.address,
+          title: str("title"),
+          status: str("status"),
+          backend: str("backend"),
+          cwd: str("cwd"),
+          sinceMs: typeof since === "number" ? since : typeof since === "bigint" ? Number(since) : 0,
+          windows: this.attachedTo(n.address),
+        }
+      })
+  }
+
+  /** A thread's todos changed (a TodoWrite call): an open plan shows them. */
+  private todosChanged(thread: string, todos: Todo[]): void {
+    this.todos.set(thread, todos)
+    this.agentsLists.changed()
+  }
+
+  /**
+   * A subagent's own log, decoded, as far as it goes now: read until it is
+   * live (or the open timeout), then closed. Its live events are not
+   * followed: the window fetches it again when it opens it again.
+   */
+  private agentLog(address: string): Promise<Event[]> {
+    const log = this.client.log(address)
+    const events: Event[] = []
+    return new Promise<Event[]>((resolve) => {
+      let stop = () => {}
+      const done = () => {
+        clearTimeout(timer)
+        stop()
+        log.close()
+        resolve(events)
+      }
+      const timer = setTimeout(done, this.openTimeoutMs)
+      stop = log.batches.connect((b) => {
+        if (b.reset) events.length = 0
+        for (const e of b.entries) events.push(...this.decoders.decode(toRecord(address, e)))
+        if (b.live) done()
+      })
+    })
   }
 
   /** An Agent node changed: the App's agent record, live, for its thread. */
@@ -647,6 +996,23 @@ export class SdkServer implements LinkedServer {
     }
   }
 
+  /** The Limits nodes' waits, summed over every node this window follows: sent when the sum changes. */
+  private limitsChanged(): void {
+    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
+    if (count === this.serverWaits) return
+    this.serverWaits = count
+    for (const fn of this.limitsFns) fn(count)
+  }
+
+  private updateChanged(): void {
+    const ready = this.ofType("Server")
+      .map((n) => n.props.get("update_ready"))
+      .find((v): v is string => typeof v === "string" && v !== "")
+    if (ready === this.updateShown) return
+    this.updateShown = ready
+    for (const fn of this.updateFns) fn(ready)
+  }
+
   /** `down` after `up` is a loss; the first `up` after it is back. `gone` comes from client.gone. */
   private statusChanged(s: LinkStatus): void {
     const was = this.status
@@ -669,4 +1035,16 @@ export class SdkServer implements LinkedServer {
   private ui(m: UiMessage): void {
     for (const fn of this.uis) fn(m)
   }
+}
+
+/** The todos a TodoWrite call sets (Claude's `{ todos: [{ content, status, activeForm }] }`); none for any other event. */
+export function todosOf(event: Event): Todo[] | undefined {
+  if (event.kind !== "tool_call" || event.name !== "TodoWrite") return undefined
+  const list = (event.input as { todos?: unknown } | null)?.todos
+  if (!Array.isArray(list)) return undefined
+  return list.flatMap((t): Todo[] => {
+    const o = t as { content?: unknown; status?: unknown; activeForm?: unknown }
+    if (typeof o?.content !== "string") return []
+    return [{ content: o.content, status: typeof o.status === "string" ? o.status : "pending", ...(typeof o.activeForm === "string" ? { active_form: o.activeForm } : {}) }]
+  })
 }

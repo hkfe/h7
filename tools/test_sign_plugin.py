@@ -122,6 +122,20 @@ def apis(folder: Path, versions: dict[str, str]) -> Path:
     return folder
 
 
+def schema(folder: Path, versions: dict[str, str]) -> Path:
+    """A 0.6 server/services/schema/: one file per service, as the 0.6 tree has."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for key, version in versions.items():
+        (folder / f"{key}.toml").write_text(
+            f'[service]\nname = "{key.title()}"\nkey = "{key}"\nversion = "{version}"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+    # A file with only shared errors declares no service.
+    (folder / "errors.toml").write_text('[errors.x]\ndoc = "x"\n', encoding="utf-8", newline="\n")
+    return folder
+
+
 class Ed25519Test(unittest.TestCase):
     # RFC 8032 section 7.1, tests 1 and 2.
     VECTORS = [
@@ -188,6 +202,8 @@ class Registry:
         self.keys_path.write_text(keys_toml(), encoding="utf-8", newline="\n")
         self.stable = apis(self.dir / "stable-apis", {"ui": "2.0.0", "net": "2.0.0", "tools": "2.0.0"})
         self.next = apis(self.dir / "next-apis", {"ui": "2.1.0", "net": "2.0.0", "tools": "2.0.0"})
+        self.stable_schema: Path | None = None
+        self.next_schema: Path | None = None
         self.released: list = []
         self.stable_version = "0.5.0"
         self.next_version = "0.6.0-pre.1"
@@ -209,8 +225,8 @@ class Registry:
             keys=self.keys(),
             key_id=key_id,
             seed=seed,
-            stable=sp.Offer.read(self.stable_version, self.stable),
-            next=sp.Offer.read(self.next_version, self.next),
+            stable=sp.Offer.read(self.stable_version, self.stable, self.stable_schema),
+            next=sp.Offer.read(self.next_version, self.next, self.next_schema),
             released=self.released,
             stable_keys=self.stable_keys,
             out=out,
@@ -385,6 +401,49 @@ class PublishTest(unittest.TestCase):
         r.stable = r.next
         out, _ = r.publish(previous=out)
         self.assertIn("1.1.0", index_of(out)["plugins"]["notes"]["versions"])
+
+    def test_a_06_h7_offers_its_schema_services_and_the_local_tables(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        old = apis(folder / "apis", {"storage": "2.0.0", "sessions": "2.0.0"})
+        offer = sp.Offer.read("0.6.0", old, schema(folder / "schema", {"storage": "1.0.0", "notify": "1.0.0"}))
+        # The 0.5 apis/ of the same tree is not what a 0.6 host checks.
+        self.assertEqual(offer.missing({"storage": "^1.0", "notify": "^1.0"}), {})
+        self.assertEqual(offer.missing({"storage": "^2.0", "sessions": "^2.0"}),
+                         {"storage": "^2.0", "sessions": "^2.0"})
+        # ui, input and tasks are local tables: any version is accepted.
+        self.assertEqual(offer.missing({"ui": "^2.0", "input": "^2.0", "tasks": "^2.0"}), {})
+        # A folder with no schema falls back to apis/.
+        self.assertEqual(sp.Offer.read("0.5.0", old, folder / "none").missing({"storage": "^2.0"}), {})
+
+    def test_a_build_for_06_services_waits_for_06_and_never_reaches_a_05_h7(self):
+        r = Registry(self)
+        r.stable = apis(r.dir / "stable-05", {"storage": "2.0.0", "notify": "2.0.0"})
+        r.next_schema = schema(r.dir / "next-schema", {"storage": "1.0.0", "notify": "1.0.0"})
+        add_packed(r.packed, "notes", "0.6.0", {"notify": "^1.0", "storage": "^1.0"})
+        out, report = r.publish()
+        self.assertEqual(
+            index_of(out)["held"]["notes"],
+            {"version": "0.6.0", "waits_for": "H7 0.6", "services": {"notify": "^1.0", "storage": "^1.0"}},
+        )
+        self.assertIn("notes 0.6.0: waits for H7 0.6 (notify ^1.0, storage ^1.0)", report["held"])
+        # Once 0.6 is the latest stable H7, it is published for 0.6 and later.
+        r.stable_version = "0.6.0"
+        r.stable_schema = r.next_schema
+        r.released = [sp.Offer.read("0.5.0", r.stable), sp.Offer.read("0.6.0", None, r.next_schema)]
+        out, _ = r.publish(previous=out)
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["0.6.0"]["h7"], ">=0.6.0")
+
+    def test_released_reads_a_06_tags_schema(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        apis(folder / "0.5.0" / "apis", {"storage": "2.0.0"})
+        apis(folder / "0.6.0" / "apis", {"storage": "2.0.0"})
+        schema(folder / "0.6.0" / "schema", {"storage": "1.0.0"})
+        (o5, o6) = sp.Offer.released(folder)
+        self.assertEqual(o5.missing({"storage": "^2.0"}), {})
+        self.assertEqual(o6.missing({"storage": "^1.0"}), {})
+        self.assertEqual(o6.missing({"storage": "^2.0"}), {"storage": "^2.0"})
 
     def test_a_next_h7_not_bumped_yet_is_not_named(self):
         # Staging's Cargo.toml keeps the released version until Prepare

@@ -10,7 +10,23 @@ pub mod thread {
     pub const CHILD_SPAWNED: &str = "thread.child_spawned";
     pub const CHILD_DONE: &str = "thread.child_done";
     pub const IMAGES: &str = "thread.images";
-    pub const ALL: [&str; 7] = [
+    pub const RENAMED: &str = "thread.renamed";
+    pub const PINNED: &str = "thread.pinned";
+    pub const QUEUE: &str = "thread.queue";
+    /// `thread.close` (its session ended). Not in [`ALL`]: no deriver
+    /// reads it, and the state needs nothing from it (a later message
+    /// continues the thread).
+    pub const CLOSED: &str = "thread.closed";
+    /// The reasoning effort a thread runs with (`set_effort`); no backend
+    /// reports it, so only the thread actor writes it.
+    pub const EFFORT_CHANGED: &str = "thread.effort_changed";
+    /// The thread moved to another backend (`swap_backend`).
+    pub const BACKEND_SWAPPED: &str = "thread.backend_swapped";
+    /// A context chip was added (`attach_context`).
+    pub const CONTEXT_ATTACHED: &str = "thread.context_attached";
+    /// A context chip was removed or sent.
+    pub const CONTEXT_REMOVED: &str = "thread.context_removed";
+    pub const ALL: [&str; 14] = [
         CREATED,
         TITLED,
         TIER,
@@ -18,6 +34,13 @@ pub mod thread {
         CHILD_SPAWNED,
         CHILD_DONE,
         IMAGES,
+        RENAMED,
+        PINNED,
+        QUEUE,
+        EFFORT_CHANGED,
+        BACKEND_SWAPPED,
+        CONTEXT_ATTACHED,
+        CONTEXT_REMOVED,
     ];
 }
 
@@ -48,7 +71,10 @@ pub mod backend {
     pub const AGENT_PROGRESS: &str = "agent_progress";
     pub const AGENT_USAGE: &str = "agent_usage";
     pub const USER_MESSAGE: &str = "user_message";
-    pub const ALL: [&str; 16] = [
+    pub const MODE_CHANGED: &str = "mode_changed";
+    /// Not in [`ALL`]: only the agent node counts it.
+    pub const TOOL_CALL: &str = "tool_call";
+    pub const ALL: [&str; 17] = [
         SESSION_STARTED,
         TURN_STARTED,
         TURN_ENDED,
@@ -65,5 +91,56 @@ pub mod backend {
         AGENT_PROGRESS,
         AGENT_USAGE,
         USER_MESSAGE,
+        MODE_CHANGED,
     ];
+
+    /// The same records as the server stores them: the schema codec
+    /// (`h7_backend_services::SchemaCodec`) writes kind `thread.<record>`
+    /// with the `pb::thread::<Record>Event` payload. Same order as [`ALL`].
+    pub mod stored {
+        pub const SESSION_STARTED: &str = "thread.session_started";
+        pub const TURN_STARTED: &str = "thread.turn_started";
+        pub const TURN_ENDED: &str = "thread.turn_ended";
+        pub const USAGE: &str = "thread.usage";
+        pub const APPROVAL_NEEDED: &str = "thread.approval_needed";
+        pub const QUESTION: &str = "thread.question";
+        pub const APPROVAL_CANCELLED: &str = "thread.approval_cancelled";
+        pub const APPROVAL: &str = "thread.approval";
+        pub const ANSWER: &str = "thread.answer";
+        pub const MODEL_CHANGED: &str = "thread.model_changed";
+        pub const AGENT_STARTED: &str = "thread.agent_started";
+        pub const AGENT_REOPENED: &str = "thread.agent_reopened";
+        pub const AGENT_ENDED: &str = "thread.agent_ended";
+        pub const AGENT_PROGRESS: &str = "thread.agent_progress";
+        pub const AGENT_USAGE: &str = "thread.agent_usage";
+        pub const USER_MESSAGE: &str = "thread.user_message";
+        /// The agent's text (no fact: read only by the swap handoff).
+        pub const TEXT: &str = "thread.text";
+        /// A notice in the conversation (no fact: clients show it).
+        pub const NOTICE: &str = "thread.notice";
+        pub const MODE_CHANGED: &str = "thread.mode_changed";
+        /// Not in [`ALL`]: only the agent node counts it.
+        pub const TOOL_CALL: &str = "thread.tool_call";
+        /// Not in [`ALL`]: read only by the swap handoff.
+        pub const TOOL_RESULT: &str = "thread.tool_result";
+        pub const ALL: [&str; 17] = [
+            SESSION_STARTED,
+            TURN_STARTED,
+            TURN_ENDED,
+            USAGE,
+            APPROVAL_NEEDED,
+            QUESTION,
+            APPROVAL_CANCELLED,
+            APPROVAL,
+            ANSWER,
+            MODEL_CHANGED,
+            AGENT_STARTED,
+            AGENT_REOPENED,
+            AGENT_ENDED,
+            AGENT_PROGRESS,
+            AGENT_USAGE,
+            USER_MESSAGE,
+            MODE_CHANGED,
+        ];
+    }
 }

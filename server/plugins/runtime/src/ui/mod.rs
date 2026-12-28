@@ -1,49 +1,71 @@
-//! Plugin UI (spec 9.3): surfaces whose trees every client draws, and
-//! `Input` (commands and keys). Both are local services: the bridge's
-//! `h7:GetService("UI")` and `("Input")` call [`ui_table`] and
-//! [`input_table`] once per VM.
+//! Plugin UI (spec 9.6): mounts whose trees every client draws natively,
+//! accents, panels, and `Input` (commands and keys). All are local
+//! services: the bridge's `h7:GetService("UI")` and `("Input")` call
+//! [`ui_table`] and [`input_table`] once per VM.
 //!
-//! A surface's `Render` runs in a fresh inner scope of `h7.Root`; what it
-//! returns is resolved by the helpers chunk (`helpers.luau`, 0.5's
-//! `HELPERS`) and turned into a [`Node`]. [`flush`] draws a surface again
-//! when it is new, when the plugin asked (`Refresh`, an event it handled),
-//! or when any reactive value of the VM changed since the last flush (the
-//! graph's epoch moved). The differ ([`Views`]) then sends only the
-//! surfaces whose tree really changed, as [`Outgoing::View`].
+//! A mount's `Render` runs in a fresh inner scope of `h7.Root`; what it
+//! returns is resolved by the helpers chunk (`helpers.luau`) and checked
+//! and turned into the `UiNode`s of the mount's `Mount` node by [`tree`].
+//! [`flush`] draws a mount again when it is new, when the plugin asked
+//! (`Refresh`, an event it handled), or when any reactive value of the VM
+//! changed since the last flush (the graph's epoch moved), within the
+//! VM's [`RecomputeLimit`]. A mount goes out as [`Outgoing::Mount`] only
+//! when it differs from the last one sent: an unchanged tree is never
+//! sent.
+//!
+//! Accents ([`accent`]) and panels ([`panel`]) are set whole and sent
+//! only when they changed. A panel goes out as a listed screen mount
+//! whose id starts with [`PANEL_PREFIX`].
 //!
 //! The state lives in the VM's app data. No app data reference and no
 //! `RefCell` borrow is held while Lua runs: a Render or a handler may call
-//! `h7:GetService` (which sets app data) or `UI:Surface` (which changes
-//! the surfaces), and a borrow held across it would panic and kill the VM.
+//! `h7:GetService` (which sets app data) or `UI:Mount` (which changes
+//! the mounts), and a borrow held across it would panic and kill the VM.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, ObjectLike, RegistryKey, Table, Value};
+use h7_services_api::pb::plugins::{UiShow, UiSlot};
+use mlua::{AnyUserData, Function, Lua, ObjectLike, RegistryKey, Table, Value};
 
 use crate::error::{INTERNAL, bad_argument, thrown};
-use crate::glue::{JSON_ENTRIES, field, receiver};
-use crate::outbox::{Outbox, Outgoing, ViewUpdate};
+use crate::glue::{field, receiver};
+use crate::outbox::{AccentOut, MountOut, Outbox, Outgoing};
 use crate::rt::Vm;
 use crate::rt::reactive::{self, ReadValue};
-use crate::view::{Node, Recompute, RecomputeLimit, Views};
+use crate::view::{Recompute, RecomputeLimit};
 
-/// How deep a plugin's view may nest. Below the wire's own limit
-/// ([`crate::view::MAX_DEPTH`]), as in 0.5.
+mod accent;
+mod panel;
+mod tree;
+
+pub use accent::{COLOR_TONES, MAX_ACCENTS, MAX_WORDS};
+pub use panel::{
+    KINDS as PANEL_KINDS, MAX_COLUMNS, MAX_ELEMENTS, MAX_OPTIONS, MAX_PANEL_BYTES, MAX_PANEL_ID,
+    MAX_PANELS, MAX_ROWS, MAX_TEXT, PANEL_PREFIX, TONES as PANEL_TONES,
+};
+pub use tree::{
+    CHARTS, COMPONENTS, MAX_ENTRIES, MAX_GRID, MAX_KEY, MAX_MOUNT_TEXT, MAX_NODES, MOTIONS, TONES,
+};
+
+/// How many levels a mount's tree has at most, the root counting as one
+/// (spec 9.6).
 pub const MAX_DEPTH: usize = 64;
 
-/// How many entries one draw of a surface may hold: its nodes and every
-/// table entry of their props, counted together (a table used as a prop
-/// of many nodes counts once per node, as each node is converted).
-pub const VIEW_ENTRIES: usize = JSON_ENTRIES;
-
-/// The longest surface Title, in bytes.
+/// The longest mount Title, in bytes.
 pub const MAX_TITLE: usize = 256;
 
-/// How many surfaces one VM may hold at once (a replaced id counts once).
-pub const MAX_SURFACES: usize = 64;
+/// The longest `problem` a mount carries, in bytes: the start of the
+/// error's first line.
+pub const MAX_PROBLEM: usize = 512;
+
+/// The longest mount Target, in bytes.
+pub const MAX_TARGET: usize = 1024;
+
+/// How many mounts one VM may hold at once (a replaced id counts once).
+pub const MAX_MOUNTS: usize = 64;
 
 /// The longest command or key name, in bytes.
 pub const MAX_NAME: usize = 64;
@@ -51,58 +73,41 @@ pub const MAX_NAME: usize = 64;
 /// How many commands, and how many keys, one VM may register.
 pub const MAX_HANDLERS: usize = 256;
 
-/// Where a surface shows.
-pub const PLACES: [&str; 7] = [
-    "status", "top", "split", "float", "screen", "panel", "toast",
-];
+/// Where a mount shows (spec 9.6), in `UiSlot` order.
+pub const SLOTS: [&str; 6] = ["screen", "sidebar", "status", "toast", "decoration", "card"];
 
-/// The components `UI` offers: 0.5's 23 and `Button`. On the wire a
-/// component is named in snake_case (`text`, `key_hint`), like its props.
-pub const COMPONENTS: [&str; 24] = [
-    "Text",
-    "Row",
-    "Column",
-    "Stack",
-    "Box",
-    "Spacer",
-    "Badge",
-    "KeyHint",
-    "Time",
-    "Spinner",
-    "Progress",
-    "Markdown",
-    "Code",
-    "Diff",
-    "List",
-    "Table",
-    "Tree",
-    "Tabs",
-    "Form",
-    "TextField",
-    "NumberField",
-    "Toggle",
-    "Select",
-    "Button",
-];
+/// When a screen mount shows, in `UiShow` order.
+pub const SHOWS: [&str; 3] = ["listed", "now", "idle"];
+
+/// The event kinds a client sends (`plugin.ui_event`).
+pub const EVENTS: [&str; 5] = ["press", "toggle", "select", "change", "submit"];
 
 /// The types of `UI` and `Input` a plugin writes against.
 pub const UI_D_LUAU: &str = include_str!("../../types/UI.d.luau");
 
 const HELPERS: &str = include_str!("helpers.luau");
 
-const SURFACE_USAGE: &str =
-    "UI:Surface takes a table: UI:Surface({ Id = ..., Title = ..., Place = ..., Render = ... })";
+const MOUNT_USAGE: &str =
+    "UI:Mount takes a table: UI:Mount({ Id = ..., Slot = ..., Render = function(scope) ... end })";
 
-/// What a client shows a surface with, besides its tree.
+/// The fields `UI:Mount` takes.
+const MOUNT_FIELDS: [&str; 8] = [
+    "Id", "Slot", "Title", "Order", "Show", "Target", "At", "Render",
+];
+
+/// Where and how a mount shows, besides its tree.
 #[derive(Clone, PartialEq)]
 struct Header {
+    slot: UiSlot,
+    show: UiShow,
     title: String,
-    place: String,
     order: f64,
+    target: String,
+    at: u64,
 }
 
-struct Surface {
-    /// Tells this surface from a later one with the same id, for handles.
+struct Mount {
+    /// Tells this mount from a later one with the same id, for handles.
     serial: u64,
     header: Header,
     render: RegistryKey,
@@ -111,7 +116,7 @@ struct Surface {
     live: Option<RegistryKey>,
     /// Draw again at the next flush.
     dirty: bool,
-    /// `Remove` was called: take it down at the next flush.
+    /// `Remove` or `UI:Unmount` was called: take it down at the next flush.
     removed: bool,
     limit: RecomputeLimit,
 }
@@ -125,17 +130,20 @@ struct Handler {
 struct Ui {
     /// The table `helpers.luau` returns.
     helpers: RegistryKey,
-    surfaces: RefCell<BTreeMap<String, Surface>>,
-    views: RefCell<Views>,
-    /// The header each surface clients show was last sent with. A
-    /// surface with no entry is not shown. A replacement with a new
-    /// header but the same tree is sent again because of it.
-    shown: RefCell<BTreeMap<String, Header>>,
+    mounts: RefCell<BTreeMap<String, Mount>>,
+    /// The mount clients were last sent for each id. A mount with no
+    /// entry is not shown.
+    shown: RefCell<BTreeMap<String, MountOut>>,
     /// The reactive epoch as the last flush left it.
     seen: Cell<u64>,
     serial: Cell<u64>,
     commands: RefCell<BTreeMap<String, Handler>>,
     keys: RefCell<BTreeMap<String, Handler>>,
+    /// The last panel sent for each id (the panel differ). An id with no
+    /// entry has no panel.
+    panels: RefCell<BTreeMap<String, panel::PanelOut>>,
+    /// The last accent sent for each id.
+    accents: RefCell<BTreeMap<String, AccentOut>>,
 }
 
 impl Ui {
@@ -170,26 +178,33 @@ fn ensure(lua: &Lua) -> mlua::Result<Rc<Ui>> {
         }
         Ok(value)
     })?;
+    let writable = lua.create_function(|_, value: Value| {
+        Ok(match &value {
+            Value::UserData(ud) => ud.borrow::<ReadValue>().is_ok_and(|v| v.writable()),
+            _ => false,
+        })
+    })?;
     let helpers: Table = lua
         .load(HELPERS.replace("MAX_DEPTH", &MAX_DEPTH.to_string()))
         .set_name("=h7/ui")
-        .call(peek)?;
+        .call((peek, writable))?;
     let ui = Rc::new(Ui {
         helpers: lua.create_registry_value(helpers)?,
-        surfaces: RefCell::default(),
-        views: RefCell::default(),
+        mounts: RefCell::default(),
         shown: RefCell::default(),
         seen: Cell::new(0),
         serial: Cell::new(0),
         commands: RefCell::default(),
         keys: RefCell::default(),
+        panels: RefCell::default(),
+        accents: RefCell::default(),
     });
     lua.try_set_app_data(Rc::clone(&ui))
         .map_err(|_| thrown(INTERNAL, "the UI state cannot be set up while H7 reads it"))?;
     Ok(ui)
 }
 
-/// An address segment (Plan 1A): the surface becomes `view/<id>`.
+/// An address segment (Plan 1A): a mount becomes `plugin/<name>/ui/<id>`.
 fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
@@ -197,8 +212,9 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
 }
 
-/// `h7:GetService("UI")`: the component constructors and `Surface`. A
-/// `bridge::LocalFn`; there is no generated `UI` table to extend.
+/// `h7:GetService("UI")`: the component constructors, `Mount`,
+/// `Unmount`, the accents and the panels. A `bridge::LocalFn`; there is
+/// no generated `UI` table to extend.
 pub fn ui_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> {
     let ui = ensure(lua)?;
     let table = lua.create_table()?;
@@ -212,77 +228,222 @@ pub fn ui_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> {
     }
     let handle = table.to_pointer() as usize;
     table.raw_set(
-        "Surface",
+        "Mount",
         lua.create_function(move |lua, (this, spec): (Value, Value)| {
-            receiver(&this, handle, "UI", "Surface")?;
-            surface(lua, spec)
+            receiver(&this, handle, "UI", "Mount")?;
+            mount(lua, spec)
         })?,
     )?;
+    table.raw_set(
+        "Unmount",
+        lua.create_function(move |lua, (this, id): (Value, Value)| {
+            receiver(&this, handle, "UI", "Unmount")?;
+            unmount(lua, id)
+        })?,
+    )?;
+    type Set = fn(&Lua, Value, Value) -> mlua::Result<()>;
+    for (method, run) in [
+        ("Palette", accent::palette as Set),
+        ("Words", accent::words as Set),
+        ("SetPanel", panel::set as Set),
+    ] {
+        table.raw_set(
+            method,
+            lua.create_function(move |lua, (this, id, spec): (Value, Value, Value)| {
+                receiver(&this, handle, "UI", method)?;
+                run(lua, id, spec)
+            })?,
+        )?;
+    }
+    type Remove = fn(&Lua, Value) -> mlua::Result<()>;
+    for (method, run) in [
+        ("RemoveAccent", accent::remove as Remove),
+        ("RemovePanel", panel::remove as Remove),
+    ] {
+        table.raw_set(
+            method,
+            lua.create_function(move |lua, (this, id): (Value, Value)| {
+                receiver(&this, handle, "UI", method)?;
+                run(lua, id)
+            })?,
+        )?;
+    }
     table.set_readonly(true);
     Ok(table)
 }
 
-/// `UI:Surface(spec)`.
-fn surface(lua: &Lua, spec: Value) -> mlua::Result<Table> {
-    let Value::Table(spec) = spec else {
-        return Err(bad_argument(SURFACE_USAGE));
+fn refused(message: impl std::fmt::Display) -> mlua::Error {
+    bad_argument(format!("UI:Mount: {message}"))
+}
+
+/// A mount's `At`: a whole number from 0.
+fn entry_seq(value: Value) -> mlua::Result<u64> {
+    match value {
+        Value::Integer(n) if n >= 0 => Ok(n.unsigned_abs()),
+        Value::Number(x) if x >= 0.0 && x.fract() == 0.0 && x < 9.0e15 => Ok(x as u64),
+        other => Err(refused(format!(
+            "At is an entry seq, a whole number from 0, got {}",
+            match other {
+                Value::Integer(n) => n.to_string(),
+                Value::Number(x) => x.to_string(),
+                v => v.type_name().to_string(),
+            }
+        ))),
+    }
+}
+
+/// Reads and checks a mount's header (everything but Id and Render).
+fn header(spec: &Table) -> mlua::Result<Header> {
+    let slot_name: String = field(spec, "MountSpec", "Slot")?;
+    let slot = match SLOTS.iter().position(|s| *s == slot_name) {
+        Some(0) => UiSlot::Screen,
+        Some(1) => UiSlot::Sidebar,
+        Some(2) => UiSlot::Status,
+        Some(3) => UiSlot::Toast,
+        Some(4) => UiSlot::Decoration,
+        Some(5) => UiSlot::Card,
+        _ => {
+            return Err(refused(format!(
+                "Slot is one of {}, got {slot_name:?}",
+                SLOTS.join(", ")
+            )));
+        }
     };
-    let id: String = field(&spec, "SurfaceSpec", "Id")?;
-    if !valid_id(&id) {
-        return Err(bad_argument(format!(
-            "UI:Surface: Id is one address segment (A-Z a-z 0-9 - _ . ~), got {id:?}"
-        )));
-    }
-    let place: String = field(&spec, "SurfaceSpec", "Place")?;
-    if !PLACES.contains(&place.as_str()) {
-        return Err(bad_argument(format!(
-            "UI:Surface: Place is one of {}, got {place:?}",
-            PLACES.join(", ")
-        )));
-    }
-    let render: Function = field(&spec, "SurfaceSpec", "Render")?;
-    let title: String = field(&spec, "SurfaceSpec", "Title")?;
+    let show_name: Option<String> = field(spec, "MountSpec", "Show")?;
+    let show = match (slot, show_name.as_deref()) {
+        (UiSlot::Screen, None | Some("listed")) => UiShow::Listed,
+        (UiSlot::Screen, Some("now")) => UiShow::Now,
+        (UiSlot::Screen, Some("idle")) => UiShow::Idle,
+        (UiSlot::Screen, Some(other)) => {
+            return Err(refused(format!(
+                "Show is one of {}, got {other:?}",
+                SHOWS.join(", ")
+            )));
+        }
+        (_, None) => UiShow::Unspecified,
+        (_, Some(_)) => return Err(refused("Show is for the screen slot only")),
+    };
+    let title: Option<String> = field(spec, "MountSpec", "Title")?;
+    let title = title.unwrap_or_default();
     if title.len() > MAX_TITLE {
-        return Err(bad_argument(format!(
-            "UI:Surface: Title is at most {MAX_TITLE} bytes, got {}",
+        return Err(refused(format!(
+            "Title is at most {MAX_TITLE} bytes, got {}",
             title.len()
         )));
     }
-    let order: Option<f64> = field(&spec, "SurfaceSpec", "Order")?;
+    let order: Option<f64> = field(spec, "MountSpec", "Order")?;
     let order = order.unwrap_or(0.0);
     if !order.is_finite() {
-        return Err(bad_argument(format!(
-            "UI:Surface: Order is a finite number, got {order}"
+        return Err(refused(format!("Order is a finite number, got {order}")));
+    }
+    let threaded = matches!(slot, UiSlot::Decoration | UiSlot::Card);
+    let target: Option<String> = field(spec, "MountSpec", "Target")?;
+    let target = match (threaded, target) {
+        (true, Some(t)) if t.starts_with("h7://") && t.len() <= MAX_TARGET => t,
+        (true, Some(t)) => {
+            return Err(refused(format!(
+                "Target is a thread address (h7://..., at most {MAX_TARGET} bytes), got {t:?}"
+            )));
+        }
+        (true, None) => {
+            return Err(refused(format!(
+                "a {slot_name} mount needs Target, the thread it shows in"
+            )));
+        }
+        (false, None) => String::new(),
+        // A status segment may name the thread it is about: it shows only
+        // while that thread is on screen.
+        (false, Some(t)) if slot == UiSlot::Status => {
+            if !t.starts_with("h7://") || t.len() > MAX_TARGET {
+                return Err(refused(format!(
+                    "Target is a thread address (h7://..., at most {MAX_TARGET} bytes), got {t:?}"
+                )));
+            }
+            t
+        }
+        (false, Some(_)) => {
+            return Err(refused(
+                "Target is for the decoration, card and status slots only",
+            ));
+        }
+    };
+    let at = match (slot, spec.raw_get::<Value>("At")?) {
+        (UiSlot::Decoration, Value::Nil) => {
+            return Err(refused(
+                "a decoration mount needs At, the entry seq it goes under",
+            ));
+        }
+        (_, Value::Nil) => 0,
+        (UiSlot::Decoration | UiSlot::Card, v) => entry_seq(v)?,
+        (_, _) => return Err(refused("At is for the decoration and card slots only")),
+    };
+    Ok(Header {
+        slot,
+        show,
+        title,
+        order,
+        target,
+        at,
+    })
+}
+
+/// `UI:Mount(spec)`.
+fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
+    let Value::Table(spec) = spec else {
+        return Err(bad_argument(MOUNT_USAGE));
+    };
+    for pair in spec.pairs::<Value, Value>() {
+        let (key, _) = pair?;
+        let known = match &key {
+            Value::String(s) => s
+                .to_str()
+                .is_ok_and(|s| MOUNT_FIELDS.iter().any(|f| *f == &*s)),
+            _ => false,
+        };
+        if !known {
+            return Err(refused(format!(
+                "it takes only {}",
+                MOUNT_FIELDS.join(", ")
+            )));
+        }
+    }
+    let id: String = field(&spec, "MountSpec", "Id")?;
+    if !valid_id(&id) || id == "." || id == ".." {
+        return Err(refused(format!(
+            "Id is one address segment (A-Z a-z 0-9 - _ . ~), got {id:?}"
         )));
     }
+    if id.starts_with(PANEL_PREFIX) {
+        return Err(refused(format!(
+            "Id {id:?} starts with {PANEL_PREFIX:?}, which is kept for UI:SetPanel's panels"
+        )));
+    }
+    let header = header(&spec)?;
+    let render: Function = field(&spec, "MountSpec", "Render")?;
     let ui = ensure(lua)?;
     {
-        let surfaces = ui.surfaces.borrow();
-        if !surfaces.contains_key(&id) && surfaces.len() >= MAX_SURFACES {
-            return Err(bad_argument(format!(
-                "UI:Surface: a plugin has at most {MAX_SURFACES} surfaces; Remove one first"
+        let mounts = ui.mounts.borrow();
+        if !mounts.contains_key(&id) && mounts.len() >= MAX_MOUNTS {
+            return Err(refused(format!(
+                "a plugin has at most {MAX_MOUNTS} mounts; unmount one first"
             )));
         }
     }
     let render = lua.create_registry_value(render)?;
     let serial = ui.next_serial();
     {
-        let mut surfaces = ui.surfaces.borrow_mut();
-        // A replaced surface keeps its last draw until the new one draws
+        let mut mounts = ui.mounts.borrow_mut();
+        // A replaced mount keeps its last draw until the new one draws
         // (clients still show it), and its recompute limit.
-        let (live, limit) = match surfaces.remove(&id) {
+        let (live, limit) = match mounts.remove(&id) {
             Some(old) => (old.live, old.limit),
             None => (None, RecomputeLimit::default()),
         };
-        surfaces.insert(
+        mounts.insert(
             id.clone(),
-            Surface {
+            Mount {
                 serial,
-                header: Header {
-                    title,
-                    place,
-                    order,
-                },
+                header,
                 render,
                 live,
                 dirty: true,
@@ -291,45 +452,65 @@ fn surface(lua: &Lua, spec: Value) -> mlua::Result<Table> {
             },
         );
     }
-    surface_handle(lua, id, serial)
+    mount_handle(lua, id, serial)
 }
 
-/// The handle `UI:Surface` returns. Once a newer surface took the id, it
-/// does nothing.
-fn surface_handle(lua: &Lua, id: String, serial: u64) -> mlua::Result<Table> {
+/// `UI:Unmount(id)`: takes the mount down at the next flush. An id with
+/// no mount does nothing.
+fn unmount(lua: &Lua, id: Value) -> mlua::Result<()> {
+    let id = match id {
+        Value::String(s) => s.to_str()?.to_string(),
+        other => {
+            return Err(bad_argument(format!(
+                "UI:Unmount: the id is a string, got {}",
+                other.type_name()
+            )));
+        }
+    };
+    if let Some(ui) = state(lua)
+        && let Some(m) = ui.mounts.borrow_mut().get_mut(&id)
+    {
+        m.removed = true;
+    }
+    Ok(())
+}
+
+/// The handle `UI:Mount` returns. Once a newer mount took the id, it does
+/// nothing.
+fn mount_handle(lua: &Lua, id: String, serial: u64) -> mlua::Result<Table> {
     let handle = lua.create_table()?;
     let at = handle.to_pointer() as usize;
-    let mark = |set: fn(&mut Surface), method: &'static str| {
+    let mark = |set: fn(&mut Mount), method: &'static str| {
         let id = id.clone();
         lua.create_function(move |lua, this: Value| {
-            receiver(&this, at, "Surface", method)?;
+            receiver(&this, at, "Mount", method)?;
             if let Some(ui) = state(lua) {
-                let mut surfaces = ui.surfaces.borrow_mut();
-                if let Some(s) = surfaces.get_mut(&id).filter(|s| s.serial == serial) {
-                    set(s);
+                let mut mounts = ui.mounts.borrow_mut();
+                if let Some(m) = mounts.get_mut(&id).filter(|m| m.serial == serial) {
+                    set(m);
                 }
             }
             Ok(())
         })
     };
-    handle.raw_set("Remove", mark(|s| s.removed = true, "Remove")?)?;
-    handle.raw_set("Refresh", mark(|s| s.dirty = true, "Refresh")?)?;
+    handle.raw_set("Remove", mark(|m| m.removed = true, "Remove")?)?;
+    handle.raw_set("Refresh", mark(|m| m.dirty = true, "Refresh")?)?;
     handle.set_readonly(true);
     Ok(handle)
 }
 
-/// What [`flush`] does with one surface.
+/// What [`flush`] does with one mount.
 enum Step {
     Skip,
-    Remove { header: Header },
+    Remove,
     Draw { serial: u64, render: Function },
 }
 
-/// Draws the surfaces that need it, in id order, and posts the trees
-/// that changed. Returns how many it posted. A surface over its
-/// recompute limit stays dirty for the next frame ([`pending`]). A
-/// Render that fails keeps the surface's last tree and is not retried
-/// until something changes again; the other surfaces still draw, and the
+/// Draws the mounts that need it, in id order, and posts the ones that
+/// changed. Returns how many it posted. A mount over its recompute limit
+/// stays dirty for the next frame ([`pending`]). A Render that fails, or
+/// a tree that is refused, keeps the mount's last tree and is not retried
+/// until something changes again; the other mounts still draw, and the
 /// first error is returned once they did.
 pub fn flush(lua: &Lua) -> mlua::Result<usize> {
     let Some(ui) = state(lua) else {
@@ -337,7 +518,7 @@ pub fn flush(lua: &Lua) -> mlua::Result<usize> {
     };
     let now = Instant::now();
     let moved = reactive::epoch(lua) != ui.seen.get();
-    let ids: Vec<String> = ui.surfaces.borrow().keys().cloned().collect();
+    let ids: Vec<String> = ui.mounts.borrow().keys().cloned().collect();
     let mut posted = 0;
     let mut failed = None;
     for id in ids {
@@ -360,69 +541,56 @@ pub fn flush(lua: &Lua) -> mlua::Result<usize> {
     }
 }
 
-/// One surface's part of [`flush`]: whether it posted.
+/// One mount's part of [`flush`]: whether it posted.
 fn step(lua: &Lua, ui: &Ui, id: &str, now: Instant, moved: bool) -> mlua::Result<bool> {
     let plan = {
-        let mut surfaces = ui.surfaces.borrow_mut();
-        let removed = surfaces.get(id).map(|s| s.removed);
-        match removed {
+        let mut mounts = ui.mounts.borrow_mut();
+        match mounts.get_mut(id) {
             None => Step::Skip,
-            // Taken out of `surfaces` only once its removal went out.
-            Some(true) => match surfaces.get(id) {
-                Some(s) => Step::Remove {
-                    header: s.header.clone(),
-                },
-                None => Step::Skip,
-            },
-            Some(false) => match surfaces.get_mut(id) {
-                None => Step::Skip,
-                Some(s) => {
-                    let draw = if s.limit.due(now) {
-                        true
-                    } else if s.dirty || moved {
-                        matches!(s.limit.request(now), Recompute::Now)
-                    } else {
-                        false
-                    };
-                    if draw {
-                        s.dirty = false;
-                        Step::Draw {
-                            serial: s.serial,
-                            render: lua.registry_value(&s.render)?,
-                        }
-                    } else {
-                        if moved {
-                            // Over its limit: draw at the next frame.
-                            s.dirty = true;
-                        }
-                        Step::Skip
+            // Taken out of `mounts` only once its removal went out.
+            Some(m) if m.removed => Step::Remove,
+            Some(m) => {
+                let draw = if m.limit.due(now) {
+                    true
+                } else if m.dirty || moved {
+                    matches!(m.limit.request(now), Recompute::Now)
+                } else {
+                    false
+                };
+                if draw {
+                    m.dirty = false;
+                    Step::Draw {
+                        serial: m.serial,
+                        render: lua.registry_value(&m.render)?,
                     }
+                } else {
+                    if moved {
+                        // Over its limit: draw at the next frame.
+                        m.dirty = true;
+                    }
+                    Step::Skip
                 }
-            },
+            }
         }
     };
     match plan {
         Step::Skip => Ok(false),
-        Step::Remove { header } => {
-            let shown = ui.views.borrow().tree(id).is_some() || ui.shown.borrow().contains_key(id);
+        Step::Remove => {
+            let shown = ui.shown.borrow().contains_key(id);
             if shown {
                 // Not sent (a full backlog): it stays removed, and pending,
                 // so the next flush tries again.
                 Outbox::post(
                     lua,
-                    Outgoing::View(Box::new(ViewUpdate {
-                        surface: id.to_string(),
-                        title: header.title,
-                        place: header.place,
-                        order: header.order,
-                        tree: None,
-                    })),
+                    Outgoing::Mount {
+                        id: id.to_string(),
+                        mount: None,
+                    },
                 )?;
             }
-            ui.views.borrow_mut().render(id, None);
             ui.shown.borrow_mut().remove(id);
-            let gone = ui.surfaces.borrow_mut().remove(id);
-            if let Some(live) = gone.and_then(|s| s.live) {
+            let gone = ui.mounts.borrow_mut().remove(id);
+            if let Some(live) = gone.and_then(|m| m.live) {
                 destroy(lua, &live)?;
             }
             Ok(shown)
@@ -431,21 +599,23 @@ fn step(lua: &Lua, ui: &Ui, id: &str, now: Instant, moved: bool) -> mlua::Result
     }
 }
 
-/// Runs a surface's Render in a new inner scope of `h7.Root`, keeps the
-/// draw, ends the last one, and posts the tree if it changed.
+/// Runs a mount's Render in a new inner scope of `h7.Root`, keeps the
+/// draw, ends the last one, and posts the mount if it changed.
 fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Result<bool> {
     let root = lua.create_userdata(reactive::root(lua)?)?;
     let scope: AnyUserData = root.call_method("Inner", ())?;
     let map = lua.create_table()?;
     let drawn = render.call::<Value>(scope.clone()).and_then(|out| {
-        let tree: Value = ui.helper(lua, "tree")?.call((out, map.clone()))?;
-        let mut left = VIEW_ENTRIES;
-        to_node(lua, &tree, 0, &mut left)
+        let resolved: Value =
+            ui.helper(lua, "tree")?
+                .call((format!("{id:?}"), out, map.clone()))?;
+        tree::nodes(id, &resolved)
     });
-    let node = match drawn {
-        Ok(node) => node,
+    let nodes = match drawn {
+        Ok(nodes) => nodes,
         Err(err) => {
             end_scope(lua, &scope);
+            show_problem(lua, ui, id, serial, &err);
             return Err(err);
         }
     };
@@ -454,10 +624,10 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
     st.raw_set("map", map)?;
     let key = lua.create_registry_value(st)?;
     let kept = {
-        let mut surfaces = ui.surfaces.borrow_mut();
-        match surfaces.get_mut(id) {
-            // The Render replaced its own surface: the new one draws next.
-            Some(s) if s.serial == serial => Some((s.live.replace(key), s.header.clone())),
+        let mut mounts = ui.mounts.borrow_mut();
+        match mounts.get_mut(id) {
+            // The Render replaced its own mount: the new one draws next.
+            Some(m) if m.serial == serial => Some((m.live.replace(key), m.header.clone())),
             _ => None,
         }
     };
@@ -465,39 +635,39 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         end_scope(lua, &scope);
         return Ok(false);
     };
-    let tree = node.as_ref().map(Node::to_json);
-    let change = ui.views.borrow_mut().render(id, node);
-    // What clients should show next to what they were last sent: a new
-    // Title, Place or Order goes out even when the tree is the same.
-    let want = tree.is_some().then(|| header.clone());
-    let stale = ui.shown.borrow().get(id) != want.as_ref();
-    let posted = if change.is_some() || stale {
+    // A Render that returns no node takes the mount down until it draws
+    // one again.
+    let want = (!nodes.is_empty()).then_some(MountOut {
+        slot: header.slot,
+        show: header.show,
+        title: header.title,
+        order: header.order,
+        target: header.target,
+        at: header.at,
+        nodes,
+        problem: String::new(),
+    });
+    let posted = if ui.shown.borrow().get(id) != want.as_ref() {
         let sent = Outbox::post(
             lua,
-            Outgoing::View(Box::new(ViewUpdate {
-                surface: id.to_string(),
-                title: header.title,
-                place: header.place,
-                order: header.order,
-                tree,
-            })),
+            Outgoing::Mount {
+                id: id.to_string(),
+                mount: want.clone().map(Box::new),
+            },
         );
         match sent {
             Ok(()) => {
                 let mut shown = ui.shown.borrow_mut();
-                if let Some(header) = want {
-                    shown.insert(id.to_string(), header);
-                } else {
-                    shown.remove(id);
-                }
+                match want {
+                    Some(m) => shown.insert(id.to_string(), m),
+                    None => shown.remove(id),
+                };
                 Ok(true)
             }
             Err(err) => {
-                // Not sent: forget the tree, so that the next draw (at the
-                // next frame) sends it whole.
-                ui.views.borrow_mut().render(id, None);
-                if let Some(s) = ui.surfaces.borrow_mut().get_mut(id) {
-                    s.dirty = true;
+                // Not sent: draw again at the next frame.
+                if let Some(m) = ui.mounts.borrow_mut().get_mut(id) {
+                    m.dirty = true;
                 }
                 Err(err)
             }
@@ -516,6 +686,61 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
     posted
 }
 
+/// What a failed draw says to clients: the error's first line, without
+/// mlua's prefix, at most [`MAX_PROBLEM`] bytes.
+fn problem_of(err: &mlua::Error) -> String {
+    let text = err.to_string();
+    let line = text.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("runtime error: ").unwrap_or(line);
+    let mut end = line.len().min(MAX_PROBLEM);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_string()
+}
+
+/// A draw of mount `id` failed: clients get the mount with its last
+/// good tree (none if it never drew one) and the problem. Not sent when
+/// they already have it; a full outbox drops it (the plugin's log has the
+/// error either way).
+fn show_problem(lua: &Lua, ui: &Ui, id: &str, serial: u64, err: &mlua::Error) {
+    let header = match ui.mounts.borrow().get(id) {
+        Some(m) if m.serial == serial && !m.removed => m.header.clone(),
+        _ => return,
+    };
+    let problem = problem_of(err);
+    let want = match ui.shown.borrow().get(id) {
+        Some(m) if m.problem == problem => return,
+        Some(m) => MountOut {
+            problem,
+            ..m.clone()
+        },
+        None => MountOut {
+            slot: header.slot,
+            show: header.show,
+            title: header.title,
+            order: header.order,
+            target: header.target,
+            at: header.at,
+            nodes: Vec::new(),
+            problem,
+        },
+    };
+    let sent = Outbox::post(
+        lua,
+        Outgoing::Mount {
+            id: id.to_string(),
+            mount: Some(Box::new(want.clone())),
+        },
+    );
+    match sent {
+        Ok(()) => {
+            ui.shown.borrow_mut().insert(id.to_string(), want);
+        }
+        Err(e) => Vm::note(lua, &e),
+    }
+}
+
 /// Ends a draw: destroys the scope its Render ran in.
 fn destroy(lua: &Lua, live: &RegistryKey) -> mlua::Result<()> {
     let st: Table = lua.registry_value(live)?;
@@ -530,122 +755,7 @@ fn end_scope(lua: &Lua, scope: &AnyUserData) {
     }
 }
 
-/// A resolved tree (`{ t, k, p, c }`, from `helpers.tree`) as a [`Node`]:
-/// the component and prop names in snake_case, functions and other
-/// values JSON has no form for left out. Not a table: no node. `left` is
-/// what is left of the draw's [`VIEW_ENTRIES`]; the root is at depth 0,
-/// as in `helpers.luau`.
-fn to_node(lua: &Lua, value: &Value, depth: usize, left: &mut usize) -> mlua::Result<Option<Node>> {
-    let Value::Table(table) = value else {
-        return Ok(None);
-    };
-    if depth > MAX_DEPTH {
-        return Err(bad_argument(format!(
-            "a view nests more than {MAX_DEPTH} deep"
-        )));
-    }
-    take(left)?;
-    let kind = match table.raw_get::<Value>("t")? {
-        Value::String(s) => Some(s.to_str()?.to_string()),
-        _ => None,
-    };
-    let Some(kind) = kind.filter(|k| COMPONENTS.contains(&k.as_str())) else {
-        return Err(bad_argument(format!(
-            "a view node is one of the UI components ({})",
-            COMPONENTS.join(", ")
-        )));
-    };
-    let mut node = Node::new(snake_case(&kind));
-    node.k = table.raw_get("k")?;
-    if let Some(props) = table.raw_get::<Option<Table>>("p")? {
-        for pair in props.pairs::<String, Value>() {
-            let (key, value) = pair?;
-            if matches!(
-                value,
-                Value::Function(_)
-                    | Value::UserData(_)
-                    | Value::Thread(_)
-                    | Value::LightUserData(_)
-            ) {
-                continue;
-            }
-            take(left)?;
-            charge(&value, left)?;
-            let json: serde_json::Value = lua
-                .from_value(value)
-                .map_err(|err| bad_argument(format!("UI.{kind} prop {key}: {err}")))?;
-            node.p.insert(snake_case(&key), json);
-        }
-    }
-    if let Some(children) = table.raw_get::<Option<Table>>("c")? {
-        for child in children.sequence_values::<Value>() {
-            if let Some(child) = to_node(lua, &child?, depth + 1, left)? {
-                node.c.push(child);
-            }
-        }
-    }
-    Ok(Some(node))
-}
-
-/// Takes one entry from what is left of a draw's [`VIEW_ENTRIES`].
-fn take(left: &mut usize) -> mlua::Result<()> {
-    if *left == 0 {
-        return Err(bad_argument(format!(
-            "a view has more than {VIEW_ENTRIES} entries"
-        )));
-    }
-    *left -= 1;
-    Ok(())
-}
-
-/// Takes the table entries in `value` from `left`, before `from_value`
-/// converts it, as `glue::check_json_size` does for one value. A table
-/// reached twice counts twice. A table that holds itself, or one nested
-/// deeper than the conversion's own limit, is not walked further: the
-/// conversion refuses it.
-fn charge(value: &Value, left: &mut usize) -> mlua::Result<()> {
-    fn walk(
-        value: &Value,
-        left: &mut usize,
-        path: &mut Vec<*const std::ffi::c_void>,
-    ) -> mlua::Result<()> {
-        let Value::Table(table) = value else {
-            return Ok(());
-        };
-        let at = table.to_pointer();
-        if path.len() >= DEPTH || path.contains(&at) {
-            return Ok(());
-        }
-        path.push(at);
-        table.for_each(|_: Value, value: Value| {
-            take(left)?;
-            walk(&value, left, path)
-        })?;
-        path.pop();
-        Ok(())
-    }
-    /// mlua's `recursion_limit`.
-    const DEPTH: usize = 128;
-    walk(value, left, &mut Vec::new())
-}
-
-/// `BorderColor` as the wire names it: `border_color`.
-fn snake_case(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 4);
-    for (i, c) in name.chars().enumerate() {
-        if c.is_ascii_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Surfaces that still need a flush: new or dirty ones (also those over
+/// Mounts that still need a flush: new or dirty ones (also those over
 /// their recompute limit), removed ones not yet taken down, and every
 /// live one once a reactive value changed. 0 when the UI was never used.
 /// The plugin actor flushes again at the next frame while it is not 0.
@@ -654,77 +764,107 @@ pub fn pending(lua: &Lua) -> usize {
         return 0;
     };
     let moved = reactive::epoch(lua) != ui.seen.get();
-    ui.surfaces
+    ui.mounts
         .borrow()
         .values()
-        .filter(|s| s.removed || s.dirty || moved)
+        .filter(|m| m.removed || m.dirty || moved)
         .count()
 }
 
-/// A client's event on a surface's node: `kind` (`activate`, `select`,
-/// `toggle`, `submit`, `change`, `key`) with `value`, at `path` (child
-/// indices joined by dots, `""` for the root) of the tree last drawn. Runs
-/// the node's handler (or sets its two-way Value) and draws the surface
-/// again at the next flush. An unknown surface, or a node with nothing
-/// for `kind`, is an `h7/bad_argument`: the client's mistake, not the
-/// plugin's.
+/// What [`act`] did with a client's event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Acted {
+    /// A handler ran, or a two-way Value was set: the mount draws again.
+    Ran,
+    /// No such mount, no node at that path, or the node answers no such
+    /// event (`h7/plugin_ui_unknown`).
+    Unknown,
+    /// The value does not fit the node: the client's mistake, never the
+    /// plugin's.
+    Bad(String),
+}
+
+/// A client's event on a mount's node (`plugin.ui_event`): `kind` (one of
+/// [`EVENTS`]) with `value`, at `path` (child indices joined by dots, `""`
+/// for the root) of the tree last drawn. Runs the node's handler (or sets
+/// its two-way Value) and draws the mount again at the next flush. An
+/// error is the handler's own: the plugin's fault.
+///
+/// A panel's mount ([`PANEL_PREFIX`]) answers only a press on a button:
+/// it runs the button's command with its Args, and with `thread`, the
+/// thread the client showed.
 pub fn act(
     lua: &Lua,
-    surface: &str,
+    mount: &str,
     path: &str,
     kind: &str,
-    value: serde_json::Value,
-) -> mlua::Result<()> {
-    let no_surface = || bad_argument(format!("no surface {surface:?}"));
-    let no_handler = || {
-        bad_argument(format!(
-            "the surface {surface:?} has no {kind} handler at {path:?}"
-        ))
+    value: &str,
+    thread: Option<&str>,
+) -> mlua::Result<Acted> {
+    if !EVENTS.contains(&kind) {
+        return Ok(Acted::Bad(format!(
+            "the event kind is one of {}, got {kind:?}",
+            EVENTS.join(", ")
+        )));
+    }
+    if let Some(id) = mount.strip_prefix(PANEL_PREFIX) {
+        return panel::press(lua, id, path, kind, thread);
+    }
+    let Some(ui) = state(lua) else {
+        return Ok(Acted::Unknown);
     };
-    let ui = state(lua).ok_or_else(no_surface)?;
     let map: Table = {
-        let surfaces = ui.surfaces.borrow();
-        let s = surfaces
-            .get(surface)
-            .filter(|s| !s.removed)
-            .ok_or_else(no_surface)?;
-        let live = s.live.as_ref().ok_or_else(no_handler)?;
+        let mounts = ui.mounts.borrow();
+        let Some(live) = mounts
+            .get(mount)
+            .filter(|m| !m.removed)
+            .and_then(|m| m.live.as_ref())
+        else {
+            return Ok(Acted::Unknown);
+        };
         let st: Table = lua.registry_value(live)?;
         st.raw_get("map")?
     };
-    let value = reactive::from_json(lua, &value)?;
     let event = ui.helper(lua, "event")?;
-    if !event.call::<bool>((map, path, kind, value))? {
-        return Err(no_handler());
+    let got: String = event.call((map, path, kind, value))?;
+    let acted = match got.as_str() {
+        "ran" => Acted::Ran,
+        "bad" => Acted::Bad(format!("{value:?} does not fit the {kind} at {path:?}")),
+        _ => Acted::Unknown,
+    };
+    if acted == Acted::Ran
+        && let Some(m) = ui.mounts.borrow_mut().get_mut(mount)
+    {
+        m.dirty = true;
     }
-    if let Some(s) = ui.surfaces.borrow_mut().get_mut(surface) {
-        s.dirty = true;
-    }
-    Ok(())
+    Ok(acted)
 }
 
-/// Forgets every surface, command and key (the plugin stopped) and ends
-/// their scopes. Returns the surfaces it had, drawn or not, in id order.
+/// Forgets every mount, accent, panel, command and key (the plugin
+/// stopped) and ends their scopes. Returns the mounts it had, drawn or
+/// not, in id order. Nothing is posted: the host removes the plugin's
+/// mounts (its panels' among them) and accents itself when it stops.
 pub fn clear(lua: &Lua) -> Vec<String> {
     let Some(ui) = state(lua) else {
         return Vec::new();
     };
-    let surfaces = std::mem::take(&mut *ui.surfaces.borrow_mut());
-    let drawn = ui.views.borrow_mut().clear();
+    let mounts = std::mem::take(&mut *ui.mounts.borrow_mut());
     ui.shown.borrow_mut().clear();
     ui.commands.borrow_mut().clear();
     ui.keys.borrow_mut().clear();
+    ui.panels.borrow_mut().clear();
+    ui.accents.borrow_mut().clear();
     ui.seen.set(0);
-    let mut ids: BTreeSet<String> = drawn.into_iter().collect();
-    for (id, s) in surfaces {
-        if let Some(live) = s.live
+    let mut ids = Vec::with_capacity(mounts.len());
+    for (id, m) in mounts {
+        if let Some(live) = m.live
             && let Err(err) = destroy(lua, &live)
         {
             Vm::note(lua, &err);
         }
-        ids.insert(id);
+        ids.push(id);
     }
-    ids.into_iter().collect()
+    ids
 }
 
 #[derive(Clone, Copy)]
@@ -874,18 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn names_go_on_the_wire_in_snake_case() {
-        assert_eq!(snake_case("Text"), "text");
-        assert_eq!(snake_case("KeyHint"), "key_hint");
-        assert_eq!(snake_case("BorderColor"), "border_color");
-        assert_eq!(snake_case("id"), "id");
-    }
-
-    #[test]
-    fn the_helpers_hold_no_window_code() {
-        for gone in ["helpers.float", "helpers.segment", "helpers.decorate"] {
-            assert!(!HELPERS.contains(gone), "{gone}");
-        }
+    fn the_helpers_take_the_depth_limit() {
         assert!(HELPERS.contains("MAX_DEPTH"));
     }
 }

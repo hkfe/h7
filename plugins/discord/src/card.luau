@@ -2,6 +2,8 @@
 -- What the card shows, from plain facts about the threads, so tests can
 -- check it without H7. init.luau gathers the facts.
 
+local Json = require("./json")
+
 local M = {}
 
 --- One thread, as the card needs it.
@@ -91,6 +93,29 @@ function M.appId(setting: string?): string?
 	return string.match(M.trim(setting), "^(%d+)$")
 end
 
+-- What each tool does, for show_action: its kind, its verb, and the input
+-- field it works on.
+local TOOLS: { [string]: { Kind: string, Verb: string, Field: string } } = {
+	Bash = { Kind = "run", Verb = "Run", Field = "command" },
+	Edit = { Kind = "edit", Verb = "Edit", Field = "file_path" },
+	MultiEdit = { Kind = "edit", Verb = "Edit", Field = "file_path" },
+	NotebookEdit = { Kind = "edit", Verb = "Edit", Field = "notebook_path" },
+	Write = { Kind = "create", Verb = "Write", Field = "file_path" },
+	Read = { Kind = "look", Verb = "Read", Field = "file_path" },
+}
+
+--- A thread.tool_call entry (its tool name and input JSON) as the card
+--- needs it.
+function M.tool(name: string, input: string): Tool
+	local known = TOOLS[name]
+	if known == nil then
+		return { Name = name, Kind = "other", Verb = name, Target = "" }
+	end
+	local v = Json.decode(input)
+	local target = if type(v) == "table" and type(v[known.Field]) == "string" then v[known.Field] else ""
+	return { Name = name, Kind = known.Kind, Verb = known.Verb, Target = target }
+end
+
 -- The last part of a path.
 local function baseName(path: string): string
 	return string.match(path, "([^/\\]+)[/\\]*$") or path
@@ -163,7 +188,7 @@ local function doing(tool: Tool?, showAction: boolean): string
 end
 
 --- The activity for `threads`, by the privacy options; nil for none.
-function M.activity(threads: { Thread }, opts: Options): Activity?
+function M.activity(threads: { Thread }, opts: Options): ActivityActivityInfo?
 	local focus = M.focus(threads)
 	if focus == nil then
 		return nil
@@ -192,11 +217,12 @@ function M.activity(threads: { Thread }, opts: Options): Activity?
 	if opts.ShowFolder then
 		table.insert(parts, baseName(focus.Cwd))
 	end
-	local activity: Activity = {
+	local activity: ActivityActivityInfo = {
 		Details = if #parts > 0 then "Working on " .. table.concat(parts, " · ") else "Coding with Claude",
 		State = state,
 		LargeImage = "h7",
 		LargeText = "h7.dev",
+		Buttons = {},
 	}
 	if focus.SinceMs > 0 then
 		activity.Start = focus.SinceMs // 1000

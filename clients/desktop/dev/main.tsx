@@ -12,11 +12,14 @@
 // must close at once, the bundled plugins' views `usage`, `turns`, `rename`,
 // `worktrees` and `agents`, one this window does `not-shown`, `lacks` or `tell`), `?link=reconnecting`, `stopped` or `gone` shows
 // the window without a server, and `?still` keeps everything from moving,
-// for a screenshot. What is written is answered, unless `still`: `ask` with
+// for a screenshot. `?empty` has no threads and no chats, as on a new
+// machine, and `?name=<name>` another user at the bottom of the sidebar. What is written is answered, unless `still`: `ask` with
 // an approval, `fail` with a failure. The browser's own question stands in
 // for the system's dialog. In the console, `mock` is the server
 // (`mock.kill()`, `mock.start()`, `mock.answer(..)`,
-// `mock.trust("/a/folder")`) and `start.app` the window's state.
+// `mock.trust("/a/folder")`) and `start.app` the window's state. `?sdk` has
+// the page on H7 0.6 over the SDK's FakeGateway, with the scenes' threads
+// (./sdk.ts); `?thread=` opens one there too, and the rest is the mock's.
 
 import { render } from "solid-js/web"
 
@@ -25,16 +28,18 @@ import { Link } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
+import { watchPresence } from "../src/ui/presence"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
 import { MockServer } from "../test/mock"
 import { ANSWERS, fill, run, SHOWS, systemOf } from "./scenes"
+import { sdkLink } from "./sdk"
 
 const asked = new URLSearchParams(location.search)
 const down = asked.get("link")
 const mock = new MockServer()
-fill(mock)
-if (!asked.has("still")) run(mock)
+if (!asked.has("empty")) fill(mock)
+if (!asked.has("still") && !asked.has("empty")) run(mock)
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -48,19 +53,28 @@ mock.confirm = async ({ title, text, yes }) => {
 
 const native: Native = {
   ...systemOf(mock),
+  ...(asked.has("name") ? { accountName: async () => asked.get("name")! } : {}),
   openLink: async (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 }
 
 const connect = () => Client.connect(mock.open)
 // The window waits for the server as long as it takes, but for `gone`, which it says at once.
+/** H7 0.6, made once: the window's link after a drop is the same. */
+const sdk = asked.has("sdk") ? sdkLink(mock) : undefined
 const start = new Start(
   async () => {
+    if (sdk) return (await sdk).link
     // As the Rust core does for the button: it starts one.
     if (mock.down) mock.start()
     return new Link(await connect(), { connect, windowMs: down === "gone" ? 0 : Number.POSITIVE_INFINITY })
   },
-  (link) => new App(link, native),
+  (link) => {
+    const app = new App(link, native)
+    present(app.presence)
+    return app
+  },
 )
+const present = watchPresence(() => start.app?.presence)
 
 render(() => <Window start={start} />, document.getElementById("root")!)
 Object.assign(window, { mock, start })
@@ -141,12 +155,16 @@ async function show() {
   await start.begin()
   const app = start.app!
   const state = SHOWS[asked.get("show") ?? ""]
-  const wanted = app.sessions.find((s) => s.session_id === (asked.get("thread") ?? state?.thread))
+  const scene = asked.get("thread") ?? state?.thread
+  const id = sdk && scene ? (await sdk).ids.get(scene) : scene
+  const wanted = app.sessions.find((s) => s.session_id === id)
   if (wanted) {
     const { session_id, chat_id, cwd, title } = wanted
     await app.session.open({ session_id, chat_id, cwd, title })
     app.session.view(asked.get("agent") ?? undefined)
   }
+  // The rest acts on the mock.
+  if (sdk) return
   await state?.act(app, mock)
   const answer = asked.get("answer") as keyof typeof ANSWERS | null
   if (answer && Object.hasOwn(ANSWERS, answer)) {

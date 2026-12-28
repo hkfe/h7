@@ -1,5 +1,11 @@
 # Parity ledger
 
+Retired with the 0.5 server (H7 0.6.0 cutover): the plugins its rows were
+tested on ran on the 0.5 server's Luau runtime, which is gone, so the
+`parity` check (parity.yml and coverage.py) is gone too. `ledger.toml`
+stays as the record of what the 0.5 default plugins did. The rest of
+this file describes the gate as it was.
+
 `ledger.toml` lists what the v1 default plugins do that v2 must keep
 (spec §22.1). Each row is a behaviour: `given`, `when`, `then`, a
 `status` (`open` or `done`) and the pull requests (`prs`) that covered it.

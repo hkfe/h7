@@ -4,11 +4,14 @@
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{State, WebviewWindow};
 use tokio::sync::oneshot;
 
+use crate::account;
 use crate::address::Address;
 use crate::app::{Smoke, VERSION, say};
 use crate::bridge::{self, CAUGHT_UP, Declared, HelloOk, Links, Page};
@@ -17,6 +20,7 @@ use crate::error::OpenError;
 use crate::files::Listed;
 use crate::gate::Reach;
 use crate::start;
+use crate::wire::{self, relay::Relay};
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -117,6 +121,7 @@ pub async fn open(
     let link = links
         .add(page_load, client, page)
         .ok_or_else(|| OpenError::failed("the page that asked for the link is gone"))?;
+    links.is_window(link, hello.conn);
     Ok(Opened { link, hello, lacks })
 }
 
@@ -137,6 +142,74 @@ pub fn link_caught_up(links: State<'_, Arc<Links>>, link: u32) {
 #[tauri::command]
 pub fn link_close(links: State<'_, Arc<Links>>, link: u32) {
     links.close(link);
+}
+
+/// The page's end of an H7 0.6 link: each envelope from the server, whole,
+/// in base64, then `closed` once.
+struct WirePage {
+    channel: Channel<InvokeResponseBody>,
+}
+
+impl wire::relay::Page for WirePage {
+    fn frame(&self, envelope: &[u8]) -> bool {
+        let json = serde_json::json!({ "type": "frame", "data": STANDARD.encode(envelope) });
+        self.channel
+            .send(InvokeResponseBody::Json(json.to_string()))
+            .is_ok()
+    }
+
+    fn closed(&self, error: Option<String>) {
+        let json = serde_json::json!({ "type": "closed", "error": error });
+        let _ = self
+            .channel
+            .send(InvokeResponseBody::Json(json.to_string()));
+    }
+}
+
+/// Connects to the H7 0.6 server; with `start`, starts it when none
+/// listens. The page then says the handshake through `wire_send` and
+/// `wire_sign`.
+#[tauri::command]
+pub async fn wire_open(
+    relay: State<'_, Arc<Relay>>,
+    start: bool,
+    on_message: Channel<InvokeResponseBody>,
+) -> Result<wire::Opened, OpenError> {
+    let page = WirePage {
+        channel: on_message,
+    };
+    wire::open(relay.inner(), start, page).await
+}
+
+// Not async, as `link_send`: the page's envelopes keep their order.
+/// One envelope of the page's, in base64, checked before it goes.
+#[tauri::command]
+pub fn wire_send(relay: State<'_, Arc<Relay>>, link: u32, data: String) {
+    match STANDARD.decode(data) {
+        Ok(bytes) => relay.send(link, bytes),
+        // Not an envelope at all: the link goes, as for a bad one.
+        Err(_) => relay.send(link, Vec::new()),
+    }
+}
+
+/// The client key's signature of the link's own handshake transcript.
+#[tauri::command]
+pub fn wire_sign(
+    relay: State<'_, Arc<Relay>>,
+    link: u32,
+    msg: String,
+) -> Result<String, OpenError> {
+    let msg = STANDARD
+        .decode(msg)
+        .map_err(|_| OpenError::failed("not base64"))?;
+    let signature = relay.sign(link, &msg).map_err(OpenError::failed)?;
+    Ok(STANDARD.encode(signature))
+}
+
+/// Ends an H7 0.6 link, never the server.
+#[tauri::command]
+pub fn wire_close(relay: State<'_, Arc<Relay>>, link: u32) {
+    relay.close(link);
 }
 
 /// The system's folder picker; null when cancelled. A new thread may use
@@ -206,6 +279,14 @@ fn factor(percent: u32) -> Result<f64, OpenError> {
 #[tauri::command]
 pub fn zoom(window: WebviewWindow, percent: u32) -> Result<(), OpenError> {
     (window.set_zoom(factor(percent)?)).map_err(|e| OpenError::failed(e.to_string()))
+}
+
+/// The user's first name, for the sidebar; "" when it is not known. It is
+/// neither logged nor sent on.
+#[tauri::command]
+pub async fn account_name() -> String {
+    // The system may ask a directory server for it.
+    (tauri::async_runtime::spawn_blocking(account::first_name).await).unwrap_or_default()
 }
 
 /// The page's report under `--smoke`; does nothing otherwise.

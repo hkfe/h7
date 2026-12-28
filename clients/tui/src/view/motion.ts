@@ -7,7 +7,7 @@
 // something moves and sleeps through the rests. With `reduced`, every
 // animation is a still frame.
 
-import type { Anim, UiPiece } from "../protocol"
+import type { Anim, UiPiece } from "../model"
 import { type Line, type Span, type Style, clip, plain, width } from "./text"
 import { FALLBACK, type Palette, hex, mix, own } from "./palette"
 
