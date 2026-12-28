@@ -267,6 +267,28 @@ pub fn start_opts(
     workspaces: Arc<dyn WorkspaceFinder>,
     write: bool,
 ) -> Fx {
+    start_asking(
+        names,
+        check,
+        grant_lifetime,
+        workspaces,
+        write,
+        Arc::new(h7_plugins_host::first_use::NoFirstUse),
+        h7_plugins_host::workspaces::AskFirst::default(),
+    )
+}
+
+/// `start_opts` with who asks for a default plugin's consent the first
+/// time it needs it, and what the plugins may still be asked for.
+pub fn start_asking(
+    names: &[&str],
+    check: Check,
+    grant_lifetime: Duration,
+    workspaces: Arc<dyn WorkspaceFinder>,
+    write: bool,
+    first_use: Arc<dyn h7_plugins_host::first_use::FirstUse>,
+    ask_first: h7_plugins_host::workspaces::AskFirst,
+) -> Fx {
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let gate: Arc<dyn Gate<Body>> = match check {
         Check::AllowAll => Arc::new(AllowAll),
@@ -301,6 +323,7 @@ pub fn start_opts(
                     write,
                     ..Default::default()
                 },
+                ask_first,
             },
         );
     }
@@ -330,6 +353,7 @@ pub fn start_opts(
         ui: ui.clone(),
         secrets_file: None,
         settings: Arc::default(),
+        first_use,
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),

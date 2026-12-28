@@ -40,7 +40,7 @@ use crate::manifest::{Manifest, code_dir};
 use crate::pump::{Answers, Pending, Pump, PumpParts, Waiting, letter, lock, send_waiting};
 use crate::settings::{self, SettingsBook};
 use crate::ui::{UiChange, UiSink, UiWriter};
-use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
+use crate::workspaces::{AskFirst, Consents, WorkspaceFinder, WorkspaceGrants};
 
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
@@ -78,6 +78,9 @@ pub struct PluginSpec {
     /// their workspaces (G6), run commands, fetch from git remotes. Every
     /// plugin reads their workspaces.
     pub consents: Consents,
+    /// The consents a default plugin is asked for the first time it needs
+    /// them (`first_use`).
+    pub ask_first: AskFirst,
 }
 
 /// What every plugin actor of a node shares: the plugin host's state.
@@ -105,6 +108,9 @@ pub struct Shared {
     /// Each running plugin's `Settings` values, and the home their files
     /// are read from.
     pub settings: Arc<SettingsBook>,
+    /// Asks the person for a default plugin's consent the first time it
+    /// needs it (`first_use`).
+    pub first_use: Arc<dyn crate::first_use::FirstUse>,
 }
 
 /// The incarnation's own wake letters (Plan 1B decision 12).
@@ -456,6 +462,8 @@ impl PluginActor {
             workspaces: Arc::clone(&self.shared.workspaces),
             grants: Arc::new(grants),
             ui: 0,
+            first_use: Arc::clone(&self.shared.first_use),
+            ask_first: spec.ask_first,
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
