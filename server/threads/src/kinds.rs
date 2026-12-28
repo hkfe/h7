@@ -121,6 +121,8 @@ pub mod backend {
         pub const MODE_CHANGED: &str = "thread.mode_changed";
         /// Not in [`ALL`]: only the agent node counts it.
         pub const TOOL_CALL: &str = "thread.tool_call";
+        /// Not in [`ALL`]: read only by the swap handoff.
+        pub const TOOL_RESULT: &str = "thread.tool_result";
         pub const ALL: [&str; 17] = [
             SESSION_STARTED,
             TURN_STARTED,

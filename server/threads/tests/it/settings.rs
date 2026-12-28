@@ -374,6 +374,132 @@ async fn a_swap_moves_the_thread_and_its_first_message_there_carries_the_convers
     assert!(sent.contains("User: fix the parser"), "{sent}");
     assert!(sent.contains("Agent: done: the parser is fixed"), "{sent}");
     assert!(sent.ends_with("</h7-handoff>\n\nnow the tests"), "{sent}");
+    assert_eq!(
+        notices(&r, &t).await,
+        [
+            "This thread is on turn now. Your next message also sends the conversation so far to \
+          turn's provider."
+        ]
+    );
+}
+
+/// Writes what a session records when it starts, and of one tool call.
+async fn record(r: &Rig, t: &Address, kind: &str, payload: Vec<u8>) {
+    let e = h7_kernel::store::NewEntry::new(t.clone(), kind, bytes::Bytes::from(payload));
+    r.host.store.append(t, &e).await.unwrap();
+}
+
+async fn session_started(r: &Rig, t: &Address, id: &str) {
+    let ev = pb::thread::SessionStartedEvent {
+        session_id: id.into(),
+        ..Default::default()
+    };
+    record(r, t, stored::SESSION_STARTED, ev.encode_to_vec()).await;
+}
+
+async fn tool(r: &Rig, t: &Address, command: &str, output: &str) {
+    let call = pb::thread::ToolCallEvent {
+        id: "c1".into(),
+        name: "Bash".into(),
+        input_json: serde_json::json!({ "command": command }).to_string(),
+        view: None,
+    };
+    record(r, t, stored::TOOL_CALL, call.encode_to_vec()).await;
+    let result = pb::thread::ToolResultEvent {
+        id: "c1".into(),
+        output: output.into(),
+        is_error: true,
+    };
+    record(r, t, stored::TOOL_RESULT, result.encode_to_vec()).await;
+}
+
+#[tokio::test]
+async fn a_swap_back_resumes_the_earlier_chat_and_hands_only_what_it_missed() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/22");
+    created_on(&mut r, &t, "launch").await;
+    turn(&mut r, &t, "one").await;
+    session_started(&r, &t, "s-launch").await;
+    exchange(&r, &t, "fix the parser", "done: the parser is fixed").await;
+    assert_eq!(swap(&mut r, &t, "turn", None).await, Ok(true));
+    turn(&mut r, &t, "now the tests").await;
+    session_started(&r, &t, "s-turn").await;
+    exchange(&r, &t, "add a test", "added one").await;
+    tool(
+        &r,
+        &t,
+        "cargo test",
+        "\nerror[E0425]: cannot find value\nmore",
+    )
+    .await;
+
+    assert_eq!(swap(&mut r, &t, "launch", None).await, Ok(true));
+    let s = state(&r, &t).await;
+    assert_eq!(s.session_id.as_deref(), Some("s-launch"));
+    assert_eq!(
+        s.earlier
+            .iter()
+            .map(|c| (c.backend.as_str(), c.session_id.as_str()))
+            .collect::<Vec<_>>(),
+        [("launch", "s-launch"), ("turn", "s-turn")]
+    );
+    turn(&mut r, &t, "go on").await;
+    assert_eq!(last_start(&r).resume.as_deref(), Some("s-launch"));
+    let sent = r.host.seen.inputs.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        sent.contains("You worked on this conversation earlier"),
+        "{sent}"
+    );
+    assert!(sent.contains("User: now the tests"), "{sent}");
+    assert!(sent.contains("User: add a test"), "{sent}");
+    assert!(sent.contains("Tool: Run cargo test"), "{sent}");
+    assert!(
+        sent.contains("Result: failed, error[E0425]: cannot find value\n"),
+        "{sent}"
+    );
+    assert!(
+        !sent.contains("fix the parser"),
+        "it saw that already: {sent}"
+    );
+    assert!(sent.ends_with("</h7-handoff>\n\ngo on"), "{sent}");
+    assert_eq!(
+        notices(&r, &t).await,
+        [
+            "This thread is on turn now. Your next message also sends the conversation so far \
+             to turn's provider.",
+            "This thread is on launch now. It goes on in its earlier chat, and your next \
+             message also sends what it missed since then to launch's provider.",
+        ]
+    );
+    // Settled again: the chat it went on in is its current one.
+    session_started(&r, &t, "s-launch").await;
+    let s = state(&r, &t).await;
+    assert!(!s.handoff);
+    assert_eq!(
+        s.earlier
+            .iter()
+            .map(|c| c.backend.as_str())
+            .collect::<Vec<_>>(),
+        ["turn"]
+    );
+}
+
+#[tokio::test]
+async fn a_swap_back_with_nothing_said_since_hands_nothing() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/23");
+    created_on(&mut r, &t, "launch").await;
+    turn(&mut r, &t, "one").await;
+    session_started(&r, &t, "s-launch").await;
+    assert_eq!(swap(&mut r, &t, "turn", None).await, Ok(true));
+    assert_eq!(swap(&mut r, &t, "launch", None).await, Ok(true));
+    turn(&mut r, &t, "two").await;
+    assert_eq!(last_start(&r).resume.as_deref(), Some("s-launch"));
+    assert_eq!(r.host.seen.inputs.lock().unwrap().last().unwrap(), "two");
+    assert_eq!(
+        notices(&r, &t).await.last().unwrap(),
+        "This thread is on launch now. It goes on in its earlier chat and missed nothing since."
+    );
 }
 
 #[tokio::test]
