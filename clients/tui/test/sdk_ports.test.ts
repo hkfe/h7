@@ -490,6 +490,16 @@ describe("log decoders", () => {
     expect(ev("approval_cancelled", th.ApprovalCancelledEventSchema, { requestId: "r1" })).toEqual([{ kind: "approval_cancelled", request_id: "r1" }])
   })
 
+  test("a tool call and an approval carry the server's view of the tool, its kind by name", () => {
+    const view = (kind: th.ToolKind, verb: string, target: string) => ({ kind, verb, target, summary: `${verb} ${target}` })
+    expect(ev("tool_call", th.ToolCallEventSchema, { id: "t1", name: "Grep", inputJson: '{"pattern":"x"}', view: view(th.ToolKind.LOOK, "Search", "'x' in src") })).toEqual([
+      { kind: "tool_call", id: "t1", name: "Grep", input: { pattern: "x" }, view: { kind: "look", verb: "Search", target: "'x' in src", summary: "Search 'x' in src" } },
+    ])
+    expect(ev("approval_needed", th.ApprovalNeededEventSchema, { requestId: "r1", tool: "Edit", inputJson: "{}", view: view(th.ToolKind.EDIT, "Edit", "foo.rs") })).toEqual([
+      { kind: "approval_needed", request_id: "r1", tool: "Edit", input: {}, view: { kind: "edit", verb: "Edit", target: "foo.rs", summary: "Edit foo.rs" } },
+    ])
+  })
+
   test("the account's usage limits: the windows reported, and the reset while limited", () => {
     expect(ev("limits", th.LimitsEventSchema, { session: 0.42, weekly: 0.18, limited: false })).toEqual([{ kind: "limits", session: 0.42, weekly: 0.18, limited: false }])
     expect(ev("limits", th.LimitsEventSchema, { session: 1, resetsAtMs: 1_800_000n, limited: true })).toEqual([{ kind: "limits", session: 1, resets_at_ms: 1_800_000, limited: true }])
