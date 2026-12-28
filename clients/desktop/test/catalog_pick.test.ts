@@ -9,6 +9,7 @@ import { FakeGateway } from "@h7/client/testing"
 
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
+import { hereOf, routeOf } from "../src/state/complete"
 import { CATALOG_FLOAT, pickList, pickModel } from "../src/state/models"
 import { waitFor } from "./helpers"
 import { noNative } from "./mock"
@@ -131,4 +132,33 @@ test("a model with no mode Option lists no modes", async () => {
   gw.set(`${T1}/selection/current`, "Selection", "model", "sonnet", T1)
   await waitFor(() => app.asks.catalogModes()?.choices.length === 0, "the move to sonnet")
   expect(app.asks.catalogModes()).toEqual({ current: undefined, choices: [] })
+})
+
+test("the answer to a choice in a list that was closed and opened again acts on nothing", async () => {
+  const { app } = await world()
+  const server = app.link as SdkServer
+  const answers: (() => void)[] = []
+  const select = server.select.bind(server)
+  server.select = (thread, pick) => new Promise<void>((resolve) => answers.push(() => void select(thread, pick).then(resolve)))
+  await pickModel(app)
+  const first = app.models.choose("claude/opus")
+  app.models.close()
+  await pickModel(app)
+  const second = app.models.choose("claude/sonnet")
+  // Opus's answer comes first: its efforts must not open over the list sonnet was chosen in.
+  answers[0]!()
+  await first
+  expect(shown(app)?.title).toBe("model")
+  answers[1]!()
+  await second
+  expect(app.models.float).toBeUndefined()
+})
+
+test("/model typed opens the model list, as the button does: the page's own command on the 0.6 link", async () => {
+  const { app } = await world()
+  const { commands } = await app.link.request({ type: "commands.list", cwd: "/work", session_id: T1 })
+  expect(commands.filter((c) => c.name === "model")).toEqual([{ name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true }])
+  const here = hereOf(app.link)
+  expect(routeOf("/model", commands, false, here)).toEqual({ kind: "run", name: "model", args: "" })
+  expect(routeOf("/model opus", commands, false, here)).toEqual({ kind: "refused", why: "/model takes nothing after it" })
 })

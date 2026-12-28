@@ -129,6 +129,8 @@ export class ModelPicker {
   private chosen = false
   /** Closed while a choice was on its way: the list that comes next is not wanted. */
   private unwanted = false
+  /** Counts the catalog's lists opened: a choice's answer acts only on the list it was made in. */
+  private opened = 0
 
   constructor(private readonly app: App) {
     app.session.watch.on(() => this.follow())
@@ -203,6 +205,7 @@ export class ModelPicker {
     this.thread = thread
     this.chosen = false
     this.unwanted = false
+    this.opened++
     const message: ViewMessage = {
       type: "view.mount",
       view: CATALOG_FLOAT,
@@ -250,13 +253,16 @@ export class ModelPicker {
     const { link } = this.app
     const thread = this.thread
     const catalog = link.catalog
+    // Another list opened meanwhile (closed, opened again, chosen in): this answer is not its.
+    const mine = this.opened
+    const still = () => this.opened === mine && this.chosen && this.float?.view === CATALOG_FLOAT
     try {
       if (!catalog || !link.select || thread === undefined) throw new Error("the server lists no models")
       if (title === "model") {
         const row = modelRows(catalog, thread).find((one) => one.id === id)
         if (!row) throw new Error("the list has changed")
         await link.select(thread, { provider: row.model.provider, model: row.model.id, options: {} })
-        if (!this.chosen || this.float?.view !== CATALOG_FLOAT) return
+        if (!still()) return
         const efforts = effortRows(row.model)
         if (efforts.length === 0) return this.close()
         // The thread's effort, if the model has it; else the model's default.
@@ -266,9 +272,9 @@ export class ModelPicker {
         return
       }
       await link.select(thread, { options: { [EFFORT]: id } })
-      if (this.chosen && this.float?.view === CATALOG_FLOAT) this.close()
+      if (still()) this.close()
     } catch (error) {
-      this.chosen = false
+      if (this.opened === mine) this.chosen = false
       this.app.tells.tell(`Could not set the ${title}: ${(error as Error).message}`, "warn")
     }
   }
