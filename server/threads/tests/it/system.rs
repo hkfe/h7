@@ -6,7 +6,7 @@
 //! backend host. Layer 1 runs on tokio's paused clock: `until` polls on
 //! virtual time, and nothing asserts how long a step took.
 
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

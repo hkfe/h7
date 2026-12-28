@@ -611,7 +611,7 @@ fn run_child(root: &Path, src: &Path, seed: u64, cut: Cut, blocks: Option<u64>) 
     };
     cmd.args([
         "--exact",
-        "child_short",
+        "crash_short_write::child_short",
         "--nocapture",
         "--test-threads=1",
         "--ignored",

@@ -618,7 +618,7 @@ fn run_once(strace: &str, iter: usize) -> Vec<String> {
         .arg(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "child_trace",
+            "crash_fsync_trace::child_trace",
             "--nocapture",
             "--test-threads=1",
             "--ignored",
