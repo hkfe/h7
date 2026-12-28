@@ -23,6 +23,12 @@ pub struct NotSecret {
     pub key: String,
 }
 
+/// Finds a secret setting's stored name (see [`SecretSettings::stored`]).
+pub type StoredFn = Arc<dyn Fn(&str) -> Result<Option<String>, NotSecret> + Send + Sync>;
+
+/// Whether a secret setting may go to a URL (see [`SecretSettings::allows`]).
+pub type AllowsFn = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
 /// What the host tells about a plugin's secret settings.
 #[derive(Clone)]
 pub struct SecretSettings {
@@ -30,10 +36,9 @@ pub struct SecretSettings {
     /// that one is set) when it is set; `None` while unset (and always for
     /// a plugin that gets no secrets). `Err` (a message) when `key` is not
     /// one of the plugin's secret settings.
-    #[allow(clippy::type_complexity)]
-    pub stored: Arc<dyn Fn(&str) -> Result<Option<String>, NotSecret> + Send + Sync>,
+    pub stored: StoredFn,
     /// Whether secret setting `key` may go to `url` (its `hosts`).
-    pub allows: Arc<dyn Fn(&str, &str) -> bool + Send + Sync>,
+    pub allows: AllowsFn,
 }
 
 /// A secret setting's handle. Holds no value: its setting's key, the name
