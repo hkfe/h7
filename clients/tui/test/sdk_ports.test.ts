@@ -246,11 +246,25 @@ describe("commands", () => {
   })
 })
 
+describe("stop", () => {
+  test("stop is commands.stop, with if_idle only when asked", async () => {
+    const { gw, ports } = await world()
+    const asked: boolean[] = []
+    gw.handle("commands", "stop", (a) => {
+      asked.push(fromBinary(cmd.StopRequestSchema, a).ifIdle)
+      return bin(cmd.StopReplySchema, {})
+    })
+    await ports.stop()
+    await ports.stop(true)
+    expect(asked).toEqual([false, true])
+  })
+})
+
 describe("ports with no 0.6 service", () => {
-  test("stop, queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    for (const p of [ports.stop(), ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
+    for (const p of [ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
       const e = await p.then(
         () => undefined,
         (x) => x,

@@ -430,28 +430,34 @@ impl<'a> Lints<'a> {
     }
 
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
-    /// A name the 0.5 vocabulary does not know may be a 0.6 schema
-    /// service (`Thread`, `Threads`, `Usage`): declared by its schema key.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
-        let known = services::by_name(name)
-            .map(|d| (d.key, d.name))
-            .or_else(|| crate::catalog::by_name(name).map(|d| (d.key, d.name)));
-        let declared = known.filter(|(key, _)| self.m.services.contains_key(*key));
-        let Some((key, name)) = declared else {
-            let message = match known {
-                Some((key, _)) => format!(
+        let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
+        // A 0.6 schema service the 0.5 vocabulary does not know (Notices,
+        // say): declared, it is used; its members are the generated
+        // tables', which this check does not know.
+        if declared.is_none()
+            && let Some(def) = crate::catalog::by_name(name)
+            && self.m.services.contains_key(def.key)
+        {
+            self.used.insert(def.key);
+            return;
+        }
+        let Some(def) = declared else {
+            let message = match services::by_name(name) {
+                Some(d) => format!(
                     "h7:GetService({name:?}) asks for a service plugin.toml does not declare; \
-                     add {key} to [services]"
+                     add {} to [services]",
+                    d.key
                 ),
                 None => format!("h7:GetService({name:?}): there is no service {name:?}"),
             };
             self.at(f, i, "service_undeclared", message);
             return;
         };
-        self.used.insert(key);
-        f.closes.insert(end, Bound::Service(name));
+        self.used.insert(def.key);
+        f.closes.insert(end, Bound::Service(def.name));
         if let Some(local) = f.assigned(i) {
-            f.names.insert(local, Bound::Service(name));
+            f.names.insert(local, Bound::Service(def.name));
         }
     }
 
