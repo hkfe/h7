@@ -184,12 +184,15 @@ export class App {
   /**
    * Puts the window on a new thread, for the smoke run only: opening the
    * app must not make chats. The status plugin draws only in a window on a
-   * thread whose model is known, so this sets one. The server keeps no
+   * thread whose model is known, so this sets one: on H7 0.6 with
+   * `catalog.select`, the thread's provider kept. The server keeps no
    * thread nobody wrote in: this one ends with the window.
    */
   async openForSmoke() {
-    const { session } = await this.link.request({ type: "session.open", cwd: SMOKE_FOLDER })
-    await this.link.request({ type: "session.set_model", session_id: session.session_id, model: SMOKE_MODEL })
+    const { link } = this
+    const { session } = await link.request({ type: "session.open", cwd: SMOKE_FOLDER })
+    if (link.select) await link.select(session.session_id, { model: SMOKE_MODEL, options: {} })
+    else await link.request({ type: "session.set_model", session_id: session.session_id, model: SMOKE_MODEL })
     // Shown as the user would see it: the page is checked too, not only the link.
     // Only a thread in the list opens, and the list may come after the reply.
     await this.list()

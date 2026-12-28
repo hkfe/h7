@@ -46,6 +46,9 @@ const TYPING_MS = 2_000
  */
 export const ANSWER_AFTER_BACK_MS = 15_000
 
+/** `/model`: no server command, the page's; typed, it opens the model list as the button does. */
+const MODEL_COMMAND: Command = { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true }
+
 /**
  * Requests that only inform the server: nothing in 0.6.0 needs them yet.
  * 0.6.0 has no plugin views (the parity design draws the catalog
@@ -89,8 +92,8 @@ function sourceOf(source: string): Source {
 
 export class SdkServer implements ServerLink {
   readonly caps: string[] = [...CAPS]
-  /** The core shows no system dialog on this link yet: an answer is sent as it is. */
-  readonly dialogs = false
+  /** The core asks in a system dialog before what lasts (src-tauri/src/wire/lasting.rs), as on 0.5. */
+  readonly dialogs = true
   /** This window's id: views mount in window 0. */
   readonly conn = 0
   /** ProtoWire's version: the app shows it with the server's. */
@@ -178,6 +181,11 @@ export class SdkServer implements ServerLink {
         for (const fn of this.goneFns) fn(e)
       }),
     )
+  }
+
+  /** The catalog changed: a list or a thread's selection. */
+  onCatalog(handler: () => void): void {
+    this.stops.push(this.catalogTree.replica.changed.connect(() => handler()))
   }
 
   /** catalog.select: a pick from the catalog's lists for `thread`. */
@@ -347,13 +355,16 @@ export class SdkServer implements ServerLink {
       const had = winner.get(c.name)
       if (!had || (c.source === "builtin" && had.source !== "builtin")) winner.set(c.name, c)
     }
-    return listed.map((c) => ({
+    const out: Command[] = listed.map((c) => ({
       name: c.name,
       description: c.description,
       source: sourceOf(c.source),
       ...(c.argsHint ? { detail: c.argsHint } : {}),
       runs: winner.get(c.name) === c,
     }))
+    // The page's own: it opens the catalog's model list, as the button does (src/state/sends.ts).
+    if (!winner.has(MODEL_COMMAND.name)) out.push({ ...MODEL_COMMAND })
+    return out
   }
 
   /** What a thread's node does not say: its folder (asked for once when not known) and its mode. */

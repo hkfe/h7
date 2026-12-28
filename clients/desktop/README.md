@@ -397,17 +397,33 @@ handshake passes. After it only these pass, on the link's own node:
 
 | To | Calls |
 | --- | --- |
-| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (never a lasting answer: an `always:` rule or a plugin's install) and `presence` |
+| `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence` |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
 | `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select`, never with the mode without approvals |
-| a thread | `send`, `steer`, `approve` (never `always:`), `answer_question`, `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
+| a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
 
 Anything else is answered `h7/denied`, as the server would. An envelope
-larger than 16 MiB ends the link. The finer
-rules of the table above (an ask open for a second, the system's dialog
-before what outlives the moment) are not on the 0.6 link yet.
+larger than 16 MiB ends the link.
+
+An answer counts only to what the server put up on this link: an ask in the
+log of a thread the window follows (`thread.approval_needed`,
+`thread.question`), or a `Prompt` node of its tree. The core reads both on
+their way to the page (`src-tauri/src/wire/asks.rs`), and takes no answer
+in the first second, as on 0.5; an ask behind another comes up when that one
+goes.
+
+What outlives the moment waits for the user's yes in a system dialog, which
+the page cannot draw or press (`src-tauri/src/wire/lasting.rs`), as on 0.5:
+an `always:folder` or `always:global` answer to a prompt (`always:session`
+keeps the rule for the thread only, and passes), a folder trusted, a
+plugin's install, an approval with an edited input, a mode that asks less
+(`acceptEdits`, `auto`), and the first words to a thread whose log says it
+runs without approvals (asked once, until its mode changes or the app
+closes). The core acks the call at once and holds it; after a yes it is
+checked again and goes on, after a no the page hears why. The dialogs are
+the 0.5 links' own: one at a time, and fewer after each no.
 
 ## Install
 

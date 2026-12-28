@@ -72,12 +72,14 @@ export interface ServerLink {
   onBack(handler: () => void): void
   onGone(handler: (error: Error) => void): void
   close(): void
-  /** False when the core shows no system dialog before a lasting answer on this link (H7 0.6, for now); the 0.5 link does. */
+  /** False when the core shows no system dialog before a lasting answer on this link; both the 0.5 and the 0.6 link do. */
   readonly dialogs?: boolean
   /** H7 0.6: the server's lists (models and their options, commands, settings) and each thread's selection. */
   readonly catalog?: Catalog
   /** H7 0.6: a thread's provider, model or model options picked (`catalog.select`). */
   select?(thread: string, pick: CatalogPick): Promise<void>
+  /** H7 0.6: the catalog changed. */
+  onCatalog?(handler: () => void): void
 }
 
 /** An error no retry fixes: another version of the server answers. */
