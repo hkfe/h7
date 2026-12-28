@@ -430,24 +430,28 @@ impl<'a> Lints<'a> {
     }
 
     /// `h7:GetService(name)` at `i`, its call ending at `end`.
+    /// A name the 0.5 vocabulary does not know may be a 0.6 schema
+    /// service (`Thread`, `Threads`, `Usage`): declared by its schema key.
     fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
-        let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
-        let Some(def) = declared else {
-            let message = match services::by_name(name) {
-                Some(d) => format!(
+        let known = services::by_name(name)
+            .map(|d| (d.key, d.name))
+            .or_else(|| crate::catalog::by_name(name).map(|d| (d.key, d.name)));
+        let declared = known.filter(|(key, _)| self.m.services.contains_key(*key));
+        let Some((key, name)) = declared else {
+            let message = match known {
+                Some((key, _)) => format!(
                     "h7:GetService({name:?}) asks for a service plugin.toml does not declare; \
-                     add {} to [services]",
-                    d.key
+                     add {key} to [services]"
                 ),
                 None => format!("h7:GetService({name:?}): there is no service {name:?}"),
             };
             self.at(f, i, "service_undeclared", message);
             return;
         };
-        self.used.insert(def.key);
-        f.closes.insert(end, Bound::Service(def.name));
+        self.used.insert(key);
+        f.closes.insert(end, Bound::Service(name));
         if let Some(local) = f.assigned(i) {
-            f.names.insert(local, Bound::Service(def.name));
+            f.names.insert(local, Bound::Service(name));
         }
     }
 
@@ -534,6 +538,11 @@ impl<'a> Lints<'a> {
         }
         // `Notify:Send` on a handle the lints cannot follow.
         if method == "Send" && self.m.services.contains_key("notify") {
+            return;
+        }
+        // `Thread:At(thread):SetModel(..)`: a 0.6 thread call, which the
+        // Warden checks against the `thread` service's tools (G4).
+        if *key == "sessions" && self.m.services.contains_key("thread") {
             return;
         }
         let bypass = f.first_literal(i + 2, &[")", ","]) == Some(BYPASS_MODE);
