@@ -29,12 +29,14 @@ use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::keys::Keys;
+use h7_plugins_host::ui::UiSink;
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::registry;
 use h7_services_api::rt::{self as srt, ServiceError};
 use h7_services_host::subscribe::{SUBSCRIBE, Subscriptions};
 use h7_services_host::{HostClassify, admit_call, admit_subscribe, now_ms};
+use h7_statetree::Value as Sv;
 use h7_warden::{
     Action, AuditEntry, AuditSink, Classify, Decision, MemoryBudgets, StaticWorkspaces, Warden,
     WardenConfig, WardenGate,
@@ -235,6 +237,24 @@ impl AuditSink for RefusalAudit {
                 code: code.to_string(),
             });
         }
+    }
+}
+
+/// The plugin's UI mounts and accents (spec 9.6), as the state tree's
+/// ephemeral nodes would hold them.
+#[derive(Default)]
+struct TreeUi(Mutex<BTreeMap<(Address, String), Sv>>);
+
+impl UiSink for TreeUi {
+    fn set(&self, addr: &Address, props: Vec<(&'static str, Sv)>) {
+        let mut nodes = lock(&self.0);
+        for (prop, value) in props {
+            nodes.insert((addr.clone(), prop.to_string()), value);
+        }
+    }
+
+    fn remove(&self, addr: &Address) {
+        lock(&self.0).retain(|(a, _), _| a != addr);
     }
 }
 
@@ -491,6 +511,7 @@ pub(crate) struct Parts {
     activity: Arc<AtomicU64>,
     refused: Arc<Mutex<Vec<Refused>>>,
     notices: Arc<NoticeLog>,
+    ui: Arc<TreeUi>,
     _clock: ClockGuard,
     _home: tempfile::TempDir,
 }
@@ -636,6 +657,7 @@ impl Node {
         std::fs::create_dir_all(home.path().join("plugins")).map_err(NodeError::Home)?;
         std::fs::create_dir_all(&registry).map_err(NodeError::Home)?;
         let version = env!("CARGO_PKG_VERSION");
+        let ui = Arc::new(TreeUi::default());
         let cfg = PluginHostConfig {
             home: home.path().to_path_buf(),
             dev: vec![dir],
@@ -662,6 +684,7 @@ impl Node {
             subs: Arc::clone(&subs),
             policy: RestartPolicy::plugin(),
             grant_lifetime: GRANT_LIFETIME,
+            ui: ui.clone(),
         };
         let host = PluginHost::start(&kernel, cfg).await?;
         let grant = all_tools(&key, "you", GRANT_LIFETIME)?;
@@ -679,6 +702,7 @@ impl Node {
             activity,
             refused,
             notices,
+            ui,
             _clock: guard,
             _home: home,
         })
@@ -761,6 +785,14 @@ impl Parts {
                 srt::stream_close(Some(e)).encode_to_vec(),
             ),
         }
+    }
+
+    /// The plugin's UI nodes, as the state tree would hold them.
+    pub(crate) fn ui_nodes(&self) -> Vec<((Address, String), Sv)> {
+        lock(&self.ui.0)
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     /// The plugin's own log, oldest first.

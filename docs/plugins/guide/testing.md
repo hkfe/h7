@@ -69,7 +69,7 @@ end)
 | `h:Now()` | the clock, in Unix ms |
 | `h:Calls(service?)` | every call the fake services received, oldest first: `{ Service, Method, From, Args }` |
 | `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Code }` |
-| `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (`"panel/usage"`), as clients see them. `nil` when the node does not exist |
+| `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (`"panel/usage"`, a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
 | `h:Panel(id)` | a panel (spec 9.6): `{ Title, Elements }`, or `nil` |
 | `h:Status()` | your plugin as `/plugins` lists it: `Status` (`running`, `waiting`, `stopped`...), `Origin`, `Restarts`, `Code`, `Message` |
 | `h:Log()` | your plugin's log lines, such as `"warn: ..."` |

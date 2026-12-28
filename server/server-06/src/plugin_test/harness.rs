@@ -356,6 +356,8 @@ fn derive(parts: &Parts) -> Tree {
             }
         }
     }
+    // Mounts and accents are ephemeral nodes, written past the log.
+    tree.0.extend(parts.ui_nodes());
     tree
 }
 

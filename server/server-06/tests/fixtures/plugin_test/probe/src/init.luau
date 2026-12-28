@@ -24,6 +24,10 @@ Input:Command("panel", function()
 	})
 end)
 
+Input:Command("words", function()
+	UI:Words("busy", { Label = "Busy", Words = { "probing", "poking" } })
+end)
+
 Input:Command("usage", function(inv)
 	Tasks:Spawn(function()
 		local rows, e = Usage:Days(inv.Args):Await()

@@ -30,6 +30,7 @@ fn every_harness_feature_works_on_a_real_plugin() {
             "probe > commands > runs a command and reads the result through an export",
             "probe > commands > shows the plugin running",
             "probe > panels > shows the panel the plugin sets",
+            "probe > accents > shows the accent the plugin offers",
             "probe > services > answers a call with the stub and records it",
             "probe > services > fails a call the stub fails",
             "probe > services > fails a call nothing stubs",
