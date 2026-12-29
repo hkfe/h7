@@ -69,7 +69,7 @@ MODES = {
     "acceptEdits",
     "bypassPermissions",
     "dontAsk",
-    # Codex approval policies and sandbox modes (server/h7-codex driver),
+    # Codex approval policies and sandbox modes (server/backends/codex),
     # in both spellings. `never` is left out: it is too common a word.
     "on-request",
     "on-failure",

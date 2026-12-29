@@ -29,10 +29,11 @@ Rust.
 1. **Claude CLI output.** Everything `claude` prints (stream JSON, tool
    calls, tool inputs, text) is shaped by the model and by whatever the
    model read: web pages, repository files, tool output. Treat it as
-   attacker-controlled. Parsers: `server/h7-claude` (`parse.rs`, `json.rs`,
-   `wire.rs`). The same goes for Claude Code's chat files that
-   `server/h7-history` reads, and for the experimental Codex and ACP drivers
-   (`server/h7-codex`, `server/h7-acp`).
+   attacker-controlled. Parsers: `server/backends/claude` (`parse.rs`,
+   `wire.rs`) and `server/backends/contract` (`lenient.rs`). The same goes
+   for Claude Code's chat files that `server/backends/claude/src/history`
+   reads, and for the experimental Codex and ACP backends
+   (`server/backends/codex`, `server/backends/acp`).
 2. **Plugin code.** A plugin is untrusted code inside the sandbox
    (`server/h7-lua`). It has no file, process or network access of its own:
    no `load`, `loadstring`, `getfenv`, `setfenv` or standard `require`, and a
@@ -50,7 +51,7 @@ Rust.
    (`server/h7-server/src/listener.rs`), or read or plant files in the H7
    home, lock files or the lock directory, to drive Claude as this user.
 5. **The network, through `h7.http`** (`server/h7-server/src/net.rs`,
-   `server/h7-lua/src/http.rs`, `server/h7-manifest/src/hosts.rs`). Requests
+   `server/h7-lua/src/http.rs`, `server/plugins/host/src/manifest/hosts.rs`). Requests
    go only to hosts the plugin declared and the user approved, checked on
    every redirect. Bare and wildcard hosts never reach loopback, private,
    link-local or metadata addresses: names are resolved once and the
@@ -106,13 +107,13 @@ Rust.
 
 Most: `server/h7-core` (gate, rules, run, config, home), `server/h7-lua`
 (sandbox, consent, budgets, http, secrets, scrub), `server/h7-server`
-(listener, net, plugins, requests, conn), `server/h7-claude` (parsing
-Claude's output and launching it), `server/h7-manifest` (plugin manifests and
+(listener, net, plugins, requests, conn), `server/backends/claude` (parsing
+Claude's output and launching it), `server/plugins/host` (plugin manifests and
 hosts), `packaging/h7pkg`, `packaging/h7up`, `install.py`, `.github/workflows`.
 
-Less: `server/h7-history`, `server/notify`,
-`server/discord`, the experimental backends (`h7-codex`, `h7-acp`,
-`h7-backend`), `clients/tui` (it renders what the server sends; terminal
+Less: `server/notify`,
+`server/discord`, the experimental backends (`server/backends/codex`,
+`server/backends/acp`), `clients/tui` (it renders what the server sends; terminal
 escape injection from model text into the TUI is in scope).
 
 Out of scope as targets: `devtools/` (test tools: fake-claude, h7-qa,

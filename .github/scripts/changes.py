@@ -108,13 +108,14 @@ RUST_INPUTS = [
     "server/*",
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
+    "devtools/manifest/*",
     # Cross-crate test crates. The e2e tests themselves are release layer
     # (RELEASE_LAYER below), never in the PR gate.
     "tests/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
     "devtools/fuzz/regressions/*",
-    # h7-claude's reads test checks the parser against it.
+    # h7-backend-claude's reads test checks the parser against it.
     "devtools/drift/reads.toml",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
@@ -131,8 +132,8 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # h7-manifest's tests read packaging/h7pkg (scaffold.py) and qa/fixtures,
-    # and h7-protocol checks the desktop's
+    # The plugin host's manifest tests read qa/fixtures (and scaffold.py's
+    # reserved names follow the host's), and h7-protocol checks the desktop's
     # generated protocol.ts. Plugins are not here: their gates
     # are `plugins`, and plan() adds the ones Rust tests read.
     "rust": RUST_INPUTS
@@ -219,7 +220,7 @@ GROUPS = {
         "devtools/registry/*",
         ".github/CODEOWNERS",
         # registry.py reads the schema-1 permissions from it.
-        "server/h7-manifest/src/services.rs",
+        "server/plugins/host/src/manifest/services.rs",
         ".github/workflows/dispatch-bot.yml",
         # The nightly branch builds (.github/scripts/tests/test_nightly_branch.py reads them).
         ".github/workflows/nightly.yml",
@@ -251,15 +252,17 @@ GROUPS = {
         # tools/devbox/, above.
         "infra/devbox/bench/*",
     ],
-    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
+    # registry.py checks schema-2 manifests with h7-manifest (devtools/manifest, over the
+    # plugin host's manifest code) and reads the plugin API version;
     # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
     "index": [
         "plugins/*", "plugin-registry/*", "devtools/scripts/registry.py", "devtools/registry/*", "packaging/h7pkg/*",
-        "server/h7-manifest/*",
+        "devtools/manifest/*", "server/plugins/host/src/manifest/*",
     ],
     # The manifest checker's generated type fixtures, checked by luau-lsp.
     "luau": [
-        "server/h7-manifest/*", "devtools/plugins/plugin-toolchain.toml",
+        "server/plugins/host/src/manifest/*", "server/plugins/host/tests/manifest/*",
+        "devtools/plugins/plugin-toolchain.toml",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves (they then check their fixture plugin).

@@ -90,7 +90,7 @@ OPTIONAL = {"schema", "permissions", "run", "default"}
 
 def schema_1_permissions(text: str) -> set[str]:
     """What a schema-1 plugin may ask the user for: the keys of ``SERVICES``
-    in server/h7-manifest/src/services.rs, less those declared with hosts,
+    in server/plugins/host/src/manifest/services.rs, less those declared with hosts,
     which need a schema-2 plugin.toml. Raises ValueError when the table is
     not where it was or has an entry this cannot read: the parse must not
     quietly drop a key. ``registry_problems`` checks the result against the
@@ -134,7 +134,7 @@ def registry_problems(tool: Path | None) -> list[str]:
 
 # What a plugin may ask the user for; H7 reads them from its .luau files'
 # `--! permissions: model` lines, so the two must agree.
-PERMISSIONS = schema_1_permissions((ROOT / "server/h7-manifest/src/services.rs").read_text(encoding="utf-8"))
+PERMISSIONS = schema_1_permissions((ROOT / "server/plugins/host/src/manifest/services.rs").read_text(encoding="utf-8"))
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
 PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 # What separates the names on a `--!` line: commas and ASCII whitespace,

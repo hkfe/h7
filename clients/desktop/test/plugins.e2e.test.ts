@@ -20,7 +20,7 @@ import { socketTransport } from "./socket"
 const SERVER = process.env.H7_SERVER
 const exe = process.platform === "win32" ? ".exe" : ""
 
-const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures")
+const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures")
 
 /** Waits longer than the unit tests do: a real process answers. */
 async function until(done: () => boolean, what: string) {

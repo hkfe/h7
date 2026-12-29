@@ -218,10 +218,10 @@ class ExtraTest(unittest.TestCase):
                 ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
             ),
             ("clients/desktop/src/protocol.ts", ["h7-protocol"]),
-            ("plugins/motion/init.luau", ["h7-manifest"]),
-            ("packaging/h7pkg/core.py", ["h7-manifest"]),
-            ("qa/fixtures/semver.json", ["h7-manifest"]),
-            ("qa/fixtures/session.jsonl", ["h7-manifest"]),
+            ("plugins/motion/init.luau", ["h7-plugins-host"]),
+            ("packaging/h7pkg/core.py", []),
+            ("qa/fixtures/semver.json", ["h7-plugins-host"]),
+            ("qa/fixtures/session.jsonl", ["h7-plugins-host"]),
             ("devtools/drift/reads.toml", ["h7-backend-claude"]),
             ("server/services/schema/thread.toml", ["h7-lints", "h7-services-gen"]),
             ("sdk/ts/src/gen/index.ts", ["h7-services-gen"]),
@@ -231,8 +231,6 @@ class ExtraTest(unittest.TestCase):
             ("server/server-06/src/main.rs", ["h7-lints"]),
             ("sdk/ts/src/address.ts", []),
             ("clients/tui/src/main.tsx", []),
-            # h7-lints scans the 0.6 folders only, not the 0.5 crates.
-            ("server/h7-claude/src/lib.rs", []),
         ]:
             self.assertEqual(affected.affected(LEAVES, [path]), expected, path)
 

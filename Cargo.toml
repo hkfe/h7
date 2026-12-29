@@ -2,8 +2,6 @@
 # Every crate, by name: devtools/ and clients/ hold non-crate folders too.
 members = [
     "protocol/rust", "protocol/client",
-    "server/h7-acp", "server/h7-backend", "server/h7-claude", "server/h7-codex",
-    "server/h7-history", "server/h7-manifest",
     "server/discord", "server/notify",
     "server/backends/acp",
     "server/backends/api",
@@ -55,7 +53,7 @@ members = [
     "server/threads",
     "server/trace",
     "server/warden",
-    "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-snap",
+    "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-snap", "devtools/manifest",
     "tests/e2e-06",
 ]
 exclude = ["clients/desktop/src-tauri", "devtools/bench", "devtools/fuzz"]

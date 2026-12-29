@@ -61,8 +61,8 @@ while IFS= read -r path; do
         clients/*) add area:clients ;;
         protocol/*) add area:protocol ;;
         plugins/*) add area:plugins ;;
-        server/h7-claude/* | server/backends/claude/*) add area:backend-claude ;;
-        server/h7-codex/* | server/backends/codex/*) add area:backend-codex ;;
+        server/backends/claude/*) add area:backend-claude ;;
+        server/backends/codex/*) add area:backend-codex ;;
         server/server-06/*) add area:server ;;
         devtools/*) add area:devtools ;;
         packaging/* | HomebrewFormula/*) add area:install ;;

@@ -28,7 +28,7 @@ import { AskGate } from "./mock_gate"
 import { socketTransport } from "./socket"
 
 const SERVER = process.env.H7_SERVER
-const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures")
+const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures")
 /** The chat id resume.jsonl reports. */
 const CHAT = "00000000-0000-0000-0000-000000000000"
 const exe = process.platform === "win32" ? ".exe" : ""

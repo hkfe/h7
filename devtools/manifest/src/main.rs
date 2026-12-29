@@ -5,13 +5,14 @@
 //!     h7-manifest index-entry <dir>     the registry index's entry for it
 //!     h7-manifest services              the keys a schema-1 plugin may declare, one a line
 //!
-//! The registry script (`devtools/scripts/registry.py`) runs it; `h7 plugin check`
-//! runs the same check (`check_dir`) through `h7-server plugin-check`.
+//! The registry script (`devtools/scripts/registry.py`) runs it. It is the
+//! 0.6 plugin host's manifest code (`h7_plugins_host::manifest`), the same
+//! check `h7 plugin check` runs.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use h7_manifest::{Level, check_dir, index_entry, parse_dir, to_json};
+use h7_plugins_host::manifest::{self, Level, check_dir, index_entry, parse_dir, to_json};
 
 const USAGE: &str = "usage: h7-manifest check <dir>... | json <dir> | index-entry <dir> | services";
 
@@ -19,7 +20,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
         Some((cmd, [])) if cmd == "services" => {
-            for key in h7_manifest::services::schema_1_keys() {
+            for key in manifest::services::schema_1_keys() {
                 println!("{key}");
             }
             ExitCode::SUCCESS
