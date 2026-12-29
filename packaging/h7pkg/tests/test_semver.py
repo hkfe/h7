@@ -1,4 +1,4 @@
-"""h7pkg.semver against the shared cases in qa/fixtures/semver.json, which
+"""h7pkg.semver against the shared cases in devtools/qa/fixtures/semver.json, which
 h7-manifest (the Rust semver crate) checks too. Runs on Python 3.9."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from pathlib import Path
 from h7pkg.semver import Req, SemverError, Version
 
 REPO = Path(__file__).resolve().parents[3]
-CASES = json.loads((REPO / "qa" / "fixtures" / "semver.json").read_text(encoding="utf-8"))
+CASES = json.loads((REPO / "devtools" / "qa" / "fixtures" / "semver.json").read_text(encoding="utf-8"))
 
 
 class SharedCases(unittest.TestCase):

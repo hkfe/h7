@@ -118,7 +118,7 @@ Less: `server/notify`,
 escape injection from model text into the TUI is in scope).
 
 Out of scope as targets: `devtools/` (test tools: fake-claude, h7-qa,
-h7-snap, fuzz), `site/`, `docs/`, `qa/`, test fixtures.
+h7-snap, fuzz), `site/`, `docs/`, test fixtures.
 
 ## How to exercise it
 

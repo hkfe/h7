@@ -19,7 +19,7 @@
 //!   its dependencies' exports) under `<home>/types/plugins/<name>/`.
 //!
 //! The rules are in `docs/plugins/manifest.md` and
-//! `docs/plugins/contract.md`; the shared cases in `qa/fixtures/manifest/`.
+//! `docs/plugins/contract.md`; the shared cases in `devtools/qa/fixtures/manifest/`.
 
 mod check;
 mod doc;

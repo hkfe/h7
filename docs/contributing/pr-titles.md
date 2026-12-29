@@ -68,7 +68,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `sdk/ts` | `sdk/ts` |
 | `protocol/<sub>` | `clients/desktop/protocol/rust`, `clients/desktop/protocol/client` (the 0.5 protocol) |
 | `plugins/<name>` | one bundled or example plugin under `plugins/` |
-| `parity` | client parity: ledger, checks, lint, `qa/parity` |
+| `parity` | client parity: ledger, checks, lint, `devtools/qa/parity` |
 | `tests/e2e` | end-to-end test crate and harness |
 | `tests/support` | the dev-only test support crate |
 | `tests/fuzz` | `devtools/fuzz`, `devtools/h7-fuzz-targets` |
@@ -76,7 +76,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `tests/bench` | criterion benches, `devtools/bench/` |
 | `tests/rules` | the test rules and their checks |
 | `tests/coverage` | coverage scripts and reports |
-| `qa` | `qa/` |
+| `qa` | `devtools/qa/` |
 | `devtools/<sub>` | other tools under `devtools/` |
 | `infra/devbox` | `infra/devbox`, `tools/devbox` |
 | `packaging/<sub>` | `packaging/h7up`, `packaging/h7pkg`, `packaging/install` and the other folders under `packaging/` |

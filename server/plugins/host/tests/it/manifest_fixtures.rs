@@ -1,4 +1,4 @@
-//! The shared cases in `qa/fixtures/`: every manifest case
+//! The shared cases in `devtools/qa/fixtures/`: every manifest case
 //! (`manifest/<case>.toml` or the folder `manifest/<case>/`, with
 //! `<case>.expected.json`), and the semver cases the Python installer
 //! checks too.
@@ -12,8 +12,8 @@ use serde_json::Value as J;
 fn repo() -> PathBuf {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     here.ancestors()
-        .find(|p| p.join("qa").join("fixtures").is_dir())
-        .expect("the repo root, with qa/fixtures")
+        .find(|p| p.join("devtools").join("qa").join("fixtures").is_dir())
+        .expect("the repo root, with devtools/qa/fixtures")
         .to_path_buf()
 }
 
@@ -23,7 +23,11 @@ fn lookup<'a>(json: &'a J, dotted: &str) -> Option<&'a J> {
 
 #[test]
 fn manifest_cases() {
-    let dir = repo().join("qa").join("fixtures").join("manifest");
+    let dir = repo()
+        .join("devtools")
+        .join("qa")
+        .join("fixtures")
+        .join("manifest");
     let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -127,7 +131,11 @@ fn problems_name_their_line_and_column() {
 
 #[test]
 fn semver_cases_match_the_python_installer() {
-    let path = repo().join("qa").join("fixtures").join("semver.json");
+    let path = repo()
+        .join("devtools")
+        .join("qa")
+        .join("fixtures")
+        .join("semver.json");
     let cases: J = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let text = |v: &J| v.as_str().unwrap().to_string();
     for m in cases["matches"].as_array().unwrap() {
@@ -209,7 +217,11 @@ fn every_registry_plugin_reads_and_its_defaults_check() {
 /// ones that are not program names, which it warns about).
 #[test]
 fn header_words_match_the_registry_script() {
-    let path = repo().join("qa").join("fixtures").join("header-words.json");
+    let path = repo()
+        .join("devtools")
+        .join("qa")
+        .join("fixtures")
+        .join("header-words.json");
     let cases: J = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for case in cases["cases"].as_array().unwrap() {
         let rest = case[0].as_str().unwrap();

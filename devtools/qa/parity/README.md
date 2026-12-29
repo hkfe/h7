@@ -120,8 +120,8 @@ new CI run), and the `parity` check waits for it.
 Locally:
 
 ```sh
-python qa/parity/coverage.py check
-python qa/parity/coverage.py report
+python devtools/qa/parity/coverage.py check
+python devtools/qa/parity/coverage.py report
 python -m unittest tools.test_parity
 ```
 
@@ -146,6 +146,6 @@ both shells (shown for `v2`; put your base in all three places):
 git fetch origin
 git merge origin/v2
 git diff --raw --no-abbrev -z -M --diff-filter=DRTM --output diff.bin origin/v2 HEAD
-python -c "import subprocess; open('base-ledger.toml', 'wb').write(subprocess.run(['git', 'show', 'origin/v2:qa/parity/ledger.toml'], capture_output=True).stdout)"
-python qa/parity/coverage.py pr --body body.md --diff diff.bin --base-ledger base-ledger.toml --pr 123
+python -c "import subprocess; open('base-ledger.toml', 'wb').write(subprocess.run(['git', 'show', 'origin/v2:devtools/qa/parity/ledger.toml'], capture_output=True).stdout)"
+python devtools/qa/parity/coverage.py pr --body body.md --diff diff.bin --base-ledger base-ledger.toml --pr 123
 ```

@@ -98,14 +98,15 @@ fn a_plugin_kept_in_its_own_repo_packs_to_the_same_hash() {
     );
 }
 
-/// qa/fixtures/signed-index/packed holds what this packer makes of the
+/// devtools/qa/fixtures/signed-index/packed holds what this packer makes of the
 /// fixture's plugins/ folders, so `devtools/plugins/sign_plugin.py` is tested on
 /// real builds, and the 0.6 packer makes the 0.5 packer's bytes.
 /// `H7_REGEN_SIGNED_INDEX=1` rewrites them; then run
 /// `python devtools/plugins/tests/test_sign_plugin.py regen`.
 #[test]
 fn the_signed_index_fixture_holds_this_packers_builds() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/signed-index");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/qa/fixtures/signed-index");
     let regen = std::env::var_os("H7_REGEN_SIGNED_INDEX").is_some();
     let plugins = entries(&fixture.join("plugins")).unwrap();
     assert_eq!(plugins.len(), 3);

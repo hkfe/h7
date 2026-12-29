@@ -8,7 +8,7 @@ devtools/fuzz/regressions/** -text
 # Snapshot grids are compared byte for byte.
 *.snap text eol=lf
 # Golden captures are compared line by line.
-qa/golden/v1/** text eol=lf
+clients/desktop/test/fixtures/golden/v1/** text eol=lf
 # Plugin test snapshots (h7 plugin test --update writes LF).
 **/tests/snapshots/*.txt text eol=lf
 # The plugin toolchain configs: plugins' copies must match them byte for byte.
@@ -18,7 +18,7 @@ devtools/plugins/plugin-toolchain/** text eol=lf
 # fails a CRLF Luau file.
 *.luau text eol=lf
 # Signed bytes: the signatures cover them byte for byte.
-qa/fixtures/signed-index/** -text
+devtools/qa/fixtures/signed-index/** -text
 # Generator fixtures and the format's JSON Schema are compared byte for byte.
 server/services/gen/tests/** text eol=lf
 server/services/schema/schema.json text eol=lf
