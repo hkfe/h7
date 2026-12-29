@@ -190,6 +190,8 @@ GROUPS = {
     "python": [
         "install.py",
         "tools/*",
+        # The plugin authoring tools: signing, key setup, the toolchain pins.
+        "devtools/plugins/*",
         # .github/scripts/tests/test_release.py checks the release bumps every H7 crate in it.
         "clients/desktop/src-tauri/Cargo.lock",
         # The snapshot comment's checks (snap-comment.yml runs them).
@@ -296,7 +298,7 @@ GROUPS = {
     # The plugin API v2 type bundle (apis/) and the manifest checker's
     # generated type fixtures, checked by luau-lsp.
     "luau": [
-        "apis/*", ".github/scripts/apis_bundle.py", "server/h7-manifest/*", "tools/plugin-toolchain.toml",
+        "apis/*", ".github/scripts/apis_bundle.py", "server/h7-manifest/*", "devtools/plugins/plugin-toolchain.toml",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves (they then check their fixture plugin).

@@ -78,7 +78,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `qa` | `qa/`, `devtools/h7-qa` |
 | `devtools/<sub>` | other tools under `devtools/` |
 | `infra/devbox` | `infra/devbox`, `tools/devbox` |
-| `tools/<sub>` | `tools/h7up`, `tools/h7pkg`, `tools/plugin-toolchain` |
+| `tools/<sub>` | `tools/h7up`, `tools/h7pkg` |
 | `packaging` | `packaging/`, `HomebrewFormula/` |
 | `ci` | `.github/`, `scripts/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |
 | `docs` | `docs/`, `README.md`, `CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |

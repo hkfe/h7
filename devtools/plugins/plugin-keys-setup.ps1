@@ -27,13 +27,13 @@
   opens the pull request that adds them to plugins/signatures.toml.
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools\plugin-keys-setup.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File devtools\plugins\plugin-keys-setup.ps1
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools\plugin-keys-setup.ps1 -DryRun -KeyDir $env:TEMP\h7-keys-test
+  powershell -NoProfile -ExecutionPolicy Bypass -File devtools\plugins\plugin-keys-setup.ps1 -DryRun -KeyDir $env:TEMP\h7-keys-test
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools\plugin-keys-setup.ps1 -Countersign -H7Server C:\path\to\h7-server.exe
+  powershell -NoProfile -ExecutionPolicy Bypass -File devtools\plugins\plugin-keys-setup.ps1 -Countersign -H7Server C:\path\to\h7-server.exe
 #>
 [CmdletBinding()]
 param(
@@ -64,8 +64,8 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-$Root = Split-Path -Parent $PSScriptRoot
-$Sign = Join-Path $Root 'tools\sign_plugin.py'
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$Sign = Join-Path $PSScriptRoot 'sign_plugin.py'
 $KeysToml = Join-Path $Root 'server\plugins\host\src\packages\keys.toml'
 $Author = @('-c', 'user.name=hkfe', '-c', 'user.email=186154690+hkfe@users.noreply.github.com')
 $Trailer = 'Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>'
@@ -123,7 +123,7 @@ function Get-KeyEntry([string]$Id, [string]$File, [string[]]$Tiers, [bool]$Index
     # a native command line.
     $code = 'import sys; sys.path.insert(0, sys.argv[1]); import sign_plugin as s; ' +
         'print(s.public_key(s.read_seed(open(sys.argv[2]).read())).hex())'
-    $public = "$(Invoke-Python @('-I', '-c', $code, (Join-Path $Root 'tools'), $File) "reading $Id's public key")".Trim()
+    $public = "$(Invoke-Python @('-I', '-c', $code, $PSScriptRoot, $File) "reading $Id's public key")".Trim()
     if ($public -notmatch '^[0-9a-f]{64}$') { Stop-Setup "could not read $Id's public key" }
     $lines = @('[[key]]', "id = `"$Id`"", "public = `"$public`"",
         ('tiers = [' + (($Tiers | ForEach-Object { "`"$_`"" }) -join ', ') + ']'))
@@ -316,7 +316,7 @@ Write-Utf8 $target $text
 $check = 'import sys, pathlib; sys.path.insert(0, sys.argv[1]); import sign_plugin as s; ' +
     'k = s.read_keys(pathlib.Path(sys.argv[2])); r, c = k[sys.argv[3]], k[sys.argv[4]]; ' +
     'assert r.tiers == (s.TIERS[0],) and not r.index; assert s.TIERS[0] not in c.tiers and c.index'
-$null = Invoke-Python @('-I', '-c', $check, (Join-Path $Root 'tools'), $target, $ReleaseKeyId, $CiKeyId) 'checking keys.toml'
+$null = Invoke-Python @('-I', '-c', $check, $PSScriptRoot, $target, $ReleaseKeyId, $CiKeyId) 'checking keys.toml'
 Write-Skip "wrote $target"
 Write-Host ''
 Write-Host $releaseEntry
@@ -339,13 +339,13 @@ $null = Invoke-Native 'git' @('-C', $Root, 'add', 'server/plugins/host/src/packa
 if (Test-Native 'git' @('-C', $Root, 'diff', '--cached', '--quiet')) {
     Write-Skip 'keys.toml unchanged: nothing to commit'
 } else {
-    $msg = "Keys: trust the release key $ReleaseKeyId and the CI key $CiKeyId`n`nPublic halves only (tools/plugin-keys-setup.ps1).`n`n$Trailer"
+    $msg = "Keys: trust the release key $ReleaseKeyId and the CI key $CiKeyId`n`nPublic halves only (devtools/plugins/plugin-keys-setup.ps1).`n`n$Trailer"
     $null = Invoke-Native 'git' ($Author + @('-C', $Root, 'commit', '-q', '-m', $msg)) 'git commit'
 }
 $null = Invoke-Native 'git' @('-C', $Root, 'push', '-q', 'origin', "HEAD:refs/heads/$branch") 'git push'
 $pr = Get-NativeOutput 'gh' @('pr', 'view', $branch, '-R', $Repo, '--json', 'url', '--jq', '.url')
 if (-not $pr) {
-    $body = "Adds the public halves of the plugin release key ($ReleaseKeyId, official builds) and the registry CI key ($CiKeyId, community and verified builds and the index) to keys.toml. Made with tools/plugin-keys-setup.ps1; the CI key is in the $Environment environment."
+    $body = "Adds the public halves of the plugin release key ($ReleaseKeyId, official builds) and the registry CI key ($CiKeyId, community and verified builds and the index) to keys.toml. Made with devtools/plugins/plugin-keys-setup.ps1; the CI key is in the $Environment environment."
     $pr = "$(Invoke-Native 'gh' @('pr', 'create', '-R', $Repo, '--base', $Base, '--head', $branch,
         '--title', 'Keys: trust the plugin release and CI keys', '--body', $body) 'gh pr create')".Trim()
 }
@@ -353,4 +353,4 @@ Write-Host ''
 Write-Host "Done. Pull request: $pr" -ForegroundColor Green
 Write-Host "Back up $ReleaseKey somewhere offline (a USB stick), then keep it off this repo."
 Write-Host 'After 0.5.0 is tagged and Plugins publish has run, counter-sign the official builds:'
-Write-Host '  powershell -NoProfile -ExecutionPolicy Bypass -File tools\plugin-keys-setup.ps1 -Countersign -H7Server <h7-server of that commit>'
+Write-Host '  powershell -NoProfile -ExecutionPolicy Bypass -File devtools\plugins\plugin-keys-setup.ps1 -Countersign -H7Server <h7-server of that commit>'

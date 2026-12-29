@@ -99,10 +99,10 @@ fn a_plugin_kept_in_its_own_repo_packs_to_the_same_hash() {
 }
 
 /// qa/fixtures/signed-index/packed holds what this packer makes of the
-/// fixture's plugins/ folders, so `tools/sign_plugin.py` is tested on
+/// fixture's plugins/ folders, so `devtools/plugins/sign_plugin.py` is tested on
 /// real builds, and the 0.6 packer makes the 0.5 packer's bytes.
 /// `H7_REGEN_SIGNED_INDEX=1` rewrites them; then run
-/// `python tools/test_sign_plugin.py regen`.
+/// `python devtools/plugins/tests/test_sign_plugin.py regen`.
 #[test]
 fn the_signed_index_fixture_holds_this_packers_builds() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/signed-index");
@@ -122,7 +122,7 @@ fn the_signed_index_fixture_holds_this_packers_builds() {
             .map(|(n, _)| n)
             .collect();
         let stale = "is stale: run this test with H7_REGEN_SIGNED_INDEX=1, \
-                     then python tools/test_sign_plugin.py regen";
+                     then python devtools/plugins/tests/test_sign_plugin.py regen";
         assert_eq!(held, std::slice::from_ref(&file), "packed/{name} {stale}");
         assert!(
             fs::read(builds.join(&file)).unwrap() == build,

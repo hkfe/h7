@@ -98,7 +98,7 @@ PATHS = [
     ("tools/h7up/core.py", {"python"}),
     ("install.py", {"python"}),
     ("tools/h7pkg/core.py", {"index", "python", "rust"}),
-    ("tools/plugin-toolchain.toml", {"luau", "python"}),
+    ("devtools/plugins/plugin-toolchain.toml", {"luau", "python"}),
     (".gitattributes", {"rust"}),
     ("qa/fixtures/manifest/api-errors.toml", {"python", "rust"}),
     ("qa/parity/ledger.toml", set()),
