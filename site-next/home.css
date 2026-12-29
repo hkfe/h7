@@ -1414,6 +1414,41 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 .cw.cw::before { content: none; }
 .plate .app.app-term { box-shadow: 0 0 0 2px #3d3d3d, calc(var(--lift) / 3 + 2px) calc(var(--lift) / 3 + 2px) 0 #3d3d3d, calc(var(--lift) * 2 / 3 + 2px) calc(var(--lift) * 2 / 3 + 2px) 0 #3d3d3d, calc(var(--lift) + 2px) calc(var(--lift) + 2px) 0 #3d3d3d !important; }
 
+/* ================= Round z8 ================= */
+/* The hero's right column without the counter: the lede and the keys sit on the headline's last line. */
+.hero.hero .hero-side { justify-content: flex-end; }
+/* The count is the last statement on the page: in the footer closer, between the big mark and the Install key. */
+.foot .foot-tally { order: 0; align-self: flex-end; margin: 0 auto 0 clamp(20px, 3vw, 64px); padding: 0; border: 0; }
+.foot .foot-tally .tally-n { font: 400 clamp(30px, 5.8vw, 108px)/.82 var(--display); letter-spacing: -.02em; color: var(--f-face); }
+.foot .foot-tally .tally-n s { color: var(--ember); }
+.foot .foot-tally .tally-l { display: block; margin: clamp(8px, .8vw, 14px) 0 0; color: var(--f-2); font: 400 var(--t-note)/1.3 var(--pixel); }
+@media (max-width: 860px) {
+  .foot .foot-row { flex-wrap: wrap; align-items: flex-end; }
+  .foot .foot-tally { flex: 1 1 auto; margin-left: 20px; }
+  .foot .foot-tally .tally-n { font-size: clamp(26px, 7.4vw, 56px); }
+  .foot .foot-go { flex: 1 1 100%; align-items: flex-start; }
+}
+@media (max-width: 420px) { .foot .foot-tally { flex-basis: 100%; margin-left: 0; order: 1; } .foot .foot-go { order: 2; } }
+/* Close the window: picture on the left, text on the right. */
+@media (min-width: 1101px) {
+  .cwp-grid { grid-template-columns: minmax(0, clamp(440px, 52vw, 940px)) minmax(0, 1fr); }
+  .cwp-say { order: 2; }
+  .cwp-fig.cwz figcaption { margin-left: 18%; }
+}
+/* Works with: a slim row on the dark, right under the hero capture, before "Close the window". */
+.cw.cwp { padding-top: 0; }
+.ww { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px clamp(20px, 2.4vw, 48px); padding-block: clamp(22px, 2.2vw, 40px) clamp(22px, 2.2vw, 40px); margin-bottom: calc(var(--gap) * .5); background: linear-gradient(#2e2e2e, #2e2e2e) no-repeat var(--pad) 100% / calc(100% - 2 * var(--pad)) 1px; }
+.ww-l { margin: 0; color: #8c8c8c; font: 400 var(--t-note)/1.2 var(--pixel); white-space: nowrap; }
+.ww-list { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px clamp(18px, 2.2vw, 44px); margin: 0; padding: 0; list-style: none; }
+.ww-list li { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.ww-list b { color: var(--fg); font: 400 clamp(22px, 2.1vw, 40px)/1 var(--display); letter-spacing: -.03em; }
+.ww-list .ww-x b { color: #a3a3a3; }
+.ww-list i { padding: 3px 7px 2px; background: var(--ember); color: var(--ink); font: 400 var(--t-note)/1.2 var(--pixel); font-style: normal; transform: translateY(-.3em); }
+.ww-n { margin: 0 0 0 auto; color: #8c8c8c; font: 400 var(--t-note)/1.4 var(--pixel); }
+.ww-n a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 1100px) { .ww-n { margin-left: 0; flex-basis: 100%; } }
+@media (max-width: 640px) { .ww-l { flex-basis: 100%; } .ww-list b { font-size: 24px; } }
+
 /* H7 desktop app, drawn live: a static copy of the real client's markup and styles (clients/desktop),
    generated from the same mock scene as img/desktop@2x.webp. Not interactive. Everything is under .dk. */
 @font-face{font-family:"H7 Geist";font-weight:400;font-style:normal;font-display:swap;src:url(/fonts/geist-latin-400-normal.woff2) format("woff2")}
@@ -1859,6 +1894,11 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 @media (max-width: 860px) { .bsec-x .sx svg.sx-desk { display: none; } .bsec-x .sx svg.sx-phone { display: block; } }
 .bsec-x .sx-t { font-size: 25px; }
 
+/* ================= Round z8: the stepwell's names written on its terraces ================= */
+.bsec-x .sx-w { font: 400 20px/1 var(--display); letter-spacing: -.02em; fill: var(--fg); }
+.bsec-x .sx-ws { font: 400 14.5px/1 var(--sans); fill: var(--fg); }
+.bsec-x .sx-ink { fill: var(--ink); }
+
 /* Home band: plugins (.bplug). Paper. Real pieces of plugins that ship with H7: the source of one whole plugin and
    the two palettes it adds, the usage panel and the screensaver. Everything is under .bplug; it needs home.css
    (tokens, .band, .wrap, .sub, .key, .link) and the "H7 JetBrains Mono" face. No scripts. */
@@ -2032,6 +2072,25 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
   .bpz .bt-theme .pal-sw { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 0 5px; }
   .bpz .bplug-go { gap: 12px 18px; }
 }
+
+/* ================= Round z8: "Dark or light": one thread in both themes, split on the diagonal ================= */
+/* Two copies of the live terminal capture; the upper one is recoloured with ash's tones (plugins/themes) and cut on the diagonal. */
+.bpz .bt-theme .frame { display: block; position: relative; }
+.bpz .bt-theme .th { position: absolute; inset: 0; display: flex; align-items: flex-end; overflow: hidden; }
+.bpz .bt-theme .th-ash { background: #f4f2ee; clip-path: polygon(64% 0, 100% 0, 100% 100%, 36% 100%); }
+.bpz .bt-theme .th-ash::after { content: ""; position: absolute; inset: 0; background: var(--ember); clip-path: polygon(64% 0, calc(64% + 3px) 0, calc(36% + 3px) 100%, 36% 100%); }
+.th-ash .tk, .th-ash .tk .tk-v { background: #f4f2ee; }
+.th-ash .tk .tk-v, .th-ash .tk .tk-v .tk-fg, .th-ash .tk .tk-v .tk-assistant, .th-ash .tk .tk-v .tk-strong-b { color: #2a2622; }
+.th-ash .tk .tk-v .tk-t2, .th-ash .tk .tk-v .tk-t3, .th-ash .tk .tk-v .tk-tool-text, .th-ash .tk .tk-v .tk-tool-text-b { color: #8a827a; }
+.th-ash .tk .tk-v .tk-t4, .th-ash .tk .tk-v .tk-lnum { color: #bdb5ad; }
+.th-ash .tk .tk-v .tk-accent { color: #c8561a; }
+.th-ash .tk svg [fill="#ff6a1f"], .th-ash .tk svg [fill="#ffbb8a"] { fill: #c8561a; }
+.th-ash .tk svg [stroke="#ff6a1f"] { stroke: #c8561a; }
+.th-ash .tk svg [stroke="#363636"], .th-ash .tk svg [stroke="#2e2a27"] { stroke: #bdb5ad; }
+.th-ash .tk svg [fill="#a3cf8a"] { fill: #3f7d2a; }
+.th-ash .tk svg [fill="#8c8c8c"] { fill: #8a827a; }
+.bpz .bt-theme .th-old { display: none; }
+@supports not (transform: scale(tan(atan2(1px, 1px)))) { .bpz .bt-theme .th { display: none; } .bpz .bt-theme .th-old { display: flex; flex-direction: column; height: 100%; } }
 
 /* The live captures (.dk desktop, .tk terminal) need CSS trig functions to scale; without them the old pictures show. */
 .cap-old { display: none; }
