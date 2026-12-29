@@ -1,4 +1,4 @@
-//! The programs `config.toml` names for the backends (docs/backends.md):
+//! The programs `config.toml` names for the backends (docs/reference/backends.md):
 //! `[backends.<id>] program`, and for `claude` the top-level `claude` when
 //! its table names none. Threads start them (read again at each start, so
 //! a change needs no restart) and `h7 bug` reports their versions.

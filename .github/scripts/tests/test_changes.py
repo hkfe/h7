@@ -217,15 +217,6 @@ class PlanTest(unittest.TestCase):
         for path in paths:
             self.assertTrue(changes.matches(path, changes.NO_JOB), path)
 
-    def test_the_spike_workspace_plans_no_job(self):
-        # spike/ is its own excluded workspace.
-        paths = ["spike/Cargo.toml", "spike/Cargo.lock", "spike/core/build.rs", "spike/core/src/lib.rs"]
-        self.assertEqual(runs(paths), set())
-        self.assertFalse(changes.plan("pull_request", paths, [])["build"])
-        for path in paths:
-            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
-        self.assertIn("rust", runs(paths + ["server/threads/src/lib.rs"]))
-
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),

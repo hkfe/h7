@@ -12,7 +12,7 @@ removing people, rotating secrets, approving deploys, the budget) are in
 
 It exists because many parallel `cargo` builds froze and then crashed the
 owner's PC. The design is in
-`docs/superpowers/specs/2026-12-23-h7-devbox-design.md`.
+`docs/archive/0.5/2026-12-23-h7-devbox-design.md`.
 
 ## How it works
 

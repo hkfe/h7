@@ -22,7 +22,7 @@ file next to h7 (brew, scoop, deb), so `h7 update` says which package
 manager updates it instead of updating it itself. tag-release.yml copies
 the formula and the manifests into this repository (HomebrewFormula/,
 packaging/scoop/, packaging/winget/), which serves the tap and the Scoop
-install: docs/packages.md.
+install: docs/reference/packages.md.
 """
 
 from __future__ import annotations
