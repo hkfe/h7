@@ -482,6 +482,9 @@ async fn a_swarm_worker_running_as_i1_is_told_and_so_is_its_parent() {
     assert_eq!(own.len(), 1, "the worker is told in its own conversation");
     let text = &own[0].text;
     assert!(text.starts_with("this thread asked"), "{text}");
-    assert!(fell_back_notices(&r, &p).await.is_empty(), "the root runs as asked");
+    assert!(
+        fell_back_notices(&r, &p).await.is_empty(),
+        "the root runs as asked"
+    );
     assert_eq!(fell_back_count(&r), 1, "one coded notice, from the worker");
 }

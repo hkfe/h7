@@ -25,7 +25,7 @@ pub const GRANT_WIDER: &str = "h7/grant_wider";
 pub const APPROVAL_TIMED_OUT: &str = "h7/approval_timed_out";
 /// A thread asked for I2 and runs as I1 (`h7_config::isolation`, which
 /// owns the code and its next step).
-pub const ISOLATION_FELL_BACK: &str = "h7/isolation_fell_back";
+pub const ISOLATION_FELL_BACK: &str = h7_config::isolation::ISOLATION_FELL_BACK.as_str();
 
 pub const ALL: [&str; 20] = [
     THREAD_NOT_CREATED,
