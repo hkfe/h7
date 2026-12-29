@@ -219,7 +219,7 @@ class ExtraTest(unittest.TestCase):
             ),
             ("clients/desktop/src/protocol.ts", ["h7-protocol"]),
             ("plugins/motion/init.luau", ["h7-manifest"]),
-            ("tools/h7pkg/core.py", ["h7-manifest"]),
+            ("packaging/h7pkg/core.py", ["h7-manifest"]),
             ("qa/fixtures/semver.json", ["h7-manifest"]),
             ("qa/fixtures/session.jsonl", ["h7-manifest"]),
             ("devtools/drift/reads.toml", ["h7-claude"]),

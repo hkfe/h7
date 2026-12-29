@@ -40,6 +40,7 @@ BUILT_FROM = (
     "clients/tui",
     "plugins",
     "tools",
+    "packaging",
     "scripts",
     "devtools/scripts",
     "devtools/fake-claude",

@@ -76,6 +76,6 @@ cp "clients/tui/dist/h7$exe" "$dist/h7$exe"
 for tool in h7pkg h7up; do
     rm -rf "${dist:?}/$tool"
     mkdir -p "$dist/$tool"
-    cp tools/$tool/*.py "$dist/$tool/"
+    cp packaging/$tool/*.py "$dist/$tool/"
 done
 echo "built $dist/h7$exe, $dist/h7-server$exe, $dist/h7pkg and $dist/h7up"

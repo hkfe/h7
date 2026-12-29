@@ -21,7 +21,7 @@ build_index = importlib.util.module_from_spec(spec)
 sys.modules["build_index"] = build_index
 spec.loader.exec_module(build_index)
 
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "packaging"))
 from h7pkg import core  # noqa: E402
 
 

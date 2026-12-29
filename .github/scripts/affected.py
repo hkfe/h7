@@ -73,7 +73,7 @@ EXTRA = {
     "clients/desktop/src/protocol.ts": ["h7-protocol"],
     "plugins/*": ["h7-manifest"],
     # h7-manifest's tests check scaffold.py's copy of the reserved names.
-    "tools/h7pkg/*": ["h7-manifest"],
+    "packaging/h7pkg/*": ["h7-manifest"],
     # The shared manifest and semver cases (h7-manifest's tests read them,
     # and every registry plugin's manifest).
     "qa/fixtures/*": ["h7-manifest"],

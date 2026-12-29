@@ -146,7 +146,7 @@ jobs:
           sparse-checkout: |
             .github
             devtools/registry
-            tools/h7pkg
+            packaging/h7pkg
       # A fork's token cannot label: the check below still blocks.
       - name: Label needs-review
         continue-on-error: true

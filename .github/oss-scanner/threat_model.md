@@ -58,9 +58,9 @@ Rust.
    variables are ignored. Cross-origin redirects drop credentials. Secret
    settings go only to the hosts their setting names, and a plugin never
    sees their value.
-6. **Downloads.** `install.py` and `tools/h7up` install H7 and `h7 update`
+6. **Downloads.** `install.py` and `packaging/h7up` install H7 and `h7 update`
    replaces it; release archives are checked against the release's
-   SHA256SUMS. `tools/h7pkg` installs plugins and checks each against the
+   SHA256SUMS. `packaging/h7pkg` installs plugins and checks each against the
    content hash in the registry index; it will not overwrite files the user
    changed or ones it did not install without `--force`.
 7. **The dispatch bot** (`.github/workflows/dispatch-bot.yml`,
@@ -108,7 +108,7 @@ Most: `server/h7-core` (gate, rules, run, config, home), `server/h7-lua`
 (sandbox, consent, budgets, http, secrets, scrub), `server/h7-server`
 (listener, net, plugins, requests, conn), `server/h7-claude` (parsing
 Claude's output and launching it), `server/h7-manifest` (plugin manifests and
-hosts), `tools/h7pkg`, `tools/h7up`, `install.py`, `.github/workflows`.
+hosts), `packaging/h7pkg`, `packaging/h7up`, `install.py`, `.github/workflows`.
 
 Less: `server/h7-history`, `server/notify`,
 `server/discord`, the experimental backends (`h7-codex`, `h7-acp`,

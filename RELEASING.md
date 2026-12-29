@@ -129,7 +129,7 @@ needs a newer glibc. The release also has
 token, takes the highest version that is not a draft and, unless the
 user passed `--pre`, not a pre-release, and downloads
 `h7-<version>-<target>.(zip|tar.gz)` and `SHA256SUMS` from it
-(`tools/h7up/release.py`). So for every release:
+(`packaging/h7up/release.py`). So for every release:
 
 - keep the archive names and the single top folder of the same name
   that build.yml packs, and keep `SHA256SUMS` listing every archive;

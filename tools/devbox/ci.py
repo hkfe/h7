@@ -280,12 +280,12 @@ JOBS = [
     # CI runs the first five on the oldest Python (3.10 on Linux, 3.9 on
     # Windows); the box has 3.12, so those versions stay CI's to check.
     Job("python", "python", "python", [
-        Step("h7up", "python -m unittest discover -s tools/h7up -t tools -v"),
+        Step("h7up", "python -m unittest discover -s packaging/h7up -t packaging -v"),
         Step("drift", 'python -m unittest discover -s devtools/drift -p "test_*.py" -v'),
         Step("test-rules", 'python -m unittest discover -s devtools/test-rules -p "test_*.py" -v'),
         Step("The docs generator on the oldest Python", "python -m unittest discover -s devtools/docs -t devtools/docs -v"),
         Step("The plugin handler on the oldest Python, without tomllib",
-             'python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v'),
+             'python -m unittest discover -s packaging/h7pkg -t packaging -p "test_oldest.py" -v'),
         Step("tools", "python -m unittest discover -s tools -v"),
         Step("The CI scripts' tests (.github/scripts/tests)", "python -m unittest discover -s .github/scripts/tests -v"),
         Step("The plugin authoring tools (devtools/plugins)", "python -m unittest discover -s devtools/plugins/tests -v"),

@@ -48,8 +48,8 @@ test("Python is looked for as h7-server does: py -3, python3, python, WindowsApp
 })
 
 test("the handler is found in the repo during development, or by H7_PKG", () => {
-  expect(handlerPath({}, "/nowhere/h7")).toMatch(/tools[\\/]h7pkg$/)
-  expect(handlerPath({ H7_PKG: "/nowhere" }, "/nowhere/h7")).toMatch(/tools[\\/]h7pkg$/)
+  expect(handlerPath({}, "/nowhere/h7")).toMatch(/packaging[\\/]h7pkg$/)
+  expect(handlerPath({ H7_PKG: "/nowhere" }, "/nowhere/h7")).toMatch(/packaging[\\/]h7pkg$/)
   expect(NO_PYTHON).toContain("python.org")
 })
 
@@ -57,7 +57,7 @@ test("the compiled h7 never looks for the tools in the folder it was built from"
   expect(repoTool("h7pkg", "/$bunfs/root")).toBeUndefined()
   expect(repoTool("h7up", "B:\\~BUN\\root")).toBeUndefined()
   expect(repoTool("h7up", "B:/~BUN/root")).toBeUndefined()
-  expect(repoTool("h7pkg", join("/work", "h7", "clients", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
+  expect(repoTool("h7pkg", join("/work", "h7", "clients", "tui", "src"))).toBe(join("/work", "h7", "packaging", "h7pkg"))
 })
 
 /**

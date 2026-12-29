@@ -113,8 +113,8 @@ PUBLIC_PATHS: tuple[str, ...] = (
     "devtools/scripts/build",
     "devtools/scripts/build.cmd",
     "install.py",
-    "tools/h7up/__main__.py",
-    "tools/h7pkg/__main__.py",
+    "packaging/h7up/__main__.py",
+    "packaging/h7pkg/__main__.py",
     "packaging/install/install.sh",
     "packaging/install/install.ps1",
     # The plugin API v2 root: apigen, `h7 plugin check` and the registry read it.

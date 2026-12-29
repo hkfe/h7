@@ -79,7 +79,7 @@ FROZEN = {
     "index.json": "3f42f3888e5f88ac4c8badb6af367976e6a1152a83089d861a4244cdd4dd7d41",
     "index.v2.json": "82e3789818dbb6a24b0eb93c90c11bd5fd1e08c84a3bce76c032da8ba882971e",
 }
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "packaging"))
 
 from h7pkg import core  # noqa: E402
 

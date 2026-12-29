@@ -96,7 +96,7 @@ case $width in '' | *[!0-9]*) width=80 ;; esac
 [ "$width" -ge 40 ] || width=40
 [ "$width" -le 96 ] || width=96
 
-# The palette of h7 update (tools/h7up/ui.py): H7's orange #FF6A1F and
+# The palette of h7 update (packaging/h7up/ui.py): H7's orange #FF6A1F and
 # greys, 24-bit where the terminal says it has it, else the nearest of
 # the 256 colours; the terminal's own green, red and yellow for results.
 E=$(printf '\033')

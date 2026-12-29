@@ -815,9 +815,9 @@ class Watcher:
 
 
 def look():
-    """h7up's ``ui`` (tools/h7up), the look of ``h7 update``; None when the
+    """h7up's ``ui`` (packaging/h7up), the look of ``h7 update``; None when the
     checkout has none."""
-    tools = str(ROOT / "tools")
+    tools = str(ROOT / "packaging")
     if tools not in sys.path:
         sys.path.append(tools)
     try:

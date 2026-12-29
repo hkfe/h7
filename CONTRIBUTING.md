@@ -11,8 +11,8 @@
   `clients/desktop`, and Tauri's system libraries. Its
   [README](clients/desktop/README.md) says what to install, and how to run
   and test it.
-- Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`)
-  and the installer (`install.py`, `tools/h7up`); 3.11 or newer runs
+- Python: 3.9 or newer runs the plugin install handler (`packaging/h7pkg`)
+  and the installer (`install.py`, `packaging/h7up`); 3.11 or newer runs
   `devtools/scripts/registry.py`. All use the standard library only.
 
 `devtools/scripts/build` (or `devtools\scripts\build.cmd`) builds everything into `dist/`
@@ -24,7 +24,7 @@ since) and refuses while the clone has uncommitted or unpushed work.
 
 ### How install and update work
 
-`tools/h7up` does the work; `install.py` only finds (or clones) the
+`packaging/h7up` does the work; `install.py` only finds (or clones) the
 clone and calls it, and `h7 update` runs it the way `h7 plugin` runs
 h7pkg (`clients/tui/src/update.ts`). It is separate from h7pkg because it manages
 H7 itself, not plugins, and must run before any H7 exists.
@@ -87,9 +87,9 @@ devtools/
   h7-fuzz-targets/  fuzz targets and the (nightly) seed tests
 plugins/         every plugin, the defaults too: <name>/ and registry.toml
 plugin-registry/ the frozen v1 indexes (index.json, index.v2.json) for 0.4 clients
-tools/h7pkg/     the plugin install handler (Python)
-tools/h7up/      install.py and h7 update (Python)
-install.py       builds and installs H7 from a clone (tools/h7up)
+packaging/h7pkg/     the plugin install handler (Python)
+packaging/h7up/      install.py and h7 update (Python)
+install.py       builds and installs H7 from a clone (packaging/h7up)
 scripts/         build, registry.py
 docs/            design specs, plans and the README's images
 ```
@@ -225,7 +225,7 @@ CI retries a failing test once. A test that passes only on the retry is
 **flaky**: CI says so in a `Flaky: ...` comment on the pull request and
 adds it to the open issue labelled `flaky`. Fix it rather than living
 with it. The installer's tests
-(`tools/h7up/tests`) use local git repos, a stub `devtools/scripts/build` and
+(`packaging/h7up/tests`) use local git repos, a stub `devtools/scripts/build` and
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
 
@@ -300,7 +300,7 @@ cancelled one fails it.
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
 | `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, `components.json` and the two clients' `components.ts`, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
-| `tools/h7pkg/` | python, index, rust |
+| `packaging/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python (`devtools/apigen/`: apis too) |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
@@ -343,7 +343,7 @@ On a pull request, `rust` runs on Linux, and on Windows too when the
 change can behave differently there: a build, toolchain, packaging or
 updater input (`build.rs`, `devtools/scripts/build*`, `rust-toolchain.toml`,
 `.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
-`tools/h7up/`), a diff that branches on the platform (`cfg(unix)`,
+`packaging/h7up/`), a diff that branches on the platform (`cfg(unix)`,
 `cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`,
 `sys.platform` and the like), or a source file or folder named `unix`,
 `macos`, `darwin`, `windows`, `platform`, `sys`, `os`, `ipc`, `pipe`,
@@ -357,8 +357,8 @@ Every push to `staging`, `core-0.6`, `master` or `v2` runs all three
 systems for the jobs it runs, so each merge is checked on Windows and
 macOS right after it lands, and the nightly (`nightly.yml`) starts a full
 CI run on `staging` and `core-0.6`. The `python` job runs on Windows only
-when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
-`tools/h7pkg/`, `devtools/dev/`, `devtools/scripts/dev`), not when only what its
+when Python code changes (`.py`, `.cmd`, `.ps1`, `packaging/h7up/`,
+`packaging/h7pkg/`, `devtools/dev/`, `devtools/scripts/dev`), not when only what its
 tests read changes. The required check is `ci` alone.
 
 A draft pull request runs the lints only (`changes` and `lint`: the
@@ -392,7 +392,7 @@ release before the source-tree move (`v0.2.1`) from source on Linux,
 Windows and macOS, runs `h7 update` to the pull request's commit, and
 checks that the new build is clean and up to date. It is a release-layer
 check: it runs on pull requests into `staging` or `master` that change
-`devtools/scripts/build*`, `tools/h7up/`, `install.py`, `.gitignore`, `Cargo.toml`
+`devtools/scripts/build*`, `packaging/h7up/`, `install.py`, `.gitignore`, `Cargo.toml`
 or the TUI's `package.json` (a version bump touches `Cargo.toml`, so every
 release pull request runs it), and from *Run workflow* with another
 `from` tag. Pull requests into other branches, `core-0.6` included, do

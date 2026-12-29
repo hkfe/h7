@@ -1,5 +1,5 @@
 //! `h7-server --self-test <dir>`: what `h7 update` and the installers run
-//! on a new build before they switch to it (tools/h7up/core.py,
+//! on a new build before they switch to it (packaging/h7up/core.py,
 //! `System.self_test`). It serves a fresh home, `<dir>/home`, on one pipe of
 //! its own inside `<dir>` (never the default endpoints: the user's server
 //! may hold them), dials that pipe, stops, and says `self-test ok`.

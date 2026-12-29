@@ -83,7 +83,7 @@ pub fn resolve_home(arg: Option<&Path>) -> PathBuf {
         .unwrap_or_else(h7_config::h7_home)
 }
 
-/// The installer's entries in a home (tools/h7up/core.py, install.py) and
+/// The installer's entries in a home (packaging/h7up/core.py, install.py) and
 /// what a 0.6 client may write before the server's first start (its key,
 /// `identity/`): a 0.5 home's backup never moves them.
 pub const KEPT: [&str; 8] = [
