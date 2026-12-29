@@ -8,7 +8,7 @@ rust-version = "1.95"
 publish = false
 
 # A workspace of its own, so building H7 needs none of Tauri's system
-# libraries (scripts/check-deps.py, STANDALONE).
+# libraries (devtools/scripts/check-deps.py, STANDALONE).
 [workspace]
 
 [build-dependencies]

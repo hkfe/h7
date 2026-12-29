@@ -1,6 +1,8 @@
 *.cmd text eol=crlf
+devtools/scripts/build text eol=lf
+devtools/scripts/dev text eol=lf
+# The one-release forwarder (0.6.1) for h7 update from 0.6.0 and older.
 scripts/build text eol=lf
-scripts/dev text eol=lf
 packaging/install/install.sh text eol=lf
 devtools/fuzz/regressions/** -text
 # Snapshot grids are compared byte for byte.

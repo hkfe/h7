@@ -113,11 +113,11 @@ PATHS = [
     (".github/workflows/nightly.yml", {"actionlint", "python"}),
     (".github/workflows/release.yml", {"actionlint", "build"}),
     # Build inputs.
-    ("scripts/build", {"build"}),
+    ("devtools/scripts/build", {"build"}),
     ("clients/tui/package.json", {"build", "tui"}),
     (".github/scripts/release.py", {"build", "python"}),
     ("server/server-06/build.rs", {"build", "rust"}),
-    ("scripts/build.cmd", {"build"}),
+    ("devtools/scripts/build.cmd", {"build"}),
     ("clients/tui/scripts/build.ts", {"build", "tui"}),
     # Gated elsewhere: the devbox infra (devbox.yml).
     ("infra/devbox/terraform/vm.tf", set()),
@@ -521,7 +521,7 @@ class LegsTest(unittest.TestCase):
         self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
         self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
         self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
-        for path in ["tools/h7pkg/cli.py", ".github/scripts/tests/test_apis_bundle.py", "install.py", "scripts/dev.cmd",
+        for path in ["tools/h7pkg/cli.py", ".github/scripts/tests/test_apis_bundle.py", "install.py", "devtools/scripts/dev.cmd",
                      "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
             with self.subTest(path=path):
                 self.assertIn("python_windows", legs([path]))

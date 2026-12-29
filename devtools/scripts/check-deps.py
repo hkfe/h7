@@ -3,7 +3,7 @@
 standard library only; reads files (and `git ls-files`), runs apigen's
 `--list` (rule A2), never runs cargo or node and never touches the network.
 
-    python scripts/check-deps.py [ROOT]
+    python devtools/scripts/check-deps.py [ROOT]
 
 Prints one `check-deps: ...` line per problem, each saying what to do, and
 exits 1; prints `check-deps: ok ...` and exits 0 when there is none. CI runs
@@ -106,8 +106,12 @@ ZONES: tuple[tuple[str, str], ...] = (
 FORBIDDEN_TOP = ("crates", "tui")
 PUBLIC_PATHS: tuple[str, ...] = (
     "plugin-registry/index.json",
+    # h7 update from 0.6.0 and older runs these in a source clone: one-release
+    # forwarders to devtools/scripts/ (they go in 0.6.2).
     "scripts/build",
     "scripts/build.cmd",
+    "devtools/scripts/build",
+    "devtools/scripts/build.cmd",
     "install.py",
     "tools/h7up/__main__.py",
     "tools/h7pkg/__main__.py",
@@ -569,7 +573,7 @@ def apis_problems(root: Path, files: list[str]) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    root = Path(argv[0]) if argv else Path(__file__).resolve().parent.parent
+    root = Path(argv[0]) if argv else Path(__file__).resolve().parents[2]
     files = tracked(root)
     found = crates(root, files)
     problems = (

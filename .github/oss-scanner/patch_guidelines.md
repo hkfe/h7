@@ -2,7 +2,7 @@
 
 ## Size and scope of a fix
 - As narrow as possible: change only what the bug needs. No refactoring, renames or moved files.
-- Keep the existing file layout and module boundaries. Do not add a dependency unless there is no other way; scripts/check-deps.py enforces the crate dependency rules.
+- Keep the existing file layout and module boundaries. Do not add a dependency unless there is no other way; devtools/scripts/check-deps.py enforces the crate dependency rules.
 - If a fix weakens a check elsewhere, it is wrong. A plugin must never gain a way to turn a request into Allow.
 
 ## Code style

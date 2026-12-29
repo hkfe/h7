@@ -7,11 +7,11 @@
 # command (vercel.json), and so does the Site workflow, so a broken link
 # fails both.
 #
-#   bash scripts/site-build.sh
+#   bash devtools/scripts/site-build.sh
 
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
 if command -v python3 > /dev/null 2>&1; then py=python3; else py=python; fi
@@ -67,4 +67,4 @@ if [ "$code" = "200" ]; then
   cp "$index_tmp/x/index.json" "$index_tmp/x/index.json.sig" site/plugins/
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
 fi
-bash scripts/check-site-links.sh site
+bash devtools/scripts/check-site-links.sh site

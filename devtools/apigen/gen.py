@@ -320,7 +320,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="fail if an output is out of date")
     parser.add_argument("--list", action="store_true",
-                        help="print the path of every output, one per line (scripts/check-deps.py rule A2)")
+                        help="print the path of every output, one per line (devtools/scripts/check-deps.py rule A2)")
     parser.add_argument("--apis", type=Path, help="the apis/ folder (default: <root>/apis)")
     parser.add_argument("--root", type=Path, default=ROOT, help="the repo root outputs are written under")
     args = parser.parse_args(argv)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check the plugins in ``plugins/`` and the frozen v1 indexes.
 
-    python scripts/registry.py build   # check; the v1 indexes are frozen
-    python scripts/registry.py check [--verify-history]  # check
-    python scripts/registry.py bump    # the defaults' versions to H7's, then check
+    python devtools/scripts/registry.py build   # check; the v1 indexes are frozen
+    python devtools/scripts/registry.py check [--verify-history]  # check
+    python devtools/scripts/registry.py bump    # the defaults' versions to H7's, then check
 
 Every plugin lives in ``plugins/``, H7's defaults too. Each ``plugins/<name>/`` holds ``init.luau``, any other files, and a
 ``plugin.toml``::
@@ -70,7 +70,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = "plugins"
 #: Where the frozen v1 indexes are, and their SHA-256 (of the LF text). They
 #: were frozen as 0.4.1 left them on staging (with the backend plugin).
@@ -126,7 +126,7 @@ def registry_problems(tool: Path | None) -> list[str]:
     real = set(shown.stdout.split())
     if real != PERMISSIONS:
         return [
-            "scripts/registry.py reads the schema-1 permissions as"
+            "devtools/scripts/registry.py reads the schema-1 permissions as"
             f" {sorted(PERMISSIONS)}, but h7-manifest has {sorted(real)}: fix schema_1_permissions"
         ]
     return []
@@ -283,7 +283,7 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
     try:
         import tomllib
     except ImportError:
-        sys.exit("scripts/registry.py needs Python 3.11 or later (tomllib)")
+        sys.exit("devtools/scripts/registry.py needs Python 3.11 or later (tomllib)")
     registry = root / REGISTRY
     problems: list[str] = []
     plugins: dict[str, dict] = {}
@@ -325,7 +325,7 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
                 if canonical.get("default") and canonical["version"] != version:
                     problems.append(
                         f"{where}/plugin.toml: a default, version {canonical['version']} is not"
-                        f" H7's {version} (Cargo.toml): run python scripts/registry.py bump"
+                        f" H7's {version} (Cargo.toml): run python devtools/scripts/registry.py bump"
                     )
                 newer[folder.name] = {
                     "version": canonical["version"],
@@ -515,7 +515,7 @@ def version_problems(root: Path, index: dict) -> list[str]:
         return ["Cargo.toml: no [workspace.package] version"]
     return [
         f"{REGISTRY}/{name}/plugin.toml: a default, version {entry['version']} is not"
-        f" H7's {version} (Cargo.toml): run python scripts/registry.py bump"
+        f" H7's {version} (Cargo.toml): run python devtools/scripts/registry.py bump"
         for name, entry in sorted(index["plugins"].items())
         if entry.get("default") and entry["version"] != version
     ]
@@ -701,7 +701,7 @@ def index_v2(root: Path, current: dict) -> dict:
 
 def main(argv: list[str], root: Path = ROOT) -> int:
     if argv not in (["build"], ["check"], ["check", "--verify-history"], ["bump"]):
-        print("usage: python scripts/registry.py build|check [--verify-history]|bump", file=sys.stderr)
+        print("usage: python devtools/scripts/registry.py build|check [--verify-history]|bump", file=sys.stderr)
         return 2
     try:
         if is_shallow(root):
@@ -751,7 +751,7 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
         same = path.is_file() and path.read_bytes().replace(b"\r\n", b"\n") == expected.encode("utf-8")
         if command == "check":
             if not same:
-                problems.append(f"{REGISTRY}/{filename} is out of date: run python scripts/registry.py build")
+                problems.append(f"{REGISTRY}/{filename} is out of date: run python devtools/scripts/registry.py build")
         else:
             if not same:
                 path.write_text(expected, encoding="utf-8", newline="\n")

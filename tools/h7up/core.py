@@ -286,11 +286,15 @@ class System:
         """How to run ``h7`` or ``h7-server`` from a version folder."""
         return [str(folder / (name + EXE))]
 
-    def build_command(self) -> list[str]:
-        """``scripts/build``, run in the clone."""
+    def build_command(self, clone: Optional[Path] = None) -> list[str]:
+        """``devtools/scripts/build``, run in the clone; ``scripts/build`` in
+        a clone from before 0.6.1, which has no ``devtools/scripts/``."""
+        folder = "scripts"
+        if clone is not None and (clone / "devtools" / "scripts").is_dir():
+            folder = "devtools/scripts"
         if WINDOWS:
-            return ["cmd.exe", "/d", "/c", "scripts\\build.cmd"]
-        return ["bash", "scripts/build"]
+            return ["cmd.exe", "/d", "/c", folder.replace("/", "\\") + "\\build.cmd"]
+        return ["bash", folder + "/build"]
 
     def server_state(self, home: Path) -> str:
         """``listening``; ``closing`` (no longer listening, but still holding

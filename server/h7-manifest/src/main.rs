@@ -5,7 +5,7 @@
 //!     h7-manifest index-entry <dir>     the registry index's entry for it
 //!     h7-manifest services              the keys a schema-1 plugin may declare, one a line
 //!
-//! The registry script (`scripts/registry.py`) runs it; `h7 plugin check`
+//! The registry script (`devtools/scripts/registry.py`) runs it; `h7 plugin check`
 //! runs the same check (`check_dir`) through `h7-server plugin-check`.
 
 use std::path::Path;

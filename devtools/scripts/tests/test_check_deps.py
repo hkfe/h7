@@ -1,4 +1,4 @@
-"""The layout and dependency rules, scripts/check-deps.py: one passing and one
+"""The layout and dependency rules, devtools/scripts/check-deps.py: one passing and one
 failing tree per rule, built in a temp folder (no cargo, no network)."""
 
 import contextlib
@@ -11,8 +11,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "check-deps.py"
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "devtools" / "scripts" / "check-deps.py"
 
 spec = importlib.util.spec_from_file_location("check_deps", SCRIPT)
 check = importlib.util.module_from_spec(spec)
@@ -473,7 +473,7 @@ class LayoutTest(Base):
 
     def test_l2_public_paths_exist(self):
         tree = self.tree()
-        tree.files.remove("scripts/build")
+        tree.files.remove("devtools/scripts/build")
         self.assertRule(tree.layout(), "L2")
 
 

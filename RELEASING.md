@@ -32,7 +32,7 @@ inherits it, the TUI's build reads it (`clients/tui/scripts/build.ts`), and
 `clients/tui/package-lock.json` are kept equal to it, and so are the desktop
 app's (`package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and
 `src-tauri/Cargo.lock` in `clients/desktop/`) and the default plugins
-in `plugins/` (`scripts/registry.py bump`, which `release.py
+in `plugins/` (`devtools/scripts/registry.py bump`, which `release.py
 set-version` runs). Do not edit any of them by hand: the *Prepare release*
 workflow does, and commits them in either source layout.
 

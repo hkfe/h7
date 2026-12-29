@@ -358,7 +358,7 @@ class IndexTest(Base):
         self.assertEqual(agents["description"], "agents plugin")
         self.assertEqual(agents["authors"], ["h7"])
         self.assertEqual(agents["dependencies"], {"motion": "*"})
-        # The same h7 table scripts/registry.py writes for schema 1.
+        # The same h7 table devtools/scripts/registry.py writes for schema 1.
         self.assertEqual(agents["h7"], {"api": "^1", "min": "0.4.0"})
         # Schema 1's own keys are shown in their schema-2 form only.
         for key in ("author", "requires", "min_h7", "name", "default"):

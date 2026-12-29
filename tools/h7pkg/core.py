@@ -52,7 +52,7 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 
 INDEX_FORMAT = 1
 #: index.v2.json's format: every version of every plugin, both manifest
-#: schemas (scripts/registry.py writes it).
+#: schemas (devtools/scripts/registry.py writes it).
 INDEX_V2_FORMAT = 2
 #: The lockfile format written. Version 2 adds optional fields per entry
 #: (``explicit``, ``installed_at``, ``pinned``, ``dependencies``, ``commit``,

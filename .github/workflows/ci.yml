@@ -165,10 +165,10 @@ jobs:
           jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           echo "diffed=true" >> "$GITHUB_OUTPUT"
           echo "$(jq length "$RUNNER_TEMP/files.json") changed file(s) in $base...$SHA"
-      # The layout and dependency rules (scripts/check-deps.py): here, so
+      # The layout and dependency rules (devtools/scripts/check-deps.py): here, so
       # every pull request is checked, whatever it changes.
       - name: Dependency rules
-        run: python3 scripts/check-deps.py
+        run: python3 devtools/scripts/check-deps.py
       # ci.yml agrees with changes.py: every gated job is in `ci.needs`,
       # every plan key is an output here, every macOS leg follows the plan.
       - name: Workflow lint
@@ -757,7 +757,7 @@ jobs:
         run: python -m unittest discover -s devtools/plugins/tests -v
       - name: The dev tools' tests, next to their code
         run: |
-          python -m unittest discover -s scripts/tests -v
+          python -m unittest discover -s devtools/scripts/tests -v
           python -m unittest discover -s devtools/dev -p "test_*.py" -v
           python -m unittest discover -s devtools/registry -p "test_*.py" -v
           python -m unittest discover -s devtools/tokens -p "test_*.py" -v
@@ -893,7 +893,7 @@ jobs:
 
   # The plugin registry and the install handler: names are unique,
   # dependencies resolve without cycles and the frozen v1 indexes are
-  # unchanged (scripts/registry.py check), plugins/registry.toml follows its
+  # unchanged (devtools/scripts/registry.py check), plugins/registry.toml follows its
   # schema and the index builds (devtools/registry/build_index.py check),
   # and the handler's tests pass.
   index:
@@ -917,7 +917,7 @@ jobs:
           cargo build --locked -p h7-manifest
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
-        run: python scripts/registry.py check --verify-history
+        run: python devtools/scripts/registry.py check --verify-history
       - name: registry.toml and plugins/index.json
         run: python devtools/registry/build_index.py check
       # The same run as the python job's last tools/ step: only when that

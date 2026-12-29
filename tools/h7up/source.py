@@ -30,7 +30,8 @@ from typing import Optional
 from . import ui
 from .core import Build, Failure, Say, System
 
-#: The folders scripts/build reads: a new untracked file in one goes into the build.
+#: The folders the build (devtools/scripts/build, scripts/build before
+#: 0.6.1) reads: a new untracked file in one goes into the build.
 BUILT_FROM = (
     "Cargo.toml",
     "Cargo.lock",
@@ -40,6 +41,8 @@ BUILT_FROM = (
     "plugins",
     "tools",
     "scripts",
+    "devtools/scripts",
+    "devtools/fake-claude",
 )
 
 #: Branches H7 no longer moves on, and the branch that took over from each.
@@ -131,8 +134,9 @@ class Source:
     def ensure(self) -> None:
         if not (self.clone / ".git").exists():
             raise Failure(f"{self.clone} is not a git clone of h7")
-        if not (self.clone / "Cargo.toml").is_file() or not (self.clone / "scripts").is_dir():
-            raise Failure(f"{self.clone} does not look like an h7 clone (no Cargo.toml or scripts/)")
+        scripts = (self.clone / "devtools" / "scripts").is_dir() or (self.clone / "scripts").is_dir()
+        if not (self.clone / "Cargo.toml").is_file() or not scripts:
+            raise Failure(f"{self.clone} does not look like an h7 clone (no Cargo.toml or devtools/scripts/)")
 
     def branch(self) -> Optional[str]:
         name = self.git("rev-parse", "--abbrev-ref", "HEAD")
@@ -252,7 +256,7 @@ class Source:
             self.git("merge", "--ff-only", "--quiet", "@{u}")
 
     def stage(self, folder: Path, say: Say) -> Build:
-        """Builds HEAD with scripts/build into ``folder`` (``H7_DIST``)."""
+        """Builds HEAD with devtools/scripts/build into ``folder`` (``H7_DIST``)."""
         self.ensure()
         build = self.describe()
         say(
@@ -265,7 +269,7 @@ class Source:
         )
         env = dict(self.system.env)
         env["H7_DIST"] = str(folder)
-        code = self.system.stream(self.system.build_command(), self.clone, env, lambda line: say(ui.live(f"  {line}")))
+        code = self.system.stream(self.system.build_command(self.clone), self.clone, env, lambda line: say(ui.live(f"  {line}")))
         if code != 0:
             raise Failure(f"the build failed (exit code {code}); see its output above")
         return build

@@ -1,7 +1,7 @@
 name: Site
 
 # h7.adam.lol: site/ is served by Vercel (vercel.json), whose build is
-# scripts/site-build.sh: it copies in packaging/install/install.sh and
+# devtools/scripts/site-build.sh: it copies in packaging/install/install.sh and
 # install.ps1 (h7.adam.lol/install.sh, /install.ps1), builds the docs
 # (h7.adam.lol/docs, devtools/docs/build.py), builds the plugin library
 # (h7.adam.lol/plugins, devtools/docs/library.py) and checks that relative links
@@ -14,10 +14,10 @@ on:
     paths:
       - "site/**"
       - "vercel.json"
-      - "scripts/check-site-links.sh"
+      - "devtools/scripts/check-site-links.sh"
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
-      - "scripts/site-build.sh"
+      - "devtools/scripts/site-build.sh"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
@@ -32,10 +32,10 @@ on:
     paths:
       - "site/**"
       - "vercel.json"
-      - "scripts/check-site-links.sh"
+      - "devtools/scripts/check-site-links.sh"
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
-      - "scripts/site-build.sh"
+      - "devtools/scripts/site-build.sh"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
@@ -74,8 +74,8 @@ jobs:
           python-version: "3.12"
       - name: The Vercel build (install scripts, the docs, the link check)
         run: |
-          test "$(jq -r .buildCommand vercel.json)" = "bash scripts/site-build.sh"
-          bash scripts/site-build.sh
+          test "$(jq -r .buildCommand vercel.json)" = "bash devtools/scripts/site-build.sh"
+          bash devtools/scripts/site-build.sh
       - name: The docs were built
         run: test -s site/docs/index.html && test -s site/docs/guide/install.html
       - name: The plugin docs were built

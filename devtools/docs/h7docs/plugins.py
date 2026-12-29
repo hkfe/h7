@@ -7,7 +7,7 @@ The docs keep no page per plugin: the 0.4 directory built them from the
 frozen v1 index (`plugin-registry/index.json`), which still lists plugins
 that 0.5 removed, with 0.4 versions and permissions. The library is linked
 by its full URL, because the site build leaves it out on a machine without
-Python 3.11 (scripts/site-build.sh) and the link check would then fail.
+Python 3.11 (devtools/scripts/site-build.sh) and the link check would then fail.
 
 Standard library only (Python 3.9: no tomllib). Only two things are read:
 each `plugins/<name>/plugin.toml`'s top-level `description`, and which
