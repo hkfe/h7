@@ -1,4 +1,4 @@
-//! `[backends.<id>] enabled` in `config.toml` (docs/backends.md), as in
+//! `[backends.<id>] enabled` in `config.toml` (docs/reference/backends.md), as in
 //! 0.5: Claude Code always runs; every other backend this build ships
 //! (Codex, Gemini CLI, OpenCode, any ACP agent) is experimental and off
 //! until its table says `enabled = true`. An off backend is never probed

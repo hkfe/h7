@@ -47,8 +47,8 @@ With the defaults, Discord shows `Coding with Claude` and the tool (`Running Bas
 H7 uses the `h7.dev` Discord app by default. To show your own name and art instead, make an app yourself:
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and pick **New Application**. Name it `h7.dev`, or whatever Discord should show after "Playing".
-2. Under **General Information**, upload [`docs/brand/h7-logo-1024.png`](brand/h7-logo-1024.png) as the **App Icon**.
-3. Under **Rich Presence → Art Assets**, upload [`docs/brand/h7-logo-512.png`](brand/h7-logo-512.png) with the key `h7`. This is the large image.
+2. Under **General Information**, upload [`docs/brand/h7-logo-1024.png`](../brand/h7-logo-1024.png) as the **App Icon**.
+3. Under **Rich Presence → Art Assets**, upload [`docs/brand/h7-logo-512.png`](../brand/h7-logo-512.png) with the key `h7`. This is the large image.
 4. Optionally, upload model art with the keys `opus`, `sonnet` and `haiku`. Then list those keys in `model_images`.
 5. Copy the **Application ID** from **General Information** into `~/.h7/plugins/discord/settings.toml`:
 
@@ -64,6 +64,6 @@ New art assets can take a few minutes to show up in Discord.
 
 ## For plugin authors
 
-The plugin uses `h7.presence`, which only a plugin with a `--! permissions: presence` line may call. [CONTRIBUTING](../CONTRIBUTING.md#writing-a-plugin) describes the API.
+The plugin uses `h7.presence`, which only a plugin with a `--! permissions: presence` line may call. [CONTRIBUTING](../../CONTRIBUTING.md#writing-a-plugin) describes the API.
 
 H7's default app id is `DEFAULT_CLIENT_ID` in `server/h7-discord/src/lib.rs`.

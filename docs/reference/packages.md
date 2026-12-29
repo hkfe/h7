@@ -29,9 +29,9 @@ Where each one lives (all in this repository, except winget's copy):
 
 | Package manager | Where | Install |
 |---|---|---|
-| Homebrew | [`HomebrewFormula/h7.rb`](../HomebrewFormula/h7.rb): hkfe/h7 is its own tap | `brew tap hkfe/h7 https://github.com/hkfe/h7`, then `brew install hkfe/h7/h7` |
-| Scoop | [`packaging/scoop/h7.json`](../packaging/scoop/h7.json), installed by URL | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
-| winget | [`packaging/winget/`](../packaging/winget/) here; published as `manifests/h/hkfe/H7/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (0.4.0: [PR #511578](https://github.com/microsoft/winget-pkgs/pull/511578)) | `winget install hkfe.H7` |
+| Homebrew | [`HomebrewFormula/h7.rb`](../../HomebrewFormula/h7.rb): hkfe/h7 is its own tap | `brew tap hkfe/h7 https://github.com/hkfe/h7`, then `brew install hkfe/h7/h7` |
+| Scoop | [`packaging/scoop/h7.json`](../../packaging/scoop/h7.json), installed by URL | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
+| winget | [`packaging/winget/`](../../packaging/winget/) here; published as `manifests/h/hkfe/H7/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (0.4.0: [PR #511578](https://github.com/microsoft/winget-pkgs/pull/511578)) | `winget install hkfe.H7` |
 | .deb | the release assets only | `sudo apt install ./h7_<version>_amd64.deb` |
 | Docker | `ghcr.io/hkfe/h7-server` (public), pushed by `docker.yml` | `docker pull ghcr.io/hkfe/h7-server` |
 

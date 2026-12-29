@@ -75,7 +75,7 @@ Only Claude Code and Codex can take over a thread from each other. For any other
 
 **Your earlier conversation goes to the other provider.** After `/backend codex`, your next message sends OpenAI the conversation you had with Claude in this thread, and after `/backend claude` Anthropic gets what was said with Codex: your messages, the agent's answers, and its tool calls with a short part of their results, which can quote your files. Nothing is sent before that message. If the other provider must not see the conversation, use `--new`.
 
-A plugin that is not one of H7's own can do the same only if you approved its [`swap` scope](plugins/api/sessions.md#scopes) when you installed it.
+A plugin that is not one of H7's own can do the same only if you approved its [`swap` scope](../plugins/api/sessions.md#scopes) when you installed it.
 
 | Kept | Reset |
 |---|---|
@@ -105,7 +105,7 @@ When the agent of a thread has used 90% of its plan's 5-hour or weekly limit, an
 - **If you stay**, a thread that a limit stopped still waits for the reset and then continues by itself, as before. Changing the agent ends that wait.
 - **No real limit has been recorded yet, from either CLI.** H7 reads the fields that both document: `rate_limit_event` in the Claude Agent SDK's documentation, and `account/rateLimits/*` and `usageLimitExceeded` in Codex's app-server schema. All of it is tested with fake agents only, so a real limit may look different or bring no offer.
 
-To turn the offer off, turn off the `backend` plugin (`[plugins] disabled = ["backend"]`); `/backend` goes with it. Plugins read a thread's limits from `Session.Limits` and ask for an agent's with [`Backends:Usage`](plugins/api/backends.md).
+To turn the offer off, turn off the `backend` plugin (`[plugins] disabled = ["backend"]`); `/backend` goes with it. Plugins read a thread's limits from `Session.Limits` and ask for an agent's with [`Backends:Usage`](../plugins/api/backends.md).
 
 ### In a new thread
 
@@ -155,4 +155,4 @@ What differs from Claude, and may never match:
 | Folder trust | Codex starts only in a folder you trust in H7, and Codex keeps its own trust list in `~/.codex/config.toml`: both apply. |
 | Storage | H7 keeps a Codex thread's backend in `backend-threads.json` and its displayed transcript in `transcript-*.json` in the H7 home. Older H7 versions ignore these, so after a downgrade those threads do not reopen. Treat the transcript files as conversation data. If a thread list is damaged, H7 keeps a copy of it (`<list>.bad`), and if one is damaged or missing, every transcript it may have named. `transcripts.bad` lists the ones kept so; delete that file to let H7 clean them up. |
 
-Setup and troubleshooting are in the guide: [Install](guide/install.md#codex-experimental) and [Troubleshooting](guide/troubleshooting.md#codex).
+Setup and troubleshooting are in the guide: [Install](../guide/install.md#codex-experimental) and [Troubleshooting](../guide/troubleshooting.md#codex).
