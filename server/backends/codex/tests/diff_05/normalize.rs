@@ -1,7 +1,7 @@
 //! One canonical JSON form for the events of both sides: 0.5's
 //! `h7_backend::Event` and 0.6's `BackendEvent`, per Plan 6A's "Event
 //! mapping from 0.5" table
-//! (`docs/superpowers/plans/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`,
+//! (`docs/archive/0.6/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`,
 //! lines 87-106). Every place where the two may differ is an entry of
 //! [`KNOWN_DIVERGENCES`]; the normalizer and the harness name the entry
 //! they apply through [`allow`], which counts its uses.
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 pub struct Divergence {
     pub id: &'static str,
     /// Where Plan 6A says so (`plan-6a:<line>`, lines of
-    /// `docs/superpowers/plans/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`).
+    /// `docs/archive/0.6/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`).
     pub plan: &'static str,
     pub what: &'static str,
 }
