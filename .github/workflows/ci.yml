@@ -760,8 +760,8 @@ jobs:
           python -m unittest discover -s devtools/dev -p "test_*.py" -v
           python -m unittest discover -s devtools/registry -p "test_*.py" -v
           python -m unittest discover -s devtools/tokens -p "test_*.py" -v
-          python -m unittest discover -s qa/parity -p "test_*.py" -v
-          python -m unittest discover -s qa/fixtures -p "test_*.py" -v
+          python -m unittest discover -s devtools/qa/parity -p "test_*.py" -v
+          python -m unittest discover -s devtools/qa/fixtures -p "test_*.py" -v
       - name: devtools (the snapshot comment's checks)
         run: python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
 
@@ -802,7 +802,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
-          python qa/parity/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python devtools/qa/parity/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: No hard-coded choice lists in client code
@@ -814,7 +814,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
-          python qa/parity/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python devtools/qa/parity/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Install actionlint

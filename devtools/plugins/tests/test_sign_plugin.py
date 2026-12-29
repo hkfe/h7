@@ -5,7 +5,7 @@ and the index, the offline release key counter-signs official ones, and
 `verify` reads back what H7 checks (server/h7-server/src/pkg). A plugin
 whose services the latest stable H7 cannot satisfy is held.
 
-The shared fixture qa/fixtures/signed-index is what H7's Rust tests verify
+The shared fixture devtools/qa/fixtures/signed-index is what H7's Rust tests verify
 (pkg::engine::tests). `python devtools/plugins/tests/test_sign_plugin.py regen` remakes it.
 """
 
@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "devtools" / "plugins"))
 
 import sign_plugin as sp  # noqa: E402
 
-FIXTURE = ROOT / "qa" / "fixtures" / "signed-index"
+FIXTURE = ROOT / "devtools" / "qa" / "fixtures" / "signed-index"
 
 # The same seeds as the Rust tests' test keys (pkg::engine::tests).
 RELEASE_SEED = bytes([1]) * 32
@@ -1268,7 +1268,7 @@ class CliTest(unittest.TestCase):
 
 
 def make_fixture(folder: Path) -> None:
-    """qa/fixtures/signed-index from its inputs (packed/, registry.toml):
+    """devtools/qa/fixtures/signed-index from its inputs (packed/, registry.toml):
     a publish that holds the official build, its counter-signature, then
     the publish H7's Rust tests verify (published/)."""
     keys = sp.parse_keys(keys_toml())

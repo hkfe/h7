@@ -75,7 +75,7 @@ EXTRA = {
     "plugins/*": ["h7-plugins-host"],
     # The shared manifest and plugin check cases (the host's manifest tests
     # read them).
-    "qa/fixtures/*": ["h7-plugins-host"],
+    "devtools/qa/fixtures/*": ["h7-plugins-host"],
     # h7-backend-claude's scenarios test checks backend.toml's
     # checked_version against this README's "Last drift check" line.
     "server/backends/claude/tests/fixtures/README.md": ["h7-backend-claude"],

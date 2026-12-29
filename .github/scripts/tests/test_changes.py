@@ -48,8 +48,8 @@ def hint(files, labels=(), patch="", unpatched=(), root=None, event="pull_reques
 PATHS = [
     
     # The recorded 0.5 event streams: the desktop's transcript test reads them.
-    ("qa/golden/v1/transcript/text.jsonl", {"desktop"}),
-    ("qa/golden/README.md", {"desktop"}),
+    ("clients/desktop/test/fixtures/golden/v1/transcript/text.jsonl", {"desktop"}),
+    ("clients/desktop/test/fixtures/golden/README.md", {"desktop"}),
     # Read by Rust tests from the TUI's folder.
     ("clients/tui/snap/v05/declare.ts", {"tui"}),
     ("clients/tui/src/connection/env.ts", {"tui"}),
@@ -94,8 +94,8 @@ PATHS = [
     ("packaging/h7pkg/core.py", {"index", "python", "rust"}),
     ("devtools/plugins/plugin-toolchain.toml", {"luau", "python"}),
     (".gitattributes", {"rust"}),
-    ("qa/fixtures/manifest/api-errors.toml", {"python", "rust"}),
-    ("qa/parity/ledger.toml", set()),
+    ("devtools/qa/fixtures/manifest/api-errors.toml", {"python", "rust"}),
+    ("devtools/qa/parity/ledger.toml", set()),
     ("devtools/drift/drift.py", {"python"}),
     ("devtools/drift/reads.toml", {"python", "rust"}),
     ("CONTRIBUTING.md", {"python"}),
@@ -481,14 +481,14 @@ class LegsTest(unittest.TestCase):
         for ref in ["refs/heads/staging", "refs/heads/core-0.6"]:
             push = {"event": "push", "ref": ref, "diffed": True}
             self.assertEqual(legs(["server/threads/src/rules.rs"], **push), {"windows", "macos"}, ref)
-            self.assertEqual(legs(["qa/fixtures/semver.json"], **push), {"windows", "macos", "python_windows"}, ref)
+            self.assertEqual(legs(["devtools/qa/fixtures/semver.json"], **push), {"windows", "macos", "python_windows"}, ref)
             self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **push), set(), ref)
             self.assertEqual(legs(["docs/a.md"], **push), set(), ref)
 
     def test_python_windows_runs_for_python_code_only(self):
-        self.assertIn("python", runs(["qa/fixtures/semver.json"]))
-        self.assertEqual(legs(["qa/fixtures/semver.json"]), set())
-        self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
+        self.assertIn("python", runs(["devtools/qa/fixtures/semver.json"]))
+        self.assertEqual(legs(["devtools/qa/fixtures/semver.json"]), set())
+        self.assertEqual(legs(["docs/plugins/api/testing.md", "devtools/qa/parity/ledger.toml"]), set())
         for path in ["packaging/h7pkg/cli.py", ".github/scripts/tests/test_changes.py", "install.py", "devtools/scripts/dev.cmd",
                      "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
             with self.subTest(path=path):

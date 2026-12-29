@@ -98,8 +98,8 @@ devtools/          dev-only crates and tools, each with its tests
   fake-claude/     a stand-in for `claude` in tests
   fuzz/ h7-fuzz-targets/   cargo-fuzz drivers, targets and seed tests
   h7-snap/         the TUI snapshot crate
-qa/                fixtures/ (shared test cases), golden/ (recorded 0.5
-                   event streams), parity/ (the client parity tools)
+  qa/              fixtures/ (shared test cases), parity/ (the client
+                   parity tools)
 tests/             e2e-06/ (end-to-end scenarios), site-api/ (api/'s tests)
 packaging/         docker/ install/ scoop/ systemd/ winget/
   h7up/ h7pkg/     the Python that ships in every release archive:
@@ -312,7 +312,7 @@ cancelled one fails it.
 | `clients/tui/` | tui |
 | `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src-tauri/Cargo.lock`: python too) |
 | `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
-| `qa/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
+| `clients/desktop/test/fixtures/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder | rust too |
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
@@ -327,8 +327,8 @@ cancelled one fails it.
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
-| `qa/fixtures/` (shared cases: the plugin host's manifest tests, the Python ones) | python, rust |
-| `qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
+| `devtools/qa/fixtures/` (shared cases: the plugin host's manifest tests, the Python ones) | python, rust |
+| `devtools/qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
 | `server/plugins/host/src/manifest/` (the manifest checker), `devtools/manifest/` (its CLI for the registry scripts) | rust, luau, index |
 | `server/plugins/host/src/manifest/services.rs` (`devtools/scripts/registry.py` reads it) | rust, luau, index, python |
 | `.github/workflows/` | actionlint |
@@ -420,7 +420,7 @@ release pull request runs it), and from *Run workflow* with another
 not start it: use *Run workflow* on your branch if your change touches
 those paths. It is not required and not part of `ci`.
 
-The parity ledger (`qa/parity/`) is a record of the 0.5 default
+The parity ledger (`devtools/qa/parity/`) is a record of the 0.5 default
 plugins; its gate went with the 0.5 server.
 
 Reports:

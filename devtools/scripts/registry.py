@@ -138,7 +138,7 @@ PERMISSIONS = schema_1_permissions((ROOT / "server/plugins/host/src/manifest/ser
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
 PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 # What separates the names on a `--!` line: commas and ASCII whitespace,
-# as h7-manifest's `header_separator` (qa/fixtures/header-words.json).
+# as h7-manifest's `header_separator` (devtools/qa/fixtures/header-words.json).
 HEADER_SEPARATOR = re.compile(r"[,\s]+", re.ASCII)
 
 

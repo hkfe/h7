@@ -11,7 +11,7 @@
 # deletes a file there, or renames it out of the area's v1 paths, fails
 # while the area has rows that are not done. The base branch's ledger counts
 # too: no pull request drops one of its rows, and while an area has rows
-# that are not done none may drop it or one of its v1 paths. qa/parity/coverage.py
+# that are not done none may drop it or one of its v1 paths. devtools/qa/parity/coverage.py
 # checks all this (README.md in this folder).
 #
 # Row fields: id, area, given, when, then, status ("open" or "done"), prs

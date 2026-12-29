@@ -412,7 +412,7 @@ describe("who is told", () => {
 })
 
 test("the golden scenes play whole: every tool has its result, and no key comes twice", () => {
-  const golden = join(import.meta.dir, "../../../qa/golden/v1")
+  const golden = join(import.meta.dir, "fixtures/golden/v1")
   for (const scene of ["transcript/tool-kinds", "transcript/text", "approvals/allowed", "approvals/denied", "agents/subagents"]) {
     const t = new Transcript()
     let calls = 0

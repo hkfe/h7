@@ -1472,7 +1472,7 @@ class RegistryScriptTest(Base):
     def test_header_words_match_h7_manifest(self):
         # Read back from a file, as the check reads a plugin: a lone
         # carriage return must stay inside its line, as in Rust.
-        cases = json.loads((REPO / "qa/fixtures/header-words.json").read_text(encoding="utf-8"))
+        cases = json.loads((REPO / "devtools/qa/fixtures/header-words.json").read_text(encoding="utf-8"))
         folder = self.w.root / "probe"
         folder.mkdir()
         for rest, words in cases["cases"]:

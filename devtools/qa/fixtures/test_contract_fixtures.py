@@ -1,4 +1,4 @@
-"""The plugin API contract fixtures, qa/fixtures/manifest/api-*: each case
+"""The plugin API contract fixtures, devtools/qa/fixtures/manifest/api-*: each case
 is well formed, and its expectation agrees with its manifest. The validator
 that must pass them lives elsewhere; this keeps the fixtures themselves
 honest. Needs Python 3.11 (tomllib)."""
@@ -13,8 +13,8 @@ try:
 except ImportError:  # Python < 3.11: the CI job runs this file on 3.12.
     tomllib = None
 
-ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "qa" / "fixtures" / "manifest"
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "devtools" / "qa" / "fixtures" / "manifest"
 CONTRACT = ROOT / "docs" / "plugins" / "contract.md"
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 CODE = re.compile(r"^[a-z0-9-]+/[a-z0-9_]+$")

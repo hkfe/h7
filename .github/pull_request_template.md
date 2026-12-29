@@ -11,9 +11,9 @@
 <!-- Client parity: one line per client, with the state of this change in that client:
 `supported`, `no: <reason>`, `gap: <reason>`, or `n/a` (the change touches nothing a client shows).
 One line for each clients/<name>/parity.toml; add a line when you add a client. desktop: n/a until clients/desktop is on core-0.6.
-If this PR adds or removes a state node, call, remote or action, run `python qa/parity/client_parity.py fix`
+If this PR adds or removes a state node, call, remote or action, run `python devtools/qa/parity/client_parity.py fix`
 and set the marks in clients/<name>/parity.toml. CI checks that file against the schema (see clients/PARITY.md).
-Clients must not hard-code choice lists such as efforts, models, modes or commands (qa/parity/choice_lint.py). -->
+Clients must not hard-code choice lists such as efforts, models, modes or commands (devtools/qa/parity/choice_lint.py). -->
 
 - tui:
 - desktop:

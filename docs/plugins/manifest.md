@@ -36,7 +36,7 @@ h7-manifest check <folder>  the same problems
 h7-manifest json <folder>  the manifest as canonical JSON
 ```
 
-The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).
+The shared cases are in [`devtools/qa/fixtures/manifest/`](../../devtools/qa/fixtures/manifest/README.md).
 The names shared with the plugin API and approvals are decided in
 [`contract.md`](contract.md).
 

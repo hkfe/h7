@@ -132,7 +132,7 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # The plugin host's manifest tests read qa/fixtures (and scaffold.py's
+    # The plugin host's manifest tests read devtools/qa/fixtures (and scaffold.py's
     # reserved names follow the host's), and h7-protocol checks the desktop's
     # generated protocol.ts. Plugins are not here: their gates
     # are `plugins`, and plan() adds the ones Rust tests read.
@@ -141,7 +141,7 @@ GROUPS = {
         "packaging/h7pkg/*",
         ".gitattributes",
         "clients/desktop/src/protocol.ts",
-        "qa/fixtures/*",
+        "devtools/qa/fixtures/*",
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
         "sdk/ts/src/gen/*",
     ],
@@ -151,7 +151,7 @@ GROUPS = {
     # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
     # change must typecheck and test the TUI too.
     "tui": [
-        "clients/tui/*", "clients/desktop/protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json",
+        "clients/tui/*", "clients/desktop/protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "devtools/qa/fixtures/row-ids.json",
         "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
@@ -172,7 +172,7 @@ GROUPS = {
     # 0.5 event streams: clients/desktop/test/transcript.test.ts reads them.
     "desktop": [
         "clients/desktop/*",
-        "qa/golden/*",
+        "clients/desktop/test/fixtures/golden/*",
         "Cargo.toml",
         "Cargo.lock",
         "server/*/Cargo.toml",
@@ -196,7 +196,7 @@ GROUPS = {
         # The tests of scripts/ (check-deps.py itself is CI_ITSELF).
         "devtools/scripts/tests/*",
         # The client parity tools and their tests (the ledger is NO_JOB).
-        "qa/parity/*.py",
+        "devtools/qa/parity/*.py",
         # The code size count.
         "devtools/tokens/*",
         # .github/scripts/tests/test_release.py checks the release bumps every H7 crate in it.
@@ -212,7 +212,7 @@ GROUPS = {
         "server/backends/claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "devtools/scripts/registry.py",
-        # The choice lint's baseline (qa/parity/choice_lint.py).
+        # The choice lint's baseline (devtools/qa/parity/choice_lint.py).
         "clients/choice-lint.toml",
         # plugins/registry.toml and the index (devtools/registry/test_registry_index.py),
         # and the publish gates (devtools/registry/test_plugin_gates.py, which reads the
@@ -226,8 +226,8 @@ GROUPS = {
         ".github/workflows/nightly.yml",
         ".github/workflows/nightly-branch.yml",
         ".github/dispatch-app.json",
-        # Shared fixtures (qa/fixtures/test_contract_fixtures.py checks them).
-        "qa/fixtures/*",
+        # Shared fixtures (devtools/qa/fixtures/test_contract_fixtures.py checks them).
+        "devtools/qa/fixtures/*",
         "docs/plugins/api.md",
         # The docs generator (h7.adam.lol/docs) and its tests, which build the
         # plugin guides and the components gallery from the repo.
@@ -308,7 +308,7 @@ RELEASE_LAYER = ["tests/e2e-06/*"]
 NO_JOB = [
     # The 0.5 plugin behaviour ledger, kept as a record: its gate went with
     # the 0.5 server, which ran the plugins its rows were tested on.
-    "qa/parity/*",
+    "devtools/qa/parity/*",
     # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
     "devtools/fuzz/*",
     "docs/*",

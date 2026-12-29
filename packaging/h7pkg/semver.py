@@ -3,7 +3,7 @@
 This is a port of the Rust ``semver`` crate (1.0), which ``h7-manifest``
 uses, so that the plugin installer and the server agree on what a range
 such as ``^0.3`` or ``>=1.0, <2.0`` allows. Both are checked against the
-same cases, ``qa/fixtures/semver.json``.
+same cases, ``devtools/qa/fixtures/semver.json``.
 
     >>> Req.parse("^0.3").matches(Version.parse("0.3.9"))
     True
