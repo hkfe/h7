@@ -9,7 +9,7 @@ name: Tag release
 #
 # The release runs here, as a reusable workflow (`uses: ./release.yml`), and not
 # from a `push: tags` trigger: a tag pushed with GITHUB_TOKEN starts no
-# workflows. See RELEASING.md.
+# workflows. See docs/contributing/releasing.md.
 
 on:
   push:
@@ -61,7 +61,7 @@ jobs:
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # A red nightly blocks the release (RELEASING.md, "Release checks
+          # A red nightly blocks the release (docs/contributing/releasing.md, "Release checks
           # (layer 3)"). Re-run this workflow once the nightly issues are
           # closed: it tags the same commit if master has not moved.
           open="$(gh issue list --repo "$GH_REPO" --label nightly --state open --limit 200 \
@@ -71,7 +71,7 @@ jobs:
             echo "$open"
             exit 1
           fi
-          # Layer 3 must be green on the release PR (RELEASING.md, "Release
+          # Layer 3 must be green on the release PR (docs/contributing/releasing.md, "Release
           # checks (layer 3)"): a green `release-checks` check on the head of
           # the pull request this push merged. Any green run on that commit
           # counts; it is the same code. Re-run this workflow once it is green.
@@ -241,7 +241,7 @@ jobs:
             git push origin "$GITHUB_SHA:refs/heads/$branch"
             gh pr create --base staging --head "$branch" \
               --title "Back-merge $TAG into staging" \
-              --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. It merges itself once \`ci\` is green, unless it conflicts. See RELEASING.md."
+              --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. It merges itself once \`ci\` is green, unless it conflicts. See docs/contributing/releasing.md."
             # The push above was made with GITHUB_TOKEN, so it started no
             # workflows: start CI (it builds the archives too) and Parity, whose
             # `ci` and `parity` checks staging and master require, on this

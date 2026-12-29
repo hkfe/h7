@@ -50,7 +50,7 @@ cargo +nightly fuzz run trace_cause_spans --fuzz-dir devtools/fuzz
 
 Triage a crash privately. Keep the original input in the ignored
 `artifacts/<target>/` folder. For a security issue, follow
-[SECURITY.md](../../SECURITY.md). Minimize the input, remove any private
+[.github/SECURITY.md](../../.github/SECURITY.md). Minimize the input, remove any private
 data and commit the reproducer in `regressions/<target>/` with its fix.
 The fuzz run reads `regressions/<target>/` as part of its corpus, so the
 nightly replays every reproducer each time it fuzzes that target, and a
@@ -60,7 +60,7 @@ test in the crate that owns it, not a replay of the input.
 ## Nightly
 
 The fuzz suite of `.github/workflows/nightly-tests.yml` (layer 2, see
-RELEASING.md, "Nightly (layer 2)") fuzzes 6 targets a night for 15
+docs/contributing/releasing.md, "Nightly (layer 2)") fuzzes 6 targets a night for 15
 minutes each. `.github/scripts/nightly_plan.py` takes the targets from
 the `[[bin]]` list in `Cargo.toml` here and moves the window 6 places a
 night (counted from 2026-01-01), so a new target joins the rotation with

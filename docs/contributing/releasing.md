@@ -84,7 +84,7 @@ That is all. The push to `master` runs *Tag release*, which:
 It also builds the server image `ghcr.io/hkfe/h7-server` from the
 release's Linux archives (`docker.yml`, a job of its own: if it fails, the
 release and the back-merge are unaffected; retry with *Actions → Docker*
-and the tag). See [docs/reference/docker.md](docs/reference/docker.md).
+and the tag). See [docs/reference/docker.md](../reference/docker.md).
 
 And it opens **Packages: X.Y.Z formula and manifests** (branch
 `packages/vX.Y.Z`), which copies the release's Homebrew formula, Scoop
@@ -92,7 +92,7 @@ manifest and winget manifests into staging, where `brew` and `scoop` read
 them; it merges itself once `ci` is green, like the back-merge. With the
 secret `WINGET_TOKEN`, the `winget` job also submits the manifests to
 microsoft/winget-pkgs. Pre-releases skip both. See
-[docs/reference/packages.md](docs/reference/packages.md).
+[docs/reference/packages.md](../reference/packages.md).
 
 Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
@@ -444,7 +444,7 @@ These live in GitHub, not in files, so the workflows cannot set them.
 5. **Tags** (optional): a tag ruleset on `v*` restricting deletion and
    update. Do not restrict creation, or *Tag release* cannot push tags.
 6. **Private vulnerability reporting** on (*Settings → Security*):
-   [SECURITY.md](SECURITY.md) relies on it.
+   [.github/SECURITY.md](../../.github/SECURITY.md) relies on it.
 7. **The `plugins-publish` environment** (*Settings → Environments*):
    deployment branches `staging` only, the secret `PLUGINS_CI_KEY` and the
    variable `PLUGINS_CI_KEY_ID` (see [Plugin signing](#plugin-signing)).

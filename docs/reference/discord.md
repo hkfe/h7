@@ -64,6 +64,6 @@ New art assets can take a few minutes to show up in Discord.
 
 ## For plugin authors
 
-The plugin uses `h7.presence`, which only a plugin with a `--! permissions: presence` line may call. [CONTRIBUTING](../../CONTRIBUTING.md#writing-a-plugin) describes the API.
+The plugin uses `h7.presence`, which only a plugin with a `--! permissions: presence` line may call. [CONTRIBUTING](../../.github/CONTRIBUTING.md#writing-a-plugin) describes the API.
 
 H7's default app id is `DEFAULT_CLIENT_ID` in `server/discord/src/lib.rs`.

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Sets up plugin signing for hkfe/h7 (RELEASING.md, "Plugin signing").
+  Sets up plugin signing for hkfe/h7 (docs/contributing/releasing.md, "Plugin signing").
 
 .DESCRIPTION
   Run it once, on the maintainer's own PC, from a clone of hkfe/h7. It:

@@ -20,4 +20,4 @@ any other files, and a `plugin.toml`, which the author owns.
 - **Everything else** is installed on demand, with `/plugin install <name>`
   inside H7 or `h7 plugin install <name>` in the shell.
 
-How to add or change a plugin: [Publishing a plugin](../CONTRIBUTING.md#publishing-a-plugin).
+How to add or change a plugin: [Publishing a plugin](../.github/CONTRIBUTING.md#publishing-a-plugin).

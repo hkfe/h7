@@ -2,8 +2,8 @@
 
 Rules for coding agents working in this repository.
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) first: the layout, how to build
-  and test, and how pull requests work. [RELEASING.md](RELEASING.md) has
+- Read [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) first: the layout, how to build
+  and test, and how pull requests work. [docs/contributing/releasing.md](docs/contributing/releasing.md) has
   the branches and releases.
 - **The gate is GitHub `ci`** (Linux and Windows): push, then read the
   checks. Never build or test with cargo on the local machine

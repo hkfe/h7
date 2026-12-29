@@ -87,7 +87,7 @@ push run of core-0.6 itself already does. The plan says `sync=true`, and
 the gate then fails with a note to add the label, so the sync is never
 merged on an empty run.
 
-The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
+The rules are below (GROUPS); .github/CONTRIBUTING.md ("CI") has the same table
 for people.
 """
 
@@ -246,8 +246,8 @@ GROUPS = {
         "devtools/scripts/dev.cmd",
         # The co-author check's tests read these (.github/scripts/tests/test_coauthor_check.py).
         "AGENTS.md",
-        "CLAUDE.md",
-        "CONTRIBUTING.md",
+        ".claude/CLAUDE.md",
+        ".github/CONTRIBUTING.md",
         ".github/pull_request_template.md",
         ".github/workflows/pr-hygiene.yml",
         # The nextest config's lint (.github/scripts/tests/test_nextest_config.py).

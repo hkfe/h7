@@ -1,6 +1,6 @@
 # H7 threat model
 
-This file is for automated security scanning. SECURITY.md has the
+This file is for automated security scanning. .github/SECURITY.md has the
 user-facing version; docs/plugins/core-and-plugins.md defines what core
 must guarantee.
 
