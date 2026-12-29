@@ -5,8 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Folders under `server/` that hold 0.6 core crates. The old 0.5 crates
-/// (`server/h7-*`) are not checked.
+/// Folders under `server/` that hold 0.6 core crates.
 pub const CORE_DIRS: &[&str] = &[
     "kernel",
     "wire",
@@ -24,7 +23,7 @@ pub const CORE_DIRS: &[&str] = &[
     "errors",
     "trace",
     "threads",
-    "server-06",
+    "h7-server",
 ];
 
 /// A table row of a scan test: (what, text, what the scan must report,

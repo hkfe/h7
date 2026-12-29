@@ -228,7 +228,7 @@ class ExtraTest(unittest.TestCase):
             ("server/store/src/log.rs", ["h7-lints"]),
             ("server/config/src/lib.rs", ["h7-lints"]),
             ("server/threads/Cargo.toml", ["h7-lints"]),
-            ("server/server-06/src/main.rs", ["h7-lints"]),
+            ("server/h7-server/src/main.rs", ["h7-lints"]),
             ("sdk/ts/src/address.ts", []),
             ("clients/tui/src/main.tsx", []),
         ]:
@@ -247,7 +247,7 @@ NOT_TRACKED_YET = {
     "server/commands/*",
     "server/plugins/*",
     "server/threads/*",
-    "server/server-06/*",
+    "server/h7-server/*",
 }
 
 

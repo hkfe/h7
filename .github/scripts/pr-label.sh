@@ -63,7 +63,7 @@ while IFS= read -r path; do
         plugins/*) add area:plugins ;;
         server/backends/claude/*) add area:backend-claude ;;
         server/backends/codex/*) add area:backend-codex ;;
-        server/server-06/*) add area:server ;;
+        server/h7-server/*) add area:server ;;
         devtools/*) add area:devtools ;;
         packaging/* | HomebrewFormula/*) add area:install ;;
         .github/* | scripts/*) add area:ci ;;

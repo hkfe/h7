@@ -66,7 +66,7 @@ set CARGO_TARGET_DIR=C:\path\to\target
 
 ```
 server/            the Rust server, one crate per folder
-  server-06/       crate h7-server: the server binary (serve, check, pair)
+  h7-server/       the server binary (serve, check, pair)
   kernel/ wire/ identity/ warden/ store/ statetree/ threads/ gateway/
   placement/       the 0.6 core (its design is in docs/archive/0.6/)
   config/ errors/ trace/    the L0 crates every other one builds on

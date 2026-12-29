@@ -167,7 +167,7 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "server.log could not be opened, the log filter is not valid, or an exporter \
               named in H7_TRACE could not start.",
     },
-    // The server binary's codes (h7_server_06::error::codes).
+    // The server binary's codes (h7_server::error::codes).
     ErrorSpec {
         code: Code::new("h7/server_usage"),
         title: "h7-server was given arguments it does not know",
@@ -238,7 +238,7 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "h7-server pair or unpair got a bad name, key, tool list or isolation level, or \
               clients.toml could not be read or written.",
     },
-    // h7-server plugin (h7_server_06::plugin_cmd::codes).
+    // h7-server plugin (h7_server::plugin_cmd::codes).
     ErrorSpec {
         code: Code::new("h7/plugin_problems"),
         title: "A plugin folder has problems that stop it",
