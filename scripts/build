@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Moved to devtools/scripts/build in 0.6.1. This forwarder stays for one
+# release, for `h7 update` from 0.6.0 and older, which runs scripts/build
+# in a source clone; it goes in 0.6.2.
+exec bash "$(dirname "${BASH_SOURCE[0]}")/../devtools/scripts/build" "$@"
