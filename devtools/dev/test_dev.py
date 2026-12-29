@@ -259,7 +259,6 @@ class WatcherTest(Temp):
     def watcher(self, rec, turns=()):
         root = self.tmp / "repo"
         (root / "server" / "x" / "src").mkdir(parents=True)
-        (root / "protocol").mkdir()
         (root / "plugins").mkdir()
         (root / "Cargo.toml").write_text("")
         home = self.tmp / "home"

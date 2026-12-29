@@ -104,7 +104,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # `*` matches across `/`: "server/*" is everything under server/.
 RUST_INPUTS = [
-    "protocol/*",
+    "clients/desktop/protocol/*",
     "server/*",
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
@@ -145,13 +145,13 @@ GROUPS = {
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
         "sdk/ts/src/gen/*",
     ],
-    # The TUI, and the protocol it is generated from (ts-rs).
+    # The TUI, and the 0.5 protocol whose view components its test compares.
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # The shared row id cases: the TUI's tests read them too.
     # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
     # change must typecheck and test the TUI too.
     "tui": [
-        "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json",
+        "clients/tui/*", "clients/desktop/protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json",
         "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
@@ -163,7 +163,8 @@ GROUPS = {
         "server/services/gen/*", "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
     ],
     # The desktop app: the page, its Rust core (a workspace of its own, so
-    # no Rust job builds it) and the crates that core uses (protocol/). The
+    # no Rust job builds it) and the crates that core uses (protocol/, under
+    # clients/desktop/ too). The
     # root Cargo.toml has the version and the dependencies those crates
     # inherit, and the toolchain, lint and cargo settings apply to every
     # folder below. The installers name the licence of every crate the server
@@ -172,7 +173,6 @@ GROUPS = {
     "desktop": [
         "clients/desktop/*",
         "qa/golden/*",
-        "protocol/*",
         "Cargo.toml",
         "Cargo.lock",
         "server/*/Cargo.toml",
@@ -276,7 +276,6 @@ GROUPS = {
         "build.rs",
         # Not clients/desktop's: the archives do not hold the desktop app.
         "server/*/build.rs",
-        "protocol/*/build.rs",
         "devtools/scripts/build",
         "devtools/scripts/build.*",
         # The one-release forwarders for h7 update from 0.6.0 and older.

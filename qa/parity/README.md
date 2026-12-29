@@ -33,8 +33,6 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
      (`tools/`, `devtools/drift/`, `devtools/docs/`,
      `devtools/h7-snap/`, with their patterns; below the start folder,
      packages only);
-   - TOML: the scenarios CI runs with h7-qa: `protocol/conformance/`
-     and `qa/scenarios/smoke/`;
    - Rust, in a workspace crate: `tests/*.rs` and `tests/*/main.rs`
      with the modules they declare, the `#[cfg(test)] mod name { }`
      blocks of its other files, and the file of a

@@ -35,7 +35,7 @@ from .core import Build, Failure, Say, System
 BUILT_FROM = (
     "Cargo.toml",
     "Cargo.lock",
-    "protocol",
+    "clients/desktop/protocol",
     "server",
     "clients/tui",
     "plugins",

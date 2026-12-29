@@ -13,8 +13,8 @@ server/lints/tests/imports.rs, not here.
 
 Zones, by path prefix (ZONES):
 
-    protocol/rust/     wire       the wire types (crate h7-protocol)
-    protocol/<other>/  protocol   client libraries built on the wire types
+    clients/desktop/protocol/rust/     wire      the 0.5 wire types (crate h7-protocol)
+    clients/desktop/protocol/<other>/  protocol  client libraries built on them
     server/            server
     clients/<name>/    client:<name>
     devtools/          devtools   test stand-ins, generators, QA tools
@@ -32,7 +32,7 @@ true` (through the root [workspace.dependencies]).
     R5  a devtools or tests crate depends on anything except client crates
     R6  nothing but a devtools crate depends on h7-server
     R7  every dependency on an h7-* name is a path dependency into a member
-    R8  the root `members` is exactly the folders under protocol/, server/,
+    R8  the root `members` is exactly the folders under server/,
         clients/, devtools/ and tests/ that hold a tracked Cargo.toml, except
         the excluded workspaces of their own (STANDALONE: the desktop app's
         Rust core, cargo-fuzz's devtools/fuzz and the benches'
@@ -78,8 +78,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ZONES: tuple[tuple[str, str], ...] = (
-    ("protocol/rust/", "wire"),
-    ("protocol/", "protocol"),
+    # The 0.5 protocol crates the desktop app builds on (before clients/).
+    ("clients/desktop/protocol/rust/", "wire"),
+    ("clients/desktop/protocol/", "protocol"),
     ("server/", "server"),
     ("devtools/", "devtools"),
     ("tests/", "tests"),
@@ -129,7 +130,7 @@ L0_DEV: tuple[str, ...] = ("h7-test-support",)
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
 
-CRATE_ROOTS = ("protocol/", "server/", "clients/", "devtools/", "tests/")
+CRATE_ROOTS = ("server/", "clients/", "devtools/", "tests/")
 DEP_KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".mjs")
 
@@ -144,19 +145,19 @@ MAY_USE = {
 }
 RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5", "tests": "R5"}
 SAYS = {
-    "wire": "protocol/rust is the wire format and depends on no internal crate",
-    "protocol": "protocol crates may depend only on protocol/rust and protocol/",
-    "server": "server crates may depend only on protocol/rust and server/",
-    "client": "clients may depend only on protocol/rust and protocol/",
+    "wire": "clients/desktop/protocol/rust is the wire format and depends on no internal crate",
+    "protocol": "protocol crates may depend only on clients/desktop/protocol/rust and clients/desktop/protocol/",
+    "server": "server crates may depend only on clients/desktop/protocol/rust and server/",
+    "client": "clients may depend only on clients/desktop/protocol/rust and clients/desktop/protocol/",
     "devtools": "devtools may depend on anything except clients",
     "tests": "test crates may depend on anything except clients",
 }
 FIX = {
-    "wire": "Move the code the wire types need into protocol/rust",
-    "protocol": "Move the shared code to protocol/",
-    "server": "Move the shared code to protocol/",
-    "client": "Move the shared code to protocol/",
-    "devtools": "Test the client through its own tests, or move the shared code to protocol/",
+    "wire": "Move the code the wire types need into clients/desktop/protocol/rust",
+    "protocol": "Move the shared code to clients/desktop/protocol/",
+    "server": "Move the shared code to clients/desktop/protocol/",
+    "client": "Move the shared code to clients/desktop/protocol/",
+    "devtools": "Test the client through its own tests, or move the shared code to clients/desktop/protocol/",
     "tests": "Test the client through its own tests, or move the shared code to protocol/",
 }
 
@@ -184,12 +185,12 @@ def tracked(root: Path) -> list[str]:
 
 def zone_of(rel: str) -> str | None:
     """The zone of a repo-relative posix path, or None."""
-    if rel.startswith("clients/"):
-        name = rel[len("clients/") :].split("/", 1)[0]
-        return f"client:{name}" if name else None
     for prefix, zone in ZONES:
         if rel.startswith(prefix):
             return zone
+    if rel.startswith("clients/"):
+        name = rel[len("clients/") :].split("/", 1)[0]
+        return f"client:{name}" if name else None
     return None
 
 
@@ -330,7 +331,7 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     expected = {d for d in manifests if d.startswith(tuple(r.rstrip("/") + "/" for r in CRATE_ROOTS))}
     for d in sorted(manifests - expected):
         problems.append(
-            f"check-deps: {d}/Cargo.toml: R8: a crate must live under protocol/, server/, clients/, devtools/ or tests/. "
+            f"check-deps: {d}/Cargo.toml: R8: a crate must live under server/, clients/, devtools/ or tests/. "
             "Move it there and list it in the root members."
         )
     for d in sorted(expected - member_set - standalone):
@@ -340,7 +341,7 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     for d in sorted(member_set - expected):
         problems.append(
             f"check-deps: {d}: R8: is in the root Cargo.toml's members but holds no tracked Cargo.toml "
-            "under protocol/, server/, clients/, devtools/ or tests/. Fix the members entry."
+            "under server/, clients/, devtools/ or tests/. Fix the members entry."
         )
     return problems
 
@@ -421,7 +422,7 @@ def layout_problems(root: Path, files: list[str]) -> list[str]:
     for top in FORBIDDEN_TOP:
         stale = [f for f in files if f.startswith(top + "/")]
         if stale:
-            where = {"crates": "protocol/, server/ or devtools/", "tui": "clients/tui/"}[top]
+            where = {"crates": "server/ or devtools/", "tui": "clients/tui/"}[top]
             problems.append(
                 f"check-deps: {top}/ holds {len(stale)} tracked file(s), e.g. {stale[0]}: L1: {top}/ moved in v0.3. "
                 f"Move them to {where} (git -c merge.directoryRenames=true merge origin/staging does most of it)."
