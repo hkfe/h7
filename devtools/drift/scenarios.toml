@@ -20,7 +20,7 @@ messages = ["Use AskUserQuestion once to ask which color I prefer, Blue or Green
 tools.AskUserQuestion = "allow"
 
 # Steering: the steer line goes in while the turn waits on its Bash
-# request. Proven when one result answers it (server/h7-claude/src/steer.rs).
+# request. Proven when one result answers it (devtools/drift/README.md, Steering).
 # The command writes a file: Claude 2.1.353 runs a plain `echo one`
 # without asking, and then there is no request to steer during.
 [steer_mid_turn]

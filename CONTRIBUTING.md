@@ -219,7 +219,7 @@ that never looks for Discord; plugins' `h7.presence` then shows nothing.
 CI builds it so once, on Linux.
 
 Tests never run the real `claude`: they use `fake-claude`, which replays
-recorded output from `server/h7-claude/tests/fixtures`. Run the Rust tests
+recorded output from `server/backends/claude/tests/fixtures`. Run the Rust tests
 with `--workspace` so that binary is built. The TUI's end-to-end test runs
 against the real server when `H7_SERVER` names a built `h7-server` with
 `fake-claude` next to it:

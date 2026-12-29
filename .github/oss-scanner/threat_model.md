@@ -124,7 +124,7 @@ h7-snap, fuzz), `site/`, `docs/`, `qa/`, test fixtures.
   `cargo nextest run` uses `.config/nextest.toml`. Chaos-hook tests:
   `cargo test -p h7-core -p h7-server --features h7-server/testkit`.
 - Tests never run the real `claude`: `target/debug/fake-claude` replays
-  recorded output from `server/h7-claude/tests/fixtures`. Do not install or
+  recorded output from `server/backends/claude/tests/fixtures`. Do not install or
   call the real CLI; there is no network in the scan anyway.
 - Run a server: `H7_HOME=$(mktemp -d) H7_LOCK_DIR=$(mktemp -d)
   target/debug/h7-server`, with `config.toml` in that home pointing
