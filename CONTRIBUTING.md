@@ -99,7 +99,6 @@ devtools/          dev-only crates and tools, each with its tests
   h7-snap/         the TUI snapshot crate
   qa/              fixtures/ (shared test cases), parity/ (the client
                    parity tools)
-tests/             e2e-06/ (end-to-end scenarios), site-api/ (api/'s tests)
 packaging/         docker/ install/ scoop/ systemd/ winget/
   h7up/ h7pkg/     the Python that ships in every release archive:
                    install.py and h7 update, the plugin install handler
@@ -335,7 +334,7 @@ cancelled one fails it.
 | label `build` | build |
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
-| `tests/e2e-06/` (the release layer's end-to-end scenarios) | none here: they run on release pull requests |
+| `devtools/e2e/` (the release layer's end-to-end scenarios) | none here: they run on release pull requests |
 | `devtools/bench/` (the bench baselines) | none here: the nightly benches compare against them |
 | docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`.github/scripts/tests/test_changes.py` checks) |
 

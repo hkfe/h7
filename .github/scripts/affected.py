@@ -107,7 +107,7 @@ EXTRA = {
     "server/h7-server/*": ["h7-lints"],
 }
 
-# Release-layer packages: never in a package list (tests/e2e-06).
+# Release-layer packages: never in a package list (devtools/e2e).
 RELEASE_ONLY = {"h7-e2e"}
 
 

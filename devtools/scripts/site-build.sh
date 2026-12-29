@@ -71,4 +71,7 @@ if [ "$code" = "200" ]; then
   done
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
 fi
+# site/tests/ holds api/'s tests (node --test site/tests), not pages: a
+# Vercel build (VERCEL=1) leaves them out of what it serves.
+if [ "${VERCEL:-}" = "1" ]; then rm -rf site/tests; fi
 bash devtools/scripts/check-site-links.sh site

@@ -147,7 +147,7 @@ else
 fi"""
 
 PACKAGES = """read -ra pkgs <<< "$PACKAGES"
-# The release layer's packages (tests/e2e-06) never run here:
+# The release layer's packages (devtools/e2e) never run here:
 # affected.py leaves them out of a package list, and `all` excludes them.
 if [ "$PACKAGES" = all ]; then
   if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi

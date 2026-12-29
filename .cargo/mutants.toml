@@ -11,7 +11,7 @@ exclude_globs = [
     "**/src/gen/**",
     "**/generated/**",
     "**/golden/**",
-    "tests/e2e-06/**",
+    "devtools/e2e/**",
     "devtools/**",
 ]
 
