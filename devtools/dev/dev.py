@@ -21,7 +21,7 @@ What it does:
   restarts the window, back on its chat (noted in the dev home's
   ``dev-window.json``).
 - **Watching** (unless ``--no-watch``):
-  - a change under ``protocol/``, ``server/``, ``Cargo.toml`` or
+  - a change under ``server/``, ``Cargo.toml`` or
     ``Cargo.lock`` rebuilds the server. A failed build keeps the old
     server. A good one replaces it, but only once no turn runs and no
     approval waits (it polls; ``dev.py stop`` then a new run forces it);
@@ -59,7 +59,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 
 #: What a change rebuilds the server for (the toolchain files are embedded).
-SERVER_SOURCES = ("protocol", "server", "devtools/plugins/plugin-toolchain")
+SERVER_SOURCES = ("server", "devtools/plugins/plugin-toolchain")
 SERVER_FILES = ("Cargo.toml", "Cargo.lock", "devtools/plugins/plugin-toolchain.toml")
 
 #: How often the watcher looks, and how long a change must settle.

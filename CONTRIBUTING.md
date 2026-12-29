@@ -78,11 +78,11 @@ server/            the Rust server, one crate per folder
   commands/        the built-in commands
   discord/ notify/ Discord Rich Presence, desktop notifications
   lints/ test-support/ wire-chaos/   dev-only crates for the tests
-protocol/          the 0.5 wire types (h7-protocol); the desktop app uses them
 clients/
   tui/             the terminal UI (Bun, OpenTUI, Solid)
   desktop/         the desktop app (Tauri 2, Solid); its Rust core,
-                   src-tauri/, is a Cargo workspace of its own
+                   src-tauri/, is a Cargo workspace of its own, and
+                   protocol/ the 0.5 wire types it uses (h7-protocol)
 sdk/ts/            the TypeScript client SDK (@h7/client)
 plugins/           every plugin, the defaults too: <name>/ and registry.toml
 plugin-registry/   the frozen v1 indexes (index.json, index.v2.json) for 0.4 clients
@@ -121,14 +121,15 @@ install.py         builds and installs H7 from a clone (packaging/h7up)
 `devtools/scripts/check-deps.py` checks them on every pull request (CI's `changes`
 job), from the files alone: `python devtools/scripts/check-deps.py`.
 
-- `protocol/rust` (`h7-protocol`, the wire types) depends on no other H7
-  crate; other crates under `protocol/` depend only on `protocol/`.
-- `server/` crates depend only on `protocol/rust` and `server/`; only
+- `clients/desktop/protocol/rust` (`h7-protocol`, the 0.5 wire types the
+  desktop app still uses) depends on no other H7 crate; `h7-client` beside
+  it depends only on it.
+- `server/` crates depend only on `server/`; only
   `devtools/` may depend on `h7-server`. The 0.6 crates have
   stricter rules of their own (the L0 crates, no 0.5 crate in 0.6 code),
   which `server/lints/tests/it/imports.rs` checks.
-- A client under `clients/<name>/` uses only `protocol/` (Rust crates)
-  and imports only its own files and `protocol/ts/` (TypeScript).
+- A client under `clients/<name>/` uses only those protocol crates (Rust)
+  and imports only its own files (TypeScript).
 - `devtools/` and `tests/` may use anything except clients.
 - Every crate is listed by name in the root `members`, except the three
   with a workspace of their own (the script's `STANDALONE`):
@@ -305,12 +306,12 @@ cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| a crate under `server/`, `protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust |
+| a crate under `server/`, `clients/desktop/protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust |
 | a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
-| `protocol/rust/` | rust, tui |
+| `clients/desktop/protocol/rust/` | rust, tui, desktop |
 | `clients/tui/` | tui |
 | `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src-tauri/Cargo.lock`: python too) |
-| `protocol/`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
+| `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
 | `qa/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder | rust too |

@@ -33,10 +33,10 @@ def crate(name, deps="", extra=""):
 
 
 BASE = {
-    "protocol/rust": crate("h7-protocol"),
-    "server/h7-core": crate("h7-core", 'h7-protocol = { path = "../../protocol/rust" }\n'),
+    "clients/desktop/protocol/rust": crate("h7-protocol"),
+    "server/h7-core": crate("h7-core", 'h7-protocol = { path = "../../clients/desktop/protocol/rust" }\n'),
     "server/h7-server": crate(
-        "h7-server", 'h7-core = { path = "../h7-core" }\nh7-protocol = { path = "../../protocol/rust" }\n'
+        "h7-server", 'h7-core = { path = "../h7-core" }\nh7-protocol = { path = "../../clients/desktop/protocol/rust" }\n'
     ),
     "devtools/fake-claude": crate("fake-claude"),
 }
@@ -96,8 +96,8 @@ class Base(unittest.TestCase):
 
 class ZoneTest(unittest.TestCase):
     def test_zones(self):
-        self.assertEqual(check.zone_of("protocol/rust/src/lib.rs"), "wire")
-        self.assertEqual(check.zone_of("protocol/client/src/lib.rs"), "protocol")
+        self.assertEqual(check.zone_of("clients/desktop/protocol/rust/src/lib.rs"), "wire")
+        self.assertEqual(check.zone_of("clients/desktop/protocol/client/src/lib.rs"), "protocol")
         self.assertEqual(check.zone_of("server/h7-core/Cargo.toml"), "server")
         self.assertEqual(check.zone_of("clients/tui/src/main.tsx"), "client:tui")
         self.assertEqual(check.zone_of("devtools/fake-claude/"), "devtools")
@@ -111,14 +111,14 @@ class RustTest(Base):
 
     def test_r1_wire_depends_on_nothing_internal(self):
         crates = dict(BASE)
-        crates["protocol/rust"] = crate("h7-protocol", 'h7-core = { path = "../../server/h7-core" }\n')
+        crates["clients/desktop/protocol/rust"] = crate("h7-protocol", 'h7-core = { path = "../../../../server/h7-core" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R1")
 
     def test_r2_protocol_crates(self):
         crates = dict(BASE)
-        crates["protocol/client"] = crate("h7-client", 'h7-protocol = { path = "../rust" }\n')
+        crates["clients/desktop/protocol/client"] = crate("h7-client", 'h7-protocol = { path = "../rust" }\n')
         self.assertEqual(self.tree(crates=crates).rust(), [])
-        crates["protocol/client"] = crate("h7-client", 'h7-core = { path = "../../server/h7-core" }\n')
+        crates["clients/desktop/protocol/client"] = crate("h7-client", 'h7-core = { path = "../../../../server/h7-core" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R2")
 
     def test_r3_server_crates(self):
@@ -129,8 +129,8 @@ class RustTest(Base):
 
     def test_r4_client_crates(self):
         crates = dict(BASE)
-        crates["protocol/client"] = crate("h7-client", 'h7-protocol = { path = "../rust" }\n')
-        crates["clients/qa"] = crate("h7-qa", 'h7-client = { path = "../../protocol/client" }\n')
+        crates["clients/desktop/protocol/client"] = crate("h7-client", 'h7-protocol = { path = "../rust" }\n')
+        crates["clients/qa"] = crate("h7-qa", 'h7-client = { path = "../../clients/desktop/protocol/client" }\n')
         self.assertEqual(self.tree(crates=crates).rust(), [])
         crates["clients/qa"] = crate("h7-qa", 'h7-core = { path = "../../server/h7-core" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R4")
@@ -292,7 +292,7 @@ class RustTest(Base):
     def test_the_desktop_app_has_its_own_workspace_and_the_client_rules(self):
         tree = self.tree()
         app, own = "clients/desktop/src-tauri/Cargo.toml", "\n[workspace]\n"
-        tree.write(app, crate("h7-desktop", 'h7-protocol = { path = "../../../protocol/rust" }\n', own))
+        tree.write(app, crate("h7-desktop", 'h7-protocol = { path = "../protocol/rust" }\n', own))
         self.assertRule(tree.rust(), "R8")
         root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
         tree.write("Cargo.toml", root + 'exclude = ["clients/desktop/src-tauri"]\n')
@@ -325,7 +325,7 @@ class RustTest(Base):
 
     def test_a_workspace_dependency_is_resolved_through_the_root(self):
         crates = dict(BASE)
-        crates["protocol/rust"] = crate("h7-protocol", "h7-core.workspace = true\n")
+        crates["clients/desktop/protocol/rust"] = crate("h7-protocol", "h7-core.workspace = true\n")
         tree = self.tree(crates=crates, workspace_deps='h7-core = { path = "server/h7-core" }\n')
         self.assertRule(tree.rust(), "R1")
 

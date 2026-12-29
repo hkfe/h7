@@ -185,7 +185,7 @@ fn split_top(text: &str, separator: char) -> Vec<String> {
 
 #[test]
 fn protocol_ts_is_current() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     let wanted = generate();
     let write = std::env::var_os("H7_WRITE_PROTOCOL_TS").is_some();
     let mut stale = Vec::new();

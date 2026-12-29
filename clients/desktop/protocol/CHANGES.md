@@ -1,9 +1,11 @@
 # Protocol changes
 
-The protocol between `h7-server` and its clients (`protocol/rust`). A
+The 0.5 protocol between `h7-server` and its clients
+(`clients/desktop/protocol/rust`, at `protocol/rust` before 0.6.1; the
+desktop app is its last user). A
 server serves the protocols from `MIN_PROTOCOL` to `PROTOCOL`; new
 behaviour within a protocol is gated by a capability a client declares
-(`protocol/rust/src/caps.rs`).
+(`rust/src/caps.rs`).
 
 ## 8
 

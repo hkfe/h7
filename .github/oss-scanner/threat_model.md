@@ -16,7 +16,8 @@ Rust.
   (owner-only DACL), a Unix socket in the H7 home elsewhere (mode 0600). The
   server opens no network port.
 - Clients: the full-screen TUI (`clients/tui`, TypeScript on Bun) and the
-  `h7` launcher. The wire protocol is in `protocol/`.
+  `h7` launcher. The wire is the service schema in `server/services/schema/`; the
+  desktop app still speaks the 0.5 protocol in `clients/desktop/protocol/`.
 - Plugins are Luau source run by the server in a sandbox, with permissions
   the user grants. They come from the registry (`plugins/` in this
   repository, via `h7 plugin install`) or from `scripts` in the H7 home. A
@@ -131,8 +132,6 @@ h7-snap, fuzz), `site/`, `docs/`, `qa/`, test fixtures.
   target/debug/h7-server`, with `config.toml` in that home pointing
   `[backends.claude] program` at `target/debug/fake-claude`. Never use
   `~/.h7`.
-- Protocol scenarios: `target/debug/h7-qa run protocol/conformance
-  qa/scenarios/smoke` (build it with `cargo build -p h7-qa`).
 - Fuzz targets are in `devtools/fuzz/fuzz_targets` (Claude output lines,
   lenient JSON, rules, scrub) and `devtools/h7-fuzz-targets`.
 - TUI: `cd clients/tui && node_modules/.bin/bun test`. With
