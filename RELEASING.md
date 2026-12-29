@@ -546,9 +546,6 @@ against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.
   manual, or called): the layer 2 suites, with
   `.github/scripts/nightly_plan.py`, `nightly_issue.py` and
   `check_ignores.py`.
-- `.github/workflows/v2-sync.yml`: *v2 sync* (weekly, after each release,
-  or manual): opens the pull request "Merge staging into v2" from `staging`
-  when `v2` lacks some of its commits. It never merges.
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/plugins-publish.yml`: *Plugins publish* (push to

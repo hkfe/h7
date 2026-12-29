@@ -213,10 +213,9 @@ GROUPS = {
         # registry.py reads the schema-1 permissions from it.
         "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
-        # The v2 branch's workflows (tools/test_v2_branch.py reads them).
+        # The nightly branch builds (tools/test_nightly_branch.py reads them).
         ".github/workflows/nightly.yml",
         ".github/workflows/nightly-branch.yml",
-        ".github/workflows/v2-sync.yml",
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
