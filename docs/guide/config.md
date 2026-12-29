@@ -15,7 +15,7 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | `threads.json` | the threads to hold again after a restart |
 | `server.lock` | held by the running server |
 | `server.log` | the server's log |
-| `scripts/` | your scripts and plugins |
+| `plugins/` | your installed plugins and their `lock.json` |
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
