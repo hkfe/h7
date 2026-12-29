@@ -1,6 +1,6 @@
 # Client parity marks for desktop (see clients/PARITY.md).
 # Each ledger id is `supported`, `no: <reason>` or `gap: <reason>`.
-# Check: python tools/client_parity.py check. Sync: python tools/client_parity.py fix --client desktop
+# Check: python qa/parity/client_parity.py check. Sync: python qa/parity/client_parity.py fix --client desktop
 
 [items]
 "action:ui.approve" = "supported"

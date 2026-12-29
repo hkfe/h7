@@ -192,6 +192,12 @@ GROUPS = {
         "tools/*",
         # The plugin authoring tools: signing, key setup, the toolchain pins.
         "devtools/plugins/*",
+        # The tests of scripts/ (check-deps.py itself is CI_ITSELF).
+        "scripts/tests/*",
+        # The client parity tools and their tests (the ledger is NO_JOB).
+        "qa/parity/*.py",
+        # The code size count.
+        "devtools/tokens/*",
         # .github/scripts/tests/test_release.py checks the release bumps every H7 crate in it.
         "clients/desktop/src-tauri/Cargo.lock",
         # The snapshot comment's checks (snap-comment.yml runs them).
@@ -205,10 +211,10 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
-        # The choice lint's baseline (tools/choice_lint.py).
+        # The choice lint's baseline (qa/parity/choice_lint.py).
         "clients/choice-lint.toml",
-        # plugins/registry.toml and the index (tools/test_registry_index.py),
-        # and the publish gates (tools/test_plugin_gates.py, which reads the
+        # plugins/registry.toml and the index (devtools/registry/test_registry_index.py),
+        # and the publish gates (devtools/registry/test_plugin_gates.py, which reads the
         # maintainers from CODEOWNERS).
         "devtools/registry/*",
         ".github/CODEOWNERS",
@@ -219,7 +225,7 @@ GROUPS = {
         ".github/workflows/nightly.yml",
         ".github/workflows/nightly-branch.yml",
         ".github/dispatch-app.json",
-        # Shared fixtures (tools/test_contract_fixtures.py checks them).
+        # Shared fixtures (qa/fixtures/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
         "docs/plugins/api.md",
         # The docs generator (h7.adam.lol/docs) and its tests, which build the
@@ -227,7 +233,7 @@ GROUPS = {
         "devtools/docs/*",
         "docs/plugins/guide/*",
         "clients/tui/test/snapshots/view_gallery.txt",
-        # `h7 dev` and its shims (tools/test_dev.py).
+        # `h7 dev` and its shims (devtools/dev/test_dev.py).
         "devtools/dev/*",
         # apigen, the generator over apis/, its tests, and what it writes
         # (its tests check those are up to date).

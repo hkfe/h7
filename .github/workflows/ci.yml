@@ -755,6 +755,14 @@ jobs:
         run: python -m unittest discover -s .github/scripts/tests -v
       - name: The plugin authoring tools (devtools/plugins)
         run: python -m unittest discover -s devtools/plugins/tests -v
+      - name: The dev tools' tests, next to their code
+        run: |
+          python -m unittest discover -s scripts/tests -v
+          python -m unittest discover -s devtools/dev -p "test_*.py" -v
+          python -m unittest discover -s devtools/registry -p "test_*.py" -v
+          python -m unittest discover -s devtools/tokens -p "test_*.py" -v
+          python -m unittest discover -s qa/parity -p "test_*.py" -v
+          python -m unittest discover -s qa/fixtures -p "test_*.py" -v
       - name: apigen (the generator over apis/; Python 3.11+)
         run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
       - name: devtools (the snapshot comment's checks)
@@ -808,7 +816,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
-          python tools/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python qa/parity/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: No hard-coded choice lists in client code
@@ -820,7 +828,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
-          python tools/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python qa/parity/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Install actionlint

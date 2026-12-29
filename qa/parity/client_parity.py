@@ -72,12 +72,12 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_DIR = Path("server") / "services" / "schema"
 CLIENTS_DIR = Path("clients")
 PARITY_FILE = "parity.toml"
 UNTRIAGED = "gap: not triaged yet"
-FIX_COMMAND = "python tools/client_parity.py fix"
+FIX_COMMAND = "python qa/parity/client_parity.py fix"
 MARK_RE = re.compile(r"^(no|gap): (.*\S.*)$", re.DOTALL)
 
 
@@ -204,7 +204,7 @@ def render_ledger(items: list[Item], fmt: str) -> str:
             for item in items
         ]
         return json.dumps(rows, indent=2, ensure_ascii=False) + "\n"
-    lines = ["# The client parity ledger (tools/client_parity.py ledger)."]
+    lines = ["# The client parity ledger (qa/parity/client_parity.py ledger)."]
     for item in items:
         lines.append("")
         lines.append(f"[items.{_toml_string(item.id)}]")
@@ -311,7 +311,7 @@ def _header_and_newline(path: Path, client: str) -> tuple[list[str], str]:
             [
                 f"# Client parity marks for {client} (see clients/PARITY.md).",
                 "# Each ledger id is `supported`, `no: <reason>` or `gap: <reason>`.",
-                f"# Check: python tools/client_parity.py check. Sync: {FIX_COMMAND} --client {client}",
+                f"# Check: python qa/parity/client_parity.py check. Sync: {FIX_COMMAND} --client {client}",
             ],
             "\n",
         )
