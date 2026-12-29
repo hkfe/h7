@@ -11,7 +11,7 @@
 //! - nothing skips `warden`.
 //!
 //! Every 0.6 crate folder is classified in `AREAS`; a new folder under
-//! `server/` that is neither a 0.5 crate (`server/h7-*`, `RE_POINTED`) nor listed there
+//! `server/` that is neither a re-pointed 0.5 crate (`RE_POINTED`) nor listed there
 //! fails `every_core_crate_is_classified`, so a new crate is placed on
 //! purpose. An exception is an `ALLOW` entry with a reviewed reason.
 
@@ -78,7 +78,7 @@ const AREAS: &[(&str, Area)] = &[
     ("server/threads", Area::System),
     ("server/gateway", Area::Gateway),
     ("server/commands", Area::Commands),
-    ("server/server-06", Area::Binary),
+    ("server/h7-server", Area::Binary),
 ];
 
 /// (from crate folder, to crate folder) -> the reviewed reason the edge is
@@ -97,7 +97,7 @@ const ALLOW: &[((&str, &str), &str)] = &[
         "spec 15: h7-discord keeps working, re-pointed at the services (until Plan 13)",
     ),
     (
-        ("server/server-06", "server/discord"),
+        ("server/h7-server", "server/discord"),
         "spec 15: the binary starts the re-pointed h7-discord (its options)",
     ),
 ];
@@ -137,9 +137,9 @@ fn area_of(dir: &str) -> Option<Area> {
 /// under bare folder names. Only their `ALLOW` entries may use them.
 const RE_POINTED: &[&str] = &["server/discord", "server/notify"];
 
-/// A 0.5 crate, a client, a devtool or the protocol: not 0.6 core.
+/// A re-pointed 0.5 crate, a client, a devtool or the protocol: not 0.6 core.
 fn is_old(dir: &str) -> bool {
-    dir.starts_with("server/h7-") || RE_POINTED.contains(&dir) || !dir.starts_with("server/")
+    RE_POINTED.contains(&dir) || !dir.starts_with("server/")
 }
 
 fn allowed(from: &str, to: &str) -> bool {
@@ -704,9 +704,12 @@ fn each_rule_catches_its_edge() {
             ),
             "I5",
         ),
-        (k("server/statetree", &[("server/h7-core", Normal)]), "I0"),
+        (
+            k("server/statetree", &[("devtools/fake-claude", Normal)]),
+            "I0",
+        ),
         (k("server/commands", &[("protocol/rust", Normal)]), "I0"),
-        (k("server/commands", &[("server/server-06", Normal)]), "I7"),
+        (k("server/commands", &[("server/h7-server", Normal)]), "I7"),
         (k("server/statetree", &[("server/warden", Normal)]), "I8"),
     ];
     for (krate, rule) in cases {
@@ -733,7 +736,7 @@ fn the_wire_without_the_warden_is_refused() {
 fn the_binary_may_wire_everything() {
     use Kind::*;
     let bin = k(
-        "server/server-06",
+        "server/h7-server",
         &[
             ("server/wire", Normal),
             ("server/warden", Normal),
@@ -762,12 +765,12 @@ fn only_the_re_pointed_notify_and_discord_may_use_0_5_crates() {
         )])
         .is_empty()
     );
-    assert!(graph_problems(&[k("server/server-06", &[("server/discord", Normal)])]).is_empty());
+    assert!(graph_problems(&[k("server/h7-server", &[("server/discord", Normal)])]).is_empty());
     let i0 = BTreeSet::from(["I0".to_string()]);
     assert_eq!(
         rules_of(&[k(
             "server/services/impl/notify",
-            &[("server/h7-core", Normal)]
+            &[("protocol/rust", Normal)]
         )]),
         i0
     );
@@ -779,7 +782,7 @@ fn only_the_re_pointed_notify_and_discord_may_use_0_5_crates() {
         i0
     );
     assert_eq!(
-        rules_of(&[k("server/server-06", &[("server/notify", Normal)])]),
+        rules_of(&[k("server/h7-server", &[("server/notify", Normal)])]),
         i0
     );
 }
@@ -788,7 +791,7 @@ fn only_the_re_pointed_notify_and_discord_may_use_0_5_crates() {
 fn a_new_core_folder_must_be_classified() {
     let crates = [
         k("server/mystery", &[]),
-        k("server/h7-core", &[]),
+        k("server/discord", &[]),
         k("devtools/h7-qa", &[]),
     ];
     assert_eq!(unclassified(&crates).len(), 1);

@@ -27,7 +27,7 @@ if ! cargo llvm-cov --version >/dev/null 2>&1; then
   cargo install cargo-llvm-cov --locked
 fi
 
-# 0.6 crates: workspace members under server/ except the old 0.5 server/h7-* crates.
+# 0.6 crates: workspace members under server/.
 if [ -z "${CRATES:-}" ]; then
   CRATES=$(cargo metadata --no-deps --format-version 1 | "$PY" -c '
 import json, os, sys
@@ -38,7 +38,7 @@ for p in m["packages"]:
     if p["id"] not in members:
         continue
     rel = p["manifest_path"].replace("\\", "/")[len(root):]
-    if rel.startswith("server/") and not rel.startswith("server/h7-"):
+    if rel.startswith("server/"):
         print(p["name"])
 ' | sort | tr '\n' ' ')
 fi

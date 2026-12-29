@@ -44,7 +44,7 @@ members = [
     "server/services/impl/usage",
     "server/services/impl/search",
     "server/services/impl/workspace",
-    "server/server-06",
+    "server/h7-server",
     "server/services/impl/storage",
     "server/services/impl/tools",
     "server/statetree",

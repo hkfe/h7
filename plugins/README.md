@@ -11,7 +11,7 @@ any other files, and a `plugin.toml`, which the author owns.
   `python devtools/registry/build_index.py build`. It is not committed.
 - **Defaults.** Plugins that `registry.toml` marks `default = true` ship
   inside H7: `h7-server` embeds them at build time
-  (`server/server-06/build.rs`) and installs each one it can start into
+  (`server/h7-server/build.rs`) and installs each one it can start into
   `<H7 home>/plugins` when it starts (lock.json `source = "default"`). One
   it cannot start (a service or version it does not have) is held back;
   `h7-server plugin defaults` lists which and why. A default the person

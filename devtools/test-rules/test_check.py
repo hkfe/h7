@@ -593,8 +593,6 @@ class Lexer(RuleCase):
         hits, _, crates = scan_files(
             {
                 "server/demo/tests/fixtures/f.rs": "fn f() { std::thread::sleep(d); }\n",
-                "server/h7-core/Cargo.toml": "[package]\n",
-                "server/h7-core/tests/t.rs": "fn f() { std::thread::sleep(d); }\n",
                 "server/demo/e2e-06/x/Cargo.toml": "[package]\n",
             }
         )

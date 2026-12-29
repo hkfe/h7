@@ -36,7 +36,7 @@ the schema, never from its own copy.
 - **Something a client asks for** is a `[calls.<name>]` with `requires`
   (the grant facts the Warden checks) and its `errors`.
 - **A user setting** is a catalog Option: a builtin one in
-  `server/server-06/src/systems/services.rs` `builtins()`, or a plugin's.
+  `server/h7-server/src/systems/services.rs` `builtins()`, or a plugin's.
 - **Wording** (labels, help, reasons, `why`) comes from the server.
 
 ## Compatibility

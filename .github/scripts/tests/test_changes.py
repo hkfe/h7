@@ -111,7 +111,7 @@ PATHS = [
     ("devtools/scripts/build", {"build"}),
     ("clients/tui/package.json", {"build", "tui"}),
     (".github/scripts/release.py", {"build", "python"}),
-    ("server/server-06/build.rs", {"build", "rust"}),
+    ("server/h7-server/build.rs", {"build", "rust"}),
     ("devtools/scripts/build.cmd", {"build"}),
     ("clients/tui/scripts/build.ts", {"build", "tui"}),
     # Gated elsewhere: the devbox infra (devbox.yml).
@@ -448,7 +448,7 @@ class LegsTest(unittest.TestCase):
             (["server/wire/src/transport/windows/pipe.rs"], ""),
             (["server/threads/src/home.rs"], "@@ -1 +1 @@\n+#[cfg(windows)]\n"),
             (["rust-toolchain.toml"], ""),
-            (["server/server-06/build.rs"], ""),
+            (["server/h7-server/build.rs"], ""),
             (["server/kernel/src/paths.rs"], ""),
         ]:
             with self.subTest(files=files):
@@ -624,7 +624,7 @@ class PlatformHintTest(unittest.TestCase):
             "server/kernel/src/sys.rs",
             "server/threads/src/platform.rs",
             "devtools/fake-claude/src/macos.rs",
-            "server/server-06/src/ipc/pipe.rs",
+            "server/h7-server/src/ipc/pipe.rs",
             "server/backends/claude/src/process.rs",
             "devtools/fake-claude/src/spawn.rs",
             "server/kernel/src/paths.rs",
@@ -646,7 +646,7 @@ class PlatformHintTest(unittest.TestCase):
                 self.assertEqual(hint([path]), "")
 
     def test_build_and_toolchain_inputs_get_a_notice(self):
-        for path in ["rust-toolchain.toml", ".cargo/config.toml", "server/server-06/build.rs"]:
+        for path in ["rust-toolchain.toml", ".cargo/config.toml", "server/h7-server/build.rs"]:
             with self.subTest(path=path):
                 self.assertNotEqual(hint([path]), "")
         # Manifests, the lock, nextest's config and CI's own files do not.
