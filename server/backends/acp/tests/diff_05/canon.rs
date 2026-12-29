@@ -2,7 +2,7 @@
 //! between 0.5 and 0.6 that are intended.
 //!
 //! Plan 6A's "Event mapping from 0.5" table
-//! (`docs/superpowers/plans/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`)
+//! (`docs/archive/0.6/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`)
 //! says how a 0.5 `h7_backend::Event` becomes a 0.6 `EventBody`. Both sides
 //! are turned into JSON here: an event both versions share is its serde
 //! JSON (both enums are `tag = "type"`, `snake_case`) without null fields;

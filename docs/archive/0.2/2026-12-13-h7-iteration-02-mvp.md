@@ -8,7 +8,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build steps 1–6 of the iteration 02 design
-(`docs/superpowers/specs/2026-12-13-h7-iteration-02-design.md`): one
+(`docs/archive/0.2/2026-12-13-h7-iteration-02-design.md`): one
 binary, `h7`, that chats with one Claude Code agent in a good TUI, on top
 of Claude Code's own files, with Luau scripts.
 
