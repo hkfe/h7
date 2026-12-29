@@ -340,7 +340,7 @@ cancelled one fails it.
 | `qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
 | `server/h7-manifest/` | rust, luau, index (`server/h7-manifest/src/parse/names.rs`: python too) |
 | `server/h7-manifest/src/services.rs` (`devtools/scripts/registry.py` reads it) | rust, luau, index, python |
-| `server/h7-claude/src/complete.rs`, `server/h7-notify/src/lib.rs` | rust, python |
+| `server/h7-claude/src/complete.rs`, `server/notify/src/lib.rs` | rust, python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs` (not `clients/desktop/`'s), `devtools/scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
