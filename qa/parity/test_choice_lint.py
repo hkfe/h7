@@ -1,4 +1,4 @@
-"""tools/choice_lint.py: hard-coded choice lists in client code are flagged.
+"""qa/parity/choice_lint.py: hard-coded choice lists in client code are flagged.
 
 Each test writes a small repo tree in a temp dir and runs the `check`
 command over it, asserting the exit code and the reported file:line and

@@ -5,7 +5,7 @@ modes and commands come from the catalog. This lint flags literal lists of
 them in client code, so a client reads them through the `@h7/client`
 selectors instead of keeping its own copy.
 
-    python tools/choice_lint.py check [--root DIR]
+    python qa/parity/choice_lint.py check [--root DIR]
 
 It scans clients/*/src/** and sdk/ts/src/** files ending in .ts, .tsx, .mts,
 .cts, .js, .jsx, .mjs or .cjs (not sdk/ts/src/gen/, node_modules, test/,
@@ -53,7 +53,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 ALLOW_FILE = "clients/choice-lint.toml"
 EXTENSIONS = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 SKIP_DIRS = {"node_modules", "test", "tests", "__tests__"}

@@ -11,7 +11,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check-deps.py"
 
 spec = importlib.util.spec_from_file_location("check_deps", SCRIPT)

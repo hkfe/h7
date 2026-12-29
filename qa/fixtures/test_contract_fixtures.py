@@ -13,7 +13,7 @@ try:
 except ImportError:  # Python < 3.11: the CI job runs this file on 3.12.
     tomllib = None
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "qa" / "fixtures" / "manifest"
 CONTRACT = ROOT / "docs" / "plugins" / "contract.md"
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")

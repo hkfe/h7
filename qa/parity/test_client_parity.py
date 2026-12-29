@@ -1,4 +1,4 @@
-"""The client parity ledger and check, tools/client_parity.py (temp trees only)."""
+"""The client parity ledger and check, qa/parity/client_parity.py (temp trees only)."""
 
 import importlib.util
 import io

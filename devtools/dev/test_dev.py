@@ -16,7 +16,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "devtools" / "dev" / "dev.py"
 
 spec = importlib.util.spec_from_file_location("h7_dev", SCRIPT)

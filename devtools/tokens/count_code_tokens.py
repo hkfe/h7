@@ -5,7 +5,7 @@ the branches. It measures code size only: it is not the baseline of
 h7.adam.lol/api/tokens, which is a starting figure the H7 project set
 (DEFAULT_BASELINE in api/_lib/tokens.mjs).
 
-    python tools/count_code_tokens.py [REF ...]   (default: origin/staging origin/core-0.6)
+    python devtools/tokens/count_code_tokens.py [REF ...]   (default: origin/staging origin/core-0.6)
 
 Fetch the refs first (git fetch origin staging core-0.6). A text file is a
 blob with no NUL byte in its first 8000 bytes, as git itself decides.

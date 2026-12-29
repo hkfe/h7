@@ -1,4 +1,4 @@
-"""tools/count_code_tokens.py: what counts as text, and bytes to tokens."""
+"""devtools/tokens/count_code_tokens.py: what counts as text, and bytes to tokens."""
 
 import unittest
 
