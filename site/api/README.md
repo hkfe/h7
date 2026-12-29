@@ -1,8 +1,9 @@
-# api/
+# site/api/
 
-Vercel Functions for h7.adam.lol (the project is this repository, with
-`vercel.json` at its root; Vercel turns each file here into a route, and
-skips `_lib/`).
+Vercel Functions for h7.adam.lol (the project's Root Directory is `site/`,
+with `site/vercel.json`; Vercel turns each file here into a route, and
+skips `_lib/`). The site build leaves this folder out of what it serves
+(`site/dist/`).
 
 ## /api/tokens
 

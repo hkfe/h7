@@ -316,10 +316,9 @@ NO_JOB = [
     "devtools/fuzz/*",
     "docs/*",
     "*.md",
+    # With the site's Vercel settings (site/vercel.json) and its Vercel
+    # Functions (site/api/, /api/tokens), deployed with the site.
     "site/*",
-    "vercel.json",
-    # The site's Vercel Functions (/api/tokens): Vercel deploys them with the site.
-    "api/*",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
     ".github/oss-scanner/*",

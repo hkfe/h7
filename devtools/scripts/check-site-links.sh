@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that every relative link and asset reference in the landing page
-# (site/, served as is by Vercel: see vercel.json) points at a file that
+# (site/, served by Vercel: see site/vercel.json) points at a file that
 # exists. External links (http:, https:, mailto:) are not fetched. Vercel
 # runs it as the site's build command, so a broken link fails the deploy.
 #

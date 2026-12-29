@@ -238,7 +238,9 @@ jobs:
       # The last published index's worktree becomes the new one, so the
       # branch keeps a history of what was published. Its own vercel.json
       # stops Vercel deploying the branch (Vercel reads the deployed
-      # commit's file; site-build.sh copies only the index and builds).
+      # commit's file, at the project's Root Directory: site/vercel.json
+      # once that is site/, vercel.json before; site-build.sh copies only
+      # the index and builds).
       - name: Push to the plugin-index branch
         id: push
         env:
@@ -252,7 +254,9 @@ jobs:
           cd "$RUNNER_TEMP/previous"
           git rm -rqf --ignore-unmatch . > /dev/null
           cp -R "$RUNNER_TEMP/index/." .
+          mkdir -p site
           printf '{\n  "git": { "deploymentEnabled": false }\n}\n' > vercel.json
+          cp vercel.json site/vercel.json
           git add -A
           if git diff --cached --quiet; then
             echo "The published index is unchanged."
