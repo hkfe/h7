@@ -31,7 +31,8 @@ mod problem;
 pub mod services;
 mod set;
 /// The services `[services]` may declare: written by devtools/apigen from
-/// apis/ (`gen` is a reserved word in Rust 2024, hence the path). Named
+/// apis/ until 0.6.1, by hand since (`gen` is a reserved word in Rust 2024,
+/// hence the path). Named
 /// apart from [`services`], the hand-written `[permissions]` table it
 /// replaces (plan M1.3), while both are in the tree.
 #[path = "gen/services.rs"]

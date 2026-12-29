@@ -134,7 +134,6 @@ job), from the files alone: `python devtools/scripts/check-deps.py`.
 - A client under `clients/<name>/` uses only `protocol/` (Rust crates)
   and imports only its own files and `protocol/ts/` (TypeScript).
 - `devtools/` and `tests/` may use anything except clients.
-- `apis/` is data (`.d.luau`, `.toml`, `.md`), never a crate.
 - Every crate is listed by name in the root `members`, except the three
   with a workspace of their own (the script's `STANDALONE`):
   `devtools/fuzz/`, `devtools/bench/` (so no pull request build compiles
@@ -149,9 +148,8 @@ An exception goes in the script's `ALLOW`, with the reason.
 
 `clients/desktop/src/protocol.ts` is
 generated from `h7-protocol`
-(`H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`), and both
-clients' `src/view/components.ts` by `devtools/apigen/gen.py`; don't edit
-them by hand. The design is
+(`H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`); don't
+edit it by hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
 ## The docs site
@@ -169,8 +167,7 @@ python -m unittest discover -s devtools/docs -t devtools/docs
 ```
 
 `/docs/plugins` is for plugin authors: the guides in `docs/plugins/guide/`,
-the components gallery and, once apigen writes `docs/plugins/api/`, the API
-reference. In the guides a ```` ```luau ```` block is a whole file, so its
+the components gallery and the API reference in `docs/plugins/api/`. In the guides a ```` ```luau ```` block is a whole file, so its
 first line is `--!strict`, as `h7 plugin check` requires (a spec has
 `-- tests/<name>.spec.luau` on line 2), ```` ```luau-fragment ````
 is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses the
@@ -315,8 +312,8 @@ cancelled one fails it.
 | a crate under `server/`, `protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust |
 | a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
 | `protocol/rust/` | rust, tui |
-| `clients/tui/` | tui (`src/view/palette.ts`: python too) |
-| `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src/view/components.ts`: python and apis too; `src-tauri/Cargo.lock`: python too) |
+| `clients/tui/` | tui |
+| `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src-tauri/Cargo.lock`: python too) |
 | `protocol/`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
 | `qa/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
@@ -327,20 +324,16 @@ cancelled one fails it.
 | `devtools/test-rules/` (the testing rules check) | python (its unittests); the `lint` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
-| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`.github/scripts/tests/test_apis_bundle.py` reads them) | python too |
-| `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
-| `.github/scripts/apis_bundle.py` | python, luau |
-| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, `components.json` and the two clients' `components.ts`, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
+| `docs/plugins/api/` (the reference pages), `devtools/docs/types/` (the bundle the guides' examples are checked against) | python |
 | `packaging/h7pkg/` | python, index, rust |
-| `tools/`, `packaging/h7up/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python (`devtools/apigen/`: apis too) |
+| `tools/`, `packaging/h7up/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
-| `server/h7-manifest/` | rust, luau, index (`server/h7-manifest/src/parse/names.rs`: python too) |
+| `server/h7-manifest/` | rust, luau, index |
 | `server/h7-manifest/src/services.rs` (`devtools/scripts/registry.py` reads it) | rust, luau, index, python |
-| `server/h7-claude/src/complete.rs`, `server/notify/src/lib.rs` | rust, python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs` (not `clients/desktop/`'s), `devtools/scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |

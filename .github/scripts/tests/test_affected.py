@@ -223,7 +223,6 @@ class ExtraTest(unittest.TestCase):
             ("qa/fixtures/semver.json", ["h7-manifest"]),
             ("qa/fixtures/session.jsonl", ["h7-manifest"]),
             ("devtools/drift/reads.toml", ["h7-backend-claude"]),
-            ("apis/tasks/Tasks.d.luau", ["h7-api"]),
             ("server/services/schema/thread.toml", ["h7-lints", "h7-services-gen"]),
             ("sdk/ts/src/gen/index.ts", ["h7-services-gen"]),
             ("server/store/src/log.rs", ["h7-lints"]),

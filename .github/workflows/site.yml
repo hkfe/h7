@@ -22,7 +22,7 @@ on:
       - "docs/guide/**"
       - "docs/plugins/**"
       - "clients/tui/test/snapshots/view_gallery.txt"
-      - "server/h7-api/types/**"
+      - "devtools/docs/types/**"
       - "devtools/plugins/plugin-toolchain.toml"
       - "plugin-registry/index.json"
       - "plugins/**"
@@ -40,7 +40,7 @@ on:
       - "docs/guide/**"
       - "docs/plugins/**"
       - "clients/tui/test/snapshots/view_gallery.txt"
-      - "server/h7-api/types/**"
+      - "devtools/docs/types/**"
       - "devtools/plugins/plugin-toolchain.toml"
       - "plugin-registry/index.json"
       - "plugins/**"
@@ -85,7 +85,7 @@ jobs:
           done
       # The guides' Luau blocks (docs/plugins/guide, not the reference):
       # parsed, and the whole files type-checked against the author bundle
-      # once apigen writes it (server/h7-api/types).
+      # (devtools/docs/types).
       - name: The plugin docs' examples
         run: |
           python devtools/docs/examples.py fetch --dest "$RUNNER_TEMP/luau"

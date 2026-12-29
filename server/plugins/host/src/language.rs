@@ -1,4 +1,4 @@
-//! The language helpers on a plugin's `h7` (apis/_shared/Global.d.luau):
+//! The language helpers on a plugin's `h7` (server/plugins/runtime/types/Global.d.luau):
 //! `h7.Self`, `h7.null`, `h7:Array` and `h7:Error`. Ported from 0.5's
 //! `plugins_v2/language.rs`; the `h7_lua` helpers it used are private
 //! copies below, so the host never depends on `h7-lua`.

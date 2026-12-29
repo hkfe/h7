@@ -82,8 +82,6 @@ EXTRA = {
     "server/backends/claude/tests/fixtures/README.md": ["h7-backend-claude"],
     # h7-backend-claude's reads.rs checks the parser against the drift manifest.
     "devtools/drift/reads.toml": ["h7-backend-claude"],
-    # h7-api's method-set test reads apis/<key>/*.d.luau.
-    "apis/*": ["h7-api"],
     # h7-services-gen's tests read the service schema, which sits under no
     # crate, and sdk_ts_fresh checks the committed TS SDK against it.
     "server/services/schema/*": ["h7-services-gen"],

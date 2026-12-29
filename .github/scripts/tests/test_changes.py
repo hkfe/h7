@@ -43,8 +43,6 @@ def hint(files, labels=(), patch="", unpatched=(), root=None, event="pull_reques
     return changes.platform_hint(result, event, platform)
 
 
-FED_BY_APIS = {"python", "luau", "apis", "rust", "tui", "index"}
-
 # One row per path rule in GROUPS: a path and every job it plans on a pull
 # request.
 PATHS = [
@@ -59,7 +57,7 @@ PATHS = [
     ("clients/tui/src/model.ts", {"tui"}),
     ("clients/tui/src/view/app.tsx", {"tui"}),
     ("clients/tui/snap/golden/chats/fork.scene.ts", {"tui"}),
-    ("clients/tui/src/view/palette.ts", {"python", "tui"}),
+    ("clients/tui/src/view/palette.ts", {"tui"}),
     # Crates.
     ("server/threads/src/lib.rs", {"rust"}),
     ("protocol/rust/src/message.rs", {"desktop", "rust", "tui"}),
@@ -72,7 +70,7 @@ PATHS = [
     ("devtools/h7-snap/publish.py", {"python", "rust"}),
     ("devtools/h7-snap/tests/corpus/wide.snap", {"rust", "tui"}),
     ("server/h7-manifest/src/parse/v3.rs", {"index", "luau", "rust"}),
-    ("server/h7-manifest/src/parse/names.rs", {"index", "luau", "python", "rust"}),
+    ("server/h7-manifest/src/parse/names.rs", {"index", "luau", "rust"}),
     ("server/h7-manifest/src/services.rs", {"index", "luau", "python", "rust"}),
     ("server/backends/claude/tests/fixtures/text.jsonl", {"python", "rust"}),
     # Legacy layout (branches from before layout C).
@@ -85,14 +83,10 @@ PATHS = [
     ("devtools/registry/gates.py", {"index", "plugins", "python"}),
     (".github/workflows/plugins.yml", {"actionlint", "plugins"}),
     ("devtools/registry/fixture/plugins/hello/src/init.luau", {"index", "plugins", "python"}),
-    # The plugin API v2 and apigen.
-    ("apis/log/Log.d.luau", {"apis", "index", "luau", "python", "rust", "tui"}),
-    ("apis/tasks/CHANGELOG.md", {"apis", "index", "luau", "python", "rust", "tui"}),
-    (".github/scripts/apis_bundle.py", {"luau", "python"}),
-    ("devtools/apigen/gen.py", {"apis", "python"}),
-    ("server/h7-api/src/gen/registry.rs", {"apis", "python", "rust"}),
-    ("clients/tui/src/view/components.ts", {"apis", "python", "tui"}),
-    ("docs/plugins/api/tasks.md", {"apis", "python"}),
+    # The plugin API reference pages and the frozen bundle the guides check against.
+    ("clients/tui/src/view/components.ts", {"tui"}),
+    ("docs/plugins/api/tasks.md", {"python"}),
+    ("devtools/docs/types/h7.d.luau", {"python"}),
     ("docs/plugins/api.md", {"python"}),
     # Python tools and what their tests read.
     ("packaging/h7up/core.py", {"python"}),
@@ -197,7 +191,7 @@ class PlanTest(unittest.TestCase):
 
     def test_the_desktops_generated_files_are_checked_where_the_tuis_are(self):
         self.assertEqual(runs(["clients/desktop/src/protocol.ts"]), {"desktop", "rust"})
-        self.assertEqual(runs(["clients/desktop/src/view/components.ts"]), {"desktop", "python", "apis"})
+        self.assertEqual(runs(["clients/desktop/src/view/components.ts"]), {"desktop"})
 
     def test_what_the_desktop_builds_with_runs_it(self):
         # Its Rust core uses protocol/'s crates, which inherit from the root
@@ -220,7 +214,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "sdk", "desktop", "python", "index", "luau", "apis", "actionlint"},
+            {"rust", "tui", "sdk", "desktop", "python", "index", "luau", "actionlint"},
         )
 
     def test_a_proto_or_schema_change_plans_the_sdk(self):
@@ -363,32 +357,6 @@ class RepoLintTest(unittest.TestCase):
                 continue
             self.assertTrue(changes.matches(path, changes.RUST_INPUTS), path)
 
-    def test_every_apigen_output_plans_the_apis_job(self):
-        # gen.py --list is every file apigen writes.
-        import subprocess
-        import sys
-
-        out = subprocess.run(
-            [sys.executable, str(ROOT / "devtools" / "apigen" / "gen.py"), "--list"],
-            cwd=ROOT, capture_output=True, check=True, text=True,
-        ).stdout
-        listed = [line.strip() for line in out.splitlines() if line.strip()]
-        self.assertTrue(listed)
-        for path in listed:
-            self.assertIn("apis", runs([path]), path)
-
-    def test_every_file_the_apis_test_reads_plans_python(self):
-        # A file test_apis_bundle.py reads outside apis/ must plan the job
-        # that runs it, or a change there goes untested.
-        import re
-
-        text = (ROOT / ".github" / "scripts" / "tests" / "test_apis_bundle.py").read_text(encoding="utf-8")
-        paths = {"/".join(re.findall(r'"([^"]+)"', chain)) for chain in re.findall(r'ROOT((?:\s*/\s*"[^"]+")+)', text)}
-        paths = {p for p in paths if not p.startswith("apis")}
-        self.assertIn("server/h7-claude/src/complete.rs", paths)
-        for path in sorted(paths):
-            self.assertIn("python", runs([path]), path)
-
 
 class PushTest(unittest.TestCase):
     """A push to staging or v2 that ci.yml could diff (from staging)."""
@@ -513,15 +481,15 @@ class LegsTest(unittest.TestCase):
         for ref in ["refs/heads/staging", "refs/heads/core-0.6"]:
             push = {"event": "push", "ref": ref, "diffed": True}
             self.assertEqual(legs(["server/threads/src/rules.rs"], **push), {"windows", "macos"}, ref)
-            self.assertEqual(legs(["apis/ui/UI.d.luau"], **push), {"windows", "macos", "python_windows"}, ref)
+            self.assertEqual(legs(["qa/fixtures/semver.json"], **push), {"windows", "macos", "python_windows"}, ref)
             self.assertEqual(legs(["clients/tui/src/view/app.tsx"], **push), set(), ref)
             self.assertEqual(legs(["docs/a.md"], **push), set(), ref)
 
     def test_python_windows_runs_for_python_code_only(self):
-        self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
-        self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
+        self.assertIn("python", runs(["qa/fixtures/semver.json"]))
+        self.assertEqual(legs(["qa/fixtures/semver.json"]), set())
         self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
-        for path in ["packaging/h7pkg/cli.py", ".github/scripts/tests/test_apis_bundle.py", "install.py", "devtools/scripts/dev.cmd",
+        for path in ["packaging/h7pkg/cli.py", ".github/scripts/tests/test_changes.py", "install.py", "devtools/scripts/dev.cmd",
                      "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
             with self.subTest(path=path):
                 self.assertIn("python_windows", legs([path]))
@@ -555,11 +523,11 @@ class DraftTest(unittest.TestCase):
     """A draft pull request runs the lints only."""
 
     def test_a_draft_plans_only_the_lints(self):
-        files = ["server/threads/src/lib.rs", ".github/workflows/ci.yml", "apis/ui/UI.d.luau"]
+        files = ["server/threads/src/lib.rs", ".github/workflows/ci.yml", "docs/plugins/api/ui.md"]
         result = changes.plan("pull_request", files, [], draft=True)
         self.assertTrue(result["draft"])
         planned = {key for key in changes.KEYS if key not in changes.FLAGS and result[key]}
-        self.assertEqual(planned, {"actionlint", "apis"})
+        self.assertEqual(planned, {"actionlint"})
         self.assertFalse(changes.plan("pull_request", files, [])["draft"])
         self.assertTrue(changes.plan("pull_request", files, [])["rust"])
 
