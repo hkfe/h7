@@ -110,8 +110,8 @@ Most: `server/h7-core` (gate, rules, run, config, home), `server/h7-lua`
 Claude's output and launching it), `server/h7-manifest` (plugin manifests and
 hosts), `packaging/h7pkg`, `packaging/h7up`, `install.py`, `.github/workflows`.
 
-Less: `server/h7-history`, `server/h7-notify`,
-`server/h7-discord`, the experimental backends (`h7-codex`, `h7-acp`,
+Less: `server/h7-history`, `server/notify`,
+`server/discord`, the experimental backends (`h7-codex`, `h7-acp`,
 `h7-backend`), `clients/tui` (it renders what the server sends; terminal
 escape injection from model text into the TUI is in scope).
 
