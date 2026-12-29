@@ -9,7 +9,7 @@ Prints one `check-deps: ...` line per problem, each saying what to do, and
 exits 1; prints `check-deps: ok ...` and exits 0 when there is none. CI runs
 it in the `changes` job, so every pull request is checked.
 0.6 crates (server/kernel, server/store, ...) are checked by
-server/lints/tests/imports.rs, not here.
+devtools/lints/tests/it/imports.rs, not here.
 
 Zones, by path prefix (ZONES):
 
@@ -26,7 +26,8 @@ true` (through the root [workspace.dependencies]).
 
     R1  a wire crate depends on no internal crate
     R2  a protocol crate depends only on wire and protocol crates
-    R3  a server crate depends only on wire and server crates
+    R3  a server crate depends only on wire and server crates, and in
+        [dev-dependencies] on the test helpers (L0_DEV, in devtools/)
     R4  a client crate depends only on wire and protocol crates
     R5  a devtools crate depends on anything except client crates
     R6  nothing but a devtools crate depends on h7-server
@@ -301,6 +302,8 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
             to_zone = _base(target.zone)
             allowed = MAY_USE.get(zone or "", ())
             ok = (to_zone != "client") if allowed is None else (to_zone in allowed)
+            # The dev-only test helpers live in devtools/; any crate's tests may use them.
+            ok = ok or (dep.kind == "dev-dependencies" and target.name in L0_DEV)
             if not ok:
                 problems.append(
                     f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): {RULE.get(zone or '', 'R8')}: "

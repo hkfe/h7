@@ -13,14 +13,14 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
-h7-kernel = { path = "../kernel" }
-h7-wire = { path = "../wire" }
+h7-kernel = { path = "../../server/kernel" }
+h7-wire = { path = "../../server/wire" }
 tokio.workspace = true
 
 [dev-dependencies]
 # tests/contract.rs runs h7-wire's transport contract on the wrappers.
-h7-wire = { path = "../wire", features = ["testing"] }
-h7-identity = { path = "../identity" }
+h7-wire = { path = "../../server/wire", features = ["testing"] }
+h7-identity = { path = "../../server/identity" }
 miette.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

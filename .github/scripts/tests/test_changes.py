@@ -59,6 +59,9 @@ PATHS = [
     ("clients/tui/src/view/palette.ts", {"tui"}),
     # Crates.
     ("server/threads/src/lib.rs", {"rust"}),
+    ("devtools/lints/tests/it/imports.rs", {"rust"}),
+    ("devtools/test-support/src/lib.rs", {"rust"}),
+    ("devtools/wire-chaos/src/lib.rs", {"rust"}),
     ("clients/desktop/protocol/rust/src/message.rs", {"desktop", "rust", "tui"}),
     ("devtools/fake-claude/src/main.rs", {"rust"}),
     ("devtools/h7-fuzz-targets/src/lib.rs", {"rust"}),

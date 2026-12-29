@@ -126,7 +126,7 @@ job), from the files alone: `python devtools/scripts/check-deps.py`.
 - `server/` crates depend only on `server/`; only
   `devtools/` may depend on `h7-server`. The 0.6 crates have
   stricter rules of their own (the L0 crates, no 0.5 crate in 0.6 code),
-  which `server/lints/tests/it/imports.rs` checks.
+  which `devtools/lints/tests/it/imports.rs` checks.
 - A client under `clients/<name>/` uses only those protocol crates (Rust)
   and imports only its own files (TypeScript).
 - `devtools/` and `tests/` may use anything except clients.

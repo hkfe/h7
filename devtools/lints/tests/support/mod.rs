@@ -38,7 +38,7 @@ pub fn installed_registry() -> h7_errors::Registry {
 }
 
 pub fn repo_root() -> PathBuf {
-    // server/lints -> the repository root.
+    // devtools/lints -> the repository root.
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
