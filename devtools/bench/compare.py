@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a bench result with its baseline and the absolute ceilings.
 
-  compare.py <result.json> [<baseline.json>] [--alarms bench/alarms.toml]
+  compare.py <result.json> [<baseline.json>] [--alarms devtools/bench/alarms.toml]
              [--tolerance 1.20] [--failing-out FILE] [--previous FILE]
 
 Exit 1 when any of these holds:

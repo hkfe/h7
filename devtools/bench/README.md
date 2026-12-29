@@ -2,10 +2,10 @@
 
 The workspace's criterion benches run in layer 2 only: the `bench` suite of
 `.github/workflows/nightly-deep.yml`, on a GitHub ubuntu runner, never in
-the PR gate. `bench/run.sh` runs them, folds the numbers into
-`bench/results/<crate>.json`, and checks them against the committed baseline
-`bench/baselines/<crate>.json` and the absolute ceilings in
-`bench/alarms.toml`.
+the PR gate. `devtools/bench/run.sh` runs them, folds the numbers into
+`devtools/bench/results/<crate>.json`, and checks them against the committed baseline
+`devtools/bench/baselines/<crate>.json` and the absolute ceilings in
+`devtools/bench/alarms.toml`.
 
 | File | What it does |
 |---|---|
@@ -14,16 +14,16 @@ the PR gate. `bench/run.sh` runs them, folds the numbers into
 | `compare.py` | Result vs baseline vs ceilings; exit 1 on a regression, a ceiling breach or a missing id. |
 | `alarms.toml` | Absolute ceilings (ns) and per-id tolerance overrides. |
 | `baselines/` | One committed `<crate>.json` per crate. |
-| `test_compare.py` | Unit tests for all of the above (`python3 -m unittest bench/test_compare.py`). |
+| `test_compare.py` | Unit tests for all of the above (`python3 -m unittest devtools/bench/test_compare.py`). |
 
 ## Running it
 
 From the repo root on any Linux machine:
 
 ```
-bench/run.sh                 # every workspace crate with a benches/ dir
-bench/run.sh h7-wire h7-store
-bench/run.sh --update h7-wire  # write the result over bench/baselines/h7-wire.json
+devtools/bench/run.sh                 # every workspace crate with a benches/ dir
+devtools/bench/run.sh h7-wire h7-store
+devtools/bench/run.sh --update h7-wire  # write the result over devtools/bench/baselines/h7-wire.json
 ```
 
 Each crate prints its result between `=== RESULT <crate>` and `=== END`.
@@ -36,7 +36,7 @@ Per crate, `run.sh` does this `BENCH_RUNS` (default 3) times:
 rm -rf target/criterion
 cargo bench -p <crate> --locked --bench <each bench target> -- \
   --warm-up-time 2 --measurement-time 5 --sample-size 50 --noplot
-python3 bench/collect.py snapshot target/criterion bench/results/.work/<crate>-<n>.json
+python3 devtools/bench/collect.py snapshot target/criterion devtools/bench/results/.work/<crate>-<n>.json
 ```
 
 Only the bench targets under `benches/` are named, so the lib's libtest
@@ -68,7 +68,7 @@ are not re-run.
 
 ## What fails
 
-`compare.py <result> [<baseline>] [--alarms bench/alarms.toml]` exits 1 when:
+`compare.py <result> [<baseline>] [--alarms devtools/bench/alarms.toml]` exits 1 when:
 
 - a measure's `median_ns` is more than 1.20x its baseline (or the id's
   `tolerance` in `alarms.toml`). With `--previous <last night's result>`
@@ -110,8 +110,8 @@ Prefer a looser tolerance on a noisy sub-microsecond bench to deleting it.
 ## In the nightly
 
 The `bench` suite of `nightly-deep.yml` (60 minute slice) runs
-`bench/run.sh` for every workspace crate with a `benches/` target, then
-uploads `bench/results/` as the `bench-results` artifact. Before it runs,
+`devtools/bench/run.sh` for every workspace crate with a `benches/` target, then
+uploads `devtools/bench/results/` as the `bench-results` artifact. Before it runs,
 it downloads the previous run's `bench-results` artifact into a directory
 and passes it as `BENCH_PREVIOUS`, so:
 
@@ -128,8 +128,8 @@ Baselines are written only by the nightly, so they are measured on the
 same kind of runner as the numbers they are compared with. To make or
 refresh them: Actions, nightly-deep, "Run workflow", suite `bench`,
 `update` ticked. That run writes every crate's result over
-`bench/baselines/<crate>.json` and uploads `bench/baselines` as the
+`devtools/bench/baselines/<crate>.json` and uploads `devtools/bench/baselines` as the
 `bench-baselines` artifact. Download it, copy the files into
-`bench/baselines/`, and commit them in a PR that says which run made them.
+`devtools/bench/baselines/`, and commit them in a PR that says which run made them.
 Refresh a crate's baseline when its benches change on purpose (a renamed
 id fails as missing until then).

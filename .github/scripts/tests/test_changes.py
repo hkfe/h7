@@ -143,7 +143,7 @@ PATHS = [
     ("Cargo.lock", {"build", "desktop", "rust"}),
     # Nightly bench baselines, and the criterion benches (a standalone
     # workspace the nightly job runs).
-    ("bench/baselines/h7-warden.json", set()),
+    ("devtools/bench/baselines/h7-warden.json", set()),
     ("devtools/bench/Cargo.toml", set()),
     ("devtools/bench/benches/kernel.rs", set()),
     # Docs.

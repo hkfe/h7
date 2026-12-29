@@ -72,7 +72,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `tests/support` | the dev-only test support crate |
 | `tests/fuzz` | `devtools/fuzz`, `devtools/h7-fuzz-targets` |
 | `tests/chaos` | wire fault injection crate and suites |
-| `tests/bench` | criterion benches, `bench/` |
+| `tests/bench` | criterion benches, `devtools/bench/` |
 | `tests/rules` | the test rules and their checks |
 | `tests/coverage` | coverage scripts and reports |
 | `qa` | `qa/`, `devtools/h7-qa` |

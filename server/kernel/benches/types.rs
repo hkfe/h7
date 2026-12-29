@@ -1,5 +1,5 @@
 //! Criterion benches for the Plan 1A kernel types, group `kernel.types`.
-//! Ids are `kernel.types/<op>/<parameter>`; `bench/baselines/h7-kernel.json`
+//! Ids are `kernel.types/<op>/<parameter>`; `devtools/bench/baselines/h7-kernel.json`
 //! keys on them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

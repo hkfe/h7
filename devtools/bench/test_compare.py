@@ -1,6 +1,6 @@
-"""Tests for bench/compare.py, bench/collect.py and bench/run.sh.
+"""Tests for devtools/bench/compare.py, devtools/bench/collect.py and devtools/bench/run.sh.
 
-Run from the repo root: python3 -m unittest bench/test_compare.py
+Run from the repo root: python3 -m unittest devtools/bench/test_compare.py
 """
 
 import json
@@ -276,9 +276,9 @@ class CollectTests(Tmp):
 class RunShTests(Tmp):
     def setUp(self):
         super().setUp()
-        os.makedirs(self.path("bench", "baselines"))
+        os.makedirs(self.path("devtools", "bench", "baselines"))
         for f in ("run.sh", "collect.py", "compare.py", "alarms.toml"):
-            shutil.copy(os.path.join(HERE, f), self.path("bench", f))
+            shutil.copy(os.path.join(HERE, f), self.path("devtools", "bench", f))
         self.cargo = self.path("fake_cargo.py")
         shutil.copy(os.path.join(HERE, "testdata", "fake_cargo.py"), self.cargo)
         os.chmod(self.cargo, os.stat(self.cargo).st_mode | stat.S_IEXEC)
@@ -290,7 +290,7 @@ class RunShTests(Tmp):
         env.pop("CARGO_TARGET_DIR", None)
         env.pop("BENCH_PREVIOUS", None)
         env.update(extra)
-        return subprocess.run(["bash", self.path("bench", "run.sh")] + list(args), cwd=self.tmp, env=env,
+        return subprocess.run(["bash", self.path("devtools", "bench", "run.sh")] + list(args), cwd=self.tmp, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
 
     def calls(self):
@@ -298,7 +298,7 @@ class RunShTests(Tmp):
             return [json.loads(line) for line in f]
 
     def baseline(self, measures):
-        with open(self.path("bench", "baselines", "fake-crate.json"), "w") as f:
+        with open(self.path("devtools", "bench", "baselines", "fake-crate.json"), "w") as f:
             json.dump(doc(measures, "fake-crate"), f)
 
     def test_first_run_prints_result_and_runs_only_bench_targets(self):
@@ -306,7 +306,7 @@ class RunShTests(Tmp):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("=== RESULT fake-crate\n", r.stdout)
         self.assertIn("=== END", r.stdout)
-        res = load(self.path("bench", "results", "fake-crate.json"))
+        res = load(self.path("devtools", "bench", "results", "fake-crate.json"))
         self.assertEqual(res["runs"], 3)
         self.assertEqual(res["measures"]["hot/a"], {"median_ns": 200, "runs_ns": [100, 300, 200]})
         calls = self.calls()
@@ -323,7 +323,7 @@ class RunShTests(Tmp):
         self.assertEqual(r.returncode, 0, r.stdout)
         rerun = self.calls()[3]
         self.assertEqual(rerun[-1], "^(hot/a)$")
-        res = load(self.path("bench", "results", "fake-crate.json"))
+        res = load(self.path("devtools", "bench", "results", "fake-crate.json"))
         self.assertEqual(res["measures"]["hot/a"]["median_ns"], 105)
         self.assertEqual(res["measures"]["hot/a"]["rerun_ns"], 105)
         self.assertEqual(res["measures"]["hot/b"]["median_ns"], 5)
@@ -334,17 +334,17 @@ class RunShTests(Tmp):
         self.seed_stale("hot/b", 5.0)
         r = self.run_sh({"hot/a": [150, 150, 150, 105], "hot/b": [5, 5, 5, 999]})
         self.assertEqual(r.returncode, 0, r.stdout)
-        rerun = load(self.path("bench", "results", ".work", "fake-crate-rerun.json"))
+        rerun = load(self.path("devtools", "bench", "results", ".work", "fake-crate-rerun.json"))
         self.assertEqual(rerun, {"hot/a": 105})
-        res = load(self.path("bench", "results", "fake-crate.json"))
+        res = load(self.path("devtools", "bench", "results", "fake-crate.json"))
         self.assertNotIn("rerun_ns", res["measures"]["hot/b"])
 
     def test_stale_failing_list_is_not_rerun(self):
         self.baseline({"hot/a": 100.0})
-        os.makedirs(self.path("bench", "results", ".work"))
-        with open(self.path("bench", "results", ".work", "fake-crate-failing.txt"), "w") as f:
+        os.makedirs(self.path("devtools", "bench", "results", ".work"))
+        with open(self.path("devtools", "bench", "results", ".work", "fake-crate-failing.txt"), "w") as f:
             f.write("hot/stale\n")
-        with open(self.path("bench", "alarms.toml"), "w") as f:
+        with open(self.path("devtools", "bench", "alarms.toml"), "w") as f:
             f.write("this is [not toml\n")
         r = self.run_sh({"hot/a": [100, 100, 100]})
         self.assertEqual(r.returncode, 1, r.stdout)
@@ -393,7 +393,7 @@ class RunShTests(Tmp):
         self.baseline({"hot/a": 1.0})
         r = self.run_sh({"hot/a": [150, 150, 150]}, "--update")
         self.assertEqual(r.returncode, 0, r.stdout)
-        base = load(self.path("bench", "baselines", "fake-crate.json"))
+        base = load(self.path("devtools", "bench", "baselines", "fake-crate.json"))
         self.assertEqual(base["measures"]["hot/a"]["median_ns"], 150)
 
     def test_named_crate_and_unknown_flag(self):

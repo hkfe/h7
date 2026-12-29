@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Runs the criterion benches and checks them against
-# bench/baselines/<crate>.json and bench/alarms.toml. The nightly-deep
+# devtools/bench/baselines/<crate>.json and devtools/bench/alarms.toml. The nightly-deep
 # workflow's bench suite runs it on a GitHub ubuntu runner.
 #
-#   bench/run.sh [--update] [crate...]
+#   devtools/bench/run.sh [--update] [crate...]
 #
 # With no crate, every workspace package that has a bench target under
 # benches/ is run. Each crate is run 3 times; the result goes to
-# bench/results/<crate>.json and is printed between '=== RESULT <crate>'
+# devtools/bench/results/<crate>.json and is printed between '=== RESULT <crate>'
 # and '=== END'. Ids that fail on time are re-run once before the crate
 # fails. --update writes the result over the baseline instead of failing.
 #
@@ -16,7 +16,7 @@
 # dir of the previous night's results: a ratio regression then fails only
 # when <dir>/<crate>.json was over the limit too; ceilings fail at once).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 update=0
 crates=()
@@ -47,7 +47,7 @@ if [ -n "${CARGO_TARGET_DIR:-}" ] && [ "${CARGO_TARGET_DIR#/}" = "$CARGO_TARGET_
   export CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR"
 fi
 CRIT_DIR=${CARGO_TARGET_DIR:-$PWD/target}/criterion
-WORK=bench/results/.work
+WORK=devtools/bench/results/.work
 mkdir -p "$WORK"
 
 # Prints "<package> <bench-target>" for every bench target under benches/.
@@ -102,15 +102,15 @@ for crate in "${crates[@]}"; do
   snaps=()
   for n in $(seq 1 "$RUNS"); do
     bench_once "$crate"
-    "$PY" bench/collect.py snapshot "$CRIT_DIR" "$WORK/$crate-$n.json"
+    "$PY" devtools/bench/collect.py snapshot "$CRIT_DIR" "$WORK/$crate-$n.json"
     snaps+=("$WORK/$crate-$n.json")
   done
-  result=bench/results/$crate.json
-  baseline=bench/baselines/$crate.json
-  "$PY" bench/collect.py assemble --crate "$crate" --sha "$SHA" --box "$BOX" --out "$result" "${snaps[@]}"
+  result=devtools/bench/results/$crate.json
+  baseline=devtools/bench/baselines/$crate.json
+  "$PY" devtools/bench/collect.py assemble --crate "$crate" --sha "$SHA" --box "$BOX" --out "$result" "${snaps[@]}"
 
   if [ "$update" -eq 1 ]; then
-    "$PY" bench/compare.py "$result" "$baseline" || true
+    "$PY" devtools/bench/compare.py "$result" "$baseline" || true
     cp "$result" "$baseline"
     echo "run.sh: wrote $baseline"
     continue
@@ -119,17 +119,17 @@ for crate in "${crates[@]}"; do
   failing=$WORK/$crate-failing.txt
   rm -f "$failing"
   mapfile -t prev < <(prev_args "$crate")
-  if "$PY" bench/compare.py "$result" "$baseline" --failing-out "$failing" "${prev[@]}"; then
+  if "$PY" devtools/bench/compare.py "$result" "$baseline" --failing-out "$failing" "${prev[@]}"; then
     continue
   fi
   if [ -s "$failing" ]; then
-    filter=$("$PY" bench/collect.py filter < "$failing")
+    filter=$("$PY" devtools/bench/collect.py filter < "$failing")
     echo "=== re-run $crate: $(tr '\n' ' ' < "$failing")"
     bench_once "$crate" "$filter"
     rm -f "$WORK/$crate-rerun.json"
-    if "$PY" bench/collect.py snapshot "$CRIT_DIR" "$WORK/$crate-rerun.json"; then
-      "$PY" bench/collect.py rerun "$result" "$WORK/$crate-rerun.json"
-      if "$PY" bench/compare.py "$result" "$baseline" "${prev[@]}"; then
+    if "$PY" devtools/bench/collect.py snapshot "$CRIT_DIR" "$WORK/$crate-rerun.json"; then
+      "$PY" devtools/bench/collect.py rerun "$result" "$WORK/$crate-rerun.json"
+      if "$PY" devtools/bench/compare.py "$result" "$baseline" "${prev[@]}"; then
         continue
       fi
     else
