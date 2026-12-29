@@ -357,7 +357,7 @@ NO_JOB = [
     "api/*",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
-    ".oss-scanner/*",
+    ".github/oss-scanner/*",
     # The Homebrew formula: hkfe/h7 is its own tap, and brew reads it there.
     "HomebrewFormula/*",
     "LICENSE",
