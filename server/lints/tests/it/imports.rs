@@ -11,7 +11,7 @@
 //! - nothing skips `warden`.
 //!
 //! Every 0.6 crate folder is classified in `AREAS`; a new folder under
-//! `server/` that is neither a 0.5 crate (`server/h7-*`) nor listed there
+//! `server/` that is neither a 0.5 crate (`server/h7-*`, `RE_POINTED`) nor listed there
 //! fails `every_core_crate_is_classified`, so a new crate is placed on
 //! purpose. An exception is an `ALLOW` entry with a reviewed reason.
 
@@ -89,15 +89,15 @@ const ALLOW: &[((&str, &str), &str)] = &[
         "dev only: nightly fault injection wraps h7-wire transports; no product crate uses it",
     ),
     (
-        ("server/services/impl/notify", "server/h7-notify"),
+        ("server/services/impl/notify", "server/notify"),
         "spec 15: h7-notify keeps working, re-pointed at the services (until Plan 13)",
     ),
     (
-        ("server/services/impl/activity", "server/h7-discord"),
+        ("server/services/impl/activity", "server/discord"),
         "spec 15: h7-discord keeps working, re-pointed at the services (until Plan 13)",
     ),
     (
-        ("server/server-06", "server/h7-discord"),
+        ("server/server-06", "server/discord"),
         "spec 15: the binary starts the re-pointed h7-discord (its options)",
     ),
     (
@@ -157,9 +157,13 @@ fn area_of(dir: &str) -> Option<Area> {
     })
 }
 
+/// The two 0.5 crates kept and re-pointed at the services (spec 15),
+/// under bare folder names. Only their `ALLOW` entries may use them.
+const RE_POINTED: &[&str] = &["server/discord", "server/notify"];
+
 /// A 0.5 crate, a client, a devtool or the protocol: not 0.6 core.
 fn is_old(dir: &str) -> bool {
-    dir.starts_with("server/h7-") || !dir.starts_with("server/")
+    dir.starts_with("server/h7-") || RE_POINTED.contains(&dir) || !dir.starts_with("server/")
 }
 
 fn allowed(from: &str, to: &str) -> bool {
@@ -771,18 +775,18 @@ fn only_the_re_pointed_notify_and_discord_may_use_0_5_crates() {
     assert!(
         graph_problems(&[k(
             "server/services/impl/notify",
-            &[("server/h7-notify", Normal)]
+            &[("server/notify", Normal)]
         )])
         .is_empty()
     );
     assert!(
         graph_problems(&[k(
             "server/services/impl/activity",
-            &[("server/h7-discord", Normal)]
+            &[("server/discord", Normal)]
         )])
         .is_empty()
     );
-    assert!(graph_problems(&[k("server/server-06", &[("server/h7-discord", Normal)])]).is_empty());
+    assert!(graph_problems(&[k("server/server-06", &[("server/discord", Normal)])]).is_empty());
     let i0 = BTreeSet::from(["I0".to_string()]);
     assert_eq!(
         rules_of(&[k(
@@ -794,12 +798,12 @@ fn only_the_re_pointed_notify_and_discord_may_use_0_5_crates() {
     assert_eq!(
         rules_of(&[k(
             "server/services/impl/files",
-            &[("server/h7-notify", Normal)]
+            &[("server/notify", Normal)]
         )]),
         i0
     );
     assert_eq!(
-        rules_of(&[k("server/server-06", &[("server/h7-notify", Normal)])]),
+        rules_of(&[k("server/server-06", &[("server/notify", Normal)])]),
         i0
     );
 }
