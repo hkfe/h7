@@ -41,6 +41,24 @@ fn swarm_workers_ask_for_i2_and_run_as_i1_for_now() {
 }
 
 #[test]
+fn only_a_fall_back_has_something_to_tell() {
+    let i2 = Level::I2.enforce(V).unwrap();
+    let text = i2.fell_back_text("this thread").unwrap();
+    assert!(
+        text.starts_with("this thread asked for isolation I2 (its own worktree) but runs as I1: "),
+        "{text}"
+    );
+    assert!(text.contains("worktrees are not built yet"), "{text}");
+    for level in [Level::I0, Level::I1] {
+        let e = level.enforce(V).unwrap();
+        assert!(!e.fell_back(), "{level}");
+        assert_eq!(e.fell_back_text("this thread"), None, "{level}");
+    }
+    let built = Level::I2.enforce(ALL).unwrap();
+    assert_eq!(built.fell_back_text("this thread"), None);
+}
+
+#[test]
 fn a_swarm_worker_is_never_looser_than_its_parent() {
     let iso = spec_defaults();
     assert_eq!(

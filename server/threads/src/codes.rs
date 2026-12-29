@@ -23,8 +23,11 @@ pub const STORE_TROUBLE: &str = "h7/store_trouble";
 pub const THREAD_NO_REPLY: &str = "h7/thread_no_reply";
 pub const GRANT_WIDER: &str = "h7/grant_wider";
 pub const APPROVAL_TIMED_OUT: &str = "h7/approval_timed_out";
+/// A thread asked for I2 and runs as I1 (`h7_config::isolation`, which
+/// owns the code and its next step).
+pub const ISOLATION_FELL_BACK: &str = "h7/isolation_fell_back";
 
-pub const ALL: [&str; 19] = [
+pub const ALL: [&str; 20] = [
     THREAD_NOT_CREATED,
     THREAD_EXISTS,
     THREAD_BAD_MESSAGE,
@@ -44,6 +47,7 @@ pub const ALL: [&str; 19] = [
     THREAD_NO_REPLY,
     GRANT_WIDER,
     APPROVAL_TIMED_OUT,
+    ISOLATION_FELL_BACK,
 ];
 
 /// The `h7_errors::Code` of a code text. The kernel's seams (`Notice`,
@@ -91,6 +95,7 @@ pub fn next_step(code: &str) -> &'static str {
         APPROVAL_TIMED_OUT => {
             "nobody answered in time, so the tool was denied; send again and answer the prompt"
         }
+        ISOLATION_FELL_BACK => h7_config::isolation::FELL_BACK_NEXT,
         _ => "h7 log shows the cause",
     }
 }
