@@ -1,4 +1,4 @@
-"""tools/sign_plugin.py: signing and publishing registry builds (spec 9.1, 14.1).
+"""devtools/plugins/sign_plugin.py: signing and publishing registry builds (spec 9.1, 14.1).
 
 Round trips with test keys: the CI key signs community and verified builds
 and the index, the offline release key counter-signs official ones, and
@@ -6,7 +6,7 @@ and the index, the offline release key counter-signs official ones, and
 whose services the latest stable H7 cannot satisfy is held.
 
 The shared fixture qa/fixtures/signed-index is what H7's Rust tests verify
-(pkg::engine::tests). `python tools/test_sign_plugin.py regen` remakes it.
+(pkg::engine::tests). `python devtools/plugins/tests/test_sign_plugin.py regen` remakes it.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "devtools" / "plugins"))
 
 import sign_plugin as sp  # noqa: E402
 
@@ -1308,7 +1308,7 @@ class FixtureTest(unittest.TestCase):
         for path in sorted(p for p in copy.rglob("*") if p.is_file()):
             rel = path.relative_to(copy)
             self.assertEqual(path.read_bytes(), (FIXTURE / rel).read_bytes(),
-                             f"{rel} is stale: run python tools/test_sign_plugin.py regen")
+                             f"{rel} is stale: run python devtools/plugins/tests/test_sign_plugin.py regen")
         published = FIXTURE / "published"
         self.assertEqual(sp.verify_dir(published, sp.read_keys(FIXTURE / "keys.toml")), [])
         index = index_of(published)

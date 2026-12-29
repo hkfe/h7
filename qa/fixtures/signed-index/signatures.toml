@@ -1,5 +1,5 @@
 # Offline counter-signatures of Official builds (design spec 9.1), made
-# with `python tools/sign_plugin.py countersign`. The plugins-publish job
+# with `python devtools/plugins/sign_plugin.py countersign`. The plugins-publish job
 # adds each build to the index when its hash matches. Never edit by hand.
 
 [[build]]

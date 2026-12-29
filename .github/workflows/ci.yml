@@ -753,6 +753,8 @@ jobs:
           python -m unittest discover -s tools/h7pkg -t tools -v
       - name: The CI scripts' tests (.github/scripts/tests)
         run: python -m unittest discover -s .github/scripts/tests -v
+      - name: The plugin authoring tools (devtools/plugins)
+        run: python -m unittest discover -s devtools/plugins/tests -v
       - name: apigen (the generator over apis/; Python 3.11+)
         run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
       - name: devtools (the snapshot comment's checks)
@@ -856,14 +858,14 @@ jobs:
           chmod +x "$lsp"
           python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
       # The per-plugin types h7-manifest generates (types_gen) load in
-      # luau-lsp, pinned as in tools/plugin-toolchain.toml: each case's
+      # luau-lsp, pinned as in devtools/plugins/plugin-toolchain.toml: each case's
       # expected/*.d.luau as definition files, with core.d.luau standing in
       # for the shared API types, and its uses.luau naming the types.
       - name: Generated plugin types load in luau-lsp
         if: ${{ !cancelled() && needs.changes.outputs.luau == 'true' }}
         run: |
           set -euo pipefail
-          read -r url sha < <(python3 -c 'import tomllib; b = tomllib.load(open("tools/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])')
+          read -r url sha < <(python3 -c 'import tomllib; b = tomllib.load(open("devtools/plugins/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])')
           curl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"
           echo "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -
           unzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"

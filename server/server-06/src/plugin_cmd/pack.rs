@@ -10,7 +10,7 @@
 //! so a plugin that did not change packs to the build already published.
 //!
 //! `publish --dry-run` writes the build and the unsigned `index.json`
-//! entry CI makes for it (`tools/sign_plugin.py` signs after the publish
+//! entry CI makes for it (`devtools/plugins/sign_plugin.py` signs after the publish
 //! gates). Opening the publish pull request (0.5's `--repo`) is not in
 //! H7 0.6.
 

@@ -8,7 +8,7 @@ name: Plugins publish
 # Every plugins/<name>/ is packed with `h7-server plugin publish --dry-run`
 # (the 0.6 server's port of 0.5's packer: the same bytes)
 # (packing is reproducible, so an unchanged plugin packs to its published
-# build). tools/sign_plugin.py adds each version not published yet to the
+# build). devtools/plugins/sign_plugin.py adds each version not published yet to the
 # last published index: community and verified builds are signed with the
 # CI key, official ones take their offline counter-signature from
 # plugins/signatures.toml or wait for one, and a build whose [services]
@@ -38,7 +38,7 @@ on:
     paths:
       - "plugins/**"
       - "server/plugins/host/src/packages/keys.toml"
-      - "tools/sign_plugin.py"
+      - "devtools/plugins/sign_plugin.py"
       - ".github/workflows/plugins-publish.yml"
   # Runs on the default branch (staging). A tag pushed with GITHUB_TOKEN
   # starts no workflows, so this follows Tag release instead.
@@ -216,7 +216,7 @@ jobs:
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
           [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
           [ -d "$RUNNER_TEMP/stable/schema" ] && args+=(--stable-schema "$RUNNER_TEMP/stable/schema")
-          python tools/sign_plugin.py publish \
+          python devtools/plugins/sign_plugin.py publish \
             --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \
             --keys server/plugins/host/src/packages/keys.toml \
@@ -225,7 +225,7 @@ jobs:
             --next-version "$NEXT" --next-apis apis --next-schema server/services/schema \
             --released "$RUNNER_TEMP/released" \
             --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
-          python tools/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
+          python devtools/plugins/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
             --keys server/plugins/host/src/packages/keys.toml
       # The official builds waiting for counter-signing, for the maintainer.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

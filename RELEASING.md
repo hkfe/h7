@@ -455,11 +455,11 @@ These live in GitHub, not in files, so the workflows cannot set them.
 
 H7 installs a registry plugin only when its build and the index verify
 against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.1).
-`tools/sign_plugin.py` makes and uses them; its docstring has the details.
+`devtools/plugins/sign_plugin.py` makes and uses them; its docstring has the details.
 
 - **The keys, once.** On the maintainer's PC, from a clone of `hkfe/h7`
   signed in to `gh` as the repo owner:
-  `powershell -NoProfile -ExecutionPolicy Bypass -File tools/plugin-keys-setup.ps1`.
+  `powershell -NoProfile -ExecutionPolicy Bypass -File devtools/plugins/plugin-keys-setup.ps1`.
   It makes the release key `release-2027` (tiers `official`) in
   `%USERPROFILE%\.h7-release-keys\` (`-KeyDir` to change; refused inside a
   repo; readable by you only), and the CI key `ci-2027` (tiers
@@ -474,8 +474,8 @@ against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.
   `-KeyDir` and writes nothing to GitHub. It never prints a private key and
   can be run again after a failure. Back up the release key offline.
   By hand, the same is
-  `python tools/sign_plugin.py keygen --id release-2027 --tiers official --out release.key` and
-  `python tools/sign_plugin.py keygen --id ci-2027 --tiers community,verified --index --out ci.key`;
+  `python devtools/plugins/sign_plugin.py keygen --id release-2027 --tiers official --out release.key` and
+  `python devtools/plugins/sign_plugin.py keygen --id ci-2027 --tiers community,verified --index --out ci.key`;
   each prints its `[[key]]` entry.
   The keys must be in the release's `keys.toml`: installed H7s trust only
   the keys they were built with, and *Plugins publish* stops while the CI
@@ -507,9 +507,9 @@ against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.
   the same `staging` commit as that run: another packer (a change to
   `pack.rs` or to its compression crate) can give another hash, and
   `countersign` then names the hash it got. Then
-  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/plugins/host/src/packages/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
+  `python devtools/plugins/sign_plugin.py countersign --pending pending.json --builds builds --keys server/plugins/host/src/packages/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
   Open a pull request with `plugins/signatures.toml`; the next run
-  publishes the builds. `tools/plugin-keys-setup.ps1 -Countersign
+  publishes the builds. `devtools/plugins/plugin-keys-setup.ps1 -Countersign
   -H7Server <path>` does all of this for the last good run (`-RunId` for
   another): it downloads `pending.json`, packs each build from that run's
   commit with the given h7-server, counter-signs with the key in

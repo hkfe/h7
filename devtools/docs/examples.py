@@ -28,7 +28,7 @@ also type-checks the whole files with luau-lsp against it: luau-analyze
 cannot load definitions files. A relative `require` in an example gets an
 untyped stand-in module, since the module it names is not on the page.
 `fetch` downloads both tools for this machine (or `--platform`) at the
-versions pinned in tools/plugin-toolchain.toml and checks their SHA-256s.
+versions pinned in devtools/plugins/plugin-toolchain.toml and checks their SHA-256s.
 
 Standard library only; `extract`, `selftest` and `check` run on Python 3.9.
 """
@@ -298,7 +298,7 @@ def check(root: Path, tools: Path) -> int:
 
 
 def host_platform() -> str:
-    """This machine's key in tools/plugin-toolchain.toml, such as
+    """This machine's key in devtools/plugins/plugin-toolchain.toml, such as
     `windows-x86_64` or `macos-aarch64`."""
     system = {"Windows": "windows", "Darwin": "macos"}.get(host.system(), "linux")
     machine = host.machine().lower()
@@ -311,12 +311,12 @@ def pins(root: Path, platform: str) -> Dict[str, Tuple[str, str]]:
     and luau-lsp."""
     import tomllib
 
-    data = tomllib.loads((root / "tools" / "plugin-toolchain.toml").read_text(encoding="utf-8"))
+    data = tomllib.loads((root / "devtools" / "plugins" / "plugin-toolchain.toml").read_text(encoding="utf-8"))
     out = {}
     for tool in ("luau-analyze", "luau-lsp"):
         builds = data[tool]["builds"]
         if platform not in builds:
-            raise ExamplesError(f"tools/plugin-toolchain.toml has no {tool} build for {platform}")
+            raise ExamplesError(f"devtools/plugins/plugin-toolchain.toml has no {tool} build for {platform}")
         build = builds[platform]
         out[tool] = (build["url"], build["sha256"])
     return out
@@ -352,7 +352,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p = sub.add_parser("fetch", help="download the pinned luau-compile and luau-lsp")
     p.add_argument("--dest", required=True)
-    p.add_argument("--platform", default=host_platform(), help="a key in tools/plugin-toolchain.toml (default: this machine's)")
+    p.add_argument("--platform", default=host_platform(), help="a key in devtools/plugins/plugin-toolchain.toml (default: this machine's)")
     p = sub.add_parser("selftest", help="run luau-compile and luau-lsp on good and bad stand-in files")
     p.add_argument("--tools", required=True, help="the folder holding luau-compile and luau-lsp")
     p = sub.add_parser("check", help="the self-test, then parse and type-check every example")

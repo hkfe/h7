@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Sign registry builds and the plugin index (design spec 9.1, 14.1, 14.2).
 
-    python tools/sign_plugin.py publish --packed DIR --plugins DIR --registry FILE --keys FILE
+    python devtools/plugins/sign_plugin.py publish --packed DIR --plugins DIR --registry FILE --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --out DIR
         [--signatures FILE] [--previous DIR]
         [--stable-version V --stable-apis DIR [--stable-schema DIR]]
         [--next-version V --next-apis DIR [--next-schema DIR]]
         [--released DIR] [--summary FILE]
-    python tools/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
+    python devtools/plugins/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
-    python tools/sign_plugin.py verify --dir DIR --keys FILE
-    python tools/sign_plugin.py keygen --id ID --tiers T[,T] [--index] --out FILE
+    python devtools/plugins/sign_plugin.py verify --dir DIR --keys FILE
+    python devtools/plugins/sign_plugin.py keygen --id ID --tiers T[,T] [--index] --out FILE
 
 ``publish`` is the plugins-publish job (.github/workflows/plugins-publish.yml).
 ``--packed`` holds one folder per plugin as ``h7-server plugin publish <dir>
@@ -110,7 +110,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# h7pkg (its semver) is in the repo's tools/.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 from h7pkg import semver  # noqa: E402
 
@@ -1207,7 +1208,7 @@ def countersign(
         done.append(what)
     lines = [
         "# Offline counter-signatures of Official builds (design spec 9.1), made",
-        "# with `python tools/sign_plugin.py countersign`. The plugins-publish job",
+        "# with `python devtools/plugins/sign_plugin.py countersign`. The plugins-publish job",
         "# adds each build to the index when its hash matches. Never edit by hand.",
     ]
     for _, record in sorted(records.items()):
