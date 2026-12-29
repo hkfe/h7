@@ -111,9 +111,10 @@ infra/devboxes/    the dev boxes, one folder per deployment
   cli/             the `devbox` CLI, with its tests
 infra/devbox/      only nixos/flake.nix, a forwarder for the box's
                    autoUpgrade (the old flake path); it goes in 0.6.2
-site/              the public site h7.adam.lol; site/tests/ tests api/
-api/               the site's Vercel functions (Vercel reads them only
-                   from the project root's api/)
+site/              the public site h7.adam.lol and its Vercel project's
+                   root: vercel.json (its Vercel settings), api/ (its
+                   Vercel functions), tests/ (their tests); the build
+                   serves site/dist/
 HomebrewFormula/   the Homebrew formula: hkfe/h7 is its own tap
 docs/              guide/ plugins/ reference/ design/ architecture/
                    contributing/ brand/ images/ superpowers/{specs,plans}/
@@ -128,7 +129,6 @@ scripts/ tools/    forwarders for older `h7 update` (scripts/build,
 install.py         builds and installs H7 from a clone (packaging/h7up);
                    it stays at the root because the released install.sh
                    and install.ps1 run `<clone>/install.py`
-vercel.json        the site's Vercel settings (the project's root)
 ```
 
 ### Dependency rules
@@ -198,9 +198,11 @@ index, `?` the keys). The link check also checks `#anchors` under
 Vercel deploys h7.adam.lol from `master` through its Git integration:
 each push to `master` builds and goes to production. Other branches are
 skipped by the project's ignored-build-step setting, so there are no
-preview deployments. `vercel.json` holds the build (`buildCommand`,
-`outputDirectory`) and the headers. Pull requests only build and check
-the site (`site.yml`).
+preview deployments. `site/vercel.json` holds the build (`buildCommand`,
+`outputDirectory`) and the headers; the project's Root Directory is
+`site` (set at the first release after the move, see
+[releasing.md](../docs/contributing/releasing.md#the-site-at-the-next-release)).
+Pull requests only build and check the site (`site.yml`).
 
 ## Tests
 

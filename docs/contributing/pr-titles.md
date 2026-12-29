@@ -84,7 +84,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `docs` | `docs/`, `README.md`, `.github/CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |
 | `spec` | the design spec |
 | `plans` | implementation plans under `docs/superpowers/plans` |
-| `site` | `site/` (`site/tests/`: the tests of `api/`), `api/` (its Vercel functions) |
+| `site` | `site/` (`site/api/`: its Vercel functions, `site/tests/`: their tests, `site/vercel.json`) |
 | `repo` | `CODEOWNERS`, templates, repo settings |
 
 When a new top-level folder or crate family comes, add its scope here in

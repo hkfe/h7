@@ -225,14 +225,14 @@ cannot do without it, in a small, separate commit that says why.
   `docs/brand/h7-logo-512.png`), `site/img/apple-touch-icon.png`
 - `site/img/landing/` (the optimised screenshots)
 - `site/design/specimen.html`, `site/design/specimen.css`, this file
-- `vercel.json`, `devtools/scripts/site-build.sh`, `.github/workflows/site.yml`
+- `site/vercel.json`, `devtools/scripts/site-build.sh`, `.github/workflows/site.yml`
 
 ## Rules for every page
 
 - Load `/style.css` first, then the page's own stylesheet. No inline
-  `style=` or `<script>`: the CSP (`vercel.json`) blocks them.
+  `style=` or `<script>`: the CSP (`site/vercel.json`) blocks them.
 - Link every stylesheet and script with `?v=` and a hash of the file:
-  `vercel.json` caches CSS and JS for a day but HTML not at all. The docs
+  `site/vercel.json` caches CSS and JS for a day but HTML not at all. The docs
   pages get it from `chrome.asset`; after changing a CSS or JS file, run
   `python devtools/docs/h7docs/chrome.py site/index.html site/design/specimen.html`
   (a test fails until you do).

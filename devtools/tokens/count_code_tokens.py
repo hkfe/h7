@@ -3,7 +3,7 @@
 It counts the text files of each branch, at 4 bytes per token, summed over
 the branches. It measures code size only: it is not the baseline of
 h7.adam.lol/api/tokens, which is a starting figure the H7 project set
-(DEFAULT_BASELINE in api/_lib/tokens.mjs).
+(DEFAULT_BASELINE in site/api/_lib/tokens.mjs).
 
     python devtools/tokens/count_code_tokens.py [REF ...]   (default: origin/staging origin/core-0.6)
 

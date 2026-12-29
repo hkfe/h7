@@ -1,8 +1,8 @@
-// The token counter (api/_lib/tokens.mjs). Run: node --test tests/site-api/tokens.test.mjs
+// The token counter (site/api/_lib/tokens.mjs). Run: node --test site/tests/tokens.test.mjs
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { DEFAULT_BASELINE, MAX_BODY, MAX_TOKENS, RATE_S, Refused, baselineOf, handlers, rateKey, upstashStore, validate } from "../../api/_lib/tokens.mjs"
+import { DEFAULT_BASELINE, MAX_BODY, MAX_TOKENS, RATE_S, Refused, baselineOf, handlers, rateKey, upstashStore, validate } from "../api/_lib/tokens.mjs"
 
 const ID = "0123456789abcdef0123456789abcdef"
 const good = (over = {}) => JSON.stringify({ schema: 1, install_id: ID, tokens: 50, version: "0.6.0", ...over })

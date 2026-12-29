@@ -3,9 +3,11 @@
 # h7.adam.lol/install.sh and /install.ps1), builds the docs (site/docs/, from
 # docs/guide and the registry: devtools/docs/build.py), builds the plugin
 # library (site/plugins/, from the index of plugins/: devtools/docs/library.py)
-# and checks that every relative link resolves. Vercel runs it as the build
-# command (vercel.json), and so does the Site workflow, so a broken link
-# fails both.
+# and checks that every relative link resolves. Then it puts what is served
+# in site/dist/: site/ without api/ (the Vercel functions), tests/ (their
+# tests) and vercel.json. Vercel runs it as the build command
+# (site/vercel.json, from the project's Root Directory site/, hence its
+# ../), and so does the Site workflow, so a broken link fails both.
 #
 #   bash devtools/scripts/site-build.sh
 
@@ -15,6 +17,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
 if command -v python3 > /dev/null 2>&1; then py=python3; else py=python; fi
+rm -rf site/dist
 cp packaging/install/install.sh packaging/install/install.ps1 site/
 
 # The signed plugin index H7 installs from (h7.adam.lol/plugins/marketplace.json,
@@ -71,7 +74,16 @@ if [ "$code" = "200" ]; then
   done
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
 fi
-# site/tests/ holds api/'s tests (node --test site/tests), not pages: a
-# Vercel build (VERCEL=1) leaves them out of what it serves.
-if [ "${VERCEL:-}" = "1" ]; then rm -rf site/tests; fi
 bash devtools/scripts/check-site-links.sh site
+
+# What Vercel serves (vercel.json: outputDirectory). site/ itself holds the
+# functions' sources (site/api/), their tests (site/tests/, run with
+# node --test site/tests/*.test.mjs) and vercel.json, none of them pages.
+mkdir site/dist
+for f in site/* site/.[!.]*; do
+  [ -e "$f" ] || continue
+  case "${f#site/}" in
+    api | tests | dist | vercel.json) continue ;;
+  esac
+  cp -R "$f" site/dist/
+done
