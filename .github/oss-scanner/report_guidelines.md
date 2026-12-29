@@ -7,7 +7,7 @@
 
 ## What every report should state
 - The attacker's starting position, as one of: Claude CLI output (or a chat file), a plugin, a repository or folder the user opens, another local user, a network server reached by h7.http, a release or registry download, or a GitHub event seen by a workflow.
-- Which invariant from .oss-scanner/threat_model.md breaks (for example the approval gate, the plugin sandbox, consent, folder trust, scrubbing).
+- Which invariant from .github/oss-scanner/threat_model.md breaks (for example the approval gate, the plugin sandbox, consent, folder trust, scrubbing).
 - The severity, with one sentence saying why, using the scale in threat_model.md.
 - The file paths and function names involved, and the commit you looked at.
 - The platform if it matters (Windows named pipe or Unix socket, for example).
