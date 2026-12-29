@@ -261,7 +261,7 @@ GROUPS = {
         "plugins/worktrees/plugin.toml",
         "plugins/worktrees/src/init.luau",
         "server/h7-claude/src/complete.rs",
-        "server/h7-notify/src/lib.rs",
+        "server/notify/src/lib.rs",
         "server/h7-manifest/src/parse/names.rs",
         # The nextest config's lint (tools/test_nextest_config.py).
         ".config/nextest.toml",
