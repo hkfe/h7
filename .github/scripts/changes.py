@@ -213,10 +213,9 @@ GROUPS = {
         # registry.py reads the schema-1 permissions from it.
         "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
-        # The v2 branch's workflows (tools/test_v2_branch.py reads them).
+        # The nightly branch builds (tools/test_nightly_branch.py reads them).
         ".github/workflows/nightly.yml",
         ".github/workflows/nightly-branch.yml",
-        ".github/workflows/v2-sync.yml",
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
@@ -333,14 +332,9 @@ GROUPS = {
 # Paths that need no job: docs, the site, packaging and repo meta. Only the
 # tests read this list (every tracked path either plans a job or is here),
 # so a new top-level path is placed by a person, deliberately.
-# The 0.6.0 spike: its own Cargo workspace, excluded from the root one, so
-# no CI job builds it (its devbox run is the gate). plan() drops its paths
-# before matching, so its build.rs plans no release build either.
-SPIKE = ["spike/*"]
-
 # The release layer: the 0.6 end-to-end scenarios (tests/e2e-06, package
 # h7-e2e) run on release pull requests with real binaries, never in the
-# PR gate. plan() drops these paths like SPIKE's.
+# PR gate. plan() drops these paths before matching.
 RELEASE_LAYER = ["tests/e2e-06/*"]
 
 NO_JOB = [
@@ -357,7 +351,7 @@ NO_JOB = [
     "api/*",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
-    ".oss-scanner/*",
+    ".github/oss-scanner/*",
     # The Homebrew formula: hkfe/h7 is its own tap, and brew reads it there.
     "HomebrewFormula/*",
     "LICENSE",
@@ -381,7 +375,6 @@ NO_JOB = [
     "bench/*",
     # ASan/TSan suppressions and runner: nightly-deep.yml runs them.
     "devtools/sanitizers/*",
-    *SPIKE,
     *RELEASE_LAYER,
 ]
 
@@ -593,7 +586,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
                 result[key] = False
         result["draft"] = True
         return result
-    files = [f for f in files if not matches(f, SPIKE) and not matches(f, RELEASE_LAYER)]
+    files = [f for f in files if not matches(f, RELEASE_LAYER)]
     push = event == "push"
     if push:
         full = not (diffed and ref in DIFF_REFS) or len(files) >= MAX_COMPARE_FILES
