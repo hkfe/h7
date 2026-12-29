@@ -9,14 +9,14 @@
   `cd clients/tui` then `npm ci`.
 - The desktop app needs more, only if you work on it: `npm ci` in
   `clients/desktop`, and Tauri's system libraries. Its
-  [README](clients/desktop/README.md) says what to install, and how to run
+  [README](../clients/desktop/README.md) says what to install, and how to run
   and test it.
 - Python: 3.9 or newer runs the plugin install handler (`packaging/h7pkg`)
   and the installer (`install.py`, `packaging/h7up`); 3.11 or newer runs
   `devtools/scripts/registry.py`. All use the standard library only.
 
 `devtools/scripts/build` (or `devtools\scripts\build.cmd`) builds everything into `dist/`
-(or `H7_DIST`); see the [README](README.md#install). To run your
+(or `H7_DIST`); see the [README](../README.md#install). To run your
 branch as your everyday H7, `python install.py` from your clone installs
 it into `~/.h7/versions/`; set `H7_HOME` to try it in another home first.
 `h7 update` follows the branch you installed from (not one checked out
@@ -115,11 +115,16 @@ docs/              guide/ plugins/ reference/ design/ architecture/
                    contributing/ brand/ images/ superpowers/{specs,plans}/
                    archive/<version>/ (shipped plans and specs)
 .github/           workflows/, scripts/ (CI-only helpers, tests in
-                   scripts/tests/), oss-scanner/
+                   scripts/tests/), oss-scanner/, this file, SECURITY.md
+.claude/           skills/, and CLAUDE.md (it imports AGENTS.md)
+.cargo/            config.toml, clippy.toml (CLIPPY_CONF_DIR points here)
 scripts/ tools/    forwarders for older `h7 update` (scripts/build,
                    build.cmd) and older devbox shims (tools/devbox);
                    they go in 0.6.2
-install.py         builds and installs H7 from a clone (packaging/h7up)
+install.py         builds and installs H7 from a clone (packaging/h7up);
+                   it stays at the root because the released install.sh
+                   and install.ps1 run `<clone>/install.py`
+vercel.json        the site's Vercel settings (the project's root)
 ```
 
 ### Dependency rules
@@ -154,7 +159,7 @@ An exception goes in the script's `ALLOW`, with the reason.
 generated from `h7-protocol`
 (`H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`); don't
 edit it by hand. The design is
-[`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
+[`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](../docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
 ## The docs site
 
@@ -195,7 +200,7 @@ the site (`site.yml`).
 
 ## Tests
 
-The 0.6 crates follow [docs/contributing/testing.md](docs/contributing/testing.md):
+The 0.6 crates follow [docs/contributing/testing.md](../docs/contributing/testing.md):
 layers, contracts, fakes and the bug-fix rule. The rest of this section
 describes the 0.5 suite, kept as it is while 0.5 is maintained.
 
@@ -241,7 +246,7 @@ yourself before you open a pull request.
 | --- | --- | --- |
 | unit | Rust tests inside the crates (`src/`, `#[cfg(test)]`); every TUI test except `*.e2e.test.ts` | `cargo nextest run -P unit`; `cd clients/tui`, `node_modules\.bin\bun test` |
 | integration | each crate's `tests/` folder: a real server in process, or a `claude` process (fake-claude) | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
-| desktop | the page's tests; its Rust core's | see [clients/desktop](clients/desktop/README.md#test) |
+| desktop | the page's tests; its Rust core's | see [clients/desktop](../clients/desktop/README.md#test) |
 
 The TUI's and the desktop app's tests against the real server
 (`*.e2e.test.ts`, the desktop smoke test) were written for the 0.5
@@ -283,7 +288,7 @@ and commit the baselines. `devtools/h7-snap` compares grids
 
 `cargo test -p h7-fuzz-targets` writes seeds to `devtools/fuzz/seeds/`,
 runs the targets on them and replays saved crashes. For a local run with
-nightly Rust, see [devtools/fuzz](devtools/fuzz/README.md). Triage a crash
+nightly Rust, see [devtools/fuzz](../devtools/fuzz/README.md). Triage a crash
 privately and commit its input in `devtools/fuzz/regressions/<target>/`
 with the fix.
 
@@ -313,12 +318,12 @@ cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| a crate under `server/`, `clients/desktop/protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust |
+| a crate under `server/`, `clients/desktop/protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/` (with `clippy.toml`), `.config/nextest.toml` | rust |
 | a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
 | `clients/desktop/protocol/rust/` | rust, tui, desktop |
 | `clients/tui/` | tui |
 | `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src-tauri/Cargo.lock`: python too) |
-| `Cargo.toml`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml` (what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
+| `Cargo.toml`, `rust-toolchain.toml`, `.cargo/` (with `clippy.toml`; what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
 | `clients/desktop/test/fixtures/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder | rust too |
@@ -330,7 +335,7 @@ cancelled one fails it.
 | `docs/plugins/api/` (the reference pages), `devtools/docs/types/` (the bundle the guides' examples are checked against) | python |
 | `packaging/h7pkg/` | python, index, rust |
 | `infra/devboxes/cli/`, `tools/devbox/`, `packaging/h7up/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python |
-| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
+| `AGENTS.md`, `.claude/CLAUDE.md`, `.github/CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
 | `devtools/qa/fixtures/` (shared cases: the plugin host's manifest tests, the Python ones) | python, rust |
@@ -458,11 +463,11 @@ Reports:
 - Merge with **Create a merge commit** (`gh pr merge --merge`): the
   `staging` and `master` rulesets allow merge commits only, so a rebase
   or a squash is refused.
-- Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
+- Releases, the branches and the version: see [docs/contributing/releasing.md](../docs/contributing/releasing.md).
   Security reports: see [SECURITY.md](SECURITY.md).
 - Commits and pull requests made by a coding agent end with the h7-agent
   `Co-authored-by` line and carry no other AI attribution
-  ([AGENTS.md](AGENTS.md)). H7 Dispatch runs are the exception: their
+  ([AGENTS.md](../AGENTS.md)). H7 Dispatch runs are the exception: their
   prompt asks for no `Co-Authored-By` line.
 
 ## Writing a plugin

@@ -100,7 +100,7 @@ PATHS = [
     ("devtools/qa/parity/ledger.toml", set()),
     ("devtools/drift/drift.py", {"python"}),
     ("devtools/drift/reads.toml", {"python", "rust"}),
-    ("CONTRIBUTING.md", {"python"}),
+    (".github/CONTRIBUTING.md", {"python"}),
     ("infra/devbox/bench/bench.py", {"python"}),
     ("infra/devboxes/cli/remote.py", {"python"}),
     ("tools/devbox/__main__.py", {"python"}),

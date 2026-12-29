@@ -13,7 +13,7 @@ name: CI
 # release workflows start CI on release/ and back-merge/ branches) and the
 # `ci:full` label run everything. The last job, `ci`, is the one check to
 # require: it passes when every job that had to run passed (a job skipped as
-# irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
+# irrelevant counts as passed). .github/CONTRIBUTING.md ("CI") has the table.
 #
 # A pull request runs `rust` on Linux only (unless labelled `ci:windows`,
 # `ci:macos` or `ci:full`, or a release one); each push to staging,

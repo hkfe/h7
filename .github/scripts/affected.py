@@ -50,7 +50,6 @@ ALL = [
     "rust-toolchain.toml",
     "rust-toolchain",
     ".cargo/*",
-    "clippy.toml",
     "rustfmt.toml",
     ".rustfmt.toml",
     ".config/nextest.toml",

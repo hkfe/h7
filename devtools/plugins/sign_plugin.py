@@ -1161,7 +1161,7 @@ def _unlisted(keys: dict[str, Key], key_id: object) -> str:
         return ""
     return (
         f"; keys.toml no longer lists key {key_id}: keep a key listed while the published"
-        " index or a published build uses it (RELEASING.md, Rotation and compromise)"
+        " index or a published build uses it (docs/contributing/releasing.md, Rotation and compromise)"
     )
 
 

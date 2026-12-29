@@ -97,7 +97,7 @@ class AlgorithmTest(unittest.TestCase):
             "Cargo.lock",
             "rust-toolchain.toml",
             ".cargo/config.toml",
-            "clippy.toml",
+            ".cargo/clippy.toml",
             ".config/nextest.toml",
             ".github/actions/rust/action.yml",
             ".github/workflows/ci.yml",

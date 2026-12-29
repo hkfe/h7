@@ -244,7 +244,7 @@ Two windows open at once each have their own. Of messages that did not go and
 are in no box, the 20 newest stay. An edit of a queued message is not kept.
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
-[CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
+[.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md#dependency-rules).
 
 The model's button in the box opens the models plugin's own list, first the
 models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It opens
@@ -426,7 +426,7 @@ the 0.5 links' own: one at a time, and fewer after each no.
 
 ## Install
 
-Rust and Node.js as in [CONTRIBUTING.md](../../CONTRIBUTING.md#setup), and
+Rust and Node.js as in [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md#setup), and
 what Tauri needs
 ([its list](https://v2.tauri.app/start/prerequisites/)):
 

@@ -13,7 +13,7 @@ name: Build
 # 0.4.0-nightly.202612190317 and 0.4.0-pr.42.202612190317).
 #
 # release.yml calls this one (workflow_call) with the tag, downloads the
-# h7-* artifacts and publishes them. See RELEASING.md.
+# h7-* artifacts and publishes them. See docs/contributing/releasing.md.
 
 # CI (ci.yml) calls this one: on pull requests only when a build input
 # changed or the pull request is labelled `build` or `preview`

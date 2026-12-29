@@ -81,7 +81,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `packaging/<sub>` | `packaging/h7up`, `packaging/h7pkg`, `packaging/install` and the other folders under `packaging/` |
 | `packaging` | `packaging/` as a whole, `HomebrewFormula/`, `install.py` |
 | `ci` | `.github/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |
-| `docs` | `docs/`, `README.md`, `CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |
+| `docs` | `docs/`, `README.md`, `.github/CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |
 | `spec` | the design spec |
 | `plans` | implementation plans under `docs/superpowers/plans` |
 | `site` | `site/` (`site/tests/`: the tests of `api/`), `api/` (its Vercel functions) |

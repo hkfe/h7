@@ -1036,7 +1036,7 @@ class MainTest(unittest.TestCase):
 
 class DocsTest(unittest.TestCase):
     def test_the_agent_docs_and_template_carry_the_trailer(self):
-        for path in ("AGENTS.md", "CLAUDE.md", ".github/pull_request_template.md"):
+        for path in ("AGENTS.md", ".claude/CLAUDE.md", ".github/pull_request_template.md"):
             text = (ROOT / path).read_text(encoding="utf-8")
             self.assertIn(TRAILER, text, path)
             # Git finds no trailer right under the subject line.
@@ -1046,7 +1046,7 @@ class DocsTest(unittest.TestCase):
 
     def test_the_docs_keep_dispatch_runs_without_the_line(self):
         # plugins/dispatch/src/prompt.luau asks for no Co-Authored-By line.
-        for path in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"):
+        for path in ("AGENTS.md", ".claude/CLAUDE.md", ".github/CONTRIBUTING.md"):
             self.assertIn("Dispatch runs", (ROOT / path).read_text(encoding="utf-8"), path)
 
     def test_the_workflow_runs_the_check_as_a_warning(self):
@@ -1068,7 +1068,7 @@ class DocsTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("changes", ROOT / ".github" / "scripts" / "changes.py")
         changes = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(changes)
-        for path in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".github/pull_request_template.md", ".github/workflows/pr-hygiene.yml"):
+        for path in ("AGENTS.md", ".claude/CLAUDE.md", ".github/CONTRIBUTING.md", ".github/pull_request_template.md", ".github/workflows/pr-hygiene.yml"):
             self.assertTrue(changes.matches(path, changes.GROUPS["python"]), path)
 
 

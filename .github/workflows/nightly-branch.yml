@@ -23,7 +23,7 @@ name: Nightly of a branch
 # - A red scheduled night opens or updates the issue ISSUE (label
 #   `nightly`); the next green night closes it.
 #
-# Not part of the `ci` check. See RELEASING.md, "Nightly builds".
+# Not part of the `ci` check. See docs/contributing/releasing.md, "Nightly builds".
 
 on:
   workflow_call:

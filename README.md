@@ -107,7 +107,7 @@ python install.py
 
 Use `python3` on Linux and macOS. `install.py` builds into `~/.h7` and
 links `~/.h7/bin` to it; `h7 update` then follows that branch.
-[CONTRIBUTING.md](CONTRIBUTING.md) covers tests, `h7 dev` and pull
+[.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) covers tests, `h7 dev` and pull
 requests.
 
 ## License

@@ -147,7 +147,7 @@ mod tests {
         Keys::embedded().unwrap();
     }
 
-    /// The split RELEASING.md sets: the offline release key signs Official
+    /// The split docs/contributing/releasing.md sets: the offline release key signs Official
     /// builds only, and the CI key (a GitHub secret) never may, so a leaked
     /// CI key cannot publish an Official build.
     #[test]

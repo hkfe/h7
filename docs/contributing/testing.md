@@ -13,7 +13,7 @@ It applies to the 0.6 crates: `server/kernel`, `server/store`,
 `server/errors`, `server/trace`, `sdk/ts`, and `server/plugins` and
 `server/commands` when they land.
 
-The 0.5 suite described in [CONTRIBUTING.md](../../CONTRIBUTING.md#tests)
+The 0.5 suite described in [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md#tests)
 stays as it is while 0.5 is maintained. It is not carried into 0.6.
 
 ## The four layers
@@ -229,7 +229,7 @@ Fuzz triage is in [devtools/fuzz/README.md](../../devtools/fuzz/README.md).
 The release pull request runs the release checks: real binaries on
 Linux, Windows and macOS, the `devtools/e2e` scenarios, the soaks, the
 installers and client conformance. How releases work is in
-[RELEASING.md](../../RELEASING.md).
+[releasing.md](releasing.md).
 
 ## Regenerated files
 
