@@ -51,6 +51,8 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `server/plugins` | the 0.6 plugin runtime (Luau VM, bridge, loader) |
 | `server/commands` | the commands system and the 0.6 server binary |
 | `server/lints` | the core lints (`h7-lints`) |
+| `server/discord` | `server/discord` (Discord Rich Presence) |
+| `server/notify` | `server/notify` (desktop notifications) |
 | `server/core` | the 0.5 crates (`server/h7-*`) |
 | `services/host` | the services host |
 | `services/gen` | `server/services/gen` |
@@ -75,16 +77,16 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `tests/bench` | criterion benches, `devtools/bench/` |
 | `tests/rules` | the test rules and their checks |
 | `tests/coverage` | coverage scripts and reports |
-| `qa` | `qa/`, `devtools/h7-qa` |
+| `qa` | `qa/` |
 | `devtools/<sub>` | other tools under `devtools/` |
 | `infra/devbox` | `infra/devbox`, `tools/devbox` |
-| `tools/<sub>` | `packaging/h7up`, `packaging/h7pkg` |
-| `packaging` | `packaging/`, `HomebrewFormula/` |
-| `ci` | `.github/`, `scripts/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |
+| `packaging/<sub>` | `packaging/h7up`, `packaging/h7pkg`, `packaging/install` and the other folders under `packaging/` |
+| `packaging` | `packaging/` as a whole, `HomebrewFormula/`, `install.py` |
+| `ci` | `.github/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |
 | `docs` | `docs/`, `README.md`, `CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |
 | `spec` | the design spec |
 | `plans` | implementation plans under `docs/superpowers/plans` |
-| `site` | `site/` |
+| `site` | `site/`, `api/` (its Vercel functions) |
 | `repo` | `CODEOWNERS`, templates, repo settings |
 
 When a new top-level folder or crate family comes, add its scope here in
