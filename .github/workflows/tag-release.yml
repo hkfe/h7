@@ -4,7 +4,7 @@ name: Tag release
 # yet, tag the pushed commit `vX.Y.Z`, build and publish the GitHub Release,
 # then open the back-merge pull request into staging, and the packages pull
 # request that copies the release's Homebrew, Scoop and winget recipes into
-# staging (docs/packages.md). Pushes that do not change
+# staging (docs/reference/packages.md). Pushes that do not change
 # the version (the version is already tagged) do nothing.
 #
 # The release runs here, as a reusable workflow (`uses: ./release.yml`), and not
@@ -117,7 +117,7 @@ jobs:
       packages: write
 
   # The Homebrew formula, Scoop manifest and winget manifests that this
-  # repository serves (docs/packages.md), copied from the release's assets
+  # repository serves (docs/reference/packages.md), copied from the release's assets
   # (packages.py made them) into staging, through a pull request that merges
   # itself once `ci` is green, as the back-merge does. Pre-releases are not
   # published.
@@ -160,7 +160,7 @@ jobs:
             git push --force origin "HEAD:refs/heads/$branch"
             gh pr create --base staging --head "$branch" --label area:install \
               --title "Packages: ${TAG#v} formula and manifests" \
-              --body "Copies the $TAG release's Homebrew formula (\`HomebrewFormula/h7.rb\`), Scoop manifest (\`packaging/scoop/h7.json\`) and winget manifests (\`packaging/winget/\`) into staging, where \`brew\` and \`scoop\` read them. It merges itself once \`ci\` is green. See docs/packages.md."
+              --body "Copies the $TAG release's Homebrew formula (\`HomebrewFormula/h7.rb\`), Scoop manifest (\`packaging/scoop/h7.json\`) and winget manifests (\`packaging/winget/\`) into staging, where \`brew\` and \`scoop\` read them. It merges itself once \`ci\` is green. See docs/reference/packages.md."
             # Pushed with GITHUB_TOKEN, so no workflow started: start CI and Parity.
             gh workflow run ci.yml --ref "$branch"
             # A branch cut before parity.yml existed (a hotfix from an old
@@ -175,7 +175,7 @@ jobs:
 
   # The winget manifests submitted to microsoft/winget-pkgs, only when the
   # WINGET_TOKEN secret (a classic token with public_repo, owner of the
-  # winget-pkgs fork) exists. Without it, docs/packages.md has the steps.
+  # winget-pkgs fork) exists. Without it, docs/reference/packages.md has the steps.
   winget:
     needs: [tag, release]
     # WINGET_TOKEN lives in the release environment, which needs the owner's
@@ -194,7 +194,7 @@ jobs:
     steps:
       - name: No WINGET_TOKEN
         if: env.WINGET_CREATE_GITHUB_TOKEN == ''
-        run: echo "::notice::No WINGET_TOKEN secret, so $env:TAG was not submitted to winget-pkgs. docs/packages.md says how to submit it by hand."
+        run: echo "::notice::No WINGET_TOKEN secret, so $env:TAG was not submitted to winget-pkgs. docs/reference/packages.md says how to submit it by hand."
 
       - name: Submit to microsoft/winget-pkgs
         if: env.WINGET_CREATE_GITHUB_TOKEN != ''

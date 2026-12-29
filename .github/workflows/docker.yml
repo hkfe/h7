@@ -18,7 +18,7 @@ name: Docker
 #   runner's 127.0.0.1 answers: the server is reachable from outside the
 #   container (`serve --public`, see the Dockerfile's CMD).
 #
-# See docs/docker.md and packaging/docker/h7-server.Dockerfile.
+# See docs/reference/docker.md and packaging/docker/h7-server.Dockerfile.
 
 on:
   workflow_call:
