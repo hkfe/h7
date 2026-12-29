@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Criterion benches for the thread log (`h7_store::log`) and its frames.
 //!
-//! Groups (ids are the keys of `bench/baselines/h7-store.json`):
+//! Groups (ids are the keys of `devtools/bench/baselines/h7-store.json`):
 //! - `store.log/append/1`: one appender, 50 ms sync window (the default),
 //!   so no fsync is on the append path. At setup the same loop runs once
 //!   against a store whose syncer cannot fire and asserts `syncs()` stayed
@@ -21,8 +21,8 @@
 //! `iter_custom`. Every store lives in a temp dir on the local disk.
 //!
 //! These benches never gate a PR: `cargo test` does not run benches. The
-//! nightly bench suite (`bench/run.sh`) runs them and compares them against
-//! the baseline file; until it has one, only `bench/alarms.toml` applies.
+//! nightly bench suite (`devtools/bench/run.sh`) runs them and compares them against
+//! the baseline file; until it has one, only `devtools/bench/alarms.toml` applies.
 
 use std::hint::black_box;
 use std::sync::Arc;

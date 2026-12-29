@@ -383,8 +383,6 @@ NO_JOB = [
     "devtools/bench/*",
     # The sanitizer runs: nightly-deep.yml runs them, never a pull request.
     "devtools/sanitizers/*",
-    # Bench baselines: the nightly benches compare against them (layer 2).
-    "bench/*",
     # ASan/TSan suppressions and runner: nightly-deep.yml runs them.
     "devtools/sanitizers/*",
     *SPIKE,

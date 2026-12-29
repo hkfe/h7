@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Criterion benches for the spec 1.2 store budgets, through the `Store`
-//! facade. Ids are the baseline keys in `bench/baselines/h7-store.json`;
+//! facade. Ids are the baseline keys in `devtools/bench/baselines/h7-store.json`;
 //! the spec targets below are printed here for the reader and never asserted
 //! (`tests/e2e.rs` checks the matching operation counts).
 //!

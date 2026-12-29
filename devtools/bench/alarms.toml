@@ -1,4 +1,4 @@
-# Bench alarms, read by bench/compare.py.
+# Bench alarms, read by devtools/bench/compare.py.
 #
 # Every key is a criterion full_id (group/function/parameter). The value is
 # either a number, the absolute ceiling in ns (a median above it fails
