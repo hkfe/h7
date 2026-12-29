@@ -210,8 +210,8 @@ GROUPS = {
         # check itself on every change).
         "devtools/test-rules/*",
         # Drift checks the recorded lines against their fingerprint.
-        "server/h7-claude/tests/fixtures/*.jsonl",
-        "server/h7-claude/tests/fixtures/shape.json",
+        "server/backends/claude/tests/fixtures/*.jsonl",
+        "server/backends/claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "devtools/scripts/registry.py",
         # The choice lint's baseline (qa/parity/choice_lint.py).

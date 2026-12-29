@@ -68,7 +68,7 @@ EXTRA = {
     "devtools/fuzz/regressions/trace_*": ["h7-trace"],
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
-    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
+    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
     # Generated from h7-protocol, which checks it is current.
     "clients/desktop/src/protocol.ts": ["h7-protocol"],
     "plugins/*": ["h7-manifest"],
@@ -79,9 +79,9 @@ EXTRA = {
     "qa/fixtures/*": ["h7-manifest"],
     # h7-backend-claude's scenarios test checks backend.toml's
     # checked_version against this README's "Last drift check" line.
-    "server/h7-claude/tests/fixtures/README.md": ["h7-backend-claude"],
-    # h7-claude's reads.rs checks the parser against the drift manifest.
-    "devtools/drift/reads.toml": ["h7-claude"],
+    "server/backends/claude/tests/fixtures/README.md": ["h7-backend-claude"],
+    # h7-backend-claude's reads.rs checks the parser against the drift manifest.
+    "devtools/drift/reads.toml": ["h7-backend-claude"],
     # h7-api's method-set test reads apis/<key>/*.d.luau.
     "apis/*": ["h7-api"],
     # h7-services-gen's tests read the service schema, which sits under no

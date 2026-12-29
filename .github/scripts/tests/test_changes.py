@@ -74,7 +74,7 @@ PATHS = [
     ("server/h7-manifest/src/parse/v3.rs", {"index", "luau", "rust"}),
     ("server/h7-manifest/src/parse/names.rs", {"index", "luau", "python", "rust"}),
     ("server/h7-manifest/src/services.rs", {"index", "luau", "python", "rust"}),
-    ("server/h7-claude/tests/fixtures/text.jsonl", {"python", "rust"}),
+    ("server/backends/claude/tests/fixtures/text.jsonl", {"python", "rust"}),
     # Legacy layout (branches from before layout C).
     ("crates/x/src/lib.rs", {"rust"}),
     ("tui/src/main.tsx", {"tui"}),

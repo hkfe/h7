@@ -205,7 +205,7 @@ class TouchesNarrowedTest(unittest.TestCase):
 class ExtraTest(unittest.TestCase):
     def test_the_fixtures_readme_affects_the_claude_backend(self):
         # backend.toml's checked_version must match its drift check line.
-        got = affected.affected(LEAVES, ["server/h7-claude/tests/fixtures/README.md"])
+        got = affected.affected(LEAVES, ["server/backends/claude/tests/fixtures/README.md"])
         self.assertIn("h7-backend-claude", got)
 
     def test_paths_outside_the_crates_affect_the_crates_that_read_them(self):
@@ -215,14 +215,14 @@ class ExtraTest(unittest.TestCase):
             ("devtools/fuzz/regressions/wire_handshake/case", ["h7-fuzz-targets", "h7-wire"]),
             (
                 "devtools/fake-claude/src/main.rs",
-                ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
+                ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
             ),
             ("clients/desktop/src/protocol.ts", ["h7-protocol"]),
             ("plugins/motion/init.luau", ["h7-manifest"]),
             ("packaging/h7pkg/core.py", ["h7-manifest"]),
             ("qa/fixtures/semver.json", ["h7-manifest"]),
             ("qa/fixtures/session.jsonl", ["h7-manifest"]),
-            ("devtools/drift/reads.toml", ["h7-claude"]),
+            ("devtools/drift/reads.toml", ["h7-backend-claude"]),
             ("apis/tasks/Tasks.d.luau", ["h7-api"]),
             ("server/services/schema/thread.toml", ["h7-lints", "h7-services-gen"]),
             ("sdk/ts/src/gen/index.ts", ["h7-services-gen"]),

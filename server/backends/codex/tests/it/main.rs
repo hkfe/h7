@@ -8,7 +8,6 @@ mod backend;
 mod catalog;
 mod collab;
 mod contract;
-mod diff_05;
 mod driver;
 mod parse;
 mod session;

@@ -1071,11 +1071,9 @@ dependencies = [
 name = "fake-claude"
 version = "0.5.0"
 dependencies = [
- "h7-backend",
+ "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
- "h7-claude",
- "h7-codex",
  "serde",
  "serde_json",
  "tempfile",
@@ -1484,12 +1482,8 @@ dependencies = [
 name = "h7-backend-acp"
 version = "0.5.0"
 dependencies = [
- "h7-acp",
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-test-support",
- "proptest",
  "serde_json",
 ]
 
@@ -1515,10 +1509,8 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-claude",
  "h7-test-support",
  "h7-warden",
  "loom",
@@ -1534,13 +1526,9 @@ dependencies = [
 name = "h7-backend-codex"
 version = "0.5.0"
 dependencies = [
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-codex",
- "h7-test-support",
  "h7-warden",
- "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -1712,7 +1700,6 @@ dependencies = [
  "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
- "h7-claude",
  "h7-kernel",
  "h7-services-gen",
  "h7-wire",
