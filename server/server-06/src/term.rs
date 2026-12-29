@@ -1,6 +1,6 @@
 //! How `h7-server`'s own command output looks on a terminal (`h7 plugin
 //! check`, `pack`, `test`, ... and errors), in the look of `h7 update`
-//! (`tools/h7up/ui.py`): H7's orange (#FF6A1F, 256-colour 202), grey
+//! (`packaging/h7up/ui.py`): H7's orange (#FF6A1F, 256-colour 202), grey
 //! details, a green check, a red cross, a yellow warning.
 //!
 //! Plain text, exactly as before, where nothing should be drawn: not a

@@ -1,5 +1,5 @@
 {
- "about": "Shared semver cases: the Rust semver crate (h7-manifest) and tools/h7pkg/semver.py must both agree with every line. matches: [requirement, version, expected].",
+ "about": "Shared semver cases: the Rust semver crate (h7-manifest) and packaging/h7pkg/semver.py must both agree with every line. matches: [requirement, version, expected].",
  "matches": [
   [
    "^1.2.3",

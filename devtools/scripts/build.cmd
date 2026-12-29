@@ -46,7 +46,7 @@ copy /y clients\tui\dist\h7.exe "%DIST%\h7.exe" >nul || goto fail
 for %%T in (h7pkg h7up) do (
     if exist "%DIST%\%%T" rmdir /s /q "%DIST%\%%T"
     mkdir "%DIST%\%%T" || goto fail
-    copy /y tools\%%T\*.py "%DIST%\%%T\" >nul || goto fail
+    copy /y packaging\%%T\*.py "%DIST%\%%T\" >nul || goto fail
 )
 echo built %DIST%\h7.exe, %DIST%\h7-server.exe, %DIST%\h7pkg and %DIST%\h7up
 popd

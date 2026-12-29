@@ -95,9 +95,9 @@ PATHS = [
     ("docs/plugins/api/tasks.md", {"apis", "python"}),
     ("docs/plugins/api.md", {"python"}),
     # Python tools and what their tests read.
-    ("tools/h7up/core.py", {"python"}),
+    ("packaging/h7up/core.py", {"python"}),
     ("install.py", {"python"}),
-    ("tools/h7pkg/core.py", {"index", "python", "rust"}),
+    ("packaging/h7pkg/core.py", {"index", "python", "rust"}),
     ("devtools/plugins/plugin-toolchain.toml", {"luau", "python"}),
     (".gitattributes", {"rust"}),
     ("qa/fixtures/manifest/api-errors.toml", {"python", "rust"}),
@@ -404,7 +404,7 @@ class PushTest(unittest.TestCase):
         for ref in ["refs/heads/staging", "refs/heads/core-0.6", "refs/heads/v2"]:
             self.assertEqual(pushed(["docs/a.md"], ref=ref), set(), ref)
             self.assertEqual(pushed(["clients/tui/src/main.tsx"], ref=ref), {"tui"}, ref)
-            self.assertEqual(pushed(["tools/h7up/cli.py"], ref=ref), {"python"}, ref)
+            self.assertEqual(pushed(["packaging/h7up/cli.py"], ref=ref), {"python"}, ref)
             self.assertFalse(changes.plan("push", ["docs/a.md"], [], ref, diffed=True)["full"], ref)
         # The pull request's own rules: CI itself runs every test job.
         self.assertIn("rust", pushed([".github/workflows/ci.yml"]))
@@ -521,7 +521,7 @@ class LegsTest(unittest.TestCase):
         self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
         self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
         self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
-        for path in ["tools/h7pkg/cli.py", ".github/scripts/tests/test_apis_bundle.py", "install.py", "devtools/scripts/dev.cmd",
+        for path in ["packaging/h7pkg/cli.py", ".github/scripts/tests/test_apis_bundle.py", "install.py", "devtools/scripts/dev.cmd",
                      "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
             with self.subTest(path=path):
                 self.assertIn("python_windows", legs([path]))

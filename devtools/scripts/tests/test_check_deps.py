@@ -105,7 +105,7 @@ class ZoneTest(unittest.TestCase):
         self.assertEqual(check.zone_of("clients/tui/src/main.tsx"), "client:tui")
         self.assertEqual(check.zone_of("devtools/fake-claude/"), "devtools")
         self.assertEqual(check.zone_of("tests/e2e-06/Cargo.toml"), "tests")
-        self.assertIsNone(check.zone_of("tools/h7up/core.py"))
+        self.assertIsNone(check.zone_of("packaging/h7up/core.py"))
         self.assertEqual(check.zone_of("apis/tasks/Tasks.d.luau"), "apis")
 
     def test_an_apis_crate_is_refused(self):

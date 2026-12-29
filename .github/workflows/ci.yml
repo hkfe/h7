@@ -729,14 +729,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.oldest }}
-      - run: python -m unittest discover -s tools/h7up -t tools -v
+      - run: python -m unittest discover -s packaging/h7up -t packaging -v
       - run: python -m unittest discover -s devtools/drift -p "test_*.py" -v
       - run: python -m unittest discover -s devtools/test-rules -p "test_*.py" -v
       # The docs generator runs on Vercel's Python 3.9.
       - name: The docs generator on the oldest Python
         run: python -m unittest discover -s devtools/docs -t devtools/docs -v
       - name: The plugin handler on the oldest Python, without tomllib
-        run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
+        run: python -m unittest discover -s packaging/h7pkg -t packaging -p "test_oldest.py" -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -750,7 +750,7 @@ jobs:
           modules=(tools/test_*.py)
           modules=("${modules[@]#tools/}")
           (cd tools && python -m unittest -v "${modules[@]%.py}")
-          python -m unittest discover -s tools/h7pkg -t tools -v
+          python -m unittest discover -s packaging/h7pkg -t packaging -v
       - name: The CI scripts' tests (.github/scripts/tests)
         run: python -m unittest discover -s .github/scripts/tests -v
       - name: The plugin authoring tools (devtools/plugins)

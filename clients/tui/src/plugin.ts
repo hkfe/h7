@@ -3,7 +3,7 @@
 // `/plugin <command>` over this window's link to the home's server, as in a
 // window, and an install's question is asked on this terminal
 // (`runOnServer`). `search` and `info` read the registry with the Python
-// handler (`tools/h7pkg`), which finds Python as `/plugin` in 0.5 did:
+// handler (`packaging/h7pkg`), which finds Python as `/plugin` in 0.5 did:
 // `py -3`, then `python3`, then `python` on PATH, trying the `WindowsApps`
 // aliases last (Microsoft Store Python and the Python install manager live
 // there, next to the stubs that only point to the Store and fail when run),
@@ -90,16 +90,16 @@ export function findPython(path = process.env.PATH ?? process.env.Path): Python 
 }
 
 /**
- * The repo's `tools/<name>`, when running from the sources. Not in the
+ * The repo's `packaging/<name>`, when running from the sources. Not in the
  * compiled `h7`: its own folder is Bun's embedded one (`/$bunfs/root`,
  * `B:\~BUN\root`), and the path would point at the user's disk.
  */
 export function repoTool(name: string, dir = import.meta.dir): string | undefined {
   if (dir.startsWith("/$bunfs") || /^[A-Za-z]:[\\/]~BUN[\\/]/.test(dir)) return undefined
-  return join(dir, "..", "..", "..", "tools", name)
+  return join(dir, "..", "..", "..", "packaging", name)
 }
 
-/** `H7_PKG`, else `h7pkg` next to this executable, else (from the sources) the repo's `tools/h7pkg`. */
+/** `H7_PKG`, else `h7pkg` next to this executable, else (from the sources) the repo's `packaging/h7pkg`. */
 export function handlerPath(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string | undefined {
   const options = [env.H7_PKG, join(dirname(exe), "h7pkg"), repoTool("h7pkg")]
   return options.find((dir) => dir && existsSync(join(dir, "__main__.py")))

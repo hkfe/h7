@@ -2,7 +2,7 @@ name: Install scripts
 
 # packaging/install/install.sh and install.ps1 (served at h7.adam.lol/install.sh
 # and /install.ps1) against a fake release on 127.0.0.1: a generated
-# archive for every target around this checkout's tools/h7up, and its
+# archive for every target around this checkout's packaging/h7up, and its
 # SHA256SUMS. install.sh on Linux and macOS, install.ps1 on Windows, each
 # also piped as the site tells people to run it. No network.
 
@@ -11,13 +11,13 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "packaging/install/**"
-      - "tools/h7up/**"
+      - "packaging/h7up/**"
       - ".github/workflows/install.yml"
   push:
     branches: [staging, master]
     paths:
       - "packaging/install/**"
-      - "tools/h7up/**"
+      - "packaging/h7up/**"
       - ".github/workflows/install.yml"
   workflow_dispatch:
   workflow_call:

@@ -110,8 +110,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-# h7pkg (its semver) is in the repo's tools/.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+# h7pkg (its semver) is in the repo's packaging/.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
 
 from h7pkg import semver  # noqa: E402
 

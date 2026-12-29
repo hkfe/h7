@@ -132,13 +132,13 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # h7-manifest's tests read tools/h7pkg (scaffold.py), qa/fixtures and
+    # h7-manifest's tests read packaging/h7pkg (scaffold.py), qa/fixtures and
     # apis/ (design spec 12.4), and h7-protocol checks the desktop's
     # generated protocol.ts. Plugins are not here: their gates
     # are `plugins`, and plan() adds the ones Rust tests read.
     "rust": RUST_INPUTS
     + [
-        "tools/h7pkg/*",
+        "packaging/h7pkg/*",
         ".gitattributes",
         "clients/desktop/src/protocol.ts",
         "qa/fixtures/*",
@@ -185,10 +185,13 @@ GROUPS = {
         "rustfmt.toml",
         ".rustfmt.toml",
     ],
-    # install.py, tools/ (h7up, h7pkg), .github/scripts and its tests, and
-    # what those tests read.
+    # install.py, packaging/h7up and h7pkg, tools/, .github/scripts and its
+    # tests, and what those tests read.
     "python": [
         "install.py",
+        # h7 update and the plugin install handler, which every release ships.
+        "packaging/h7up/*",
+        "packaging/h7pkg/*",
         "tools/*",
         # The plugin authoring tools: signing, key setup, the toolchain pins.
         "devtools/plugins/*",
@@ -281,7 +284,7 @@ GROUPS = {
     # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
     # apis/: the manifest's service list is generated from it (design spec 12.4).
     "index": [
-        "plugins/*", "plugin-registry/*", "devtools/scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
+        "plugins/*", "plugin-registry/*", "devtools/scripts/registry.py", "devtools/registry/*", "packaging/h7pkg/*",
         "server/h7-manifest/*", "apis/*",
     ],
     # apigen's gates (design spec 12.4): `gen.py --check` (every output is
@@ -422,7 +425,7 @@ MACOS_PATHS = [
     "packaging/*",
     "HomebrewFormula/*",
     "install.py",
-    "tools/h7up/*",
+    "packaging/h7up/*",
 ]
 
 # A line that branches on the platform or reaches into its APIs, in the
@@ -450,7 +453,7 @@ PLATFORM_NAMES = re.compile(
 )
 
 # The python job's Windows leg: Python code, and the Windows shims.
-PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "devtools/scripts/dev", "tools/h7up/*", "tools/h7pkg/*", "devtools/dev/*"]
+PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "devtools/scripts/dev", "packaging/h7up/*", "packaging/h7pkg/*", "devtools/dev/*"]
 
 # Branches whose pull requests into another branch are syncs (see above).
 SYNC_HEADS = ("core-0.6",)

@@ -61,7 +61,7 @@ pub const SCHEMA: u32 = 3;
 
 /// Names no plugin may take: H7's own config tables and words. h7-core
 /// keeps a copy (`config::PLUGIN_RESERVED`) that h7-server's tests check;
-/// `tools/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
+/// `packaging/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
 pub const RESERVED: &[&str] = &[
     "allowed",
     "disabled",
