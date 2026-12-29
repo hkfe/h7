@@ -10,7 +10,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "infra" / "devbox" / "bench"))
 
 import bench  # noqa: E402

@@ -6,7 +6,7 @@ tests. Agents keep working on their own machines; only `cargo check`,
 Output streams back live and the exit code is unchanged.
 
 New here, as a contributor or an agent? Start with [ONBOARDING.md](ONBOARDING.md):
-`python tools/devbox setup` does the rest. The owner's tasks (adding and
+`python infra/devboxes/cli setup` does the rest. The owner's tasks (adding and
 removing people, rotating secrets, approving deploys, the budget) are in
 [ADMIN.md](ADMIN.md).
 
@@ -44,7 +44,7 @@ Only the Tailscale logins in the
 | `terraform/` | Azure and Tailscale. Its README covers how the VM boots and the first apply in detail. |
 | `secrets/` | sops files: `box.yaml` (read by the box) and `client.yaml` (read by the `devbox` CLI). `.sops.yaml` lists the recipients. |
 | `bench/` | The cargo versus justrust benchmark. |
-| `../../tools/devbox/` | The `devbox` CLI. |
+| `../devboxes/cli/` | The `devbox` CLI and its tests (`python tools/devbox` forwards to it until 0.6.2). |
 
 ## Owner setup
 
@@ -99,7 +99,7 @@ that waits for the owner's approval. The exact steps are in
 ## Using `devbox`
 
 `devbox` is a Python module in `tools/` (standard library only).
-`python tools/devbox setup --install-shim` installs a `devbox` command and
+`python infra/devboxes/cli setup --install-shim` installs a `devbox` command and
 checks everything ([ONBOARDING.md](ONBOARDING.md)); `devbox doctor` runs
 the checks alone. Without the command, run it from an H7 checkout. In
 PowerShell:
@@ -328,13 +328,13 @@ the default (`devbox.backend` in the NixOS config) only if it is at least
 
 ```sh
 python -m unittest discover -s infra/devbox/scheduler/tests   # Linux or macOS
-python -m unittest tools.test_devbox tools.test_devbox_bench
+python -m unittest discover -s infra/devboxes/cli/tests
 python -m unittest discover -s infra/devbox/terraform/tests
 nix flake check ./infra/devbox/nixos                          # Linux with Nix and KVM
 ```
 
 CI runs all of them in the `devbox` workflow (`.github/workflows/devbox.yml`)
-on pull requests that touch `infra/devbox/` or `tools/devbox/`, including
+on pull requests that touch `infra/devbox/` or `infra/devboxes/cli/`, including
 `terraform fmt -check`, `terraform validate` and the NixOS VM test. The
 `devbox` CLI and benchmark tests also run in `ci.yml`'s python job on
 Windows and Linux.

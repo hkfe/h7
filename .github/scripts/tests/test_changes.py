@@ -99,7 +99,8 @@ PATHS = [
     ("devtools/drift/reads.toml", {"python", "rust"}),
     ("CONTRIBUTING.md", {"python"}),
     ("infra/devbox/bench/bench.py", {"python"}),
-    ("tools/devbox/remote.py", {"python"}),
+    ("infra/devboxes/cli/remote.py", {"python"}),
+    ("tools/devbox/__main__.py", {"python"}),
     # Workflows.
     (".github/workflows/site.yml", {"actionlint"}),
     (".github/workflows/parity.yml", {"actionlint"}),

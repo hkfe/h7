@@ -287,7 +287,7 @@ told never to change anything under `.github/`, and reviewers should
 treat a dispatch pull request that touches `.github/` as hostile. To keep
 the key out of reach even then, store the App's secrets in an environment
 rather than as repository secrets (see Setup, step 4). `.github/scripts/tests/test_dispatch_bot.py` tests it against a fake
-`gh` (`python -m unittest discover -s tools`).
+`gh` (`python -m unittest discover -s .github/scripts/tests`).
 
 Why not `pull_request_target` or `workflow_run`: GitHub runs those only
 from the default branch (`staging`), so a bot that runs that way never runs

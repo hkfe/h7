@@ -739,17 +739,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - if: matrix.os != 'windows-latest'
-        run: python -m unittest discover -s tools -v
+      # The devbox CLI's tests: they check infra/devboxes/cli/ci.py against
+      # this file, so they run on every change to it.
+      - name: The devbox CLI (infra/devboxes/cli)
+        run: python -m unittest discover -s infra/devboxes/cli/tests -v
       # On Windows h7up's tests (3 to 4 minutes there, git and processes)
-      # run once, on the oldest Python above; the rest of tools/ here.
+      # run once, on the oldest Python above; h7pkg's here.
       - if: matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          modules=(tools/test_*.py)
-          modules=("${modules[@]#tools/}")
-          (cd tools && python -m unittest -v "${modules[@]%.py}")
-          python -m unittest discover -s packaging/h7pkg -t packaging -v
+        run: python -m unittest discover -s packaging/h7pkg -t packaging -v
       - name: The CI scripts' tests (.github/scripts/tests)
         run: python -m unittest discover -s .github/scripts/tests -v
       - name: The plugin authoring tools (devtools/plugins)
@@ -881,11 +878,6 @@ jobs:
         run: python devtools/scripts/registry.py check --verify-history
       - name: registry.toml and plugins/marketplace.json
         run: python devtools/registry/build_index.py check
-      # The same run as the python job's last tools/ step: only when that
-      # job does not run.
-      - name: Install handler and dispatch bot tests
-        if: needs.changes.outputs.python != 'true'
-        run: python -m unittest discover -s tools -v
 
   # The publish gates for each changed plugins/<name>/ (plugins.yml): a
   # pull request that touches only plugins/ runs these and `index`.

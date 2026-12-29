@@ -7,16 +7,15 @@ name: devbox
 #
 # This is not part of the required `ci` check. ci.yml's `changes` job lists
 # infra/devbox/ in NO_JOB (.github/scripts/changes.py) because this
-# workflow tests it; the CLI (tools/devbox/) and the benchmark test also run
+# workflow tests it; the CLI (infra/devboxes/cli/) and the benchmark test also run
 # in ci.yml's python job.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "infra/devbox/**"
+      - "infra/devboxes/cli/**"
       - "tools/devbox/**"
-      - "tools/test_devbox.py"
-      - "tools/test_devbox_bench.py"
       - ".github/workflows/devbox.yml"
   workflow_dispatch:
 
@@ -46,7 +45,7 @@ jobs:
       - name: Scheduler and devbox-job
         run: python -m unittest discover -s infra/devbox/scheduler/tests -v
       - name: devbox CLI and benchmark
-        run: python -m unittest tools.test_devbox tools.test_devbox_bench -v
+        run: python -m unittest discover -s infra/devboxes/cli/tests -v
 
   terraform:
     # Not on the core-0.6 to staging sync pull request unless labelled

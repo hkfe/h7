@@ -137,7 +137,7 @@ h7-snap, fuzz), `site/`, `docs/`, test fixtures.
 - TUI: `cd clients/tui && node_modules/.bin/bun test`. With
   `H7_SERVER=/src/target/debug/h7-server` and a temp `H7_HOME`, its
   end-to-end tests run against the real server.
-- Python tools: `python3 -m unittest discover -s tools`.
+- Python tools: `python3 -m unittest discover -s .github/scripts/tests`.
 - Example plugins: `plugins/` and `server/h7-lua/tests`.
 
 ## Out of scope

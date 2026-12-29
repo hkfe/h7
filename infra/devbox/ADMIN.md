@@ -243,7 +243,7 @@ first after 12 hours) prints a link to re-authenticate with Tailscale.
 No OpenSSH key is needed.
 
 ```powershell
-python tools/devbox up      # if the VM is stopped
+python infra/devboxes/cli up      # if the VM is stopped
 ssh admin@h7-devbox
 ```
 
@@ -269,7 +269,7 @@ Stop the VM now (any one of these; all deallocate, so compute billing
 stops):
 
 ```powershell
-python tools/devbox down
+python infra/devboxes/cli down
 az vm deallocate --resource-group h7-devbox --name h7-devbox --no-wait
 ```
 

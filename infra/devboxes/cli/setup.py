@@ -366,8 +366,7 @@ def default_shim_dir(platform, env, home):
     return home / ".local" / "bin"
 
 
-def shim_text(platform, python, tools_dir):
-    package = Path(tools_dir) / "devbox"
+def shim_text(platform, python, package):
     if platform == "win32":
         return '@echo off\r\n"%s" "%s" %%*\r\n' % (python, package)
     return '#!/bin/sh\nexec "%s" "%s" "$@"\n' % (python, package)
@@ -379,8 +378,7 @@ def install_shim(deps, shim_dir, force):
     platform = platform_key(deps.platform)
     shim_dir = Path(shim_dir)
     path = shim_dir / ("devbox.cmd" if platform == "win32" else "devbox")
-    tools_dir = Path(deps.repo_root) / "tools"
-    text = shim_text(platform, deps.python, tools_dir)
+    text = shim_text(platform, deps.python, Path(deps.repo_root) / "infra" / "devboxes" / "cli")
     if path.is_file():
         try:
             with open(str(path), encoding="utf-8", newline="") as handle:

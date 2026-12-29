@@ -103,7 +103,8 @@ tests/             e2e-06/ (end-to-end scenarios), site-api/ (api/'s tests)
 packaging/         docker/ install/ scoop/ systemd/ winget/
   h7up/ h7pkg/     the Python that ships in every release archive:
                    install.py and h7 update, the plugin install handler
-infra/devbox/      the dev box (Terraform, NixOS); its CLI is tools/devbox/
+infra/devbox/      the dev box (Terraform, NixOS)
+infra/devboxes/cli/  its `devbox` CLI (tools/devbox/ forwards to it until 0.6.2)
 site/ api/         the public site h7.adam.lol and its Vercel functions
 docs/              guide/ plugins/ reference/ design/ architecture/
                    contributing/ superpowers/{specs,plans}/
@@ -203,7 +204,7 @@ node_modules\.bin\tsc --noEmit -p .
 node_modules\.bin\bun test
 cd ..\..
 python devtools\scripts\registry.py check
-python -m unittest discover -s tools
+python -m unittest discover -s .github/scripts/tests
 ```
 
 Discord Rich Presence is the `discord` feature of `h7-server` (on by
