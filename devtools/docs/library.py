@@ -6,7 +6,7 @@ Python 3.9 or newer, standard library only.
 
 PATH is a format-3 `index.json` (devtools/registry/build_index.py build
 writes one). The READMEs and screenshots come from `<root>/plugins/<name>/`.
-scripts/site-build.sh runs it for Vercel and the Site workflow. A problem
+devtools/scripts/site-build.sh runs it for Vercel and the Site workflow. A problem
 prints `library: message` and exits 1.
 """
 

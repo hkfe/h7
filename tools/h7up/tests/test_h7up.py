@@ -1815,6 +1815,19 @@ class PiecesTest(unittest.TestCase):
     def test_pipe_name_strips_the_long_path_prefix(self):
         self.assertRegex(core.pipe_name(Path(".")), r"^h7-[0-9a-f]{12}$")
 
+    def test_the_build_runs_devtools_scripts_or_an_older_clone_s_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = Path(tmp)
+            old = core.System().build_command(clone)
+            (clone / "devtools" / "scripts").mkdir(parents=True)
+            new = core.System().build_command(clone)
+        if WINDOWS:
+            self.assertEqual(old[-1], "scripts\\build.cmd")
+            self.assertEqual(new[-1], "devtools\\scripts\\build.cmd")
+        else:
+            self.assertEqual(old, ["bash", "scripts/build"])
+            self.assertEqual(new, ["bash", "devtools/scripts/build"])
+
     def test_no_server_on_a_fresh_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(core.System().server_state(Path(tmp)), "gone")

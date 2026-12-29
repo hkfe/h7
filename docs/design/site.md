@@ -184,7 +184,7 @@ revolutionize, blazing, powerful, robust, cutting-edge, game-changing.
 | New: the plugin API, e.g. `/docs/api/{core-and-plugins,manifest,contract,api}` | `docs/plugins/*.md` (`api.md` is generated: render it, do not edit it) | docs |
 | Optional: `/docs/guide/{packages,docker,backends}` | `docs/{packages,docker,backends}.md` | docs |
 | `/design/specimen` | `site/design/specimen.html` | shared (S0) |
-| `/install.sh`, `/install.ps1` | copied by `scripts/site-build.sh` | unchanged |
+| `/install.sh`, `/install.ps1` | copied by `devtools/scripts/site-build.sh` | unchanged |
 
 The landing page: a headline that says what H7 is, the install command,
 then one section per idea (chats outlive the window; every thread in one
@@ -225,7 +225,7 @@ cannot do without it, in a small, separate commit that says why.
   `docs/brand/h7-logo-512.png`), `site/img/apple-touch-icon.png`
 - `site/img/landing/` (the optimised screenshots)
 - `site/design/specimen.html`, `site/design/specimen.css`, this file
-- `vercel.json`, `scripts/site-build.sh`, `.github/workflows/site.yml`
+- `vercel.json`, `devtools/scripts/site-build.sh`, `.github/workflows/site.yml`
 
 ## Rules for every page
 

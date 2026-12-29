@@ -4,7 +4,7 @@
 # exists. External links (http:, https:, mailto:) are not fetched. Vercel
 # runs it as the site's build command, so a broken link fails the deploy.
 #
-#   scripts/check-site-links.sh [site-dir]
+#   devtools/scripts/check-site-links.sh [site-dir]
 #
 # A link resolves if the path exists as a file, as a directory with an
 # index.html, or with ".html" appended (Vercel's clean URLs). Under docs/,

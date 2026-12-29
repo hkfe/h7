@@ -5,11 +5,11 @@
 # (h7 update) in dist/h7up/. `h7 plugin play`'s playground needs
 # fake-claude and its scenarios: dist/fake-claude and dist/scenarios/.
 #
-#   scripts/build
+#   devtools/scripts/build
 #
 # Needs cargo, and node with npm (the TUI's Bun comes from npm). Honours
 # CARGO_TARGET_DIR, and H7_DIST: another folder to put the build in
-# (install.py and h7 update use it). From cmd.exe, use scripts\build.cmd.
+# (install.py and h7 update use it). From cmd.exe, use devtools\scripts\build.cmd.
 #
 # The release builds (.github/workflows/build.yml) also set:
 #   H7_SERVER_TARGET  the target to build h7-server for, instead of this
@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
 exe=""
@@ -36,7 +36,7 @@ esac
 target="${CARGO_TARGET_DIR:-$root/target}"
 host="$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')"
 if [ -z "$host" ]; then
-    echo "scripts/build: rustc -vV names no host" >&2
+    echo "devtools/scripts/build: rustc -vV names no host" >&2
     exit 1
 fi
 server_target="${H7_SERVER_TARGET:-$host}"
@@ -46,7 +46,7 @@ cargo_build="${H7_CARGO_BUILD:-build}"
 case $cargo_build in
     build | zigbuild) ;;
     *)
-        echo "scripts/build: H7_CARGO_BUILD is build or zigbuild, not $cargo_build" >&2
+        echo "devtools/scripts/build: H7_CARGO_BUILD is build or zigbuild, not $cargo_build" >&2
         exit 1
         ;;
 esac

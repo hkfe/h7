@@ -1,6 +1,6 @@
 """The plugin handler on the oldest Python it supports (3.9). CI runs this
 file on the oldest Python of its matrix as well; the rest of the handler's
-tests need 3.11 (they load scripts/registry.py). There, without tomllib,
+tests need 3.11 (they load devtools/scripts/registry.py). There, without tomllib,
 config.toml goes through the fallback reader."""
 
 from __future__ import annotations

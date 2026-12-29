@@ -198,7 +198,7 @@ PYTHON_SETUP = MANIFEST_LOCAL
 # ci.yml's luau steps, word for word (check_drift compares them).
 LUAU_APIS = 'set -euo pipefail\npython3 .github/scripts/apis_bundle.py check\nzip="$RUNNER_TEMP/luau-lsp.zip"\ncurl -fsSL -o "$zip" \\\n  "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"\necho "$LUAU_LSP_SHA256  $zip" | sha256sum -c -\nunzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\npython3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"'
 
-TOOL_TESTS = 'python -m unittest discover -s scripts/tests -v\npython -m unittest discover -s devtools/dev -p "test_*.py" -v\npython -m unittest discover -s devtools/registry -p "test_*.py" -v\npython -m unittest discover -s devtools/tokens -p "test_*.py" -v\npython -m unittest discover -s qa/parity -p "test_*.py" -v\npython -m unittest discover -s qa/fixtures -p "test_*.py" -v'
+TOOL_TESTS = 'python -m unittest discover -s devtools/scripts/tests -v\npython -m unittest discover -s devtools/dev -p "test_*.py" -v\npython -m unittest discover -s devtools/registry -p "test_*.py" -v\npython -m unittest discover -s devtools/tokens -p "test_*.py" -v\npython -m unittest discover -s qa/parity -p "test_*.py" -v\npython -m unittest discover -s qa/fixtures -p "test_*.py" -v'
 LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import tomllib; b = tomllib.load(open("devtools/plugins/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])\')\ncurl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"\necho "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -\nunzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\ntypes=server/h7-manifest/tests/fixtures/types\nfor expected in "$types"/*/expected; do\n  case_dir="${expected%/expected}"\n  defs=(--definitions="$types/core.d.luau")\n  for file in "$expected"/*.d.luau; do\n    defs+=(--definitions="$file")\n  done\n  echo "::group::$case_dir"\n  "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"\n  echo "::endgroup::"\ndone'
 
 # ci.yml's client-parity steps, word for word (check_drift compares them).
@@ -224,7 +224,7 @@ exit "$status\""""
 JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
     Job("deps", None, "changes", [
-        Step("Dependency rules", "python3 scripts/check-deps.py"),
+        Step("Dependency rules", "python3 devtools/scripts/check-deps.py"),
         Step("Workflow lint", "python3 .github/scripts/changes.py check-workflow .github/workflows/ci.yml"),
     ]),
     # The layer-1 testing rules: every pull request runs them.
@@ -301,7 +301,7 @@ JOBS = [
     ], setup=SHELLCHECK_SETUP, env={"ACTIONLINT_VERSION": "1.7.12"}),
     Job("index", "index", "index", [
         Step("The manifest checker", INDEX_MANIFEST, run=MANIFEST_LOCAL, why=TARGET_WHY),
-        Step("Registry index, names and dependencies", "python scripts/registry.py check --verify-history"),
+        Step("Registry index, names and dependencies", "python devtools/scripts/registry.py check --verify-history"),
         Step("registry.toml and plugins/index.json", "python devtools/registry/build_index.py check"),
         Step("Install handler and dispatch bot tests", "python -m unittest discover -s tools -v"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),

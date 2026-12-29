@@ -14,7 +14,7 @@ name: Plugins publish
 # plugins/signatures.toml or wait for one, and a build whose [services]
 # the latest stable H7 cannot satisfy waits for that H7. The index is
 # signed as a whole, checked as H7 checks it, and pushed to the
-# plugin-index branch, which scripts/site-build.sh serves at h7.adam.lol/plugins/.
+# plugin-index branch, which devtools/scripts/site-build.sh serves at h7.adam.lol/plugins/.
 #
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID

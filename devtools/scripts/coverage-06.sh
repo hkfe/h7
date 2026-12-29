@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Line coverage for every H7 0.6 crate, plus the error codes no test reaches.
 # Run from the repo root (on the devbox, never on a dev PC):
-#   bash scripts/coverage-06.sh
+#   bash devtools/scripts/coverage-06.sh
 #   CRATES="h7-wire h7-store"  limit to some packages
 #   GATE=85                    exit 1 if any crate is under 85% lines
 #   OUT=target/coverage-06     where the reports go
@@ -10,7 +10,7 @@
 # 2 a test failed (the reports are still written).
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 OUT=${OUT:-target/coverage-06}
 GATE=${GATE:-0}
 mkdir -p "$OUT"

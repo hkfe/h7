@@ -193,7 +193,7 @@ GROUPS = {
         # The plugin authoring tools: signing, key setup, the toolchain pins.
         "devtools/plugins/*",
         # The tests of scripts/ (check-deps.py itself is CI_ITSELF).
-        "scripts/tests/*",
+        "devtools/scripts/tests/*",
         # The client parity tools and their tests (the ledger is NO_JOB).
         "qa/parity/*.py",
         # The code size count.
@@ -210,7 +210,7 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/*.jsonl",
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
-        "scripts/registry.py",
+        "devtools/scripts/registry.py",
         # The choice lint's baseline (qa/parity/choice_lint.py).
         "clients/choice-lint.toml",
         # plugins/registry.toml and the index (devtools/registry/test_registry_index.py),
@@ -245,8 +245,8 @@ GROUPS = {
         "clients/tui/src/view/components.ts",
         "clients/desktop/src/view/components.ts",
         "docs/plugins/api/*",
-        "scripts/dev",
-        "scripts/dev.cmd",
+        "devtools/scripts/dev",
+        "devtools/scripts/dev.cmd",
         # The co-author check's tests read these (.github/scripts/tests/test_coauthor_check.py).
         "AGENTS.md",
         "CLAUDE.md",
@@ -281,7 +281,7 @@ GROUPS = {
     # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
     # apis/: the manifest's service list is generated from it (design spec 12.4).
     "index": [
-        "plugins/*", "plugin-registry/*", "scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
+        "plugins/*", "plugin-registry/*", "devtools/scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
         "server/h7-manifest/*", "apis/*",
     ],
     # apigen's gates (design spec 12.4): `gen.py --check` (every output is
@@ -319,6 +319,9 @@ GROUPS = {
         # Not clients/desktop's: the archives do not hold the desktop app.
         "server/*/build.rs",
         "protocol/*/build.rs",
+        "devtools/scripts/build",
+        "devtools/scripts/build.*",
+        # The one-release forwarders for h7 update from 0.6.0 and older.
         "scripts/build",
         "scripts/build.*",
         ".github/scripts/pe-imports.py",
@@ -369,10 +372,10 @@ NO_JOB = [
     "HomebrewFormula/*",
     "LICENSE",
     ".gitignore",
-    "scripts/check-site-links.sh",
-    "scripts/site-build.sh",
+    "devtools/scripts/check-site-links.sh",
+    "devtools/scripts/site-build.sh",
     # Line coverage of the 0.6 crates: run by hand on the devbox, no CI job.
-    "scripts/coverage-06.sh",
+    "devtools/scripts/coverage-06.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
     # Who reviews what: read by GitHub, not by any build or test.
@@ -400,7 +403,7 @@ CI_ITSELF = [
     ".github/scripts/junit_report.py",
     ".github/scripts/bun-test.sh",
     ".github/scripts/ci_summary.py",
-    "scripts/check-deps.py",
+    "devtools/scripts/check-deps.py",
     ".github/scripts/tests/test_changes.py",
     ".github/scripts/tests/test_affected.py",
     ".github/scripts/tests/test_junit_report.py",
@@ -418,6 +421,8 @@ MACOS_PATHS = [
     ".cargo/*",
     "build.rs",
     "*/build.rs",
+    "devtools/scripts/build",
+    "devtools/scripts/build.*",
     "scripts/build",
     "scripts/build.*",
     "packaging/*",
@@ -451,7 +456,7 @@ PLATFORM_NAMES = re.compile(
 )
 
 # The python job's Windows leg: Python code, and the Windows shims.
-PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "scripts/dev", "tools/h7up/*", "tools/h7pkg/*", "devtools/dev/*"]
+PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "devtools/scripts/dev", "tools/h7up/*", "tools/h7pkg/*", "devtools/dev/*"]
 
 # Branches whose pull requests into another branch are syncs (see above).
 SYNC_HEADS = ("core-0.6",)

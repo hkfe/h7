@@ -1,6 +1,6 @@
 name: Build
 
-# Release binaries for every supported platform: runs scripts/build, smoke
+# Release binaries for every supported platform: runs devtools/scripts/build, smoke
 # tests h7 and h7-server, and uploads one archive per target with its
 # SHA-256. Releases are published by release.yml, which calls this one.
 #
@@ -177,7 +177,7 @@ jobs:
           # A release bakes in its tag as the registry ref. Called from
           # release.yml, GITHUB_REF_NAME is the caller's ref, not the tag.
           H7_BUILD_REF: ${{ inputs.tag }}
-        run: scripts/build
+        run: devtools/scripts/build
 
       - name: Smoke test
         env:

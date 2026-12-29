@@ -2,16 +2,16 @@
 rem Builds h7-server (release) and the TUI, and puts h7.exe,
 rem h7-server.exe, the plugin install handler (h7pkg\) and the updater
 rem (h7up\) in dist\, with fake-claude.exe and its scenarios\ for
-rem `h7 plugin play`. The cmd.exe twin of scripts/build.
+rem `h7 plugin play`. The cmd.exe twin of devtools/scripts/build.
 rem
-rem   scripts\build.cmd
+rem   devtools\scripts\build.cmd
 rem
 rem Needs cargo, and node with npm (the TUI's Bun comes from npm). Honours
 rem CARGO_TARGET_DIR, and H7_DIST: another folder to put the build in
 rem (install.py and h7 update use it).
 
 setlocal
-pushd "%~dp0.." || exit /b 1
+pushd "%~dp0..\.." || exit /b 1
 
 rem Where cargo puts h7-server, said rather than guessed: --target-dir and
 rem --target win over CARGO_BUILD_TARGET_DIR and a .cargo\config.toml's
@@ -21,7 +21,7 @@ if defined CARGO_TARGET_DIR (set "TARGET=%CARGO_TARGET_DIR%") else (set "TARGET=
 set "HOST="
 for /f "tokens=2" %%H in ('rustc -vV ^| findstr /b /c:"host:"') do set "HOST=%%H"
 if not defined HOST (
-    echo scripts\build.cmd: rustc -vV names no host 1>&2
+    echo devtools\scripts\build.cmd: rustc -vV names no host 1>&2
     goto fail
 )
 cargo build --locked --release -p h7-server -p fake-claude --target %HOST% --target-dir "%TARGET%" || goto fail

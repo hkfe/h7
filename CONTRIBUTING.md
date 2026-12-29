@@ -13,9 +13,9 @@
   and test it.
 - Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`)
   and the installer (`install.py`, `tools/h7up`); 3.11 or newer runs
-  `scripts/registry.py`. All use the standard library only.
+  `devtools/scripts/registry.py`. All use the standard library only.
 
-`scripts/build` (or `scripts\build.cmd`) builds everything into `dist/`
+`devtools/scripts/build` (or `devtools\scripts\build.cmd`) builds everything into `dist/`
 (or `H7_DIST`); see the [README](README.md#install). To run your
 branch as your everyday H7, `python install.py` from your clone installs
 it into `~/.h7/versions/`; set `H7_HOME` to try it in another home first.
@@ -35,7 +35,7 @@ H7 itself, not plugins, and must run before any H7 exists.
   switching; keeping the current and previous versions; the user `PATH`
   (HKCU\Environment, written whole, not with `setx`).
 - `source.py`: source mode. `check` fetches and compares HEAD with its
-  upstream, `take` fast-forwards (or refuses), `stage` runs scripts/build
+  upstream, `take` fast-forwards (or refuses), `stage` runs devtools/scripts/build
   with `H7_DIST` set to a folder under `versions/`.
 
 On Windows, `bin\h7.cmd` reads `current` and runs
@@ -96,8 +96,8 @@ docs/            design specs, plans and the README's images
 
 ### Dependency rules
 
-`scripts/check-deps.py` checks them on every pull request (CI's `changes`
-job), from the files alone: `python scripts/check-deps.py`.
+`devtools/scripts/check-deps.py` checks them on every pull request (CI's `changes`
+job), from the files alone: `python devtools/scripts/check-deps.py`.
 
 - `protocol/rust` (`h7-protocol`, the wire types) depends on no other H7
   crate; other crates under `protocol/` depend only on `protocol/`.
@@ -112,7 +112,7 @@ job), from the files alone: `python scripts/check-deps.py`.
   system libraries. The rules above hold for them too.
 - Nothing is tracked under the old `crates/` or `tui/`. The public paths
   that shipped tools and old updaters read (`plugin-registry/index.json`,
-  `scripts/build`, `install.py`, ...) stay where they are.
+  `devtools/scripts/build`, `install.py`, ...) stay where they are.
 
 An exception goes in the script's `ALLOW`, with the reason.
 
@@ -133,7 +133,7 @@ guide page are written as `keys.md` and come out as `/docs/guide/keys`.
 Build and check it as Vercel does:
 
 ```
-bash scripts/site-build.sh
+bash devtools/scripts/site-build.sh
 python -m unittest discover -s devtools/docs -t devtools/docs
 ```
 
@@ -178,7 +178,7 @@ npm ci
 node_modules\.bin\tsc --noEmit -p .
 node_modules\.bin\bun test
 cd ..\..
-python scripts\registry.py check
+python devtools\scripts\registry.py check
 python -m unittest discover -s tools
 ```
 
@@ -225,7 +225,7 @@ CI retries a failing test once. A test that passes only on the retry is
 **flaky**: CI says so in a `Flaky: ...` comment on the pull request and
 adds it to the open issue labelled `flaky`. Fix it rather than living
 with it. The installer's tests
-(`tools/h7up/tests`) use local git repos, a stub `scripts/build` and
+(`tools/h7up/tests`) use local git repos, a stub `devtools/scripts/build` and
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
 
@@ -301,17 +301,17 @@ cancelled one fails it.
 | `.github/scripts/apis_bundle.py` | python, luau |
 | `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, `components.json` and the two clients' `components.ts`, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*`, `infra/devbox/bench/` | python (`devtools/apigen/`: apis too) |
+| `tools/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python (`devtools/apigen/`: apis too) |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
 | `server/h7-manifest/` | rust, luau, index (`server/h7-manifest/src/parse/names.rs`: python too) |
-| `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, luau, index, python |
+| `server/h7-manifest/src/services.rs` (`devtools/scripts/registry.py` reads it) | rust, luau, index, python |
 | `server/h7-claude/src/complete.rs`, `server/h7-notify/src/lib.rs` | rust, python |
 | `.github/workflows/` | actionlint |
-| `Cargo.lock`, `build.rs` (not `clients/desktop/`'s), `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
+| `Cargo.lock`, `build.rs` (not `clients/desktop/`'s), `devtools/scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
@@ -341,7 +341,7 @@ targets (x86_64 Linux and Windows); pushes, the nightly, the `build` and
 
 On a pull request, `rust` runs on Linux, and on Windows too when the
 change can behave differently there: a build, toolchain, packaging or
-updater input (`build.rs`, `scripts/build*`, `rust-toolchain.toml`,
+updater input (`build.rs`, `devtools/scripts/build*`, `rust-toolchain.toml`,
 `.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
 `tools/h7up/`), a diff that branches on the platform (`cfg(unix)`,
 `cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`,
@@ -358,7 +358,7 @@ systems for the jobs it runs, so each merge is checked on Windows and
 macOS right after it lands, and the nightly (`nightly.yml`) starts a full
 CI run on `staging` and `core-0.6`. The `python` job runs on Windows only
 when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
-`tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
+`tools/h7pkg/`, `devtools/dev/`, `devtools/scripts/dev`), not when only what its
 tests read changes. The required check is `ci` alone.
 
 A draft pull request runs the lints only (`changes` and `lint`: the
@@ -392,7 +392,7 @@ release before the source-tree move (`v0.2.1`) from source on Linux,
 Windows and macOS, runs `h7 update` to the pull request's commit, and
 checks that the new build is clean and up to date. It is a release-layer
 check: it runs on pull requests into `staging` or `master` that change
-`scripts/build*`, `tools/h7up/`, `install.py`, `.gitignore`, `Cargo.toml`
+`devtools/scripts/build*`, `tools/h7up/`, `install.py`, `.gitignore`, `Cargo.toml`
 or the TUI's `package.json` (a version bump touches `Cargo.toml`, so every
 release pull request runs it), and from *Run workflow* with another
 `from` tag. Pull requests into other branches, `core-0.6` included, do
@@ -703,12 +703,12 @@ Plugins reach the registry by pull request to this repo:
    `plugin.toml`, until manifests drop the key); the 0.5 server embedded
    and seeded them, the 0.6 server does not. A default is official, may require only other defaults, and
    its `version` is H7's (the workspace version in `Cargo.toml`): after
-   raising H7's version, `python scripts/registry.py bump` sets the
+   raising H7's version, `python devtools/scripts/registry.py bump` sets the
    defaults' `version` and `min_h7` to it.
 
 3. Add a `## <version>` section to the plugin's `CHANGELOG.md` when you
    raise its version. Defaults can use H7's changelog.
-4. Check it: `python scripts/registry.py check` (names are unique,
+4. Check it: `python devtools/scripts/registry.py check` (names are unique,
    dependencies resolve without cycles, the frozen v1 indexes are
    unchanged), `python devtools/registry/build_index.py check`
    (`registry.toml` follows its schema and matches the folders) and

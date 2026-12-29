@@ -1,4 +1,4 @@
-"""The install handler and scripts/registry.py, on temporary homes and a
+"""The install handler and devtools/scripts/registry.py, on temporary homes and a
 local registry. No network."""
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[3]
 
 
 def load_registry_script():
-    spec = importlib.util.spec_from_file_location("registry_script", REPO / "scripts" / "registry.py")
+    spec = importlib.util.spec_from_file_location("registry_script", REPO / "devtools" / "scripts" / "registry.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -1586,7 +1586,7 @@ class RegistryScriptTest(Base):
         self.assertEqual(code, 1)
         self.assertIn(
             "plugins/motion/plugin.toml: a default, version 0.2.0 is not H7's 0.3.1 (Cargo.toml):"
-            " run python scripts/registry.py bump",
+            " run python devtools/scripts/registry.py bump",
             err,
         )
         self.assertNotIn("sparkle", err)

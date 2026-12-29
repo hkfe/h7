@@ -1,6 +1,6 @@
 ---
 name: h7-dev
-description: Run an H7 checkout in a dev home of its own and reload it as you edit (h7 dev / scripts/dev). Use to try a change to the server, a default plugin or the TUI in a real window without touching the installed H7, or to stop, check or read the logs of a dev server.
+description: Run an H7 checkout in a dev home of its own and reload it as you edit (h7 dev / devtools/scripts/dev). Use to try a change to the server, a default plugin or the TUI in a real window without touching the installed H7, or to stop, check or read the logs of a dev server.
 ---
 
 # h7-dev
@@ -27,7 +27,7 @@ h7 dev stop                stop the dev server
 h7 dev restart [--now]     the dev server again on the newest build (--now: even with turns running)
 ```
 
-From a checkout without an installed H7: `scripts\dev.cmd` (cmd.exe) or `scripts/dev`, with the same arguments. An installed `h7 dev` finds the checkout through `H7_CHECKOUT`, else the clone `install.py` built it from.
+From a checkout without an installed H7: `devtools\scripts\dev.cmd` (cmd.exe) or `devtools/scripts/dev`, with the same arguments. An installed `h7 dev` finds the checkout through `H7_CHECKOUT`, else the clone `install.py` built it from.
 
 ## What reloads, and how
 

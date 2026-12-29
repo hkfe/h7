@@ -430,8 +430,8 @@ class ArgsTest(unittest.TestCase):
 
     def test_the_shims_run_dev_py(self):
         for shim in ("dev", "dev.cmd"):
-            self.assertIn("devtools", (ROOT / "scripts" / shim).read_text())
-            self.assertIn("dev.py", (ROOT / "scripts" / shim).read_text())
+            self.assertIn("devtools", (ROOT / "devtools" / "scripts" / shim).read_text())
+            self.assertIn("dev.py", (ROOT / "devtools" / "scripts" / shim).read_text())
 
     def test_the_name_flag_round_trips_into_the_hint(self):
         self.assertEqual(dev.name_arg(argparse.Namespace(name="b")), " --name b")

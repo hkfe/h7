@@ -209,7 +209,7 @@ def set_toml_versions(path: Path, header: str, names, version: str) -> None:
 def bump_default_plugins() -> None:
     """Default plugins carry H7's own version (registry.py check fails a
     release otherwise): bump them."""
-    registry = ROOT / "scripts" / "registry.py"
+    registry = ROOT / "devtools" / "scripts" / "registry.py"
     if not registry.exists():
         return
     done = subprocess.run([sys.executable, str(registry), "bump"], cwd=ROOT, capture_output=True, text=True)

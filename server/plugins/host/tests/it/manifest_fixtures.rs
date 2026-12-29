@@ -204,7 +204,7 @@ fn every_registry_plugin_reads_and_its_defaults_check() {
     assert!(seen >= 10, "only {seen} plugins in {}", registry.display());
 }
 
-/// The `--!` header cases scripts/registry.py and h7-lua check too: a
+/// The `--!` header cases devtools/scripts/registry.py and h7-lua check too: a
 /// schema-1 folder's `--! run:` line gives exactly those names (less the
 /// ones that are not program names, which it warns about).
 #[test]
