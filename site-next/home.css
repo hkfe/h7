@@ -1412,7 +1412,7 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 .plate::after { content: ""; position: absolute; z-index: 0; left: 0; right: 0; bottom: 0; height: calc(var(--bite) + var(--shelf) + var(--edge-h)); background: url(/img/step-k.svg) repeat-x 22% 0 / var(--edge-w) var(--edge-h), linear-gradient(var(--ink), var(--ink)) no-repeat 0 100% / 100% calc(100% - var(--edge-h) + 1px); }
 .plate .hero-shot, .plate .hero-shot.hero-shot { padding-bottom: var(--shelf); }
 .cw.cw::before { content: none; }
-.plate .app.app-term { box-shadow: 0 0 0 2px #3d3d3d, calc(var(--lift) / 3 + 2px) calc(var(--lift) / 3 + 2px) 0 var(--lift-c), calc(var(--lift) * 2 / 3 + 2px) calc(var(--lift) * 2 / 3 + 2px) 0 var(--lift-c), calc(var(--lift) + 2px) calc(var(--lift) + 2px) 0 var(--lift-c) !important; }
+.plate .app.app-term { box-shadow: 0 0 0 2px #3d3d3d, calc(var(--lift) / 3 + 2px) calc(var(--lift) / 3 + 2px) 0 #3d3d3d, calc(var(--lift) * 2 / 3 + 2px) calc(var(--lift) * 2 / 3 + 2px) 0 #3d3d3d, calc(var(--lift) + 2px) calc(var(--lift) + 2px) 0 #3d3d3d !important; }
 
 /* H7 desktop app, drawn live: a static copy of the real client's markup and styles (clients/desktop),
    generated from the same mock scene as img/desktop@2x.webp. Not interactive. Everything is under .dk. */
