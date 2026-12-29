@@ -562,7 +562,7 @@ html { scroll-padding-top: calc(var(--top-s) + 24px); }
 html:not(.js) .masthead { border-bottom: 1px solid var(--line-2); }
 html:not(.js) .masthead.on-paper { border-bottom-color: var(--ink); }
 @media (max-width: 640px) {
-  .top-menu nav { max-height: calc(var(--lvh) - var(--top)); overflow-y: auto; }
+  .top-menu nav { max-height: calc(100vh - var(--top)); overflow-y: auto; }
 }
 
 /* Close the window: one thread drawn across a gap. The window lane has a hole in it; the agent lane does not. */
@@ -1036,7 +1036,7 @@ html { scroll-padding-top: calc(var(--top) + 24px); }
    (#bf5017, then #8c3a11): an ordered dither, not a gradient. Static. The capture stands on it, whole. */
 .plate::before { background: linear-gradient(var(--ember), var(--ember)) no-repeat 0 0 / 100% var(--cell), var(--ember) url(/img/field-o.svg) repeat-x 50% 100% / calc(var(--cell) * 8) calc(var(--cell) * 112); }
 .plate .hero-shot { padding-top: clamp(56px, 4.6vw, 88px); padding-bottom: clamp(40px, 5vw, 96px); }
-.plate .app.app-term { width: min(100%, calc(100% - 2 * clamp(0px, (var(--lvw) - 1100px) * .3, 150px))); margin-inline: auto; border: 2px solid var(--ink); }
+.plate .app.app-term { width: min(100%, calc(100% - 2 * clamp(0px, (100vw - 1100px) * .3, 150px))); margin-inline: auto; border: 2px solid var(--ink); }
 .plate .app picture { background: var(--ink); }
 @media (max-width: 640px) { :root { --cell: 8px; } .plate .hero-shot { padding-top: 48px; } .plate .hero-shot.hero-shot { padding-bottom: 76px; } }
 
@@ -1071,7 +1071,7 @@ html { scroll-padding-top: calc(var(--top) + 24px); }
   .rp.rm .sub { max-width: 36em; }
   .rp .rm-works { max-width: 36em; margin-top: 0; }
   .rp-stage { grid-column: 1; padding-block: clamp(32px, 5vw, 48px) var(--rp-pad); }
-  .rp-notes { width: calc(var(--lvw) - 2 * var(--pad) - var(--rp-list) - var(--rp-in)); max-width: 420px; }
+  .rp-notes { width: calc(100vw - 2 * var(--pad) - var(--rp-list) - var(--rp-in)); max-width: 420px; }
   .rp-notes b { white-space: normal; }
 }
 @media (max-width: 700px) {
@@ -1081,7 +1081,7 @@ html { scroll-padding-top: calc(var(--top) + 24px); }
   .rp-fig { width: auto; }
   .rp-fig .frame { width: var(--rp-list); }
   .rp-fig { isolation: isolate; }
-  .rp-fig::before { content: ""; position: absolute; z-index: -1; left: calc(var(--pad) * -1); right: calc(var(--pad) * -1); top: -36px; height: calc(min(var(--lvw) - 2 * var(--pad), 340px) * 988 / 542 + 72px); background: #bf5017; }
+  .rp-fig::before { content: ""; position: absolute; z-index: -1; left: calc(var(--pad) * -1); right: calc(var(--pad) * -1); top: -36px; height: calc(min(100vw - 2 * var(--pad), 340px) * 988 / 542 + 72px); background: #bf5017; }
   .rp-stage::before, .rp-stage::after { content: none; }
   .rp-notes { margin-top: 66px !important; }
   .rp-notes { position: static; width: auto; max-width: none; margin-top: 30px; border-bottom: 2px solid var(--ink); }
@@ -1111,7 +1111,7 @@ html { scroll-padding-top: calc(var(--top) + 24px); }
 .cwp.cw .sub { max-width: 27em; margin-top: clamp(18px, 1.6vw, 30px); font-size: clamp(17px, 1.12vw, 20.5px); line-height: 1.5; }
 /* The field: near-black cells from the top of the band to its bottom, running off the right edge of the page. */
 .cwp-fig { position: relative; isolation: isolate; padding: var(--cw-pad) 0 calc(var(--cw-pad) + var(--cell) * 3) clamp(24px, 3vw, 56px); }
-.cwp-fig::before { content: ""; position: absolute; z-index: -1; left: 0; top: 0; bottom: 0; width: var(--lvw); border-left: 1px solid var(--line-2); background: #0c0c0c url(/img/cells-k.svg) 0 calc(var(--cell) * .5) / calc(var(--cell) * 8) calc(var(--cell) * 8); }
+.cwp-fig::before { content: ""; position: absolute; z-index: -1; left: 0; top: 0; bottom: 0; width: 100vw; border-left: 1px solid var(--line-2); background: #0c0c0c url(/img/cells-k.svg) 0 calc(var(--cell) * .5) / calc(var(--cell) * 8) calc(var(--cell) * 8); }
 .cwp-fig .frame { border-color: #4a4a4a; background: #0c0c0c; }
 .cwp-fig figcaption { display: table; margin-top: 12px; padding: 2px 8px 2px 0; background: #0c0c0c; }
 @media (max-width: 1100px) {
@@ -1152,7 +1152,7 @@ html { scroll-padding-top: calc(var(--top) + 24px); }
 .inst.inst { padding-bottom: clamp(56px, 5vw, 96px); }
 
 /* ---------- Footer: the statement is the closing moment. Two sentences, each on one line, as wide as the page. ---------- */
-.foot .foot-say { font-size: clamp(30px, calc(min(var(--lvw) - 2 * var(--pad), var(--wrap)) / 16.9), 124px); line-height: .96; letter-spacing: -.035em; text-wrap: balance; }
+.foot .foot-say { font-size: clamp(30px, calc(min(100vw - 2 * var(--pad), var(--wrap)) / 16.9), 124px); line-height: .96; letter-spacing: -.035em; text-wrap: balance; }
 .foot .foot-say span { display: block; white-space: nowrap; color: inherit; }
 .foot .foot-say span + span { color: var(--ember); }
 @media (max-width: 900px) {
@@ -1404,26 +1404,6 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 }
 .cwz-back .frame picture, .cwz-back .frame img { opacity: .62; }
 @media (max-width: 640px) { .cwz-crop { display: flex; aspect-ratio: 469.6 / 336; } }
-
-/* ================= Round z5 ================= */
-/* The counter: a band of its own under the capture. The number fills the width; one-time roll as before. */
-.tb { position: relative; overflow-x: clip; padding-block: clamp(44px, 4.4vw, 84px) clamp(40px, 4vw, 76px); background: var(--paper); color: var(--ink); }
-.tb::before { content: ""; position: absolute; z-index: 3; left: 0; right: 0; bottom: 100%; height: calc(var(--cell) * 3); background: url(/img/step-p.svg) repeat-x 22% 100% / calc(var(--cell) * 96) calc(var(--cell) * 3); pointer-events: none; }
-.tb .tally { display: block; container-type: inline-size; }
-.tb .tally-n { display: flex; justify-content: space-between; font: 400 13.6cqw/.78 var(--display); letter-spacing: -.02em; white-space: nowrap; }
-.tb .tally-n s { color: var(--ember); }
-.tb .tally-l { display: flex; align-items: center; gap: clamp(12px, 1.4vw, 26px); margin: clamp(18px, 2vw, 38px) 0 0; color: var(--ink); font: 400 clamp(13px, 1.25vw, 24px)/1.2 var(--pixel); }
-.tb .tally-l i { flex: 1; height: 2px; background: var(--ink); }
-.tb .tally-l span:last-child { color: var(--paper-2); }
-/* The hero's right column without the counter: the lede and the keys sit on the headline's last line. */
-.hero.hero .hero-side { justify-content: flex-end; }
-/* Sides alternate: Close the window has its picture on the left, Run many keeps its text on the left. */
-@media (min-width: 1101px) {
-  .cwp-grid { grid-template-columns: minmax(0, clamp(440px, 52vw, 940px)) minmax(0, 1fr); }
-  .cwp-say { order: 2; }
-  .cwp-fig.cwz figcaption { margin-left: 18%; }
-}
-.tb .tally { order: 0; margin-top: 0; padding-top: 0; border-top: 0; }
 
 /* H7 desktop app, drawn live: a static copy of the real client's markup and styles (clients/desktop),
    generated from the same mock scene as img/desktop@2x.webp. Not interactive. Everything is under .dk. */
@@ -1748,7 +1728,7 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 .bsec-a .jcmd { position: relative; display: inline-block; padding: 9px 14px 9px 12px; background: var(--ink); color: #a8a29c; font: 400 clamp(12.5px, .92vw, 15px)/20px var(--mono); white-space: nowrap; box-shadow: 3px 3px 0 var(--side), 6px 6px 0 var(--side); }
 .bsec-a .jcmd b { margin-right: .6em; color: #f6f2ee; font-weight: 700; }
 .bsec-a .jcmd i { display: inline-block; width: .55em; height: .55em; margin-right: .7em; background: var(--ember); }
-.bsec-a .jcmd::before { content: ""; position: absolute; right: 100%; top: 50%; width: var(--lvw); max-width: calc(100cqw); height: 6px; margin-top: -3px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 6'%3E%3Crect width='6' height='6' fill='%230c0c0c'/%3E%3C/svg%3E") 100% 0 / 12px 6px repeat-x; }
+.bsec-a .jcmd::before { content: ""; position: absolute; right: 100%; top: 50%; width: 100vw; max-width: calc(100cqw); height: 6px; margin-top: -3px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 6'%3E%3Crect width='6' height='6' fill='%230c0c0c'/%3E%3C/svg%3E") 100% 0 / 12px 6px repeat-x; }
 .bsec-a .jr-1 { container-type: normal; }
 .bsec-a .jag { container-type: inline-size; }
 .bsec-a .jcmd::before { width: calc(100cqw - 100% + var(--q) + 0px); max-width: none; }
@@ -1869,13 +1849,6 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 .bsec-x .sx-t2 { font-size: 22px; }
 @media (max-width: 860px) { .bsec-x .sx svg.sx-desk { display: none; } .bsec-x .sx svg.sx-phone { display: block; } }
 .bsec-x .sx-t { font-size: 25px; }
-
-/* ================= Round z5: F (the keep) and G (the layered stepwell): viewBox 1640, a little smaller on the page ================= */
-.bsec-f .sx, .bsec-g .sx { max-width: 1480px; margin-inline: auto; }
-.bsec-f .sx-t, .bsec-g .sx-t { font-size: 30px; }
-.bsec-f .sx-s, .bsec-g .sx-s { font-size: 19px; }
-.bsec-f .sx-fg, .bsec-g .sx-fg { font-size: 21px; }
-.bsec-f .sx-n, .bsec-g .sx-n { font-size: 48px; }
 
 /* Home band: plugins (.bplug). Paper. Real pieces of plugins that ship with H7: the source of one whole plugin and
    the two palettes it adds, the usage panel and the screensaver. Everything is under .bplug; it needs home.css
@@ -2051,21 +2024,6 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
   .bpz .bplug-go { gap: 12px 18px; }
 }
 
-/* ================= Round z5: one header. Headline left; right, the line and under it the actions in a row. ================= */
-.bpz-head { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: end; }
-.bpz-do { display: block; }
-.bpz-do .sub { flex: none; max-width: 30em; }
-.bpz-act { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 14px clamp(18px, 1.6vw, 28px); margin-top: clamp(18px, 1.6vw, 28px); }
-@media (max-width: 1100px) { .bpz-head { grid-template-columns: 1fr; } }
-
 /* The live captures (.dk desktop, .tk terminal) need CSS trig functions to scale; without them the old pictures show. */
 .cap-old { display: none; }
 @supports not (transform: scale(tan(atan2(1px, 1px)))) { .dk, .tk, .dt { display: none !important; } .cap-old { display: block; } }
-
-/* ================= Round z5: 80% from 1100px up (see _z5_zoom.py) ================= */
-:root { --z: 1; --lvw: 100vw; --lvh: 100vh; }
-@supports (transform: scale(tan(atan2(1px, 1px)))) {
-  @media (min-width: 701px) {
-    :root { --z: clamp(.8, 1.35 - tan(atan2(100vw, 1px)) / 2000, 1); --lvw: calc(100vw / var(--z)); --lvh: calc(100vh / var(--z)); zoom: var(--z); }
-  }
-}

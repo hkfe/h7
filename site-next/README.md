@@ -12,7 +12,7 @@ Then open http://127.0.0.1:8000/.
 
 Pages: `/` home, `/docs/`, `/plugins/` and one page per plugin, `/status/`,
 `/roadmap/`, `/changelog/`. Alternatives for some home sections are under
-`/lab/` (`sec-a` to `sec-g` security, `plug-a`, `plug-b` plugins).
+`/lab/` (`sec-a` to `sec-e` security, `plug-a`, `plug-b` plugins).
 
 Screenshots are in `_shots/`.
 
