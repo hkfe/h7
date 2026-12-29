@@ -53,7 +53,6 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `devtools/lints` | the core lints (`h7-lints`) |
 | `server/discord` | `server/discord` (Discord Rich Presence) |
 | `server/notify` | `server/notify` (desktop notifications) |
-| `server/core` | the 0.5 crates (`server/h7-*`) |
 | `services/host` | the services host |
 | `services/gen` | `server/services/gen` |
 | `services/schema` | `server/services/schema` |
@@ -69,10 +68,10 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `protocol/<sub>` | `clients/desktop/protocol/rust`, `clients/desktop/protocol/client` (the 0.5 protocol) |
 | `plugins/<name>` | one bundled or example plugin under `plugins/` |
 | `parity` | client parity: ledger, checks, lint, `devtools/qa/parity` |
-| `tests/e2e` | end-to-end test crate and harness |
-| `tests/support` | the dev-only test support crate |
+| `tests/e2e` | the end-to-end scenarios, `devtools/e2e` |
+| `tests/support` | the dev-only test helpers, `devtools/test-support` |
 | `tests/fuzz` | `devtools/fuzz`, `devtools/h7-fuzz-targets` |
-| `tests/chaos` | wire fault injection crate and suites |
+| `tests/chaos` | wire fault injection, `devtools/wire-chaos` and its suites |
 | `tests/bench` | criterion benches, `devtools/bench/` |
 | `tests/rules` | the test rules and their checks |
 | `tests/coverage` | coverage scripts and reports |
@@ -85,7 +84,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `docs` | `docs/`, `README.md`, `CONTRIBUTING.md` (use `docs/guide` and so on for a sub-folder) |
 | `spec` | the design spec |
 | `plans` | implementation plans under `docs/superpowers/plans` |
-| `site` | `site/`, `api/` (its Vercel functions) |
+| `site` | `site/` (`site/tests/`: the tests of `api/`), `api/` (its Vercel functions) |
 | `repo` | `CODEOWNERS`, templates, repo settings |
 
 When a new top-level folder or crate family comes, add its scope here in
