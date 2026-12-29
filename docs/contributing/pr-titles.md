@@ -78,7 +78,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `tests/coverage` | coverage scripts and reports |
 | `qa` | `devtools/qa/` |
 | `devtools/<sub>` | other tools under `devtools/` |
-| `infra/devbox` | `infra/devbox`, `tools/devbox` |
+| `infra/devbox` | `infra/devbox`, `infra/devboxes`, `tools/devbox` |
 | `packaging/<sub>` | `packaging/h7up`, `packaging/h7pkg`, `packaging/install` and the other folders under `packaging/` |
 | `packaging` | `packaging/` as a whole, `HomebrewFormula/`, `install.py` |
 | `ci` | `.github/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |

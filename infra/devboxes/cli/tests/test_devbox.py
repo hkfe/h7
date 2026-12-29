@@ -1,4 +1,4 @@
-"""The `devbox` client CLI, tools/devbox/: config and credentials, the Azure
+"""The `devbox` client CLI, infra/devboxes/cli/: config and credentials, the Azure
 REST calls, shipping code as a git bundle plus a patch, streaming and
 reattaching over ssh, and the local fallback.
 
@@ -24,11 +24,11 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from devbox import DevboxError, azure, ci, config, dashboard, local, remote, ship  # noqa: E402
-from devbox import setup as setup_cmd  # noqa: E402
-from devbox.__main__ import Deps, main  # noqa: E402
+from cli import DevboxError, azure, ci, config, dashboard, local, remote, ship  # noqa: E402
+from cli import setup as setup_cmd  # noqa: E402
+from cli.__main__ import Deps, main  # noqa: E402
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "t",
@@ -1734,7 +1734,7 @@ class ShimTest(SetupCase):
         shim = self.home / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "devbox.cmd"
         text = shim.read_bytes().decode("utf-8")
         self.assertTrue(text.startswith("@echo off\r\n"))
-        self.assertIn('"%s" "%s" %%*' % (self.python, self.work / "tools" / "devbox"), text)
+        self.assertIn('"%s" "%s" %%*' % (self.python, self.work / "infra" / "devboxes" / "cli"), text)
         self.assertIn("not on PATH", self.lines())
 
     def test_shim_dir_override_and_rerun(self):
@@ -1753,7 +1753,7 @@ class ShimTest(SetupCase):
         self.assertEqual(self.run_cli("setup", "--no-box", "--shim-dir", str(target)), 1)
         self.assertIn("points somewhere else", self.lines())
         self.assertEqual(self.run_cli("setup", "--no-box", "--shim-dir", str(target), "--force"), 0)
-        self.assertIn(str(self.work / "tools" / "devbox"), (target / "devbox.cmd").read_text(encoding="utf-8"))
+        self.assertIn(str(self.work / "infra" / "devboxes" / "cli"), (target / "devbox.cmd").read_text(encoding="utf-8"))
 
     def test_posix_shim_is_an_executable_script_in_local_bin(self):
         self.platform = "linux"
@@ -1766,14 +1766,14 @@ class ShimTest(SetupCase):
         shim = self.home / ".local" / "bin" / "devbox"
         text = shim.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("#!/bin/sh\n"))
-        self.assertIn('exec "/usr/bin/python3" "%s" "$@"' % (self.work / "tools" / "devbox"), text)
+        self.assertIn('exec "/usr/bin/python3" "%s" "$@"' % (self.work / "infra" / "devboxes" / "cli"), text)
         if sys.platform != "win32":
             self.assertTrue(os.stat(str(shim)).st_mode & 0o100)
         self.assertIn("export PATH=", self.lines())
         self.assertIn(str(self.home / ".local" / "bin"), self.lines())
 
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parents[4]
 CI_YML = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
 SAMPLE_WORKFLOW = """name: x
@@ -1805,7 +1805,7 @@ other: true
 class CiDriftTest(unittest.TestCase):
     def test_the_repos_ci_yml_matches_devbox_ci(self):
         # A ci.yml step changed, added or removed: update JOBS or SKIPPED in
-        # tools/devbox/ci.py, so `devbox ci` runs what CI runs.
+        # infra/devboxes/cli/ci.py, so `devbox ci` runs what CI runs.
         self.assertEqual(ci.check_drift(CI_YML), [])
 
     def test_run_steps_reads_lines_and_blocks_and_skips_mappings(self):
@@ -1899,7 +1899,7 @@ class CiPlanTest(unittest.TestCase):
 
     def test_the_plan_follows_changes_py(self):
         self.assertEqual(self.names(["README.md"]), ["deps", "test-rules", "client-parity"])
-        self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "test-rules", "client-parity", "python"])
+        self.assertEqual(self.names(["infra/devboxes/cli/ci.py"]), ["deps", "test-rules", "client-parity", "python"])
         self.assertEqual(self.names(["server/threads/src/lib.rs"]),
                          ["deps", "test-rules", "client-parity", "rust-lint", "rust-test"])
         self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "test-rules", "client-parity", "tui"])
@@ -2008,7 +2008,7 @@ class CiRunTest(RepoCase):
         self.assertEqual(sorted(name for name, _, _ in self.ssh.runs), ["client-parity", "deps", "python", "test-rules"])
         script = [s for name, s, _ in self.ssh.runs if name == "python"][0]
         self.assertIn("tools/x.py\nDEVBOX_CI_FILES", script)
-        self.assertIn("python -m unittest discover -s tools -v", script)
+        self.assertIn("python -m unittest discover -s infra/devboxes/cli/tests -v", script)
         # The uncommitted file travels in the patch.
         remote_argv = self.ssh.runs[0][2]
         self.assertIn(b"tools/x.py", base64.b64decode(remote_argv[remote_argv.index("--patch") + 1]))

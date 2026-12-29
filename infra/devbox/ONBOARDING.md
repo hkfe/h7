@@ -108,10 +108,12 @@ setup:
 | --- | --- |
 | `git clone https://github.com/hkfe/h7` | `git clone https://github.com/hkfe/h7` |
 | `cd h7` | `cd h7` |
-| `python tools/devbox setup --install-shim` | `python3 tools/devbox setup --install-shim` |
+| `python infra/devboxes/cli setup --install-shim` | `python3 infra/devboxes/cli setup --install-shim` |
 
 On Windows, if `python` opens the Microsoft Store or says it is not
-found, use `py` instead: `py tools/devbox setup --install-shim`.
+found, use `py` instead: `py infra/devboxes/cli setup --install-shim`.
+A `devbox` command installed before 0.6.1 runs `tools/devbox`, which
+forwards here until 0.6.2; run the setup again to point it at the new place.
 
 `devbox setup` is safe to run again at any time. It:
 
@@ -190,7 +192,7 @@ The shim only saves typing. From the root of a checkout, these are the
 same as `devbox status`:
 
 ```sh
-python tools/devbox status
+python infra/devboxes/cli status
 PYTHONPATH=tools python -m devbox status            # macOS and Linux
 $env:PYTHONPATH = "$PWD\tools"; python -m devbox status   # Windows PowerShell
 ```
@@ -247,11 +249,11 @@ What it does:
    is kept in a temp folder it names. The exit code is 0 when every job
    passed and 1 when one failed (125 when the box could not be used).
 
-The commands are CI's own. `tools/devbox/ci.py` lists, for each job, the
+The commands are CI's own. `infra/devboxes/cli/ci.py` lists, for each job, the
 exact `run:` text of each `ci.yml` step it runs. Where the box needs a
 different command it says why: `bun install` for `npm ci` (the box has no
 node), and the slot's target dir for `target/`. Steps that only report to
-GitHub are skipped with a reason. `tools/test_devbox.py` fails when
+GitHub are skipped with a reason. `infra/devboxes/cli/tests/test_devbox.py` fails when
 `ci.yml` and that list part, and `devbox ci` warns about it too, so a new
 CI step cannot be missed silently.
 

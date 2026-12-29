@@ -67,4 +67,4 @@ RUN cargo clippy --locked --workspace --all-targets -- -D warnings || echo "WARN
 # build on a test failure. Each run is bounded in time.
 RUN timeout 1200 cargo test --locked --workspace || echo "WARNING: cargo test reported failures"
 RUN cd clients/tui && (timeout 600 node_modules/.bin/bun test || echo "WARNING: bun test reported failures")
-RUN timeout 300 python3 -m unittest discover -s tools || echo "WARNING: Python tool tests reported failures"
+RUN timeout 300 python3 -m unittest discover -s .github/scripts/tests || echo "WARNING: Python tool tests reported failures"

@@ -183,13 +183,16 @@ GROUPS = {
         "rustfmt.toml",
         ".rustfmt.toml",
     ],
-    # install.py, packaging/h7up and h7pkg, tools/, .github/scripts and its
-    # tests, and what those tests read.
+    # install.py, packaging/h7up and h7pkg, the devbox CLI, .github/scripts
+    # and its tests, and what those tests read.
     "python": [
         "install.py",
         # h7 update and the plugin install handler, which every release ships.
         "packaging/h7up/*",
         "packaging/h7pkg/*",
+        # The devbox CLI and its tests, and tools/devbox's forwarder to it
+        # (until 0.6.2).
+        "infra/devboxes/cli/*",
         "tools/*",
         # The plugin authoring tools: signing, key setup, the toolchain pins.
         "devtools/plugins/*",
@@ -248,8 +251,7 @@ GROUPS = {
         ".github/workflows/pr-hygiene.yml",
         # The nextest config's lint (.github/scripts/tests/test_nextest_config.py).
         ".config/nextest.toml",
-        # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
-        # tools/devbox/, above.
+        # The devbox benchmark (infra/devboxes/cli/tests/test_devbox_bench.py).
         "infra/devbox/bench/*",
     ],
     # registry.py checks schema-2 manifests with h7-manifest (devtools/manifest, over the

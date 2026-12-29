@@ -15,7 +15,7 @@ Where the commands come from: JOBS below lists, for each job, the exact
 the box needs a different one (`run`, with the reason). check_drift() reads
 ci.yml and fails when a step listed here is not in ci.yml any more, or
 ci.yml has a step that JOBS neither runs nor skips with a reason (SKIPPED).
-tools/test_devbox.py runs that check on every change to ci.yml, and
+tests/test_devbox.py runs that check on every change to ci.yml, and
 `devbox ci` warns about drift in the tree it ships, so the two cannot
 silently part.
 
@@ -285,7 +285,7 @@ JOBS = [
         Step("The docs generator on the oldest Python", "python -m unittest discover -s devtools/docs -t devtools/docs -v"),
         Step("The plugin handler on the oldest Python, without tomllib",
              'python -m unittest discover -s packaging/h7pkg -t packaging -p "test_oldest.py" -v'),
-        Step("tools", "python -m unittest discover -s tools -v"),
+        Step("The devbox CLI (infra/devboxes/cli)", "python -m unittest discover -s infra/devboxes/cli/tests -v"),
         Step("The CI scripts' tests (.github/scripts/tests)", "python -m unittest discover -s .github/scripts/tests -v"),
         Step("The plugin authoring tools (devtools/plugins)", "python -m unittest discover -s devtools/plugins/tests -v"),
         Step("The dev tools' tests, next to their code", TOOL_TESTS),
@@ -300,7 +300,6 @@ JOBS = [
         Step("The manifest checker", INDEX_MANIFEST, run=MANIFEST_LOCAL, why=TARGET_WHY),
         Step("Registry index, names and dependencies", "python devtools/scripts/registry.py check --verify-history"),
         Step("registry.toml and plugins/marketplace.json", "python devtools/registry/build_index.py check"),
-        Step("Install handler and dispatch bot tests", "python -m unittest discover -s tools -v"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
     Job("luau", "luau", "lint", [
         Step("The generated type fixtures", LUAU_FIXTURES, always=True),
@@ -349,9 +348,8 @@ SKIPPED = {
         ("echo \"version=$(sed -n 's/^NODE_VERSION=v//p' scripts/node.sh)\"", "the sdk steps: see NOT_RUN"),
         ("bash scripts/check.sh", "the sdk steps: see NOT_RUN"),
     ],
-    # The Windows leg's tools/ step without h7up (it ran on the oldest
-    # Python); the box runs the Linux leg's whole tools/ step.
-    "python": [("modules=(tools/test_*.py)", "the Windows leg's split of tools/; the box is Linux")],
+    # The Windows leg's h7pkg step.
+    "python": [("python -m unittest discover -s packaging/h7pkg -t packaging -v", "the Windows leg only; the box is Linux")],
     "desktop": [
         ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devbox/nixos)"),
         ('if [ "$WANT" != true ]', INSTALLERS_WHY),
