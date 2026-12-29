@@ -14,7 +14,7 @@ import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github" / "scripts" / "affected.py"
 
 spec = importlib.util.spec_from_file_location("affected", SCRIPT)

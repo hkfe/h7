@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github" / "scripts" / "changes.py"
 
 spec = importlib.util.spec_from_file_location("changes", SCRIPT)
@@ -192,7 +192,7 @@ class PlanTest(unittest.TestCase):
             "clients/desktop/src-tauri/Cargo.toml",
         ):
             self.assertEqual(runs([path]), {"desktop"}, path)
-        # tools/test_release.py reads the lock file.
+        # .github/scripts/tests/test_release.py reads the lock file.
         self.assertEqual(runs(["clients/desktop/src-tauri/Cargo.lock"]), {"desktop", "python"})
 
     def test_the_desktops_generated_files_are_checked_where_the_tuis_are(self):
@@ -382,7 +382,7 @@ class RepoLintTest(unittest.TestCase):
         # that runs it, or a change there goes untested.
         import re
 
-        text = (ROOT / "tools" / "test_apis_bundle.py").read_text(encoding="utf-8")
+        text = (ROOT / ".github" / "scripts" / "tests" / "test_apis_bundle.py").read_text(encoding="utf-8")
         paths = {"/".join(re.findall(r'"([^"]+)"', chain)) for chain in re.findall(r'ROOT((?:\s*/\s*"[^"]+")+)', text)}
         paths = {p for p in paths if not p.startswith("apis")}
         self.assertIn("server/h7-claude/src/complete.rs", paths)
@@ -521,7 +521,7 @@ class LegsTest(unittest.TestCase):
         self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
         self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
         self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
-        for path in ["tools/h7pkg/cli.py", "tools/test_apis_bundle.py", "install.py", "scripts/dev.cmd",
+        for path in ["tools/h7pkg/cli.py", ".github/scripts/tests/test_apis_bundle.py", "install.py", "scripts/dev.cmd",
                      "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
             with self.subTest(path=path):
                 self.assertIn("python_windows", legs([path]))

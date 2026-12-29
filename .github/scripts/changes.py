@@ -185,12 +185,12 @@ GROUPS = {
         "rustfmt.toml",
         ".rustfmt.toml",
     ],
-    # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
-    # those tests read.
+    # install.py, tools/ (h7up, h7pkg), .github/scripts and its tests, and
+    # what those tests read.
     "python": [
         "install.py",
         "tools/*",
-        # tools/test_release.py checks the release bumps every H7 crate in it.
+        # .github/scripts/tests/test_release.py checks the release bumps every H7 crate in it.
         "clients/desktop/src-tauri/Cargo.lock",
         # The snapshot comment's checks (snap-comment.yml runs them).
         "devtools/h7-snap/*.py",
@@ -213,7 +213,7 @@ GROUPS = {
         # registry.py reads the schema-1 permissions from it.
         "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
-        # The nightly branch builds (tools/test_nightly_branch.py reads them).
+        # The nightly branch builds (.github/scripts/tests/test_nightly_branch.py reads them).
         ".github/workflows/nightly.yml",
         ".github/workflows/nightly-branch.yml",
         ".github/dispatch-app.json",
@@ -239,18 +239,18 @@ GROUPS = {
         "docs/plugins/api/*",
         "scripts/dev",
         "scripts/dev.cmd",
-        # The co-author check's tests read these (tools/test_coauthor_check.py).
+        # The co-author check's tests read these (.github/scripts/tests/test_coauthor_check.py).
         "AGENTS.md",
         "CLAUDE.md",
         "CONTRIBUTING.md",
         ".github/pull_request_template.md",
         ".github/workflows/pr-hygiene.yml",
-        # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout),
+        # The plugin API v2 folder (.github/scripts/tests/test_apis_bundle.py checks its layout),
         # and the other files that test reads: the TUI palette its Tokens must
         # cover, the plugins, settings form, HTTP limits, plugin name rule and
         # v1 rules (api.rs, store.rs, run.rs, net/tests.rs, complete.rs,
         # notify.rs, h7-notify) the API must match, and CONTRIBUTING's CI
-        # table (listed above). tools/test_changes.py checks this list
+        # table (listed above). .github/scripts/tests/test_changes.py checks this list
         # against the test's reads.
         "apis/*",
         "clients/tui/src/view/palette.ts",
@@ -263,7 +263,7 @@ GROUPS = {
         "server/h7-claude/src/complete.rs",
         "server/notify/src/lib.rs",
         "server/h7-manifest/src/parse/names.rs",
-        # The nextest config's lint (tools/test_nextest_config.py).
+        # The nextest config's lint (.github/scripts/tests/test_nextest_config.py).
         ".config/nextest.toml",
         # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
         # tools/devbox/, above.
@@ -313,7 +313,7 @@ GROUPS = {
         "protocol/*/build.rs",
         "scripts/build",
         "scripts/build.*",
-        "scripts/pe-imports.py",
+        ".github/scripts/pe-imports.py",
         ".cargo/*",
         "rust-toolchain.toml",
         "clients/tui/package.json",
@@ -358,7 +358,6 @@ NO_JOB = [
     ".gitignore",
     "scripts/check-site-links.sh",
     "scripts/site-build.sh",
-    "scripts/pr-label.sh",
     # Line coverage of the 0.6 crates: run by hand on the devbox, no CI job.
     "scripts/coverage-06.sh",
     ".github/pull_request_template.md",
@@ -390,10 +389,10 @@ CI_ITSELF = [
     ".github/scripts/bun-test.sh",
     ".github/scripts/ci_summary.py",
     "scripts/check-deps.py",
-    "tools/test_changes.py",
-    "tools/test_affected.py",
-    "tools/test_junit_report.py",
-    "tools/test_ci_summary.py",
+    ".github/scripts/tests/test_changes.py",
+    ".github/scripts/tests/test_affected.py",
+    ".github/scripts/tests/test_junit_report.py",
+    ".github/scripts/tests/test_ci_summary.py",
 ]
 
 # A pull request that may behave differently on Windows or macOS (a

@@ -1,6 +1,6 @@
 """Prints the DLLs a 64-bit Windows executable imports, one per line.
 
-    python scripts/pe-imports.py dist/h7-server.exe
+    python .github/scripts/pe-imports.py dist/h7-server.exe
 
 build.yml uses it to check that h7-server.exe does not need the Visual
 C++ runtime DLLs. Standard library only."""
