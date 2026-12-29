@@ -1,8 +1,8 @@
-"""The v2 branch's workflows (decision D8): nightly.yml builds nightly-v2
-from v2 next to nightly from staging, and v2-sync.yml opens the weekly
-"Merge staging into v2" pull request. Read as text: no YAML parser in CI's
-Python job, and actionlint checks the syntax. The branch checks run in bash
-with a stand-in gh."""
+"""The nightly branch builds (decision D8): nightly.yml builds nightly-v2
+from v2 next to nightly from staging, through the generic
+nightly-branch.yml. Read as text: no YAML parser in CI's Python job, and
+actionlint checks the syntax. The branch check runs in bash with a
+stand-in gh."""
 
 import os
 import re
@@ -156,66 +156,6 @@ class NightlyTest(unittest.TestCase):
     def test_the_version_names_the_channel(self):
         branch = read("nightly-branch.yml")
         self.assertIn('version="$major.$((minor + 1)).0-$TAG.$(date -u +%Y%m%d%H%M)"', branch)
-
-
-class SyncTest(unittest.TestCase):
-    def check(self, api_error, **env):
-        return BranchCheck.run_step(self, "v2-sync.yml", 'Open the pull request "Merge staging into v2"',
-                                    api_error, {"GH_REPO": "o/r", **env})
-
-    @staticmethod
-    def writes(calls):
-        return [c for c in calls if c.startswith(("pr create", "workflow run"))]
-
-    def test_nothing_to_sync_opens_nothing(self):
-        code, log, _, calls = self.check("", AHEAD="0")
-        self.assertEqual(code, 0)
-        self.assertIn("v2 already holds every staging commit", log)
-        self.assertEqual(self.writes(calls), [])
-
-    def test_an_open_pull_request_is_not_opened_again(self):
-        code, log, _, calls = self.check("", AHEAD="3", OPEN_PR="42")
-        self.assertEqual(code, 0)
-        self.assertIn("already open: #42 (3 commits)", log)
-        self.assertEqual(self.writes(calls), [])
-
-    def test_it_opens_one_pull_request_then_starts_parity(self):
-        code, _, _, calls = self.check("", AHEAD="3")
-        self.assertEqual(code, 0)
-        writes = self.writes(calls)
-        self.assertEqual(len(writes), 2, calls)
-        self.assertTrue(writes[0].startswith("pr create --base v2 --head staging"), writes)
-        self.assertIn("3 commits", writes[0])
-        self.assertEqual(writes[1], "workflow run parity.yml --ref staging")
-
-    def test_a_missing_v2_is_skipped(self):
-        code, log, _, calls = self.check("Not Found (HTTP 404)")
-        self.assertEqual(code, 0)
-        self.assertIn("There is no v2 branch", log)
-        self.assertEqual(self.writes(calls), [])
-
-    def test_a_failed_branch_check_fails(self):
-        code, log, _, calls = self.check("Server Error (HTTP 502)")
-        self.assertNotEqual(code, 0)
-        self.assertNotIn("There is no v2 branch", log)
-        self.assertIn("HTTP 502", log)
-        self.assertEqual(self.writes(calls), [])
-
-    def test_weekly_merge_pull_request(self):
-        sync = read("v2-sync.yml")
-        self.assertRegex(sync, r'cron: "\d+ \d+ \* \* \d"')
-        self.assertIn("workflow_dispatch:", sync)
-        self.assertIn('--base v2 --head staging --title "Merge staging into v2"', sync)
-
-    def test_each_release_starts_the_sync(self):
-        release = read("tag-release.yml")
-        self.assertIn("gh workflow run v2-sync.yml ||", release)
-
-    def test_it_never_merges_or_pushes(self):
-        sync = read("v2-sync.yml")
-        self.assertNotIn("gh pr merge", sync)
-        self.assertNotIn("git push", sync)
-        self.assertNotIn("contents: write", sync)
 
 
 if __name__ == "__main__":
