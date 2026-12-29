@@ -22,9 +22,9 @@ The blocks in docs/plugins/guide/*.md (not the apigen reference pages):
 that does not parse, then luau-lsp against a stand-in definitions file,
 where a good example must pass and a bad one must fail. Then it
 parses every example with luau-compile 0.748, the Luau the server runs
-(luau-lsp has its own, newer Luau). Once the author bundle exists
-(server/h7-api/types/h7.d.luau and h7-test.d.luau, which apigen writes) it
-also type-checks the whole files with luau-lsp against it: luau-analyze
+(luau-lsp has its own, newer Luau). With the author bundle
+(devtools/docs/types/h7.d.luau and h7-test.d.luau, the plugin API the
+guides document, frozen when its generator went in 0.6.1) it also type-checks the whole files with luau-lsp against it: luau-analyze
 cannot load definitions files. A relative `require` in an example gets an
 untyped stand-in module, since the module it names is not on the page.
 `fetch` downloads both tools for this machine (or `--platform`) at the
@@ -50,11 +50,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
-# Only the guides: the reference pages (docs/plugins/api, apigen's) show
+# Only the guides: the reference pages (docs/plugins/api) show
 # declarations such as `Id: string` in ```luau blocks, which do not parse
-# as code. The author bundle apigen writes is type-checked instead.
+# as code.
 FOLDERS = ("docs/plugins/guide",)
-BUNDLE = "server/h7-api/types"
+BUNDLE = "devtools/docs/types"
 # The first word after ``` is the language; the rest of the line is ignored.
 _FENCE = re.compile(r"^```\s*(\S*)")
 _SPEC = re.compile(r"^--\s*tests/[\w./-]+\.spec\.luau\s*$")
@@ -206,8 +206,8 @@ def run(cmd: List[str], cwd: Path) -> Tuple[bool, str]:
     return passed(result.returncode, output), output
 
 
-# A stand-in for the author bundle, so the luau-lsp path runs before
-# apigen writes the real one.
+# A stand-in for the author bundle, so the luau-lsp path is checked on its
+# own.
 STAND_IN = 'declare h7: {\n\tAnswer: (self: any) -> number,\n}\n'
 STAND_IN_TEST = "declare function expect(value: any): any\n"
 # (file, code, passes) for luau-compile, which only parses.

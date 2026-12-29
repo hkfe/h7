@@ -67,7 +67,6 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `clients/desktop` | `clients/desktop` |
 | `sdk/ts` | `sdk/ts` |
 | `protocol/<sub>` | `protocol/rust`, `protocol/client`, `protocol/conformance` |
-| `apis/<name>` | one plugin API under `apis/` |
 | `plugins/<name>` | one bundled or example plugin under `plugins/` |
 | `parity` | client parity: ledger, checks, lint, `qa/parity` |
 | `tests/e2e` | end-to-end test crate and harness |

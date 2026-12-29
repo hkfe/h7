@@ -5,7 +5,7 @@
                     [--base BRANCH] [--head BRANCH] [--diffed] [--draft]
                     [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, sdk, desktop, python, index, luau, plugins, apis,
+        (rust, tui, sdk, desktop, python, index, luau, plugins,
         actionlint, build, upload, coverage), the legs (windows, macos,
         python_windows), `sync` and `full`. FILE holds the changed paths
         (or the labels), one per line. --diffed says FILE is a push's own
@@ -53,8 +53,7 @@ server/ names (`plugins/<name>`) also runs `rust`.
 
 The desktop app (clients/desktop/) is a Cargo workspace of its own with a
 job of its own: a change to it alone runs `desktop`, not the Rust and TUI
-jobs. The two files generated into it are checked by `rust`
-(protocol.ts) and by `python` and `apis` (components.ts).
+jobs. The file generated into it is checked by `rust` (protocol.ts).
 
 Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no pull request
 job: they run on release pull requests.
@@ -74,7 +73,7 @@ master and v2 run every leg of the jobs they run, so each merge is
 checked on every system right after it lands, and the nightly runs
 everything. The desktop job's macOS leg follows `macos` too. The python
 job's Windows leg runs when Python code changes (`python_windows`), not
-when only what its tests read does (apis/, docs, server files).
+when only what its tests read does (docs, server files).
 
 A draft pull request (--draft) plans only the lint jobs (DRAFT_KEYS); the
 `ci` gate passes with a note. Marking it ready for review starts the full
@@ -132,8 +131,8 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # h7-manifest's tests read packaging/h7pkg (scaffold.py), qa/fixtures and
-    # apis/ (design spec 12.4), and h7-protocol checks the desktop's
+    # h7-manifest's tests read packaging/h7pkg (scaffold.py) and qa/fixtures,
+    # and h7-protocol checks the desktop's
     # generated protocol.ts. Plugins are not here: their gates
     # are `plugins`, and plan() adds the ones Rust tests read.
     "rust": RUST_INPUTS
@@ -142,18 +141,16 @@ GROUPS = {
         ".gitattributes",
         "clients/desktop/src/protocol.ts",
         "qa/fixtures/*",
-        "apis/*",
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
         "sdk/ts/src/gen/*",
     ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    # The shared row id cases: the TUI's tests read them too; apis/ui: the
-    # generated components.ts (design spec 12.4).
+    # The shared row id cases: the TUI's tests read them too.
     # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
     # change must typecheck and test the TUI too.
     "tui": [
-        "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
+        "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json",
         "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
@@ -238,15 +235,7 @@ GROUPS = {
         "clients/tui/test/snapshots/view_gallery.txt",
         # `h7 dev` and its shims (devtools/dev/test_dev.py).
         "devtools/dev/*",
-        # apigen, the generator over apis/, its tests, and what it writes
-        # (its tests check those are up to date).
-        "devtools/apigen/*",
-        "server/h7-api/*",
-        "server/h7-manifest/src/gen/*",
-        "server/plugins/host/src/manifest/gen/*",
-        "protocol/rust/src/view/components.json",
-        "clients/tui/src/view/components.ts",
-        "clients/desktop/src/view/components.ts",
+        # The plugin API reference pages (devtools/docs builds them).
         "docs/plugins/api/*",
         "devtools/scripts/dev",
         "devtools/scripts/dev.cmd",
@@ -256,24 +245,6 @@ GROUPS = {
         "CONTRIBUTING.md",
         ".github/pull_request_template.md",
         ".github/workflows/pr-hygiene.yml",
-        # The plugin API v2 folder (.github/scripts/tests/test_apis_bundle.py checks its layout),
-        # and the other files that test reads: the TUI palette its Tokens must
-        # cover, the plugins, settings form, HTTP limits, plugin name rule and
-        # v1 rules (api.rs, store.rs, run.rs, net/tests.rs, complete.rs,
-        # notify.rs, h7-notify) the API must match, and CONTRIBUTING's CI
-        # table (listed above). .github/scripts/tests/test_changes.py checks this list
-        # against the test's reads.
-        "apis/*",
-        "clients/tui/src/view/palette.ts",
-        "plugins/approvals/src/match.luau",
-        "plugins/discord/plugin.toml",
-        "plugins/dispatch/src/agent.luau",
-        "plugins/working/plugin.toml",
-        "plugins/worktrees/plugin.toml",
-        "plugins/worktrees/src/init.luau",
-        "server/h7-claude/src/complete.rs",
-        "server/notify/src/lib.rs",
-        "server/h7-manifest/src/parse/names.rs",
         # The nextest config's lint (.github/scripts/tests/test_nextest_config.py).
         ".config/nextest.toml",
         # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
@@ -282,32 +253,13 @@ GROUPS = {
     ],
     # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
     # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
-    # apis/: the manifest's service list is generated from it (design spec 12.4).
     "index": [
         "plugins/*", "plugin-registry/*", "devtools/scripts/registry.py", "devtools/registry/*", "packaging/h7pkg/*",
-        "server/h7-manifest/*", "apis/*",
+        "server/h7-manifest/*",
     ],
-    # apigen's gates (design spec 12.4): `gen.py --check` (every output is
-    # up to date) and `gen.py semver --base <the PR's base>` (each service's
-    # version and CHANGELOG match its change). apis/ feeds the rust, tui,
-    # luau and index groups too, and the docs it writes are checked here.
-    "apis": [
-        "apis/*",
-        "devtools/apigen/*",
-        # What apigen writes (gen.py --list): a hand edit fails --check.
-        "server/h7-api/src/gen/*",
-        "server/h7-api/types/*",
-        "server/h7-manifest/src/gen/*",
-        "server/plugins/host/src/manifest/gen/*",
-        "protocol/rust/src/view/components.json",
-        "clients/tui/src/view/components.ts",
-        "clients/desktop/src/view/components.ts",
-        "docs/plugins/api/*",
-    ],
-    # The plugin API v2 type bundle (apis/) and the manifest checker's
-    # generated type fixtures, checked by luau-lsp.
+    # The manifest checker's generated type fixtures, checked by luau-lsp.
     "luau": [
-        "apis/*", ".github/scripts/apis_bundle.py", "server/h7-manifest/*", "devtools/plugins/plugin-toolchain.toml",
+        "server/h7-manifest/*", "devtools/plugins/plugin-toolchain.toml",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves (they then check their fixture plugin).
@@ -473,7 +425,7 @@ MAX_FILES = 3000
 MAX_COMPARE_FILES = 300
 
 KEYS = [
-    "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
+    "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "actionlint", "build",
     "upload", "coverage", "windows", "macos", "python_windows", "sync", "draft", "build_all",
 ]
 
@@ -484,7 +436,7 @@ LEGS = ["windows", "macos", "python_windows"]
 FLAGS = ["sync", "draft", "build_all"]
 
 # What a draft pull request runs: the lints (seconds, no build).
-DRAFT_KEYS = ["actionlint", "apis"]
+DRAFT_KEYS = ["actionlint"]
 
 # The jobs whose windows-latest leg follows `windows` (check-workflow). The
 # other jobs' Windows legs take a minute or two and always run.
@@ -497,7 +449,7 @@ PYTHON_WINDOWS_JOBS = ["python"]
 # Gate: which plan keys say each job must run (any of them). Jobs not
 # listed here (changes) must always succeed or be skipped. Some plan keys
 # are steps of a job rather than jobs: `tui` and `sdk` of `ts`, and
-# `actionlint`, `apis` and `luau` of `lint`, which runs on every run but
+# `actionlint` and `luau` of `lint`, which runs on every run but
 # the unlabelled sync (ALWAYS_JOBS).
 JOB_KEYS = {
     "rust": ("rust",),
@@ -514,7 +466,7 @@ JOB_KEYS = {
 ALWAYS_JOBS = ["lint"]
 
 # Plan keys that are steps of a job: each must be read in that job.
-STEP_KEYS = {"lint": ["actionlint", "apis", "luau"], "ts": ["tui", "sdk"]}
+STEP_KEYS = {"lint": ["actionlint", "luau"], "ts": ["tui", "sdk"]}
 
 
 def matches(path, patterns):
@@ -609,7 +561,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
-    for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "apis", "actionlint"]:
+    for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "actionlint"]:
         paths = GROUPS[key] + (read if key == "rust" else [])
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.

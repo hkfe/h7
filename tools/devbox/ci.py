@@ -196,7 +196,6 @@ TARGET_WHY = "the slot's target dir is outside the checkout, and a target/ link 
 PYTHON_SETUP = MANIFEST_LOCAL
 
 # ci.yml's luau steps, word for word (check_drift compares them).
-LUAU_APIS = 'set -euo pipefail\npython3 .github/scripts/apis_bundle.py check\nzip="$RUNNER_TEMP/luau-lsp.zip"\ncurl -fsSL -o "$zip" \\\n  "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"\necho "$LUAU_LSP_SHA256  $zip" | sha256sum -c -\nunzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\npython3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"'
 
 TOOL_TESTS = 'python -m unittest discover -s devtools/scripts/tests -v\npython -m unittest discover -s devtools/dev -p "test_*.py" -v\npython -m unittest discover -s devtools/registry -p "test_*.py" -v\npython -m unittest discover -s devtools/tokens -p "test_*.py" -v\npython -m unittest discover -s qa/parity -p "test_*.py" -v\npython -m unittest discover -s qa/fixtures -p "test_*.py" -v'
 LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import tomllib; b = tomllib.load(open("devtools/plugins/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])\')\ncurl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"\necho "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -\nunzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\ntypes=server/h7-manifest/tests/fixtures/types\nfor expected in "$types"/*/expected; do\n  case_dir="${expected%/expected}"\n  defs=(--definitions="$types/core.d.luau")\n  for file in "$expected"/*.d.luau; do\n    defs+=(--definitions="$file")\n  done\n  echo "::group::$case_dir"\n  "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"\n  echo "::endgroup::"\ndone'
@@ -290,8 +289,6 @@ JOBS = [
         Step("The CI scripts' tests (.github/scripts/tests)", "python -m unittest discover -s .github/scripts/tests -v"),
         Step("The plugin authoring tools (devtools/plugins)", "python -m unittest discover -s devtools/plugins/tests -v"),
         Step("The dev tools' tests, next to their code", TOOL_TESTS),
-        Step("apigen (the generator over apis/; Python 3.11+)",
-             "python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v"),
         Step("devtools (the snapshot comment's checks)",
              'python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v'),
     ], setup=PYTHON_SETUP, env={"PYTHONDONTWRITEBYTECODE": "1"}),
@@ -306,15 +303,9 @@ JOBS = [
         Step("Install handler and dispatch bot tests", "python -m unittest discover -s tools -v"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
     Job("luau", "luau", "lint", [
-        Step("The apis/ type bundle", LUAU_APIS),
         Step("The generated type fixtures", LUAU_FIXTURES, always=True),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0",
-            "LUAU_LSP_VERSION": "1.71.0",
-            "LUAU_LSP_SHA256": "8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2"},
+    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"},
         link_target=True),
-    Job("apis", "apis", "lint", [
-        Step("Generated files are up to date", "python devtools/apigen/gen.py --check"),
-    ], env={"PYTHONDONTWRITEBYTECODE": "1"}),
 ]
 
 JOB_NAMES = [job.name for job in JOBS]
@@ -367,10 +358,6 @@ SKIPPED = {
         ('npm run package -- --out "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
         (KILL_SERVERS, KILL_WHY),
     ],
-    "lint": [
-        ("python devtools/apigen/gen.py semver --base HEAD^1",
-         "it compares with HEAD^1, the base only in CI's merge commit of a pull request"),
-    ],
 }
 
 # What only GitHub CI checks: say so, so nobody takes a local pass for all of CI.
@@ -385,7 +372,6 @@ NOT_RUN = [
     ("coverage", "staging pushes only"),
     ("ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
     ("plugins", "plugins.yml's publish gates read the pull request's files and reviews"),
-    ("apis semver", "it needs CI's merge commit, whose first parent is the base"),
     ("sdk (the ts job's sdk steps)", "GitHub ci gates sdk/ts (scripts/check.sh); the devbox is manual-only"),
 ]
 # ci.yml jobs with no counterpart in JOBS, on purpose.
