@@ -351,7 +351,7 @@ SKIPPED = {
     # The Windows leg's h7pkg step.
     "python": [("python -m unittest discover -s packaging/h7pkg -t packaging -v", "the Windows leg only; the box is Linux")],
     "desktop": [
-        ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devbox/nixos)"),
+        ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devboxes/devbox-us-1/nixos)"),
         ('if [ "$WANT" != true ]', INSTALLERS_WHY),
         ('npm run package -- --out "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
         (KILL_SERVERS, KILL_WHY),

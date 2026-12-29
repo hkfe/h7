@@ -1,4 +1,4 @@
-# devbox-scheduler and devbox-job, built from infra/devbox/scheduler.
+# devbox-scheduler and devbox-job, built from infra/devboxes/shared/scheduler.
 { lib, python3Packages }:
 
 python3Packages.buildPythonApplication {

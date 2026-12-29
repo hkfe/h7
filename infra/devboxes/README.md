@@ -39,12 +39,10 @@ Only the Tailscale logins in the
 
 | Path | What |
 |---|---|
-| `scheduler/` | The scheduler daemon and `devbox-job`, which runs on the box (Python, standard library). |
-| `nixos/` | The NixOS flake: the box's whole OS. |
-| `terraform/` | Azure and Tailscale. Its README covers how the VM boots and the first apply in detail. |
-| `secrets/` | sops files: `box.yaml` (read by the box) and `client.yaml` (read by the `devbox` CLI). `.sops.yaml` lists the recipients. |
-| `bench/` | The cargo versus justrust benchmark. |
-| `../devboxes/cli/` | The `devbox` CLI and its tests (`python tools/devbox` forwards to it until 0.6.2). |
+| `devbox-us-1/` | The current box (h7-devbox, East US): `terraform/` (Azure and Tailscale; its README covers how the VM boots and the first apply in detail), `nixos/` (the flake: the box's whole OS) and `secrets/` (sops files: `box.yaml`, read by the box, and `client.yaml`, read by the `devbox` CLI; `.sops.yaml` lists the recipients). |
+| `shared/` | What a box is made of: `nixos/` (its modules, the scheduler package and the VM test), `scheduler/` (the scheduler daemon and `devbox-job`, which runs on the box; Python, standard library), `bench/` (the cargo versus justrust benchmark) and `bootstrap/` (the owner's one-time Azure setup). |
+| `cli/` | The `devbox` CLI and its tests (`python tools/devbox` forwards to it until 0.6.2). |
+| `../devbox/nixos/` | A forwarder to `devbox-us-1/nixos` for the box's `system.autoUpgrade`, which fetched that path before 0.6.1. Deleted in 0.6.2. |
 
 ## Owner setup
 
@@ -151,7 +149,7 @@ from `~/.config/h7-devbox/config.json` (or the file `DEVBOX_CONFIG` names):
 
 The start/stop credentials (`tenant_id`, `client_id`, `client_secret`) can
 also be set there or as `DEVBOX_TENANT_ID` and so on. When they are not,
-`devbox` reads them with `sops -d infra/devbox/secrets/client.yaml`, so you
+`devbox` reads them with `sops -d infra/devboxes/devbox-us-1/secrets/client.yaml`, so you
 only need your age key. Do not put the client secret in a file that is not
 encrypted unless you have to.
 
@@ -305,8 +303,8 @@ It sets up `PYTHONPATH` itself, so the same commands work in PowerShell and
 in a POSIX shell, from the repo root:
 
 ```sh
-python infra/devbox/bench/bench.py
-python infra/devbox/bench/bench.py --backend cargo --scenario warm-test
+python infra/devboxes/shared/bench/bench.py
+python infra/devboxes/shared/bench/bench.py --backend cargo --scenario warm-test
 ```
 
 Scenarios: a warm `cargo test -p h7-server` (run once untimed, then timed),
@@ -327,14 +325,14 @@ the default (`devbox.backend` in the NixOS config) only if it is at least
 ## Tests
 
 ```sh
-python -m unittest discover -s infra/devbox/scheduler/tests   # Linux or macOS
+python -m unittest discover -s infra/devboxes/shared/scheduler/tests   # Linux or macOS
 python -m unittest discover -s infra/devboxes/cli/tests
-python -m unittest discover -s infra/devbox/terraform/tests
-nix flake check ./infra/devbox/nixos                          # Linux with Nix and KVM
+python -m unittest discover -s infra/devboxes/devbox-us-1/terraform/tests
+nix flake check ./infra/devboxes/devbox-us-1/nixos                          # Linux with Nix and KVM
 ```
 
 CI runs all of them in the `devbox` workflow (`.github/workflows/devbox.yml`)
-on pull requests that touch `infra/devbox/` or `infra/devboxes/cli/`, including
+on pull requests that touch `infra/devboxes/` or `infra/devbox/`, including
 `terraform fmt -check`, `terraform validate` and the NixOS VM test. The
 `devbox` CLI and benchmark tests also run in `ci.yml`'s python job on
 Windows and Linux.

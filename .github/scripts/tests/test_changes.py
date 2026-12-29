@@ -101,7 +101,7 @@ PATHS = [
     ("devtools/drift/drift.py", {"python"}),
     ("devtools/drift/reads.toml", {"python", "rust"}),
     (".github/CONTRIBUTING.md", {"python"}),
-    ("infra/devbox/bench/bench.py", {"python"}),
+    ("infra/devboxes/shared/bench/bench.py", {"python"}),
     ("infra/devboxes/cli/remote.py", {"python"}),
     ("tools/devbox/__main__.py", {"python"}),
     # Workflows.
@@ -117,7 +117,8 @@ PATHS = [
     ("devtools/scripts/build.cmd", {"build"}),
     ("clients/tui/scripts/build.ts", {"build", "tui"}),
     # Gated elsewhere: the devbox infra (devbox.yml).
-    ("infra/devbox/terraform/vm.tf", set()),
+    ("infra/devboxes/devbox-us-1/terraform/vm.tf", set()),
+    ("infra/devbox/nixos/flake.nix", set()),
     # The TS SDK; its generated half also runs sdk_ts_fresh (rust). The TUI
     # imports @h7/sdk, so every SDK path runs the TUI's job too.
     ("sdk/ts/src/address.ts", {"sdk", "tui"}),

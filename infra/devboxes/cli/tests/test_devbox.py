@@ -286,7 +286,7 @@ class ConfigTest(CliCase):
         self.assertEqual(len(self.sops_calls), 1)
         argv = self.sops_calls[0]
         self.assertEqual(argv[:2], ["sops", "-d"])
-        self.assertEqual(Path(argv[2]), self.tmp / "repo-root" / "infra" / "devbox" / "secrets" / "client.yaml")
+        self.assertEqual(Path(argv[2]), self.tmp / "repo-root" / "infra" / "devboxes" / "devbox-us-1" / "secrets" / "client.yaml")
 
     def test_sops_failure_is_a_clear_error(self):
         self.env = {}

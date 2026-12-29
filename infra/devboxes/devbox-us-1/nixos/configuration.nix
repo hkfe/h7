@@ -1,7 +1,7 @@
 # The real box: the devbox modules plus Azure guest settings, secrets and
 # self-updates. The VM test uses the modules without this file.
 #
-# Apply on the box:       sudo nixos-rebuild switch --flake github:hkfe/h7?dir=infra/devbox/nixos#devbox
+# Apply on the box:       sudo nixos-rebuild switch --flake github:hkfe/h7?dir=infra/devboxes/devbox-us-1/nixos#devbox
 { modulesPath, ... }:
 
 {
@@ -77,7 +77,7 @@
   # when idle, so the next start comes soon.
   system.autoUpgrade = {
     enable = true;
-    flake = "github:hkfe/h7?dir=infra/devbox/nixos#devbox";
+    flake = "github:hkfe/h7?dir=infra/devboxes/devbox-us-1/nixos#devbox";
     operation = "boot";
     dates = "hourly";
     randomizedDelaySec = "10min";

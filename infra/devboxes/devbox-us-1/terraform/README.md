@@ -1,7 +1,7 @@
 # devbox Terraform
 
 Creates the Azure and Tailscale side of the devbox. The general devbox docs
-live in `infra/devbox/README.md`; this file covers the Terraform and how the
+live in `infra/devboxes/README.md`; this file covers the Terraform and how the
 VM boots.
 
 ## What it makes
@@ -127,7 +127,7 @@ local path at the end of this file is for emergencies only.
 
 - **apply** runs when you start it (Actions, devbox-deploy, Run workflow,
   branch `staging`) and on every push to `staging` that touches this folder
-  (not its docs or tests) or `infra/devbox/secrets/`. It waits for your
+  (not its docs or tests) or `infra/devboxes/devbox-us-1/secrets/`. It waits for your
   approval in `devbox-us-1`, which only accepts `staging`. It plans, saves
   the plan, shows it in the run summary and applies exactly that plan. Two
   applies never run at once. Inputs: `phase` (`1`, `2` or `full`; `2` and
@@ -205,7 +205,7 @@ Before you start:
 
 - The devbox pull requests are merged into `staging`. The workflow has to be
   on `staging` (the default branch) before you can start it, and the box
-  builds itself from `github:hkfe/h7?dir=infra/devbox/nixos#devbox`, which
+  builds itself from `github:hkfe/h7?dir=infra/devboxes/devbox-us-1/nixos#devbox`, which
   is `staging`.
 - The quota for `StandardFasv6Family` (40) and for regional cores (40) is
   approved in East US.
@@ -274,7 +274,7 @@ has the plan, the outputs and the next command.
 
 Run the `gh pr create` command from the run summary (a pull request opened by
 the workflow itself would not run CI). Optionally check it first, on the
-branch: `sops decrypt infra/devbox/secrets/box.yaml` should work for you,
+branch: `sops decrypt infra/devboxes/devbox-us-1/secrets/box.yaml` should work for you,
 and the `&box` line in `.sops.yaml` should equal the "box age recipient" in
 the run summary. Merge it into `staging` once CI is green.
 
@@ -354,7 +354,7 @@ $pq
 
 Check that `$pq` starts with `age1pq1`. Then:
 
-1. On a branch, replace the `&box` line in `infra/devbox/secrets/.sops.yaml`
+1. On a branch, replace the `&box` line in `infra/devboxes/devbox-us-1/secrets/.sops.yaml`
    with `  - &box <the $pq value>` and merge it into `staging`. The push
    starts devbox-deploy; its plan has no changes, so approve or reject it.
 2. Renew the auth key, which re-encrypts `box.yaml` to the recipients in
@@ -418,10 +418,10 @@ secrets.
 ## Tests
 
 ```sh
-python -m unittest discover -s infra/devbox/terraform/tests
+python -m unittest discover -s infra/devboxes/devbox-us-1/terraform/tests
 ```
 
 Static checks always run, including the safety rules of
-`.github/workflows/devbox-deploy.yml` and `../bootstrap/bootstrap.ps1`.
+`.github/workflows/devbox-deploy.yml` and `../../shared/bootstrap/bootstrap.ps1`.
 `terraform fmt -check`, and `init -backend=false` plus `validate`, run when
 `terraform` is on `PATH` or named by `$TERRAFORM`.

@@ -7,7 +7,7 @@ otherwise. The static checks below always run and pin the safety rules from
 the devbox plan: no inbound rules (the public IP is outbound only), narrow roles, the
 exact outputs other tasks read, and no committed secrets or backend values.
 
-Run: python -m unittest discover -s infra/devbox/terraform/tests
+Run: python -m unittest discover -s infra/devboxes/devbox-us-1/terraform/tests
 """
 
 import os
@@ -18,8 +18,9 @@ import unittest
 from pathlib import Path
 
 TF_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = TF_DIR.parent.parent.parent
-BOOTSTRAP_SCRIPT = TF_DIR.parent / "bootstrap" / "bootstrap.ps1"
+REPO_ROOT = TF_DIR.parents[3]
+SHARED = TF_DIR.parents[1] / "shared"
+BOOTSTRAP_SCRIPT = SHARED / "bootstrap" / "bootstrap.ps1"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "devbox-deploy.yml"
 
 ROOT_FILES = [
@@ -181,7 +182,7 @@ class SafetyTest(unittest.TestCase):
         # No subscription-scope SKU read during the resize (see providers.tf).
         self.assertRegex(self.tf, r"managed_disk\s*\{\s*expand_without_downtime\s*=\s*false\s*\}")
         # NixOS grows the whole-disk ext4 file system after Azure grows the disk.
-        storage = read(TF_DIR.parent / "nixos" / "modules" / "storage.nix")
+        storage = read(SHARED / "nixos" / "modules" / "storage.nix")
         self.assertRegex(storage, r"autoResize\s*=\s*true;")
         self.assertRegex(storage, r'default\s*=\s*"ext4";')
 
@@ -260,7 +261,7 @@ class SafetyTest(unittest.TestCase):
         self.assertRegex(policy, r"user if user != var\.tailscale_admin_login")
 
     def test_admin_has_passwordless_sudo_on_the_box(self):
-        users = read(TF_DIR.parent / "nixos" / "modules" / "users.nix")
+        users = read(SHARED / "nixos" / "modules" / "users.nix")
         admin = users[users.index("users.users.admin") :]
         self.assertRegex(admin, r'extraGroups\s*=\s*\[\s*"wheel"\s*\]')
         self.assertRegex(users, r"security\.sudo\.wheelNeedsPassword\s*=\s*false;")

@@ -253,7 +253,7 @@ GROUPS = {
         # The nextest config's lint (.github/scripts/tests/test_nextest_config.py).
         ".config/nextest.toml",
         # The devbox benchmark (infra/devboxes/cli/tests/test_devbox_bench.py).
-        "infra/devbox/bench/*",
+        "infra/devboxes/shared/bench/*",
     ],
     # registry.py checks schema-2 manifests with h7-manifest (devtools/manifest, over the
     # plugin host's manifest code) and reads the plugin API version;
@@ -336,6 +336,8 @@ NO_JOB = [
     # Who reviews what: read by GitHub, not by any build or test.
     ".github/CODEOWNERS",
     # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
+    "infra/devboxes/*",
+    # The old flake path's forwarder, until 0.6.2 (devbox.yml checks it).
     "infra/devbox/*",
     # Criterion benches: a standalone workspace the nightly job runs.
     "devtools/bench/*",
