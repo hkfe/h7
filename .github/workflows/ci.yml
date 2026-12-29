@@ -840,7 +840,7 @@ jobs:
           unzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"
           lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
           chmod +x "$lsp"
-          types=server/h7-manifest/tests/fixtures/types
+          types=server/plugins/host/tests/manifest/fixtures/types
           for expected in "$types"/*/expected; do
             case_dir="${expected%/expected}"
             defs=(--definitions="$types/core.d.luau")
@@ -871,7 +871,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # Schema-2 manifests are checked by h7-manifest (registry.py runs it).
+      # Schema-2 manifests are checked by h7-manifest (devtools/manifest; registry.py runs it).
       - uses: ./.github/actions/rust
       - name: The manifest checker
         run: |

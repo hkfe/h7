@@ -1,6 +1,6 @@
 //! Claude Code's plan usage limits (`rate_limit_event`) as H7 [`Limits`].
 //! Ported unchanged in behaviour from the 0.5 parser
-//! (`server/h7-claude/src/parse.rs`); the time is passed in.
+//! (0.5's `h7-claude` parser); the time is passed in.
 
 use std::collections::HashMap;
 

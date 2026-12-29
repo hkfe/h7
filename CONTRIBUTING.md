@@ -78,9 +78,6 @@ server/            the Rust server, one crate per folder
   commands/        the built-in commands
   discord/ notify/ Discord Rich Presence, desktop notifications
   lints/ test-support/ wire-chaos/   dev-only crates for the tests
-  h7-*/            the 0.5 crates still in use (h7-backend, h7-claude,
-                   h7-codex, h7-acp, h7-history, h7-api, h7-manifest);
-                   they go when 0.6 replaces the last caller
 protocol/          the 0.5 wire types (h7-protocol); the desktop app uses them
 clients/
   tui/             the terminal UI (Bun, OpenTUI, Solid)
@@ -88,7 +85,6 @@ clients/
                    src-tauri/, is a Cargo workspace of its own
 sdk/ts/            the TypeScript client SDK (@h7/client)
 plugins/           every plugin, the defaults too: <name>/ and registry.toml
-apis/              the plugin API v2 definitions (.d.luau, .toml): data
 plugin-registry/   the frozen v1 indexes (index.json, index.v2.json) for 0.4 clients
 devtools/          dev-only crates and tools, each with its tests
   scripts/         what a person runs: build, dev, check-deps.py,
@@ -330,10 +326,10 @@ cancelled one fails it.
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
-| `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
+| `qa/fixtures/` (shared cases: the plugin host's manifest tests, the Python ones) | python, rust |
 | `qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |
-| `server/h7-manifest/` | rust, luau, index |
-| `server/h7-manifest/src/services.rs` (`devtools/scripts/registry.py` reads it) | rust, luau, index, python |
+| `server/plugins/host/src/manifest/` (the manifest checker), `devtools/manifest/` (its CLI for the registry scripts) | rust, luau, index |
+| `server/plugins/host/src/manifest/services.rs` (`devtools/scripts/registry.py` reads it) | rust, luau, index, python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs` (not `clients/desktop/`'s), `devtools/scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |

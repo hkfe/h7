@@ -156,7 +156,7 @@ def device_name(name: str) -> bool:
     """Whether Windows keeps `name` for a device (con, nul, com1, com\u00b9
     and so on): a plugin's folder has its name, and Windows cannot make it.
 
-    Keep in step with device_name in server/h7-manifest/src/parse/names.rs.
+    Keep in step with device_name in server/plugins/host/src/manifest/parse/names.rs.
     """
     # Windows drops spaces before the extension too: "nul .txt" is nul.
     stem = name.lower().split(".")[0].rstrip(" ")

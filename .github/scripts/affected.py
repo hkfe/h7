@@ -71,12 +71,11 @@ EXTRA = {
     "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
     # Generated from h7-protocol, which checks it is current.
     "clients/desktop/src/protocol.ts": ["h7-protocol"],
-    "plugins/*": ["h7-manifest"],
-    # h7-manifest's tests check scaffold.py's copy of the reserved names.
-    "packaging/h7pkg/*": ["h7-manifest"],
-    # The shared manifest and semver cases (h7-manifest's tests read them,
-    # and every registry plugin's manifest).
-    "qa/fixtures/*": ["h7-manifest"],
+    # The plugin host's manifest tests check every registry plugin.
+    "plugins/*": ["h7-plugins-host"],
+    # The shared manifest and plugin check cases (the host's manifest tests
+    # read them).
+    "qa/fixtures/*": ["h7-plugins-host"],
     # h7-backend-claude's scenarios test checks backend.toml's
     # checked_version against this README's "Last drift check" line.
     "server/backends/claude/tests/fixtures/README.md": ["h7-backend-claude"],

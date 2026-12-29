@@ -50,4 +50,4 @@ read leniently, schemas 2 and 3 strictly). `v3-sample-*` are the
   validator reads it as a plugin folder (its `plugin.toml`, or a stub from
   the `--!` header lines of its `.luau` files).
 
-`server/h7-manifest/tests/fixtures.rs` runs every case.
+`server/plugins/host/tests/it/manifest_fixtures.rs` runs every case.

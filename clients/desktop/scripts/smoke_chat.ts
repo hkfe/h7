@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import { SMOKE_CHAT } from "../src/smoke"
 
-const REPLY = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures", "resume.jsonl")
+const REPLY = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures", "resume.jsonl")
 /** Not the id fake-claude gives its own chat. */
 const ID = "00000000-0000-4000-8000-0000000005e7"
 
