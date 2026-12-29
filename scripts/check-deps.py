@@ -45,7 +45,7 @@ true` (through the root [workspace.dependencies]).
         (DRIVERS, matched by package name wherever it lives), directly or
         through other internal crates: h7-server builds the drivers
         (BackendFactory); core's tests may still use one as a dev-dependency
-    R11 a provider crate (WIRED_ONLY_IN: server/h7-discord) is a dependency
+    R11 a provider crate (WIRED_ONLY_IN: server/discord) is a dependency
         of its wiring crates (and devtools) only: h7-server wires it behind a
         neutral trait (PresenceProvider), and in 0.6.0 the activity service
         wires it behind ActivitySink (spec 15: re-pointed at the services),
@@ -128,7 +128,7 @@ NO_DRIVERS: dict[str, str] = {
 }
 #: R11: provider crates -> (the crates that may depend on them, why). Devtools may too.
 WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
-    "server/h7-discord": (
+    "server/discord": (
         ("server/h7-server", "server/services/impl/activity"),
         "a presence provider: h7-server wires it behind PresenceProvider, the activity service behind ActivitySink",
     ),
