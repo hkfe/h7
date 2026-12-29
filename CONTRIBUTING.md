@@ -77,7 +77,6 @@ server/            the Rust server, one crate per folder
   plugins/         host/ (manifests, packages) and runtime/ (Luau)
   commands/        the built-in commands
   discord/ notify/ Discord Rich Presence, desktop notifications
-  lints/ test-support/ wire-chaos/   dev-only crates for the tests
 clients/
   tui/             the terminal UI (Bun, OpenTUI, Solid)
   desktop/         the desktop app (Tauri 2, Solid); its Rust core,
@@ -91,27 +90,35 @@ devtools/          dev-only crates and tools, each with its tests
                    coverage-06.sh
   plugins/         the plugin authoring tools: sign_plugin.py,
                    plugin-toolchain.toml, plugin-keys-setup.ps1
-  registry/ docs/ dev/ apigen/ drift/ tokens/ test-rules/ sanitizers/
+  registry/ docs/ dev/ drift/ tokens/ test-rules/ sanitizers/
   bench/           the criterion benches (a workspace of their own),
                    their baselines and run.sh
   fake-claude/     a stand-in for `claude` in tests
   fuzz/ h7-fuzz-targets/   cargo-fuzz drivers, targets and seed tests
   h7-snap/         the TUI snapshot crate
+  lints/           the 0.6 core lints, run as tests (h7-lints)
+  test-support/ wire-chaos/   dev-only crates for the core's tests
+  e2e/             the release layer's end-to-end scenarios (h7-e2e)
+  manifest/        the manifest checker's CLI, for the registry scripts
   qa/              fixtures/ (shared test cases), parity/ (the client
                    parity tools)
 packaging/         docker/ install/ scoop/ systemd/ winget/
   h7up/ h7pkg/     the Python that ships in every release archive:
                    install.py and h7 update, the plugin install handler
 infra/devbox/      the dev box (Terraform, NixOS)
-infra/devboxes/cli/  its `devbox` CLI (tools/devbox/ forwards to it until 0.6.2)
-site/ api/         the public site h7.adam.lol and its Vercel functions
+infra/devboxes/cli/  its `devbox` CLI, with its tests
+site/              the public site h7.adam.lol; site/tests/ tests api/
+api/               the site's Vercel functions (Vercel reads them only
+                   from the project root's api/)
+HomebrewFormula/   the Homebrew formula: hkfe/h7 is its own tap
 docs/              guide/ plugins/ reference/ design/ architecture/
-                   contributing/ superpowers/{specs,plans}/
+                   contributing/ brand/ images/ superpowers/{specs,plans}/
                    archive/<version>/ (shipped plans and specs)
 .github/           workflows/, scripts/ (CI-only helpers, tests in
                    scripts/tests/), oss-scanner/
-scripts/           forwarders to devtools/scripts/build for older
-                   `h7 update`; they go in 0.6.2
+scripts/ tools/    forwarders for older `h7 update` (scripts/build,
+                   build.cmd) and older devbox shims (tools/devbox);
+                   they go in 0.6.2
 install.py         builds and installs H7 from a clone (packaging/h7up)
 ```
 
@@ -123,13 +130,14 @@ job), from the files alone: `python devtools/scripts/check-deps.py`.
 - `clients/desktop/protocol/rust` (`h7-protocol`, the 0.5 wire types the
   desktop app still uses) depends on no other H7 crate; `h7-client` beside
   it depends only on it.
-- `server/` crates depend only on `server/`; only
+- `server/` crates depend only on `server/` (their tests may also use
+  `devtools/test-support`); only
   `devtools/` may depend on `h7-server`. The 0.6 crates have
   stricter rules of their own (the L0 crates, no 0.5 crate in 0.6 code),
   which `devtools/lints/tests/it/imports.rs` checks.
 - A client under `clients/<name>/` uses only those protocol crates (Rust)
   and imports only its own files (TypeScript).
-- `devtools/` and `tests/` may use anything except clients.
+- `devtools/` may use anything except clients.
 - Every crate is listed by name in the root `members`, except the three
   with a workspace of their own (the script's `STANDALONE`):
   `devtools/fuzz/`, `devtools/bench/` (so no pull request build compiles
@@ -321,7 +329,7 @@ cancelled one fails it.
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
 | `docs/plugins/api/` (the reference pages), `devtools/docs/types/` (the bundle the guides' examples are checked against) | python |
 | `packaging/h7pkg/` | python, index, rust |
-| `tools/`, `packaging/h7up/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python |
+| `infra/devboxes/cli/`, `tools/devbox/`, `packaging/h7up/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
