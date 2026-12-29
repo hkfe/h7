@@ -106,7 +106,7 @@ jobs:
           merge-multiple: true
 
       # A Homebrew formula, a Scoop manifest, winget manifests and .debs,
-      # as release assets (docs/packages.md says how they are published).
+      # as release assets (docs/reference/packages.md says how they are published).
       - name: Package recipes
         run: |
           set -euo pipefail
