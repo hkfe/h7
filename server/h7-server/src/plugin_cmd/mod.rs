@@ -43,7 +43,7 @@ pub const USAGE: &str = "\
   h7-server plugin pack [dir] [--out <dir>] [--json]
                                          the registry build of a plugin folder (<sha256>.tar.gz)
   h7-server plugin publish [dir] --dry-run [--out <dir>]
-                                         the build and the unsigned index.json CI makes for it
+                                         the build and the unsigned marketplace.json CI makes for it
   h7-server plugin new <name> [--dir <parent>]
                                          a new plugin folder that passes plugin check
   h7-server plugin defaults [--json]     the default plugins this H7 ships, and the ones it
@@ -434,7 +434,7 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 println!("{}", t.detail("", &format!("sha256 {}", packed.sha256)));
             }
             for wrote in [
-                out.join("index.json"),
+                out.join(h7_plugins_host::packages::index::FILE),
                 out.join("builds").join(packed.file_name()),
             ] {
                 let wrote = format!("wrote {}", wrote.display());

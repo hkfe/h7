@@ -5,7 +5,7 @@
 #   public  = the 32-byte public key, hex
 #   tiers   = the tiers it may sign builds for ("official", "verified",
 #             "community")
-#   index   = true when it may sign index.json as a whole
+#   index   = true when it may sign marketplace.json as a whole
 #   revoked = true after a compromise: nothing it signed is accepted
 #
 # The offline release key signs Official builds; the registry CI key

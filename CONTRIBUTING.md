@@ -85,7 +85,6 @@ clients/
                    protocol/ the 0.5 wire types it uses (h7-protocol)
 sdk/ts/            the TypeScript client SDK (@h7/client)
 plugins/           every plugin, the defaults too: <name>/ and registry.toml
-plugin-registry/   the frozen v1 indexes (index.json, index.v2.json) for 0.4 clients
 devtools/          dev-only crates and tools, each with its tests
   scripts/         what a person runs: build, dev, check-deps.py,
                    registry.py, site-build.sh, check-site-links.sh,
@@ -138,7 +137,7 @@ job), from the files alone: `python devtools/scripts/check-deps.py`.
   of Tauri's system libraries). The rules above hold for them too.
 - Nothing is tracked under the old `crates/` or `tui/`. The public paths
   that shipped tools, installers and old updaters read (`PUBLIC_PATHS`:
-  `plugin-registry/index.json`, `scripts/build` and `scripts/build.cmd`,
+  `scripts/build` and `scripts/build.cmd`,
   `install.py`, `packaging/install/install.sh`, ...) stay where they are.
 
 An exception goes in the script's `ALLOW`, with the reason.
@@ -316,7 +315,6 @@ cancelled one fails it.
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder | rust too |
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
-| `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
 | `devtools/test-rules/` (the testing rules check) | python (its unittests); the `lint` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
@@ -757,12 +755,15 @@ no approval there. A change to the gates that touches no plugin runs
 them on `devtools/registry/fixture/plugins/hello`. A community plugin's first pull request adds
 a `/plugins/<name>/ @<author>` line to `.github/CODEOWNERS`.
 
-`python devtools/registry/build_index.py build` writes `plugins/index.json`,
-the index H7 0.5 reads; it is generated, never committed or edited by
-hand. Publishing passes `--previous <last published index.json>` so older
+`python devtools/registry/build_index.py build` writes `plugins/marketplace.json`,
+the index H7 reads; it is generated, never committed or edited by
+hand. Publishing passes `--previous <last published marketplace.json>` so older
 versions stay listed; it then fails if a plugin's version went down, or
-kept its number with other files. The v1 indexes in `plugin-registry/` stay frozen for 0.4 clients
-until 0.6.0: do not rebuild them.
+kept its number with other files. The plugins-publish job signs it and
+publishes it on the `plugin-index` branch (h7.adam.lol/plugins/) as
+`marketplace.json`, and the same bytes as `index.json` for H7 0.6.0 and
+older until 0.6.2. The v1 indexes 0.4 clients read (`plugin-registry/`)
+were deleted in 0.6.1.
 
 To try a plugin before it is merged, copy its folder into
 `<H7 home>/scripts/<name>/`.

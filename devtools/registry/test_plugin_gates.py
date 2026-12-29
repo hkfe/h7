@@ -137,17 +137,6 @@ class GoodTest(Base):
         self.assertEqual(result.problems, [])
         self.assertEqual(result.review, [])
 
-    def test_a_0_4_plugin_moving_to_plugins_is_not_a_publish(self):
-        old = 'name = "old"\nversion = "0.4.0"\npermissions = ["run"]\nrun = ["git"]\n'
-        (self.base.root / "plugin-registry" / "old").mkdir(parents=True)
-        (self.base.root / "plugin-registry" / "old" / "plugin.toml").write_text(old, encoding="utf-8")
-        self.head.write("old/plugin.toml", old)
-        result = self.result("old")
-        self.assertEqual((result.problems, result.review), ([], []))
-        # A new permission on the way still needs a maintainer.
-        self.head.write("old/plugin.toml", old.replace('["git"]', '["git", "gh"]'))
-        self.assertEqual(self.result("old").review, ["new run.programs: gh"])
-
     def test_an_unported_default_bumped_with_h7_is_not_a_publish(self):
         v1 = 'name = "agents"\nversion = "{}"\ndefault = true\n'
         self.base.write("agents/plugin.toml", v1.format("0.4.0"))
@@ -167,14 +156,6 @@ class GoodTest(Base):
         self.head.write("sparkle/plugin.toml", v1.format("0.4.1"))
         self.head.registry("[plugins.sparkle]\ntier = \"official\"\n")
         self.assertIn("sparkle: tests: no tests/*.spec.luau", self.problems("sparkle"))
-
-    def test_a_0_4_plugin_ported_to_schema_3_is_gated(self):
-        (self.base.root / "plugin-registry" / "hello").mkdir(parents=True)
-        (self.base.root / "plugin-registry" / "hello" / "plugin.toml").write_text(
-            'name = "hello"\nversion = "0.4.0"\n', encoding="utf-8"
-        )
-        self.head.write("hello/plugin.toml", GOOD_MANIFEST.format(name="hello", version="1.0.0", services=""))
-        self.assertIn("hello: tests: no tests/*.spec.luau", self.problems("hello"))
 
     def test_a_removed_plugin_has_nothing_to_gate(self):
         self.base.good("hello")

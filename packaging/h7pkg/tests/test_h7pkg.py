@@ -29,10 +29,9 @@ def load_registry_script():
 
 
 registry_script = load_registry_script()
-# The repository's v1 indexes are frozen; the tests build v1 indexes for
-# temporary registries, as before the freeze.
-REPO_FROZEN = dict(registry_script.FROZEN)
-registry_script.FROZEN = {}
+# The repository's v1 indexes are retired; the tests build v1 indexes for
+# temporary registries, as before.
+registry_script.V1_RETIRED = False
 
 
 #: The defaults, as the test registry has them, with what they need.
@@ -1608,48 +1607,26 @@ class RegistryScriptTest(Base):
         if registry_script.is_shallow(REPO):
             self.skipTest("the index job checks the repository with full history")
         err, out = io.StringIO(), io.StringIO()
-        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+        with mock.patch.object(registry_script, "V1_RETIRED", True):
             with redirect_stdout(out), redirect_stderr(err):
                 code = registry_script.main(["check"], REPO)
         self.assertEqual(code, 0, err.getvalue())
-        self.assertIn("the v1 indexes are frozen", out.getvalue())
+        self.assertIn("the v1 indexes are retired", out.getvalue())
 
-    def test_verify_history_says_there_is_none_while_the_v1_indexes_are_frozen(self):
+    def test_verify_history_says_there_is_none_once_the_v1_indexes_are_retired(self):
         self.w.build()
-        copy_frozen(self.w.root)
         out = io.StringIO()
-        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+        with mock.patch.object(registry_script, "V1_RETIRED", True):
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
                 self.assertEqual(registry_script.main(["check", "--verify-history"], self.w.root), 0)
-        self.assertIn("no history to verify: the v1 indexes are frozen until 0.6.0", out.getvalue())
+        self.assertIn("no history to verify: the v1 indexes are retired", out.getvalue())
 
-    def test_the_frozen_v1_indexes_stay_where_they_were_unchanged(self):
-        frozen = copy_frozen(self.w.root)
-        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
-            self.assertEqual(registry_script.frozen_problems(self.w.root), [])
-            (frozen / "index.json").write_bytes(b"{}\n")
-            (frozen / "index.v2.json").unlink()
-            self.assertEqual(
-                registry_script.frozen_problems(self.w.root),
-                [
-                    "plugin-registry/index.json: changed; the v1 index is frozen until 0.6.0",
-                    "plugin-registry/index.v2.json: missing; the v1 index stays for 0.4 clients until 0.6.0",
-                ],
-            )
-            # A frozen registry neither writes nor compares a v1 index.
+    def test_a_retired_registry_neither_writes_nor_compares_a_v1_index(self):
+        with mock.patch.object(registry_script, "V1_RETIRED", True):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                self.assertEqual(registry_script.main(["build"], self.w.root), 1)
+                self.assertEqual(registry_script.main(["build"], self.w.root), 0)
             self.assertFalse((self.w.registry / "index.json").exists())
-
-
-def copy_frozen(root):
-    """The repository's frozen v1 indexes, in a CRLF checkout of the same text."""
-    frozen = root / "plugin-registry"
-    frozen.mkdir()
-    for name in REPO_FROZEN:
-        data = (REPO / "plugin-registry" / name).read_bytes().replace(b"\r\n", b"\n")
-        (frozen / name).write_bytes(data.replace(b"\n", b"\r\n"))
-    return frozen
+            self.assertFalse((self.w.registry / "index.v2.json").exists())
 
 
 def manifest_v2(name, version="0.1.0", extra="", default=False):
@@ -1790,10 +1767,9 @@ help = "Retry"
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
 
-    def test_the_changelog_rule_holds_while_the_v1_indexes_are_frozen(self):
-        copy_frozen(self.w.root)
+    def test_the_changelog_rule_holds_once_the_v1_indexes_are_retired(self):
         self.newer("shiny", manifest_v2("shiny", version="0.2.0"))
-        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+        with mock.patch.object(registry_script, "V1_RETIRED", True):
             code, err = self.check()
             self.assertEqual(code, 1)
             self.assertIn("plugins/shiny/CHANGELOG.md: no section for version 0.2.0", err)

@@ -78,7 +78,6 @@ PATHS = [
     ("tui/src/main.tsx", {"tui"}),
     # Plugins and the registry.
     ("plugins/motion/init.luau", {"index", "plugins"}),
-    ("plugin-registry/index.json", {"index"}),
     ("devtools/registry/build_index.py", {"index", "python"}),
     ("devtools/registry/gates.py", {"index", "plugins", "python"}),
     (".github/workflows/plugins.yml", {"actionlint", "plugins"}),
@@ -302,7 +301,7 @@ class PluginsTest(unittest.TestCase):
         self.assertNotIn("rust", runs(["plugins/celebrate/init.luau"], read_by_rust=["discord"]))
 
     def test_the_gates_run_only_on_plugin_paths(self):
-        for path in ("server/threads/src/lib.rs", "devtools/registry/build_index.py", "plugin-registry/index.json"):
+        for path in ("server/threads/src/lib.rs", "devtools/registry/build_index.py", "devtools/scripts/registry.py"):
             self.assertNotIn("plugins", runs([path]), path)
         # A full run has no changed plugin to gate.
         self.assertNotIn("plugins", runs([], event="push", ref="refs/heads/staging"))

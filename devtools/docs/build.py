@@ -7,7 +7,7 @@ standard library only (Vercel's build image runs it).
 Reads the guide (docs/guide/*.md), the v1 plugin API (docs/plugins/*.md),
 the plugin author docs (docs/plugins/guide, docs/plugins/api and the TUI's
 components gallery: h7docs/authoring.py) and the plugin registry
-(plugin-registry/index.json and each plugins/<name>/plugin.toml), and writes
+(each plugins/<name>/plugin.toml and plugins/registry.toml), and writes
 `<out>/index.html` and a page per URL (`<out>/guide/install.html`,
 `<out>/plugins/api/ui.html`); site/docs.css styles them. devtools/scripts/site-build.sh
 runs it for Vercel and the Site workflow. A source problem prints

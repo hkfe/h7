@@ -152,12 +152,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           # Either layout (tui/ before v0.3, clients/tui/ after): a hotfix from
-          # master can predate the move. plugins/ (plugin-registry/ before
-          # 0.5) holds the default plugins that release.py set-version bumps.
+          # master can predate the move. plugins/ holds the default plugins
+          # that release.py set-version bumps.
           paths=(Cargo.toml Cargo.lock CHANGELOG.md)
-          for dir in plugins plugin-registry; do
-            if [ -d "$dir" ]; then paths+=("$dir"); fi
-          done
+          if [ -d plugins ]; then paths+=(plugins); fi
           # The desktop app's own workspace (not in an old master either).
           if [ -d clients/desktop/src-tauri ]; then
             paths+=(clients/desktop/src-tauri/Cargo.toml clients/desktop/src-tauri/Cargo.lock)

@@ -254,9 +254,9 @@ GROUPS = {
     ],
     # registry.py checks schema-2 manifests with h7-manifest (devtools/manifest, over the
     # plugin host's manifest code) and reads the plugin API version;
-    # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
+    # build_index.py checks plugins/registry.toml.
     "index": [
-        "plugins/*", "plugin-registry/*", "devtools/scripts/registry.py", "devtools/registry/*", "packaging/h7pkg/*",
+        "plugins/*", "devtools/scripts/registry.py", "devtools/registry/*", "packaging/h7pkg/*",
         "devtools/manifest/*", "server/plugins/host/src/manifest/*",
     ],
     # The manifest checker's generated type fixtures, checked by luau-lsp.

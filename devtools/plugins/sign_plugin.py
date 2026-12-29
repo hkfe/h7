@@ -14,14 +14,16 @@
 
 ``publish`` is the plugins-publish job (.github/workflows/plugins-publish.yml).
 ``--packed`` holds one folder per plugin as ``h7-server plugin publish <dir>
---dry-run --out <folder>`` writes it: a one-plugin unsigned ``index.json``
+--dry-run --out <folder>`` writes it: a one-plugin unsigned ``marketplace.json``
 and ``builds/<sha256>.tar.gz``. The packing job runs cargo, so nothing it
 hands over is trusted: each build must hold exactly the files of
 ``--plugins``/<name>/ (this commit's ``plugins/``) as the packer reads
 them, and the index lists only what its plugin.toml says (description,
 keywords, ``[h7] min``, required dependencies). ``--previous`` is the
-index last published (``index.json``, ``index.json.sig``, ``builds/``); it
-must verify. Every
+index last published (``marketplace.json``, or ``index.json`` before
+0.6.1, with its ``.sig``, and ``builds/``); it must verify. The new index
+is written as ``marketplace.json`` and, the same bytes and signature, as
+``index.json`` for the H7 releases that fetch that name. Every
 version not published yet is added:
 
 - its tier comes from ``registry.toml`` (``official``, or ``community``,
@@ -115,8 +117,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
 
 from h7pkg import semver  # noqa: E402
 
-#: index.json's format (server/h7-server/src/pkg/index.rs FORMAT).
+#: The index's format (server/plugins/host/src/packages/index.rs FORMAT).
 FORMAT = 3
+#: The index's file name (index.rs FILE); its signature is ``<name>.sig``.
+INDEX_FILE = "marketplace.json"
+#: The same bytes under the name H7 0.6.0 and older fetch (index.rs
+#: OLD_FILE), published beside it until 0.6.2.
+OLD_INDEX_FILE = "index.json"
 #: What a whole-index signature covers: this, then the file's bytes.
 INDEX_CONTEXT = b"h7-index\n"
 TIERS = ("official", "verified", "community")
@@ -334,33 +341,38 @@ def index_problem(keys: dict[str, Key], data: bytes, sig: bytes) -> str | None:
         detached = json.loads(sig)
         key_id, signature = detached["key"], detached["signature"]
     except (ValueError, KeyError, TypeError):
-        return "index.json.sig is malformed"
+        return f"{INDEX_FILE}.sig is malformed"
     key = usable(keys, key_id)
     if key is None:
-        return f"index.json: key {key_id} is not trusted"
+        return f"{INDEX_FILE}: key {key_id} is not trusted"
     if not key.index:
-        return f"index.json: key {key_id} may not sign the index"
+        return f"{INDEX_FILE}: key {key_id} may not sign the index"
     if not signed(keys, key_id, INDEX_CONTEXT + data, signature):
-        return "index.json: the signature does not match"
+        return f"{INDEX_FILE}: the signature does not match"
     return None
 
 
 def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
     """Every reason H7 would refuse the index in ``folder`` or a build in it."""
     try:
-        data = (folder / "index.json").read_bytes()
-        sig = (folder / "index.json.sig").read_bytes()
+        data = (folder / INDEX_FILE).read_bytes()
+        sig = (folder / f"{INDEX_FILE}.sig").read_bytes()
     except OSError as e:
         return [f"cannot read the index: {e}"]
     problems = [p for p in [index_problem(keys, data, sig)] if p]
+    old = folder / OLD_INDEX_FILE
+    if old.is_file():
+        old_sig = folder / f"{OLD_INDEX_FILE}.sig"
+        if old.read_bytes() != data or not old_sig.is_file() or old_sig.read_bytes() != sig:
+            problems.append(f"{OLD_INDEX_FILE} or its signature is not the same as {INDEX_FILE}'s")
     try:
         index = json.loads(data)
     except ValueError as e:
-        return problems + [f"index.json is not JSON: {e}"]
+        return problems + [f"{INDEX_FILE} is not JSON: {e}"]
     if not isinstance(index, dict):
-        return problems + ["index.json is not a JSON object"]
+        return problems + [f"{INDEX_FILE} is not a JSON object"]
     if index.get("format") != FORMAT:
-        problems.append(f"index.json: format {index.get('format')}, not {FORMAT}")
+        problems.append(f"{INDEX_FILE}: format {index.get('format')}, not {FORMAT}")
     for name, plugin in sorted(index.get("plugins", {}).items()):
         for version, build in sorted(plugin.get("versions", {}).items()):
             sha = str(build.get("sha256", ""))
@@ -819,9 +831,10 @@ def publish(
     counter = _counter_signatures(signatures)
     index: dict = {"format": FORMAT, "plugins": {}}
     old_builds = None
-    if previous is not None and (previous / "index.json").is_file():
-        data = (previous / "index.json").read_bytes()
-        sig = (previous / "index.json.sig").read_bytes() if (previous / "index.json.sig").is_file() else b""
+    name = INDEX_FILE if previous is not None and (previous / INDEX_FILE).is_file() else OLD_INDEX_FILE
+    if previous is not None and (previous / name).is_file():
+        data = (previous / name).read_bytes()
+        sig = (previous / f"{name}.sig").read_bytes() if (previous / f"{name}.sig").is_file() else b""
         problem = index_problem(keys, data, sig)
         if problem:
             raise SignError(f"the published index does not verify: {problem}{_unlisted(keys, _sig_key(sig))}")
@@ -855,12 +868,12 @@ def publish(
 
     for folder in sorted(p for p in packed.iterdir() if p.is_dir()):
         try:
-            one = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+            one = json.loads((folder / INDEX_FILE).read_text(encoding="utf-8"))
             ((name, entry),) = one["plugins"].items()
             ((version, build),) = entry["versions"].items()
             sha = build["sha256"].lower()
         except (ValueError, KeyError, TypeError, AttributeError) as e:
-            raise SignError(f"{folder.name}/index.json is not a packed plugin: {e}") from None
+            raise SignError(f"{folder.name}/{INDEX_FILE} is not a packed plugin: {e}") from None
         what = f"{name} {version}"
         if not NAME.match(name):
             raise SignError(f"{name!r} is not a plugin name")
@@ -1029,9 +1042,10 @@ def publish(
         index["held"] = held
 
     text = (json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
-    (out / "index.json").write_bytes(text)
     detached = {"key": key_id, "signature": sign(seed, INDEX_CONTEXT + text).hex()}
-    (out / "index.json.sig").write_text(json.dumps(detached) + "\n", encoding="utf-8", newline="\n")
+    for file in (INDEX_FILE, OLD_INDEX_FILE):
+        (out / file).write_bytes(text)
+        (out / f"{file}.sig").write_text(json.dumps(detached) + "\n", encoding="utf-8", newline="\n")
     (out / "pending.json").write_text(json.dumps(pending, indent=2) + "\n", encoding="utf-8", newline="\n")
     problems = verify_dir(out, keys)
     if problems:

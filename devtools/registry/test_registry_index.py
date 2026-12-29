@@ -1,6 +1,6 @@
 """plugins/registry.toml and the index made from it,
 devtools/registry/build_index.py: the schema, the checks against the
-plugin folders, and the generated index.json. Temp trees only."""
+plugin folders, and the generated marketplace.json. Temp trees only."""
 
 import contextlib
 import importlib.util
@@ -303,7 +303,7 @@ class FoldersTest(Base):
     def test_files_beside_the_folders_are_left_alone(self):
         self.t.plugin("a", manifest_v1("a"))
         (self.t.plugins / "README.md").write_text("# Plugins\n", encoding="utf-8")
-        (self.t.plugins / "index.json").write_text("{}\n", encoding="utf-8")
+        (self.t.plugins / "marketplace.json").write_text("{}\n", encoding="utf-8")
         self.t.registry('[plugins.a]\ntier = "official"\n')
         self.assertEqual(self.problems(), [])
 
@@ -602,7 +602,7 @@ class IndexTest(Base):
         self.assertEqual(self.run_main("build", "--previous", str(previous))[0], 1)
 
     def test_build_writes_the_index_and_check_reads_it(self):
-        out = self.t.root / "out" / "index.json"
+        out = self.t.root / "out" / "marketplace.json"
         code, text, err = self.run_main("build", "--out", str(out))
         self.assertEqual((code, err), (0, ""))
         self.assertIn("4 plugins", text)
@@ -613,16 +613,16 @@ class IndexTest(Base):
         self.assertTrue(written.endswith("}\n"))
         self.assertEqual(self.run_main("check")[0], 0)
 
-    def test_the_default_output_is_plugins_index_json(self):
+    def test_the_default_output_is_plugins_marketplace_json(self):
         self.assertEqual(self.run_main("build")[0], 0)
-        self.assertTrue((self.t.plugins / "index.json").is_file())
+        self.assertTrue((self.t.plugins / "marketplace.json").is_file())
 
     def test_a_problem_writes_nothing_and_fails(self):
         self.t.plugin("stray", manifest_v1("stray"))
         code, _, err = self.run_main("build")
         self.assertEqual(code, 1)
         self.assertIn("plugins/stray: not in plugins/registry.toml", err)
-        self.assertFalse((self.t.plugins / "index.json").exists())
+        self.assertFalse((self.t.plugins / "marketplace.json").exists())
         self.assertEqual(self.run_main("check")[0], 1)
 
     def test_usage(self):
@@ -670,12 +670,6 @@ class RepoTest(unittest.TestCase):
         for name in unported:
             manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))
             self.assertNotEqual(manifest.get("schema"), 3, f"make {name} a default and drop it from unported")
-
-    def test_the_v1_indexes_stay_at_their_old_paths(self):
-        for name in ("index.json", "index.v2.json"):
-            self.assertTrue((ROOT / "plugin-registry" / name).is_file(), name)
-        folders = [p for p in (ROOT / "plugin-registry").iterdir() if p.is_dir()]
-        self.assertEqual(folders, [])
 
 
 if __name__ == "__main__":

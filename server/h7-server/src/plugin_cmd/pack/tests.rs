@@ -239,7 +239,7 @@ fn a_dry_run_writes_the_index_and_the_build_beside_it() {
     let packed = pack_dir(&plugin(temp.path(), "hello", "\n")).unwrap();
     let out = temp.path().join("out");
     dry_run(&packed, &out).unwrap();
-    let bytes = fs::read(out.join("index.json")).unwrap();
+    let bytes = fs::read(out.join("marketplace.json")).unwrap();
     let read = index::Index::parse(&bytes).unwrap();
     let plugin = &read.plugins["hello"];
     assert_eq!(plugin.description, "a test plugin");
@@ -257,7 +257,7 @@ fn a_dry_run_writes_the_index_and_the_build_beside_it() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["builds", "index.json"]);
+    assert_eq!(names, ["builds", "marketplace.json"]);
 }
 
 #[test]

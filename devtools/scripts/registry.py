@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the plugins in ``plugins/`` and the frozen v1 indexes.
+"""Check the plugins in ``plugins/``.
 
-    python devtools/scripts/registry.py build   # check; the v1 indexes are frozen
+    python devtools/scripts/registry.py build   # check; the v1 indexes are retired
     python devtools/scripts/registry.py check [--verify-history]  # check
     python devtools/scripts/registry.py bump    # the defaults' versions to H7's, then check
 
@@ -30,10 +30,11 @@ Here only its name, version and dependencies count: it keeps its own
 version, not H7's, and the v1 indexes leave it out.
 
 ``index.v2.json`` includes both schemas, from release tags (v*) and the
-working tree. Build and check need a full checkout. While the v1 indexes
-are frozen (below) neither is rebuilt, so there is no history to verify and
-``--verify-history`` only says so; with ``FROZEN`` empty, checking verifies
-history and ``--verify-history`` also reports how many builds it checked.
+working tree. Build and check need a full checkout. The v1 indexes are
+retired (below), so neither is rebuilt, there is no history to verify and
+``--verify-history`` only says so; with ``V1_RETIRED`` false, checking
+verifies history and ``--verify-history`` also reports how many builds it
+checked.
 The changelog rule is checked either way.
 
 ``check`` fails when the index is stale, a manifest is wrong, a name is
@@ -46,21 +47,20 @@ to H7's and rebuilds the index. h7-server embeds and seeds exactly the
 ``cargo test -p h7-server --test registry`` checks that, and that every
 Luau file loads.
 
-**The v1 indexes are frozen.** 0.4 clients read ``plugin-registry/index.json``
-and ``index.v2.json``; they stay at those paths, unchanged, until 0.6.0
-(``FROZEN`` pins their SHA-256, and ``check`` fails when either differs).
-The index H7 0.5 reads is ``plugins/index.json``, built by
+**The v1 indexes are retired.** 0.4 clients read ``plugin-registry/index.json``
+and ``index.v2.json``; they were frozen until 0.6.0 and deleted in 0.6.1.
+The index H7 reads is ``marketplace.json``, built by
 ``devtools/registry/build_index.py`` from the folders and
-``plugins/registry.toml``. With ``FROZEN`` empty (the tests, on temporary
-registries) ``build`` still writes both v1 indexes into ``plugins/`` and
-``check`` compares them, as before the freeze.
+``plugins/registry.toml`` and signed by the plugins-publish job. With
+``V1_RETIRED`` false (the tests, on temporary registries) ``build`` still
+writes both v1 indexes into ``plugins/`` and ``check`` compares them, as
+before the freeze.
 
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
@@ -72,13 +72,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = "plugins"
-#: Where the frozen v1 indexes are, and their SHA-256 (of the LF text). They
-#: were frozen as 0.4.1 left them on staging (with the backend plugin).
-FROZEN_DIR = "plugin-registry"
-FROZEN = {
-    "index.json": "3f42f3888e5f88ac4c8badb6af367976e6a1152a83089d861a4244cdd4dd7d41",
-    "index.v2.json": "82e3789818dbb6a24b0eb93c90c11bd5fd1e08c84a3bce76c032da8ba882971e",
-}
+#: The v1 indexes (0.4's) are neither built nor checked: frozen until
+#: 0.6.0, deleted in 0.6.1.
+V1_RETIRED = True
 sys.path.insert(0, str(ROOT / "packaging"))
 
 from h7pkg import core  # noqa: E402
@@ -712,21 +708,6 @@ def main(argv: list[str], root: Path = ROOT) -> int:
         return 1
 
 
-def frozen_problems(root: Path) -> list[str]:
-    """The frozen v1 indexes are where they were, unchanged."""
-    problems = []
-    for filename, digest in sorted(FROZEN.items()):
-        path = root / FROZEN_DIR / filename
-        try:
-            data = path.read_bytes().replace(b"\r\n", b"\n")
-        except OSError:
-            problems.append(f"{FROZEN_DIR}/{filename}: missing; the v1 index stays for 0.4 clients until 0.6.0")
-            continue
-        if hashlib.sha256(data).hexdigest() != digest:
-            problems.append(f"{FROZEN_DIR}/{filename}: changed; the v1 index is frozen until 0.6.0")
-    return problems
-
-
 def run(command: str, root: Path, *, report_history: bool) -> int:
     if command == "bump":
         for line in bump(root):
@@ -734,14 +715,12 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
     index, current, problems = load(root)
     problems += version_problems(root, index)
     problems += registry_problems(manifest_tool(root))
-    if FROZEN:
-        problems += frozen_problems(root)
     if problems:
         raise core.Failure("\n".join(problems))
-    if FROZEN:
+    if V1_RETIRED:
         if report_history:
-            print("no history to verify: the v1 indexes are frozen until 0.6.0")
-        print(f"registry ok: {len(current)} plugins; the v1 indexes are frozen")
+            print("no history to verify: the v1 indexes are retired")
+        print(f"registry ok: {len(current)} plugins; the v1 indexes are retired")
         return 0
     full = index_v2(root, current)
     indexes = {"index.json": index, "index.v2.json": full}

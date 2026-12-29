@@ -879,7 +879,7 @@ jobs:
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
         run: python devtools/scripts/registry.py check --verify-history
-      - name: registry.toml and plugins/index.json
+      - name: registry.toml and plugins/marketplace.json
         run: python devtools/registry/build_index.py check
       # The same run as the python job's last tools/ step: only when that
       # job does not run.

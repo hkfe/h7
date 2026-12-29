@@ -299,7 +299,7 @@ JOBS = [
     Job("index", "index", "index", [
         Step("The manifest checker", INDEX_MANIFEST, run=MANIFEST_LOCAL, why=TARGET_WHY),
         Step("Registry index, names and dependencies", "python devtools/scripts/registry.py check --verify-history"),
-        Step("registry.toml and plugins/index.json", "python devtools/registry/build_index.py check"),
+        Step("registry.toml and plugins/marketplace.json", "python devtools/registry/build_index.py check"),
         Step("Install handler and dispatch bot tests", "python -m unittest discover -s tools -v"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
     Job("luau", "luau", "lint", [

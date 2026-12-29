@@ -87,7 +87,6 @@ ZONES: tuple[tuple[str, str], ...] = (
 )
 FORBIDDEN_TOP = ("crates", "tui")
 PUBLIC_PATHS: tuple[str, ...] = (
-    "plugin-registry/index.json",
     # h7 update from 0.6.0 and older runs these in a source clone: one-release
     # forwarders to devtools/scripts/ (they go in 0.6.2).
     "scripts/build",

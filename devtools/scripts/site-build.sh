@@ -17,8 +17,9 @@ cd "$root"
 if command -v python3 > /dev/null 2>&1; then py=python3; else py=python; fi
 cp packaging/install/install.sh packaging/install/install.ps1 site/
 
-# The signed plugin index H7 installs from (h7.adam.lol/plugins/index.json, its
-# signature and builds/), from the plugin-index branch that the Plugins
+# The signed plugin index H7 installs from (h7.adam.lol/plugins/marketplace.json,
+# and the same bytes as index.json for H7 0.6.0 and older, their signatures
+# and builds/), from the plugin-index branch that the Plugins
 # publish workflow keeps. None is published yet when the branch is missing.
 # On a production deploy any other failure stops the build, so Vercel keeps
 # serving the last index; elsewhere it only warns. It is fetched here and
@@ -44,7 +45,7 @@ fi
 # (tomllib). Without one it is left out: the landing page and the docs link
 # to it by its full URL (https://h7.adam.lol/plugins), which the link check
 # does not follow, so their links do not depend on this machine. The
-# index is built outside site/: publishing it at h7.adam.lol/plugins/index.json,
+# index is built outside site/: publishing it at h7.adam.lol/plugins/marketplace.json,
 # signed, is the plugins-publish job's (M9.3).
 rm -rf site/plugins
 index_py=""
@@ -56,15 +57,18 @@ for candidate in python3.13 python3.12 python3.11 "$py"; do
 done
 if [ -n "$index_py" ]; then
     index_dir="$(mktemp -d)"
-    "$index_py" devtools/registry/build_index.py build --out "$index_dir/index.json"
-    "$py" devtools/docs/library.py --index "$index_dir/index.json" --out site/plugins
+    "$index_py" devtools/registry/build_index.py build --out "$index_dir/marketplace.json"
+    "$py" devtools/docs/library.py --index "$index_dir/marketplace.json" --out site/plugins
     rm -rf "$index_dir"
 else
     echo "site-build: no Python 3.11 or newer; h7.adam.lol/plugins is not built" >&2
 fi
 if [ "$code" = "200" ]; then
   mkdir -p site/plugins
-  cp "$index_tmp/x/index.json" "$index_tmp/x/index.json.sig" site/plugins/
+  # marketplace.json from 0.6.1; index.json is all an older branch holds.
+  for f in marketplace.json marketplace.json.sig index.json index.json.sig; do
+    if [ -f "$index_tmp/x/$f" ]; then cp "$index_tmp/x/$f" site/plugins/; fi
+  done
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
 fi
 bash devtools/scripts/check-site-links.sh site

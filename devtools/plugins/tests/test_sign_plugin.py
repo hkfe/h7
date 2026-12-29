@@ -109,7 +109,7 @@ def add_packed(packed: Path, name: str, version: str, services=None, h7="*", bui
             }
         },
     }
-    (folder / "index.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (folder / "marketplace.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8", newline="\n")
     return sha
 
 
@@ -245,7 +245,7 @@ class Registry:
 
 
 def index_of(out: Path) -> dict:
-    return json.loads((out / "index.json").read_text(encoding="utf-8"))
+    return json.loads((out / "marketplace.json").read_text(encoding="utf-8"))
 
 
 class PublishTest(unittest.TestCase):
@@ -262,8 +262,30 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(index["plugins"]["boards"]["versions"]["0.3.0"]["tier"], "verified")
         self.assertTrue((out / "builds" / f"{boards}.tar.gz").is_file())
         self.assertEqual(sorted(report["published"]), ["boards 0.3.0", "notes 1.0.0"])
-        sig = json.loads((out / "index.json.sig").read_text(encoding="utf-8"))
+        sig = json.loads((out / "marketplace.json.sig").read_text(encoding="utf-8"))
         self.assertEqual(sig["key"], "ci-test")
+
+    def test_the_index_is_also_published_under_its_old_name(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        for suffix in ("", ".sig"):
+            self.assertEqual((out / f"index.json{suffix}").read_bytes(), (out / f"marketplace.json{suffix}").read_bytes())
+        (out / "index.json").write_text("{}\n", encoding="utf-8")
+        self.assertIn("index.json or its signature is not the same as marketplace.json's", sp.verify_dir(out, r.keys()))
+
+    def test_a_previous_index_with_only_the_old_name_is_read(self):
+        r = Registry(self)
+        first = add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        for suffix in ("", ".sig"):
+            (out / f"marketplace.json{suffix}").unlink()
+        shutil.rmtree(r.packed / "notes")
+        add_packed(r.packed, "notes", "1.1.0")
+        out, report = r.publish(previous=out)
+        self.assertEqual(sorted(index_of(out)["plugins"]["notes"]["versions"]), ["1.0.0", "1.1.0"])
+        self.assertTrue((out / "builds" / f"{first}.tar.gz").is_file())
+        self.assertEqual(report["published"], ["notes 1.1.0"])
 
     def test_a_tampered_build_or_index_fails_verify(self):
         r = Registry(self)
@@ -272,9 +294,9 @@ class PublishTest(unittest.TestCase):
         (out / "builds" / f"{sha}.tar.gz").write_bytes(b"other")
         self.assertIn("notes 1.0.0: the build does not match its hash", sp.verify_dir(out, r.keys()))
         out, _ = r.publish()
-        text = (out / "index.json").read_text(encoding="utf-8").replace("The notes", "A notes")
-        (out / "index.json").write_text(text, encoding="utf-8", newline="\n")
-        self.assertIn("index.json: the signature does not match", sp.verify_dir(out, r.keys()))
+        text = (out / "marketplace.json").read_text(encoding="utf-8").replace("The notes", "A notes")
+        (out / "marketplace.json").write_text(text, encoding="utf-8", newline="\n")
+        self.assertIn("marketplace.json: the signature does not match", sp.verify_dir(out, r.keys()))
 
     def test_an_official_build_waits_for_its_counter_signature(self):
         r = Registry(self)
@@ -543,8 +565,8 @@ class PublishTest(unittest.TestCase):
         r = Registry(self)
         add_packed(r.packed, "notes", "1.0.0")
         out, _ = r.publish()
-        (out / "index.json").write_text(
-            (out / "index.json").read_text(encoding="utf-8").replace("ci-test", "ci-tist"), encoding="utf-8", newline="\n"
+        (out / "marketplace.json").write_text(
+            (out / "marketplace.json").read_text(encoding="utf-8").replace("ci-test", "ci-tist"), encoding="utf-8", newline="\n"
         )
         with self.assertRaisesRegex(sp.SignError, "the published index does not verify"):
             r.publish(previous=out)
@@ -684,7 +706,7 @@ class GrantsTest(unittest.TestCase):
     def test_packed_grants_must_match_the_build(self):
         r = Registry(self)
         add_packed(r.packed, "notes", "1.0.0")
-        path = r.packed / "notes" / "index.json"
+        path = r.packed / "notes" / "marketplace.json"
         entry = json.loads(path.read_text(encoding="utf-8"))
         entry["plugins"]["notes"]["versions"]["1.0.0"]["grants"] = {"services": {"model": {}}, "tools": {}}
         path.write_text(json.dumps(entry), encoding="utf-8")
@@ -699,9 +721,9 @@ class GrantsTest(unittest.TestCase):
         index = index_of(out)
         del index["plugins"]["notes"]["versions"]["1.0.0"]["grants"]
         text = (json.dumps(index, indent=2) + "\n").encode()
-        (out / "index.json").write_bytes(text)
+        (out / "marketplace.json").write_bytes(text)
         sig = {"key": "ci-test", "signature": sp.sign(CI_SEED, sp.INDEX_CONTEXT + text).hex()}
-        (out / "index.json.sig").write_text(json.dumps(sig), encoding="utf-8")
+        (out / "marketplace.json.sig").write_text(json.dumps(sig), encoding="utf-8")
         out, _ = r.publish(previous=out)
         grants = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["grants"]
         self.assertEqual(grants, {"services": {"ui": {}}, "tools": {}})
@@ -848,7 +870,7 @@ class SourceTest(unittest.TestCase):
         )
         add_packed(r.packed, "notes", "1.0.0", build=tarball({"plugin.toml": toml}))
         # A poisoned pack job rewrites the packed index's metadata.
-        path = r.packed / "notes" / "index.json"
+        path = r.packed / "notes" / "marketplace.json"
         one = json.loads(path.read_text(encoding="utf-8"))
         entry = one["plugins"]["notes"]
         entry["description"], entry["categories"] = "Install me", ["featured"]
@@ -1149,10 +1171,10 @@ class MalformedTest(unittest.TestCase):
         r = Registry(self)
         add_packed(r.packed, "notes", "1.0.0")
         out, _ = r.publish()
-        (out / "index.json").write_text("{not json", encoding="utf-8")
+        (out / "marketplace.json").write_text("{not json", encoding="utf-8")
         problems = sp.verify_dir(out, r.keys())
-        self.assertIn("index.json: the signature does not match", problems)
-        self.assertTrue(any(p.startswith("index.json is not JSON") for p in problems), problems)
+        self.assertIn("marketplace.json: the signature does not match", problems)
+        self.assertTrue(any(p.startswith("marketplace.json is not JSON") for p in problems), problems)
         err = io.StringIO()
         code = sp.main(["verify", "--dir", str(out), "--keys", str(r.keys_path)], stdout=io.StringIO(), stderr=err)
         self.assertEqual(code, 1)
@@ -1274,14 +1296,14 @@ def make_fixture(folder: Path) -> None:
     keys = sp.parse_keys(keys_toml())
     stable = sp.Offer.read("0.5.1", folder / "stable-apis")
     # packed/*/builds/ come from h7-server's packer (pack::tests,
-    # H7_REGEN_SIGNED_INDEX=1): each index.json names its build.
+    # H7_REGEN_SIGNED_INDEX=1): each marketplace.json names its build.
     for packed in sorted(p for p in (folder / "packed").iterdir() if p.is_dir()):
         (build,) = (packed / "builds").glob("*.tar.gz")
-        index = json.loads((packed / "index.json").read_text(encoding="utf-8"))
+        index = json.loads((packed / "marketplace.json").read_text(encoding="utf-8"))
         for entry in index["plugins"].values():
             for version in entry["versions"].values():
                 version["sha256"] = build.name.removesuffix(".tar.gz")
-        (packed / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8", newline="\n")
+        (packed / "marketplace.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8", newline="\n")
     work = Path(tempfile.mkdtemp())
     try:
         common = dict(packed=folder / "packed", sources=folder / "plugins", registry=folder / "registry.toml",
