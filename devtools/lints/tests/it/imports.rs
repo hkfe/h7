@@ -50,14 +50,14 @@ const AREAS: &[(&str, Area)] = &[
     ("server/config", Area::Foundation),
     ("server/trace", Area::Foundation),
     // Dev-only test helpers (proptest counts, paused clock, temp folders).
-    ("server/test-support", Area::Foundation),
-    ("server/lints", Area::Lints),
+    ("devtools/test-support", Area::Foundation),
+    ("devtools/lints", Area::Lints),
     ("server/kernel", Area::Kernel),
     ("server/store", Area::Store),
     ("server/identity", Area::Identity),
     ("server/wire", Area::Wire),
     // Dev-only, publish = false: seeded fault injection for nightly suites.
-    ("server/wire-chaos", Area::Wire),
+    ("devtools/wire-chaos", Area::Wire),
     ("server/warden", Area::Warden),
     ("server/services/gen/", Area::Schema),
     ("server/services/gen", Area::Schema),
@@ -85,7 +85,7 @@ const AREAS: &[(&str, Area)] = &[
 /// allowed. Keep it short.
 const ALLOW: &[((&str, &str), &str)] = &[
     (
-        ("server/wire-chaos", "server/wire"),
+        ("devtools/wire-chaos", "server/wire"),
         "dev only: nightly fault injection wraps h7-wire transports; no product crate uses it",
     ),
     (
@@ -138,8 +138,10 @@ fn area_of(dir: &str) -> Option<Area> {
 const RE_POINTED: &[&str] = &["server/discord", "server/notify"];
 
 /// A re-pointed 0.5 crate, a client, a devtool or the protocol: not 0.6 core.
+/// The dev-only crates of the core that live in devtools/ (`AREAS`: the
+/// test helpers, the lints, wire chaos) are core.
 fn is_old(dir: &str) -> bool {
-    RE_POINTED.contains(&dir) || !dir.starts_with("server/")
+    RE_POINTED.contains(&dir) || (!dir.starts_with("server/") && area_of(dir).is_none())
 }
 
 fn allowed(from: &str, to: &str) -> bool {

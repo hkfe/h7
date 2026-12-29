@@ -109,6 +109,10 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/manifest/*",
+    # The core's dev-only crates: the lints, the test helpers, wire chaos.
+    "devtools/lints/*",
+    "devtools/test-support/*",
+    "devtools/wire-chaos/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
     "devtools/fuzz/regressions/*",

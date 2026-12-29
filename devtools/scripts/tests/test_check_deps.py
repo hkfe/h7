@@ -187,7 +187,7 @@ class RustTest(Base):
             "\n[dev-dependencies]\nh7-config.workspace = true\n",
         )
         crates["server/kernel"] = crate("h7-kernel")
-        crates["server/test-support"] = crate("h7-test-support")
+        crates["devtools/test-support"] = crate("h7-test-support")
         return crates
 
     def test_r12_l0_crates_use_only_their_allowed_list(self):
@@ -195,7 +195,7 @@ class RustTest(Base):
         self.assertEqual(tree.rust(), [])
 
     def test_r12_l0_tests_may_use_their_own_testing_feature_and_the_test_helpers(self):
-        workspace_deps = 'h7-config = { path = "server/config" }\nh7-test-support = { path = "server/test-support" }\n'
+        workspace_deps = 'h7-config = { path = "server/config" }\nh7-test-support = { path = "devtools/test-support" }\n'
         crates = self.l0_crates()
         crates["server/kernel"] = crate(
             "h7-kernel",
@@ -206,9 +206,19 @@ class RustTest(Base):
         crates["server/config"] = crate(
             "h7-config",
             'h7-errors = { path = "../errors" }\n',
-            '\n[dev-dependencies]\nh7-test-support = { path = "../test-support" }\n',
+            '\n[dev-dependencies]\nh7-test-support = { path = "../../devtools/test-support" }\n',
         )
         self.assertEqual(self.tree(crates=crates, workspace_deps=workspace_deps).rust(), [])
+
+    def test_r3_server_tests_may_use_the_test_helpers_in_devtools(self):
+        crates = dict(BASE)
+        crates["devtools/test-support"] = crate("h7-test-support")
+        crates["server/store"] = crate(
+            "h7-store", "", '\n[dev-dependencies]\nh7-test-support = { path = "../../devtools/test-support" }\n'
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/store"] = crate("h7-store", 'h7-test-support = { path = "../../devtools/test-support" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R3")
 
     def test_r12_every_table_rename_and_path_is_refused(self):
         workspace_deps = (
@@ -231,11 +241,11 @@ class RustTest(Base):
             ),
             "test helpers outside dev": (
                 "server/errors",
-                crate("h7-errors", 'h7-test-support = { path = "../test-support" }\n'),
+                crate("h7-errors", 'h7-test-support = { path = "../../devtools/test-support" }\n'),
             ),
             "test helpers on an internal crate": (
-                "server/test-support",
-                crate("h7-test-support", 'h7-kernel = { path = "../kernel" }\n'),
+                "devtools/test-support",
+                crate("h7-test-support", 'h7-kernel = { path = "../../server/kernel" }\n'),
             ),
             "outside path": ("server/errors", crate("h7-errors", 'local = { path = "../local" }\n')),
             "server crate": ("server/kernel", crate("h7-kernel", 'h7-core = { path = "../h7-core" }\n')),

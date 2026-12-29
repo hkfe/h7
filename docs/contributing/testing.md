@@ -130,7 +130,7 @@ Every 0.6 crate follows these. A rule check in CI enforces most of them.
 - **Property tests use a low case count in layer 1:**
   `Config::with_cases(cases(32))`. `cases(n)` reads `PROPTEST_CASES` when
   it is set, else returns `n`. The helper is `h7_test_support::cases`, in
-  the dev-only test-support crate `h7-test-support` (`server/test-support`).
+  the dev-only test-support crate `h7-test-support` (`devtools/test-support`).
   Until it lands, and in h7-kernel, which takes no h7 dependency, inline it:
 
   ```rust

@@ -50,7 +50,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `server/trace` | `server/trace` |
 | `server/plugins` | the 0.6 plugin runtime (Luau VM, bridge, loader) |
 | `server/commands` | the commands system and the 0.6 server binary |
-| `server/lints` | the core lints (`h7-lints`) |
+| `devtools/lints` | the core lints (`h7-lints`) |
 | `server/discord` | `server/discord` (Discord Rich Presence) |
 | `server/notify` | `server/notify` (desktop notifications) |
 | `server/core` | the 0.5 crates (`server/h7-*`) |
