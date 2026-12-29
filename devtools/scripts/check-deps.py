@@ -18,7 +18,6 @@ Zones, by path prefix (ZONES):
     server/            server
     clients/<name>/    client:<name>
     devtools/          devtools   test stand-ins, generators, QA tools
-    tests/             tests      cross-crate test crates (tests/e2e-06)
 
 Rust rules. An edge is any dependency on a workspace member: normal, dev and
 build dependencies, the same tables under [target.'cfg(..)'], renamed
@@ -29,11 +28,11 @@ true` (through the root [workspace.dependencies]).
     R2  a protocol crate depends only on wire and protocol crates
     R3  a server crate depends only on wire and server crates
     R4  a client crate depends only on wire and protocol crates
-    R5  a devtools or tests crate depends on anything except client crates
+    R5  a devtools crate depends on anything except client crates
     R6  nothing but a devtools crate depends on h7-server
     R7  every dependency on an h7-* name is a path dependency into a member
     R8  the root `members` is exactly the folders under server/,
-        clients/, devtools/ and tests/ that hold a tracked Cargo.toml, except
+        clients/ and devtools/ that hold a tracked Cargo.toml, except
         the excluded workspaces of their own (STANDALONE: the desktop app's
         Rust core, cargo-fuzz's devtools/fuzz and the benches'
         devtools/bench); no other Cargo.toml is tracked except the root's
@@ -83,7 +82,6 @@ ZONES: tuple[tuple[str, str], ...] = (
     ("clients/desktop/protocol/", "protocol"),
     ("server/", "server"),
     ("devtools/", "devtools"),
-    ("tests/", "tests"),
 )
 FORBIDDEN_TOP = ("crates", "tui")
 PUBLIC_PATHS: tuple[str, ...] = (
@@ -129,7 +127,7 @@ L0_DEV: tuple[str, ...] = ("h7-test-support",)
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
 
-CRATE_ROOTS = ("server/", "clients/", "devtools/", "tests/")
+CRATE_ROOTS = ("server/", "clients/", "devtools/")
 DEP_KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".mjs")
 
@@ -140,16 +138,14 @@ MAY_USE = {
     "server": ("wire", "server"),
     "client": ("wire", "protocol"),
     "devtools": None,
-    "tests": None,
 }
-RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5", "tests": "R5"}
+RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5"}
 SAYS = {
     "wire": "clients/desktop/protocol/rust is the wire format and depends on no internal crate",
     "protocol": "protocol crates may depend only on clients/desktop/protocol/rust and clients/desktop/protocol/",
     "server": "server crates may depend only on clients/desktop/protocol/rust and server/",
     "client": "clients may depend only on clients/desktop/protocol/rust and clients/desktop/protocol/",
     "devtools": "devtools may depend on anything except clients",
-    "tests": "test crates may depend on anything except clients",
 }
 FIX = {
     "wire": "Move the code the wire types need into clients/desktop/protocol/rust",
@@ -157,7 +153,6 @@ FIX = {
     "server": "Move the shared code to clients/desktop/protocol/",
     "client": "Move the shared code to clients/desktop/protocol/",
     "devtools": "Test the client through its own tests, or move the shared code to clients/desktop/protocol/",
-    "tests": "Test the client through its own tests, or move the shared code to protocol/",
 }
 
 
@@ -330,7 +325,7 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     expected = {d for d in manifests if d.startswith(tuple(r.rstrip("/") + "/" for r in CRATE_ROOTS))}
     for d in sorted(manifests - expected):
         problems.append(
-            f"check-deps: {d}/Cargo.toml: R8: a crate must live under server/, clients/, devtools/ or tests/. "
+            f"check-deps: {d}/Cargo.toml: R8: a crate must live under server/, clients/ or devtools/. "
             "Move it there and list it in the root members."
         )
     for d in sorted(expected - member_set - standalone):
@@ -340,7 +335,7 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     for d in sorted(member_set - expected):
         problems.append(
             f"check-deps: {d}: R8: is in the root Cargo.toml's members but holds no tracked Cargo.toml "
-            "under server/, clients/, devtools/ or tests/. Fix the members entry."
+            "under server/, clients/ or devtools/. Fix the members entry."
         )
     return problems
 

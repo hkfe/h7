@@ -53,8 +53,7 @@ members = [
     "server/threads",
     "server/trace",
     "server/warden",
-    "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-snap", "devtools/manifest",
-    "tests/e2e-06",
+    "devtools/e2e", "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-snap", "devtools/manifest",
 ]
 exclude = ["clients/desktop/src-tauri", "devtools/bench", "devtools/fuzz"]
 resolver = "3"

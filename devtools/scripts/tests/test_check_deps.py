@@ -101,7 +101,7 @@ class ZoneTest(unittest.TestCase):
         self.assertEqual(check.zone_of("server/h7-core/Cargo.toml"), "server")
         self.assertEqual(check.zone_of("clients/tui/src/main.tsx"), "client:tui")
         self.assertEqual(check.zone_of("devtools/fake-claude/"), "devtools")
-        self.assertEqual(check.zone_of("tests/e2e-06/Cargo.toml"), "tests")
+        self.assertIsNone(check.zone_of("tests/e2e-06/Cargo.toml"))
         self.assertIsNone(check.zone_of("packaging/h7up/core.py"))
 
 
@@ -143,14 +143,10 @@ class RustTest(Base):
         crates["devtools/fake-claude"] = crate("fake-claude", 'h7-qa = { path = "../../clients/qa" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R5")
 
-    def test_r5_tests_crates(self):
-        # A cross-crate test crate under tests/ is a member like devtools.
+    def test_r8_no_crate_lives_under_tests(self):
+        # tests/ held the release-layer crate until 0.6.1 (now devtools/e2e).
         crates = dict(BASE)
-        crates["tests/e2e"] = crate("h7-e2e", 'h7-core = { path = "../../server/h7-core" }\n')
-        self.assertEqual(self.tree(crates=crates).rust(), [])
-        crates["clients/qa"] = crate("h7-qa")
-        crates["tests/e2e"] = crate("h7-e2e", 'h7-qa = { path = "../../clients/qa" }\n')
-        self.assertRule(self.tree(crates=crates).rust(), "R5")
+        crates["tests/e2e"] = crate("h7-e2e")
         self.assertRule(self.tree(crates=crates, members=[m for m in crates if m != "tests/e2e"]).rust(), "R8")
 
     def test_r6_only_devtools_use_h7_server(self):

@@ -131,7 +131,6 @@ PATHS = [
     ("server/kernel/tests/golden/protowire/envelope.json", {"rust", "sdk"}),
     ("server/wire/tests/golden/link/hello.json", {"rust", "sdk"}),
     # Cross-crate test crates other than the release layer.
-    ("tests/support/src/lib.rs", {"rust"}),
     # The workspace manifest and lock.
     ("Cargo.toml", {"desktop", "rust"}),
     ("Cargo.lock", {"build", "desktop", "rust"}),
@@ -205,7 +204,7 @@ class PlanTest(unittest.TestCase):
             self.assertIn("desktop", runs([path], defaults=["status"]), path)
 
     def test_the_release_layer_plans_nothing(self):
-        paths = ["tests/e2e-06/Cargo.toml", "tests/e2e-06/tests/record_reopen.rs", "tests/e2e-06/build.rs"]
+        paths = ["devtools/e2e/Cargo.toml", "devtools/e2e/tests/record_reopen.rs", "devtools/e2e/build.rs"]
         self.assertEqual(runs(paths), set())
         self.assertFalse(changes.plan("pull_request", paths, [])["build"])
         for path in paths:

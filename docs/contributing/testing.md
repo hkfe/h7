@@ -25,7 +25,7 @@ another layer's job.
 | --- | --- | --- | --- |
 | 1. PR gate | GitHub `ci`, Linux and Windows | contract tests with fakes for the touched crates, plus clippy and fmt | merging |
 | 2. Nightly | a scheduled GitHub Actions job | big property runs, fuzz, chaos, crash-kill, sanitizers, loom and shuttle, mutants, benches against baselines | the next release |
-| 3. Release | release pull requests | real binaries on Linux, Windows and macOS, the `tests/e2e-06` scenarios, soaks (50-thread, 1,000-agent, 6-hour), installers, client conformance | the release |
+| 3. Release | release pull requests | real binaries on Linux, Windows and macOS, the `devtools/e2e` scenarios, soaks (50-thread, 1,000-agent, 6-hour), installers, client conformance | the release |
 | 4. In use | people's machines | crash reports and dogfooding | nothing |
 
 - **Layer 1** takes minutes. It is the only layer that blocks merging.
@@ -124,7 +124,7 @@ Every 0.6 crate follows these. A rule check in CI enforces most of them.
   `#![cfg_attr(not(feature = "nightly"), ...)]` form) and give the crate
   an empty `nightly = []` feature. The nightly job builds with
   `--features nightly` for those crates, so the file compiles and runs
-  there and nowhere else. One crate differs: `h7-e2e` (`tests/e2e-06`)
+  there and nowhere else. One crate differs: `h7-e2e` (`devtools/e2e`)
   marks its scenarios `#[ignore = "nightly"]` too, but the nightly runs
   with `--exclude h7-e2e` and the release job runs them (layer 3).
 - **Property tests use a low case count in layer 1:**
@@ -227,7 +227,7 @@ Fuzz triage is in [devtools/fuzz/README.md](../../devtools/fuzz/README.md).
 ### Layer 3, release
 
 The release pull request runs the release checks: real binaries on
-Linux, Windows and macOS, the `tests/e2e-06` scenarios, the soaks, the
+Linux, Windows and macOS, the `devtools/e2e` scenarios, the soaks, the
 installers and client conformance. How releases work is in
 [RELEASING.md](../../RELEASING.md).
 

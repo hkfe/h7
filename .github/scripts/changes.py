@@ -55,7 +55,7 @@ The desktop app (clients/desktop/) is a Cargo workspace of its own with a
 job of its own: a change to it alone runs `desktop`, not the Rust and TUI
 jobs. The file generated into it is checked by `rust` (protocol.ts).
 
-Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no pull request
+Release-layer paths (RELEASE_LAYER: devtools/e2e) plan no pull request
 job: they run on release pull requests.
 
 The legs. On a pull request `rust` runs on Linux, and on Windows too
@@ -109,9 +109,6 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/manifest/*",
-    # Cross-crate test crates. The e2e tests themselves are release layer
-    # (RELEASE_LAYER below), never in the PR gate.
-    "tests/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
     "devtools/fuzz/regressions/*",
@@ -302,10 +299,10 @@ GROUPS = {
 # Paths that need no job: docs, the site, packaging and repo meta. Only the
 # tests read this list (every tracked path either plans a job or is here),
 # so a new top-level path is placed by a person, deliberately.
-# The release layer: the 0.6 end-to-end scenarios (tests/e2e-06, package
+# The release layer: the 0.6 end-to-end scenarios (devtools/e2e, package
 # h7-e2e) run on release pull requests with real binaries, never in the
 # PR gate. plan() drops these paths before matching.
-RELEASE_LAYER = ["tests/e2e-06/*"]
+RELEASE_LAYER = ["devtools/e2e/*"]
 
 NO_JOB = [
     # The 0.5 plugin behaviour ledger, kept as a record: its gate went with

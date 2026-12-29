@@ -41,4 +41,4 @@ nothing about a request.
 4. Redeploy. Until the store variables exist, `POST` answers 503 (the
    plugin retries later) and `GET` answers the baseline alone.
 
-Tests: `node --test tests/site-api/tokens.test.mjs`.
+Tests: `node --test site/tests/tokens.test.mjs`.

@@ -2,7 +2,7 @@
 //   POST  one send from the telemetry plugin (docs/guide/privacy.md)
 //   GET   {"total", "counted", "baseline", "updated_at"}, cached 60 s:
 //         total = baseline (H7's own code as tokens) + counted (sent by installs)
-// The logic and the store are in _lib/tokens.mjs; tests in tests/site-api.
+// The logic and the store are in _lib/tokens.mjs; tests in site/tests.
 
 import { baselineOf, handlers, upstashStore } from "./_lib/tokens.mjs"
 

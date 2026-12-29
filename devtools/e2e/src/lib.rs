@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 /// The command that builds the fake CLI the scenarios drive.
 pub const BUILD_FAKE: &str = "cargo build -p fake-claude";
 
-/// The workspace root: this crate lives at `tests/e2e-06`.
+/// The workspace root: this crate lives at `devtools/e2e`.
 pub fn workspace() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest

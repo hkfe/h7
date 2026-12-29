@@ -2,7 +2,7 @@ name: Release checks
 
 # Layer 3 of the test plan (RELEASING.md, "Release checks (layer 3)"): what
 # only a release pays for. Real binaries on Linux, Windows and macOS, the
-# tests/e2e-06 scenarios, the soaks and the installers, plus the nightly
+# devtools/e2e scenarios, the soaks and the installers, plus the nightly
 # block: a release waits while any open issue carries the `nightly` label.
 # The PR gate (`ci`) never runs any of this, and this is the only place the
 # macOS legs run.
@@ -65,7 +65,7 @@ jobs:
           fi
           echo "No open issue is labelled nightly."
 
-  # The whole-app scenarios in tests/e2e-06 (crate h7-e2e), against the
+  # The whole-app scenarios in devtools/e2e (crate h7-e2e), against the
   # fake agent CLIs in devtools/fake-claude. They are #[ignore]d so no other
   # layer runs them. A ref without the crate fails here: a release check that
   # skips covers nothing.
@@ -84,10 +84,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
-      - name: tests/e2e-06 is present
+      - name: devtools/e2e is present
         run: |
-          if [ ! -f tests/e2e-06/Cargo.toml ]; then
-            echo "::error::tests/e2e-06 is absent from this ref, so the e2e release scenarios cannot run. A release needs them: land tests/e2e-06 (crate h7-e2e) first."
+          if [ ! -f devtools/e2e/Cargo.toml ]; then
+            echo "::error::devtools/e2e is absent from this ref, so the e2e release scenarios cannot run. A release needs them: land devtools/e2e (crate h7-e2e) first."
             exit 1
           fi
       # The shared `rust` cache ci saves on staging, read only.
@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           cargo test --locked -p h7-e2e -- --ignored 2>&1 | tee "$RUNNER_TEMP/e2e.log"
           if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/e2e.log"; then
-            echo "::error::cargo test -p h7-e2e ran no scenario on this ref. A release needs the tests/e2e-06 scenarios to run: land them first."
+            echo "::error::cargo test -p h7-e2e ran no scenario on this ref. A release needs the devtools/e2e scenarios to run: land them first."
             exit 1
           fi
 
