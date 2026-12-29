@@ -25,7 +25,7 @@ Examples:
 (server/store): Test catch-up across eviction and reopen
 (backends/claude): Add the Claude parser from 0.5
 (clients/tui): Show the server's refusal text as sent
-(infra/devbox): Stop the devbox after 5 minutes idle
+(infra/devboxes): Stop the devbox after 5 minutes idle
 (ci): Run the upgrade smoke only on PRs into staging and master
 ```
 
@@ -77,7 +77,7 @@ top-level area alone (for example `(server)` or `(docs)`).
 | `tests/coverage` | coverage scripts and reports |
 | `qa` | `devtools/qa/` |
 | `devtools/<sub>` | other tools under `devtools/` |
-| `infra/devbox` | `infra/devbox`, `infra/devboxes`, `tools/devbox` |
+| `infra/devboxes` | `infra/devboxes`, `tools/devbox` (`infra/devboxes/<name>` for one deployment) |
 | `packaging/<sub>` | `packaging/h7up`, `packaging/h7pkg`, `packaging/install` and the other folders under `packaging/` |
 | `packaging` | `packaging/` as a whole, `HomebrewFormula/`, `install.py` |
 | `ci` | `.github/` (use `ci/zones`, `ci/nightly`, `ci/release` for those parts) |
@@ -189,7 +189,7 @@ Merge pull requests that people open use the `(merge)` scope:
 | `TUI: show the server's refusal text as sent` | `(clients/tui): Show the server's refusal text as sent` |
 | `Client parity: ledger, check and fix, TUI parity.toml` | `(parity): Add the parity ledger and its check` |
 | `nextest: CI profiles report slow tests, never stop them` | `(ci): Stop nextest from ending slow tests in CI` |
-| `Devbox: stop after 5 minutes idle` | `(infra/devbox): Stop the devbox after 5 minutes idle` |
+| `Devbox: stop after 5 minutes idle` | `(infra/devboxes): Stop the devbox after 5 minutes idle` |
 | `Throwaway: run #1260's secret nightly tests once (do not merge)` | `(ci/nightly): Run the secret tests once (do not merge)` |
 
 What is wrong with the bad titles:

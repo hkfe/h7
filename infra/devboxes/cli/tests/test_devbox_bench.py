@@ -1,4 +1,4 @@
-"""The devbox benchmark, infra/devbox/bench/bench.py: its arguments, the
+"""The devbox benchmark, infra/devboxes/shared/bench/bench.py: its arguments, the
 `devbox run` commands it sends, the job ids it reads from their output and
 the table it prints. A fake runner stands in for `devbox run`; nothing here
 reaches Azure, ssh or cargo."""
@@ -11,7 +11,7 @@ import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "infra" / "devbox" / "bench"))
+sys.path.insert(0, str(ROOT / "infra" / "devboxes" / "shared" / "bench"))
 
 import bench  # noqa: E402
 
@@ -80,7 +80,7 @@ class ArgsTest(unittest.TestCase):
         self.assertIsNone(bench.log_problem(log))
 
     def test_a_log_git_would_ship_is_refused(self):
-        log = ROOT / "infra" / "devbox" / "bench" / "bench-test.log"
+        log = ROOT / "infra" / "devboxes" / "shared" / "bench" / "bench-test.log"
         runner = FakeRunner()
         out = io.StringIO()
         self.assertEqual(bench.main(["--log", str(log)], runner=runner, out=out), 2)
@@ -116,7 +116,7 @@ class ScenarioTest(unittest.TestCase):
     def test_devbox_run_argv(self):
         argv = bench.devbox_argv("justrust", ["cargo", "build"])
         self.assertEqual(argv[-6:], ["run", "--backend", "justrust", "--", "cargo", "build"])
-        self.assertEqual(argv[:3], [sys.executable, "-m", "devbox"])
+        self.assertEqual(argv[:2], [sys.executable, str(bench.CLI)])
 
     def test_warmup_is_not_timed(self):
         runner = FakeRunner()

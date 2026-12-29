@@ -24,7 +24,7 @@ output "tenant_id" {
   value = data.azurerm_client_config.current.tenant_id
 }
 
-# Secrets for infra/devbox/secrets (sops). Read with
+# Secrets for infra/devboxes/devbox-us-1/secrets (sops). Read with
 # `terraform output -raw <name>`; never commit them in plain text.
 
 output "startstop_client_secret" {

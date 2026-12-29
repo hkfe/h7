@@ -11,7 +11,7 @@ Tailscale) instead of this machine.
 `devbox` is the shim `setup --install-shim` installs, or
 `python infra/devboxes/cli` (`python tools/devbox` forwards here until
 0.6.2). Standard library only. New here? `python infra/devboxes/cli setup`,
-and see infra/devbox/ONBOARDING.md.
+and see infra/devboxes/ONBOARDING.md.
 """
 
 # Exit code for devbox's own errors, as `devbox-job` uses on the box.

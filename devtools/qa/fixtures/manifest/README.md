@@ -5,7 +5,7 @@ the manifest validator must make of it. Validators in every language run
 all of them.
 
 The `api-*` cases check the keys decided in
-[`docs/plugins/contract.md`](../../../docs/plugins/contract.md): network
+[`docs/plugins/contract.md`](../../../../docs/plugins/contract.md): network
 hosts, storage, exports, events, secret hosts and the hook permissions.
 
 ## `expected.json`

@@ -13,7 +13,7 @@ let
   cfg = config.devbox.toolchains;
   # The pinned toolchain CI uses. Each checkout's rust-toolchain.toml
   # still decides per job; rustup installs any other version on demand.
-  rustToolchain = (lib.importTOML ../../../../rust-toolchain.toml).toolchain;
+  rustToolchain = (lib.importTOML ../../../../../rust-toolchain.toml).toolchain;
   rustEnv = {
     RUSTUP_HOME = "/srv/devbox/rustup";
     CARGO_HOME = "/srv/devbox/cargo";

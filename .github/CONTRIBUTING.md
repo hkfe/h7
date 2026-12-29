@@ -105,8 +105,12 @@ devtools/          dev-only crates and tools, each with its tests
 packaging/         docker/ install/ scoop/ systemd/ winget/
   h7up/ h7pkg/     the Python that ships in every release archive:
                    install.py and h7 update, the plugin install handler
-infra/devbox/      the dev box (Terraform, NixOS)
-infra/devboxes/cli/  its `devbox` CLI, with its tests
+infra/devboxes/    the dev boxes, one folder per deployment
+  devbox-us-1/     the current box: terraform/ nixos/ secrets/
+  shared/          nixos/ modules and VM test, scheduler/ bench/ bootstrap/
+  cli/             the `devbox` CLI, with its tests
+infra/devbox/      only nixos/flake.nix, a forwarder for the box's
+                   autoUpgrade (the old flake path); it goes in 0.6.2
 site/              the public site h7.adam.lol; site/tests/ tests api/
 api/               the site's Vercel functions (Vercel reads them only
                    from the project root's api/)
@@ -334,9 +338,9 @@ cancelled one fails it.
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
 | `docs/plugins/api/` (the reference pages), `devtools/docs/types/` (the bundle the guides' examples are checked against) | python |
 | `packaging/h7pkg/` | python, index, rust |
-| `infra/devboxes/cli/`, `tools/devbox/`, `packaging/h7up/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/scripts/dev*`, `infra/devbox/bench/` | python |
+| `infra/devboxes/cli/`, `tools/devbox/`, `packaging/h7up/`, `install.py`, `.github/scripts/`, `devtools/scripts/registry.py`, `devtools/dev/`, `devtools/scripts/dev*`, `infra/devboxes/shared/bench/` | python |
 | `AGENTS.md`, `.claude/CLAUDE.md`, `.github/CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
-| `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
+| `infra/devboxes/` (the rest), `infra/devbox/` | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
 | `devtools/qa/fixtures/` (shared cases: the plugin host's manifest tests, the Python ones) | python, rust |
 | `devtools/qa/parity/` (the 0.5 plugin behaviour ledger, a record) | none |

@@ -2,7 +2,7 @@
 
 For the owner. Contributors follow [ONBOARDING.md](ONBOARDING.md); the
 design is in [README.md](README.md) and the Terraform details in
-[terraform/README.md](terraform/README.md).
+[terraform/README.md](devbox-us-1/terraform/README.md).
 
 The commands are for PowerShell on the owner's Windows machine, from the
 root of an up-to-date `staging` checkout, with `gh` signed in as `hkfe`.
@@ -14,8 +14,8 @@ A contributor needs two things. Each lives in one place:
 | Access | Where | Applied by |
 | --- | --- | --- |
 | Reaching the box over Tailscale | the repository secret `DEVBOX_TAILSCALE_USERS`, a JSON list of Tailscale logins | a `devbox-deploy` run (it rewrites the tailnet policy) |
-| SSH as `admin` (sudo), the owner only | Terraform's `tailscale_admin_login` (`hkfe@github` by default, in `infra/devbox/terraform/variables.tf`); not in the secret | a `devbox-deploy` run |
-| Starting and stopping the VM | `infra/devbox/secrets/client.yaml`, sops-encrypted to each age public key that `infra/devbox/secrets/.sops.yaml` lists for it | merging the pull request (the CLI reads the file from the checkout) |
+| SSH as `admin` (sudo), the owner only | Terraform's `tailscale_admin_login` (`hkfe@github` by default, in `infra/devboxes/devbox-us-1/terraform/variables.tf`); not in the secret | a `devbox-deploy` run |
+| Starting and stopping the VM | `infra/devboxes/devbox-us-1/secrets/client.yaml`, sops-encrypted to each age public key that `infra/devboxes/devbox-us-1/secrets/.sops.yaml` lists for it | merging the pull request (the CLI reads the file from the checkout) |
 
 A GitHub secret cannot be read back, so keep the list of logins in a file
 on your machine, outside the repo:
@@ -102,7 +102,7 @@ gh pr create --repo hkfe/h7 --base staging --title "Devbox: give <handle> access
 gh pr merge <number> --repo hkfe/h7 --merge
 ```
 
-The merge pushes `infra/devbox/secrets/**` to `staging`, which starts
+The merge pushes `infra/devboxes/devbox-us-1/secrets/**` to `staging`, which starts
 `devbox-deploy`. Approve it (see "Approving deploys"). It rewrites the
 tailnet policy with the new list. If nothing changed in the repo (for
 example a Tailscale login only), start the deploy yourself:
@@ -112,7 +112,7 @@ gh workflow run devbox-deploy.yml --repo hkfe/h7 --ref staging
 ```
 
 **5. Send them the onboarding link** and tell them the deploy is done:
-`https://github.com/hkfe/h7/blob/staging/infra/devbox/ONBOARDING.md`.
+`https://github.com/hkfe/h7/blob/staging/infra/devboxes/ONBOARDING.md`.
 They run `devbox setup`; if a check fails, `devbox doctor` says which side
 is missing.
 
@@ -156,7 +156,7 @@ The merge starts another deploy with nothing to change; approve it or
 reject it.
 
 **3. If they were a `box.yaml` recipient,** also renew the Tailscale
-auth key ([terraform/README.md](terraform/README.md), "Renewing the
+auth key ([terraform/README.md](devbox-us-1/terraform/README.md), "Renewing the
 Tailscale key"): run the workflow with
 `replace=tailscale_tailnet_key.box`, approve it and merge the box-secrets
 PR it pushes.
@@ -170,9 +170,9 @@ the user > Remove user), and remove any repo access they have.
   make a new one in the Tailscale admin console (Settings > OAuth clients,
   scopes `policy_file` and `auth_keys`, tag `tag:devbox`), age-encrypt it
   into `%USERPROFILE%\.config\h7-devbox\tailscale-oauth.json.age` as before
-  ([terraform/README.md](terraform/README.md), "First apply"), then run the
+  ([terraform/README.md](devbox-us-1/terraform/README.md), "First apply"), then run the
   bootstrap with `-RotateTailscaleSecrets`
-  ([terraform/README.md](terraform/README.md), "2. Run the bootstrap,
+  ([terraform/README.md](devbox-us-1/terraform/README.md), "2. Run the bootstrap,
   once"). The bootstrap also sets `DEVBOX_TAILSCALE_USERS` and
   `DEVBOX_BUDGET_ALERT_EMAILS` again, so pass the current lists:
 
@@ -183,7 +183,7 @@ the user > Remove user), and remove any repo access they have.
 
   Then revoke the old OAuth client in the admin console.
 - **The box's auth key** (90 days at most; only needed to rejoin after an
-  OS rebuild): [terraform/README.md](terraform/README.md), "Renewing the
+  OS rebuild): [terraform/README.md](devbox-us-1/terraform/README.md), "Renewing the
   Tailscale key".
 
 ## Approving deploys
@@ -198,7 +198,7 @@ Before approving, check:
 
 - the run is on `staging` and was started by a merge you expect, or by
   you (`workflow_dispatch`), and the `replace` input is what you meant;
-- the PR's plan comment, if it touched `infra/devbox/terraform/`: the
+- the PR's plan comment, if it touched `infra/devboxes/devbox-us-1/terraform/`: the
   read-only plan posted on the PR shows what the change does.
 
 After it runs, its summary has the plan it applied and the public
@@ -225,7 +225,7 @@ gh api -X POST repos/hkfe/h7/actions/runs/<run id>/pending_deployments -F "envir
   analysis, and Cost Management > Budgets for the budget. The
   `devbox dashboard` shows whether the VM is up and what it runs.
 - The budget is Terraform's `budget_amount` (250 EUR a month by default,
-  in `infra/devbox/terraform/variables.tf`). It emails
+  in `infra/devboxes/devbox-us-1/terraform/variables.tf`). It emails
   `DEVBOX_BUDGET_ALERT_EMAILS` at 80% of actual and 100% of forecast
   spend. A budget only alerts: it never stops the VM.
 - To change it, edit `default = 250` under `variable "budget_amount"` in
@@ -252,7 +252,7 @@ On the box:
 ```sh
 # Apply the config from the repo's default branch now (the hourly update
 # only stages it for the next boot).
-sudo nixos-rebuild switch --flake 'github:hkfe/h7?dir=infra/devbox/nixos#devbox'
+sudo nixos-rebuild switch --flake 'github:hkfe/h7?dir=infra/devboxes/devbox-us-1/nixos#devbox'
 
 # Restart the scheduler.
 sudo systemctl restart devbox-scheduler
@@ -308,3 +308,19 @@ box, which is a Terraform change.
   are sops files; CI can encrypt them but never decrypt them.
 - Age public keys are fine to commit. Private keys (`keys.txt`) never
   leave their owner's machine.
+
+## The move to infra/devboxes (0.6.1)
+
+The box's flake moved from `infra/devbox/nixos` to
+`infra/devboxes/devbox-us-1/nixos`. A box last switched before the move
+has `system.autoUpgrade` fetching
+`github:hkfe/h7?dir=infra/devbox/nixos#devbox` from staging. That folder
+keeps a forwarder (`flake.nix` with the same inputs and `flake.lock`) that
+evaluates the new flake, so the next hourly upgrade builds the same system,
+whose `configuration.nix` points autoUpgrade at the new folder. The
+`devbox` workflow checks that the forwarder gives the same system as the
+new flake. Nothing on the box needs doing.
+
+`infra/devbox/` is deleted in 0.6.2. Before that, check that the box has
+switched: on the box, `systemctl cat nixos-upgrade.service` names
+`dir=infra/devboxes/devbox-us-1/nixos`.

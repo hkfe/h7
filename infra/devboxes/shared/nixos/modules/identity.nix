@@ -16,7 +16,7 @@
 # instance metadata service (root only; builder is blocked from it). The
 # owner makes the key before the first boot, encrypts box.yaml to it, and
 # Terraform passes the private key as the VM's user data; see
-# ../../secrets/.sops.yaml. With no user data the box keeps the key it
+# infra/devboxes/devbox-us-1/secrets/.sops.yaml. With no user data the box keeps the key it
 # already has, or makes one, and prints its sops recipient to the serial
 # console (`az vm boot-diagnostics get-boot-log`), so box.yaml can be
 # re-encrypted to it.

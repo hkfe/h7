@@ -125,7 +125,7 @@ forwards here until 0.6.2; run the setup again to point it at the new place.
    `~/.local/bin/devbox` on macOS and Linux;
 3. checks python, git, ssh, sops, Tailscale (logged in, and `h7-devbox`
    visible), your age key, and that sops can decrypt
-   `infra/devbox/secrets/client.yaml`. It shows only whether that worked,
+   `infra/devboxes/devbox-us-1/secrets/client.yaml`. It shows only whether that worked,
    never the values. Each failed check prints its fix;
 4. starts the box if it is off (about 2 minutes) and accepts its
    Tailscale SSH host key once;
@@ -308,7 +308,7 @@ Run `devbox doctor` first. Every line it can print as `[FAIL]`:
 | `no age key at <path>` | Make a key (step 1b), or move yours to that path, or set `SOPS_AGE_KEY_FILE` to where it is. On macOS, sops looks in `~/Library/Application Support/sops/age/`, not `~/.config`. |
 | `client.yaml is not encrypted to your age key` | The owner has not added your public key yet, or you have not pulled since: `git pull`. If it still fails, your `keys.txt` holds a different key than the one you sent: compare `age-keygen -y <keys.txt>` with what you sent. |
 | `sops -d failed (exit N): ...` | Read the message. Usually a damaged key file or a sops older than 3.13. |
-| `infra/devbox/secrets/client.yaml is missing` | Run from an up-to-date checkout of `hkfe/h7` on `staging`: `git switch staging; git pull`. |
+| `infra/devboxes/devbox-us-1/secrets/client.yaml is missing` | Run from an up-to-date checkout of `hkfe/h7` on `staging`: `git switch staging; git pull`. |
 | `config.json is not valid JSON` or `lacks ...` | `devbox setup` fills it in; `devbox setup --force` rewrites it. |
 | `h7-devbox is not in known_hosts yet` | `devbox setup` accepts the key once. Or run `ssh builder@h7-devbox`, answer `yes`, then `exit`. |
 
@@ -337,7 +337,7 @@ And from `devbox setup`, `devbox run` and the other commands:
 ## Changing the box
 
 Infrastructure changes go through pull requests. Terraform lives in
-`infra/devbox/terraform/` and the NixOS config in `infra/devbox/nixos/`.
+`infra/devboxes/devbox-us-1/terraform/` and the NixOS config in `infra/devboxes/devbox-us-1/nixos/`.
 After merge, the `devbox-deploy` workflow applies them as the `devbox-us-1`
 GitHub deployment, which the owner approves. Never run `terraform apply`
 locally; see the README's emergency section for the one exception.

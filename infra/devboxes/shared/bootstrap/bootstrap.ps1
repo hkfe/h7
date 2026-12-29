@@ -17,7 +17,7 @@
      delete, a CanNotDelete lock) and the container tfstate. The backend
      reads it with Entra ID (use_azuread_auth).
   3. The devbox resource group h7-devbox, empty. Terraform adopts it on the
-     first full apply (the import block in ../terraform/main.tf).
+     first full apply (the import block in ../../devbox-us-1/terraform/main.tf).
   4. Two Entra app registrations with service principals and federated
      credentials for GitHub's OIDC tokens, so no client secret exists:
        h7-devbox-github-deploy  subject repo:<repo>:environment:devbox-us-1
@@ -32,7 +32,7 @@
        plan:   Storage Blob Data Reader on the state container. Nothing
                else: the PR plan runs with -refresh=false -lock=false.
        you:    Storage Blob Data Contributor on the state container, for the
-               emergency local fallback in ../terraform/README.md.
+               emergency local fallback in ../../devbox-us-1/terraform/README.md.
   6. The GitHub environment devbox-us-1: you are the required reviewer and
      only the staging branch may deploy to it.
   7. GitHub repository variables (not secrets): the Azure IDs, the state
@@ -529,4 +529,4 @@ if (-not $RotateTailscaleSecrets -and ($have -contains 'TAILSCALE_OAUTH_CLIENT_I
 # ---------------------------------------------------------------------------
 Write-Host ''
 Write-Host 'Bootstrap done. Next: Actions > devbox-deploy > Run workflow, branch staging, phase 1.' -ForegroundColor Green
-Write-Host "Then approve the $Environment deployment (infra/devbox/terraform/README.md, 'First apply')."
+Write-Host "Then approve the $Environment deployment (infra/devboxes/devbox-us-1/terraform/README.md, 'First apply')."

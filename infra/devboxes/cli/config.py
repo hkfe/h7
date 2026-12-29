@@ -1,5 +1,5 @@
 """Settings: environment first, then ~/.config/h7-devbox/config.json, then
-(for the start/stop credentials only) `sops -d infra/devbox/secrets/client.yaml`.
+(for the start/stop credentials only) `sops -d infra/devboxes/devbox-us-1/secrets/client.yaml`.
 
 Each key `name` has the environment variable `DEVBOX_NAME`. `DEVBOX_CONFIG`
 points at another config file.
@@ -12,7 +12,7 @@ from . import DevboxError
 
 KEYS = ("subscription_id", "resource_group", "vm_name", "tailscale_host")
 CREDENTIALS = ("tenant_id", "client_id", "client_secret")
-SECRETS_FILE = ("infra", "devbox", "secrets", "client.yaml")
+SECRETS_FILE = ("infra", "devboxes", "devbox-us-1", "secrets", "client.yaml")
 # What `devbox setup` writes: the owner's devbox. None of it is secret.
 DEFAULTS = {
     "subscription_id": "e2b6c47f-d732-4765-9a4d-a67a8df613c9",

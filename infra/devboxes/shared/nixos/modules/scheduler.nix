@@ -1,4 +1,4 @@
-# The build scheduler (infra/devbox/scheduler) as a systemd service
+# The build scheduler (infra/devboxes/shared/scheduler) as a systemd service
 # running as `builder`, with its config at /etc/devbox/scheduler.json and
 # its socket at /run/devbox/scheduler.sock. `devbox-job` is on PATH for
 # clients that ssh in as `builder`.

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compare the devbox build backends: stock cargo against justrust.
 
-    python infra/devbox/bench/bench.py [--backend cargo|justrust ...]
+    python infra/devboxes/shared/bench/bench.py [--backend cargo|justrust ...]
                                        [--scenario KEY ...] [--log FILE]
 
-Run it on a machine set up for `devbox` (see infra/devbox/README.md), from
+Run it on a machine set up for `devbox` (see infra/devboxes/README.md), from
 any directory and in any shell. Each scenario goes through `devbox run
 --backend <backend>` from this checkout, so it measures what agents see:
 shipping the code, the queue and the build on the box. It prints a table of
@@ -43,8 +43,8 @@ import time
 import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent.parent.parent
-TOOLS = ROOT / "tools"
+ROOT = Path(__file__).resolve().parents[4]
+CLI = ROOT / "infra" / "devboxes" / "cli"
 
 BACKENDS = ("cargo", "justrust")
 SPEEDUP_BAR = 1.5
@@ -140,13 +140,12 @@ def parse_job_ids(output):
 
 
 def devbox_argv(backend, command):
-    return [sys.executable, "-m", "devbox", "run", "--backend", backend, "--", *command]
+    return [sys.executable, str(CLI), "run", "--backend", backend, "--", *command]
 
 
 def run_devbox(argv, log):
     """Run `devbox run` from the repo root, its output into `log`."""
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(TOOLS) + os.pathsep + env.get("PYTHONPATH", "")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
         argv, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL,

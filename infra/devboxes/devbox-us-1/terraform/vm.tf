@@ -34,7 +34,7 @@ resource "azurerm_linux_virtual_machine" "box" {
   custom_data                     = base64encode(local.cloud_init)
   # The NixOS side reads the host key from the instance metadata service's
   # userData on every boot and keeps it on the data disk
-  # (infra/devbox/nixos/modules/identity.nix). custom_data only reaches
+  # (infra/devboxes/shared/nixos/modules/identity.nix). custom_data only reaches
   # Ubuntu, so without this the box would make a new key that box.yaml is
   # not encrypted to.
   user_data = base64encode(tls_private_key.host.private_key_openssh)
@@ -79,7 +79,7 @@ resource "azurerm_linux_virtual_machine" "box" {
 # Repo mirror, slot checkouts and targets, sccache. Survives OS rebuilds.
 # Attached at LUN 1. On NVMe sizes it is namespace 3 (LUN + 2); the NixOS
 # config links it to /dev/disk/by-lun/1, formats it and mounts it at
-# /srv/devbox (infra/devbox/nixos/modules/storage.nix). Raising
+# /srv/devbox (infra/devboxes/shared/nixos/modules/storage.nix). Raising
 # data_disk_size_gb grows the disk in place; NixOS grows the ext4 file
 # system to match at the next boot (autoResize in storage.nix).
 #

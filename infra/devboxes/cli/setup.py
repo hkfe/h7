@@ -22,7 +22,7 @@ MIN_SOPS = (3, 13)
 TAILNET = "hkfe.github"
 CHECK_FAILED = 1
 TEST_COMMAND = ["cargo", "--version"]
-DOCS = "infra/devbox/ONBOARDING.md"
+DOCS = "infra/devboxes/ONBOARDING.md"
 
 
 def run_tool(argv, keep_stdout=True, timeout=60):

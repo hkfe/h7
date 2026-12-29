@@ -1,5 +1,5 @@
 # NixOS VM test for the devbox: `nix flake check` (or
-# `nix build .#checks.x86_64-linux.vm-test`) in infra/devbox/nixos.
+# `nix build .#checks.x86_64-linux.vm-test`) in infra/devboxes/devbox-us-1/nixos.
 #
 # It runs the same modules as the real box under QEMU, without the Azure
 # guest settings and without Tailscale (the test VM has no network), and

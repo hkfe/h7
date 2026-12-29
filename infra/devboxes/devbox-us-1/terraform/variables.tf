@@ -81,7 +81,7 @@ variable "nixos_channel" {
 variable "nixos_flake" {
   description = "Flake the box switches to on first boot."
   type        = string
-  default     = "github:hkfe/h7?dir=infra/devbox/nixos#devbox"
+  default     = "github:hkfe/h7?dir=infra/devboxes/devbox-us-1/nixos#devbox"
 }
 
 variable "tailscale_tailnet" {
