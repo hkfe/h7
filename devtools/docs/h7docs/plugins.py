@@ -1,10 +1,10 @@
 """The plugin directory, h7.adam.lol/docs/plugins/directory: a short list of
 the plugins in `plugins/` (H7 0.5's library), each linking to its page in
 the library at h7.adam.lol/plugins (devtools/docs/library.py, built from
-`plugins/index.json`), which shows its services, versions and screenshots.
+`plugins/marketplace.json`), which shows its services, versions and screenshots.
 
 The docs keep no page per plugin: the 0.4 directory built them from the
-frozen v1 index (`plugin-registry/index.json`), which still lists plugins
+v1 index (`plugin-registry/index.json`, deleted in 0.6.1), which listed plugins
 that 0.5 removed, with 0.4 versions and permissions. The library is linked
 by its full URL, because the site build leaves it out on a machine without
 Python 3.11 (devtools/scripts/site-build.sh) and the link check would then fail.

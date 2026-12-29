@@ -9,7 +9,7 @@
 //! the host's (`h7_plugins_host::packages::tarball`), byte for byte 0.5's,
 //! so a plugin that did not change packs to the build already published.
 //!
-//! `publish --dry-run` writes the build and the unsigned `index.json`
+//! `publish --dry-run` writes the build and the unsigned `marketplace.json`
 //! entry CI makes for it (`devtools/plugins/sign_plugin.py` signs after the publish
 //! gates). Opening the publish pull request (0.5's `--repo`) is not in
 //! H7 0.6.
@@ -340,7 +340,7 @@ fn entries(dir: &Path) -> Result<Vec<(String, Kind)>, PluginCmdError> {
     Ok(out)
 }
 
-/// The `index.json` CI makes for `packed` alone (spec 14.1, format 3),
+/// The `marketplace.json` CI makes for `packed` alone (spec 14.1, format 3),
 /// unsigned: `key` and `signature` stay empty until CI signs the build.
 pub fn index_entry(packed: &Packed) -> serde_json::Value {
     let m = &packed.manifest;
@@ -370,14 +370,14 @@ pub fn index_entry(packed: &Packed) -> serde_json::Value {
     })
 }
 
-/// A dry run: `out/index.json` and `out/builds/<sha256>.tar.gz`, as the
+/// A dry run: `out/marketplace.json` and `out/builds/<sha256>.tar.gz`, as the
 /// index and its builds lie on h7.adam.lol.
 pub(super) fn dry_run(packed: &Packed, out: &Path) -> Result<(), PluginCmdError> {
     let mut index =
         serde_json::to_string_pretty(&index_entry(packed)).unwrap_or_else(|_| "{}".to_string());
     index.push('\n');
     write_file(&out.join("builds").join(packed.file_name()), &packed.build)?;
-    write_file(&out.join("index.json"), index.as_bytes())
+    write_file(&out.join(index::FILE), index.as_bytes())
 }
 
 pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), PluginCmdError> {

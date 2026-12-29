@@ -24,7 +24,6 @@ on:
       - "clients/tui/test/snapshots/view_gallery.txt"
       - "devtools/docs/types/**"
       - "devtools/plugins/plugin-toolchain.toml"
-      - "plugin-registry/index.json"
       - "plugins/**"
       - "devtools/registry/build_index.py"
   push:
@@ -42,7 +41,6 @@ on:
       - "clients/tui/test/snapshots/view_gallery.txt"
       - "devtools/docs/types/**"
       - "devtools/plugins/plugin-toolchain.toml"
-      - "plugin-registry/index.json"
       - "plugins/**"
       - "devtools/registry/build_index.py"
   workflow_dispatch:

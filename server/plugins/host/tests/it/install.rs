@@ -142,6 +142,26 @@ async fn install_fetches_verifies_asks_once_and_installs_dependencies_first() {
 }
 
 #[tokio::test]
+async fn a_registry_with_only_the_old_index_name_still_installs() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = git_and_manager(reg.path());
+    for (new, old) in [
+        ("marketplace.json", "index.json"),
+        ("marketplace.json.sig", "index.json.sig"),
+    ] {
+        std::fs::rename(reg.path().join(new), reg.path().join(old)).unwrap();
+    }
+    let inst = installer(reg.path(), home.path(), keys);
+    let done = inst
+        .install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    assert_eq!(done, [("git".to_string(), Version::new(1, 0, 0))]);
+    assert!(home.path().join("plugins/git/plugin.toml").is_file());
+}
+
+#[tokio::test]
 async fn a_declined_install_writes_nothing() {
     let reg = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
