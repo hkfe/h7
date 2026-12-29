@@ -136,8 +136,21 @@ pub const BUILTIN: &[ErrorSpec] = &[
         code: Code::new("h7/isolation_unavailable"),
         title: "This isolation level is not built yet",
         next: "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)",
-        doc: "0.6.0 enforces I0 and I1; I2 falls back to I1; I3 and I4 are refused rather than \
-              run weaker.",
+        doc: "0.6.0 enforces I0 and I1. I3 and I4 are refused with this code rather than run \
+              weaker. I2 is not refused: it runs as I1 until worktrees ship, and says so with \
+              h7/isolation_fell_back.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/isolation_fell_back"),
+        title: "I2 runs as I1 until worktrees ship",
+        next: "nothing to do to go on; ask for I1, or set isolation.swarm_workers = \"I1\", to \
+               stop this notice",
+        doc: "A notice, not a refusal. A thread that asks for I2 (its own worktree), as swarm \
+              workers do by default (isolation.swarm_workers = \"I2\"), runs as I1 in 0.6.0: \
+              its granted tools inside the workspace folder it shares with other threads, with \
+              no worktree of its own. It is told once in its conversation (and its parent's, \
+              for a child), as a node notice, and in server.log; every Warden audit entry for \
+              its grant shows \"I2 as I1\".",
     },
     ErrorSpec {
         code: Code::new("h7/plugin_error"),

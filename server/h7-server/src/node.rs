@@ -211,6 +211,7 @@ impl AuditSink for TraceAudit {
                 grant = ?e.grant,
                 issuer = e.issuer.as_deref(),
                 taint = e.taint.bits(),
+                isolation = %e.isolation_label(),
                 "admitted"
             ),
         }
