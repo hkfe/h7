@@ -39,7 +39,7 @@ svg .mono { font-family: Consolas, monospace; }
 <body>
 <h1>H7 0.6 Core Architecture</h1>
 <div class="byline">Onboarding overview · branch <code>core-0.6</code> · 25 December 2026</div>
-<div class="abstract"><b>Summary.</b> H7 0.6 rebuilds the server core. Everything inside the server is an actor with an address. Actors talk only by sending envelopes through bounded mailboxes. Each thread has its own append-only log, and that log is the single source of truth; everything clients see is rebuilt from it. Clients start empty, subscribe to the parts they want, and hold a read-only copy. This page is the short version of the <a href="../superpowers/specs/2026-12-25-h7-core-0.6-design.md">design spec</a> and the <a href="../superpowers/specs/2026-12-25-h7-core-0.6-spike-report.md">spike report</a>; where they disagree with it, they win.</div>
+<div class="abstract"><b>Summary.</b> H7 0.6 rebuilds the server core. Everything inside the server is an actor with an address. Actors talk only by sending envelopes through bounded mailboxes. Each thread has its own append-only log, and that log is the single source of truth; everything clients see is rebuilt from it. Clients start empty, subscribe to the parts they want, and hold a read-only copy. This page is the short version of the <a href="../archive/0.6/2026-12-25-h7-core-0.6-design.md">design spec</a> and the <a href="../archive/0.6/2026-12-25-h7-core-0.6-spike-report.md">spike report</a>; where they disagree with it, they win.</div>
 
 <div class="toc">
 <a href="#s1">1. Where we are today</a><br><a href="#s2">2. Layers</a><br><a href="#s3">3. Crates</a><br><a href="#s4">4. Addresses</a><br><a href="#s5">5. ProtoWire</a><br><a href="#s6">6. Sending a message</a><br><a href="#s7">7. The log</a><br><a href="#s8">8. Threads and tiers</a><br>
@@ -151,12 +151,12 @@ svg .mono { font-family: Consolas, monospace; }
 
 <h2 id="s16">16. Further reading</h2>
 <table><tbody>
-<tr><td>Full design</td><td><a href="../superpowers/specs/2026-12-25-h7-core-0.6-design.md">design spec</a></td></tr>
-<tr><td>Long form, all parked designs</td><td><a href="../superpowers/specs/2026-12-25-h7-core-0.6-paper.html">design paper</a></td></tr>
-<tr><td>Measurements and decisions</td><td><a href="../superpowers/specs/2026-12-25-h7-core-0.6-spike-report.md">spike report</a></td></tr>
+<tr><td>Full design</td><td><a href="../archive/0.6/2026-12-25-h7-core-0.6-design.md">design spec</a></td></tr>
+<tr><td>Long form, all parked designs</td><td><a href="../archive/0.6/2026-12-25-h7-core-0.6-paper.html">design paper</a></td></tr>
+<tr><td>Measurements and decisions</td><td><a href="../archive/0.6/2026-12-25-h7-core-0.6-spike-report.md">spike report</a></td></tr>
 <tr><td>How other agents keep clients in step</td><td><a href="parity-research.html">client parity research</a></td></tr>
-<tr><td>Plan order</td><td><a href="../superpowers/plans/2026-12-25-h7-core-0.6-roadmap.md">roadmap</a></td></tr>
-<tr><td>Each plan</td><td><code>docs/superpowers/plans/2026-12-25-h7-core-0.6-plan-*.md</code></td></tr>
+<tr><td>Plan order</td><td><a href="../archive/0.6/2026-12-25-h7-core-0.6-roadmap.md">roadmap</a></td></tr>
+<tr><td>Each plan</td><td><code>docs/archive/0.6/2026-12-25-h7-core-0.6-plan-*.md</code></td></tr>
 </tbody></table>
 </body>
 </html>

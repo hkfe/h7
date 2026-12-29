@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 /// The differences between the 0.5 and 0.6 Claude parsers that the plan
 /// asks for. Each entry: the name the harness counts it under, and where
-/// the plan says so (`docs/superpowers/plans/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`).
+/// the plan says so (`docs/archive/0.6/2026-12-25-h7-core-0.6-plan-6a-backend-parsers.md`).
 pub const KNOWN_DIVERGENCES: &[(&str, &str)] = &[
     (
         "turn_started",
