@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github" / "workflows" / "dispatch-bot.yml"
 SCRIPT = ROOT / ".github" / "scripts" / "dispatch_bot.py"
 MANIFEST = ROOT / ".github" / "dispatch-app.json"

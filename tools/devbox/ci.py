@@ -286,6 +286,7 @@ JOBS = [
         Step("The plugin handler on the oldest Python, without tomllib",
              'python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v'),
         Step("tools", "python -m unittest discover -s tools -v"),
+        Step("The CI scripts' tests (.github/scripts/tests)", "python -m unittest discover -s .github/scripts/tests -v"),
         Step("apigen (the generator over apis/; Python 3.11+)",
              "python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v"),
         Step("devtools (the snapshot comment's checks)",

@@ -11,7 +11,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github" / "scripts" / "apis_bundle.py"
 
 spec = importlib.util.spec_from_file_location("apis_bundle", SCRIPT)

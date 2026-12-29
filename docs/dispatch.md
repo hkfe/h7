@@ -286,7 +286,7 @@ read `DISPATCH_APP_PRIVATE_KEY`, a long-lived key. The dispatch agent is
 told never to change anything under `.github/`, and reviewers should
 treat a dispatch pull request that touches `.github/` as hostile. To keep
 the key out of reach even then, store the App's secrets in an environment
-rather than as repository secrets (see Setup, step 4). `tools/test_dispatch_bot.py` tests it against a fake
+rather than as repository secrets (see Setup, step 4). `.github/scripts/tests/test_dispatch_bot.py` tests it against a fake
 `gh` (`python -m unittest discover -s tools`).
 
 Why not `pull_request_target` or `workflow_run`: GitHub runs those only

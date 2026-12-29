@@ -442,7 +442,7 @@ jobs:
           fi
           python .github/scripts/nightly_issue.py --repo "$REPO" --branch "$BRANCH" \
             --default-branch "$default_branch" --run-url "$RUN" "${results[@]}"
-      # The fake gh of tools/test_nightly_issue.py passes the same check.
+      # The fake gh of .github/scripts/tests/test_nightly_issue.py passes the same check.
       - name: gh still takes what nightly_issue.py passes
         if: ${{ !cancelled() }}
         env:

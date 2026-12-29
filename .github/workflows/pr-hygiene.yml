@@ -1,7 +1,7 @@
 name: PR hygiene
 
 # Labels every pull request from its title and changed paths
-# (scripts/pr-label.sh), warns on agent pull requests that miss the
+# (.github/scripts/pr-label.sh), warns on agent pull requests that miss the
 # h7-agent co-author line (.github/scripts/coauthor_check.py), and warns
 # on titles that do not follow docs/contributing/pr-titles.md. Labels skip
 # PRs from forks (their token cannot write labels); the co-author check
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Label
         if: github.event.pull_request.head.repo.full_name == github.repository
-        run: scripts/pr-label.sh "$PR"
+        run: .github/scripts/pr-label.sh "$PR"
       # The warnings run even when labelling failed.
       - name: Co-author
         if: ${{ !cancelled() }}

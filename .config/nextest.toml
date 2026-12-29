@@ -21,7 +21,7 @@
 # time is in the timing summary, and it keeps running. A hung test runs
 # until the job's timeout-minutes cancels the job: look for the test's SLOW
 # lines in the log. No profile or override sets terminate-after
-# (tools/test_nextest_config.py checks it).
+# (.github/scripts/tests/test_nextest_config.py checks it).
 
 [profile.default]
 

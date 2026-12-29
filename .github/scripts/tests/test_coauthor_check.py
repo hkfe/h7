@@ -16,7 +16,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github" / "scripts" / "coauthor_check.py"
 
 spec = importlib.util.spec_from_file_location("coauthor_check", SCRIPT)

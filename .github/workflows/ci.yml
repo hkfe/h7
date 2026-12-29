@@ -751,6 +751,8 @@ jobs:
           modules=("${modules[@]#tools/}")
           (cd tools && python -m unittest -v "${modules[@]%.py}")
           python -m unittest discover -s tools/h7pkg -t tools -v
+      - name: The CI scripts' tests (.github/scripts/tests)
+        run: python -m unittest discover -s .github/scripts/tests -v
       - name: apigen (the generator over apis/; Python 3.11+)
         run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
       - name: devtools (the snapshot comment's checks)

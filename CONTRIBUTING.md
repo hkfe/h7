@@ -90,7 +90,7 @@ plugin-registry/ the frozen v1 indexes (index.json, index.v2.json) for 0.4 clien
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
 install.py       builds and installs H7 from a clone (tools/h7up)
-scripts/         build, registry.py, pr-label.sh
+scripts/         build, registry.py
 docs/            design specs, plans and the README's images
 ```
 
@@ -296,7 +296,7 @@ cancelled one fails it.
 | `devtools/test-rules/` (the testing rules check) | python (its unittests); the `lint` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
-| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
+| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`.github/scripts/tests/test_apis_bundle.py` reads them) | python too |
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
 | `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, `components.json` and the two clients' `components.ts`, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
@@ -317,7 +317,7 @@ cancelled one fails it.
 | `ci.yml` or CI's own scripts | every test job |
 | `tests/e2e-06/` (the release layer's end-to-end scenarios) | none here: they run on release pull requests |
 | `bench/` (the bench baselines) | none here: the nightly benches compare against them |
-| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
+| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`.github/scripts/tests/test_changes.py` checks) |
 
 Zones. Rust tests run only for the crates a change touches and every
 crate that depends on them (`.github/scripts/affected.py`). Docs run
@@ -425,7 +425,7 @@ Reports:
   (`area:tui`, `area:server`, `area:plugins`, `area:protocol`,
   `area:core`, `area:ci`, ...), and `ui-preview` when it changes what the
   TUI shows, with an image of it in the description.
-  `scripts/pr-label.sh <number>` adds them from the title and the changed
+  `.github/scripts/pr-label.sh <number>` adds them from the title and the changed
   paths; the `PR hygiene` workflow runs it on pull requests into
   `staging` and `master`.
 - Merge with **Create a merge commit** (`gh pr merge --merge`): the

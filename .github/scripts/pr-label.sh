@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Labels a pull request from its title and changed paths.
 #
-#   scripts/pr-label.sh [--labels-only] <pr-number>
+#   .github/scripts/pr-label.sh [--labels-only] <pr-number>
 #
 # Labels are only ever added. The type label (type:*) is added only when the
 # PR has none, so a type set by hand stays. `--labels-only` is accepted for
