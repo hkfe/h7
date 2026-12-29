@@ -247,24 +247,24 @@ class RustTest(Base):
 
     def test_r11_a_presence_provider_is_wired_only_in_h7_server(self):
         crates = dict(BASE)
-        crates["server/h7-discord"] = crate("h7-discord")
+        crates["server/discord"] = crate("h7-discord")
         crates["server/h7-server"] = crate(
-            "h7-server", 'h7-core = { path = "../h7-core" }\nh7-discord = { path = "../h7-discord" }\n'
+            "h7-server", 'h7-core = { path = "../h7-core" }\nh7-discord = { path = "../discord" }\n'
         )
         crates["server/h7-lua"] = crate("h7-lua", 'h7-core = { path = "../h7-core" }\n')
         self.assertEqual(self.tree(crates=crates).rust(), [])
-        crates["server/h7-lua"] = crate("h7-lua", 'h7-discord = { path = "../h7-discord", optional = true }\n')
+        crates["server/h7-lua"] = crate("h7-lua", 'h7-discord = { path = "../discord", optional = true }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R11")
 
     def test_r11_the_activity_service_may_wire_the_presence_provider(self):
         crates = dict(BASE)
-        crates["server/h7-discord"] = crate("h7-discord")
+        crates["server/discord"] = crate("h7-discord")
         crates["server/services/impl/activity"] = crate(
-            "h7-svc-activity", 'h7-discord = { path = "../../../h7-discord" }\n'
+            "h7-svc-activity", 'h7-discord = { path = "../../../discord" }\n'
         )
         self.assertEqual(self.tree(crates=crates).rust(), [])
         crates["server/services/impl/notify"] = crate(
-            "h7-svc-notify", 'h7-discord = { path = "../../../h7-discord" }\n'
+            "h7-svc-notify", 'h7-discord = { path = "../../../discord" }\n'
         )
         self.assertRule(self.tree(crates=crates).rust(), "R11")
 
