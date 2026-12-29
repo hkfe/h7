@@ -1,10 +1,9 @@
 //! What the H7 lints know of the plugin API: the members that need a
 //! scope, the theme tokens and the colour props.
 //!
-//! A hand-written stand-in for the registry generated from `apis/` (plan
-//! tasks M0.7 and M1.3): the scopes come from the `Scope <name>.` doc lines
-//! of each `.d.luau`, the tokens from `apis/theme/Theme.d.luau`. Keep it in
-//! step with those files until the generated one replaces it.
+//! Hand-written: the scopes come from the `@scope` tags of the frozen v1
+//! API (`devtools/docs/types/h7.d.luau`, which joins the `apis/` files
+//! 0.6.1 removed), the tokens from its Theme. Keep it in step with them.
 
 /// Members of a service handle that need a scope: `(service, member,
 /// scope)`. A scope that is a parameter of the service (Fs `write`) means
@@ -175,45 +174,35 @@ mod tests {
     }
 
     /// `(type, member, scope)` for every unconditional `@scope` tag in
-    /// `apis/*/*.d.luau`.
+    /// the frozen v1 API bundle (`devtools/docs/types/h7.d.luau`, the
+    /// `apis/*/*.d.luau` files joined before 0.6.1 removed them).
     #[allow(clippy::unwrap_used)]
     fn tagged() -> Vec<(String, String, String)> {
-        let apis = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apis");
+        let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../devtools/docs/types/h7.d.luau");
+        let text = std::fs::read_to_string(&bundle).unwrap();
         let mut found = Vec::new();
-        for dir in std::fs::read_dir(&apis).unwrap() {
-            let dir = dir.unwrap().path();
-            let Ok(files) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for file in files {
-                let file = file.unwrap().path();
-                if !file.to_string_lossy().ends_with(".d.luau") {
-                    continue;
+        let (mut owner, mut scopes) = (None::<String>, Vec::<String>::new());
+        for line in text.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("declare extern type ") {
+                owner = rest.strip_suffix(" with").map(str::to_string);
+            } else if line == "end" {
+                owner = None;
+            } else if let Some(tag) = line.strip_prefix("--- @scope ") {
+                if !tag.contains(" if ") {
+                    scopes.push(tag.trim().to_string());
                 }
-                let text = std::fs::read_to_string(&file).unwrap();
-                let (mut owner, mut scopes) = (None::<String>, Vec::<String>::new());
-                for line in text.lines().map(str::trim) {
-                    if let Some(rest) = line.strip_prefix("declare extern type ") {
-                        owner = rest.strip_suffix(" with").map(str::to_string);
-                    } else if line == "end" {
-                        owner = None;
-                    } else if let Some(tag) = line.strip_prefix("--- @scope ") {
-                        if !tag.contains(" if ") {
-                            scopes.push(tag.trim().to_string());
-                        }
-                    } else if !line.starts_with("---") {
-                        let name = line.strip_prefix("function ").unwrap_or(line);
-                        let end = name.find(['(', ':', ' ']).unwrap_or(name.len());
-                        if let Some(owner) = &owner
-                            && end > 0
-                        {
-                            for scope in scopes.drain(..) {
-                                found.push((owner.clone(), name[..end].to_string(), scope));
-                            }
-                        }
-                        scopes.clear();
+            } else if !line.starts_with("---") {
+                let name = line.strip_prefix("function ").unwrap_or(line);
+                let end = name.find(['(', ':', ' ']).unwrap_or(name.len());
+                if let Some(owner) = &owner
+                    && end > 0
+                {
+                    for scope in scopes.drain(..) {
+                        found.push((owner.clone(), name[..end].to_string(), scope));
                     }
                 }
+                scopes.clear();
             }
         }
         found
@@ -231,7 +220,7 @@ mod tests {
         };
         assert!(
             has("Chat", "Changed", "read"),
-            "the apis/ reader finds no tags"
+            "the bundle reader finds no tags"
         );
         for (svc, member, scope) in MEMBERS {
             assert!(
