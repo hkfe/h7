@@ -1,4 +1,4 @@
-// The page's link to an H7 0.6 server, through the Rust core
+// The page's link to h7-server, through the Rust core
 // (src-tauri/src/wire/): a page cannot open a pipe, so each connection is
 // the core's relay of whole envelopes (`wire_open`, `wire_send`,
 // `wire_close`). The core keeps the app's client key: the signer here asks
@@ -9,12 +9,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core"
 import { Address, AsyncQueue, type Conn, type DialFn, decodeEnvelope, encodeEnvelope, type Envelope, H7Client, H7Error, refusalText, type Signer } from "@h7/client"
 
-import { CLIENT_VERSION } from "./client"
+import { CLIENT_VERSION } from "./version"
+import { openError } from "./errors"
 import type { ServerLink } from "./link"
 import { appAddressOf, servicePorts } from "./sdk/ports"
 import { logDecoders } from "./sdk/decode"
 import { SdkServer } from "./sdk/server"
-import { openError } from "./tauri"
 
 /** What `wire_open` tells of a link. */
 export interface WireOpened {
@@ -43,7 +43,7 @@ export interface Core {
 }
 
 export const tauriCore: Core = {
-  // Refused as the 0.5 link's open is: an OpenError of the core's kind.
+  // Refused, it is an OpenError of the core's kind.
   open: (start, on) =>
     invoke<WireOpened>("wire_open", { start, onMessage: new Channel<FromCore>(on) }).catch((error: unknown) => {
       throw openError(error)

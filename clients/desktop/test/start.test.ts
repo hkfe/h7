@@ -3,12 +3,12 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { OpenError } from "../src/connection/client"
+import { OpenError } from "../src/connection/errors"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 const native: Native = noNative
@@ -103,9 +103,9 @@ test("trying again keeps the thread in sight until the server is back, then open
   expect(again.place).toEqual({ at: "block", key: "user:1", offset: 4 })
 })
 
-test("a protocol mismatch reads as the server's words", async () => {
+test("a connection that fails reads as the core's words", async () => {
   const mock = new MockServer({ redials: 1 })
-  mock.down = new OpenError("protocol_mismatch", "another version of h7-server answers")
+  mock.down = new OpenError("failed", "another version of h7-server answers")
   const s = on(mock)
   await s.begin()
   expect(s.failed).toContain("another version")
@@ -150,7 +150,7 @@ test("why a try failed is forgotten once the link is back by itself, so a later 
   // A try that ends after that has nothing to say either.
   await s.begin()
   expect(s.failed).toBeUndefined()
-  mock.down = new OpenError("protocol_mismatch", "another version")
+  mock.down = new OpenError("failed", "another version")
   mock.drop()
   await waitFor(() => app.status === "gone", "the loss")
   expect([s.failed, app.reason]).toEqual([undefined, "the connection is closed: another version"])

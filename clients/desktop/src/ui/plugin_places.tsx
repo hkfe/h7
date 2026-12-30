@@ -1,4 +1,4 @@
-// Where the plugins' UI stands in the window (H7 0.6, spec 9.6): in the
+// Where the plugins' UI stands in the window (spec 9.6): in the
 // thread's place (a screen, or the list of them), a sidebar at the right,
 // the status line, toasts over the foot, and in the thread. What shows is
 // decided in src/state/plugin_ui.ts, and a tree is drawn by ./plugin_ui.tsx.

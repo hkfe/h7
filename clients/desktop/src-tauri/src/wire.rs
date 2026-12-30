@@ -1,4 +1,4 @@
-//! The link to the H7 0.6 server: the home and its pipe (`home`), this
+//! The link to h7-server: the home and its pipe (`home`), this
 //! app's client key and its pairing (`identity`), starting the server
 //! (`launch`), and the relay that passes ProtoWire envelopes between the
 //! pipe and the page (`relay`), each one read by `gate` first, with what

@@ -1,4 +1,4 @@
-// A plugin's UI on H7 0.6 (spec 9.6): a tree of fixed components as the
+// A plugin's UI (spec 9.6): a tree of fixed components as the
 // app's own elements. The plugin says what to show and never how: there is
 // no colour, size, address or markup of its in what is drawn, only its
 // words, as text. A component this app does not know is its fallback text.

@@ -1,11 +1,11 @@
-// "Don't ask again" on H7 0.6 (connection/sdk/rules.ts, state/asks.ts): the
+// "Don't ask again" (connection/sdk/rules.ts, state/asks.ts): the
 // server offers it on the ask's Prompt node, and answering that keeps it.
-// An App over the 0.6 adapter over the SDK's FakeGateway.
+// An App over the adapter over the SDK's FakeGateway.
 
 import { afterEach, expect, test } from "bun:test"
 
 import { questionOf } from "../src/connection/sdk/rules"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { approvalOptions, type Approval } from "../src/state/cards"
 import { waitFor } from "./helpers"
 import { say, sdkApp, T1 } from "./sdk_fakes"

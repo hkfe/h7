@@ -1,9 +1,7 @@
-//! What outlives the moment on an H7 0.6 link, and so is asked again in a
+//! What outlives the moment on a link, and so is asked again in a
 //! system dialog, which the page cannot draw or press: a rule kept from an
 //! answer beyond the thread, a folder trusted, an edited input, a plugin
-//! installed, and the first words to a thread without approvals. The
-//! questions are the 0.5 gate's (`gate/asks.rs`, `gate/settings.rs`), with
-//! what the 0.6 server says of them.
+//! installed, and the first words to a thread without approvals.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -12,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde_json::{Map, Value};
 
 use crate::dialogs::Question;
-use crate::gate::text::{FOLDER, LINE, inline, quoted};
+use crate::quote::{FOLDER, LINE, inline, quoted};
 
 /// What a lasting answer starts with (server/threads approve.rs `ALWAYS`).
 pub const ALWAYS: &str = "always:";
@@ -72,8 +70,7 @@ pub fn no_approvals(thread: &str, named: &str) -> Question {
     }
 }
 
-/// A mode set for `thread` that asks less: the 0.5 gate's question
-/// (`gate/settings.rs`). None for another mode.
+/// A mode set for `thread` that asks less. None for another mode.
 pub fn mode(thread: &str, mode: &str, named: &str) -> Option<Question> {
     let (title, may) = match mode {
         "acceptEdits" => (
@@ -212,9 +209,8 @@ const COVERS: &str = "\n\nIt covers more than this one: the command with any arg
 
 const NOT_ALL: &str = "\n\nNot all of it is shown here.";
 
-/// The server's question whether to trust a folder, answered yes: the
-/// 0.5 server's words (`TRUST` in gate/asks.rs). The 0.6 server asks none
-/// yet; one that does is asked again here.
+/// The server's question whether to trust a folder, answered yes.
+/// h7-server asks none yet; one that does is asked again here.
 pub fn trust(prompt: &str, question: &str, said: &str) -> Option<Question> {
     if said != "Trust this folder" || !question.starts_with("Trust ") {
         return None;

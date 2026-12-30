@@ -14,19 +14,16 @@ import type { Card } from "../state/cards"
 import { MORE_ROWS, type Page } from "../state/page"
 import { batchLine, type Bit, type Body, kindColour, liveRows, OPEN_ROWS, outcome, running, toolView } from "../view/tools"
 import type { Block, Item, ItemOf } from "../view/transcript"
-import type { DecorationView } from "../view/store"
 import { clock, count, dur } from "../view/words"
 import { oneLine, revealed, straight } from "../view/unseen"
 import { Pictures } from "./attachments"
 import { BodyRow } from "./body"
 import { answerOf, copyAndTell, outputOf, rowsShown } from "./copy"
-import { decorOf, Gutter, Label } from "./decor"
 import { foldMessage } from "./heights"
 import { MarkdownView } from "./markdown"
 import { CopyButton, Icon, Revealed } from "./marks"
 import { PlacedAfter } from "./plugin_places"
 import { ClearNotice } from "./notice"
-import { View } from "./view"
 import { nowEvery, read, tick } from "./watch"
 
 export interface BlockProps {
@@ -169,7 +166,6 @@ function AnswerRow(props: ItemProps<ItemOf<"assistant">>) {
 function ThoughtRow(props: ItemProps<ItemOf<"thinking">>) {
   const { app, page, item } = props
   const rev = tick(item.watch)
-  const decor = decorOf(app, () => (rev(), item.id))
   const open = read(page.watch, () => page.isOpen(item.key))
   const text = createMemo(() => (rev(), straight(item.text.trim())))
   const words = () => (rev(), item.ms === undefined ? "Thought" : `Thought for ${Math.max(1, Math.round(item.ms / 1000))}s`)
@@ -180,13 +176,11 @@ function ThoughtRow(props: ItemProps<ItemOf<"thinking">>) {
         fallback={
           <div class="thought-line">
             {words()}
-            <Label views={decor.label()} />
           </div>
         }
       >
         <div class="thought-line" aria-expanded={open()} {...pressed(() => page.toggle(item.key))}>
           <span>{words()}</span>
-          <Label views={decor.label()} />
           <Chevron open={open()} shown />
         </div>
         <Show when={open()}>
@@ -223,54 +217,26 @@ function Line(props: {
   act: (() => void) | undefined
   /** It leads to a page of its own, and opens nothing here. */
   leads?: boolean
-  /** A plugin's card in its place, which a press treats as the line. */
-  card?: DecorationView
 }) {
   // Colour alone says these to nobody who listens.
   const said = () => ({ running: "running", waiting: "", done: "", failed: "failed", interrupted: "" })[props.state]
   const attributes = () => (props.act ? { ...pressed(props.act), "aria-expanded": props.leads ? undefined : props.open } : {})
-  const Target = () => (
-    <bdi class="target" title={revealed(props.target)}>
-      <Revealed text={props.target} />
-    </bdi>
-  )
-  const Said = () => (
-    <Show when={said()}>
-      <span class="said" data-copy="none">
-        {said()}
-      </span>
-    </Show>
-  )
   return (
-    <Show
-      when={props.card}
-      fallback={
-        <div class="tool" data-kind={props.kind} data-state={props.state} data-copy="line" {...attributes()}>
-          <span class="mark" data-copy="none" aria-hidden="true" />
-          <span class="verb">{props.verb}</span>
-          {/* A name in a right-to-left script must not move what stands beside it. */}
-          <Target />
-          <Said />
-          <span class="result">{props.result}</span>
-          <Chevron open={props.open} shown={props.opens} />
-        </div>
-      }
-    >
-      {(card) => (
-        <div class="tool-card" data-view={card().view} {...attributes()}>
-          {/* The line's own words, for a screen reader and for a copy. */}
-          <div class="said" data-copy="line">
-            <span>{props.verb}</span>
-            <Target />
-            <Said />
-            <span>{props.result}</span>
-          </div>
-          <div aria-hidden="true" data-copy="none">
-            <View view={card()} />
-          </div>
-        </div>
-      )}
-    </Show>
+    <div class="tool" data-kind={props.kind} data-state={props.state} data-copy="line" {...attributes()}>
+      <span class="mark" data-copy="none" aria-hidden="true" />
+      <span class="verb">{props.verb}</span>
+      {/* A name in a right-to-left script must not move what stands beside it. */}
+      <bdi class="target" title={revealed(props.target)}>
+        <Revealed text={props.target} />
+      </bdi>
+      <Show when={said()}>
+        <span class="said" data-copy="none">
+          {said()}
+        </span>
+      </Show>
+      <span class="result">{props.result}</span>
+      <Chevron open={props.open} shown={props.opens} />
+    </div>
   )
 }
 
@@ -332,8 +298,6 @@ function ToolRow(props: ItemProps<ItemOf<"tool">>) {
   const agent = read(app.session.watch, () => app.session.agents.find((a) => a.id === tool.id))
   const limit = read(page.watch, () => page.rowsShown(item.key))
 
-  const decor = decorOf(app, () => tool.id)
-
   const view = createMemo(() => (rev(), toolView(tool.name, tool.view)))
   const busy = createMemo(() => (rev(), running(tool)))
   const came = createMemo(() => (rev(), running(tool) ? undefined : outcome(tool, limit() > OPEN_ROWS)))
@@ -359,10 +323,7 @@ function ToolRow(props: ItemProps<ItemOf<"tool">>) {
 
   return (
     <div class="call">
-      <Gutter app={app} views={decor.gutter()} />
       <Line
-        // A call that waits for the user shows as the app says it; a subagent's card says itself that the subagent does.
-        card={card() && !agent() ? undefined : decor.replace()}
         kind={kindColour(view().kind)}
         state={state()}
         verb={view().verb}

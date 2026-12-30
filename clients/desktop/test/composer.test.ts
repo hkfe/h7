@@ -6,16 +6,17 @@
 
 import { afterEach, describe, expect, test } from "bun:test"
 
-import { type Request, ServerError } from "../src/connection/client"
+import { ServerError } from "../src/connection/errors"
+import type { Request } from "../src/connection/messages"
 import type { ServerLink } from "../src/connection/link"
 import { SdkServer } from "../src/connection/sdk/server"
-import type { Event, QueueOp } from "../src/protocol"
+import type { Event, QueueOp } from "../src/model"
 import { App } from "../src/state/app"
 import { type Chip, type Draft, EMPTY } from "../src/state/attachments"
 import type { Press } from "../src/state/composer"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { type Given, MockServer } from "./mock_h7"
+import { type Given, MockServer } from "./mock"
 import { decoders, fakeClient, fakePorts, noNative, say as sayIn, sdkGateway } from "./sdk_fakes"
 
 const links: { close(): void }[] = []
@@ -33,7 +34,7 @@ interface Heard {
 }
 
 /**
- * A window on H7 0.6 on thread `a` of a FakeGateway that holds `a` and `b`
+ * A window on thread `a` of a FakeGateway that holds `a` and `b`
  * (thread/1 and thread/2). What is sent comes back in the thread's log, as
  * the server's thread actor logs it. `server` hears the sends.
  */
@@ -891,14 +892,6 @@ describe("stopping and going on", () => {
     expect(mock.requests("session.interrupt")).toHaveLength(2)
   })
 
-  test("no turn is gone on with while a card waits or none was cut", async () => {
-    const { app } = await worldMock()
-    expect(app.composer.goesOn).toBe(false)
-    const { app: other, mock } = await worldMock({ interrupted: true })
-    mock.play("a", { kind: "approval_needed", request_id: "r", tool: "Bash", input: { command: "ls" } })
-    await waitFor(() => other.session.cards.length === 1)
-    expect(other.composer.goesOn).toBe(false)
-  })
 })
 
 test("what is said goes when the user writes, and one word takes the place of another", async () => {

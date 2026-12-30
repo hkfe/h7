@@ -24,11 +24,9 @@ import { giveBack } from "./panel"
 import { PluginPage, PluginSidebar, PluginToasts, PluginWindow } from "./plugin_places"
 import { transcriptReach } from "./reach"
 import { scrollBox } from "./scroll"
-import { Segments } from "./segments"
 import { SettingsPanel } from "./settings"
 import { Shortcuts } from "./shortcuts"
 import { Sidebar } from "./sidebar"
-import { Surfaces } from "./surfaces"
 import { SwarmPanel } from "./swarm"
 import { TaskPanel } from "./tasks"
 import { TellLine } from "./tells"
@@ -220,12 +218,11 @@ function Connected(props: { app: App; start: Start }) {
   /** Over the thread: what it covers is out of reach. */
   const covers = () => (side() && narrow()) || swarmCovers()
   // What lay over a card is gone: a key meant for that must not answer it, as in the TUI.
-  const float = read(app.viewsWatch, () => app.models.float !== undefined || app.surfaces.top !== undefined)
-  createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || float()), (over) => over || app.asks.shown(), { defer: true }))
-  /** What takes the place of plugins' floats and screens closes them. */
+  const listed = read(app.models.watch, () => app.models.list !== undefined)
+  createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || listed()), (over) => over || app.asks.shown(), { defer: true }))
+  /** What takes the place of the list of models or of a plugin's page closes them. */
   const closeViews = () => {
     app.models.close()
-    app.surfaces.closeAll()
     app.pluginUi.leave()
   }
   let main!: HTMLElement
@@ -291,7 +288,7 @@ function Connected(props: { app: App; start: Start }) {
     setPanel(panel() === which ? undefined : which)
   }
 
-  /** What a plugin shows in the thread's place, or the list of it (H7 0.6). */
+  /** What a plugin shows in the thread's place, or the list of it. */
   const plugin = read(app.pluginUi.watch, () => app.pluginUi.page)
   const sided = read(app.pluginUi.watch, () => app.pluginUi.mounts("sidebar").length > 0)
   /** Their sidebar only comes where the thread keeps its room beside it. */
@@ -328,8 +325,7 @@ function Connected(props: { app: App; start: Start }) {
     // A sidebar over the thread would hide what comes.
     setSwarmOver(false)
     closeSide(false)
-    // So would a screen, which lies over the whole thread.
-    app.surfaces.closeAll()
+    // So would a plugin's page.
     app.pluginUi.leave()
     // They go to a thread: its chat shows, also of the one that is open.
     if (key !== "back" && key !== "previous" && key !== "next") setAllAgents(false)
@@ -367,16 +363,11 @@ function Connected(props: { app: App; start: Start }) {
       return swarmCovers() ? showSwarm(false) : closeSide(true)
     }
     // The one that is open, also when the keys have left it.
-    if ((panel() || app.models.float) && e.key === "Escape" && !e.isComposing) {
+    if ((panel() || app.models.list) && e.key === "Escape" && !e.isComposing) {
       e.preventDefault()
       return panel() ? void setPanel(undefined) : app.models.close()
     }
     // But a card that has them, whose Esc is its own.
-    const view = app.surfaces.top
-    if (view && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card")) {
-      e.preventDefault()
-      return app.surfaces.close(view.view)
-    }
     if (plugin() && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card, .composer")) {
       e.preventDefault()
       return app.pluginUi.back()
@@ -397,7 +388,6 @@ function Connected(props: { app: App; start: Start }) {
     // Held down, a key scrolls on and steps on, but opens and closes nothing again.
     if (e.repeat && !isScroll(pressed) && pressed !== "previous" && pressed !== "next") return
     if (pressed === "chats") return pickChat()
-    if (pressed === "settings" && !app.settings.can) return
     if (pressed === "tasks" || pressed === "keys" || pressed === "settings") return toggle(pressed)
     if (pressed === "panels") return openPanels()
     if (pressed === "new-thread") {
@@ -449,7 +439,6 @@ function Connected(props: { app: App; start: Start }) {
           {(id) => <AgentBar app={app} id={id} side={sideShown()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} back={leaveAgent} />}
         </Show>
         <Lacks start={props.start} />
-        <Segments app={app} bar="winbar" />
         {/* Keyed: a thread opened again is drawn anew, from its new page. */}
         <Switch fallback={<Home app={app} pickChat={pickChat} />}>
           <Match when={plugin()} keyed>
@@ -492,7 +481,6 @@ function Connected(props: { app: App; start: Start }) {
             <SettingsPanel app={app} close={() => setPanel(undefined)} />
           </Match>
         </Switch>
-        <Surfaces app={app} />
         <ModelFloat app={app} />
       </main>
       <Show when={pluginSide()}>

@@ -1,13 +1,13 @@
-// "Don't ask again" on H7 0.6: `thread.approve` takes only yes or no. Each
+// "Don't ask again": `thread.approve` takes only yes or no. Each
 // ask also has a Prompt node on its thread (a subagent's ask too), whose
 // choices say where a rule may be kept: the rule is kept by answering that
 // prompt. The node does not name its ask, so the two are matched by the
 // question the server makes of the tool and its input.
 
-import type { ApproveScope } from "../../protocol"
-import { ServerError } from "../client"
-import type { Host } from "./host"
+import type { ApproveScope } from "../../model"
+import { ServerError } from "../errors"
 import { toServerError } from "./errors"
+import type { Host } from "./host"
 
 /** Where a rule may be kept for an ask, and what answers it. */
 export interface Keeps {
