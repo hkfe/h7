@@ -324,7 +324,7 @@ fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
                 reported += 1;
                 if err.to_string().contains("redb panicked") {
                     redb_panics += 1;
-                    let later = later.err().map(|e| e.code());
+                    let later = later.err().map(|e| e.code().as_str());
                     assert_eq!(
                         later,
                         Some("h7/store_index"),

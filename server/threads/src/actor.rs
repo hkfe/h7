@@ -525,7 +525,7 @@ impl ThreadActor {
             hash: self.state.head_hash,
         };
         if let Err(e) = self.deps.store.put_snapshot(&self.me, at, bytes).await {
-            tracing::warn!(thread = %self.me, code = e.code(), error = %e, "snapshot not kept");
+            tracing::warn!(thread = %self.me, code = %e.code(), error = %e, "snapshot not kept");
         }
     }
 

@@ -227,6 +227,7 @@ class ExtraTest(unittest.TestCase):
             ("packaging/h7up/codes.py", ["h7-services-gen"]),
             ("packaging/h7pkg/codes.py", ["h7-services-gen"]),
             ("devtools/docs/types/services/Errors.d.luau", ["h7-services-gen"]),
+            ("docs/errors.md", ["h7-services-gen"]),
             ("server/store/src/log.rs", ["h7-lints"]),
             ("server/config/src/lib.rs", ["h7-lints"]),
             ("server/threads/Cargo.toml", ["h7-lints"]),

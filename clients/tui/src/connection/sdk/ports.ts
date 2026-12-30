@@ -9,7 +9,7 @@ import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, plugins as pluginsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import * as intentsPb from "@h7/client/pb/h7/svc/intents_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
@@ -117,6 +117,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const backends = new backendsSvc.BackendsClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
   const secrets = new secretsSvc.SecretsClient(t)
+  const plugins = new pluginsSvc.PluginsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
   let listed: Promise<BackendState[]> | undefined
@@ -265,13 +266,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         })
         // An agent skill or plain text: the App sends the line to the thread.
         if (ran.reply?.outcome === intentsPb.Outcome.SEND_TO_AGENT) return { handled: false }
-        return { handled: true, text: ran.text, action: commandAction(ran.action) }
+        return { handled: true, text: ran.text, action: commandAction(ran.action), ...(ran.reply ? { reply: ran.reply } : {}) }
       } catch (e) {
         // Not a built-in: the App sends the line to the thread.
         if (codeOf(e) === "h7/command_unknown") return { handled: false }
         throw e
       }
     },
+    pluginLog: async (name) => (await plugins.log({ name })).lines.map((l) => (l.level ? `${l.level} ${l.text}` : l.text)),
     // Needs server:stop, which only the local owner's window has (LOCAL_TOOLS).
     stop: async (ifIdle = false) => {
       await commands.stop({ ifIdle })

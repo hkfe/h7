@@ -82,6 +82,7 @@
 "call:git.watch" = "no: a plugin or server actor service; a person never calls it from a client"
 "call:git.worktrees" = "no: a plugin or server actor service; a person never calls it from a client"
 "call:history.list" = "supported"
+"call:history.open" = "gap: a stored CLI chat cannot be opened yet"
 "call:history.read" = "supported"
 "call:history.scan" = "no: the history importer on the server reads it"
 "call:history.usage" = "gap: no usage view"

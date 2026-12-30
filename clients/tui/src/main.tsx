@@ -12,6 +12,7 @@ import { runBug } from "./bug"
 import { cliStyle, errorLine, infoLine, okLine } from "./cli_style"
 import { h7Home } from "./connection/address"
 import { runDebug } from "./debug"
+import { runExplain } from "./explain"
 import { CLIENT_VERSION, versionLine } from "./version"
 import { shellEnv } from "./connection/env"
 import type { Server } from "./connection/port"
@@ -159,6 +160,8 @@ async function main() {
       return process.exit(runUpdate(args.argv))
     case "bug":
       return process.exit(runBug(args.argv))
+    case "explain":
+      return process.exit(runExplain(args.argv))
     case "debug":
       return process.exit(
         await runDebug(args.argv, { onInterrupt: (stop) => void process.once("SIGINT", stop) }),

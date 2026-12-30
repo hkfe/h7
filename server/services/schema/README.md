@@ -11,7 +11,8 @@ Error codes and areas) and emits:
 | Rust: prost types, one trait per service, `dispatch`, remote traits and senders, the registry, typed errors, Luau bindings, `DESCRIPTORS` | `h7-services-api` (`server/services/api`), the one crate that runs `h7_services_gen::build::rust`; everything else depends on it | services (Plan 7), Warden (Plan 4), gateway (Plan 8), plugins (Plan 10, with the `luau` feature) |
 | `.d.luau` per service and a bundle | `luau/` | plugin authors, luau-lsp |
 | TS clients over protobuf-es types, the `ACTIONS` and `CAPABILITIES` tables | `ts/` | `sdk/ts` (Plan 12) |
-| Markdown: one page per service, errors, permissions | `docs/` | people |
+| Markdown: one page per service, permissions | `docs/` | people |
+| The reference page of every error code | `docs/errors.md` in the repo, with `--errors-page docs/errors.md` (error codes spec 13) | people |
 
 Add an editor hint as the first line of each file: `#:schema ./schema.json`.
 
@@ -170,7 +171,7 @@ Types are messages: `doc` and `fields`. Enums are `values = { name = number }`, 
 
 ## `[errors.<name>]`
 
-`code` (default `h7/<name>`), `message` (`{field}` fills in a details field: required, not bytes), `next` (the next step for the person), `doc`, and in service files `fields` (scalars only; not `source`, `backtrace` or a Rust keyword). The generator turns them into a `thiserror` + `miette` enum per service, the `ERRORS` registry and `docs/errors.md`. Every code, service codes included, is also written into `h7-errors` (`server/errors/src/gen/`): `specs.rs` holds `BUILTIN` with each code's keys, and `RENAMED` and `RETIRED` from `errors.lock`; `codes.rs` holds one constant per code. The same codes, with the same keys and old names, go into the code tables: `sdk/ts/src/gen/errors.ts` (`CODES`, `RENAMED`, `RETIRED`, `Codes` and the types), `server/services/schema/gen/errors.json`, `codes.py` in `packaging/h7up` and `packaging/h7pkg` (with the exit status of each class) and `devtools/docs/types/services/Errors.d.luau` (`ErrorCode` and `ErrorClass`). The `regen` label rewrites them.
+`code` (default `h7/<name>`), `message` (`{field}` fills in a details field: required, not bytes), `next` (the next step for the person), `doc`, and in service files `fields` (scalars only; not `source`, `backtrace` or a Rust keyword). The generator turns them into a `thiserror` + `miette` enum per service, the `ERRORS` registry and the reference page of every code, `docs/errors.md` (written by `--errors-page <file>`, which writes nothing else; with `--check` it fails when the page is stale). Every code, service codes included, is also written into `h7-errors` (`server/errors/src/gen/`): `specs.rs` holds `BUILTIN` with each code's keys, and `RENAMED` and `RETIRED` from `errors.lock`; `codes.rs` holds one constant per code. The same codes, with the same keys and old names, go into the code tables: `sdk/ts/src/gen/errors.ts` (`CODES`, `RENAMED`, `RETIRED`, `Codes` and the types), `server/services/schema/gen/errors.json`, `codes.py` in `packaging/h7up` and `packaging/h7pkg` (with the exit status of each class) and `devtools/docs/types/services/Errors.d.luau` (`ErrorCode` and `ErrorClass`). The `regen` label rewrites them.
 
 Every code is also classified (error codes spec 6), with these keys:
 
@@ -364,7 +365,7 @@ A crate's `build.rs` only checks the lock. To update it after a schema change:
 cargo run -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out <dir> --write-lock
 ```
 
-and commit the schema and the lock together. `--check` compares `<dir>` with fresh output and fails when anything is stale.
+and commit the schema and the lock together. `--check` compares `<dir>` with fresh output and fails when anything is stale. `--errors-page docs/errors.md` takes the place of `--out <dir>`: it writes only the errors page, and with `--check` fails when the committed page is stale.
 
 ## Generated names
 
