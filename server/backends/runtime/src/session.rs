@@ -219,6 +219,13 @@ pub trait CliDriver: Send + 'static {
     fn feed(&mut self, bytes: &[u8]) -> Vec<BackendEvent>;
     /// Stdout ended.
     fn finish(&mut self) -> Vec<BackendEvent>;
+    /// The process ended, with the end of its stderr. Events come after
+    /// `finish`'s; one with `SESSION_NOT_FOUND` tells that the chat to go on
+    /// with is gone.
+    fn exited(&mut self, stderr_tail: &str) -> Vec<BackendEvent> {
+        let _ = stderr_tail;
+        Vec::new()
+    }
     /// The parser's own answers to the CLI's requests, to write to stdin.
     fn take_lines(&mut self) -> Vec<String>;
     /// Replies to H7's own requests, for [`RpcOutbox::resolve`].

@@ -1,11 +1,8 @@
 // Under the transcript: the card of what Claude waits on, first of
 // `session.cards`, or a quiet line (what the turn does). Then the composer
 // (./composer.tsx), and as its foot, that the link is down, or the model and
-// the mode; under the box, the folder and the plugins' segments: the status
-// plugin says the context and the cost (the model stands in the box), and the
-// window says them itself without it, and the git plugin the branch; last, the coding agent.
-// The `status` bar is there on every screen: the smoke run waits for it
-// with no thread shown.
+// the mode; under the box, the folder, what plugins say of the thread, the
+// context and the cost, and last, the coding agent.
 
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 
@@ -17,14 +14,12 @@ import { clock, tokens } from "../view/words"
 import { AskCard } from "./ask"
 import { Composer, SendButton, StopButton } from "./composer"
 import { Folder } from "./folders"
-import { Icon, Key } from "./marks"
+import { Key } from "./marks"
 import { ModeButton } from "./mode"
 import { ModelButton } from "./model"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
-import { Segments } from "./segments"
 import { PluginStatus, wordOf } from "./plugin_places"
 import { PromptCard } from "./prompt"
-import { TrustCard } from "./trust"
 import { Usage } from "./usage"
 import { nowEvery, read, tick } from "./watch"
 
@@ -72,14 +67,12 @@ function Working(props: { app: App; started: number }) {
   )
 }
 
-/** The context, the tokens and the cost: on H7 0.6 the server's, on 0.5 when no plugin says them; `bar`: with a picture of the first. */
+/** The context, the tokens and the cost, as the server says them; `bar`: with a picture of the first. */
 function Own(props: { app: App; bar: boolean }) {
-  const { session, facts } = props.app
+  const { facts } = props.app
   const used = read(facts.watch, () => facts.used)
-  const last = read(session.watch, () => session.context)
-  const sum = read(session.watch, () => session.cost)
-  const context = () => (facts.on ? { used: used().context ?? 0, window: used().window ?? 0 } : last())
-  const cost = () => (facts.on ? (used().costUsd ?? 0) : sum())
+  const context = () => ({ used: used().context ?? 0, window: used().window ?? 0 })
+  const cost = () => used().costUsd ?? 0
   const full = () => (context().window > 0 ? Math.min(100, Math.round((context().used * 100) / context().window)) : undefined)
   return (
     <span class="own">
@@ -101,11 +94,9 @@ function Own(props: { app: App; bar: boolean }) {
   )
 }
 
-/** How many parts the status line may lose, one at a time, after all else has gone. */
-const PARTS = 8
-/** What goes from the line under the box as its room gets less, in this order: the agent's name if it is the usual one, the meter's bar and the tokens, the plan's use, the branch; then the status line's last parts. */
-const [NO_NAME, NO_BAR, NO_PLAN, NO_BRANCH] = [1, 2, 3, 4]
-const LEAST = NO_BRANCH + PARTS
+/** What goes from the line under the box as its room gets less, in this order: the agent's name if it is the usual one, the meter's bar and the tokens, the plan's use. */
+const [NO_NAME, NO_BAR, NO_PLAN] = [1, 2, 3]
+const LEAST = NO_PLAN + 1
 
 /** The line under the box: where the work is done, and what it took. No number is cut: what has no room is not there; only the folder is shortened. */
 function Under(props: { app: App }) {
@@ -114,9 +105,7 @@ function Under(props: { app: App }) {
   let line!: HTMLDivElement
   let end!: HTMLSpanElement
   const info = read(session.watch, () => session.info)
-  const [views, thread, facts] = [tick(app.viewsWatch), tick(session.watch), tick(app.facts.watch)]
-  const branch = () => (views(), app.views.segments("top").some(({ view }) => view.startsWith("git/")))
-  const bare = () => (views(), app.views.segments("status").length === 0)
+  const [thread, facts] = [tick(session.watch), tick(app.facts.watch)]
   const name = () => (info() ? agentName(info()!) : "")
   const [less, setLess] = createSignal(0)
   const fits = () => {
@@ -133,7 +122,7 @@ function Under(props: { app: App }) {
     }
   }
   // After what changed is drawn.
-  createEffect(() => (views(), thread(), facts(), queueMicrotask(() => line.isConnected && fit())))
+  createEffect(() => (thread(), facts(), queueMicrotask(() => line.isConnected && fit())))
   onMount(() => {
     const sized = new ResizeObserver(fit)
     sized.observe(line)
@@ -145,17 +134,10 @@ function Under(props: { app: App }) {
       <Folder app={app} />
       <PluginStatus app={app} />
       <span class="under-end" ref={end}>
-        <Segments app={app} bar="status" most={less() < NO_BAR ? undefined : Math.max(1, LEAST - less())} />
-        <Show when={info() && (app.facts.on || bare())}>
+        <Show when={info()}>
           <Own app={app} bar={less() < NO_BAR} />
         </Show>
         <Usage app={app} short={less() >= NO_PLAN} />
-        <Show when={less() < NO_BRANCH}>
-          <Show when={branch()}>
-            <Icon name="branch" />
-          </Show>
-          <Segments app={app} bar="top" />
-        </Show>
         <Show when={name() && (name() !== USUAL_AGENT || less() < NO_NAME)}>
           <span class="under-agent" title={`Coding agent: ${name()}`}>
             {name()}
@@ -181,18 +163,13 @@ export function Foot(props: { app: App; start: Start }) {
   const agents = read(session.watch, () => session.agents)
   const agent = () => agents().find((a) => a.id === viewing())
   const cards = read(session.watch, () => session.cards)
-  /** Whether to trust a folder comes before the cards, as in the TUI, and is asked on the home screen too. */
-  const pick = read(app.asks.watch, () => app.asks.picks[0]?.uiId)
-  const folder = read(app.asks.watch, () => app.asks.picks[0]?.folder)
-  /** The server's other questions with choices come next, before the cards (H7 0.6). */
+  /** The server's own questions come before the cards, and on the home screen too. */
   const prompt = read(app.asks.watch, () => app.asks.prompts[0]?.uiId)
   const opening = read(session.watch, () => session.switching)
   const problem = read(session.watch, () => session.problem)
   /** The subagent's page shown lacks something: the server could not give it. */
   const lacking = read(session.watch, () => (session.viewing === undefined ? undefined : session.agentProblem(session.viewing)))
   const started = read(session.watch, () => session.turn.started)
-  /** A plugin's screen has the thread's place: nothing can be written, and only what waits for an answer shows under it, as in the TUI. */
-  const covered = read(app.viewsWatch, () => app.surfaces.top?.surface.kind === "screen")
   const inChat = () => info() !== undefined && viewing() === undefined
   /** That the link is down stands in the composer's foot, where there is one: the box over it still takes words. */
   const offline = createMemo((): Say | undefined => {
@@ -208,12 +185,12 @@ export function Foot(props: { app: App; start: Start }) {
     if (info() && viewing() !== undefined) return agentSays(agent())
   })
   /** When the turn began, if its work is what the line says. */
-  const working = () => (say() === undefined && link() === undefined && inChat() && cards().length === 0 && pick() === undefined ? started() : undefined)
+  const working = () => (say() === undefined && link() === undefined && inChat() && cards().length === 0 ? started() : undefined)
   return (
-    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined} data-covered={covered() ? "" : undefined}>
+    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined}>
       {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
       <p class="said" role="status">
-        {waitSays(cards(), folder())}
+        {waitSays(cards())}
       </p>
       {/* The home screen says it itself, and that a thread starts. */}
       <Show when={problem() && info()}>
@@ -239,16 +216,12 @@ export function Foot(props: { app: App; start: Start }) {
         </div>
       </Show>
       {/* It stays while the link is down: what is asked can still be read. */}
-      <Show when={viewing() === undefined && pick()} keyed fallback={
-        <Show when={viewing() === undefined && prompt()} keyed fallback={
-          <Show when={inChat() && cards()[0]} keyed>
-            {(card) => <AskCard app={app} card={card} />}
-          </Show>
-        }>
-          {(id) => <PromptCard app={app} id={id} />}
+      <Show when={viewing() === undefined && prompt()} keyed fallback={
+        <Show when={inChat() && cards()[0]} keyed>
+          {(card) => <AskCard app={app} card={card} />}
         </Show>
       }>
-        {(id) => <TrustCard app={app} id={id} />}
+        {(id) => <PromptCard app={app} id={id} />}
       </Show>
       {/* One box whatever it says: the thread above would move if it went and came. */}
       <Show when={say() !== undefined || working() !== undefined}>
@@ -278,9 +251,7 @@ export function Foot(props: { app: App; start: Start }) {
             )}
           </Show>
           <ModelButton app={app} />
-          <Show when={info()}>{(session) => <ModeButton app={app} mode={session().mode} />}</Show>
-          <Segments app={app} bar="composer.left" />
-          <Segments app={app} bar="composer.right" />
+          <ModeButton app={app} />
           <SendButton app={app} />
         </div>
       </Show>

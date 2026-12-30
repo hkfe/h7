@@ -1,9 +1,9 @@
 // What subagents ask (src/connection/sdk/agents.ts): their cards come from
-// their own logs, on the 0.6 link over the SDK's FakeGateway.
+// their own logs, on the link over the SDK's FakeGateway.
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { waitFor } from "./helpers"
 import { say, sdkApp } from "./sdk_fakes"
 

@@ -2,7 +2,7 @@
 // line that is a part of the day: the last 15 minutes to 24 hours, or as much
 // before. It is to scale, and only those that ran in it have a row.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import { type AgentRow, type Filter, tableOf, type Totals } from "./swarm"
 
 /** In percent of the line, 0 to 100, always inside it; one that took no time has no width. */

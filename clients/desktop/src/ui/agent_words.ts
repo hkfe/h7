@@ -1,7 +1,7 @@
 // What the agents' sidebar and page say of one: what it does, its tokens
 // and its time, each short enough for a narrow column.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { Card } from "../state/cards"
 import type { Under } from "../state/swarm"
 import { isOver, wasStopped } from "../state/tasks"
