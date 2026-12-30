@@ -564,6 +564,26 @@ CODES = {
         "deprecated": None,
         "replaces": []
     },
+    "h7/backend_session_not_found": {
+        "area": "backend",
+        "title": "The backend no longer has this chat",
+        "message": "",
+        "next": "send a message, or move the thread to another backend: H7's own log has the conversation",
+        "fix": "",
+        "doc": "The CLI was asked to go on with an earlier chat and said that it does not exist. H7's own log still has the whole conversation.",
+        "class": "backend",
+        "severity": "error",
+        "fixer": "person",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": [],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/backend_spawn_failed": {
         "area": "backend",
         "title": "A backend could not be started",

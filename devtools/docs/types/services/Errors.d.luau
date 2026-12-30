@@ -32,6 +32,7 @@ export type ErrorCode =
 	| "h7/backend_record_failed"
 	| "h7/backend_refused"
 	| "h7/backend_rpc_error"
+	| "h7/backend_session_not_found"
 	| "h7/backend_spawn_failed"
 	| "h7/backend_stalled"
 	| "h7/backend_turn_failed"
