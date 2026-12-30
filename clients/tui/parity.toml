@@ -95,6 +95,7 @@
 "call:plugin.exports" = "no: plugin-to-plugin call"
 "call:plugin.invoke" = "no: plugin-to-plugin call"
 "call:plugin.key" = "gap: no TUI key is bound to a plugin's key action yet"
+"call:plugin.reply" = "no: the gateway's prompt desk sends it; the TUI answers with gateway.answer_prompt"
 "call:plugin.ui_event" = "supported"
 "call:plugins.install" = "gap: no plugins view on 0.6"
 "call:plugins.list" = "gap: no plugins view on 0.6"
