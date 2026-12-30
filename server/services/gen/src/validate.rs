@@ -530,12 +530,17 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
     for n in &s.nodes {
         node_path(f, n, d);
         for c in &n.children {
-            if !s.nodes.iter().any(|x| &x.name == c) {
-                d.push(Diag::new(
-                    f,
-                    format!("nodes.{}.children", n.name),
-                    format!("`{c}` is not a node of this service"),
-                ));
+            if ir.child(s, c).is_none() {
+                let why = match c.split_once('.') {
+                    Some((k, name)) if ir.service(k).is_some() => {
+                        format!("`{name}` is not a node of `{k}`")
+                    }
+                    Some((k, _)) => format!("`{c}` names no service: no service has key `{k}`"),
+                    None => format!(
+                        "`{c}` is not a node of this service; name another service's node as `key.Name`"
+                    ),
+                };
+                d.push(Diag::new(f, format!("nodes.{}.children", n.name), why));
             }
         }
         if n.visibility == Visibility::ServerOnly {

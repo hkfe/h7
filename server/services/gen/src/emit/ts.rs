@@ -62,7 +62,7 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
         let stem = file_stem(&s.key);
         out.push(OutFile {
             path: format!("ts/{stem}.ts"),
-            contents: service(s),
+            contents: service(ir, s),
         });
         let alias = namespace_alias(&s.key, &aliases);
         let _ = writeln!(index, "export * as {alias} from \"./{stem}.js\";");
@@ -237,7 +237,7 @@ fn capabilities(ir: &Ir) -> String {
     o
 }
 
-fn service(s: &Service) -> String {
+fn service(ir: &Ir, s: &Service) -> String {
     let mut o = format!(
         "// {HEADER_LINE}\n// {} {}: {}\n",
         s.name,
@@ -250,14 +250,14 @@ fn service(s: &Service) -> String {
     let _ = writeln!(o, "export const SERVICE = {};\n", js(&s.key));
     let nodes: Vec<&Node> = s.nodes.iter().filter(|n| n.view.is_some()).collect();
     if !nodes.is_empty() {
-        // Clients never see server-only nodes, not even as a child type.
-        let replicated: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
+        // Clients never see server-only nodes, not even as a child type. A
+        // child of another service keeps its `key.Name` form.
         o.push_str("/** Replicated state-tree nodes: path patterns and child node types. */\nexport const NODES = {\n");
         for n in &nodes {
             let children = n
                 .children
                 .iter()
-                .filter(|c| replicated.contains(&c.as_str()))
+                .filter(|c| ir.child(s, c).is_some_and(|(_, n)| n.view.is_some()))
                 .map(|c| js(c))
                 .collect::<Vec<_>>()
                 .join(", ");
