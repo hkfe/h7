@@ -404,7 +404,10 @@ impl App {
                 return After::No;
             }
         };
-        say_status(agent, &status);
+        match status.person() {
+            Some(person) => println!("Signed in as {person}"),
+            None => say_status(agent, &status),
+        }
         match status.signed_in {
             SignedIn::Yes => {
                 if status.billing == Billing::PerToken {

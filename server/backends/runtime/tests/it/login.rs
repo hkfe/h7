@@ -118,3 +118,33 @@ fn a_status_does_not_print_the_person_when_it_is_logged() {
     };
     assert!(!format!("{status:?}").contains("a@b.example"));
 }
+
+#[test]
+fn a_person_is_named_only_when_the_program_names_one_who_is_signed_in() {
+    for (text, want) in [
+        (
+            r#"{"loggedIn":true,"email":"a@b.example"}"#,
+            Some("a@b.example"),
+        ),
+        (
+            r#"{"loggedIn":true,"email":" a@b.example\u001b[2J","orgName":"Acme\n"}"#,
+            Some("a@b.example[2J (Acme)"),
+        ),
+        (r#"{"loggedIn":true,"email":"","orgName":"Acme"}"#, None),
+        (r#"{"loggedIn":true,"email":null}"#, None),
+        (r#"{"loggedIn":true,"authMethod":"api_key"}"#, None),
+        ("Logged in using ChatGPT", None),
+        ("", None),
+    ] {
+        let mut status = Status {
+            signed_in: SignedIn::Yes,
+            billing: Billing::Unknown,
+            text: text.to_owned(),
+        };
+        assert_eq!(status.person().as_deref(), want, "{text}");
+        for not_sure in [SignedIn::No, SignedIn::Unknown] {
+            status.signed_in = not_sure;
+            assert_eq!(status.person(), None, "{text}");
+        }
+    }
+}
