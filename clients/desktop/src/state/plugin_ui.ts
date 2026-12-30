@@ -73,6 +73,8 @@ export class PluginUi {
   readonly watch = new Watch()
   /** What the user opened: the list, or a mount from it. */
   private opened: string | undefined
+  /** It was opened by a plugin for what the user did (an intent): closed, the thread shows, not the list; and whether it takes the keys. */
+  private alone: { keys: boolean } | undefined
   /** The idle screen that shows. */
   private idle: string | undefined
   private idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -167,14 +169,25 @@ export class PluginUi {
 
   /** Whether the user asked for `page`: only then it takes the keys. */
   get asked(): boolean {
-    return this.page !== undefined && this.page === this.opened
+    return this.page !== undefined && this.page === this.opened && this.alone?.keys !== false
   }
 
   /** Opens the list, or mount `address`. */
-  open(what: string = LIST) {
+  open(what: string = LIST, alone?: { keys: boolean }) {
+    this.alone = alone
     this.idle = undefined
     this.opened = what
     this.watch.changed()
+  }
+
+  /** Shows mount `address` for its plugin; `keys`: it takes them. */
+  show(address: string, keys: boolean) {
+    this.open(address, { keys })
+  }
+
+  /** Whether closing the page goes to the list. */
+  get fromList(): boolean {
+    return this.page === this.opened && this.page !== LIST && this.alone === undefined
   }
 
   /** One back: from a mount to the list it was opened from, else the thread shows again. */
@@ -182,7 +195,7 @@ export class PluginUi {
     const { page } = this
     if (page === undefined) return
     if (page === this.idle) this.idle = undefined
-    else if (page === this.opened) this.opened = page === LIST ? undefined : LIST
+    else if (page === this.opened) this.opened = this.fromList ? LIST : undefined
     else this.dismissed.add(page)
     this.watch.changed()
     this.waits()
@@ -350,7 +363,7 @@ export class PluginUi {
       this.toasts.set(address, toast)
       this.count(toast)
     }
-    if (this.opened !== undefined && this.opened !== LIST && !live.has(this.opened)) this.opened = LIST
+    if (this.opened !== undefined && this.opened !== LIST && !live.has(this.opened)) this.opened = this.alone ? undefined : LIST
     if (this.idle !== undefined && !live.has(this.idle)) this.idle = undefined
     if (this.idleTimer === undefined) this.waits()
   }

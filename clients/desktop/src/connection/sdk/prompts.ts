@@ -13,6 +13,8 @@ export class Prompts {
   /** The prompts shown and still open, and the notices shown. */
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
+  /** The asks that came to this window (an intent), with what each answer is sent as. */
+  private readonly asks = new Map<string, readonly string[]>()
   /** The catalog warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
   /** The waiting count last shown; 0 when none is. */
@@ -20,8 +22,16 @@ export class Prompts {
 
   constructor(private readonly host: Host) {}
 
+  /** A plugin asks this window: its question shows here, whatever thread it is of. */
+  asked(address: string, title: string, answers: readonly { id: string; label: string }[]): void {
+    this.asks.set(address, answers.map(({ id }) => id))
+    this.prompts.add(address)
+    this.host.ui({ type: "ui", ui_id: address, piece: { kind: "pick", title, options: answers.map(({ label }) => ({ label })) } })
+  }
+
   /** A node is gone: its prompt closes, and its notice goes: it was cleared, or what it was about is over. */
   removed(address: string): void {
+    this.asks.delete(address)
     if (this.prompts.delete(address) || this.notices.delete(address)) this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
   }
 
@@ -41,7 +51,7 @@ export class Prompts {
   async reply(address: string, value: number): Promise<object> {
     const replica = this.host.replicaOf(address)
     const choices = replica?.node(address)?.props.get("choices")
-    const answer = Array.isArray(choices) ? choices[value] : undefined
+    const answer = this.asks.get(address)?.[value] ?? (Array.isArray(choices) ? choices[value] : undefined)
     let out: AnswerResult = { kind: "not_open", status: "" }
     if (replica && typeof answer === "string") {
       try {
@@ -104,6 +114,8 @@ export class Prompts {
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
     if (piece) {
+      // An ask has a form: only the window it went to shows it (contract spec 5.4), through its intent.
+      if ((node.props.get("form") ?? undefined) !== undefined) return
       const words = !thread && node.props.get("status") === "open" && Array.isArray(node.props.get("choices")) && piece.title !== ""
       if (this.prompts.has(node.address) || (piece.options.length === 0 && !words)) return
       this.prompts.add(node.address)

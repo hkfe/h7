@@ -6,7 +6,7 @@
 // is catalog.select, a setting catalog.set.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { Address, clearNotice, forkThread, type H7Client, Outcome, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
@@ -295,12 +295,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     runCommand: async (req) => {
       try {
-        const { text } = await commands.run({
+        const { text, reply } = await commands.run({
           line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
           ...(req.thread ? { thread: req.thread } : {}),
           client: { kind: "desktop", name: info.name, version: info.version, os: platformName(), arch: "" },
         })
-        return { handled: true, ...(text ? { text } : {}) }
+        // Not a command of the server's after all.
+        if (reply?.outcome === Outcome.SEND_TO_AGENT) return { handled: false }
+        return { handled: true, ...(text ? { text } : {}), ...(reply ? { reply } : {}) }
       } catch (e) {
         // Neither a built-in nor a plugin's: the App sends the line to the thread.
         if (codeOf(e) === "h7/command_unknown") return { handled: false }

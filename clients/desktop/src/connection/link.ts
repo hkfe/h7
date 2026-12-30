@@ -5,6 +5,7 @@
 import type { Catalog } from "@h7/client"
 
 import type { ApproveScope } from "../model"
+import type { IntentLink } from "./intents"
 import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./messages"
 import type { PluginUiLink } from "./plugin_ui"
 import type { LinkFacts } from "./sdk/facts"
@@ -59,4 +60,6 @@ export interface ServerLink {
   replyText(uiId: string, text: string): Promise<void>
   /** What the plugins show, and the palettes and words they offer. */
   readonly pluginUi: PluginUiLink
+  /** What the server and the plugins ask of this window. */
+  readonly intents: IntentLink
 }
