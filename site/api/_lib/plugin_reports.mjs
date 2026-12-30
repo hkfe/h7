@@ -11,9 +11,13 @@
 // the aggregates. It stores no install id, IP address or user agent, and
 // logs nothing about a request.
 //
-// It refuses a plugin, or a version of one, that the signed registry index
-// does not list: only registry plugins are reported, so every name and
-// stack frame it keeps is public plugin code.
+// It drops a plugin, or a version of one, that the signed registry index
+// does not list, and keeps the rest of the batch: only registry plugins are
+// reported, so every name and stack frame it keeps is public plugin code.
+//
+// A day of one version holds at most FIELD_CAP fields. Past that, new codes,
+// frames, tools and hook points are skipped and known ones still count, so
+// made-up install ids cannot grow a key without bound.
 //
 // The store is the Upstash Redis store of /api/tokens (_lib/tokens.mjs reads
 // the same environment). Files under api/_lib are not functions;
@@ -40,6 +44,10 @@ export const INDEX_URLS = ["https://h7.adam.lol/plugins/marketplace.json", "http
 export const LIMITS = { plugins: 64, codes: 64, frames: 32, refusals: 64, hooks: 32 }
 /** The largest count one batch may carry in any field. */
 export const MAX_COUNT = 1_000_000
+/** The most fields one day of one version keeps. */
+export const FIELD_CAP = 2000
+/** The most entries of each list or table GET shows for one day. */
+export const GET_TOP = 50
 
 const KEY = "h7:plugin_reports:"
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -179,13 +187,21 @@ export function listedIn(index) {
   return found
 }
 
-/** Refuses a batch that names a plugin or version `listed` does not hold. */
+/**
+ * Splits a batch's plugins by whether `listed` holds them: {kept, dropped},
+ * where dropped is ["name version"]. Refuses the batch when none is listed.
+ * A client's copy of the index can be older than ours, so one removed
+ * plugin must not cost the reports of the others.
+ */
 export function checkListed(batch, listed) {
+  const kept = []
+  const dropped = []
   for (const p of batch.plugins) {
-    const versions = listed.get(p.name)
-    if (!versions) throw new Refused(422, `${p.name} is not in the plugin registry`)
-    if (!versions.has(p.version)) throw new Refused(422, `${p.name} ${p.version} is not in the plugin registry`)
+    if (listed.get(p.name)?.has(p.version)) kept.push(p)
+    else dropped.push(`${p.name} ${p.version}`)
   }
+  if (kept.length === 0) throw new Refused(422, `not in the plugin registry: ${dropped.join(", ")}`)
+  return { kept, dropped }
 }
 
 /** The rate key of an install id: a one-way hash, never the id itself. */
@@ -257,6 +273,39 @@ export function shapeOf(day, version, fields) {
     }
   }
   out.frames.sort((a, b) => b.count - a.count || a.at.localeCompare(b.at))
+  out.frames = out.frames.slice(0, GET_TOP)
+  out.os = top(out.os, (n) => n)
+  out.h7 = top(out.h7, (n) => n)
+  out.errors.author = top(out.errors.author, (n) => n)
+  out.errors.h7 = top(out.errors.h7, (n) => n)
+  out.refusals = top(out.refusals, (n) => n)
+  out.hooks = top(out.hooks, (h) => h.faults + h.timeouts)
+  return out
+}
+
+/** The GET_TOP entries of `table` with the largest `size`. */
+function top(table, size) {
+  const entries = Object.entries(table)
+  if (entries.length <= GET_TOP) return table
+  entries.sort((a, b) => size(b[1]) - size(a[1]) || a[0].localeCompare(b[0]))
+  return Object.fromEntries(entries.slice(0, GET_TOP))
+}
+
+/**
+ * The part of `fields` a day key with `size` fields, of which `have` are
+ * known, may take: every known field, the plain counts (batches and
+ * health), and new fields only while the key is under `cap`.
+ */
+export function capFields(fields, have, size, cap = FIELD_CAP) {
+  const out = {}
+  let room = cap - size
+  for (const [f, n] of Object.entries(fields)) {
+    if (have.has(f) || !f.includes(":")) out[f] = n
+    else if (room > 0) {
+      out[f] = n
+      room -= 1
+    }
+  }
   return out
 }
 
@@ -277,9 +326,10 @@ export function nameOf(request) {
 
 /**
  * The two handlers over a store and the registry:
- * store: {claim(key, seconds) -> bool, add(day, entries) -> void,
- *   read(name, fromDay) -> [{day, version, fields}]}, or null when none is
- *   configured; entries are [{name, version, fields}] and `day` is dayOf().
+ * store: {claim(key, seconds) -> bool, release(key) -> void,
+ *   add(day, entries) -> void, read(name, fromDay) -> [{day, version, fields}]},
+ *   or null when none is configured; entries are [{name, version, fields}]
+ *   and `day` is dayOf().
  * listed: async () -> listedIn(index), throwing when it cannot be read.
  */
 export function handlers(store, listed, now = () => Date.now()) {
@@ -301,22 +351,35 @@ export function handlers(store, listed, now = () => Date.now()) {
     } catch {
       return json(503, { error: "the collector cannot read the plugin registry" }, { "Retry-After": "300" })
     }
+    let split
     try {
-      checkListed(batch, registry)
+      split = checkListed(batch, registry)
     } catch (e) {
       if (e instanceof Refused) return json(e.status, { error: e.message })
       throw e
     }
+    const unavailable = () => json(503, { error: "the collector's store did not answer" }, { "Retry-After": "300" })
+    const key = rateKey(batch.install_id)
+    let claimed
     try {
-      if (!(await s.claim(rateKey(batch.install_id), RATE_S))) {
-        return json(429, { error: "one batch per install a day" }, { "Retry-After": String(RATE_S) })
-      }
-      const entries = batch.plugins.map((p) => ({ name: p.name, version: p.version, fields: fieldsOf(batch, p) }))
+      claimed = await s.claim(key, RATE_S)
+    } catch {
+      return unavailable()
+    }
+    if (!claimed) return json(429, { error: "one batch per install a day" }, { "Retry-After": String(RATE_S) })
+    try {
+      const entries = split.kept.map((p) => ({ name: p.name, version: p.version, fields: fieldsOf(batch, p) }))
       await s.add(dayOf(now()), entries)
     } catch {
-      return json(503, { error: "the collector's store did not answer" }, { "Retry-After": "300" })
+      // Nothing was stored, so the retry must not meet a 429.
+      try {
+        await s.release(key)
+      } catch {
+        // The claim then ends on its own after RATE_S.
+      }
+      return unavailable()
     }
-    return json(200, { ok: true }, { "Cache-Control": "no-store" })
+    return json(200, { ok: true, dropped: split.dropped }, { "Cache-Control": "no-store" })
   }
 
   async function get(request) {
@@ -429,17 +492,33 @@ export function upstashStore(env, fetcher = fetch) {
       const [r] = await call("/pipeline", [["SET", key, "1", "NX", "EX", String(seconds)]])
       return r === "OK"
     },
+    async release(key) {
+      await call("/pipeline", [["DEL", key]])
+    },
     async add(day, entries) {
-      const commands = []
+      // First ask each day key its size and which of the batch's fields it
+      // has, then add within FIELD_CAP. Batches at the same moment can pass
+      // the cap by a few batches' fields; that is still a bound.
+      const asks = []
       for (const e of entries) {
         const key = dayKey(e.name, e.version, day.text)
-        for (const [field, n] of Object.entries(e.fields)) commands.push(["HINCRBY", key, field, String(n)])
+        asks.push(["HLEN", key], ["HMGET", key, ...Object.keys(e.fields)])
+      }
+      const got = await call("/pipeline", asks)
+      const commands = []
+      entries.forEach((e, i) => {
+        const key = dayKey(e.name, e.version, day.text)
+        const names = Object.keys(e.fields)
+        const values = got[2 * i + 1] ?? []
+        const have = new Set(names.filter((_, j) => values[j] !== null && values[j] !== undefined))
+        const fields = capFields(e.fields, have, Number(got[2 * i]) || 0)
+        for (const [field, n] of Object.entries(fields)) commands.push(["HINCRBY", key, field, String(n)])
         commands.push(["EXPIRE", key, keepS])
         const days = daysKey(e.name)
         commands.push(["ZADD", days, String(day.n), `${e.version} ${day.text}`])
         commands.push(["ZREMRANGEBYSCORE", days, "-inf", `(${day.n - KEEP_DAYS + 1}`])
         commands.push(["EXPIRE", days, keepS])
-      }
+      })
       await call("/multi-exec", commands)
     },
     async read(name, fromDay) {

@@ -4,6 +4,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  FIELD_CAP,
+  GET_TOP,
   INDEX_MS,
   KEEP_DAYS,
   LIMITS,
@@ -11,14 +13,17 @@ import {
   MAX_COUNT,
   RATE_S,
   Refused,
+  capFields,
   dayKey,
   dayOf,
   daysKey,
+  fieldsOf,
   handlers,
   indexUrls,
   listedIn,
   nameOf,
   rateKey,
+  shapeOf,
   registry,
   upstashStore,
   validate,
@@ -127,7 +132,7 @@ test("the rate key is a hash, never the id, and not the token counter's", () => 
  * by the clock `now`, as Redis EX does.
  */
 function fakeStore(now) {
-  const s = { claimed: new Map(), days: new Map(), fail: false }
+  const s = { claimed: new Map(), days: new Map(), fail: false, failAdd: false }
   return Object.assign(s, {
     async claim(key, seconds) {
       if (s.fail) throw new Error("down")
@@ -136,7 +141,11 @@ function fakeStore(now) {
       s.claimed.set(key, now() + seconds * 1000)
       return true
     },
+    async release(key) {
+      s.claimed.delete(key)
+    },
     async add(day, entries) {
+      if (s.failAdd) throw new Error("down")
       for (const e of entries) {
         const key = `${e.name} ${e.version} ${day.text}`
         const row = s.days.get(key) ?? { name: e.name, version: e.version, day: day.text, n: day.n, fields: {} }
@@ -164,15 +173,24 @@ function setup() {
   return { clock, store, h }
 }
 
-test("refuses a plugin, or a version, the registry does not list, and stores nothing", async () => {
+test("refuses a batch with no plugin the registry lists, and stores nothing", async () => {
   const { store, h } = setup()
   for (const p of [entry({ name: "secret" }), entry({ name: "old", version: "0.1.0" }), entry({ version: "9.9.9" })]) {
-    const res = await h.post(post(good({ plugins: [entry({ name: "motion", version: "0.1.0" }), p] })))
+    const res = await h.post(post(good({ plugins: [p] })))
     assert.equal(res.status, 422, p.name)
     assert.match((await res.json()).error, /not in the plugin registry/)
   }
   assert.equal(store.claimed.size, 0)
   assert.equal(store.days.size, 0)
+})
+
+test("drops the unlisted plugins of a batch and stores the listed ones", async () => {
+  const { store, h } = setup()
+  const plugins = [entry({ name: "motion", version: "0.1.0" }), entry({ name: "old", version: "0.1.0" }), entry({ version: "9.9.9" })]
+  const res = await h.post(post(good({ plugins })))
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), { ok: true, dropped: ["old 0.1.0", "git 9.9.9"] })
+  assert.deepEqual([...store.days.values()].map((r) => `${r.name} ${r.version}`), ["motion 0.1.0"])
 })
 
 test("aggregates add across installs, per plugin, version and day", async () => {
@@ -215,6 +233,18 @@ test("a refused batch changes nothing", async () => {
   assert.equal((await h.post(post(good(), { "content-type": "text/plain" }))).status, 415)
   assert.equal(store.claimed.size, 0)
   assert.equal(store.days.size, 0)
+})
+
+test("a failed add frees the day's claim, so the retry is not a 429", async () => {
+  const { store, h } = setup()
+  store.failAdd = true
+  const res = await h.post(post(good()))
+  assert.equal(res.status, 503)
+  assert.equal(res.headers.get("retry-after"), "300")
+  assert.equal(store.claimed.size, 0)
+  store.failAdd = false
+  assert.equal((await h.post(post(good()))).status, 200)
+  assert.equal(store.days.size, 1)
 })
 
 test("no store, a failing store or an unreadable registry is a 503", async () => {
@@ -280,6 +310,30 @@ test("GET reads the name from the query or the path, and refuses a bad one", asy
   assert.deepEqual(await none.json(), { plugin: "git", keep_days: KEEP_DAYS, days: [] })
 })
 
+test("a day key at the cap gains no new field, and known fields still count", () => {
+  const fields = { batches: 1, "health.runs": 3, "os:linux": 1, "error.author:git/new": 2 }
+  assert.deepEqual(capFields(fields, new Set(["os:linux"]), FIELD_CAP), { batches: 1, "health.runs": 3, "os:linux": 1 })
+  assert.deepEqual(capFields(fields, new Set(), FIELD_CAP - 1), { batches: 1, "health.runs": 3, "os:linux": 1 })
+  assert.deepEqual(capFields(fields, new Set(), FIELD_CAP - 2), fields)
+})
+
+test("GET shows at most GET_TOP entries of each list for one day, the largest", () => {
+  const fields = { batches: "1" }
+  for (let i = 0; i <= GET_TOP; i++) {
+    fields[`error.author:git/e${i}`] = String(i + 1)
+    fields[`frame:a.luau:${i} f`] = String(i + 1)
+    fields[`refusal:t${i}`] = String(i + 1)
+    fields[`hook.faults:p${i}`] = String(i + 1)
+  }
+  const day = shapeOf("2026-12-30", "1.2.0", fields)
+  assert.equal(Object.keys(day.errors.author).length, GET_TOP)
+  assert.equal(day.frames.length, GET_TOP)
+  assert.equal(Object.keys(day.refusals).length, GET_TOP)
+  assert.equal(Object.keys(day.hooks).length, GET_TOP)
+  assert.ok(!("git/e0" in day.errors.author) && "git/e50" in day.errors.author)
+  assert.equal(day.frames[0].count, GET_TOP + 1)
+})
+
 test("the day is the UTC date", () => {
   assert.deepEqual(dayOf(Date.UTC(2026, 11, 30, 23, 59)), { n: 20817, text: "2026-12-30" })
   assert.equal(dayOf(Date.UTC(2026, 11, 31)).text, "2026-12-31")
@@ -312,14 +366,17 @@ test("the Upstash store sends the right commands with the token", async () => {
   const fetcher = async (url, init) => {
     const commands = JSON.parse(init.body)
     seen.push({ url, auth: init.headers.Authorization, commands })
-    const results = commands.map(([cmd]) => {
+    const results = commands.map(([cmd, , ...rest]) => {
       if (cmd === "SET") return { result: "OK" }
+      if (cmd === "HLEN") return { result: hlen }
+      if (cmd === "HMGET") return { result: rest.map((f) => (f === "batches" ? "4" : null)) }
       if (cmd === "ZRANGEBYSCORE") return { result: ["1.2.0 2026-12-30"] }
       if (cmd === "HGETALL") return { result: ["batches", "2", "health.runs", "5"] }
       return { result: 1 }
     })
     return new Response(JSON.stringify(results), { status: 200 })
   }
+  let hlen = 2
   assert.equal(upstashStore({}, fetcher), null)
   const s = upstashStore({ KV_REST_API_URL: "https://x.upstash.io/", KV_REST_API_TOKEN: "t" }, fetcher)
   assert.equal(await s.claim("k", RATE_S), true)
@@ -329,8 +386,10 @@ test("the Upstash store sends the right commands with the token", async () => {
   await s.add(day, [{ name: "git", version: "1.2.0", fields: { batches: 1, "health.runs": 5 } }])
   const keep = String((KEEP_DAYS + 1) * 86400)
   const key = dayKey("git", "1.2.0", "2026-12-30")
-  assert.equal(seen[1].url, "https://x.upstash.io/multi-exec")
-  assert.deepEqual(seen[1].commands, [
+  assert.equal(seen[1].url, "https://x.upstash.io/pipeline")
+  assert.deepEqual(seen[1].commands, [["HLEN", key], ["HMGET", key, "batches", "health.runs"]])
+  assert.equal(seen[2].url, "https://x.upstash.io/multi-exec")
+  assert.deepEqual(seen[2].commands, [
     ["HINCRBY", key, "batches", "1"],
     ["HINCRBY", key, "health.runs", "5"],
     ["EXPIRE", key, keep],
@@ -342,6 +401,16 @@ test("the Upstash store sends the right commands with the token", async () => {
   assert.deepEqual(await s.read("git", day.n - KEEP_DAYS + 1), [
     { version: "1.2.0", day: "2026-12-30", fields: { batches: "2", "health.runs": "5" } },
   ])
-  assert.deepEqual(seen[2].commands, [["ZRANGEBYSCORE", daysKey("git"), String(day.n - KEEP_DAYS + 1), "+inf"]])
-  assert.deepEqual(seen[3].commands, [["HGETALL", key]])
+  assert.deepEqual(seen[3].commands, [["ZRANGEBYSCORE", daysKey("git"), String(day.n - KEEP_DAYS + 1), "+inf"]])
+  assert.deepEqual(seen[4].commands, [["HGETALL", key]])
+
+  await s.release("k")
+  assert.deepEqual(seen[5].commands, [["DEL", "k"]])
+
+  // A day key at the cap: the known field counts, new ones are skipped.
+  hlen = FIELD_CAP
+  const batch1 = batch({ plugins: [entry({ errors: { author: { "git/new": 1 }, h7: {} } })] })
+  await s.add(day, [{ name: "git", version: "1.2.0", fields: fieldsOf(batch1, batch1.plugins[0]) }])
+  const added = seen[7].commands.filter(([c]) => c === "HINCRBY").map(([, , f]) => f)
+  assert.deepEqual(added, ["batches", "health.runs", "health.errors"])
 })

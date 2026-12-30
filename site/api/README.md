@@ -64,19 +64,25 @@ for plugins installed from the registry.
   At most 64 plugins, and per plugin 64 codes per class, 32 frames, 64
   tools and 32 hook points. Anything else is refused (400, 413, 415 or
   422). A plugin, or a version of one, that the registry index does not
-  list is refused (422). One batch per install id a day (429 and
-  `Retry-After`). 200 adds the batch to the day's aggregates.
+  list is dropped, and the rest of the batch is kept; when none is listed
+  the batch is refused (422). One batch per install id a day (429 and
+  `Retry-After`). 200 adds the batch to the day's aggregates and answers
+  `{"ok": true, "dropped": ["<name> <version>"]}`. A 503 stores nothing
+  and frees the day's turn, so the retry is not a 429.
 - `GET /api/plugin-reports/<name>` answers `{"plugin", "keep_days", "days"}`,
   cached for 5 minutes. Each day is `{"day", "version", "batches", "os",
   "h7", "errors", "frames", "refusals", "health", "hooks"}`, the sums of
-  that day's batches for that version, newest day first.
+  that day's batches for that version, newest day first. Each list or
+  table of a day shows at most its 50 largest entries.
   `/api/plugin-reports/<name>` is rewritten to `?name=<name>` (`vercel.json`).
 
 It keeps daily aggregates per plugin, version and day for 90 days
 (`h7:plugin_reports:day:<name>:<version>:<day>`, listed in
-`h7:plugin_reports:days:<name>`) and, for 24 hours, a SHA-256 of each
-install id (`h7:plugin_reports:rate:<hash>`), which never goes into the
-aggregates. It stores no install id, IP or user agent, and logs nothing
+`h7:plugin_reports:days:<name>`). One day of one version keeps at most
+2,000 fields: past that, new codes, frames, tools, hook points, OS names
+and H7 versions are skipped and known ones still count. For 24 hours, it
+keeps a SHA-256 of each install id (`h7:plugin_reports:rate:<hash>`),
+which never goes into the aggregates. It stores no install id, IP or user agent, and logs nothing
 about a request. It reads the signed index at
 h7.adam.lol/plugins/marketplace.json (then `index.json`), kept for ten
 minutes; `H7_PLUGIN_REPORTS_INDEX` names another URL. Until the index can
