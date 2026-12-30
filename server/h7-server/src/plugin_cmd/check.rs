@@ -111,8 +111,9 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
             .with_key(vec!["schema".into()]),
         );
     }
+    // As the host decides: 0.6.0-dev meets a floor of 0.6.0.
     if let Some(min) = &m.h7.min
-        && min > h7
+        && manifest::cmp_release(h7, min).is_lt()
     {
         out.push(
             Problem::core(
@@ -169,6 +170,40 @@ pub fn to_json(checked: &[Checked]) -> serde_json::Value {
         })
         .collect();
     serde_json::Value::Array(folders)
+}
+
+#[cfg(test)]
+mod fit_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    fn with_min(min: &str) -> Manifest {
+        let text = format!(
+            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
+        );
+        manifest::parse(&text, "plugin.toml").expect("a valid plugin.toml")
+    }
+
+    fn codes(m: &Manifest, h7: &str) -> Vec<String> {
+        let h7 = Version::parse(h7).unwrap();
+        fit(m, &h7)
+            .iter()
+            .map(|p| p.code.as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_dev_build_meets_its_own_release_as_a_floor() {
+        assert!(codes(&with_min("0.6.0"), "0.6.0-dev").is_empty());
+        assert!(codes(&with_min("0.6.0"), "0.6.0").is_empty());
+        assert!(codes(&with_min("0.5.0"), "0.6.0-dev").is_empty());
+    }
+
+    #[test]
+    fn a_floor_above_the_release_still_refuses() {
+        assert_eq!(codes(&with_min("0.6.1"), "0.6.0-dev"), ["h7/h7_too_old"]);
+        assert_eq!(codes(&with_min("0.7.0"), "0.6.0"), ["h7/h7_too_old"]);
+    }
 }
 
 #[cfg(test)]

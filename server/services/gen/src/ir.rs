@@ -8,8 +8,8 @@ use heck::ToUpperCamelCase;
 
 use crate::error::Diag;
 use crate::model::{
-    Coalesce, Direction, ErrorDef, Fields, Isolation, Props, RemoteKind, Requires as RawRequires,
-    SchemaFile, ServiceHeader, Visibility, WorkspaceAccess,
+    CallStatus, Coalesce, Consent, Direction, ErrorDef, Fields, Isolation, ParamKind, Props,
+    RemoteKind, Requires as RawRequires, SchemaFile, ServiceHeader, Visibility, WorkspaceAccess,
 };
 use crate::types::{FieldType, Per, Rate, TypeRef, parse_rate, parse_type};
 
@@ -49,6 +49,10 @@ pub const BUILTIN_ERRORS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The only tools that are not `<key>:<scope>` (spec 7.1). Paired clients
+/// store these names, so they keep them. Neither is grantable to a plugin.
+pub const LEGACY_TOOLS: &[&str] = &["logs:read", "server:stop"];
+
 pub fn package(key: &str) -> String {
     format!("h7.svc.{key}")
 }
@@ -74,6 +78,38 @@ pub struct Service {
     pub remotes: Vec<Remote>,
     pub nodes: Vec<Node>,
     pub actions: Vec<Action>,
+    /// A runtime-local service: no wire output, no `SERVICES` entry.
+    pub local: bool,
+    /// Sorted by name.
+    pub scopes: Vec<Scope>,
+    /// Sorted by name.
+    pub params: Vec<Param>,
+}
+
+/// A scope: `[scopes.<name>]`, its defaults filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scope {
+    pub name: String,
+    pub doc: String,
+    pub basic: bool,
+    pub implies: Vec<String>,
+    pub grantable: bool,
+    pub sensitive: bool,
+    /// `install` when sensitive and not set.
+    pub consent: Consent,
+    pub eager: bool,
+    pub tiers: Vec<String>,
+}
+
+/// A parameter: `[params.<name>]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub kind: ParamKind,
+    pub required: bool,
+    pub values: Vec<String>,
+    /// (token, tiers), sorted by token.
+    pub token_tiers: Vec<(String, Vec<String>)>,
 }
 
 /// A client action that keys bind to: `[actions.<name>]`.
@@ -178,6 +214,7 @@ pub struct Call {
     pub errors: Vec<String>,
     pub stream: bool,
     pub vault: bool,
+    pub status: CallStatus,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,11 +304,25 @@ impl Ir {
         out
     }
 
+    /// The schema without its local services: what the wire emitters
+    /// (Rust services, TS, Protobuf) read.
+    pub fn wire(&self) -> Ir {
+        Ir {
+            services: self.services.iter().filter(|s| !s.local).cloned().collect(),
+            errors: self.errors.clone(),
+        }
+    }
+
     /// Every capability the schema can give: one `<key>.v<major>` per
     /// service, sorted. An upper bound: a server lists only the services it
-    /// runs (schema README, Capabilities).
+    /// runs (schema README, Capabilities). Local services have none.
     pub fn capabilities(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.services.iter().map(Service::capability).collect();
+        let mut out: Vec<String> = self
+            .services
+            .iter()
+            .filter(|s| !s.local)
+            .map(Service::capability)
+            .collect();
         out.sort();
         out
     }
@@ -335,6 +386,10 @@ impl Service {
         self.enums.iter().find(|e| e.name == name)
     }
 
+    pub fn scope(&self, name: &str) -> Option<&Scope> {
+        self.scopes.iter().find(|s| s.name == name)
+    }
+
     /// The errors its calls can answer with besides the built-in ones: its
     /// own and the shared ones its calls name, each once, by code.
     pub fn errors<'a>(&self, ir: &'a Ir) -> Vec<&'a ErrorInfo> {
@@ -369,6 +424,8 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                     ("remotes", f.remotes.is_empty()),
                     ("nodes", f.nodes.is_empty()),
                     ("actions", f.actions.is_empty()),
+                    ("scopes", f.scopes.is_empty()),
+                    ("params", f.params.is_empty()),
                 ];
                 for (table, empty) in tables {
                     if !empty {
@@ -484,7 +541,47 @@ fn lower_service(
         remotes: Vec::new(),
         nodes: Vec::new(),
         actions: Vec::new(),
+        local: h.local,
+        scopes: Vec::new(),
+        params: Vec::new(),
     };
+    for (name, sc) in &f.scopes {
+        if sc.sensitive && sc.consent == Some(Consent::None) {
+            diags.push(Diag::new(
+                file,
+                format!("scopes.{name}.consent"),
+                "a sensitive scope asks for consent: install or first_use",
+            ));
+        }
+        s.scopes.push(Scope {
+            name: name.clone(),
+            doc: prose(&sc.doc),
+            basic: sc.basic,
+            implies: sc.implies.clone(),
+            grantable: sc.grantable.unwrap_or(true),
+            sensitive: sc.sensitive,
+            consent: sc.consent.unwrap_or(if sc.sensitive {
+                Consent::Install
+            } else {
+                Consent::None
+            }),
+            eager: sc.eager,
+            tiers: sc.tiers.clone(),
+        });
+    }
+    for (name, p) in &f.params {
+        s.params.push(Param {
+            name: name.clone(),
+            kind: p.kind,
+            required: p.required,
+            values: p.values.clone(),
+            token_tiers: p
+                .token_tiers
+                .iter()
+                .map(|(t, tiers)| (t.clone(), tiers.clone()))
+                .collect(),
+        });
+    }
     for (name, t) in &f.types {
         let fields = lower_fields(file, &format!("types.{name}.fields"), key, &t.fields, diags);
         push_msg(
@@ -550,6 +647,7 @@ fn lower_service(
             errors: c.errors.clone(),
             stream: c.stream,
             vault: c.vault,
+            status: c.status,
         });
     }
     for (name, e) in &f.events {

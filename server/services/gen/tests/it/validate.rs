@@ -293,7 +293,8 @@ fn tools() {
     for bad in ["Bad Tool", "Bad:name", "area:Bad", "area:ok.Bad"] {
         has(&call(bad), "calls.c.requires.tool", "is not area:name");
     }
-    assert_eq!(call("area:ok.fine"), Vec::<String>::new());
+    // The area is a schema service (here `t`), so `area:ok.fine` would not do.
+    assert_eq!(call("t:ok.fine"), Vec::<String>::new());
     has(
         &one(
             "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nrequires = { tool = \"t\" }\n",

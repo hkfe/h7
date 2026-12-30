@@ -32,6 +32,22 @@ fn the_catalog_lists_every_schema_service_by_key_and_name() {
 }
 
 #[test]
+fn the_catalog_holds_the_wire_services_and_no_local_one() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/schema");
+    let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
+    let mut wire: Vec<&str> = (ir.services.iter())
+        .filter(|s| !s.local)
+        .map(|s| s.key.as_str())
+        .collect();
+    wire.sort_unstable();
+    let keys: Vec<&str> = SERVICES.iter().map(|s| s.key).collect();
+    assert_eq!(keys, wire);
+    for s in ir.services.iter().filter(|s| s.local) {
+        assert!(catalog::by_key(&s.key).is_none(), "{}", s.key);
+    }
+}
+
+#[test]
 fn a_declared_service_grants_its_calls_tools_and_its_name() {
     let m = manifest("plugins = { version = \"^1\" }\n");
     let uses = catalog::uses(&m).unwrap();

@@ -35,6 +35,8 @@ export interface Transport {
 "#;
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let head = format!("// {HEADER_LINE}\n");
     let mut out = vec![
         OutFile {

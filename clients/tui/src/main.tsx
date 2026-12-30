@@ -12,7 +12,7 @@ import { runBug } from "./bug"
 import { cliStyle, errorLine, infoLine, okLine } from "./cli_style"
 import { h7Home } from "./connection/address"
 import { runDebug } from "./debug"
-import { CLIENT_VERSION } from "./version"
+import { CLIENT_VERSION, versionLine } from "./version"
 import { shellEnv } from "./connection/env"
 import type { Server } from "./connection/port"
 import { refusalText } from "./connection/refused"
@@ -150,7 +150,7 @@ async function main() {
     case "help":
       return console.log(USAGE)
     case "version":
-      return console.log(`h7 ${CLIENT_VERSION}`)
+      return console.log(versionLine())
     case "stop":
       return stop(args)
     case "plugin":
