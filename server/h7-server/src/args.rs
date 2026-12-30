@@ -50,6 +50,8 @@ pub enum Command {
     Plugin(crate::plugin_cmd::PluginCommand),
     /// `bug`: a scrubbed bug report written on this machine (`h7 bug`).
     Bug(crate::bug::BugOptions),
+    /// `explain`: what an error code means (`h7 explain`).
+    Explain(crate::explain::ExplainCommand),
 }
 
 pub const USAGE: &str = "\
@@ -131,6 +133,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
             _ => Err(usage("import-0.5 takes a backup-0.5-<time> folder")),
         },
         "bug" => Ok(Command::Bug(crate::bug::parse(rest)?)),
+        "explain" => Ok(Command::Explain(crate::explain::parse(rest)?)),
         "wire" => match rest.split_first() {
             Some((sub, words)) if sub == "dump" => wire_dump(words),
             _ => Err(usage("wire takes one command: dump")),
