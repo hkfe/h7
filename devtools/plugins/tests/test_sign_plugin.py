@@ -1469,7 +1469,6 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(index["held"]["later"]["waits_for"], "a later H7")
 
 
-
 class ScanTest(unittest.TestCase):
     """--scan: devtools/registry/scan.py's results (design spec 17.8)."""
 
