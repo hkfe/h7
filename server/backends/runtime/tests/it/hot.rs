@@ -438,6 +438,83 @@ async fn an_unexpected_exit_shows_in_status() {
     );
 }
 
+/// A turn that ends while its background agent still runs.
+fn background_turn() -> Vec<BackendEvent> {
+    let id = AgentId::new("toolu_1");
+    vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        BackendEvent::main(EventBody::SubagentSpawned {
+            id: id.clone(),
+            kind: SubagentKind::Task,
+            description: "watch".into(),
+            subagent_type: None,
+            background: true,
+            implicit: false,
+        }),
+        BackendEvent::sub(id, EventBody::Text { text: "on".into() }),
+        BackendEvent::main(ended()),
+    ]
+}
+
+/// The statuses of the `agent_ended` entries in the log of `thread`.
+fn ends(store: &MemStore, thread: &Address) -> Vec<serde_json::Value> {
+    store
+        .entries(thread)
+        .iter()
+        .filter(|e| e.kind == kinds::AGENT_ENDED)
+        .map(|e| {
+            let body: serde_json::Value = serde_json::from_slice(&e.payload).unwrap();
+            body["status"].clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_still_open_when_the_session_stops_is_ended_in_both_threads() {
+    let store = Arc::new(MemStore::default());
+    let s = session(&store, vec![background_turn()], None);
+    s.send(user("go"), None).await.unwrap();
+    settle().await;
+    assert!(
+        ends(&store, &child()).is_empty(),
+        "a background agent outlives the turn"
+    );
+    let warm = s.stop(Duration::from_secs(1)).await.unwrap();
+    assert_eq!(ends(&store, &child()), ["stopped"], "once, with its status");
+    assert_eq!(ends(&store, &root()), ["stopped"]);
+    assert!(!warm.mirror.agents[0].1.open);
+}
+
+#[tokio::test]
+async fn an_agent_still_open_when_the_cli_crashes_is_ended_before_the_exit_shows() {
+    let store = Arc::new(MemStore::default());
+    let (s, tx) = session_with(vec![background_turn()], parts(&store));
+    let mut status = s.status();
+    s.send(user("go"), None).await.unwrap();
+    tx.send(SessionEvent::Exited {
+        code: Some(137),
+        expected: false,
+        stderr_tail: String::new(),
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        status.wait_for(|s| *s != SessionStatus::Running),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(ends(&store, &child()), ["interrupted"]);
+    assert_eq!(ends(&store, &root()), ["interrupted"]);
+    s.stop(Duration::from_secs(1)).await.unwrap();
+    assert_eq!(
+        ends(&store, &child()).len(),
+        1,
+        "a stop ends it no second time"
+    );
+}
+
 fn input_name(input: &Input) -> &'static str {
     match input {
         Input::User { .. } => "user",
