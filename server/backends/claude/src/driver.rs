@@ -355,9 +355,7 @@ impl CliDriver for ClaudeDriver {
 
     /// A new chat, launched once when the one to resume is gone.
     fn fallback(&self) -> Option<LaunchSpec> {
-        if self.start.resume.is_none() {
-            return None;
-        }
+        self.start.resume.as_ref()?;
         let spec = LaunchSpec::from_start(self.program.clone(), self.args_with(None), &self.start);
         Some(spec.with_hint(self.hint.clone()))
     }
