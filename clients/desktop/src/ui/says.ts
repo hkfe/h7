@@ -5,7 +5,7 @@ import type { Agent } from "../protocol"
 import type { LinkStatus } from "../state/app"
 import type { Mode, ModeChange } from "../state/asks"
 import type { Card } from "../state/cards"
-import { wasStopped } from "../state/tasks"
+import { isOver, wasStopped } from "../state/tasks"
 import type { Mark } from "../state/threads"
 import { toolView } from "../view/tools"
 import { oneLine, revealed } from "../view/unseen"
@@ -110,9 +110,10 @@ export function agentSays(agent: Agent | undefined): Say {
 
 /** Beside a subagent's name: `running 0:52, read-only`, `done, 1:05`. */
 export function agentState(agent: Agent, now: number): string {
-  const time = clock((agent.ended_at ?? now) - agent.started_at)
-  if (agent.state === "running" || agent.state === "waiting") return `${agent.state} ${time}, read-only`
-  return `${wasStopped(agent) ? "stopped" : agent.state}, ${time}`
+  // A time is left out while the start, or the end of one that is over, is not known.
+  const time = agent.started_at === 0 ? "" : clock((agent.ended_at ?? now) - agent.started_at)
+  if (!isOver(agent)) return `${agent.state}${time && ` ${time}`}, read-only`
+  return `${wasStopped(agent) ? "stopped" : agent.state}${time && agent.ended_at !== undefined ? `, ${time}` : ""}`
 }
 
 /** The end of a long path, `…/work/acme-api`: the page does not know the home folder to write `~`. */

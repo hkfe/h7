@@ -126,6 +126,11 @@ covers all that is in it, with an orange diamond at its end while one of them
 waits for you. The brightest times are those of the swarms and of the one in
 each that took longest.
 
+What each does comes from the server's tree; when it began, when it ended and
+what came of it from the logs, which the app reads for that
+(`src/connection/sdk/live_agents.ts`). One that was stopped with its turn or
+with the coding agent has no time, as nobody wrote down when.
+
 In a window narrower than 1,100 pixels (830 while the left sidebar is hidden)
 the sidebar opens over the chat, with the button "Agents" in the top bar, which
 also brings it back once it was closed.

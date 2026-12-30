@@ -294,12 +294,13 @@ impl Asks {
     }
 
     /// Ask `request` of `thread`, if it may be answered now. A subagent's
-    /// ask is in its own log (`<thread>/agent/<id>`), but the thread takes
-    /// the answer.
+    /// ask is in its own log (`<thread>/agent/<id>`, in a workflow
+    /// `<thread>/workflow/<id>/agent/<id>`), but the thread takes the answer.
     pub fn ask(&self, thread: &str, request: &str, now: Instant) -> Result<&Asked, &'static str> {
         let within = |log: &str| {
-            log.strip_prefix(thread)
-                .is_some_and(|below| below.is_empty() || below.starts_with("/agent/"))
+            log.strip_prefix(thread).is_some_and(|below| {
+                below.is_empty() || below.starts_with("/agent/") || below.starts_with("/workflow/")
+            })
         };
         let asked = (self.threads.iter())
             .filter(|(log, t)| within(log) && t.open.iter().any(|id| id == request))

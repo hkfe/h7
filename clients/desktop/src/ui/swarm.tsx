@@ -10,7 +10,7 @@ import type { App } from "../state/app"
 import { activeOf, type AgentRow, MANY, type Place, swarmOf, type SwarmRow, type Totals, type Under } from "../state/swarm"
 import { wasStopped } from "../state/tasks"
 import { oneLine } from "../view/unseen"
-import { amount, noteOf, span } from "./agent_words"
+import { amount, lasted, noteOf } from "./agent_words"
 import { foldKey, stepped } from "./keys"
 import { Icon } from "./marks"
 import { nowEvery, read } from "./watch"
@@ -220,7 +220,7 @@ export function SwarmPanel(props: {
           <span class="swarm-name">{nameOf(agent())}</span>
           <Show when={!says()}>{part()}</Show>
           <span class="swarm-tokens">{amount(agent().tokens + (under()?.tokens ?? 0))}</span>
-          <span class="swarm-time">{span((agent().ended_at ?? now()) - agent().started_at)}</span>
+          <span class="swarm-time">{lasted(agent(), now())}</span>
           <Show when={says() && (note() || under())}>
             <span class="swarm-note">
               {part()}
