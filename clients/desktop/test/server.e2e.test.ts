@@ -92,14 +92,12 @@ class Stage {
     writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(fake)}\n`)
   }
 
-  /** A second login of Claude Code called Work, and a `claude` that says it is signed in, as fake-claude alone does not (a shell script: not on Windows); before the server starts. Returns its folder. */
+  /** A second login of Claude Code called Work, both signed in; before the server starts. Returns its folder. */
   work(id: string): string {
-    const claude = join(this.temp, "claude.sh")
-    writeFileSync(claude, `#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'; exit 0; fi\nexec '${join(dirname(SERVER!), "fake-claude")}' "$@"\n`, { mode: 0o755 })
-    writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(claude)}\n`)
     const folder = join(this.home, "accounts", id)
     mkdirSync(folder, { recursive: true })
     writeFileSync(join(folder, ".h7-account"), id)
+    for (const login of [this.claude, folder]) writeFileSync(join(login, "fake-claude.signed-in"), "")
     const q = JSON.stringify
     writeFileSync(join(this.home, "accounts.toml"), `version = 1\nhome = ${q(realpathSync.native(this.home))}\n[main]\nclaude = ${q(this.claude)}\n[[account]]\nid = ${q(id)}\nname = "Work"\nfolder = ${q(realpathSync.native(folder))}\nmade_by_h7 = true\nready = true\nlogin = 1\n`)
     return folder
@@ -221,8 +219,8 @@ class Stage {
 }
 
 /** A test on a stage of its own; skipped without a server. */
-function staged(name: string, body: (stage: Stage) => Promise<void>, here = true) {
-  test.skipIf(!SERVER || !here)(
+function staged(name: string, body: (stage: Stage) => Promise<void>) {
+  test.skipIf(!SERVER)(
     name,
     async () => {
       const stage = new Stage()
@@ -901,7 +899,7 @@ staged("a chat moves to another account and back, only when it is chosen and agr
   await until(() => link.loginOf(thread) === "claude", "the move back")
   await turn("the third", 3)
   expect(stage.got().filter((text) => text.includes("the third"))).toHaveLength(1)
-}, process.platform !== "win32")
+})
 
 staged("the smoke run writes one message in the folder made for it, and none without", async (stage) => {
   const run = async () => {
