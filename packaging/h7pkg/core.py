@@ -818,6 +818,8 @@ def flatten_v2(index: dict) -> dict[str, dict]:
             entry["min_h7"] = h7["min"]
         if plugin.get("default"):
             entry["default"] = True
+        if isinstance(plugin.get("h7"), str):
+            entry["h7"] = plugin["h7"]
         if isinstance(version.get("notes"), str):
             entry["notes"] = version["notes"]
         out[name] = entry
@@ -1304,7 +1306,7 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
             if stack:
                 raise Failure(f"{stack[-1]} needs {name}, which is not in the registry")
             raise Failure(f"no plugin {name} in the registry (h7 plugin search lists them)")
-        if h7_version and not runs_on(entry, h7_version):
+        if h7_version and VERSION.match(h7_version) and not runs_on(entry, h7_version):
             raise Failure(
                 f"{name} {entry['version']} is for {built_for(entry)} (it needs H7 {entry['h7']});"
                 f" this is H7 {h7_version}"
@@ -2190,9 +2192,10 @@ def search(query: str, registry: Registry, home: Home, h7_version: str | None = 
 def available(registry: Registry, home: Home) -> list[str]:
     """Every registry plugin as one JSON object a line, for a plugin
     manager: ``name``, ``version``, ``description``, ``default``,
-    ``requires``, ``min_h7``, ``h7`` (registry.toml's range, when set), ``notes`` (the latest version's, from
-    index.v2.json) and, when installed, ``installed`` (its version, or
-    ``"?"`` for one H7 did not install), ``source`` (``registry``,
+    ``requires``, ``min_h7``, ``h7`` (registry.toml's range, when set),
+    ``notes`` (the latest version's, from index.v2.json) and, when
+    installed, ``installed`` (its version, or ``"?"`` for one H7 did not
+    install), ``source`` (``registry``,
     ``default``, ...), ``edited``, ``pinned`` and ``update``: whether
     ``h7 plugin update <name>`` would change it (a registry plugin whose
     files differ from the registry's; defaults update with H7)."""

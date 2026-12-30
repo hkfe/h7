@@ -237,7 +237,6 @@ class SchemaTest(Base):
             ["plugins/registry.toml: [plugins.a] yanked is not a table of version = reason"],
         )
 
-
     def test_h7_is_an_h7_version_range_and_not_on_a_default(self):
         for name in "abcd":
             self.t.plugin(name, manifest_v1(name, default=name == "d"))

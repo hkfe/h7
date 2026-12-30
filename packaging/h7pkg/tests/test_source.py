@@ -302,6 +302,19 @@ class FolderLayoutTest(Case):
         lines = self.ok("install", "shiny", *here, env={"H7_VERSION": "0.5.3-rc.1"})
         self.assertEqual(lines[-1], "installed shiny 1.2.0")
 
+    def test_an_h7_that_is_not_a_version_does_not_refuse_one(self):
+        text = (self.folder / "registry.toml").read_text(encoding="utf-8")
+        text = text.replace("verified = true\n", 'verified = true\nh7 = "<0.6.0"\n')
+        (self.folder / "registry.toml").write_text(text, encoding="utf-8")
+        # As with min_h7, a dev build is not refused.
+        lines = self.ok("install", "shiny", "--registry", str(self.folder), env={"H7_VERSION": "dev"})
+        self.assertEqual(lines[-1], "installed shiny 1.2.0")
+
+    def test_index_v2_carries_the_h7_range(self):
+        build = {"hash": "0" * 64, "files": ["init.lua"]}
+        index = {"plugins": {"old": {"h7": "<0.6.0", "latest": "1.0.0", "versions": {"1.0.0": {"builds": [build]}}}}}
+        self.assertEqual(core.flatten_v2(index)["old"]["h7"], "<0.6.0")
+
     def test_runs_on_and_built_for(self):
         self.assertTrue(core.runs_on({}, None))
         self.assertTrue(core.runs_on({"h7": "<0.6.0"}, "0.5.9"))
