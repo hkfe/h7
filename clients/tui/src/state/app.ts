@@ -2583,9 +2583,10 @@ export class App {
    * The thread and notice actions (no default key yet: a new reserved key
    * would take it from plugins; the server's `action` piece runs them, and
    * `/rename`, `/pin`, `/unpin` and `/fork` are typed). Rename puts `/rename <title>` in an empty
-   * input to edit and send; pin, unpin and fork send their `/name` at once
-   * (the server port runs them as thread calls); clear clears the newest
-   * notice the server can clear.
+   * input to edit and send; pin, unpin and fork run their `/name` at once
+   * through the SDK's router, which hands them to the plugin that owns
+   * them; with no such plugin a toast says so and nothing reaches the
+   * agent. Clear clears the newest notice the server can clear.
    */
   private threadAction(action: "actions.rename_thread" | "actions.pin_thread" | "actions.fork_thread" | "actions.clear_notice") {
     if (action === "actions.clear_notice") {
@@ -2606,6 +2607,7 @@ export class App {
     const name = action === "actions.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
     this.server
       .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
+      .then((ran) => ran.handled || this.showToast(`No plugin runs /${name}`))
       .catch((error) => this.fail(`could not ${name} the thread`, error))
   }
 

@@ -391,6 +391,18 @@ test("pin and fork: the actions are /pin and /fork through commands.run, for the
   await waitFor(() => w!.calls.includes(`run /fork ${T1}`), "the fork")
 })
 
+test("pin and fork with no plugin to run them: a toast says so and nothing goes to the agent", async () => {
+  w = await sdkWorld()
+  w.ports.runCommand = async () => {
+    throw new H7Error("h7/command_unknown", "no such command")
+  }
+  w.app.runAction("actions.pin_thread")
+  await waitFor(() => w!.app.toast?.text === "No plugin runs /pin", "the pin toast")
+  w.app.runAction("actions.fork_thread")
+  await waitFor(() => w!.app.toast?.text === "No plugin runs /fork", "the fork toast")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
 test("/quit and /clear run in the window: the server is not asked", async () => {
   w = await sdkWorld()
   type(w.app, "/clear")
