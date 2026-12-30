@@ -12,6 +12,8 @@ name: Regen
 #     and server/services/schema/schema.json;
 #   - server/errors/src/gen (H7_BLESS errors_gen_fresh: h7-errors' BUILTIN,
 #     RENAMED, RETIRED and code constants);
+#   - docs/errors.md, the reference page of every error code (the generator
+#     CLI, --errors-page);
 #   - sdk/ts/src/gen (H7_BLESS sdk_ts_fresh for the .ts half, then
 #     sdk/ts/scripts/gen.sh for both halves, pb/ included).
 #
@@ -108,6 +110,8 @@ jobs:
           # shellcheck disable=SC2016
           step "fields.lock" \
             'cargo run -q -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out "$RUNNER_TEMP/schema-out" --write-lock'
+          step "docs/errors.md" \
+            'cargo run -q -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --errors-page docs/errors.md'
           step "h7-kernel golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-kernel --test it golden_sdk::'
           step "h7-wire golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-wire --test it golden_sdk::'
           step "h7-services-gen goldens, sdk_ts_fresh and errors_gen_fresh" 'H7_BLESS=1 cargo test -q -p h7-services-gen --no-fail-fast'
@@ -121,6 +125,7 @@ jobs:
             server/services/schema/errors.lock
             server/services/schema/schema.json
             server/errors/src/gen
+            docs/errors.md
             server/services/gen/tests/fixtures/sample/fields.lock
             server/services/gen/tests/fixtures/sample/errors.lock
             server/kernel/tests/golden

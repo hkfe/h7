@@ -19,6 +19,9 @@ pub struct Options {
     pub write_lock: bool,
     pub check: bool,
     pub rust: RustOptions,
+    /// `--errors-page <path>`: write only the errors page there (error
+    /// codes spec 13), or with `check` compare it. Nothing goes to `out`.
+    pub errors_page: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +33,7 @@ pub enum Outcome {
 /// The folders under `--out` the generator owns.
 pub const OUTPUT_DIRS: &[&str] = &["proto", "luau", "ts", "docs", "rust"];
 
-const USAGE: &str = "usage: h7-services-gen --schema <dir> --lock <file> --out <dir> [--write-lock] [--check] [--no-luau]";
+const USAGE: &str = "usage: h7-services-gen --schema <dir> --lock <file> (--out <dir> | --errors-page <file>) [--write-lock] [--check] [--no-luau]";
 
 /// Every generated file, sorted by path.
 pub fn outputs(ir: &Ir, rust_opts: &RustOptions) -> Result<Vec<OutFile>, GenError> {
@@ -72,6 +75,9 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
         }
     }
     let ir = build::load_checked(&opts.schema, &opts.lock)?;
+    if let Some(page) = &opts.errors_page {
+        return errors_page(&ir, &opts.lock, page, opts.check);
+    }
     let out = outputs(&ir, &opts.rust)?;
     if opts.check {
         let bad = stale(&opts.out, &out)?;
@@ -91,6 +97,33 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
         write(&path, &f.contents)?;
     }
     Ok(Outcome::Written(out.len()))
+}
+
+/// The errors page alone: written to `path`, or with `check` compared with
+/// the file there. The page reads `errors.lock` beside `fields_lock` for
+/// the renamed and retired codes; a schema without one has none.
+fn errors_page(ir: &Ir, fields_lock: &Path, path: &Path, check: bool) -> Result<Outcome, GenError> {
+    let lock = errlock::read(&errlock::beside(fields_lock))?.unwrap_or_default();
+    let page = docs::errors_page(ir, &lock);
+    let have = std::fs::read_to_string(path);
+    if check {
+        let shown = path.display();
+        return match have {
+            Ok(text) if text.replace("\r\n", "\n") == page => Ok(Outcome::Current(1)),
+            Ok(_) => Err(GenError::Stale(vec![format!("{shown} differs")])),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(GenError::Stale(vec![format!("{shown} is missing")]))
+            }
+            Err(e) => Err(GenError::Stale(vec![format!(
+                "{shown} cannot be read: {e}"
+            )])),
+        };
+    }
+    // An unchanged page is left alone, as every other output is.
+    if !have.is_ok_and(|t| t.replace("\r\n", "\n") == page) {
+        write(path, &page)?;
+    }
+    Ok(Outcome::Written(1))
 }
 
 /// Every way the tree under `out` differs from `files`: "<path> differs",
@@ -245,7 +278,7 @@ fn value(
 /// Parses the CLI arguments (without the program name). The error's text
 /// is the message to print.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, ArgsError> {
-    let (mut schema, mut lock, mut out) = (None, None, None);
+    let (mut schema, mut lock, mut out, mut errors_page) = (None, None, None, None);
     let (mut write_lock, mut check, mut luau) = (false, false, true);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -253,6 +286,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Arg
             "--schema" => schema = Some(value(&mut args, "--schema")?),
             "--lock" => lock = Some(value(&mut args, "--lock")?),
             "--out" => out = Some(value(&mut args, "--out")?),
+            "--errors-page" => errors_page = Some(value(&mut args, "--errors-page")?),
             "--write-lock" => write_lock = true,
             "--check" => check = true,
             "--no-luau" => luau = false,
@@ -263,12 +297,19 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Arg
     if write_lock && check {
         return Err(ArgsError::WriteLockAndCheck);
     }
+    // With `--errors-page` nothing is written under `--out`, so it may be left out.
+    let out = match (out, &errors_page) {
+        (Some(out), _) => out,
+        (None, Some(_)) => PathBuf::new(),
+        (None, None) => return Err(ArgsError::Usage),
+    };
     Ok(Options {
         schema: schema.ok_or(ArgsError::Usage)?,
         lock: lock.ok_or(ArgsError::Usage)?,
-        out: out.ok_or(ArgsError::Usage)?,
+        out,
         write_lock,
         check,
         rust: RustOptions { luau, codes: false },
+        errors_page,
     })
 }
