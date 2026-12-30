@@ -143,6 +143,20 @@ export {
   type Toast,
   ToastQueue,
 } from "./client/intents.js"
+// Presentation policy (contract spec 6.4): which mounts and toasts a window draws now.
+export {
+  forWindow,
+  IDLE_SCREEN_MS,
+  Presentation,
+  type PresentationOptions,
+  type PresentWindow,
+  type ShownToast,
+  shownNow,
+  TOAST_SHOW_MS,
+} from "./model/presentation.js"
+// Command routing (contract spec 6.5): client-local commands, commands.run, and completion.
+export { type CommandResult, CommandRouter, type CommandRouterOptions, commandName, type Completion, isClientCommand } from "./model/commands.js"
+export { CLIENT_COMMANDS, type ClientCommand } from "./gen/actions.js"
 export {
   type Ask,
   type AskChoice,
