@@ -54,6 +54,10 @@ pub struct Seen {
     pub said: Arc<Said>,
 }
 
+/// The calls that give a thread's agent words, or let ones that wait go: to
+/// a thread without approvals the first wait for the user's yes.
+pub const WORDS: [&str; 4] = ["send", "steer", "queue_edit", "queue_send_now"];
+
 /// What a plugin's install prompt is answered with to go ahead, and the
 /// start of its id (server/plugins/host consent.rs, service.rs).
 const INSTALL: &str = "install";
@@ -89,6 +93,11 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         (["svc", "catalog"], Target::Method(m)) => m == "select",
         // Of a whole chat only, never of a subagent.
         (["thread", _], Target::Method("swap_backend")) => true,
+        // Only a whole chat has a queue.
+        (["thread", _], Target::Method(m)) if m.starts_with("queue_") => matches!(
+            m,
+            "queue_edit" | "queue_move" | "queue_send_now" | "queue_withdraw"
+        ),
         // A thread, or a subagent's thread below it.
         (["thread", _, ..], Target::Method(m)) => matches!(
             m,
@@ -208,8 +217,18 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
                 Ok(_) => Verdict::Pass,
             })
         }
-        (["thread", ..], Target::Method("send" | "steer"))
-            if seen.asks.without_approvals(env.to) && !seen.said.may_write(env.to) =>
+        // The queue shows only on a thread this window has open.
+        (["thread", _], Target::Method(m))
+            if m.starts_with("queue_") && !seen.threads.contains(env.to) =>
+        {
+            Ok(refuse(
+                "the app changes the queue only of a thread this window has open",
+            ))
+        }
+        (["thread", ..], Target::Method(m))
+            if WORDS.contains(&m)
+                && seen.asks.without_approvals(env.to)
+                && !seen.said.may_write(env.to) =>
         {
             Ok(Verdict::Confirm(lasting::no_approvals(
                 env.to,
@@ -529,6 +548,62 @@ mod tests {
         };
         assert!(matches!(swap("thread/7"), Verdict::Confirm(q) if q.title.contains("Codex")));
         assert!(matches!(swap("thread/7/agent/a1"), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn the_queue_is_changed_only_of_a_whole_thread_this_window_follows() {
+        let mut seen = Seen::default();
+        let thread = format!("{NODE}/thread/7");
+        let calls = [
+            "queue_edit",
+            "queue_move",
+            "queue_send_now",
+            "queue_withdraw",
+        ];
+        let at = |to: &str, name: &str, seen: &Seen| {
+            call_seen(kind::CALL, to, 1, name, &strings(&[(1, "q1")]), seen)
+        };
+        let refused = |verdict: Verdict| matches!(verdict, Verdict::Refuse(_));
+        for name in calls {
+            assert!(refused(at(&thread, name, &seen)), "{name} not followed");
+        }
+        // Even followed, no subagent has a queue.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.extend([thread.clone(), agent.clone()]);
+        for name in calls {
+            assert_eq!(at(&thread, name, &seen), Verdict::Pass, "{name}");
+            for to in [
+                agent.as_str(),
+                "h7://ann/box/thread/8",
+                "h7://ann/other/thread/7",
+                "h7://ann/box/svc/threads",
+            ] {
+                assert!(refused(at(to, name, &seen)), "{name} {to}");
+            }
+        }
+        assert!(refused(at(&thread, "queue_clear", &seen)));
+    }
+
+    #[test]
+    fn queued_words_to_a_thread_without_approvals_wait_for_a_yes() {
+        let mut seen = Seen::default();
+        let thread = format!("{NODE}/thread/7");
+        seen.threads.insert(thread.clone());
+        let created = [(4, "/w"), (10, "bypassPermissions")];
+        hear(
+            &mut seen.asks,
+            &entry(&thread, "thread.created", &created),
+            Instant::now(),
+        );
+        let at = |name: &str, seen: &Seen| call_seen(kind::CALL, &thread, 1, name, &[], seen);
+        for name in ["queue_edit", "queue_send_now"] {
+            assert!(matches!(at(name, &seen), Verdict::Confirm(_)), "{name}");
+        }
+        for name in ["queue_move", "queue_withdraw"] {
+            assert_eq!(at(name, &seen), Verdict::Pass, "{name}");
+        }
+        seen.said.allow_writes(&thread);
+        assert_eq!(at("queue_edit", &seen), Verdict::Pass);
     }
 
     #[test]

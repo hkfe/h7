@@ -3,9 +3,11 @@
 // as the TUI reads them (clients/tui/src/connection/sdk/model.ts). A property a node
 // does not have yet reads as empty.
 
+import { fromBinary } from "@bufbuild/protobuf"
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
+import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
-import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../protocol"
+import type { Agent, AgentState, Level, Queued, SessionInfo, UiPiece } from "../../protocol"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
@@ -52,7 +54,31 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
   const since = num(p.get("updated_ms"))
   if (since) info.since_ms = since
   if (status === "idle" || status === "dormant") info.dormant = status === "dormant"
+  const queued = queuedOf(node)
+  if (queued.length > 0) info.queued = queued
   return info
+}
+
+/**
+ * The messages that wait in a thread's send queue, first to go first. While
+ * the queue is paused (after an interrupt, a failed turn or a restart) each
+ * waits for a send now. An item that cannot be read is left out.
+ */
+export function queuedOf(node: ReplicaNode): Queued[] {
+  const list = node.props.get("queued")
+  if (!Array.isArray(list)) return []
+  const waits = node.props.get("queue_paused") === true
+  const out: Queued[] = []
+  for (const raw of list as readonly Prop[]) {
+    if (!(raw instanceof Uint8Array)) continue
+    try {
+      const { id, rev, text, images } = fromBinary(QueuedMessageSchema, raw)
+      out.push({ id, rev: Number(rev), text, ...(images > 0 ? { images } : {}), ...(waits ? { waits } : {}) })
+    } catch {
+      // A newer server's shape, which this window cannot read.
+    }
+  }
+  return out
 }
 
 function agentState(status: string): AgentState {

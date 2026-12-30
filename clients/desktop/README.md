@@ -401,7 +401,7 @@ handshake passes. After it only these pass, on the link's own node:
 | `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select`, never with the mode without approvals |
-| a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `close` for a thread whose log this window follows |
+| a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `close` for a thread whose log this window follows; of such a thread, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
 
 Anything else is answered `h7/denied`, as the server would. An envelope
 larger than 16 MiB ends the link.
@@ -420,7 +420,7 @@ keeps the rule for the thread only, and passes), a folder trusted, a
 plugin's install, an approval with an edited input, a mode that asks less
 (`acceptEdits`, `auto`), and the first words to a thread that its log or the
 tree says runs without approvals (asked once, until its mode changes or the app
-closes). The core acks the call at once and holds it; after a yes it is
+closes; a queued message edited or sent now counts as words). The core acks the call at once and holds it; after a yes it is
 checked again and goes on, after a no the page hears why. The dialogs are
 the 0.5 links' own: one at a time, and fewer after each no.
 

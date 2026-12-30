@@ -224,11 +224,41 @@ describe("commands", () => {
   })
 })
 
+test("each change to the queue is its thread.queue_* call at the rev the window saw", async () => {
+  const seen: string[] = []
+  const ports = portsOver(
+    scripted({
+      "thread:queue_edit": (a) => {
+        const r = fromBinary(th.QueueEditRequestSchema, a)
+        seen.push(`edit ${r.id}@${r.rev} ${r.text}`)
+        return bin(th.QueueEditReplySchema, { rev: r.rev + 1n })
+      },
+      "thread:queue_withdraw": (a) => {
+        const r = fromBinary(th.QueueWithdrawRequestSchema, a)
+        seen.push(`withdraw ${r.id}@${r.rev}`)
+        return bin(th.QueueWithdrawReplySchema, {})
+      },
+      "thread:queue_move": (a) => {
+        const r = fromBinary(th.QueueMoveRequestSchema, a)
+        seen.push(`move ${r.id}@${r.rev} to ${r.to}`)
+        return bin(th.QueueMoveReplySchema, {})
+      },
+      "thread:queue_send_now": (a) => {
+        const r = fromBinary(th.QueueSendNowRequestSchema, a)
+        seen.push(`send_now ${r.id}@${r.rev}`)
+        return bin(th.QueueSendNowReplySchema, {})
+      },
+    }),
+  )
+  for (const op of [{ kind: "edit", text: "new" }, { kind: "withdraw" }, { kind: "move", to: 0 }, { kind: "send_now" }] as const) expect(await ports.queue(T1, "q2", 3, op)).toEqual({})
+  expect(seen).toEqual(["edit q2@3 new", "withdraw q2@3", "move q2@3 to 0", "send_now q2@3"])
+})
+
 describe("ports with no 0.6 service", () => {
-  test("stop, queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("stop and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    for (const p of [ports.stop(), ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
+    for (const p of [ports.stop(), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
       const e = await p.then(
         () => undefined,
         (x) => x,
