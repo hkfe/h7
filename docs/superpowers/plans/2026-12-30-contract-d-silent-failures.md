@@ -60,6 +60,7 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 
 - **Files:** `server/services/schema/plugins.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*` (regenerated), `server/plugins/host/src/books.rs`, `server/h7-server/src/node.rs`, `server/errors/src/registry.rs`, `plugins/manager/src/init.luau`, `server/commands/src/builtin.rs`.
 - **Changes:** `PluginInfo` and the `Plugin` node gain `refusals = list<Refusal>` (`tool`, `code`, `count`, `scope_hint`, `first_ms`, `last_ms`). The book counts by `(plugin, tool)`. Raise `h7/plugin_refused` once per plugin, tool and plugin version, with an author next step (the scope to add, from `GRANTS`) and a user next step. `server.log` gets the first refusal in full, then a summary line per `(plugin, tool)` every 5 minutes while the count grows. `/plugin` and the manager show the rows.
+- **Error codes note (error codes plan E-2):** `h7/plugin_refused` is declared in the schema, not in `server/errors/src/registry.rs` (its `BUILTIN` is generated now): an `[errors.plugin_refused]` entry in `server/services/schema/errors/plugin.toml` with the class keys of error codes spec 18.3 (`grant`, `warn`, `author`, `no`), a `title`, a `doc`, the person's `next` and the author's `fix`; then `--write-lock` and the `regen` label.
 - **Tests:** 300 refusals give one notice, one full log line, and a count of 300; a new plugin version raises the notice again; `scope_hint` names the right scope.
 - **Parallel:** with D2, D3, D4, D7, D8.
 
@@ -67,6 +68,7 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 
 - **Files:** `server/plugins/host/src/host.rs`, `server/commands/src/plugin_command.rs`, `server/errors/src/registry.rs`.
 - **Changes:** After load, compare declared commands and keys with registered handlers. A declared name with no handler, or a handler with no declaration, raises `h7/plugin_command_unhandled` once (plugin log, notice, `/plugin`). The code is already declared in `plugin.toml` by plan (a) A1. Running a declared command with no handler returns that code to the caller, replacing "did not answer".
+- **Error codes note (error codes plan E-2):** `h7/plugin_command_unhandled` keeps the class keys of error codes spec 18.3 (`plugin`, `error`, `author`, `no`) it has in `plugin.toml`; `server/errors/src/registry.rs` gets no hand entry, since its `BUILTIN` is generated from the schema.
 - **Tests:** each mismatch direction; the caller sees the code.
 - **Parallel:** with D2, D3, D4, D6, D8.
 

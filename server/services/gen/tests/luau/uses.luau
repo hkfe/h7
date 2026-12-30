@@ -20,5 +20,8 @@ local function use()
 	sample.KeyRotated:Connect(function(fingerprint: string)
 		print(fingerprint)
 	end)
+	local code: ErrorCode = "h7/busy"
+	local class: ErrorClass = "transient"
+	print(code, class)
 end
 return use

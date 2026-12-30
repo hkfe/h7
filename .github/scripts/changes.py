@@ -145,6 +145,10 @@ GROUPS = {
         "devtools/qa/fixtures/*",
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
         "sdk/ts/src/gen/*",
+        # h7-services-gen's code_tables_are_fresh checks the generated
+        # error code tables.
+        "packaging/h7up/codes.py",
+        "devtools/docs/types/services/*",
     ],
     # The TUI, and the 0.5 protocol whose view components its test compares.
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.

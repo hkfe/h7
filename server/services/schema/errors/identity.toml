@@ -1,0 +1,156 @@
+#:schema ../schema.json
+[area]
+name = "identity"
+prefix = "identity_"
+doc = "Keys, names and the grant format."
+owner = "server/identity"
+
+[errors.identity_io]
+title = "Reading or writing a key file failed"
+next = "check that H7_HOME is writable and the key file is readable"
+doc = "A node or plugin key file could not be read or written."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.identity_bad_key]
+title = "A key file is not an ed25519 key"
+next = "remove the bad key file and let H7 make a new one, or restore it from a backup"
+doc = "The file is not a 32-byte ed25519 secret key."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.identity_bad_name]
+title = "A key name H7 cannot use"
+next = "use 1 to 64 of a-z 0-9 - _, and not a Windows device name"
+doc = "Key names become file names, so they are kept short and portable."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.identity_bad_public_key]
+title = "Not an ed25519 public key"
+next = "check the public key you pasted or were sent"
+doc = "The bytes given as a public key are not a valid ed25519 point."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.identity_bad_signature]
+title = "A signature does not verify"
+next = "check that the sender's key is the one you trust"
+doc = "The signature does not match the message and the sender's public key."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.identity_encode]
+title = "A key could not be encoded"
+next = "it was logged; h7 bug --with-log reports it"
+doc = "Encoding a key for storage failed."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.identity_rng]
+title = "No system randomness"
+next = "check that the OS random source works"
+doc = "H7 needs the operating system's random source to make keys."
+class = "setup"
+severity = "fatal"
+fixer = "person"
+retry = "no"
+
+[errors.identity_bad_keyring]
+title = "The keyring file is broken"
+next = "fix or remove the keyring file shown"
+doc = "The list of known keys could not be read."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.identity_petname_taken]
+title = "A petname already names another key"
+next = "pick another petname, or forget the old key first"
+doc = "Each petname names one key."
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.identity_key_kind_changed]
+title = "A known key came back as another kind"
+next = "forget the old key first if the change is meant"
+doc = "A key known as one kind (node, plugin, client) cannot change kind."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.bad_workspace_handle]
+title = "Not a workspace handle"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "write it as ws://owner/node/name[@rev]"
+doc = "A workspace handle names an owner, a node, a name and an optional revision."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.bad_workspace_subdir]
+title = "Not a workspace folder"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "use plain folder names joined by /"
+doc = "A workspace folder may not hold .., absolute parts or drive letters."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.bad_tool_name]
+title = "Not a tool name"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "check the tool's name in the grant"
+doc = "A tool name in a grant is not one H7 can match."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.grant_no_owner]
+title = "A grant with no owner"
+next = "give the grant an owner"
+doc = "Every grant names who it is for."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.grant_bad_owner]
+title = "A grant owner H7 cannot use"
+next = "use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or .."
+doc = "Grant owners are kept to a URL-safe set."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_value_too_large]
+title = "A grant value is too large"
+next = "use a value at most i64::MAX"
+doc = "Grant counters and times are stored as signed 64-bit numbers."
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"

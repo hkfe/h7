@@ -149,6 +149,9 @@ pub fn lock_text(data: &[u8]) {
     let empty = Ir {
         services: Vec::new(),
         errors: Vec::new(),
+        areas: Vec::new(),
+        area_errors: Vec::new(),
+        errors_lock: Default::default(),
     };
     if let Ok(next) = lock::check(&empty, &l) {
         lock_invariants(&l, &next);

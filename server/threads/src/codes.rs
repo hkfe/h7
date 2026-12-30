@@ -1,8 +1,7 @@
 //! The thread system's error and notice codes (spec 10.2). Each is
-//! registered with the same next step: in `h7_errors::BUILTIN`, except
-//! `h7/thread_exists`, which the thread service schema already declares
-//! (`thread.toml`, so `h7_services_api::error_specs::SPECS`); a registry
-//! refuses a code declared twice.
+//! registered with the same next step in `h7_errors::BUILTIN`, which the
+//! generator writes from the schema (`h7/thread_exists` from the thread
+//! service's `thread.toml`, the others from `errors/thread.toml`).
 
 pub const THREAD_NOT_CREATED: &str = "h7/thread_not_created";
 pub const THREAD_EXISTS: &str = "h7/thread_exists";
@@ -89,9 +88,7 @@ pub fn next_step(code: &str) -> &'static str {
         THREAD_NO_REPLY => {
             "the thread may be busy or parked; send again, h7 log shows where the letter stopped"
         }
-        GRANT_WIDER => {
-            "ask for limits within the sender's grant; a child can only narrow its parent's"
-        }
+        GRANT_WIDER => "update the plugin or client that sent it, or tell its author",
         APPROVAL_TIMED_OUT => {
             "nobody answered in time, so the tool was denied; send again and answer the prompt"
         }
