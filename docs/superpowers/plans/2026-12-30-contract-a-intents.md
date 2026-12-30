@@ -61,9 +61,9 @@ A2 and A3 run in parallel. A5, A6 and A7 run in parallel (A6 is the only schema 
 
 ### A6. Catalog: plugin key actions and the TUI's built-in actions
 
-- **Files:** `server/services/schema/catalog.toml`, `server/services/schema/ui.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*` (regenerated), `server/services/impl/catalog/src/book.rs`, `server/services/impl/catalog/src/service.rs`, `server/plugins/host/src/listing.rs`.
-- **Changes:** Add `catalog.Action { id, label, doc, keys, mode, source }` and an `actions` list prop on `catalog/main`. A new call `set_plugin_actions` (tool `catalog:plugin`) and event `plugin_actions_set`. The host publishes each plugin's `[keys.<name>]` as `<plugin>.<name>` at load, from the manifest, so lazy plugins' keys show before they start. Built-in client actions join the list with `source = "builtin"`. Add the actions `threads` (Ctrl+B) and `plan` (Ctrl+T) to `ui.toml`, so the TUI's agents keys become built-in actions (spec 5.7).
-- **Tests:** whole-list rewrite on change; a lazy plugin's keys listed before start; a plugin action id outside its own prefix is refused; `ui.threads` and `ui.plan` are listed with their default chords.
+- **Files:** `server/services/schema/catalog.toml`, `server/services/schema/actions.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*` (regenerated), `server/services/impl/catalog/src/book.rs`, `server/services/impl/catalog/src/service.rs`, `server/plugins/host/src/listing.rs`.
+- **Changes:** Add `catalog.Action { id, label, doc, keys, mode, source }` and an `actions` list prop on `catalog/main`. A new call `set_plugin_actions` (tool `catalog:plugin`) and event `plugin_actions_set`. The host publishes each plugin's `[keys.<name>]` as `<plugin>.<name>` at load, from the manifest, so lazy plugins' keys show before they start. Built-in client actions join the list with `source = "builtin"`. Add the actions `threads` (Ctrl+B) and `plan` (Ctrl+T) to `actions.toml`, so the TUI's agents keys become built-in actions (spec 5.7).
+- **Tests:** whole-list rewrite on change; a lazy plugin's keys listed before start; a plugin action id outside its own prefix is refused; `actions.threads` and `actions.plan` are listed with their default chords.
 - **Parallel:** with A5 and A7.
 
 ### A7. Panels: `To`, `OnClose` and `Show` on `SetPanel`
@@ -97,7 +97,7 @@ A2 and A3 run in parallel. A5, A6 and A7 run in parallel (A6 is the only schema 
 ### A11. TUI: implement `IntentSurface`
 
 - **Files:** `clients/tui/src/connection/intents.ts` (new), `clients/tui/src/state/app.ts`, `clients/tui/src/state/plugin_ui.ts`, `clients/tui/src/state/keys.ts`, `clients/tui/src/connection/sdk/agents.ts`, `clients/tui/parity.toml`, `docs/guide/keys.md`.
-- **Changes:** The TUI implements `open`, `focus`, `close` for every `ViewKind` (mount, thread, picker, settings, plugins, help, log); `ask` through its questions view; `reply` in the input-area line; `notify` drawn from the SDK `ToastQueue`. Keys bind through `keymap`. The agents keys Ctrl+B and Ctrl+T move from `agents.ts` to the built-in actions `ui.threads` and `ui.plan` (A6), so they keep working; `docs/guide/keys.md` names the actions. Calls `closed(view)` on esc. Ledger items for each intent kind and `plugin.key` move from `gap` to `supported`, each naming its conformance scenario.
+- **Changes:** The TUI implements `open`, `focus`, `close` for every `ViewKind` (mount, thread, picker, settings, plugins, help, log); `ask` through its questions view; `reply` in the input-area line; `notify` drawn from the SDK `ToastQueue`. Keys bind through `keymap`. The agents keys Ctrl+B and Ctrl+T move from `agents.ts` to the built-in actions `actions.threads` and `actions.plan` (A6), so they keep working; `docs/guide/keys.md` names the actions. Calls `closed(view)` on esc. Ledger items for each intent kind and `plugin.key` move from `gap` to `supported`, each naming its conformance scenario.
 - **Tests:** `clients/tui/src/connection/intents.test.ts` runs the SDK conformance scenarios for intents (plan b, B11 adds the shared runner; until then the test feeds fixtures directly), one per `ViewKind`; Ctrl+B and Ctrl+T still open their lists.
 - **Parallel:** none.
 

@@ -13,17 +13,18 @@ use prost::Message;
 
 /// The log kinds this deriver reads. The other catalog kinds (plugin
 /// contributions, setting values) only feed the merged lists.
-pub const KINDS: [&str; 5] = [
+pub const KINDS: [&str; 6] = [
     "catalog.commands_set",
     "catalog.settings_set",
+    "catalog.actions_set",
     "catalog.provider_set",
     "catalog.provider_removed",
     "catalog.selected",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 2;
+pub const RULES: u32 = 3;
 
-/// Writes `catalog/main` (its `commands` and `settings` lists), the
+/// Writes `catalog/main` (its `commands`, `settings` and `actions` lists), the
 /// `provider/<id>` and `model/<m>` nodes under it, and each thread's
 /// `selection/current`. `<m>` is the model id encoded by
 /// `catalog_rules::model_segment`; the real id is the Model's `id` prop.
@@ -107,6 +108,10 @@ impl Deriver for CatalogDeriver {
             "catalog.settings_set" => {
                 let s: c::SettingsSetEvent = decode(e)?;
                 tx.set(owner, "settings", list(&s.settings));
+            }
+            "catalog.actions_set" => {
+                let s: c::ActionsSetEvent = decode(e)?;
+                tx.set(owner, "actions", list(&s.actions));
             }
             "catalog.provider_set" => {
                 let p: c::ProviderSetEvent = decode(e)?;

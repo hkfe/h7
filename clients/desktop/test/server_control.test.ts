@@ -1,10 +1,10 @@
-// Stopping the server and the update it waits for, on H7 0.6
-// (state/server_control.ts): an App over the 0.6 adapter over the SDK's
+// Stopping the server and the update it waits for,
+// (state/server_control.ts): an App over the adapter over the SDK's
 // FakeGateway. What the core asks first is tested in src-tauri/src/wire/gate.rs.
 
 import { afterEach, expect, test } from "bun:test"
 
-import { ServerError } from "../src/connection/client"
+import { ServerError } from "../src/connection/errors"
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { linkSays } from "../src/ui/says"

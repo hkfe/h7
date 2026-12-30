@@ -68,8 +68,6 @@ EXTRA = {
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
     "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
-    # Generated from h7-protocol, which checks it is current.
-    "clients/desktop/src/protocol.ts": ["h7-protocol"],
     # The plugin host's manifest tests check every registry plugin.
     "plugins/*": ["h7-plugins-host"],
     # The shared manifest and plugin check cases (the host's manifest tests

@@ -34,15 +34,19 @@ function M.rows(records: { Shared.Record }): { { string } }
 	return rows
 end
 
---- Shows the table over the chat until it is closed, with what the
---- cleanup did.
-function M.open(cleanup: string?)
+--- The table, over the chat until it is closed, with what the cleanup
+--- did. `inv` is the /dispatch status run: its window opens the table,
+--- again each time, also when the person closed it before.
+function M.open(inv: any, cleanup: string?)
 	local rows = M.rows(Shared.records())
 	UI:Mount({
 		Id = ID,
 		Slot = "screen",
 		Show = "now",
 		Title = "dispatch",
+		OnClose = function()
+			UI:Unmount(ID)
+		end,
 		Render = function()
 			local children = {}
 			if #rows == 0 then
@@ -65,6 +69,7 @@ function M.open(cleanup: string?)
 			return UI.Stack({ Children = children })
 		end,
 	})
+	inv:Open(ID)
 end
 
 return M

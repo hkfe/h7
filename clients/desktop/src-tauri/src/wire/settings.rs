@@ -1,4 +1,4 @@
-//! H7's and its plugins' settings on an H7 0.6 link. The core reads the
+//! H7's and its plugins' settings on a link. The core reads the
 //! server's list itself (the tree's `Catalog` node), so a dialog says what a
 //! setting is and what it was, not what the page says of it. Every change
 //! waits for the user's yes, but for a few that change only what is drawn
@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::dialogs::Question;
-use crate::gate::text::{inline, quoted};
+use crate::quote::{inline, quoted};
 use crate::wire::pb::{self, Value};
 
 /// How much a dialog shows of a value, and of a name, in characters.

@@ -53,6 +53,14 @@ that comes back under its name against what was published.
 ``works_with``: the H7 versions its specs passed on, oldest first. A
 version the matrix has not checked has no ``works_with``.
 
+Each version ``build`` makes from a folder gets ``quality``: ``bronze``,
+``silver``, ``gold`` or null, from checks only
+(``devtools/registry/quality.py``). The compat check reads the
+``--compat`` matrix, so without it no version is gold. A version kept from
+``--previous`` keeps the ``quality`` it was published with. It is not
+``tier``: a build's ``tier`` is who signed it (official, verified or
+community).
+
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
@@ -71,6 +79,7 @@ from h7pkg import core, semver  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compat as compat_matrix  # noqa: E402
+import quality  # noqa: E402
 
 PLUGINS = "plugins"
 REGISTRY = f"{PLUGINS}/registry.toml"
@@ -341,7 +350,7 @@ def build(root: Path, previous: dict | None = None, compat: dict | None = None) 
     :func:`previous_problems` first. A removed plugin the previous index
     lists keeps its latest and versions there, so it cannot come back
     lower or with other files. ``compat`` (compat.json) sets each
-    version's ``works_with``."""
+    version's ``works_with`` and feeds the quality ladder."""
     entries, _, _ = read_registry(root)
     manifests, _ = read_manifests(root)
     old = (previous or {}).get("plugins", {})
@@ -351,6 +360,7 @@ def build(root: Path, previous: dict | None = None, compat: dict | None = None) 
         if name not in manifests:
             continue
         plugin = entry(root / PLUGINS / name, manifests[name], entries[name])
+        add_quality(root, root / PLUGINS / name, manifests[name], plugin, compat)
         kept = published(old, name).get("versions")
         kept = kept if isinstance(kept, dict) else {}
         plugin["versions"] = {**kept, **plugin["versions"]}
@@ -368,6 +378,16 @@ def build(root: Path, previous: dict | None = None, compat: dict | None = None) 
             "versions": versions if isinstance(versions, dict) else {},
         }
     return {"format": FORMAT, "plugins": plugins, "signature": None}
+
+
+def add_quality(root: Path, folder: Path, manifest: dict, plugin: dict, compat: dict | None) -> None:
+    """Sets ``quality`` on the version ``plugin`` builds from ``folder``.
+    The scope rules come from ``root``, the tree being built."""
+    version = manifest.get("version")
+    results = ((compat or {}).get("plugins") or {}).get(folder.name) or {}
+    results = results.get(version) if isinstance(results, dict) else None
+    passed = quality.checks(folder, manifest, results if isinstance(results, dict) else None, root=root)
+    plugin["versions"][version]["quality"] = quality.tier(passed)
 
 
 def add_works_with(plugins: dict, compat: dict) -> None:

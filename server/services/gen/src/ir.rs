@@ -169,6 +169,8 @@ pub struct Action {
     /// What clients show for it, in the server's words.
     pub label: String,
     pub doc: String,
+    /// Its default keys; empty leaves them to each client.
+    pub keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1099,6 +1101,7 @@ fn lower_service(
             id: format!("{key}.{name}"),
             label: prose(&a.label),
             doc: prose(&a.doc),
+            keys: a.keys.clone(),
         });
     }
     for (name, e) in &f.errors {

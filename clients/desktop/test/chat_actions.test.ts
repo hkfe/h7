@@ -1,4 +1,4 @@
-// Rename, pin, fork and close on H7 0.6: typed, and from the menu of a
+// Rename, pin, fork and close: typed, and from the menu of a
 // chat's row in the sidebar.
 
 import { afterEach, expect, test } from "bun:test"
@@ -9,7 +9,7 @@ import { READ_ONLY } from "../src/connection/read_only"
 import { logDecoders } from "../src/connection/sdk/decode"
 import { saidBefore } from "../src/connection/sdk/forked"
 import type { LogRecord, Ports } from "../src/connection/sdk/types"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { actionsOf, actOn, type ChatAction } from "../src/state/chat_actions"
 import { Closed } from "../src/state/closed"
 import { renames } from "../src/state/rename"

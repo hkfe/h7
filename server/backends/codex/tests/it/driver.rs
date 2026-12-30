@@ -195,6 +195,30 @@ fn a_refused_fork_is_unsupported_and_starts_a_new_thread() {
 }
 
 #[test]
+fn a_thread_that_cannot_start_ends_the_turns_of_the_messages_that_wait() {
+    let mut d = driver(&SessionStart::new("codex", "/w"));
+    let mut rpc = RpcOutbox::new(false);
+    let init = parse(&d.hello(&mut rpc)[0]);
+    for text in ["one", "two"] {
+        let input = Input::User {
+            text: text.into(),
+            images: vec![],
+        };
+        d.input(input, &mut rpc).unwrap();
+    }
+    let (_, sent) = from_codex(&mut d, &mut rpc, json!({"id": init["id"], "result": {}}));
+    let (events, _) = from_codex(
+        &mut d,
+        &mut rpc,
+        json!({"id": sent[1]["id"], "error": {"code": -32603, "message": "no"}}),
+    );
+    let failed = events.iter().filter(
+        |e| matches!(e, EventBody::TurnEnded { status, .. } if *status == TurnStatus::Failed),
+    );
+    assert_eq!(failed.count(), 2, "{events:?}");
+}
+
+#[test]
 fn a_looser_sandbox_than_asked_ends_the_session() {
     let mut d = driver(&SessionStart::new("codex", "/w"));
     let mut rpc = RpcOutbox::new(false);

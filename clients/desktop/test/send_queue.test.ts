@@ -1,4 +1,4 @@
-// The send queue on H7 0.6: an App over the 0.6 link and its real service
+// The send queue: an App over the link and its real service
 // ports, on the SDK's FakeGateway with a queue that keeps the server's rules
 // (server/threads/src/queue.rs).
 

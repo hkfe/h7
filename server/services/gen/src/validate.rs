@@ -930,6 +930,13 @@ fn actions(ir: &Ir, d: &mut Vec<Diag>) {
                     "an action needs a label: what clients show for it",
                 ));
             }
+            if a.keys.iter().any(|k| k.trim().is_empty()) {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.keys"),
+                    "a default key cannot be blank",
+                ));
+            }
             match seen.get(a.id.as_str()) {
                 Some(prev) => d.push(Diag::new(
                     &s.file,

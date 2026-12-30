@@ -1,4 +1,4 @@
-// Where the plugins' UI stands on H7 0.6 (src/state/plugin_ui.ts,
+// Where the plugins' UI stands (src/state/plugin_ui.ts,
 // src/ui/plugin_places.tsx): each slot of a Mount node, the list of them, and
 // the palettes and words. Never how anything looks.
 

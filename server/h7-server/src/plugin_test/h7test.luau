@@ -26,6 +26,14 @@ local METHODS = {
 	"Reload",
 	"SetSetting",
 	"Options",
+	"Press",
+	"Change",
+	"Submit",
+	"Intents",
+	"Replies",
+	"Answer",
+	"Close",
+	"EndSession",
 }
 
 local Test = {}

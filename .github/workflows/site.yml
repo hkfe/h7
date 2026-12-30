@@ -27,6 +27,7 @@ on:
       - "devtools/plugins/plugin-toolchain.toml"
       - "plugins/**"
       - "devtools/registry/build_index.py"
+      - "devtools/registry/quality.py"
   push:
     branches: [staging, master]
     paths:
@@ -43,6 +44,7 @@ on:
       - "devtools/plugins/plugin-toolchain.toml"
       - "plugins/**"
       - "devtools/registry/build_index.py"
+      - "devtools/registry/quality.py"
   workflow_dispatch:
 
 permissions:

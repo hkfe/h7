@@ -111,6 +111,11 @@ pub struct CodexDriver {
     default_model: Option<String>,
 }
 
+/// The turn of a message that never reached the agent.
+fn unsent() -> [BackendEvent; 2] {
+    [EventBody::TurnStarted, ended(TurnStatus::Failed)].map(BackendEvent::main)
+}
+
 impl CodexDriver {
     pub fn new(
         manifest: &BackendManifest,
@@ -196,10 +201,15 @@ impl CodexDriver {
 
     fn refuse(&mut self, why: String) -> Reaction {
         self.phase = Phase::Refused;
-        Reaction::events(vec![BackendEvent::main(EventBody::error(
+        let mut events = vec![BackendEvent::main(EventBody::error(
             codes::BACKEND_ERROR,
             why,
-        ))])
+        ))];
+        // Nothing else would end the turns of the messages that wait.
+        for _ in std::mem::take(&mut self.queued) {
+            events.extend(unsent());
+        }
+        Reaction::events(events)
     }
 
     fn thread_ready(&mut self, result: &Value, rpc: &mut RpcOutbox) -> Reaction {

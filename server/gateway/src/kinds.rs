@@ -21,9 +21,15 @@ pub mod types {
 }
 
 /// Every node type of every service. A node's schema `path` is the address
-/// suffix it ends with, so the type is picked by the address's last kind.
+/// suffix it ends with, so the type is picked by the address's last kind,
+/// and for the few in `types::LIVE_UNDER` by its parent's kind too (a
+/// plugin's live `Prompt`).
 pub fn node_types() -> Result<NodeTypes, TreeError> {
-    NodeTypes::new(&types::ALL)
+    let mut t = NodeTypes::new(&types::ALL)?;
+    for (parent, ty) in types::LIVE_UNDER {
+        t = t.with_under(parent, ty)?;
+    }
+    Ok(t)
 }
 
 /// Bump when `TreeKinds`' output for the same entries changes.

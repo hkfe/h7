@@ -1836,7 +1836,7 @@ class CiDriftTest(unittest.TestCase):
         paths = [line.strip(" \\'\")") for line in step.split("HEAD^1 --", 1)[1].split("if [", 1)[0].splitlines()]
         paths = [path for path in paths if path]
         # start.rs finds the server beside the app: only an installed app has one.
-        for path in ("packaging", "scripts", "src-tauri/src", "src-tauri/capabilities", "src/connection", "test/socket.ts"):
+        for path in ("packaging", "scripts", "src-tauri/src", "src-tauri/capabilities", "src/connection"):
             self.assertIn(f"clients/desktop/{path}", paths)
         for path in paths:
             self.assertTrue(list(REPO.glob(path)), path)

@@ -3263,7 +3263,8 @@ end
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
 -- Invoke, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
--- Status, Log, Notices, Reload, SetSetting and Options. The other members (windows, sessions, mocks...) were
+-- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
+-- Intents, Replies, Answer, Close and EndSession. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
 
@@ -3737,6 +3738,58 @@ export type H7TestOption = {
 	Enabled: boolean,
 }
 
+--- A view an intent names, as the person's window gets it. Kind is
+--- "mount", "thread", "picker", "settings", "plugins", "help" or "log";
+--- the other fields are set as the kind needs them.
+--- @since 3.0
+export type H7TestView = {
+	Kind: string,
+	Plugin: string?,
+	Mount: string?,
+	Thread: string?,
+	Option: string?,
+	PluginLog: string?,
+}
+
+--- A reply as the person read it. Tone is "normal", "ok", "warn" or
+--- "error"; Code is its h7/ error code. Request is the commands.run
+--- request a later reply answers; To is where it went, as in H7TestIntent.
+--- @since 3.0
+export type H7TestReply = {
+	Text: string,
+	Tone: string,
+	Code: string?,
+	Next: string?,
+	Request: string?,
+	To: string,
+}
+
+--- An intent the plugin sent. Kind is "open", "focus", "close", "ask",
+--- "reply" or "notify", and the one field it needs is set (View, Ask,
+--- Reply or Note). From is "plugin:<name>". To is "window" (the spec's
+--- window), "all" or "default" (no caller).
+--- @since 3.0
+export type H7TestIntent = {
+	Id: string,
+	Kind: string,
+	From: string,
+	View: H7TestView?,
+	Ask: {
+		Prompt: string,
+		Form: string,
+		Question: string,
+		Choices: { { Id: string, Label: string, Detail: string? } },
+		Default: string?,
+		Placeholder: string?,
+		TimeoutMs: number?,
+	}?,
+	Reply: { Text: string, Tone: string, Code: string?, Next: string? }?,
+	Note: { Text: string, Tone: string, TtlMs: number, Group: string? }?,
+	Request: string?,
+	SentMs: number,
+	To: string,
+}
+
 declare extern type H7TestHarness with
 	--- How a fake service answers `call` (`"Days"` or `"days"`) of `service`
 	--- (`"Usage"` or `"usage"`): a value for every call, a function of the
@@ -3803,6 +3856,41 @@ declare extern type H7TestHarness with
 	--- The plugin's settings as clients list them, with their saved values.
 	--- @since 2.0
 	function Options(self): { H7TestOption }
+	--- Press the node at path of a mount ("1.0"; a panel "panel.<id>"
+	--- takes its element's index) as the spec's window would, through
+	--- plugin.ui_event: whether a handler ran. A node with no press raises
+	--- h7/plugin_ui_unknown.
+	--- @since 3.0
+	function Press(self, mount: string, path: string | number): boolean
+	--- Type value into the input at path, as Press does.
+	--- @since 3.0
+	function Change(self, mount: string, path: string | number, value: string): boolean
+	--- Submit the input or form at path, as Press does.
+	--- @since 3.0
+	function Submit(self, mount: string, path: string | number): boolean
+	--- Every intent the plugin sent, oldest first: those its replies
+	--- carried and those it sent on its own.
+	--- @since 3.0
+	function Intents(self): { H7TestIntent }
+	--- The replies the person read, oldest first.
+	--- @since 3.0
+	function Replies(self): { H7TestReply }
+	--- Answer an open ask as the person: its prompt address, or the ask
+	--- intent from Intents. value is "yes" or "no" for a confirm, a
+	--- choice's Id for a pick, the text for a text. An ask that is not
+	--- open raises an error.
+	--- @since 3.0
+	function Answer(self, prompt: string | H7TestIntent, value: string): ()
+	--- Close a view as the person does (esc): one of the plugin's mounts
+	--- by id ("panel.<id>" for a panel), or a View from Intents. Its
+	--- OnClose runs.
+	--- @since 3.0
+	function Close(self, view: string | H7TestView): ()
+	--- End the spec's window's session: the mounts only it drew go and run
+	--- OnClose, and the asks shown there end as declined. The next command,
+	--- key or UI event comes from a new window.
+	--- @since 3.0
+	function EndSession(self): ()
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0

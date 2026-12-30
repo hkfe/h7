@@ -1,7 +1,5 @@
 // Written by devtools/apigen from apis/ui/ until 0.6.1 removed both: edit by hand.
-// The props of each view component, as data: the same as
-// clients/desktop/protocol/rust/src/view/components.json (a test checks),
-// which the 0.5 server checked a plugin's tree against.
+// The props of each view component, as data.
 
 /** What a prop holds. */
 export type PropKind = "string" | "number" | "boolean" | "token" | "length" | "anim" | "keys" | "enum" | "items" | "open" | "columns" | "rows" | "tabs" | "options"

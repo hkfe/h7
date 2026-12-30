@@ -35,12 +35,6 @@ export function Home(props: { app: App; pickChat: () => void }) {
   /** On a new machine there is no folder to start in yet. */
   const nowhere = read(threads.watch, () => threads.chatsListed && folders.current() === undefined)
 
-  // Whether to trust it is asked before anything is written for it.
-  createEffect(() => {
-    const cwd = next()
-    if (cwd !== undefined) void props.app.meet(cwd)
-  })
-
   const open = (at: number) => {
     const chat = recent().chats[at]
     if (chat) void session.open(threads.chatTarget(chat))
