@@ -55,7 +55,9 @@ function Drawing(props: { app: App; mount: MountView }) {
     settings,
     openLink: app.native.openLink,
     tells: app.tells,
+    act: (event) => app.pluginUi.act(props.mount, event),
   }
+  const note = read(app.pluginUi.watch, () => app.pluginUi.note(props.mount.address))
   onMount(() => {
     const { address } = props.mount
     drawn.set(address, box)
@@ -74,6 +76,11 @@ function Drawing(props: { app: App; mount: MountView }) {
       </ErrorBoundary>
       <Show when={props.mount.problem}>
         <p class="ui-problem">{`Could not draw again: ${label(props.mount.problem)}`}</p>
+      </Show>
+      <Show when={note()}>
+        <p class="ui-problem" role="alert">
+          {note()}
+        </p>
       </Show>
     </div>
   )

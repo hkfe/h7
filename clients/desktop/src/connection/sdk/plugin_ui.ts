@@ -2,7 +2,7 @@
 // under `plugin/**`, read by the SDK (sdk/ts/src/client/ui.ts). A plugin may
 // draw ten times a second, so only the mounts that changed are read again.
 
-import { type AccentView, accents, type Changes, type DecodedOption, mountOf, mounts, type MountView, type Replica, type TreeSub } from "@h7/client"
+import { type AccentView, accents, type Changes, type DecodedOption, mountOf, mounts, type MountView, type Replica, type TreeSub, type UiEvent } from "@h7/client"
 
 import type { PluginUiLink } from "../plugin_ui"
 
@@ -20,6 +20,7 @@ export class PluginNodes implements PluginUiLink {
     private readonly tree: Pick<TreeSub, "replica" | "warnings">,
     catalog: Replica,
     private readonly readSettings: () => readonly DecodedOption[],
+    readonly send: (mount: MountView, event: UiEvent) => Promise<boolean>,
   ) {
     this.mounted = mounts(tree.replica, tree.warnings)
     this.offered = accents(tree.replica)

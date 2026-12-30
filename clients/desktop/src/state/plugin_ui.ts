@@ -5,9 +5,10 @@
 // comes at once (`now`) or when nobody is there (`idle`) only takes the
 // thread's place, and goes with Esc. Drawn by src/ui/plugin_places.tsx.
 
-import { type AccentView, actionInfo, type DecodedOption, type MountView, type UiSlot } from "@h7/client"
+import { type AccentView, actionInfo, type DecodedOption, type MountView, type UiEvent, type UiSlot } from "@h7/client"
 
 import type { PluginUiLink } from "../connection/plugin_ui"
+import { label } from "../view/plugin_ui"
 import type { Item, Transcript } from "../view/transcript"
 import { Watch } from "./watch"
 
@@ -78,6 +79,9 @@ export class PluginUi {
   /** The screens that came by themselves and were closed. */
   private readonly dismissed = new Set<string>()
   private readonly toasts = new Map<string, Toast>()
+  private readonly notes = new Map<string, string>()
+  /** How often the user did something. */
+  private acts = 0
   private picks = keptPicks()
   /** What `placed` gave last, and for what. */
   private last: { of: Transcript; items: number; mounts: readonly MountView[]; placed: Placed } | undefined
@@ -117,6 +121,36 @@ export class PluginUi {
   /** Whether the plugins show or offer anything. */
   get any(): boolean {
     return this.mounts().length > 0 || this.accents().length > 0
+  }
+
+  // What the user does
+
+  /** What the last thing done in mount `address` came to, when its plugin did not take it. */
+  note(address: string): string | undefined {
+    return this.notes.get(address)
+  }
+
+  /** Gives `mount`'s plugin what the user did; true once it took it. Nothing that was typed is kept or said here. */
+  async act(mount: MountView, event: UiEvent): Promise<boolean> {
+    const turn = ++this.acts
+    this.say(mount.address)
+    try {
+      const took = (await this.host.link?.send(mount, event)) === true
+      // Text that no handler hears is set all the same, as in the TUI.
+      if (took || event.kind === "change") return true
+      this.say(mount.address, `${label(mount.pluginName)} did not take that ${event.kind}`, turn)
+    } catch (error) {
+      this.say(mount.address, label(error instanceof Error ? error.message : String(error)), turn)
+    }
+    return false
+  }
+
+  /** `turn`: said only if nothing was done since. */
+  private say(address: string, note?: string, turn = this.acts) {
+    if (turn !== this.acts || this.notes.get(address) === note) return
+    if (note === undefined) this.notes.delete(address)
+    else if (this.mount(address)) this.notes.set(address, note)
+    this.watch.changed()
   }
 
   // In the thread's place
@@ -303,6 +337,7 @@ export class PluginUi {
 
   private sort() {
     const live = new Set(this.mounts().map((mount) => mount.address))
+    for (const address of this.notes.keys()) if (!live.has(address)) this.notes.delete(address)
     for (const address of this.dismissed) if (!live.has(address)) this.dismissed.delete(address)
     for (const [address, toast] of this.toasts) {
       if (live.has(address)) continue

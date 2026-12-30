@@ -11,6 +11,7 @@ import {
   type LogSub,
   PROTOWIRE_VERSION,
   type ReplicaNode,
+  sendUiEvent,
   type TreeSub,
 } from "@h7/client"
 
@@ -162,7 +163,11 @@ export class SdkServer implements ServerLink {
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new PageCatalog(this.catalogTree.replica, this.catalogTree.warnings)
-    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, () => this.catalog.settings())
+    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, () => this.catalog.settings(), (mount, event) => {
+      // Not kept for later: the plugin may show something else by then.
+      if (!this.up) return Promise.reject(new ServerError("unavailable", "there is no connection to h7-server"))
+      return this.answered(sendUiEvent(client, mount, event, this.shown))
+    })
     this.stops.push(() => this.pluginUi.close())
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
@@ -263,6 +268,11 @@ export class SdkServer implements ServerLink {
   }
 
   async request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
+    return (await this.answered(this.handle(request, attached))) as Results[R["type"]]
+  }
+
+  /** `work`, which asks something of the server. */
+  private async answered<T>(work: Promise<T>): Promise<T> {
     // Settled by the answer, or failed by the deadline after a loss (see ANSWER_AFTER_BACK_MS).
     let entry!: { fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }
     const lost = new Promise<never>((_, reject) => {
@@ -270,7 +280,7 @@ export class SdkServer implements ServerLink {
     })
     this.pending.add(entry)
     try {
-      return (await Promise.race([this.handle(request, attached), lost])) as Results[R["type"]]
+      return await Promise.race([work, lost])
     } catch (e) {
       throw toServerError(e)
     } finally {
