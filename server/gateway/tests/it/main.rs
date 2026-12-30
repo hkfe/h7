@@ -16,6 +16,7 @@ mod warden_support;
 mod admit;
 mod callers;
 mod codec;
+mod deliver;
 mod e2e;
 mod error_next;
 mod kinds;

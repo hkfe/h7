@@ -37,13 +37,15 @@ pub enum GatewayError {
     Refused { code: &'static str, message: String },
     #[error("a session failed: {0}")]
     SessionFailed(String),
+    #[error("the window that ran this has closed: {0}")]
+    CallerGone(String),
 }
 
 impl GatewayError {
     /// One code per variant, in declaration order. `Refused` normally
     /// forwards the Warden's own code; `h7/gateway_refused` (index 14) is
     /// the fallback when a refusal has no Warden code to forward.
-    pub const CODES: [&'static str; 16] = [
+    pub const CODES: [&'static str; 17] = [
         "h7/gateway_bad_request",
         "h7/gateway_unknown_remote",
         "h7/gateway_wrong_direction",
@@ -60,6 +62,7 @@ impl GatewayError {
         "h7/gateway_grant",
         "h7/gateway_refused",
         "h7/gateway_session_failed",
+        "h7/intent_caller_gone",
     ];
 
     pub fn code(&self) -> &'static str {
@@ -80,6 +83,7 @@ impl GatewayError {
             GatewayError::Grant(_) => Self::CODES[13],
             GatewayError::Refused { code, .. } => code,
             GatewayError::SessionFailed(_) => Self::CODES[15],
+            GatewayError::CallerGone(_) => Self::CODES[16],
         }
     }
 
@@ -116,6 +120,7 @@ impl GatewayError {
             GatewayError::SessionFailed(_) => {
                 "the client reconnects and resumes; send server.log if it repeats"
             }
+            GatewayError::CallerGone(_) => "run it again from an open window",
         }
     }
 
