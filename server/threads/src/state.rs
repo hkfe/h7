@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use h7_accounts::is_main;
 use h7_backend_contract::codes::SESSION_NOT_FOUND;
-use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
 use h7_identity::Limits;
 use h7_kernel::{Address, Hash, LogEntry, genesis_hash};
 use h7_services_api::pb;
@@ -915,7 +915,7 @@ impl ThreadState {
                 child,
                 parent,
                 description,
-                workflow,
+                kind,
                 ..
             } => {
                 if child == *me {
@@ -925,7 +925,11 @@ impl ThreadState {
                         self.title = description;
                     }
                 } else if parent == *me {
-                    let kind = if workflow { "workflow" } else { "agent" };
+                    let kind = if kind == SubagentKind::Workflow {
+                        "workflow"
+                    } else {
+                        "agent"
+                    };
                     self.children.insert(
                         child,
                         ChildInfo {
@@ -949,7 +953,7 @@ impl ThreadState {
                     info.ran = true;
                 }
             }
-            Fact::AgentEnded { child, status } => {
+            Fact::AgentEnded { child, status, .. } => {
                 if child == *me {
                     self.status = match status {
                         SubagentStatus::Completed => Status::Done,

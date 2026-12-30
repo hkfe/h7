@@ -2,9 +2,50 @@
 // Thread 1.6.0: One thread: messages, turns, tools, approvals, subagents.
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Transport } from "./transport.js";
+import { decodeEnum, type EnumWarnings } from "./enums.js";
 import * as pb from "./pb/h7/svc/thread_pb.js";
 
 export const SERVICE = "thread";
+
+/** AgentKind: the names of its values. */
+export type AgentKindName = "task" | "workflow" | "skill" | "peer" | "unknown";
+const AGENT_KIND_NAMES: Readonly<Record<number, AgentKindName>> = { 1: "task", 2: "workflow", 3: "skill", 4: "peer", 5: "unknown" };
+/** What started a subagent. A number or name this client does not know is "unknown" and warns. */
+export function decodeAgentKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): AgentKindName | "unknown" {
+  return decodeEnum("AgentKind", AGENT_KIND_NAMES, raw, warnings, address);
+}
+
+/** AgentStatus: the names of its values. */
+export type AgentStatusName = "completed" | "failed" | "stopped" | "interrupted";
+const AGENT_STATUS_NAMES: Readonly<Record<number, AgentStatusName>> = { 1: "completed", 2: "failed", 3: "stopped", 4: "interrupted" };
+/** How a subagent ended. A number or name this client does not know is "unknown" and warns. */
+export function decodeAgentStatus(raw: number | string | undefined, warnings: EnumWarnings, address?: string): AgentStatusName | "unknown" {
+  return decodeEnum("AgentStatus", AGENT_STATUS_NAMES, raw, warnings, address);
+}
+
+/** Level: the names of its values. */
+export type LevelName = "info" | "warn" | "error";
+const LEVEL_NAMES: Readonly<Record<number, LevelName>> = { 1: "info", 2: "warn", 3: "error" };
+/** A notice's weight. A number or name this client does not know is "unknown" and warns. */
+export function decodeLevel(raw: number | string | undefined, warnings: EnumWarnings, address?: string): LevelName | "unknown" {
+  return decodeEnum("Level", LEVEL_NAMES, raw, warnings, address);
+}
+
+/** ToolKind: the names of its values. */
+export type ToolKindName = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other";
+const TOOL_KIND_NAMES: Readonly<Record<number, ToolKindName>> = { 1: "run", 2: "look", 3: "edit", 4: "create", 5: "web", 6: "agent", 7: "plan", 8: "mcp", 9: "other" };
+/** What a tool does, the same for every backend; clients pick its colour by it. A number or name this client does not know is "unknown" and warns. */
+export function decodeToolKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ToolKindName | "unknown" {
+  return decodeEnum("ToolKind", TOOL_KIND_NAMES, raw, warnings, address);
+}
+
+/** TurnStatus: the names of its values. */
+export type TurnStatusName = "completed" | "failed" | "interrupted";
+const TURN_STATUS_NAMES: Readonly<Record<number, TurnStatusName>> = { 1: "completed", 2: "failed", 3: "interrupted" };
+/** How a turn ended. A number or name this client does not know is "unknown" and warns. */
+export function decodeTurnStatus(raw: number | string | undefined, warnings: EnumWarnings, address?: string): TurnStatusName | "unknown" {
+  return decodeEnum("TurnStatus", TURN_STATUS_NAMES, raw, warnings, address);
+}
 
 /** One thread: messages, turns, tools, approvals, subagents. */
 export class ThreadClient {

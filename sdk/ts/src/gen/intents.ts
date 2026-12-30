@@ -2,9 +2,66 @@
 // Intents 1.0.0: One-shot requests from the server or a plugin to one window (spec contract 5).
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Transport } from "./transport.js";
+import { decodeEnum, type EnumWarnings } from "./enums.js";
 import * as pb from "./pb/h7/svc/intents_pb.js";
 
 export const SERVICE = "intents";
+
+/** AskForm: the names of its values. */
+export type AskFormName = "confirm" | "pick" | "text";
+const ASK_FORM_NAMES: Readonly<Record<number, AskFormName>> = { 1: "confirm", 2: "pick", 3: "text" };
+/** How the person answers. A number or name this client does not know is "unknown" and warns. */
+export function decodeAskForm(raw: number | string | undefined, warnings: EnumWarnings, address?: string): AskFormName | "unknown" {
+  return decodeEnum("AskForm", ASK_FORM_NAMES, raw, warnings, address);
+}
+
+/** CallerKind: the names of its values. */
+export type CallerKindName = "window" | "key" | "plugin" | "schedule" | "server";
+const CALLER_KIND_NAMES: Readonly<Record<number, CallerKindName>> = { 1: "window", 2: "key", 3: "plugin", 4: "schedule", 5: "server" };
+/** What started the work that sends the intent. A number or name this client does not know is "unknown" and warns. */
+export function decodeCallerKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): CallerKindName | "unknown" {
+  return decodeEnum("CallerKind", CALLER_KIND_NAMES, raw, warnings, address);
+}
+
+/** DeclineReason: the names of its values. */
+export type DeclineReasonName = "no_room" | "no_input" | "no_view" | "too_old";
+const DECLINE_REASON_NAMES: Readonly<Record<number, DeclineReasonName>> = { 1: "no_room", 2: "no_input", 3: "no_view", 4: "too_old" };
+/** Why a window could not do an intent. Only physical limits; a client never declines by choice. no_view means the mount or thread the intent names no longer exists, never a view kind the client did not build. A number or name this client does not know is "unknown" and warns. */
+export function decodeDeclineReason(raw: number | string | undefined, warnings: EnumWarnings, address?: string): DeclineReasonName | "unknown" {
+  return decodeEnum("DeclineReason", DECLINE_REASON_NAMES, raw, warnings, address);
+}
+
+/** IntentKind: the names of its values. */
+export type IntentKindName = "open" | "focus" | "close" | "ask" | "reply" | "notify";
+const INTENT_KIND_NAMES: Readonly<Record<number, IntentKindName>> = { 1: "open", 2: "focus", 3: "close", 4: "ask", 5: "reply", 6: "notify" };
+/** The fixed intents. Adding one is a spec change, a schema change and a renderer in every client. A number or name this client does not know is "unknown" and warns. */
+export function decodeIntentKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): IntentKindName | "unknown" {
+  return decodeEnum("IntentKind", INTENT_KIND_NAMES, raw, warnings, address);
+}
+
+/** Outcome: the names of its values. */
+export type OutcomeName = "handled" | "send_to_agent" | "pending";
+const OUTCOME_NAMES: Readonly<Record<number, OutcomeName>> = { 1: "handled", 2: "send_to_agent", 3: "pending" };
+/** How commands.run settled a line. A number or name this client does not know is "unknown" and warns. */
+export function decodeOutcome(raw: number | string | undefined, warnings: EnumWarnings, address?: string): OutcomeName | "unknown" {
+  return decodeEnum("Outcome", OUTCOME_NAMES, raw, warnings, address);
+}
+
+/** Tone: the names of its values. */
+export type ToneName = "normal" | "ok" | "warn" | "error";
+const TONE_NAMES: Readonly<Record<number, ToneName>> = { 1: "normal", 2: "ok", 3: "warn", 4: "error" };
+/** A meaning, not a colour. A number or name this client does not know is "unknown" and warns. */
+export function decodeTone(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ToneName | "unknown" {
+  return decodeEnum("Tone", TONE_NAMES, raw, warnings, address);
+}
+
+/** ViewKind: the names of its values. */
+export type ViewKindName = "mount" | "thread" | "picker" | "settings" | "plugins" | "help" | "log";
+const VIEW_KIND_NAMES: Readonly<Record<number, ViewKindName>> = { 1: "mount", 2: "thread", 3: "picker", 4: "settings", 5: "plugins", 6: "help", 7: "log" };
+/** What a view is. A number or name this client does not know is "unknown" and warns. */
+export function decodeViewKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ViewKindName | "unknown" {
+  return decodeEnum("ViewKind", VIEW_KIND_NAMES, raw, warnings, address);
+}
 
 /** One-shot requests from the server or a plugin to one window (spec contract 5). */
 export class IntentsClient {

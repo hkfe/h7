@@ -11,6 +11,7 @@ export const ACTIONS = {
   "actions.fork_thread": { service: "actions", label: "Fork the thread", doc: "Start a new thread that continues this thread's conversation so far." },
   "actions.history_next": { service: "actions", label: "Next message", doc: "Recall the next sent or queued message." },
   "actions.history_prev": { service: "actions", label: "Previous message", doc: "Recall the previous sent or queued message." },
+  "actions.new_chat": { service: "actions", label: "New chat", doc: "Start a new chat in this thread's folder, in this window." },
   "actions.newline": { service: "actions", label: "New line", doc: "Start a new line in the input." },
   "actions.next_waiting_thread": { service: "actions", label: "Next thread that needs you", doc: "Go to the next thread waiting on you." },
   "actions.open_panels": { service: "actions", label: "Plugin panels", doc: "Open one of the plugins' panels." },
@@ -36,3 +37,12 @@ export const ACTIONS = {
 } as const;
 
 export type ActionId = keyof typeof ACTIONS;
+
+/** The `/` commands a window runs itself, by name (no slash), with the action each runs. Every other `/` line goes to the server. */
+export const CLIENT_COMMANDS = {
+  "clear": { service: "actions", label: "New chat", doc: "Start a new chat in this thread's folder, in this window.", action: "actions.new_chat" },
+  "quit": { service: "actions", label: "Quit", doc: "Close this window. The server keeps running.", action: "actions.quit" },
+  "resume": { service: "actions", label: "Resume a chat", doc: "Open the recent chats in this window.", action: "actions.recent_chats" },
+} as const satisfies Record<string, { service: string; label: string; doc: string; action: ActionId }>;
+
+export type ClientCommand = keyof typeof CLIENT_COMMANDS;

@@ -396,6 +396,12 @@ impl NoticeSink for KeeperSlot {
             ),
         }
     }
+
+    fn recovered(&self, addr: &Address) {
+        if let Some(k) = self.0.get() {
+            k.recovered(addr);
+        }
+    }
 }
 
 pub struct SystemConfig {

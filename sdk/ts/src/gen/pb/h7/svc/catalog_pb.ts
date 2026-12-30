@@ -137,7 +137,7 @@ export type Command = Message<"h7.svc.catalog.Command"> & {
   argsHint: string;
 
   /**
-   * Who offers it: builtin, plugin:<name> or skill:<provider> (any command a backend reports).
+   * Who offers it: client, builtin, plugin:<name> or skill:<provider> (any command a backend reports).
    *
    * @generated from field: string source = 4;
    */

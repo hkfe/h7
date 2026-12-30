@@ -1,7 +1,7 @@
 //! Derivers turn log entries into tree operations. Pure: same entries,
 //! same tree, same operations (decision 2 relies on it).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use h7_kernel::{Address, LogEntry};
@@ -87,6 +87,29 @@ impl<'a> Tx<'a> {
             }
         }
         cur
+    }
+
+    /// The children of `parent` of one kind with this transaction's
+    /// pending ops applied: a node it wrote is there, one it removed is
+    /// not. In address order.
+    pub fn children(&self, parent: &Address, kind: &str) -> Vec<Address> {
+        let mut out: BTreeMap<String, Address> = self
+            .read
+            .children(parent, kind)
+            .into_iter()
+            .map(|a| (a.to_string(), a))
+            .collect();
+        let mine = |a: &Address| a.kind() == Some(kind) && a.parent().as_ref() == Some(parent);
+        for op in &self.ops {
+            match op {
+                Op::Set { addr, .. } | Op::Add { addr, .. } if mine(addr) => {
+                    out.insert(addr.to_string(), addr.clone());
+                }
+                Op::Remove { addr } => out.retain(|_, a| !a.is_within(addr)),
+                _ => {}
+            }
+        }
+        out.into_values().collect()
     }
 
     pub fn set(&mut self, addr: &Address, prop: &str, value: impl Into<Value>) {

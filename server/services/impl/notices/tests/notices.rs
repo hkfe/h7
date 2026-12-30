@@ -301,6 +301,51 @@ async fn kernel_notices_become_tree_notices() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_works_again_has_the_core_s_notices_about_it_cleared() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let sink = || {
+        NoticesSink::new(
+            Arc::clone(&store),
+            log.clone(),
+            tokio::runtime::Handle::current(),
+        )
+    };
+    let first = sink();
+    // The second stands for one the plugin raised itself: it stays.
+    let raised = [
+        ("h7/plugin_error", "plugin/a"),
+        ("a/low_disk", "plugin/a"),
+        ("h7/plugin_error", "plugin/ab"),
+    ];
+    for (n, (code, who)) in raised.into_iter().enumerate() {
+        first.notice(Notice::new(code, env.addr(who), "it stopped", "wait"));
+        wait_for(&store, &log, n + 1).await;
+    }
+    // Another run of the server, which raised none of them.
+    let next = sink();
+    next.recovered(&env.addr("plugin/a"));
+    wait_for(&store, &log, 4).await;
+    next.recovered(&env.addr("plugin/a"));
+    next.recovered(&env.addr("plugin/none"));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let entries = read_all(&store, &log, 10).await.unwrap();
+    assert_eq!(entries.len(), 4, "nothing is cleared twice");
+    let left: Vec<(String, String)> = (open_notices(&entries).into_iter())
+        .map(|n| (n.code, n.source))
+        .collect();
+    let of = |code: &str, who: &str| (code.to_owned(), env.addr(who).to_string());
+    assert_eq!(
+        left,
+        [
+            of("h7/plugin_error", "plugin/ab"),
+            of("a/low_disk", "plugin/a")
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sink_does_not_block() {
     let env = TestEnv::new();
     let store = env.store();

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import type { Transport } from "./transport.js";
 import { CODES, Codes } from "./errors.js";
-import { NODES, SampleClient } from "./sample.js";
+import { KINDS } from "./kinds.js";
+import { NODES, SampleClient, decodePhase } from "./sample.js";
 import * as pb from "./pb/h7/svc/sample_pb.js";
 
 function fake(): { t: Transport; seen: string[] } {
@@ -66,4 +67,21 @@ test("errors and nodes are typed tables", () => {
   assert.equal(CODES["h7/sample_missing"].next, "list items with Sample:Watch");
   assert.equal(CODES[Codes.SAMPLE_MISSING].class, "state");
   assert.deepEqual(NODES.Board.children, ["Card"]);
+});
+
+test("enum decoders give names and warn on values they do not know", () => {
+  const seen: unknown[] = [];
+  const warnings = { warn: (w: unknown) => void seen.push(w) };
+  assert.equal(decodePhase(pb.Phase.RUNNING, warnings), "running");
+  assert.equal(decodePhase("done", warnings), "done");
+  assert.equal(decodePhase(undefined, warnings), "unknown");
+  assert.equal(decodePhase(9, warnings, "h7://you/laptop/sample/1"), "unknown");
+  assert.deepEqual(seen, [{ kind: "unknown_enum", address: "h7://you/laptop/sample/1", detail: "Phase:9" }]);
+});
+
+test("KINDS decode a logged event's payload and give its summary", () => {
+  const spec = KINDS["sample.renamed"];
+  const payload = toBinary(pb.RenamedEventSchema, create(pb.RenamedEventSchema, { id: "a", title: "b" }));
+  assert.equal(fromBinary(spec.schema, payload).title, "b");
+  assert.equal(spec.summary, "An item was renamed: {id}, {title}");
 });

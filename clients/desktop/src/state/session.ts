@@ -16,6 +16,7 @@ import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
 import { keepModel, keptModel } from "./new_model"
+import { clearable, copies } from "./notices"
 import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
 import { isOver } from "./tasks"
@@ -337,6 +338,13 @@ export class Session {
     if (message.piece.kind !== "notice") return
     const { text, level } = message.piece
     const id = message.ui_id
+    // The server keeps a notice of its own twice, and one copy can be cleared: that one shows.
+    const shown: readonly { text: string; id?: string }[] = this.page ? this.page.transcript.items.filter((item) => item.kind === "notice") : this.notices
+    const twin = shown.find((one) => copies(one, { text, id }))
+    if (twin?.id !== undefined) {
+      if (clearable(twin.id) || !clearable(id)) return
+      this.unsay(twin.id)
+    }
     if (this.page) return this.page.transcript.notice(text, level, id)
     if (this.notices.some((notice) => notice.text === text)) return
     this.notices = [...this.notices, { text, level, id }].slice(-MOST_NOTICES)

@@ -1003,6 +1003,26 @@ staged("don't ask again in this folder is kept by the server, and the call runs"
   expect(readFileSync(join(stage.home, "threads", "rules.json"), "utf8")).toContain(card.tool)
 })
 
+staged("what a kept rule allows comes up in no window, not for a moment", async (stage) => {
+  const first = await asked(stage, "approval_allow.jsonl")
+  const card = approval(first.app)
+  const options = () => approvalOptions(first.app.asks.offered(card))
+  await until(() => options().some((o) => o.scope === "folder"), "the offer")
+  await until(() => first.app.asks.guardLeft() === 0, "the card to take answers")
+  first.app.asks.choose(card, options().find((o) => o.scope === "folder")!)
+  await over(first.app, "I created")
+  // The same call again, in another thread of the folder.
+  const { id, send } = await playing(stage, "approval_allow.jsonl")
+  const app = await stage.window()
+  await show(app, id)
+  let cards = 0
+  app.session.watch.on(() => (cards = Math.max(cards, app.session.cards.length)))
+  await send("go on")
+  await over(app, "I created")
+  expect(cards).toBe(0)
+  expect(stage.told().at(-1)).toMatchObject({ behavior: "allow" })
+})
+
 staged("no tells Claude the reason, or to stop when there is none", async (stage) => {
   const { app } = await asked(stage, "approval_parallel.jsonl")
   await waits(app, 2)

@@ -8,9 +8,11 @@
 import { create, toBinary } from "@bufbuild/protobuf"
 import { Address, type DialFn, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+import { PromptClosedEventSchema, PromptOpenEventSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { Native } from "../src/connection/native"
+import { threadOf } from "../src/connection/sdk/model"
 import { appAddressOf } from "../src/connection/sdk/ports"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
@@ -37,9 +39,30 @@ export const decoders: Decoders = {
   },
 }
 
-/** Puts one v8 Event in a thread's log, as the thread actor would log it. */
-export function say(gw: FakeGateway, event: Event, thread = T1): void {
+/**
+ * Puts one v8 Event in a thread's or a subagent's log, as the thread actor
+ * would log it: an approval with the prompt it opens in the thread's, for a
+ * person has to answer (`request` puts one that waits for none).
+ */
+export function say(gw: FakeGateway, event: Event, address = T1): void {
+  request(gw, event, address)
+  if (event.kind === "approval_needed") prompts(gw, event.request_id, threadOf(address))
+  else if (event.kind === "approval_resolved" || event.kind === "approval_cancelled") promptClosed(gw, event.request_id, threadOf(address))
+}
+
+/** Puts one v8 Event in a log and nothing else. */
+export function request(gw: FakeGateway, event: Event, thread = T1): void {
   gw.append(thread, "test.event", new TextEncoder().encode(JSON.stringify(event)))
+}
+
+/** The thread opens a prompt: a person has to answer what it, or a subagent of it, asked. */
+export function prompts(gw: FakeGateway, id: string, thread = T1): void {
+  gw.append(thread, "tree.prompt_open", toBinary(PromptOpenEventSchema, create(PromptOpenEventSchema, { id, question: "Bash: ls", choices: ["allow", "deny"] })))
+}
+
+/** Its prompt was answered. */
+export function promptClosed(gw: FakeGateway, id: string, thread = T1): void {
+  gw.append(thread, "tree.prompt_closed", toBinary(PromptClosedEventSchema, create(PromptClosedEventSchema, { id, outcome: "answered" })))
 }
 
 /** The folders in the thread.created entries written to each FakeGateway's logs, by thread. */

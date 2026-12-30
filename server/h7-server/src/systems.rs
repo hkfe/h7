@@ -7,7 +7,7 @@ use std::sync::Arc;
 use h7_gateway::gateway::Gateway;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture};
-use h7_kernel::{Body, Kernel, Kind, Letter};
+use h7_kernel::{Address, Body, Kernel, Kind, Letter};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::{registry, rt};
 use h7_services_host::subscribe;
@@ -274,6 +274,11 @@ impl NoticeSink for Tee {
     fn notice(&self, n: Notice) {
         self.0.notice(n.clone());
         self.1.notice(n);
+    }
+
+    fn recovered(&self, addr: &Address) {
+        self.0.recovered(addr);
+        self.1.recovered(addr);
     }
 }
 

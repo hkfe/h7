@@ -7,7 +7,9 @@ use crate::support;
 
 use h7_kernel::Presence;
 use h7_kernel::budget::RestartPolicy;
-use h7_plugins_host::host::HostError;
+use h7_plugins_host::actor::Origin;
+use h7_plugins_host::host::{HostError, trust_of};
+use h7_services_api::pb::plugins::Trust;
 use support::{addr, quick_policy, start_host, until};
 
 fn stops(h: &support::Host, name: &str) -> usize {
@@ -93,6 +95,22 @@ async fn a_stopped_plugin_lists_its_hold_and_next_step() {
     );
     assert!(p.next.starts_with("it restarts in 30 s"), "{}", p.next);
     assert_eq!((p.code.as_str(), p.restarts), ("h7/plugin_error", 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_has_recovered_once_it_started_and_not_when_it_fails() {
+    let h = start_host(&["hello", "crash"], RestartPolicy::plugin()).await;
+    until("both", || {
+        h.store.last(&addr("crash"), "plugins.stopped")?;
+        h.store.last(&addr("hello"), "plugins.started")
+    })
+    .await;
+    let recovered = until("the start told", || {
+        let all = h.notices.1.lock().unwrap().clone();
+        (!all.is_empty()).then_some(all)
+    })
+    .await;
+    assert_eq!(recovered, [addr("hello")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -232,4 +250,23 @@ async fn a_load_error_is_redacted_in_the_log_and_the_stop_cause() {
     let load = lines.iter().find(|l| l.text.starts_with("load error:"));
     assert!(load.is_some(), "{lines:?}");
     assert!(lines.iter().all(|l| !l.text.contains("ghp_")), "{lines:?}");
+}
+
+#[test]
+fn trust_goes_by_the_install_source_and_the_index_tier() {
+    assert_eq!(trust_of(Origin::Dev, "official"), Some(Trust::Dev));
+    assert_eq!(trust_of(Origin::Dev, "unverified"), Some(Trust::Dev));
+    assert_eq!(
+        trust_of(Origin::Registry, "official"),
+        Some(Trust::Official)
+    );
+    assert_eq!(
+        trust_of(Origin::Registry, "verified"),
+        Some(Trust::Community)
+    );
+    assert_eq!(
+        trust_of(Origin::Registry, "community"),
+        Some(Trust::Community)
+    );
+    assert_eq!(trust_of(Origin::Registry, "unverified"), None);
 }

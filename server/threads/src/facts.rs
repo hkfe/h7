@@ -5,7 +5,7 @@
 //! reads what the server stores: the schema codec's `thread.<record>` kinds
 //! with `pb::thread` payloads (and the JSON kinds too, so either log reads).
 
-use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
 use h7_kernel::Address;
 use h7_services_api::pb::thread as t;
 use prost::Message;
@@ -48,7 +48,7 @@ pub enum Fact {
         child: Address,
         parent: Address,
         description: String,
-        workflow: bool,
+        kind: SubagentKind,
         opaque: bool,
     },
     AgentReopened {
@@ -57,6 +57,8 @@ pub enum Fact {
     AgentEnded {
         child: Address,
         status: SubagentStatus,
+        /// Its final answer; empty when it gave none.
+        result: String,
     },
     AgentProgress {
         summary: String,
@@ -126,7 +128,11 @@ impl RecordFacts for JsonFacts {
                 child: addr("child")?,
                 parent: addr("parent")?,
                 description: text("description").unwrap_or_default(),
-                workflow: text("kind").as_deref() == Some("workflow"),
+                // A kind it does not know is still an agent.
+                kind: v
+                    .get("kind")
+                    .and_then(|k| serde_json::from_value(k.clone()).ok())
+                    .unwrap_or(SubagentKind::Unknown),
                 opaque: v.get("opaque").and_then(Value::as_bool).unwrap_or(false),
             }),
             backend::AGENT_REOPENED => Some(Fact::AgentReopened {
@@ -135,6 +141,7 @@ impl RecordFacts for JsonFacts {
             backend::AGENT_ENDED => Some(Fact::AgentEnded {
                 child: addr("child")?,
                 status: serde_json::from_value(v.get("status")?.clone()).ok()?,
+                result: text("result").unwrap_or_default(),
             }),
             backend::AGENT_PROGRESS => Some(Fact::AgentProgress {
                 summary: text("summary").unwrap_or_default(),
@@ -177,6 +184,18 @@ fn agent_status(n: i32) -> Option<SubagentStatus> {
     .into_iter()
     .find(|(pb, _)| *pb as i32 == n)
     .map(|(_, s)| s)
+}
+
+fn agent_kind(n: i32) -> SubagentKind {
+    [
+        (t::AgentKind::Task, SubagentKind::Task),
+        (t::AgentKind::Workflow, SubagentKind::Workflow),
+        (t::AgentKind::Skill, SubagentKind::Skill),
+        (t::AgentKind::Peer, SubagentKind::Peer),
+    ]
+    .into_iter()
+    .find(|(pb, _)| *pb as i32 == n)
+    .map_or(SubagentKind::Unknown, |(_, k)| k)
 }
 
 fn decode<M: Message + Default>(payload: &[u8]) -> Option<M> {
@@ -254,7 +273,7 @@ impl RecordFacts for SchemaFacts {
                     child: e.child.parse().ok()?,
                     parent: e.parent.parse().ok()?,
                     description: e.description,
-                    workflow: e.kind == t::AgentKind::Workflow as i32,
+                    kind: agent_kind(e.kind),
                     opaque: e.opaque,
                 })
             }
@@ -269,6 +288,7 @@ impl RecordFacts for SchemaFacts {
                 Some(Fact::AgentEnded {
                     child: e.child.parse().ok()?,
                     status: agent_status(e.status)?,
+                    result: e.result,
                 })
             }
             stored::AGENT_PROGRESS => {

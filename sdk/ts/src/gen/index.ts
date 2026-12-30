@@ -3,6 +3,8 @@ export * from "./transport.js";
 export * from "./errors.js";
 export * from "./actions.js";
 export * from "./capabilities.js";
+export * from "./enums.js";
+export * from "./kinds.js";
 export * as accounts from "./accounts.js";
 export * as activity from "./activity.js";
 export * as approvals from "./approvals.js";

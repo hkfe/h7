@@ -746,7 +746,8 @@ impl Catalog {
     }
 
     /// Who offers the command `name` in the merged commands list (a leading
-    /// `/` is ignored): `builtin`, `plugin:<name>` or `skill:<provider>`.
+    /// `/` is ignored): `client`, `builtin`, `plugin:<name>` or
+    /// `skill:<provider>`.
     pub async fn command_source(&self, name: &str) -> Result<Option<String>, ServiceError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let book = self.book().await?;

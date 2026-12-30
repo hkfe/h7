@@ -55,7 +55,7 @@ pub fn generate_sample(out: &Path) {
         },
         errors_page: None,
     };
-    assert!(matches!(generate::run(&opts), Ok(Outcome::Written(18))));
+    assert!(matches!(generate::run(&opts), Ok(Outcome::Written(20))));
 }
 
 /// Drift check for a committed product artifact (the format's JSON Schema,

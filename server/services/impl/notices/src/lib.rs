@@ -163,6 +163,13 @@ fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// The open notices of `log`, oldest first.
+async fn open_in(store: &Store, log: &Address) -> Result<Vec<n::Notice>, rt::ServiceError> {
+    let key = format!("notices/open/{log}");
+    let state: n::ListReply = folded(store, log, &key, apply).await?;
+    Ok(state.notices)
+}
+
 /// The `notices` service: raise, clear and list coded notices.
 pub struct Notices {
     store: Arc<Store>,
@@ -189,11 +196,9 @@ impl Notices {
 
     /// The open notices of the log at `ctx.service()`, oldest first.
     async fn open(&self, ctx: &CallCtx) -> Result<Vec<n::Notice>, NoticesError> {
-        let key = format!("notices/open/{}", ctx.service());
-        let state: n::ListReply = folded(&self.store, ctx.service(), &key, apply)
+        open_in(&self.store, ctx.service())
             .await
-            .map_err(NoticesError::Other)?;
-        Ok(state.notices)
+            .map_err(NoticesError::Other)
     }
 }
 
@@ -383,6 +388,32 @@ impl NoticeSink for NoticesSink {
                 }
             }
             drop(permit);
+        });
+    }
+
+    /// Clears the core's (`h7/...`) notices `addr` is the source of, those
+    /// of earlier runs too. What a plugin raised itself is its own to clear.
+    fn recovered(&self, addr: &Address) {
+        let (store, log) = (Arc::clone(&self.store), self.log.clone());
+        let (hook, addr) = (self.hook.clone(), addr.clone());
+        self.handle.spawn(async move {
+            let done = async {
+                let source = addr.to_string();
+                for x in open_in(&store, &log).await? {
+                    if x.source != source || code_area(&x.code) != CORE_AREA {
+                        continue;
+                    }
+                    let ev = tree::NoticeClearedEvent { id: x.id };
+                    append_event(&store, &log, &addr, CLEARED, &ev, None, 0).await?;
+                    if let Some(hook) = &hook {
+                        hook(&log);
+                    }
+                }
+                Ok::<(), rt::ServiceError>(())
+            };
+            if let Err(e) = done.await {
+                tracing::warn!(addr = %addr, code = %e.code, "its notices could not be cleared: {}", e.message);
+            }
         });
     }
 }
