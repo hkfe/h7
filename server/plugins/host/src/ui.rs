@@ -30,6 +30,7 @@ use h7_kernel::{Address, Body, Ctx};
 use h7_plugins_runtime::outbox::{AccentOut, CallId, MountOut};
 use h7_plugins_runtime::ui::intent::{COMMAND_UNHANDLED, INTENT_NOT_YOURS, REPLY_WAIT};
 use h7_services_api::pb::intents as i;
+use h7_services_api::pb::tree::PromptState;
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value;
 use prost::Message;
@@ -416,6 +417,7 @@ pub fn ask_wait_ms(ask: &i::Ask) -> u64 {
 /// `choices` holds the answers a client sends back (yes and no, or each
 /// pick's id), `choices_detail` their labels. `deadline_ms` comes before
 /// `status`, so the prompt desk sees an open prompt with its deadline.
+/// `state` is always open: the host removes the node once the ask ends.
 pub fn prompt_props(
     ask: &i::Ask,
     client: Option<&str>,
@@ -436,6 +438,7 @@ pub fn prompt_props(
         ("client", client.map_or(Value::Null, addr_prop)),
         ("choices_detail", list(&ask.choices)),
         ("deadline_ms", Value::Time(deadline_ms)),
+        ("state", Value::I64(i64::from(PromptState::Open as i32))),
         ("status", Value::Str("open".into())),
     ]
 }

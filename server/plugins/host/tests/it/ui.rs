@@ -19,6 +19,7 @@ use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{UiEventReply, UiEventRequest};
 use h7_services_api::pb::plugins::{AccentKind, UiNode, UiShow, UiSlot};
+use h7_services_api::pb::tree::PromptState;
 use h7_statetree::Value;
 use prost::Message;
 use support::{addr, start};
@@ -460,6 +461,10 @@ fn an_asks_prompt_node_carries_form_client_and_choices() {
         Value::Addr(client.parse().unwrap())
     );
     assert_eq!(*prop(&props, "deadline_ms"), Value::Time(9));
+    assert_eq!(
+        *prop(&props, "state"),
+        Value::I64(i64::from(PromptState::Open as i32))
+    );
     let names: Vec<&str> = props.iter().map(|(p, _)| *p).collect();
     assert_eq!(names.last(), Some(&"status"), "status goes last");
 

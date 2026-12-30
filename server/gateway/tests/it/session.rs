@@ -20,6 +20,7 @@ use h7_gateway::remotes::RemoteServices;
 use h7_gateway::{GatewayConfig, GatewayError};
 use h7_identity::Tools;
 use h7_kernel::{Address, Envelope, Kind, LogEntry, MsgId};
+use h7_services_api::registry;
 use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig, TracingNotices};
@@ -351,11 +352,35 @@ async fn attach_answers_with_a_grant_and_shows_presence() {
             .any(|l| l.remote == "gateway.answer_prompt" && l.count == 20),
         "limits reach the client (spec 10.1)"
     );
+    let all: Vec<String> = registry::CAPABILITIES
+        .iter()
+        .map(|c| (*c).to_owned())
+        .collect();
+    assert_eq!(info.features, all, "every service by default");
+    assert_eq!(info.server_commit, None, "unset shows as unknown");
+    assert_eq!(info.server_channel, None);
     assert_eq!(
         h.rep.read().get(&a(CLIENT), "name"),
         Some(&Value::from("tui"))
     );
     assert_eq!(h.gw.sessions(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn attach_carries_the_nodes_features_commit_and_channel() {
+    let h = harness(Tools::All, |c| {
+        c.features = vec!["thread.v1".into(), "intents.v1".into()];
+        c.server_commit = Some("1a2b3c4".into());
+        c.server_channel = Some("nightly".into());
+    });
+    let id = h.attach(CLIENT);
+    let info = until("attach info", || {
+        h.events(CLIENT, id).into_iter().find_map(|e| e.attach)
+    })
+    .await;
+    assert_eq!(info.features, ["thread.v1", "intents.v1"]);
+    assert_eq!(info.server_commit.as_deref(), Some("1a2b3c4"));
+    assert_eq!(info.server_channel.as_deref(), Some("nightly"));
 }
 
 #[tokio::test(start_paused = true)]
