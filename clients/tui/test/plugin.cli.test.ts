@@ -87,7 +87,7 @@ function fakeLink(script: {
       await Bun.sleep(0)
       if (script.unhandled) return { handled: false }
       const text = script.say?.(r.args) ?? ""
-      if (text) ui({ type: "ui", ui_id: "h7:command:1", piece: { kind: "notice", text, level: "info" } } as UiMessage)
+      if (text) ui({ type: "ui", ui_id: "h7:reply:1", piece: { kind: "reply", text, tone: "normal" } } as UiMessage)
       return { handled: true }
     },
     onUi(fn) {

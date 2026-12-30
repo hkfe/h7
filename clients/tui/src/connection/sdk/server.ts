@@ -17,6 +17,8 @@ import {
   type LogSub,
   type AccentView,
   accents,
+  CLIENT_COMMANDS,
+  CommandRouter,
   type MountView,
   mounts,
   noticeIdOf,
@@ -24,27 +26,34 @@ import {
   type UiEvent,
   type ReplicaNode,
   serverText,
+  type LogEntry,
+  type Prop,
+  type ThreadRow,
+  threadRow,
+  routeLabel,
+  routeRowText,
+  TranscriptReducer,
+  type TranscriptRow,
   type TreeSub,
   Warnings,
 } from "@h7/client"
 import { create, fromBinary } from "@bufbuild/protobuf"
-import { type Action as CatalogAction, ActionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { type Action as CatalogAction, ActionSchema, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { AskChoiceSchema } from "@h7/client/pb/h7/svc/intents_pb"
 
 import { boundActions, linkCaps } from "../../input/actions"
-import type { Agent, Chat, CommandRunResult, Event, KeyBinding, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
+import type { Agent, AgentState, Chat, Chip, Event, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
-import { ServerError } from "../port"
+import { BACKEND_LIST_UI, ServerError } from "../port"
 import { homedir } from "node:os"
 
 import { toneOf, TuiIntents } from "../intents"
 import { AgentsLists, LIST_KEYS, type ThreadInfo } from "./agents"
-import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
 import { toServerError } from "./errors"
 import { isTopThread } from "./ports"
-import { agentInfo, chipOf, limitsWaiting, noticePiece, promptPiece, queuedOf, sessionInfo, threadOf, threadUsage, toRecord } from "./model"
-import type { CommandRan, Decoders, Ports } from "./types"
+import { CLIENT_VERSION } from "../../version"
+import type { Decoders, LogRecord, Ports } from "./types"
 
 /** The code thread.queue_* refuses a sent, withdrawn or changed message with (thread.toml). */
 export const QUEUE_CHANGED = "h7/thread_queue_changed"
@@ -60,11 +69,6 @@ const codeOf = (e: unknown): unknown => (e as { details?: { code?: unknown } } |
  * and `svc/notices/**` the notices service's notices, the ones notices.clear clears.
  */
 export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**", "limits/**", "svc/*/prompt/*", "server/**", "svc/notices/**"]
-/** The ui id prefix of what a built-in command said (`commandRan`). */
-export const COMMAND_UI = "h7:command:"
-
-/** `/name`s this window runs as thread calls (thread.toml rename, pin, fork), not as server commands. */
-export const THREAD_COMMANDS: ReadonlySet<string> = new Set(["rename", "pin", "unpin", "fork"])
 /**
  * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
  * `selection/current` from one replica, so it takes the node's whole tree.
@@ -87,8 +91,8 @@ const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
 
 /**
  * What the App may use: presence reports (`window.state`, `view`), tool
- * output as appended text (`output.delta`, what ports.onDelta gives) and
- * `session.seen` (`approvals.seen`).
+ * output as appended text (`output.delta`) and `session.seen`
+ * (`approvals.seen`).
  */
 const CAPS = ["window.state", "view", "output.delta", "approvals.seen"]
 
@@ -153,10 +157,10 @@ export class SdkServer implements LinkedServer {
    */
   private readonly askCards = new Map<string, string[]>()
   private readonly notices = new Set<string>()
-  /** How many built-in commands said something: each its own ui id. */
-  private commands = 0
-  /** Forks this window made, for each fork notice's own id. */
-  private forks = 0
+  /** How many backend lists this window opened: each its own ui id. */
+  private backendLists = 0
+  /** The open backend lists, by ui id: the thread and the provider of each row. */
+  private readonly backendPicks = new Map<string, { thread: string; providers: string[] }>()
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
   private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number; todo?: string }>()
   /** Each followed thread's todos, as its last TodoWrite call left them. */
@@ -177,12 +181,14 @@ export class SdkServer implements LinkedServer {
   private updateShown: string | undefined
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
-  /** The TUI's own `/` commands (/model, /backend, /clear...), run before commands.run. */
-  private readonly builtins: BuiltinCommands
+  /** Routes `/` lines (contract spec 6.5): client-local, else commands.run. */
+  private readonly router: CommandRouter<undefined>
   /** The window's IntentSurface (contract spec 5.6): intents become UI pieces. */
   readonly intents: TuiIntents
   /** Reads intents once each, from the attach stream and from command and key replies. */
   private readonly intentHandler: IntentHandler
+  /** Thread props this window does not know (an enum value of a newer server). */
+  private readonly threadWarnings = new Warnings()
   /** Declines and intent kinds this window does not know, and plugin keys that lost a conflict. */
   readonly intentWarnings = new Warnings()
   /** The lists' and the plugins' key actions as bound (`keymap`), by chord. */
@@ -234,11 +240,16 @@ export class SdkServer implements LinkedServer {
     this.stops.push(this.intentHandler.toasts.changed.connect((all) => this.ui({ type: "ui", ui_id: NOTES_UI, piece: { kind: "notes", notes: all.map((t) => ({ id: t.id, text: t.text, tone: toneOf(t.tone) })) } })))
     this.stops.push(this.catalogTree.replica.changed.connect(() => this.pluginKeysChanged()))
     this.stops.push(this.intentWarnings.connect((w) => this.intentWarned(w)))
-    this.builtins = new BuiltinCommands({
+    // The router does not send: the App sends what it gives back, with its own send tracking.
+    this.router = new CommandRouter({ run: (req) => ports.runCommand(req) }, {
+      send: async () => undefined,
+      intents: this.intentHandler,
       catalog: this.catalog,
-      ports,
-      thread: (address) => this.node(address),
-      ui: (m) => this.ui(m),
+      client: { kind: "tui", name: "tui", version: CLIENT_VERSION, os: process.platform, arch: process.arch },
+      backend: (thread) => {
+        const backend = this.node(thread)?.props.get("backend")
+        return typeof backend === "string" ? backend : undefined
+      },
     })
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
@@ -250,13 +261,6 @@ export class SdkServer implements LinkedServer {
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
     this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
     this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
-    this.stops.push(
-      ports.onDelta((d) => {
-        const event: Event =
-          d.kind === "tool_output" ? { kind: "tool_output", id: d.id ?? "", text: d.text } : { kind: d.kind === "text" ? "text_delta" : "thinking_delta", text: d.text }
-        this.emit({ type: "event", session_id: d.thread, seq: this.open.get(d.thread)?.seq ?? 0, event })
-      }),
-    )
     this.stops.push(client.status.connect((s) => this.statusChanged(s)))
     this.stops.push(
       client.gone.connect((e) => {
@@ -265,9 +269,12 @@ export class SdkServer implements LinkedServer {
     )
   }
 
-  /** The commands this window runs itself (/model, /backend, /clear...), for the `/` menu and /help. */
+  /** The commands this window runs itself (/clear, /resume, /quit), for the `/` menu when the catalog does not list them. */
   localCommands(): readonly CatalogCommand[] {
-    return TUI_COMMANDS
+    const listed = new Set(this.catalog.commands().map((c) => c.name))
+    return Object.entries(CLIENT_COMMANDS)
+      .filter(([name]) => !listed.has(name))
+      .map(([name, c]) => create(CommandSchema, { name, description: c.doc, source: "client" }))
   }
 
   /** catalog.select: a pick from the catalog's lists for `thread`. */
@@ -340,8 +347,20 @@ export class SdkServer implements LinkedServer {
   }
 
   threadUsage(thread: string): ThreadUsage | undefined {
+    const usage = this.threadRow(thread)?.usage
+    if (!usage) return undefined
+    const { tokens: _, ...rest } = usage
+    return rest
+  }
+
+  /**
+   * A thread as the SDK's ThreadsModel reads it (contract spec 6.4): busy,
+   * needs you, the queue, usage and the route, labelled from the catalog.
+   */
+  threadRow(thread: string): ThreadRow | undefined {
     const node = this.node(thread)
-    return node?.type === "Thread" ? threadUsage(node) : undefined
+    if (node?.type !== "Thread") return undefined
+    return threadRow(node, this.threadWarnings, this.catalogTree.replica.node(`${thread}/selection/current`), this.catalog)
   }
 
   /** The plugins' UI mounts, from the plugins' tree; warnings go where the tree's do. */
@@ -465,12 +484,11 @@ export class SdkServer implements LinkedServer {
       case "sessions.list":
         return { sessions: this.sessions() }
       case "command.run": {
-        if (THREAD_COMMANDS.has(r.name)) return this.threadCommand(r.name, r.args, r.session_id)
-        if (await this.builtins.run(r.name, r.args, r.session_id, r.cwd)) return { handled: true }
-        const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
-        if (ran.handled && ran.reply && ran.action !== "quit") this.intentHandler.handle(ran.reply)
-        else if (ran.handled) this.commandRan(ran, r.session_id)
-        return { handled: ran.handled }
+        // The SDK routes it: the window's own, the server's (its intents go to the surface), or text for the thread.
+        const ran = await this.router.runCommand(`/${r.name}${r.args ? ` ${r.args}` : ""}`, r.session_id)
+        if ("local" in ran) return { handled: false, local: ran.local }
+        if ("text" in ran) return { handled: false, send: ran.text }
+        return { handled: true }
       }
       case "notice.clear":
         return { cleared: await this.clearNewestNotice() }
@@ -482,7 +500,7 @@ export class SdkServer implements LinkedServer {
       case "ui.reply": {
         // An ask's pick: the SDK answers its prompt.
         if (this.intents.answered(r.ui_id, r.value, r.text)) return {}
-        if (await this.builtins.reply(r.ui_id, r.value)) return {}
+        if (this.backendPicks.has(r.ui_id)) return this.backendPicked(r.ui_id, r.value)
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
       }
@@ -513,24 +531,6 @@ export class SdkServer implements LinkedServer {
     if (!props) return chat
     const title = props.get("title")
     return { ...chat, ...(typeof title === "string" && title !== "" ? { title } : {}), pinned: props.get("pinned") === true }
-  }
-
-  /**
-   * `/rename <title>`, `/pin`, `/unpin` and `/fork [title]` (and the
-   * actions.rename_thread, actions.pin_thread and actions.fork_thread keys, which send
-   * them): thread calls, not server commands. The server checks and words
-   * any refusal.
-   */
-  private async threadCommand(name: string, args: string, thread: string | undefined): Promise<CommandRunResult> {
-    if (!thread) throw new ServerError("not_found", `/${name} needs an open thread`)
-    const p = this.ports
-    if (name === "rename") await p.rename(thread, args)
-    else if (name === "pin" || name === "unpin") await p.pin(thread, name === "pin")
-    else {
-      await p.fork(thread, args.trim() || undefined)
-      this.ui({ type: "ui", ui_id: `fork:${thread}:${++this.forks}`, session_id: thread, piece: { kind: "notice", text: "Forked into a new thread: it is in recent chats", level: "info" } })
-    }
-    return { handled: true }
   }
 
   /** notices.clear for the newest notice this window shows that the notices service raised. */
@@ -647,13 +647,15 @@ export class SdkServer implements LinkedServer {
         answer()
       },
     )
+    const routes = new RouteRows(thread, this.catalog)
     const stop = log.batches.connect((b) => {
       // A reset after the answer is not handled: the 0.6.0 gateway sends
       // none (its log subscriptions only resume). Before it, the transcript starts again.
       if (b.reset && !entry.answered) transcript.length = 0
+      if (b.reset) routes.reset()
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
-        const events = this.decoders.decode(toRecord(thread, e))
+        const events = routes.add(e, this.decoders.decode(toRecord(thread, e)))
         for (const event of events) {
           entrySeqs.set(event, entry.seq)
           const todos = todosOf(event)
@@ -707,17 +709,34 @@ export class SdkServer implements LinkedServer {
   }
 
   /**
-   * What a built-in command said, in the window that ran it: `/quit` quits,
-   * `/help` shows the window's help, anything else its text as a notice in
-   * the thread it ran in (nothing when it said nothing).
+   * The coding agents for a thread (`/backend` alone, or an intent's
+   * backend picker), from the catalog's providers: the one the thread runs
+   * on marked, one it waits to move to said so, one that is off with the
+   * server's reason. A pick moves the thread with catalog.select, which
+   * waits for a running turn (routes spec 6.2).
    */
-  private commandRan(ran: CommandRan, thread?: string): void {
-    const ui_id = `${COMMAND_UI}${++this.commands}`
-    if (ran.action === "quit" || ran.action === "help") {
-      this.ui({ type: "ui", ui_id, piece: { kind: "action", name: ran.action }, ...(thread ? { session_id: thread } : {}) })
-      return
-    }
-    if (ran.text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: ran.text, level: "info" }, ...(thread ? { session_id: thread } : {}) })
+  openBackends(thread: string): void {
+    const providers = this.catalog.providers(thread)
+    const row = this.threadRow(thread)
+    const uiId = `${BACKEND_LIST_UI}${++this.backendLists}`
+    this.backendPicks.set(uiId, { thread, providers: providers.map((p) => p.id) })
+    const options = providers.map((p) => {
+      const current = row?.route?.backend === p.id
+      const about = !p.enabled ? p.reason || "off" : current ? "this thread runs on it" : row?.pendingRoute?.backend === p.id ? "next, after this turn" : ""
+      return { label: p.label || p.id, ...(about ? { description: about } : {}), ...(current ? { current: true } : {}) }
+    })
+    this.ui({ type: "ui", ui_id: uiId, session_id: thread, piece: { kind: "pick", title: "coding agent", options } })
+  }
+
+  /** A row of a backend list chosen: catalog.select of that provider; the server says in the thread what it did. */
+  private async backendPicked(uiId: string, value: number | null): Promise<object> {
+    const pick = this.backendPicks.get(uiId)
+    this.backendPicks.delete(uiId)
+    this.ui({ type: "ui", ui_id: uiId, piece: { kind: "answered", ui_id: uiId } })
+    const provider = value === null ? undefined : pick?.providers[value]
+    if (!pick || provider === undefined) return {}
+    await this.ports.select({ thread: pick.thread, provider, options: {} })
+    return {}
   }
 
   /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
@@ -784,7 +803,7 @@ export class SdkServer implements LinkedServer {
   private async queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>> {
     const now = () => {
       const node = this.node(thread)
-      return node ? queuedOf(node).find((q) => q.id === item) : undefined
+      return this.threadRow(thread)?.queue.find((q) => q.id === item)
     }
     if (op.kind === "get") {
       const q = now()
@@ -802,8 +821,36 @@ export class SdkServer implements LinkedServer {
 
   private session(thread: string): SessionInfo {
     const node = this.node(thread)
-    if (!node) return { session_id: thread, rev: 0, title: "", pinned: false, cwd: "", mode: "default", busy: false, waiting: false, attached_clients: 1 }
-    return sessionInfo(node, this.revs.get(thread) ?? 0, this.attachedTo(thread))
+    if (node?.type !== "Thread") return { session_id: thread, rev: 0, title: "", pinned: false, cwd: "", mode: "default", busy: false, waiting: false, attached_clients: 1 }
+    return this.sessionInfo(node, this.revs.get(thread) ?? 0)
+  }
+
+  /** A Thread node as the App's session: busy and waiting are the server's (Thread.busy, needs_you), read through the SDK. */
+  private sessionInfo(node: ReplicaNode, rev: number): SessionInfo {
+    const row = threadRow(node, this.threadWarnings, this.catalogTree.replica.node(`${node.address}/selection/current`), this.catalog)
+    const p = node.props
+    const info: SessionInfo = {
+      session_id: node.address,
+      rev,
+      title: row.title,
+      pinned: row.pinned,
+      cwd: row.cwd,
+      mode: row.mode ?? "default",
+      busy: row.busy,
+      waiting: row.needsYou,
+      attached_clients: this.attachedTo(node.address),
+    }
+    const chat = p.get("chat_id")
+    if (typeof chat === "string" && chat !== "") info.chat_id = chat
+    const name = p.get("name")
+    if (typeof name === "string" && name !== "") info.name = name
+    if (row.model) info.model = row.model
+    if (row.updatedMs) info.since_ms = row.updatedMs
+    // A parked thread (an old server's dormant one) runs nothing, so it does not wait for you.
+    if (row.heat === "parked" || p.get("status") === "dormant") info.dormant = true
+    const queued = row.queue.map((q) => ({ id: q.id, rev: q.rev, text: q.text, ...(q.images > 0 ? { images: q.images } : {}), ...(q.waits ? { waits: true } : {}) }))
+    if (queued.length > 0) info.queued = queued
+    return info
   }
 
   /** A node from whichever subscription holds it. */
@@ -827,7 +874,7 @@ export class SdkServer implements LinkedServer {
   }
 
   private sessions(): SessionInfo[] {
-    return this.ofType("Thread").map((n) => sessionInfo(n, this.revs.get(n.address) ?? 0, this.attachedTo(n.address)))
+    return this.ofType("Thread").map((n) => this.sessionInfo(n, this.revs.get(n.address) ?? 0))
   }
 
   private treeChanged(c: Changes): void {
@@ -839,7 +886,7 @@ export class SdkServer implements LinkedServer {
       if (node.type === "Thread") {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
-        changedSessions.push(sessionInfo(node, rev, this.attachedTo(address)))
+        changedSessions.push(this.sessionInfo(node, rev))
       } else if (node.type === "Agent") this.agentChanged(node)
       else if (node.type === "Prompt") this.promptChanged(node)
       else if (node.type === "Notice") this.noticeChanged(node)
@@ -1258,4 +1305,162 @@ export function todosOf(event: Event): Todo[] | undefined {
     if (typeof o?.content !== "string") return []
     return [{ content: o.content, status: typeof o.status === "string" ? o.status : "pending", ...(typeof o.activeForm === "string" ? { active_form: o.activeForm } : {}) }]
   })
+}
+
+/** The log kinds that add, change or take away a route row. */
+const ROUTE_KINDS: ReadonlySet<string> = new Set([
+  "thread.route_requested",
+  "thread.route_changed",
+  "thread.seed_sent",
+  "thread.context_summary",
+  "thread.user_message",
+  "thread.turn_started",
+  "thread.turn_ended",
+])
+
+/**
+ * The SDK's TranscriptReducer beside the log decoders, for what the
+ * reducer owns (routes spec 11): the route, pending route, seed and
+ * summary rows, and the route that wrote each agent answer. A summary
+ * turn's own rows fold into its summary row, so they are not shown again.
+ */
+class RouteRows {
+  private reducer: TranscriptReducer
+  /** The route rows shown, by key, as last drawn. */
+  private shown = new Map<string, string>()
+
+  constructor(
+    private readonly thread: string,
+    private readonly catalog: Catalog,
+  ) {
+    this.reducer = new TranscriptReducer(thread)
+  }
+
+  reset(): void {
+    this.reducer = new TranscriptReducer(this.thread)
+    this.shown.clear()
+  }
+
+  /** The events of entry `e`: its decoded ones with their origin, then the route rows it changed. */
+  add(e: LogEntry, decoded: Event[]): Event[] {
+    this.reducer.apply({ reset: false, live: false, entries: [e] })
+    const rows = this.reducer.rows()
+    const key = `e${e.seq}`
+    // An entry's row is near the end: look from there.
+    const own = rows.findLast((r) => r.key === key)
+    // Folded into a summary: the summary row stands for it.
+    if (!own && rows.findLast((r) => r.kind === "summary")?.rows.some((x) => x.key === key) === true) decoded = []
+    const origin = own?.kind === "message" && own.origin ? routeLabel(own.origin, this.catalog, this.thread) : undefined
+    const out = decoded.map((ev) => (origin !== undefined && ev.kind === "text" ? { ...ev, origin } : ev))
+    if (!ROUTE_KINDS.has(e.kind)) return out
+    const now = new Set<string>()
+    for (const row of rows) {
+      const ev = this.routeEvent(row)
+      if (!ev) continue
+      now.add(row.key)
+      const drawn = JSON.stringify(ev)
+      if (this.shown.get(row.key) === drawn) continue
+      this.shown.set(row.key, drawn)
+      out.push(ev)
+    }
+    for (const gone of [...this.shown.keys()].filter((k) => !now.has(k))) {
+      this.shown.delete(gone)
+      out.push({ kind: "route", key: gone, tone: "pending", text: "", gone: true })
+    }
+    return out
+  }
+
+  private routeEvent(row: TranscriptRow): Extract<Event, { kind: "route" }> | undefined {
+    const text = routeRowText(row, this.catalog, this.thread)
+    if (text === undefined) return undefined
+    switch (row.kind) {
+      case "route":
+        return { kind: "route", key: row.key, tone: "route", text }
+      case "pending_route":
+        return { kind: "route", key: row.key, tone: "pending", text }
+      case "seed":
+        return { kind: "route", key: row.key, tone: "seed", text }
+      case "summary":
+        return { kind: "route", key: row.key, tone: "summary", text, ...(row.done ? { body: row.text } : {}) }
+      default:
+        return undefined
+    }
+  }
+}
+
+// Tree nodes as the App's pieces: a Context node as a chip, an Agent as an
+// agent, a Prompt as a pick, a Notice as a notice.
+
+const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
+const num = (p: Prop | undefined): number => (typeof p === "number" ? p : typeof p === "bigint" ? Number(p) : 0)
+const count = (p: Prop | undefined): number | undefined => (typeof p === "number" ? p : typeof p === "bigint" ? Number(p) : undefined)
+
+/** A Context node (`<thread>/context/<id>`) as the App's chip: the server names no plugin, its title says what it is. */
+export function chipOf(node: ReplicaNode): Chip {
+  const id = node.address.slice(node.address.lastIndexOf("/") + 1)
+  const p = node.props
+  return { id: Number(id), plugin: "", title: text(p.get("title")), body: text(p.get("body")), kind: text(p.get("kind")) || "text", sticky: false }
+}
+
+/** The thread an address is under: h7://o/n/thread/1/agent/7 is under h7://o/n/thread/1. */
+export function threadOf(address: string): string | undefined {
+  const m = /^(h7:\/\/[^/]+\/[^/]+\/thread\/[^/]+)(\/|$)/.exec(address)
+  return m?.[1]
+}
+
+function agentState(status: string): AgentState {
+  if (status === "waiting") return "waiting"
+  if (status === "done" || status === "ended") return "done"
+  if (status === "failed") return "failed"
+  return "running"
+}
+
+/** What waits on one Limits node (spec 10.1 "3 waiting"): its rate buckets, spawns and helpers. */
+export function limitsWaiting(node: ReplicaNode): number {
+  const p = node.props
+  return num(p.get("rate_waiting")) + num(p.get("spawns_waiting")) + num(p.get("helpers_waiting"))
+}
+
+export function agentInfo(node: ReplicaNode, n: number): Agent {
+  const p = node.props
+  const action = text(p.get("action"))
+  return {
+    id: node.address.split("/").at(-1) ?? node.address,
+    n,
+    name: text(p.get("name")) || "agent",
+    kind: "agent",
+    state: agentState(text(p.get("status"))),
+    // When it started (tree 1.5); 0 from an older server.
+    started_at: count(p.get("started_ms")) ?? 0,
+    tools: count(p.get("tools")) ?? 0,
+    tokens: num(p.get("tokens")),
+    todos: [],
+    ...(action ? { action } : {}),
+  }
+}
+
+/** A Prompt node as a pick; none once it is no longer open. */
+export function promptPiece(node: ReplicaNode): Extract<UiPiece, { kind: "pick" }> | undefined {
+  const p = node.props
+  const status = text(p.get("status"))
+  if (status !== "" && status !== "open") return undefined
+  const choices = p.get("choices")
+  const options = Array.isArray(choices) ? choices.map((c) => ({ label: text(c) })) : []
+  return { kind: "pick", title: text(p.get("question")), options }
+}
+
+function level(l: string): Level {
+  return l === "warn" || l === "error" ? l : "info"
+}
+
+export function noticePiece(node: ReplicaNode): Extract<UiPiece, { kind: "notice" }> {
+  const p = node.props
+  const next = text(p.get("next"))
+  const code = text(p.get("code"))
+  const head = code ? `${text(p.get("message"))} [${code}]` : text(p.get("message"))
+  return { kind: "notice", text: next ? `${head}\n${next}` : head, level: level(text(p.get("level"))) }
+}
+
+export function toRecord(thread: string, e: LogEntry): LogRecord {
+  return { thread, seq: e.seq, kind: e.kind, actor: e.actor, timeMs: e.timeMs, payload: e.payload }
 }

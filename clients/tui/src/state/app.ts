@@ -14,6 +14,7 @@ import {
   type MountView,
   type PickRequest,
   pickTargetFor,
+  type RouteRef,
   type SelectionLabels,
   uiFormOptions,
   type UiNodeView,
@@ -61,7 +62,7 @@ import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions
 import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
-import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
+import { type OptionStep, OptionPicker, type RouteMarks, type SaveCatalog, SettingsForm } from "./options"
 import { type BrowserStep, UiBrowser } from "./browser"
 import { type AccentPicks, type AccentStore, accentKey } from "./accent_store"
 import { IDLE_SCREEN_MS, MountFocus, SLOT_NAMES, stopsOf, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
@@ -148,7 +149,7 @@ function sameCommand(a: CatalogCommand, b: CatalogCommand): boolean {
 const QUESTION_TOOL = "AskUserQuestion"
 
 /** The pager's title on a row's own text (ctrl+o on a focused row that is not a tool). */
-const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice" } as const
+const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice", route: "route" } as const
 
 /**
  * The ids of the tool calls a card asks the user about: an approval's, or
@@ -222,7 +223,8 @@ const guardedFront = (front: string) => front.startsWith("card:") || front.start
 
 /** A choice the catalog offers for the thread: a model, or one of its options (`state/options`). */
 /** `off`: for the model picker, the backends that are off, each with how to turn it on (backends.list). */
-export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendState[] }
+/** `routes`: for the models, the thread's route and pending route as the list's values (routes spec 11). */
+export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendState[]; routes?: () => RouteMarks }
 /**
  * A question the server asks with choices (a 0.6 Prompt node): its choices
  * in an SDK ChoiceList, each valued by its place. Enter answers it once the
@@ -2581,9 +2583,10 @@ export class App {
    * The thread and notice actions (no default key yet: a new reserved key
    * would take it from plugins; the server's `action` piece runs them, and
    * `/rename`, `/pin`, `/unpin` and `/fork` are typed). Rename puts `/rename <title>` in an empty
-   * input to edit and send; pin, unpin and fork send their `/name` at once
-   * (the server port runs them as thread calls); clear clears the newest
-   * notice the server can clear.
+   * input to edit and send; pin, unpin and fork run their `/name` at once
+   * through the SDK's router, which hands them to the plugin that owns
+   * them; with no such plugin a toast says so and nothing reaches the
+   * agent. Clear clears the newest notice the server can clear.
    */
   private threadAction(action: "actions.rename_thread" | "actions.pin_thread" | "actions.fork_thread" | "actions.clear_notice") {
     if (action === "actions.clear_notice") {
@@ -2604,6 +2607,7 @@ export class App {
     const name = action === "actions.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
     this.server
       .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
+      .then((ran) => ran.handled || this.showToast(`No plugin runs /${name}`))
       .catch((error) => this.fail(`could not ${name} the thread`, error))
   }
 
@@ -2666,7 +2670,7 @@ export class App {
     if (!catalog || !target) return
     const picker = OptionPicker.open(catalog, target)
     if (!picker) return
-    const state: OptionPick = { kind: "option", option: picker }
+    const state: OptionPick = { kind: "option", option: picker, ...(target.kind === "model" ? { routes: () => this.routeMarks(target.thread) } : {}) }
     this.showPicker(state)
     // Under the models, the backends that are off, dimmed, with how to turn each on (0.5 showed them so).
     if (target.kind === "model")
@@ -2679,6 +2683,23 @@ export class App {
           this.changed()
         })
         .catch(() => {})
+  }
+
+  /**
+   * The model picker's marks: every provider's models are one list, the
+   * model the thread runs on and the one it waits for marked, from its
+   * route (an unset model is the provider's default).
+   */
+  routeMarks(thread: string): RouteMarks {
+    const models = this.server.catalog?.models({ thread }) ?? []
+    const row = this.server.threadRow?.(thread)
+    const valueOf = (route: RouteRef | undefined) =>
+      route && models.find((m) => m.provider === route.backend && (route.model === undefined ? m.default : m.id === route.model))?.address
+    const labels = new Map((this.server.catalog?.providers(thread) ?? []).map((p) => [p.id, p.label || p.id]))
+    const providers = Object.fromEntries(models.map((m) => [m.address, labels.get(m.provider) ?? m.provider]))
+    const applied = valueOf(row?.route)
+    const pending = valueOf(row?.pendingRoute)
+    return { providers, ...(applied === undefined ? {} : { applied }), ...(pending === undefined ? {} : { pending }) }
   }
 
   /**
@@ -2799,12 +2820,10 @@ export class App {
     if (mine && ((this.picker && ownsPicker(mine, this.picker)) || this.picks.some((p) => ownsPicker(mine, p)))) return
     const thread = this.thread()
     if (option === "backend") {
-      if (thread === undefined) return
+      if (thread === undefined || !this.server.openBackends) return
+      // The list comes as a pick with a backend list's ui id, which the picker takes.
       this.intentPicker = { key }
-      this.server.request({ type: "command.run", session_id: thread, cwd: this.cwd, name: "backend", args: "" }).catch((error) => {
-        if (this.intentPicker?.key === key && this.intentPicker.uiId === undefined) this.intentPicker = undefined
-        this.fail("could not list the backends", error)
-      })
+      this.server.openBackends(thread)
       return
     }
     const before = this.picker
@@ -4455,7 +4474,7 @@ export class App {
     const item = transcript.items[at]
     // A focused row that is not a tool: its own text, as a plugin may have drawn over it.
     if (index === undefined && focused !== undefined && item && item.kind !== "tool" && "text" in item) {
-      return this.openPager(textPage(TEXT_TITLE[item.kind], item.text))
+      return this.openPager(textPage(TEXT_TITLE[item.kind], item.kind === "route" && item.body !== undefined ? item.body : item.text))
     }
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
@@ -4959,20 +4978,25 @@ export class App {
     void (async () => {
       try {
         if (before) await before
+        let line = text
         if (command) {
-          const { handled } = await this.server.request({
+          const ran = await this.server.request({
             type: "command.run",
             session_id: session.session_id,
             cwd: this.cwd,
             name: command.name,
             args: command.args,
           })
-          if (handled) {
+          if (ran.handled || ran.local) {
             // No turn started: Enter on an empty input goes on again.
             this.stopContinuing(session.session_id)
+            // /clear, /resume and /quit are this window's to do (contract spec 6.5).
+            if (ran.local) this.action(ran.local === "clear" ? "clear_screen" : ran.local)
             this.changed()
             return
           }
+          // An agent's command, or a command's message for the thread.
+          if (ran.send) line = ran.send
           if (!session.busy) this.sentAt ??= this.now()
           this.changed()
         }
@@ -4982,7 +5006,7 @@ export class App {
         const sent = this.server.request({
           type: "session.send",
           session_id: session.session_id,
-          text,
+          text: line,
           ...(attachments.length > 0 ? { attachments } : {}),
           send_id: sendId,
           ...(steer ? { steer } : {}),

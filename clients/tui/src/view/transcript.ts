@@ -18,7 +18,7 @@
 //
 //  • Done. hello.py reads a name.
 
-import type { Event } from "../model"
+import type { Event, RouteTone } from "../model"
 import { markdownLines } from "./markdown"
 import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "./text"
 import { thoughtWords } from "./thought"
@@ -33,7 +33,8 @@ export const entrySeqs = new WeakMap<Event, number>()
 export type Item =
   /** `context`: the sources of the context chips that went with it, as tags under it. */
   | { kind: "user"; text: string; context?: string[] }
-  | { kind: "assistant"; text: string; done: boolean }
+  /** `origin`: the route that wrote it, in the catalog's words ("Codex, GPT-6.3"). */
+  | { kind: "assistant"; text: string; done: boolean; origin?: string }
   | {
       kind: "thinking"
       text: string
@@ -52,6 +53,12 @@ export type Item =
   | { kind: "notice"; text: string; level: "info" | "warn" | "error"; id?: string; resolved?: boolean }
   /** Lines shown as they are (help). */
   | { kind: "info"; lines: Line[] }
+  /**
+   * A route row (routes spec 11), by the SDK's row key: the thread moved,
+   * waits to move (always last), what history a message carried, or a
+   * summary, which opens to its text.
+   */
+  | { kind: "route"; key: string; tone: RouteTone; text: string; body?: string }
   /** What the user answered a subagent: `◆ agent 2 · name   approved <what> ……… 1 · by you`. */
   | { kind: "record"; n: number; name: string; verb: string; what: string; answer: string; question: boolean }
 
@@ -140,8 +147,9 @@ function finished(item: Item): boolean {
   }
 }
 
-/** Items that open: tools, thoughts, and your long messages. */
-export const folds = (item: Item | undefined) => item?.kind === "tool" || item?.kind === "thinking" || item?.kind === "user"
+/** Items that open: tools, thoughts, your long messages, and summaries. */
+export const folds = (item: Item | undefined) =>
+  item?.kind === "tool" || item?.kind === "thinking" || item?.kind === "user" || (item?.kind === "route" && item.body !== undefined)
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
@@ -172,6 +180,8 @@ function markOf(item: Item): string {
     // the stored log has no output events, and is no new row.
     case "tool":
       return `tool:${item.tool.id}#${item.tool.result ? "done" : (item.tool.outputs ?? 0)}`
+    case "route":
+      return `route:${item.key}#${item.text.length}`
     default:
       return `${item.kind}#`
   }
@@ -220,6 +230,9 @@ export class Transcript {
     this.applyEvent(event, now)
     const seq = entrySeqs.get(event)
     if (seq !== undefined) for (let i = before; i < this.items.length; i++) this.seqs.set(this.items[i]!, seq)
+    // A route that waits for the turn to end stays the last row.
+    const waiting = this.items.findIndex((item) => item.kind === "route" && item.tone === "pending")
+    if (waiting >= 0 && waiting < this.items.length - 1) this.items.push(...this.items.splice(waiting, 1))
   }
 
   /**
@@ -266,12 +279,27 @@ export class Transcript {
       case "text": {
         this.finishThinking(now)
         const current = this.lastServer()
+        const origin = event.origin ? { origin: event.origin } : {}
         if (current?.kind === "assistant" && !current.done) {
           current.text = event.text
           current.done = true
+          Object.assign(current, origin)
         } else {
-          this.items.push({ kind: "assistant", text: event.text, done: true })
+          this.items.push({ kind: "assistant", text: event.text, done: true, ...origin })
         }
+        break
+      }
+      case "route": {
+        // The same row again (a summary that came, a pending route that went): in its place.
+        const at = this.items.findIndex((item) => item.kind === "route" && item.key === event.key)
+        if (event.gone) {
+          if (at < 0) return
+          this.items.splice(at, 1)
+          break
+        }
+        const item: Item = { kind: "route", key: event.key, tone: event.tone, text: event.text, ...(event.body === undefined ? {} : { body: event.body }) }
+        if (at >= 0) this.items[at] = item
+        else this.items.push(item)
         break
       }
       case "tool_call":
@@ -668,6 +696,8 @@ export class Transcript {
     const focus = options.focus
     const ids = options.decor ? this.entryIds() : undefined
     const after = this.customAfter(options.custom ?? [])
+    // Counted once a draw, not once an answer: rows() runs on every change.
+    const routes = this.routeCount()
     // The cursor's mark, else the gutter: in place of the row's first cell.
     const push = (rows: Line[], owner: number | string, indent = TEXT_COLUMN, mark?: Span) => {
       rows.forEach((row, n) => {
@@ -685,7 +715,7 @@ export class Transcript {
       // A row that waits on the user's approval or answer is never replaced: the server may not know yet.
       const row = this.items[i]!
       if (decor?.replace && row.kind === "tool" && (options.asked ?? options.waiting)?.(row.tool) === true) decor = { below: decor.below, label: decor.label, ...(decor.gutter ? { gutter: decor.gutter } : {}) }
-      let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options)
+      let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options, routes)
       if (decor) rows = decorated(rows, decor, columns)
       // Your message draws its own band from column 0; a replace has none, so it sits at the chat's column.
       const at = decor?.replace && row.kind === "user" ? TEXT_COLUMN : indent
@@ -741,18 +771,43 @@ export class Transcript {
     return focusAt === undefined ? { lines, owners } : { lines, owners, focusAt }
   }
 
-  /** Item `i`'s rows, from the cache when it is finished. */
-  private itemRows(i: number, columns: number, open: boolean, options: RowOptions): Line[] {
+  /**
+   * The route an agent answer names above it: once the thread has run on
+   * more than one route, the first answer of each turn, and any answer
+   * whose route is not the one before it. `routes` is `routeCount()`.
+   */
+  private originOf(i: number, routes: number): string | undefined {
+    const item = this.items[i]!
+    if (item.kind !== "assistant" || item.origin === undefined || routes < 2) return undefined
+    for (let j = i - 1; j >= 0; j--) {
+      const before = this.items[j]!
+      if (before.kind === "user" || before.kind === "route") return item.origin
+      if (before.kind === "assistant" && before.origin !== undefined) return before.origin === item.origin ? undefined : item.origin
+    }
+    return item.origin
+  }
+
+  /** How many routes wrote the agent's answers. */
+  private routeCount(): number {
+    const origins = new Set<string>()
+    for (const it of this.items) if (it.kind === "assistant" && it.origin !== undefined) origins.add(it.origin)
+    return origins.size
+  }
+
+  /** Item `i`'s rows, from the cache when it is finished; `routes` is `routeCount()`. */
+  private itemRows(i: number, columns: number, open: boolean, options: RowOptions, routes: number): Line[] {
     const item = this.items[i]!
     const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
     const label = item.kind === "thinking" && item.id ? (this.labels.get(item.id) ?? this.ownLabel(item)) : undefined
-    const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}`
+    const origin = this.originOf(i, routes)
+    const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}:${origin ?? ""}`
     let cached = this.cache.get(item)
     const keep = finished(item) && shown === undefined
     if (!cached || cached.key !== key || !keep) {
       const drawn: Item = shown === undefined ? item : { kind: "assistant", text: shown, done: false }
       const waits = item.kind === "tool" && options.waiting?.(item.tool) === true
-      cached = { key, lines: itemLines(drawn, columns, open, this.cwd, waits ? "◆" : options.spinner, options.now, label, waits) }
+      const lines = itemLines(drawn, columns, open, this.cwd, waits ? "◆" : options.spinner, options.now, label, waits)
+      cached = { key, lines: origin === undefined ? lines : [clip([span(origin, T3)], columns), ...lines] }
       if (keep) this.cache.set(item, cached)
     }
     return cached.lines
@@ -856,6 +911,8 @@ export function itemLines(
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))
+    case "route":
+      return routeLines(item, columns, open)
     case "record":
       return [
         toolLine(
@@ -869,6 +926,18 @@ export function itemLines(
         ),
       ]
   }
+}
+
+/**
+ * A route row: a move in the accent, the rest quiet. A summary is one line
+ * that opens to its text.
+ */
+function routeLines(item: Extract<Item, { kind: "route" }>, columns: number, open: boolean): Line[] {
+  if (item.tone === "route") return wrap([span(item.text, { fg: "accent" })], columns)
+  if (item.body === undefined) return wrap([span(item.text, T3)], columns)
+  const head = wrapHanging([span(open ? "− " : "▸ ", T3), span(item.text, T2)], columns)
+  if (!open) return head
+  return [...head, ...item.body.split(/\r\n?|\n/).flatMap((text) => (text ? wrap([span("  "), span(text, T3)], columns) : [[]]))]
 }
 
 /**

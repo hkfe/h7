@@ -20,7 +20,7 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../model"
-import type { AccentView, Catalog, Command as CatalogCommand, MountView, UiEvent } from "@h7/client"
+import type { AccentView, Catalog, Command as CatalogCommand, MountView, ThreadRow, UiEvent } from "@h7/client"
 
 export type { CatalogCommand }
 
@@ -206,6 +206,10 @@ export interface Server {
   set?(id: string, value: string): Promise<void>
   /** A plugin's secret setting from the settings form (`secrets.set_plugin`); never echoed. */
   setSecret?(plugin: string, key: string, value: string): Promise<void>
+  /** A thread as the SDK's ThreadsModel reads it (busy, needs you, route, pending route); fake servers may not have it. */
+  threadRow?(thread: string): ThreadRow | undefined
+  /** Puts the list of coding agents for `thread` on the window, as a pick with a BACKEND_LIST_UI id; fake servers may not have it. */
+  openBackends?(thread: string): void
   /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
   localCommands?(): readonly CatalogCommand[]
 }

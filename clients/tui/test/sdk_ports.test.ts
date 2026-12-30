@@ -252,24 +252,24 @@ describe("commands", () => {
       return bin(cmd.RunReplySchema, { text: "0.6.0", action: cmd.Action.SHOW })
     })
 
-    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
-    expect(await ports.runCommand({ cwd: "/w", name: "quit", args: "" })).toEqual({ handled: true, text: "", action: "quit" })
-    expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
-    // An agent skill of the thread's provider goes to the thread too.
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "review", args: "x" })).toEqual({ handled: false })
-    const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
-    expect((bad as { code: string }).code).toBe("h7/command_usage")
+    // A pass-through: the SDK's CommandRouter reads the reply and the errors.
+    const version = await ports.runCommand({ line: "/version" })
+    expect([version.text, version.action]).toEqual(["0.6.0", cmd.Action.SHOW])
+    expect((await ports.runCommand({ line: "/log tail 5", thread: T1 })).text).toBe("0.6.0")
+    expect((await ports.runCommand({ line: "/quit" })).action).toBe(cmd.Action.QUIT)
+    expect((await ports.runCommand({ line: "/review x", thread: T1 })).reply?.outcome).toBe(intents.Outcome.SEND_TO_AGENT)
+    for (const line of ["/nope", "/bad"]) {
+      const e = await ports.runCommand({ line }).catch((x) => x)
+      expect((e as { code: string }).code).toBe(line === "/nope" ? "h7/command_unknown" : "h7/command_usage")
+    }
     expect(runs.map((r) => [r.line, r.thread ?? null])).toEqual([
       ["/version", null],
       ["/log tail 5", T1],
       ["/quit", null],
-      ["/nope", null],
       ["/review x", T1],
+      ["/nope", null],
       ["/bad", null],
     ])
-    expect(runs[0]?.client?.kind).toBe("tui")
-    expect(runs[0]?.client?.os).toBe(process.platform)
   })
 })
 
@@ -324,7 +324,7 @@ describe("the send queue", () => {
 })
 
 describe("ports with no 0.6 service", () => {
-  test("viewEvent says unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("viewEvent says unbound; seen and detach resolve", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
     for (const p of [ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
@@ -338,11 +338,6 @@ describe("ports with no 0.6 service", () => {
     }
     await ports.seen(T1, "r1")
     await ports.detach(T1)
-    let fired = 0
-    const stop = ports.onDelta(() => fired++)
-    expect(typeof stop).toBe("function")
-    stop()
-    expect(fired).toBe(0)
     expect(calls).toEqual([])
   })
 })
