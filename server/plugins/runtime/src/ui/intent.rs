@@ -291,10 +291,10 @@ fn is_all(s: &mlua::LuaString) -> bool {
     s.to_str().is_ok_and(|s| &*s == "all")
 }
 
-/// The window a mount is drawn by (`MountSpec.To`): a caller's, none for
-/// `"all"`, and by default the caller of the code that runs now. Empty
-/// means every window.
-pub(super) fn client_of(lua: &Lua, to: Value) -> mlua::Result<String> {
+/// The window a mount or panel is drawn by (its `To`): a caller's, none
+/// for `"all"`, and by default the caller of the code that runs now.
+/// Empty means every window. `what` names the call for its errors.
+pub(super) fn client_of(lua: &Lua, to: Value, what: &str) -> mlua::Result<String> {
     match to {
         Value::Nil => Ok(current(lua)
             .caller
@@ -303,9 +303,9 @@ pub(super) fn client_of(lua: &Lua, to: Value) -> mlua::Result<String> {
         Value::String(s) if is_all(&s) => Ok(String::new()),
         Value::UserData(ud) => match ud.borrow::<Caller>() {
             Ok(c) => Ok(c.client().unwrap_or_default()),
-            Err(_) => Err(bad_argument("UI:Mount: To is a Caller or \"all\"")),
+            Err(_) => Err(bad_argument(format!("{what}: To is a Caller or \"all\""))),
         },
-        _ => Err(bad_argument("UI:Mount: To is a Caller or \"all\"")),
+        _ => Err(bad_argument(format!("{what}: To is a Caller or \"all\""))),
     }
 }
 

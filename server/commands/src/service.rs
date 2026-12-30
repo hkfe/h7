@@ -6,14 +6,16 @@ use std::sync::Arc;
 use h7_services_api::commands::CommandsService;
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::commands::{
-    ListReply, ListRequest, LogReply, LogRequest, RunReply, RunRequest, StopReply, StopRequest,
-    UpdateReadyReply, UpdateReadyRequest,
+    Action, ListReply, ListRequest, LogReply, LogRequest, RunReply, RunRequest, StopReply,
+    StopRequest, UpdateReadyReply, UpdateReadyRequest,
 };
+use h7_services_api::pb::intents::{View, ViewKind};
 use h7_services_api::rt::{BoxFuture, ServiceError};
 
 use crate::builtin::{self, About};
 use crate::parse::{Line, ParseError, parse};
-use crate::plugin_command::{self, PluginCommands};
+use crate::plugin::PluginVerb;
+use crate::plugin_command::{self, PluginCommands, Run};
 
 /// How a command reaches another service: by schema key and method, with
 /// the caller's own grant (the actor's call context implements it, Task 5),
@@ -159,15 +161,38 @@ impl Commands {
         &self.log_dir
     }
 
-    /// Runs one line; `caller` reaches other services for it.
+    /// Runs one line; `caller` reaches other services for it. Every
+    /// answer carries a `CommandReply` with a fresh request id.
     pub async fn run_line<C: Caller + ?Sized>(
         &self,
         req: RunRequest,
         caller: &C,
     ) -> Result<RunReply, CommandsError> {
+        let request = builtin::request_id();
+        let mut reply = self.settle(req, caller, &request).await?;
+        if let Some(r) = reply.reply.as_mut()
+            && r.request.is_empty()
+        {
+            r.request = request;
+        }
+        Ok(reply)
+    }
+
+    async fn settle<C: Caller + ?Sized>(
+        &self,
+        req: RunRequest,
+        caller: &C,
+        request: &str,
+    ) -> Result<RunReply, CommandsError> {
+        // Text that is not a command goes to the agent.
+        if !req.line.trim().is_empty() && !req.line.trim_start().starts_with('/') {
+            return Ok(builtin::send_to_agent(&req.line));
+        }
         let line = match parse(&req.line) {
             Ok(line) => line,
-            Err(ParseError::Unknown(typed)) => return self.run_plugin(req, typed, caller).await,
+            Err(ParseError::Unknown(typed)) => {
+                return self.run_other(req, typed, caller, request).await;
+            }
             Err(e) => return Err(e.into_error()),
         };
         match line {
@@ -179,17 +204,36 @@ impl Commands {
                 req.thread.as_deref(),
             )),
             Line::Log(q) => crate::log::run(&q, caller).await.map(builtin::show),
-            Line::Plugin(verb) => crate::plugin::run(verb, caller).await.map(builtin::show),
+            Line::Plugin(verb) => {
+                // `/plugin log <name>` opens that plugin's log; the rest reply.
+                let log_of = match &verb {
+                    PluginVerb::Log { name, .. } => Some(name.clone()),
+                    _ => None,
+                };
+                let text = crate::plugin::run(verb, caller).await?;
+                Ok(match log_of {
+                    Some(name) => {
+                        let view = View {
+                            plugin_log: Some(name),
+                            ..builtin::view(ViewKind::Log)
+                        };
+                        builtin::handled(text, Action::Show, vec![builtin::open(view)])
+                    }
+                    None => builtin::show(text),
+                })
+            }
         }
     }
 
     /// A name that is not built in: the plugin the catalog lists for it
-    /// runs it, else it is `h7/command_unknown`.
-    async fn run_plugin<C: Caller + ?Sized>(
+    /// runs it, an agent skill of the thread's provider goes to the agent,
+    /// else it is `h7/command_unknown`.
+    async fn run_other<C: Caller + ?Sized>(
         &self,
         req: RunRequest,
         typed: String,
         caller: &C,
+        request: &str,
     ) -> Result<RunReply, CommandsError> {
         let unknown = || CommandsError::CommandUnknown {
             name: typed.clone(),
@@ -198,10 +242,18 @@ impl Commands {
         else {
             return Err(unknown());
         };
-        let Some(plugin) = plugins.owner(&name).await else {
-            return Err(unknown());
-        };
-        plugin_command::run(caller, &plugin, &name, args, req.thread.clone()).await
+        if let Some(plugin) = plugins.owner(&name).await {
+            let run = Run {
+                thread: req.thread.clone(),
+                caller: req.caller.clone(),
+                request: request.to_string(),
+            };
+            return plugin_command::run(caller, &plugin, &name, args, run).await;
+        }
+        if plugins.is_skill(req.thread.as_deref(), &name).await {
+            return Ok(builtin::send_to_agent(&req.line));
+        }
+        Err(unknown())
     }
 }
 

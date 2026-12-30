@@ -10,6 +10,7 @@ import type { Transport } from "@h7/client/gen"
 import * as bk from "@h7/client/pb/h7/svc/backends_pb"
 import * as cat from "@h7/client/pb/h7/svc/catalog_pb"
 import * as cmd from "@h7/client/pb/h7/svc/commands_pb"
+import * as intents from "@h7/client/pb/h7/svc/intents_pb"
 import * as sec from "@h7/client/pb/h7/svc/secrets_pb"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
@@ -245,6 +246,9 @@ describe("commands", () => {
       if (r.line.startsWith("/nope")) throw Object.assign(new Error("no such command"), { code: "h7/command_unknown" })
       if (r.line.startsWith("/bad")) throw Object.assign(new Error("usage"), { code: "h7/command_usage" })
       if (r.line === "/quit") return bin(cmd.RunReplySchema, { action: cmd.Action.QUIT })
+      if (r.line.startsWith("/review")) {
+        return bin(cmd.RunReplySchema, { action: cmd.Action.SHOW, reply: { outcome: intents.Outcome.SEND_TO_AGENT, request: "r1", message: r.line } })
+      }
       return bin(cmd.RunReplySchema, { text: "0.6.0", action: cmd.Action.SHOW })
     })
 
@@ -252,6 +256,8 @@ describe("commands", () => {
     expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0", action: "show" })
     expect(await ports.runCommand({ cwd: "/w", name: "quit", args: "" })).toEqual({ handled: true, text: "", action: "quit" })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
+    // An agent skill of the thread's provider goes to the thread too.
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "review", args: "x" })).toEqual({ handled: false })
     const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
     expect((bad as { code: string }).code).toBe("h7/command_usage")
     expect(runs.map((r) => [r.line, r.thread ?? null])).toEqual([
@@ -259,6 +265,7 @@ describe("commands", () => {
       ["/log tail 5", T1],
       ["/quit", null],
       ["/nope", null],
+      ["/review x", T1],
       ["/bad", null],
     ])
     expect(runs[0]?.client?.kind).toBe("tui")

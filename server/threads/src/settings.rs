@@ -19,12 +19,12 @@
 //!   the running session stops and `thread.backend_swapped` names the new
 //!   backend, the model asked for and the mode if it carries (`default`,
 //!   `acceptEdits` and `plan` do, when the new backend has it). The
-//!   effort goes back to default. The first message to the new backend
-//!   carries the conversation so far (`handoff.rs`); a backend the thread
-//!   was on before goes on in its earlier chat and gets only what it
-//!   missed (`ThreadState::earlier`). A `thread.notice` says which, in
-//!   0.5's words. A backend that is off is refused with how to turn it
-//!   on.
+//!   effort goes back to default. Each message to the new backend carries
+//!   the conversation so far (`handoff.rs`) until a turn that got it
+//!   completes; a backend the thread was on before goes on in its earlier
+//!   chat and gets only what it missed (`ThreadState::earlier`). A
+//!   `thread.notice` says which, in 0.5's words. A backend that is off is
+//!   refused with how to turn it on.
 //!
 //! A mirrored subagent runs on its parent's CLI: it is refused.
 
@@ -328,15 +328,27 @@ impl ThreadActor {
                 )));
             }
         }
-        let subagents = self
-            .state
-            .children
-            .values()
-            .any(|c| c.mirrored && c.done.is_none());
+        // What the session said since the last drain counts.
+        self.drain(ctx).await?;
+        self.sync_state().await?;
+        // A subagent the log leaves open ended with its process.
+        let subagents = self.hot.is_some()
+            && self
+                .state
+                .children
+                .values()
+                .any(|c| c.mirrored && c.done.is_none());
         if self.state.turn_open || self.asked || subagents || !self.asks.is_empty() {
             return Ok(bad_argument(
                 "the thread is working",
                 "change the backend when its turn and its agents end",
+            ));
+        }
+        if self.handoff_text(None).await?.is_none() {
+            return Ok(bad_argument(
+                "the thread this one was forked from cannot be read, so its conversation \
+                 cannot move",
+                "start a new thread on that backend",
             ));
         }
         let target = self.deps.host.manifest(&backend);
@@ -353,6 +365,12 @@ impl ThreadActor {
             });
         if self.hot.is_some() {
             self.cool(ctx, "swap").await?;
+            if let Some(why) = self.unsaved.take() {
+                return Ok(bad_argument(
+                    format!("the end of this conversation could not be saved: {why}"),
+                    "try again to move the thread without it",
+                ));
+            }
         }
         self.warm = None;
         self.relaunch = false;
@@ -368,7 +386,9 @@ impl ThreadActor {
         // message sends the conversation (or what was missed) to the new
         // backend's provider.
         let returning = self.state.handoff_since.is_some();
-        let handed = self.handoff_text().await?.map(|h| h.left_out);
+        let since = self.state.handoff_since;
+        let handed = self.handoff_text(since).await?.flatten();
+        let handed = handed.map(|h| h.left_out);
         let name = self.backend_name();
         self.tell(ctx, crate::handoff::notice(&name, returning, handed))
             .await?;

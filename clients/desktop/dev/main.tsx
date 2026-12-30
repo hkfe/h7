@@ -29,7 +29,7 @@ import { Start } from "../src/state/start"
 import { watchPresence } from "../src/ui/presence"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
-import { MockServer } from "../test/mock_h7"
+import { MockServer } from "../test/mock"
 import { DEMO, fillPlugins } from "./plugin_demo"
 import { ANSWERS, fill, run, SHOWS, systemOf } from "./scenes"
 

@@ -2,11 +2,11 @@
 // The server says it of none, so the page keeps their chat ids for the next
 // start. A thread without a chat yet is known by its own id until it has one.
 
-import type { SessionInfo } from "../protocol"
+import type { SessionInfo } from "../model"
 import { Watch } from "./watch"
 
 /** What a thread or chat is known by. */
-export type Known = Partial<Pick<SessionInfo, "session_id" | "chat_id" | "aliases">>
+export type Known = Partial<Pick<SessionInfo, "session_id" | "chat_id">>
 
 const KEPT = "h7.swarms"
 
@@ -20,9 +20,9 @@ export class Swarms {
   private chats: ReadonlySet<string> = new Set(stored())
   private readonly sessions = new Set<string>()
 
-  has({ session_id, chat_id, aliases }: Known): boolean {
+  has({ session_id, chat_id }: Known): boolean {
     if (session_id !== undefined && this.sessions.has(session_id)) return true
-    return (chat_id !== undefined && this.chats.has(chat_id)) || aliases?.some((id) => this.chats.has(id)) === true
+    return chat_id !== undefined && this.chats.has(chat_id)
   }
 
   /** Subagents were seen in `info`. */
