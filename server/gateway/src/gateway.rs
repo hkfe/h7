@@ -16,6 +16,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::task::JoinHandle;
 
 use crate::GatewayError;
+use crate::callers::{self, Callers, Owner};
 use crate::codec::{GatewayClassify, server_only_kinds};
 use crate::config::GatewayConfig;
 use crate::desk::{self, Desk};
@@ -78,6 +79,7 @@ pub(crate) struct Shared {
     pub(crate) filter: Arc<LogFilter>,
     pub(crate) clock: Clock,
     pub(crate) desk: Desk,
+    pub(crate) callers: Callers,
     sessions: Mutex<HashMap<Address, Handle>>,
     stats: Mutex<GatewayStats>,
     next_id: AtomicU64,
@@ -144,6 +146,7 @@ impl Gateway {
                 filter: Arc::new(LogFilter::new(&server_only)),
                 clock: deps.clock,
                 desk: Desk::new(decided_cap),
+                callers: Callers::new(),
                 sessions: Mutex::new(HashMap::new()),
                 stats: Mutex::new(GatewayStats::default()),
                 next_id: AtomicU64::new(1),
@@ -240,6 +243,9 @@ impl Gateway {
                     None => false,
                 }
             };
+            // Its tokens die with it. The map no longer names this
+            // session, so no new token is minted for it after this.
+            shared.callers.end(id);
             if !newer {
                 let _ = shared.replicator.remove_ephemeral(&client);
                 shared.grants.forget(&client);
@@ -250,6 +256,29 @@ impl Gateway {
             }
         });
         tx
+    }
+
+    /// Fills the caller of a client's call on its way to the router
+    /// (contract spec 5.3): `commands.run`, `plugin.command`, `plugin.key`
+    /// and `plugin.ui_event` get the window's caller, with a token of its
+    /// live session. A caller the client sent is replaced; with no live
+    /// session it is cleared. Every other envelope goes on as it came.
+    pub fn stamp_caller(&self, env: Envelope) -> Envelope {
+        // Minted under the map lock, so a session that just ended gets none.
+        let map = lock(&self.shared.sessions);
+        let session = map.get(&env.from).map(|h| h.id);
+        callers::stamp(&self.shared.callers, session, env)
+    }
+
+    /// The live session a caller token belongs to.
+    pub fn resolve_caller(&self, token: &str) -> Option<Owner> {
+        self.shared.callers.resolve(token)
+    }
+
+    /// How many caller tokens the client's live session holds.
+    pub fn caller_tokens(&self, client: &Address) -> usize {
+        let id = lock(&self.shared.sessions).get(client).map(|h| h.id);
+        id.map_or(0, |id| self.shared.callers.live(id))
     }
 
     /// The client's connection is gone. Dropping the session's only sender

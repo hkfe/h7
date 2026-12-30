@@ -818,3 +818,70 @@ async fn service_replies_reach_the_client_through_its_session() {
     })
     .await;
 }
+
+/// Stamps a window's `commands.run` that carries a forged caller and
+/// returns the caller the gateway left in it.
+fn stamped_run(h: &H, from: &str) -> Option<pb::intents::Caller> {
+    let run = pb::commands::RunRequest {
+        line: "/help".into(),
+        thread: Some(T1.into()),
+        caller: Some(pb::intents::Caller {
+            kind: pb::intents::CallerKind::Window as i32,
+            client: Some(OTHER.into()),
+            thread: None,
+            token: "guessed".into(),
+        }),
+        ..Default::default()
+    };
+    let call = c::Call {
+        target: Some(c::call::Target::Method("run".into())),
+        args: run.encode_to_vec(),
+    };
+    let env = Envelope::new(
+        Kind::Call,
+        a(from),
+        a("h7://you/laptop/svc/commands"),
+        encode(&call),
+    );
+    let out = h.gw.stamp_caller(env);
+    let call = c::Call::decode(out.payload).unwrap();
+    pb::commands::RunRequest::decode(call.args.as_slice())
+        .unwrap()
+        .caller
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_call_gets_a_caller_of_its_live_session() {
+    let h = harness(Tools::All, |_| {});
+    assert_eq!(stamped_run(&h, CLIENT), None, "no session, no caller");
+    h.attach(CLIENT);
+    until("presence", || h.rep.read().exists(&a(CLIENT)).then_some(())).await;
+    let caller = stamped_run(&h, CLIENT).unwrap();
+    assert_eq!(caller.client.as_deref(), Some(CLIENT));
+    assert_eq!(caller.thread.as_deref(), Some(T1));
+    let owner = h.gw.resolve_caller(&caller.token).unwrap();
+    assert_eq!(owner.client, a(CLIENT));
+    assert_eq!(h.gw.caller_tokens(&a(CLIENT)), 1);
+    assert_eq!(h.gw.resolve_caller("guessed"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn caller_tokens_die_with_the_session() {
+    let h = harness(Tools::All, |_| {});
+    h.attach(CLIENT);
+    until("presence", || h.rep.read().exists(&a(CLIENT)).then_some(())).await;
+    let old = stamped_run(&h, CLIENT).unwrap().token;
+    h.gw.client_gone(&a(CLIENT));
+    assert_eq!(stamped_run(&h, CLIENT), None, "a gone session mints none");
+    // A quick reconnect is a new session: the old tokens still die.
+    h.attach(CLIENT);
+    until("the old session to end", || {
+        (h.gw.stats().ended == 1).then_some(())
+    })
+    .await;
+    assert_eq!(h.gw.resolve_caller(&old), None);
+    let new = stamped_run(&h, CLIENT).unwrap().token;
+    let owner = h.gw.resolve_caller(&new).unwrap();
+    assert_eq!(owner.client, a(CLIENT));
+    assert_eq!(h.gw.caller_tokens(&a(CLIENT)), 1);
+}
