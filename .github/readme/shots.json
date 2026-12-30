@@ -1,0 +1,7 @@
+[
+ {"snap": "chat", "out": "hero", "pick": [[0, 16], [26, 29]]},
+ {"snap": "agents-threads", "out": "threads", "pick": [[9, 18]], "cols": [36, 99], "width": 64, "rows": 11},
+ {"snap": "working", "out": "approval", "pick": [[17, 17], [19, 27]], "cols": [1, 64], "width": 64, "rows": 11},
+ {"snap": "agents-plan", "out": "plan", "pick": [[13, 18]], "cols": [34, 97], "width": 64, "rows": 11},
+ {"snap": "plugin-ui-gallery", "out": "plugin", "pick": [[7, 16]], "cols": [2, 62], "width": 64, "rows": 11}
+]
