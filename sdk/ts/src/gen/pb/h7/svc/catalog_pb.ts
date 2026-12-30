@@ -1191,9 +1191,8 @@ export const ProviderViewSchema: GenMessage<ProviderView> = /*@__PURE__*/
 
 /**
  * A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
- * The server always writes a whole list (no partial merges). Its parent Thread
- * node belongs to the thread service: thread.toml must list catalog.Selection in
- * its children once cross-service children are supported.
+ * The server always writes a whole list (no partial merges). Its parent is a
+ * tree.Thread, which lists it as a child. Only select changes it.
  *
  * @generated from message h7.svc.catalog.SelectionNode
  */
