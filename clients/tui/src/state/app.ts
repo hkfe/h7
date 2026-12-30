@@ -1062,8 +1062,12 @@ export class App {
     this.threads.set(info.session_id, info)
     const session = this.session
     if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) {
+      const was = session.busy
       this.session = { ...info }
       this.followQueue()
+      // A 0.6 server sends no `status` event: the thread's record says when
+      // its turn starts and ends, and the working line follows it.
+      if (info.busy !== was) this.setBusy(info.busy)
     }
   }
 

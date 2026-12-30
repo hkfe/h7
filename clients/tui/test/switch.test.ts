@@ -162,6 +162,8 @@ function held(now = () => 1_000_000) {
   const label = (session_id: string, target: string, text: string) => toUi({ type: "ui", ui_id: `l-${target}`, session_id, piece: { kind: "label", target, text } })
   /** Another window closed thread `id`. */
   const removed = (id: string) => toSessions({ type: "sessions_changed", sessions: [], removed: [id] } as SessionsChangedMessage)
+  /** The server's record of thread `id` changed, as a 0.6 server tells it. */
+  const changed = (id: string, change: Partial<SessionInfo>) => toSessions({ type: "sessions_changed", sessions: [info(id, change)] } as SessionsChangedMessage)
   /** A script closed view `key`, named after thread `session_id`. */
   const close = (session_id: string, key: string) => toUi({ type: "ui", ui_id: `c-${key}`, session_id, piece: { kind: "close", key } as UiMessage["piece"] })
   const screen = (session_id: string, key: string, agent_id: string) =>
@@ -180,7 +182,7 @@ function held(now = () => 1_000_000) {
   const fail = refuse
   /** A piece of thread `session_id` (none: global). */
   const ui = (piece: UiMessage["piece"], session_id?: string) => toUi({ type: "ui", ui_id: `u-${piece.kind}`, ...(session_id ? { session_id } : {}), piece } as UiMessage)
-  return { app, event, piece, label, removed, close, screen, ui, reply, refuse, fail, requests, answers, gates, info, server }
+  return { app, event, piece, label, removed, changed, close, screen, ui, reply, refuse, fail, requests, answers, gates, info, server }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -533,6 +535,29 @@ test("switching from a busy thread to another busy one starts a fresh clock and 
   expect(h.app.session!.session_id).toBe("s2")
   expect(h.app.workingFor()).toBe(0)
   expect(h.app.turnTokens).toBe(0)
+})
+
+// A 0.6 server sends no `status` event: the working line stayed on
+// "Thinking" after the reply, until the window was closed.
+test("the working line ends when the thread's record says its turn ended", async () => {
+  let t = 1_000_000
+  const h = held(() => t)
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("hey")], 1)
+  await first
+  expect(h.app.workingFor()).toBe(0)
+  t += 3_000
+  h.changed("s1", { rev: 2, busy: false })
+  expect(h.app.session!.busy).toBe(false)
+  expect(h.app.workingFor()).toBeUndefined()
+  expect(h.app.worked?.ms).toBe(3_000)
+  // The next turn starts its clock again from the record.
+  t += 1_000
+  h.changed("s1", { rev: 3, busy: true })
+  expect(h.app.workingFor()).toBe(0)
+  // An older record changes nothing.
+  h.changed("s1", { rev: 2, busy: false })
+  expect(h.app.workingFor()).toBe(0)
 })
 
 // T4a-10: the first of two switches to the same fresh thread was replaced
