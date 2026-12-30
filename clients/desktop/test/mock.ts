@@ -10,7 +10,6 @@
 // It uses nothing of Bun or Node: dev:mock runs it inside the browser.
 
 import { OpenError } from "../src/connection/client"
-import type { Native } from "../src/connection/native"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
 import type { ApproveScope, Attachment, BackendTag, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp, ViewSurface } from "../src/protocol"
 import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, pluginDialog, type Refused, trustPick } from "./mock_gate"
@@ -18,14 +17,7 @@ import { type Mount, PluginViews, type Tree, TREES, wtRule } from "./mock_views"
 import { ownOf, ownView } from "../src/state/plugins"
 import { withView } from "./tool_view"
 
-/** What the page asks of the system, answered as by a user who picks no folder. */
-export const noNative: Native = {
-  openLink: async () => {},
-  pickFolder: async () => null,
-  listFiles: async () => ({ files: [], more: false }),
-  loadDrafts: async () => [],
-  keepDraft: async () => {},
-}
+export { noNative } from "./sdk_fakes"
 
 type Asked = Exclude<ClientMessage, { type: "hello" }>
 

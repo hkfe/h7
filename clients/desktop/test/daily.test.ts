@@ -4,21 +4,14 @@
 
 import { afterEach, expect, jest, test } from "bun:test"
 
-import { Client } from "../src/connection/client"
-import { Link } from "../src/connection/link"
-import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { Tells, TELL_MS } from "../src/state/tells"
 import { type Reach, showReach, transcriptReach } from "../src/ui/reach"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
 import { say, sdkApp } from "./sdk_fakes"
 
-let app: App | undefined
 const closers: (() => unknown)[] = []
 afterEach(async () => {
-  app?.link.close()
-  app = undefined
   for (const close of closers.splice(0)) await close()
 })
 
@@ -35,24 +28,6 @@ test("a thread's todos are the latest its log said, and another thread has its o
   await waitFor(() => session.todos[0]?.status === "completed", "the todos changed")
   await session.open({ session_id: two, cwd: "/w", title: "two" })
   expect(session.todos).toEqual([])
-})
-
-test("a plugin's toast is told in the thread it is about, or in all when about none", async () => {
-  const mock = new MockServer()
-  const one = mock.thread({ title: "one" })
-  const connect = () => Client.connect(mock.open)
-  app = new App(new Link(await connect(), { connect }), noNative)
-  await waitFor(() => app!.sessions.length === 1, "the thread")
-  await app.session.open({ session_id: one, cwd: "/w", title: "one" })
-  const told: string[] = []
-  const { tells } = app
-  tells.watch.on(() => tells.now && told.push(tells.now.text))
-  mock.toast("another thread's", one, "other")
-  mock.toast("this one's", one)
-  mock.toast("everyone's", one, null)
-  await waitFor(() => told.includes("everyone's"), "the last")
-  expect(told).toEqual(["this one's", "everyone's"])
-  tells.clear()
 })
 
 test("a tell goes after its time, and the one before does not take it along", () => {

@@ -7,6 +7,7 @@
 //! Protobuf messages the core reads itself are in `pb`.
 
 pub mod asks;
+mod commands;
 pub mod gate;
 pub mod home;
 pub mod identity;
@@ -15,6 +16,7 @@ pub mod launch;
 pub mod pb;
 pub mod relay;
 mod settings;
+pub mod ui_event;
 
 use std::sync::Arc;
 

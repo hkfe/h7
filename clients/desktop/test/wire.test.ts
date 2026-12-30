@@ -186,6 +186,19 @@ test("envelopes reach the core in the order they were sent, whichever call answe
   expect(order.map((data) => decodeEnvelope(fromBase64(data)).id[0])).toEqual([1, 2])
 })
 
+test("what a server the core started will not find is heard; nothing is when it started none", async () => {
+  const { core, conns } = await fake_core(await FakeGateway.create(NODE))
+  const heard: string[][] = []
+  let lacks: string[] | undefined = ["claude"]
+  const link = await connectWire({ ...core, open: async (...args) => ({ ...(await core.open(...args)), ...(lacks && { lacks }) }) }, (programs) => heard.push(programs))
+  closers.push(() => link.close())
+  expect(heard).toEqual([["claude"]])
+  lacks = undefined
+  await conns.get(1)!.close()
+  await waitFor(() => conns.has(2) && link.up, "the next link")
+  expect(heard).toEqual([["claude"]])
+})
+
 test("the core's link dropped: the window hears it lost, then back on a new link", async () => {
   const gw = await FakeGateway.create(NODE)
   const { core, conns } = await fake_core(gw)

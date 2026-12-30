@@ -10,6 +10,8 @@ use crate::ir::{Ir, Remote, Service};
 use crate::model::{Direction, RemoteKind};
 
 pub fn emit(ir: &Ir) -> String {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let mut o = String::new();
     for s in ir
         .services

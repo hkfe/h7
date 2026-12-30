@@ -11,6 +11,7 @@ import {
   type LogSub,
   PROTOWIRE_VERSION,
   type ReplicaNode,
+  sendUiEvent,
   type TreeSub,
 } from "@h7/client"
 
@@ -27,10 +28,12 @@ import { saidBefore } from "./forked"
 import type { Host } from "./host"
 import { LiveAgents } from "./live_agents"
 import { type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
+import { PluginNodes } from "./plugin_ui"
 import { Prompts } from "./prompts"
 import { SendQueue } from "./queue"
 import { type AskOf, type Keeps, Rules } from "./rules"
 import { Sends } from "./sends"
+import { entrySeqs } from "../../view/transcript"
 import { READ_ONLY } from "../read_only"
 import { isThreadCommand, runThreadCommand } from "./thread_commands"
 import type { CatalogPick, Decoders, Ports } from "./types"
@@ -106,6 +109,8 @@ export class SdkServer implements ServerLink {
   private readonly catalogTree: TreeSub
   /** The server's lists (models, options, commands, settings) and the threads' selections. */
   readonly catalog: PageCatalog
+  /** The plugins' UI (spec 9.6). */
+  readonly pluginUi: PluginNodes
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
@@ -134,6 +139,7 @@ export class SdkServer implements ServerLink {
   private wasDown = false
   /** This window asked `server.stop`: the next loss is a stop. */
   private stopping = false
+  private commandsRun = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
   /** Each thread's folder, which its Thread node does not carry: from threads this window made, else read once from the thread's first entry. */
@@ -170,6 +176,12 @@ export class SdkServer implements ServerLink {
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new PageCatalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, () => this.catalog.settings(), (mount, event) => {
+      // Not kept for later: the plugin may show something else by then.
+      if (!this.up) return Promise.reject(new ServerError("unavailable", "there is no connection to h7-server"))
+      return this.answered(sendUiEvent(client, mount, event, this.shown))
+    })
+    this.stops.push(() => this.pluginUi.close())
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
@@ -324,6 +336,11 @@ export class SdkServer implements ServerLink {
   }
 
   async request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
+    return (await this.answered(this.handle(request, attached))) as Results[R["type"]]
+  }
+
+  /** `work`, which asks something of the server. */
+  private async answered<T>(work: Promise<T>): Promise<T> {
     // Settled by the answer, or failed by the deadline after a loss (see ANSWER_AFTER_BACK_MS).
     let entry!: { fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }
     const lost = new Promise<never>((_, reject) => {
@@ -331,7 +348,7 @@ export class SdkServer implements ServerLink {
     })
     this.pending.add(entry)
     try {
-      return (await Promise.race([this.handle(request, attached), lost])) as Results[R["type"]]
+      return await Promise.race([work, lost])
     } catch (e) {
       throw toServerError(e)
     } finally {
@@ -363,8 +380,11 @@ export class SdkServer implements ServerLink {
         if (!first) await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
         return {}
       }
-      case "session.send":
-        return this.sends.send(r)
+      case "session.send": {
+        // Half read, the log's end is not known.
+        const open = this.open.get(r.session_id)
+        return this.sends.send(r, open?.answered ? open.seq : undefined)
+      }
       case "session.chip_remove":
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
@@ -394,7 +414,7 @@ export class SdkServer implements ServerLink {
         return { commands: commandsOf(this.catalog, r.session_id) }
       case "command.run":
         if (isThreadCommand(r.name)) return runThreadCommand(this.host(), r.name, r.args, r.session_id, this.shown)
-        return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+        return this.runCommand(r)
       case "ui.reply": {
         if (r.value === null) return {}
         return this.prompts.reply(r.ui_id, r.value)
@@ -507,8 +527,10 @@ export class SdkServer implements ServerLink {
     const { stored } = this.ports
     if (r.chat_id && !r.session_id && stored?.has(r.chat_id)) return this.openStored(r.chat_id, stored, attached)
     const start = this.closes
+    const known = r.session_id ?? r.chat_id
     const { thread } = await this.ports.open({
       cwd: r.cwd,
+      ...(known ? { listed: () => this.node(known) !== undefined } : {}),
       ...(r.session_id ? { thread: r.session_id } : {}),
       ...(r.chat_id ? { chatId: r.chat_id } : {}),
       ...(r.env ? { env: r.env } : {}),
@@ -623,9 +645,10 @@ export class SdkServer implements ServerLink {
         }
         const record = toRecord(thread, e)
         this.facts.logged(record)
-        const events = this.decoders.decode(record)
+        const events = this.decoders.decode(record).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
+        for (const event of events) entrySeqs.set(event, entry.seq)
         this.live.heard(thread, e)
-        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.sends.stamp(thread, event) })
+        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
         else {
           if (events[0]?.kind === "user") users.push({ index: transcript.length, at: Number(e.timeMs) })
           transcript.push(...events)
@@ -657,6 +680,13 @@ export class SdkServer implements ServerLink {
       event: (thread, event) => this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event }),
       ui: (message) => this.ui(message),
     }
+  }
+
+  /** Runs a command of the server's or of a plugin, and shows what it says where it was asked, as the TUI does. */
+  private async runCommand({ session_id, cwd, name, args }: Extract<Request, { type: "command.run" }>): Promise<{ handled: boolean }> {
+    const { handled, text } = await this.ports.runCommand({ cwd, name, args, ...(session_id ? { thread: session_id } : {}) })
+    if (text) this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "info" } })
+    return { handled }
   }
 
   private get threadTree(): TreeSub {

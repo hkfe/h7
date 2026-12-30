@@ -163,6 +163,8 @@ pub mod luau {
 "#;
 
 pub fn emit(ir: &Ir) -> String {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let mut o = String::from(PRELUDE);
     for s in &ir.services {
         for e in &s.enums {

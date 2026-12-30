@@ -213,7 +213,9 @@ class Registry:
     def keys(self):
         return sp.read_keys(self.keys_path)
 
-    def publish(self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test") -> tuple[Path, dict]:
+    def publish(
+        self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test", built=None, scans=None
+    ) -> tuple[Path, dict]:
         self.runs += 1
         out = self.dir / f"out{self.runs}"
         report = sp.publish(
@@ -230,6 +232,8 @@ class Registry:
             released=self.released,
             stable_keys=self.stable_keys,
             out=out,
+            built=built,
+            scans=scans,
         )
         return out, report
 
@@ -740,6 +744,41 @@ class H7RangeTest(unittest.TestCase):
         # No services: the manifest's range stands.
         self.assertEqual(plugins["boards"]["versions"]["0.3.0"]["h7"], "*")
 
+    def test_a_registry_h7_range_narrows_every_build_published_ones_too(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0", {"ui": "^2.0"})
+        add_packed(r.packed, "boards", "0.3.0")
+        out, _ = r.publish()
+        # Built on H7 0.5's services: the registry marks both for H7 0.5.
+        before = r.registry.read_text(encoding="utf-8")
+        r.registry.write_text(
+            before.replace('tier = "community"\n', 'tier = "community"\nh7 = "<0.6.0"\n'), encoding="utf-8"
+        )
+        out, report = r.publish(previous=out)
+        plugins = index_of(out)["plugins"]
+        notes = plugins["notes"]["versions"]["1.0.0"]
+        boards = plugins["boards"]["versions"]["0.3.0"]
+        self.assertEqual((notes["h7"], notes["h7_base"]), (">=0.5.0, <0.6.0", ">=0.5.0"))
+        self.assertEqual((boards["h7"], boards["h7_base"]), ("<0.6.0", "*"))
+        self.assertEqual(report["broken"], [])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # A second run narrows from the base, not again.
+        out, _ = r.publish(previous=out)
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["h7"], ">=0.5.0, <0.6.0")
+        # Without the range the builds run where they did.
+        r.registry.write_text(before, encoding="utf-8")
+        out, _ = r.publish(previous=out)
+        notes = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual(notes["h7"], ">=0.5.0")
+        self.assertNotIn("h7_base", notes)
+
+    def test_a_registry_h7_that_is_not_a_range_stops_the_run(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        r.registry.write_text('[plugins.notes]\ntier = "community"\nh7 = "soon"\n', encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "h7 'soon' is not an H7 version range"):
+            r.publish()
+
     def test_h7_range(self):
         stable = sp.Offer("0.5.2", {"ui": "2.0.0"})
         ui = {"ui": "^2.0"}
@@ -1235,6 +1274,82 @@ class MalformedTest(unittest.TestCase):
         self.assertIn("ui/service.toml", err.getvalue())
 
 
+COMMIT_A = "a" * 40
+COMMIT_B = "b" * 40
+
+
+class ProvenanceTest(unittest.TestCase):
+    def test_each_build_a_run_publishes_records_its_attestation_and_commit(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish(built=sp.provenance("101", COMMIT_A))
+        build = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual((build["attestation"], build["commit"]), ("101", COMMIT_A))
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # A later run keeps what the first one recorded.
+        add_packed(r.packed, "boards", "0.3.0")
+        out, report = r.publish(previous=out, built=sp.provenance("202", COMMIT_B))
+        self.assertEqual(report["published"], ["boards 0.3.0"])
+        plugins = index_of(out)["plugins"]
+        notes = plugins["notes"]["versions"]["1.0.0"]
+        boards = plugins["boards"]["versions"]["0.3.0"]
+        self.assertEqual((notes["attestation"], notes["commit"]), ("101", COMMIT_A))
+        self.assertEqual((boards["attestation"], boards["commit"]), ("202", COMMIT_B))
+
+    def test_a_held_build_gets_the_run_that_publishes_it(self):
+        r = Registry(self)
+        add_packed(r.packed, "hello", "1.0.0")
+        out, _ = r.publish(built=sp.provenance("101", COMMIT_A))
+        self.assertNotIn("hello", index_of(out)["plugins"])
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        out, _ = r.publish(previous=out, built=sp.provenance("202", COMMIT_B))
+        build = index_of(out)["plugins"]["hello"]["versions"]["1.0.0"]
+        self.assertEqual((build["attestation"], build["commit"]), ("202", COMMIT_B))
+
+    def test_without_an_attestation_a_build_records_none(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        build = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertNotIn("attestation", build)
+        self.assertNotIn("commit", build)
+
+    def test_provenance_needs_both_and_well_formed(self):
+        self.assertEqual(sp.provenance(None, None), {})
+        self.assertEqual(sp.provenance("", ""), {})
+        self.assertEqual(sp.provenance("7", COMMIT_A), {"attestation": "7", "commit": COMMIT_A})
+        for attestation, commit, message in (
+            ("7", None, "go together"),
+            (None, COMMIT_A, "go together"),
+            ("07", COMMIT_A, "not an attestation id"),
+            ("sha256:7", COMMIT_A, "not an attestation id"),
+            ("7", "abc1234", "not a full commit hash"),
+            ("7", "A" * 40, "not a full commit hash"),
+        ):
+            with self.assertRaisesRegex(sp.SignError, message):
+                sp.provenance(attestation, commit)
+
+    def test_the_cli_records_them_and_refuses_one_alone(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        base = [
+            "publish", "--packed", str(r.packed), "--plugins", str(r.plugins), "--registry", str(r.registry),
+            "--keys", str(r.keys_path), "--key-id", "ci-test", "--key-env", "SIGN_PLUGIN_TEST_SEED",
+            "--stable-version", "0.5.0", "--stable-apis", str(r.stable),
+        ]
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"SIGN_PLUGIN_TEST_SEED": CI_SEED.hex()}):
+            code = sp.main(base + ["--out", str(r.dir / "alone"), "--attestation", "101"],
+                           stdout=io.StringIO(), stderr=err)
+            self.assertEqual(code, 1)
+            self.assertIn("--attestation and --commit go together", err.getvalue())
+            code = sp.main(base + ["--out", str(r.dir / "cli"), "--attestation", "101", "--commit", COMMIT_A],
+                           stdout=io.StringIO(), stderr=io.StringIO())
+        self.assertEqual(code, 0)
+        build = index_of(r.dir / "cli")["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual((build["attestation"], build["commit"]), ("101", COMMIT_A))
+
+
 class WorkflowTest(unittest.TestCase):
     """The CI key never shares a job with third-party code or cargo."""
 
@@ -1251,7 +1366,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_key_and_the_build_are_in_separate_jobs(self):
         jobs = self.jobs()
-        self.assertEqual(sorted(jobs), ["key", "pack", "sign"])
+        self.assertEqual(sorted(jobs), ["attest", "key", "pack", "sign"])
         for name, job in jobs.items():
             with_key = "secrets.PLUGINS_CI_KEY" in job
             self.assertEqual(with_key, "environment: plugins-publish" in job, name)
@@ -1269,6 +1384,21 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("persist-credentials: false", pack)
         self.assertIn("permissions: {}", jobs["key"])
         self.assertNotIn("uses:", jobs["key"])
+
+    def test_only_the_attest_job_can_mint_an_attestation(self):
+        jobs = self.jobs()
+        for name, job in jobs.items():
+            self.assertEqual("id-token: write" in job, name == "attest", name)
+            self.assertEqual("attestations: write" in job, name == "attest", name)
+        attest = jobs["attest"]
+        self.assertNotRegex(attest, r"cargo|rust-toolchain|rust-cache|h7-server plugin|secrets\.|environment:")
+        self.assertNotIn("run: python", attest)
+        self.assertEqual(
+            set(re.findall(r"uses: ([\w-]+/[\w-]+)@", attest)),
+            {"actions/download-artifact", "actions/attest-build-provenance"},
+        )
+        self.assertIn("needs: [pack, attest]", jobs["sign"])
+        self.assertIn('--attestation "$ATTESTATION" --commit "$GITHUB_SHA"', jobs["sign"])
 
 
 class CliTest(unittest.TestCase):
@@ -1337,6 +1467,60 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(index["plugins"]["hello"]["versions"]["1.0.0"]["tier"], "official")
         self.assertEqual(index["plugins"]["notes"]["versions"]["1.0.0"]["tier"], "community")
         self.assertEqual(index["held"]["later"]["waits_for"], "a later H7")
+
+
+class ScanTest(unittest.TestCase):
+    """--scan: devtools/registry/scan.py's results (design spec 17.8)."""
+
+    def test_a_failed_scan_holds_the_build_and_a_passed_one_records_it(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        add_packed(r.packed, "boards", "0.3.0")
+        failed = "failed: obfuscation: loadstring in src/init.luau:2"
+        out, report = r.publish(scans={"notes": "passed", "boards": failed})
+        index = index_of(out)
+        self.assertEqual(index["plugins"]["notes"]["versions"]["1.0.0"]["scan"], "passed")
+        self.assertNotIn("boards", index["plugins"])
+        self.assertEqual(
+            index["held"]["boards"], {"version": "0.3.0", "waits_for": "a passing scan", "scan": failed}
+        )
+        self.assertEqual(report["held"], [f"boards 0.3.0: its scan {failed}"])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+    def test_a_failed_official_build_is_not_pending_counter_signing(self):
+        r = Registry(self)
+        add_packed(r.packed, "hello", "1.0.0")
+        out, _ = r.publish(scans={"hello": "failed: secrets: a private key in key.txt:1"})
+        self.assertEqual(index_of(out)["held"]["hello"]["waits_for"], "a passing scan")
+        self.assertEqual(json.loads((out / "pending.json").read_text(encoding="utf-8")), [])
+
+    def test_a_published_build_is_not_scanned_again(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        out, report = r.publish(previous=out, scans={"notes": "failed: analytics: net host x"})
+        self.assertIn("1.0.0", index_of(out)["plugins"]["notes"]["versions"])
+        self.assertNotIn("scan", index_of(out)["plugins"]["notes"]["versions"]["1.0.0"])
+        self.assertEqual(report["held"], [])
+
+    def test_a_new_build_without_a_result_stops_the_run(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        with self.assertRaisesRegex(sp.SignError, "the scan has no result"):
+            r.publish(scans={})
+
+    def test_read_scans(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = folder / "scan.json"
+        self.assertIsNone(sp.read_scans(None))
+        path.write_text('{"notes": "passed", "boards": "failed: secrets: x"}', encoding="utf-8")
+        self.assertEqual(sp.read_scans(path), {"notes": "passed", "boards": "failed: secrets: x"})
+        for bad in ('["passed"]', '{"notes": "ok"}', '{"notes": 1}', "not json"):
+            with self.subTest(bad):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaisesRegex(sp.SignError, "not a scan results file"):
+                    sp.read_scans(path)
 
 
 if __name__ == "__main__":

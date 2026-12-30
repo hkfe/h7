@@ -9,8 +9,7 @@ import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { linkSays } from "../src/ui/says"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, NODE, sdkGateway } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, NODE, noNative, sdkGateway } from "./sdk_fakes"
 
 const closers: (() => unknown)[] = []
 afterEach(async () => {

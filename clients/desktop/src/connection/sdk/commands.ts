@@ -38,7 +38,7 @@ function sourceOf(source: string): Source {
  * the server runs (commands.run takes it first), else the first listed.
  * The page's own come last and, but for the server's built-ins, take the
  * place of any listed one of the name, as in the TUI: bundled plugins have
- * `/rename` and `/fork` too, and a command of a plugin does not run here.
+ * `/rename` and `/backend` too.
  */
 export function commandsOf(catalog: Catalog, thread: string | undefined): Command[] {
   const listed = catalog.commands(thread ? { where: thread } : {})

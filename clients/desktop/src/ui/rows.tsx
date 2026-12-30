@@ -24,6 +24,7 @@ import { decorOf, Gutter, Label } from "./decor"
 import { foldMessage } from "./heights"
 import { MarkdownView } from "./markdown"
 import { CopyButton, Icon, Revealed } from "./marks"
+import { PlacedAfter } from "./plugin_places"
 import { ClearNotice } from "./notice"
 import { View } from "./view"
 import { nowEvery, read, tick } from "./watch"
@@ -45,13 +46,16 @@ export function BlockView(props: BlockProps) {
       <Show when={props.block.folded}>
         <BatchLine app={props.app} asked={props.asked} block={props.block} open={open()} toggle={() => props.page.toggle(props.block.key)} />
       </Show>
-      <Show when={!props.block.folded || open()}>
+      <Show when={!props.block.folded || open()} fallback={<PlacedAfter app={props.app} of={props.page.transcript} items={props.block.items} />}>
         <div class="items" data-in={props.block.folded ? "batch" : undefined}>
           <For each={props.block.items}>
             {(item) => (
-              <ErrorBoundary fallback={undrawn}>
-                <ItemView app={props.app} page={props.page} item={item} asked={props.asked} />
-              </ErrorBoundary>
+              <>
+                <ErrorBoundary fallback={undrawn}>
+                  <ItemView app={props.app} page={props.page} item={item} asked={props.asked} />
+                </ErrorBoundary>
+                <PlacedAfter app={props.app} of={props.page.transcript} items={[item]} />
+              </>
             )}
           </For>
         </div>

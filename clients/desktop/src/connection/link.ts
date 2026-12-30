@@ -18,6 +18,7 @@ import {
   type UiMessage,
   type ViewMessage,
 } from "./client"
+import type { PluginUiLink } from "./plugin_ui"
 import type { AskOf, Keeps } from "./sdk/rules"
 import type { LinkFacts } from "./sdk/facts"
 import type { CatalogPick } from "./sdk/types"
@@ -107,6 +108,8 @@ export interface ServerLink {
   replyText?(uiId: string, text: string): Promise<void>
   /** H7 0.6: the catalog changed. */
   onCatalog?(handler: () => void): void
+  /** H7 0.6: what the plugins show, and the palettes and words they offer. */
+  readonly pluginUi?: PluginUiLink
 }
 
 /** An error no retry fixes: another version of the server answers. */

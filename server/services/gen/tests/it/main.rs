@@ -25,6 +25,7 @@ mod generate;
 mod ir;
 mod lock;
 mod lock_props;
+mod scopes;
 mod sdk_ts_fresh;
 mod ts_check;
 mod validate;

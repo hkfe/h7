@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use h7_services_api::pb::intents::{Intent, Target};
 use h7_services_api::pb::plugins::{AccentKind, UiColor, UiNode, UiShow, UiSlot};
 use tokio::sync::mpsc;
 
@@ -97,6 +98,19 @@ pub enum Outgoing {
         id: CallId,
         result: Result<String, AnswerError>,
     },
+    /// An intent for a window (contract spec 5.5): the host checks it,
+    /// stamps its id and sender, and delivers it to `target`. Boxed, as
+    /// `Mount` is.
+    Emit { intent: Box<Intent>, target: Target },
+    /// An ask (`inv:Ask`, `UI:Ask`): the host opens its Prompt node, fills
+    /// `ask.prompt`, delivers it, and answers ask `id` with
+    /// `ui::intent::answered`. `client` is the window it pops up in.
+    Ask {
+        id: CallId,
+        intent: Box<Intent>,
+        target: Target,
+        client: Option<String>,
+    },
 }
 
 /// A mount as the plugin host writes it to `plugin/<name>/ui/<id>`: the
@@ -110,6 +124,9 @@ pub struct MountOut {
     pub order: f64,
     pub target: String,
     pub at: u64,
+    /// The one window that draws it (`h7://<owner>/<node>/client/<id>`);
+    /// empty for every window (contract spec 5.4).
+    pub client: String,
     /// The tree in pre-order; empty when the mount never drew one and
     /// `problem` says why.
     pub nodes: Vec<UiNode>,

@@ -32,6 +32,22 @@ fn the_catalog_lists_every_schema_service_by_key_and_name() {
 }
 
 #[test]
+fn the_catalog_holds_the_wire_services_and_no_local_one() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/schema");
+    let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
+    let mut wire: Vec<&str> = (ir.services.iter())
+        .filter(|s| !s.local)
+        .map(|s| s.key.as_str())
+        .collect();
+    wire.sort_unstable();
+    let keys: Vec<&str> = SERVICES.iter().map(|s| s.key).collect();
+    assert_eq!(keys, wire);
+    for s in ir.services.iter().filter(|s| s.local) {
+        assert!(catalog::by_key(&s.key).is_none(), "{}", s.key);
+    }
+}
+
+#[test]
 fn a_declared_service_grants_its_calls_tools_and_its_name() {
     let m = manifest("plugins = { version = \"^1\" }\n");
     let uses = catalog::uses(&m).unwrap();
@@ -118,6 +134,19 @@ fn tools_for_never_grants_debug_tap() {
 }
 
 #[test]
+fn tools_for_never_grants_gateway_deliver() {
+    // Delivery sends intents to any window: the host and the commands
+    // service call it with their own grants, never a plugin's.
+    let got = catalog::tools_for(
+        "gateway",
+        &declared(&[]),
+        &[],
+        ["gateway:deliver", "gateway:read"],
+    );
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), ["gateway:read"]);
+}
+
+#[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
     let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();
@@ -189,6 +218,62 @@ fn a_tool_named_after_an_undeclared_0_5_scope_is_not_granted() {
 }
 
 #[test]
+fn a_declared_scope_brings_the_scopes_it_implies() {
+    // git's `write` implies `read`: dispatch declares `write` and reads
+    // the status and worktrees it changes.
+    let write = catalog::uses(&manifest(
+        "git = { version = \"^1\", scopes = [\"write\"] }\n",
+    ))
+    .unwrap();
+    assert!(write.tools.contains("git:write"), "{:?}", write.tools);
+    assert!(write.tools.contains("git:read"), "{:?}", write.tools);
+    // `read` implies nothing: it never brings `write`.
+    let read = catalog::uses(&manifest(
+        "git = { version = \"^1\", scopes = [\"read\"] }\n",
+    ))
+    .unwrap();
+    assert!(read.tools.contains("git:read"), "{:?}", read.tools);
+    assert!(!read.tools.contains("git:write"), "{:?}", read.tools);
+    // Undeclared, neither is granted (decision 5).
+    let none = catalog::uses(&manifest("git = { version = \"^1\" }\n")).unwrap();
+    assert!(
+        !none.tools.contains("git:read") && !none.tools.contains("git:write"),
+        "{:?}",
+        none.tools
+    );
+}
+
+#[test]
+fn with_implied_follows_implies_through_and_keeps_each_scope_once() {
+    use h7_plugins_host::manifest::v2_services::Scope;
+    const fn scope(name: &'static str, implies: &'static [&'static str]) -> Scope {
+        Scope {
+            name,
+            implies,
+            tiers: &[],
+            eager: false,
+        }
+    }
+    let scopes = [
+        scope("admin", &["write"]),
+        scope("write", &["read"]),
+        scope("read", &[]),
+    ];
+    assert_eq!(
+        catalog::with_implied(&declared(&["admin"]), &scopes),
+        ["admin", "write", "read"]
+    );
+    assert_eq!(
+        catalog::with_implied(&declared(&["read", "write"]), &scopes),
+        ["read", "write"]
+    );
+    assert_eq!(
+        catalog::with_implied(&declared(&["other"]), &scopes),
+        ["other"]
+    );
+}
+
+#[test]
 fn tools_for_never_grants_plugins_manage_even_when_declared() {
     let calls = ["plugins:read", "plugins:manage"];
     let got = catalog::tools_for("plugins", &declared(&["manage"]), &["manage"], calls);
@@ -215,7 +300,8 @@ fn a_forced_eager_scope_is_reported_only_when_declared() {
 fn no_local_key_is_a_schema_service_with_calls_or_events() {
     // `uses` skips local keys before the catalog, so a schema service with
     // one of these keys and calls or events would silently get no grant.
-    // The `ui` schema service (client actions only) has neither.
+    // No local key is a schema service today: the client actions live in
+    // the `actions` service.
     for key in catalog::LOCAL_KEYS {
         if catalog::by_key(key).is_none() {
             continue;

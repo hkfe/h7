@@ -381,6 +381,28 @@ test("the user row of this window's send takes the send's id", async () => {
   ])
 })
 
+test("a message without an answer has its row in the log read again after a drop, never an older one with its words", async () => {
+  const { gw, server } = await setup({ ports: (p) => (p.send = () => new Promise(() => {})) })
+  gw.set(T1, "Thread", "status", "idle", T1)
+  const users = async () => {
+    const { transcript } = await server.request({ type: "session.open", session_id: T1, cwd: "/work" })
+    return transcript.flatMap((e) => (e.kind === "user" ? [[e.text, e.send_id]] : []))
+  }
+  say(gw, { kind: "user", text: "hi" })
+  expect(await users()).toEqual([["hi", undefined]])
+  void server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s1" }).catch(() => undefined)
+  await gw.drop()
+  // The server does not have it yet: the older row is not its.
+  expect(await users()).toEqual([["hi", undefined]])
+  say(gw, { kind: "user", text: "hi" })
+  const both = [["hi", undefined], ["hi", "s1"]]
+  // As often as the log is read.
+  for (let i = 0; i < 2; i++) {
+    await server.request({ type: "session.detach", session_id: T1 })
+    expect(await users()).toEqual(both as never)
+  }
+})
+
 test("a request on its way when the connection dropped fails if the server that came back never answers it", async () => {
   let started!: () => void
   const sending = new Promise<void>((resolve) => (started = resolve))

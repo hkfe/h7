@@ -13,7 +13,7 @@ import { dirname, join } from "node:path"
 import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
 import { App } from "../src/state/app"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 import { socketTransport } from "./socket"
 
 const SERVER = process.env.H7_SERVER

@@ -23,7 +23,7 @@ import type { Target } from "../src/state/session"
 import { taskList } from "../src/state/tasks"
 import { type Drawn, draw } from "../src/view/node"
 import type { Item, Transcript } from "../src/view/transcript"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 import { AskGate } from "./mock_gate"
 import { socketTransport } from "./socket"
 

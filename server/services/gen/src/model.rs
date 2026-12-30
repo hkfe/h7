@@ -33,10 +33,84 @@ pub struct SchemaFile {
     pub nodes: BTreeMap<String, NodeDef>,
     #[serde(default)]
     pub actions: BTreeMap<String, ActionDef>,
+    #[serde(default)]
+    pub scopes: BTreeMap<String, ScopeDef>,
+    #[serde(default)]
+    pub params: BTreeMap<String, ParamDef>,
+}
+
+/// `[scopes.<name>]`: a part of the service a plugin may be granted. Its
+/// tool is `<key>:<name>`, and it holds every call and remote that requires
+/// that tool (spec 7.1).
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeDef {
+    /// Required: what the person is agreeing to, in plain words.
+    #[serde(default)]
+    pub doc: String,
+    /// Granted when a plugin declares the service, without `scopes = [...]`.
+    /// Only for scopes whose calls change nothing.
+    #[serde(default)]
+    pub basic: bool,
+    /// Other scopes of this service it includes.
+    #[serde(default)]
+    pub implies: Vec<String>,
+    /// Whether a plugin may hold it at all. Default true.
+    pub grantable: Option<bool>,
+    /// Granting it on update needs fresh consent.
+    #[serde(default)]
+    pub sensitive: bool,
+    /// When the person is asked. Default none, or install when sensitive.
+    pub consent: Option<Consent>,
+    /// Declaring it loads the plugin at start.
+    #[serde(default)]
+    pub eager: bool,
+    /// Registry tiers that may declare it; empty for every tier.
+    #[serde(default)]
+    pub tiers: Vec<String>,
+}
+
+/// When a person is asked to agree to a scope: never, at install, or the
+/// first time a default plugin uses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Consent {
+    None,
+    Install,
+    FirstUse,
+}
+
+/// `[params.<name>]`: a list a plugin declares next to the service, such as
+/// `hosts = [...]` for `net`.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParamDef {
+    pub kind: ParamKind,
+    /// A plugin that declares the service must set it.
+    #[serde(default)]
+    pub required: bool,
+    /// The values it may hold (enum-list only).
+    #[serde(default)]
+    pub values: Vec<String>,
+    /// Tokens only some tiers may use, with those tiers (paths only):
+    /// `{ "$home" = ["official"] }`.
+    #[serde(default)]
+    pub token_tiers: BTreeMap<String, Vec<String>>,
+}
+
+/// What a parameter's entries are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParamKind {
+    Paths,
+    Programs,
+    Hosts,
+    EnumList,
+    ToolList,
 }
 
 /// `[actions.<name>]`: a client action that keys bind to, with the id
-/// `<key>.<name>`. Keys stay local to each client; the ids are shared.
+/// `<key>.<name>`. The ids are shared; most keys stay local to each client.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActionDef {
@@ -45,6 +119,10 @@ pub struct ActionDef {
     pub label: String,
     #[serde(default)]
     pub doc: String,
+    /// Its default keys (`"ctrl+b"`), listed in the catalog's actions.
+    /// Empty leaves the keys to each client.
+    #[serde(default)]
+    pub keys: Vec<String>,
 }
 
 /// `[service]`: who this file describes.
@@ -58,6 +136,10 @@ pub struct ServiceHeader {
     /// Semver of the service surface.
     pub version: String,
     pub doc: String,
+    /// A runtime-local service (files under `local/`): version, scopes and
+    /// params only, nothing on the wire.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// One field of a type, call, event, remote or error.
@@ -114,7 +196,7 @@ pub struct EnumDef {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Requires {
-    /// The `tools` fact, `area:name`. Defaults to `<key>:<call>`.
+    /// The `tools` fact, `<key>:<scope>`. Defaults to `<key>:<call>`.
     pub tool: Option<String>,
     /// The `workspace` fact: none, read (read-only is enough) or write.
     #[serde(default)]
@@ -176,6 +258,17 @@ pub struct CallDef {
     /// without their payload. Only a vault call's args may hold a `secret` field.
     #[serde(default)]
     pub vault: bool,
+    /// Served, or parked: in the types but failing `h7/parked` when called.
+    #[serde(default)]
+    pub status: CallStatus,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallStatus {
+    #[default]
+    Served,
+    Parked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -271,7 +364,8 @@ pub struct NodeDef {
     /// Address pattern under `h7://<owner>/<node>/`: kind/id pairs, ids may be `{name}`.
     pub path: String,
     pub visibility: Visibility,
-    /// Node types that may sit below it.
+    /// Node types that may sit below it: `Name` for a node of this
+    /// service, `key.Name` for a node of another service.
     #[serde(default)]
     pub children: Vec<String>,
     #[serde(default)]

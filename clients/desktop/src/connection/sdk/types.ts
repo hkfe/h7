@@ -45,7 +45,8 @@ export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
   /** A thread's folder, from its first entry (thread.created); none when it cannot be read, or for a subagent's thread. */
   folder?(thread: string): Promise<string | undefined>
-  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  /** `listed`: whether the window's own list has the thread, so that it is there although `threads.get` may not find it yet. */
+  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string>; listed?: () => boolean }): Promise<{ thread: string }>
   /** The chats Claude Code stored outside H7, as `listChats` named them last. */
   stored?: Pick<Stored, "has" | "open">
   detach(thread: string): Promise<void>
@@ -74,7 +75,7 @@ export interface Ports {
   set(id: string, value: string): Promise<void>
   /** secrets.set_plugin: a plugin's secret setting, write-only; "" removes it. */
   setSecret(plugin: string, key: string, value: string): Promise<void>
-  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
+  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult & { /** What it says, to show. */ text?: string }>
   /** commands.stop; with `ifIdle` only when no thread runs a turn or waits, else it fails h7/command_threads_busy. */
   stop(ifIdle?: boolean): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>

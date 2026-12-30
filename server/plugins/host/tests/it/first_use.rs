@@ -76,6 +76,8 @@ fn fetch() -> Letter {
         name: "fetch".into(),
         args: root().display().to_string(),
         thread: None,
+        caller: None,
+        request: None,
     };
     client_call("command", req.encode_to_vec())
 }

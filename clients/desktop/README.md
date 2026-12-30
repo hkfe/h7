@@ -243,6 +243,10 @@ Installing, updating, removing, reloading, turning on or off and setting up
 plugins stay in the terminal window, and so do `/info`, `/help`, `/version` and
 `/quit`: the window says so, and never sends them to Claude as words.
 
+On H7 0.6 a plugin's command (`/usage`, `/wt`) runs on the server, in a thread
+and on the home screen, and what `/help`, `/version`, `/log` and `/plugin list`
+say shows in the chat.
+
 **Commands of the user's own plugins and scripts** run too, in a thread. The
 first use of each such plugin asks in a system dialog, once until the app is
 closed. Their floats and screens are drawn; their splits, pop-ups, settings
@@ -279,6 +283,18 @@ On the rows of a thread it draws what three of H7's plugins put there: the card
 of a subagent, the words after a thought and the sign of a call a rule asked
 about or refused (`src/ui/decor.tsx`). Another plugin's is not drawn: it could
 hide what a tool did.
+
+On H7 0.6 a plugin shows a tree of the 21 components of the SDK
+(`sdk/ts/src/client/ui.ts`), drawn by `src/ui/plugin_ui.tsx` within the limits
+of `src/view/plugin_ui.ts`: the plugin says what, the window how. Where it
+stands is `src/state/plugin_ui.ts` and `src/ui/plugin_places.tsx`: a screen in
+the thread's place, the sidebar at the right, the line under the box, a toast
+over the foot, or in the thread, under an entry or at its end. Each says whose
+it is, and none covers a card or takes the keys by itself. ctrl+l lists the
+screens, and the palettes and words plugins offer; a palette whose text could
+not be read is not taken (`src/view/accent.ts`). To see it all:
+`npm run dev:mock`, then `?sdk&plugins&thread=tools`, with `&open=every` for the
+components and `&palette` for a light window.
 
 ## What the page may ask
 
@@ -414,10 +430,11 @@ handshake passes. After it only these pass, on the link's own node:
 | --- | --- |
 | `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence` |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
-| `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
+| `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log`, and for a command that the server's catalog lists as a plugin's, but none of a name the app does itself, such as `/backend` or `/mode` (another line is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select` and `set`, never with the mode without approvals; `set` after a yes in a system dialog, but for a few settings |
 | `svc/secrets` | `set_plugin`, always after a yes in a system dialog |
+| a plugin | `ui_event`: what the user did in its UI, one of `press`, `toggle`, `select`, `change` and `submit`, for one mount and node, with a value of at most 128 KiB, naming no thread but one whose log this window follows (`ui_event.rs`) |
 | a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `rename`, `pin` and `fork` for any whole chat, never a subagent; `close` for a whole chat whose log this window follows; of a thread this window follows, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
 
 Anything else is answered `h7/denied`, as the server would. An envelope

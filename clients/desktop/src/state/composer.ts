@@ -439,10 +439,11 @@ export class Composer {
     // The thread that stays is still in its own folder.
     if (!begun && info && now === info) app.folders.choose(info.cwd)
     if (!begun || !now) return false
-    if (info && (info.model !== now.model || info.effort !== now.effort)) {
-      const args = [info.model || "default", info.effort].filter(Boolean).join(" ")
+    const chosen = info && app.link.catalog?.selection(info.session_id)
+    if (chosen && app.link.select && (info.model !== now.model || info.effort !== now.effort)) {
+      const { provider, model, options } = chosen
       try {
-        await app.link.request({ type: "command.run", session_id: now.session_id, cwd: now.cwd, name: "model", args })
+        await app.link.select(now.session_id, { provider, model, options: options.effort ? { effort: options.effort } : {} })
       } catch (error) {
         app.tells.tell(`Could not keep the model: ${(error as Error).message}`, "warn")
       }
@@ -470,11 +471,24 @@ export class Composer {
     if (route.kind === "send") return false
     if (route.kind === "refused") this.say(route.why, "warn")
     else {
+      if (route.own === undefined) app.pickChat?.()
+      else if (!(await this.runs(route.name, route.args, cwd))) return true
       this.remember({ draft, kept: false })
-      this.put(EMPTY)
-      app.pickChat?.()
+      if (this.draft === draft) this.put(EMPTY)
     }
     return true
+  }
+
+  /** Runs a plugin's command without a thread. False if it did not: the words stay. */
+  private async runs(name: string, args: string, cwd: string): Promise<boolean> {
+    try {
+      const { handled } = await this.app.link.request({ type: "command.run", cwd, name, args })
+      if (!handled) this.say(`No plugin has /${name} any more`, "error")
+      return handled
+    } catch (error) {
+      this.say(`/${name} failed: ${(error as Error).message}`, "error")
+      return false
+    }
   }
 
   /** Puts `entry` among what Up brings back. */

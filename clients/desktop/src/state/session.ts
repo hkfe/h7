@@ -201,8 +201,8 @@ export class Session {
       await this.link.request({ type: "session.open", cwd, full: true }, (reply) => {
         this.on = reply.session.session_id
         if (n !== this.asks) return void (this.behind = true)
-        this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: false }
-        // The user's config.toml names one.
+        this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: reply.session.model !== undefined }
+        // The server knows it already: what the user picks in this thread is its own.
         if (reply.session.model) keepModel({ model: reply.session.model, backend: this.made.backend })
         this.show(reply.session, reply.transcript)
         shown = true
@@ -265,7 +265,7 @@ export class Session {
   /** Nothing was said in the thread shown yet: the next message starts its chat, and may as well start it in another folder. */
   get unsaid(): boolean {
     const { info, page, turn } = this
-    if (!info || info.chat_id || info.busy || turn.started !== undefined) return false
+    if (!info || info.busy || turn.started !== undefined) return false
     return page?.transcript.blocks().every(({ items }) => items.every(({ kind }) => kind === "notice")) !== false
   }
 

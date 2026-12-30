@@ -187,6 +187,18 @@ describe("open refusals", () => {
     expect(calls).toBe(3)
   })
 
+  test("a thread the list has, made by another window, opens although the server does not find it yet; one that goes meanwhile does not", async () => {
+    const { gw, ports } = await world()
+    let calls = 0
+    gw.handle("threads", "get", () => (++calls < 3 ? bin(ths.GetReplySchema, {}) : bin(ths.GetReplySchema, { info: { address: T1 } })))
+    expect(await ports.open({ thread: T1, cwd: "/w", listed: () => true })).toEqual({ thread: T1 })
+    expect(calls).toBe(3)
+    calls = -10
+    const gone = ports.open({ thread: T1, cwd: "/w", listed: () => calls < -8 })
+    expect(await gone.catch((e: ServerError) => e.code)).toBe("not_found")
+    expect(calls).toBe(-8)
+  })
+
   test("a service error comes through with its H7 code", async () => {
     const { gw, ports } = await world()
     gw.handle("1", "send", () => {
@@ -244,8 +256,8 @@ describe("commands", () => {
       return bin(cmd.RunReplySchema, { text: "0.6.0" })
     })
 
-    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true })
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true })
+    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0" })
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0" })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
     const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
     expect((bad as { code: string }).code).toBe("h7/command_usage")

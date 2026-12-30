@@ -67,6 +67,12 @@ input {
   }
 }
 
+/* The same by H7's own setting, `motion.reduced`. */
+:root[data-still] :is(*, ::before, ::after) {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* Small pieces */
 
 .key {
