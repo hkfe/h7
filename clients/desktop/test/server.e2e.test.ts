@@ -260,9 +260,10 @@ function target(app: App, id: string): Target {
   return { session_id, chat_id, cwd, title }
 }
 
-/** Opens thread `id` in `app`, once its list has it. */
+/** Opens thread `id` in `app`, once its list has it, and the server's own, which is later. */
 async function show(app: App, id: string) {
   await until(() => app.threads.get(id) !== undefined, "the thread in the list")
+  await Bun.sleep(LISTED_MS)
   await app.session.open(target(app, id))
   expect(app.session.problem).toBeUndefined()
   expect(app.session.info?.session_id).toBe(id)

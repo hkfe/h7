@@ -655,6 +655,8 @@ jobs:
           else
             "$app" --smoke
           fi
+          # Else it keeps the port that servers share from the installers' try-out.
+          (cd clients/desktop && node_modules/.bin/bun scripts/server.ts)
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

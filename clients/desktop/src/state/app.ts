@@ -33,13 +33,6 @@ import { Watch } from "./watch"
  */
 export type LinkStatus = "connected" | "reconnecting" | "stopped" | "gone"
 
-/**
- * The folder of the thread the smoke run opens: a page does not know the
- * home folder. It is a folder on every system (on Windows, the root of the
- * server's drive), and nothing ever runs in that thread.
- */
-const SMOKE_FOLDER = "/"
-
 /** The model the smoke run gives its thread; it is never asked anything. */
 const SMOKE_MODEL = "opus"
 
@@ -196,20 +189,20 @@ export class App {
   }
 
   /**
-   * Puts the window on a new thread, for the smoke run only: opening the
-   * app must not make chats. It gets a model with `catalog.select`, its
+   * Puts the window on a new thread in `cwd`, for the smoke run only: opening
+   * the app must not make chats. Nothing ever runs in that thread. It gets a model with `catalog.select`, its
    * provider kept.
    */
-  async openForSmoke() {
+  async openForSmoke(cwd: string) {
     const { link } = this
-    const { session } = await link.request({ type: "session.open", cwd: SMOKE_FOLDER })
+    const { session } = await link.request({ type: "session.open", cwd })
     // A server just started asks its agents for their models first.
     await this.lists(SMOKE_MODEL)
     await link.select(session.session_id, { model: SMOKE_MODEL, options: {} })
     // Shown as the user would see it: the page is checked too, not only the link.
     // Only a thread in the list opens, and the list may come after the reply.
     await this.list()
-    await this.session.open({ session_id: session.session_id, cwd: SMOKE_FOLDER, title: "" })
+    await this.session.open({ session_id: session.session_id, cwd, title: "" })
     if (this.session.problem) throw new Error(this.session.problem)
   }
 

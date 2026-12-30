@@ -137,3 +137,11 @@ export async function stopServer(home: string, patience = 20_000): Promise<void>
   for (const pid of serversOf(home)) process.kill(pid, "SIGKILL")
   throw new Error(`h7-server of ${home} did not stop${why}`)
 }
+
+// `bun scripts/server.ts`: stops the server of the temporary `H7_HOME`.
+if (import.meta.main) {
+  const home = process.env.H7_HOME
+  // Never the user's own server.
+  if (!home) throw new Error("set H7_HOME to the temporary home of the server to stop")
+  await stopServer(home)
+}
