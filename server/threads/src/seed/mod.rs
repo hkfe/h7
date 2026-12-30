@@ -78,11 +78,18 @@ pub enum Body {
         output: String,
         ok: bool,
     },
-    /// A file a tool changed, whole before and after.
+    /// A file a tool changed. The log keeps only blob hashes; the caller
+    /// looks the blobs up and fills the texts. A side with a hash but no
+    /// text is unknown, and the seed then sends no diff.
     FileDiff {
         path: String,
+        /// Blob hashes of the file before and after; unset where there
+        /// was no file.
         before: Option<Vec<u8>>,
         after: Option<Vec<u8>>,
+        /// The text at `before` and `after`, when looked up.
+        before_text: Option<String>,
+        after_text: Option<String>,
     },
     /// A `context_summary`: used through [`summaries`], never as a turn.
     Summary(Summary),
@@ -170,7 +177,7 @@ pub fn summaries(entries: &[Entry]) -> Vec<Summary> {
 impl Entry {
     /// The stored entry `kind` with `payload` at `seq`, as the seed reads
     /// it. Tool paths are shown relative to `cwd` when the stored call
-    /// has no view.
+    /// has no view. A file diff comes with its hashes only: no I/O here.
     pub fn from_log(seq: u64, kind: &str, payload: &[u8], cwd: &Path) -> Entry {
         Entry {
             seq,
@@ -251,6 +258,8 @@ fn decode(seq: u64, kind: &str, payload: &[u8], cwd: &Path) -> Option<Body> {
                 path: e.path,
                 before: e.before,
                 after: e.after,
+                before_text: None,
+                after_text: None,
             }
         }
         kinds::CONTEXT_SUMMARY => {

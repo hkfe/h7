@@ -38,6 +38,9 @@ const CHANGE_KEYS: [&str; 10] = [
     "newText",
 ];
 
+/// Keys of a tool input that name the file it changes.
+const PATH_KEYS: [&str; 3] = ["file_path", "notebook_path", "path"];
+
 /// What to build a seed from.
 pub struct Input<'a> {
     /// The thread's log, from its start, oldest first.
@@ -62,10 +65,11 @@ enum Item {
         ok: bool,
         output: String,
     },
-    /// A file change no call of this turn matches.
+    /// A file change no call of this turn matches. `diff` is unset when
+    /// the file's text is not known.
     Diff {
         path: String,
-        diff: String,
+        diff: Option<String>,
     },
 }
 
@@ -76,8 +80,9 @@ struct Tool {
     input_json: String,
     view: ToolView,
     result: Option<(bool, String)>,
-    /// The file change, when the input carries only a path.
-    diff: Option<String>,
+    /// The file changes as `(path, diff)`, when the input carries only
+    /// the paths.
+    diffs: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -205,7 +210,7 @@ fn add(turn: &mut Turn, body: &Body) {
                 input_json: input_json.clone(),
                 view: view.clone(),
                 result: None,
-                diff: None,
+                diffs: Vec::new(),
             }));
         }
         Body::ToolResult { id, output, ok } => {
@@ -221,20 +226,19 @@ fn add(turn: &mut Turn, body: &Body) {
                 }),
             }
         }
-        Body::FileDiff {
-            path,
-            before,
-            after,
-        } => {
-            let diff = file_diff(before.as_deref(), after.as_deref());
+        Body::FileDiff { path, .. } => {
+            let diff = file_diff(body);
             let call = turn.items.iter_mut().rev().find_map(|i| match i {
-                Item::Tool(t) if changes(&t.view) && same_path(path, &t.view.target) => Some(t),
+                Item::Tool(t) if changes(&t.view) => {
+                    let carries = names(t, path)?;
+                    Some((t, carries))
+                }
                 _ => None,
             });
             match call {
                 // The input already shows the change: the diff adds nothing.
-                Some(t) if carries_change(&t.input_json) => {}
-                Some(t) => t.diff = Some(diff),
+                Some((_, true)) => {}
+                Some((t, false)) => t.diffs.extend(diff.map(|d| (path.clone(), d))),
                 None => turn.items.push(Item::Diff {
                     path: path.clone(),
                     diff,
@@ -260,27 +264,62 @@ fn same_path(path: &str, target: &str) -> bool {
             || target.ends_with(&format!("/{path}")))
 }
 
-/// Whether a tool input holds the change itself (old and new text, the
-/// content, a patch), not only the path.
-fn carries_change(input_json: &str) -> bool {
-    let Ok(input) = serde_json::from_str::<Value>(input_json) else {
-        return false;
+/// Whether a tool input (or one of a patch's changes) holds the change
+/// itself (old and new text, the content, a diff), not only the path.
+fn carries_change(input: &Value) -> bool {
+    CHANGE_KEYS.iter().any(|k| !input[*k].is_null())
+}
+
+/// Whether call `t` changes the file `path`: `Some(true)` when its input
+/// also carries that change, `Some(false)` when it names only the path,
+/// `None` when it is about other files. The paths come from the input,
+/// since a view's target may be cut or read `a.rs +1 more`. An input
+/// that names no file falls back to the target.
+fn names(t: &Tool, path: &str) -> Option<bool> {
+    let input = serde_json::from_str::<Value>(&t.input_json).unwrap_or(Value::Null);
+    let names_it = |v: &Value| {
+        PATH_KEYS
+            .iter()
+            .any(|k| v[*k].as_str().is_some_and(|p| same_path(path, p)))
     };
-    let has = |v: &Value| CHANGE_KEYS.iter().any(|k| !v[*k].is_null());
-    has(&input)
-        || input["changes"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(has))
+    let names_any = |v: &Value| PATH_KEYS.iter().any(|k| v[*k].is_string());
+    if names_it(&input) {
+        return Some(carries_change(&input));
+    }
+    let list = input["changes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if let Some(change) = list.iter().find(|&c| names_it(c)) {
+        return Some(carries_change(change));
+    }
+    let named = names_any(&input) || list.iter().any(names_any);
+    (!named && same_path(path, &t.view.target))
+        .then(|| carries_change(&input) || list.iter().any(carries_change))
+}
+
+/// One side of a file change as text: its looked-up text, empty when
+/// there was no file (no hash), `None` when unknown.
+fn side<'a>(hash: Option<&[u8]>, text: Option<&'a str>) -> Option<&'a str> {
+    text.or(hash.is_none().then_some(""))
 }
 
 /// A file change as lines: what went (`-`) and what came (`+`), with the
-/// lines both sides share at the start and the end left out.
-fn file_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> String {
-    let text = |b: Option<&[u8]>| b.map(|b| String::from_utf8_lossy(b).into_owned());
-    let (before, after) = (
-        text(before).unwrap_or_default(),
-        text(after).unwrap_or_default(),
-    );
+/// lines both sides share at the start and the end left out. `None` when
+/// a side's text is not known: the log's blob hashes are never sent.
+fn file_diff(body: &Body) -> Option<String> {
+    let Body::FileDiff {
+        before,
+        after,
+        before_text,
+        after_text,
+        ..
+    } = body
+    else {
+        return None;
+    };
+    let before = side(before.as_deref(), before_text.as_deref())?;
+    let after = side(after.as_deref(), after_text.as_deref())?;
     let old: Vec<&str> = before.lines().collect();
     let new: Vec<&str> = after.lines().collect();
     let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -293,7 +332,7 @@ fn file_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> String {
     let mut out = Vec::new();
     out.extend(old[start..old.len() - end].iter().map(|l| format!("-{l}")));
     out.extend(new[start..new.len() - end].iter().map(|l| format!("+{l}")));
-    out.join("\n")
+    Some(out.join("\n"))
 }
 
 fn kind_word(kind: ToolKind) -> &'static str {
@@ -352,12 +391,17 @@ fn tool_lines(t: &Tool, caps: Option<&Caps>) -> Vec<String> {
                     .trim_end()
                     .to_owned(),
             );
-            match &t.diff {
-                Some(diff) => out.push(format!("diff:\n{}", capped(diff, input_cap))),
-                None if !empty_input(&t.input_json) => {
+            match t.diffs.as_slice() {
+                [(_, diff)] => out.push(format!("diff:\n{}", capped(diff, input_cap))),
+                [] if !empty_input(&t.input_json) => {
                     out.push(format!("input: {}", capped(&t.input_json, input_cap)));
                 }
-                None => {}
+                [] => {}
+                // A patch of many files: each diff says its file.
+                many => out.extend(
+                    many.iter()
+                        .map(|(path, diff)| format!("diff: {path}\n{}", capped(diff, input_cap))),
+                ),
             }
         }
     }
@@ -392,11 +436,33 @@ fn chips(text: &str) -> (Vec<(String, String)>, &str) {
             break;
         };
         let title = unescape(&after[..title_end]);
-        let body = body_from[..body_end].replace("&lt;/context", "</context");
+        let body = unescape_close(&body_from[..body_end]);
         out.push((title, body));
         rest = &body_from[body_end + CLOSE.len()..];
     }
     (out, rest)
+}
+
+/// `body` with each `&lt;/context` (any case) back to `</context`, as
+/// `context::escape_close` wrote it.
+fn unescape_close(body: &str) -> String {
+    const TAG: &[u8] = b"&lt;/context";
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut from = 0;
+    let mut at = 0;
+    while at + TAG.len() <= bytes.len() {
+        if bytes[at..at + TAG.len()].eq_ignore_ascii_case(TAG) {
+            out.push_str(&body[from..at]);
+            out.push('<');
+            from = at + "&lt;".len();
+            at += TAG.len();
+        } else {
+            at += 1;
+        }
+    }
+    out.push_str(&body[from..]);
+    out
 }
 
 fn unescape(text: &str) -> String {
@@ -435,7 +501,9 @@ fn turn_lines(turn: &Turn, caps: Option<&Caps>, sent: &[bool]) -> String {
             Item::Diff { path, diff } => {
                 let cap = caps.map(|c| c.edit_input);
                 out.push(format!("[edit] {path}"));
-                out.push(format!("diff:\n{}", capped(diff, cap)));
+                if let Some(diff) = diff {
+                    out.push(format!("diff:\n{}", capped(diff, cap)));
+                }
             }
         }
     }
@@ -588,14 +656,12 @@ pub fn estimate(entry: &Entry) -> u64 {
                 input_json: input_json.clone(),
                 view: view.clone(),
                 result: None,
-                diff: None,
+                diffs: Vec::new(),
             };
             estimate_text(&tool_lines(&tool, None).join("\n"))
         }
         Body::ToolResult { output, ok, .. } => estimate_text(&result_line(*ok, output, None)),
-        Body::FileDiff { before, after, .. } => {
-            estimate_text(&file_diff(before.as_deref(), after.as_deref()))
-        }
+        Body::FileDiff { .. } => file_diff(&entry.body).map_or(0, |d| estimate_text(&d)),
         _ => 0,
     }
 }

@@ -98,6 +98,17 @@ impl Log {
         })
     }
 
+    /// A file change whose blobs the caller looked up.
+    fn diff(&mut self, path: &str, before: &str, after: &str) -> u64 {
+        self.push(Body::FileDiff {
+            path: path.into(),
+            before: Some(vec![0xaa; 32]),
+            after: Some(vec![0xbb; 32]),
+            before_text: Some(before.into()),
+            after_text: Some(after.into()),
+        })
+    }
+
     fn result(&mut self, id: &str, output: &str, ok: bool) -> u64 {
         self.push(Body::ToolResult {
             id: id.into(),
@@ -254,21 +265,82 @@ fn a_file_diff_goes_only_where_the_edit_input_lacks_the_change() {
         "Edit",
         json!({"file_path": "/w/a.rs", "old_string": "x", "new_string": "y"}),
     );
-    log.push(Body::FileDiff {
-        path: "/w/a.rs".into(),
-        before: Some(b"x\n".to_vec()),
-        after: Some(b"y\n".to_vec()),
-    });
+    log.diff("/w/a.rs", "x\n", "y\n");
     log.call("e2", "Edit", json!({"file_path": "/w/b.rs"}));
-    log.push(Body::FileDiff {
-        path: "/w/b.rs".into(),
-        before: Some(b"one\ntwo\nend\n".to_vec()),
-        after: Some(b"one\nthree\nend\n".to_vec()),
-    });
+    log.diff("/w/b.rs", "one\ntwo\nend\n", "one\nthree\nend\n");
     let text = seed_text(&log);
     assert!(text.contains("[edit] a.rs\ninput: {"));
     assert!(text.contains("[edit] b.rs\ndiff:\n-two\n+three\n"));
     assert_eq!(text.matches("diff:").count(), 1);
+}
+
+#[test]
+fn a_patch_of_two_files_that_carries_its_diffs_sends_no_more() {
+    let mut log = Log::default();
+    log.user("edit both");
+    log.turn(None);
+    log.call(
+        "p1",
+        "Patch",
+        json!({"changes": [
+            {"path": "/w/a.rs", "kind": {"type": "update"}, "diff": "-x\n+y"},
+            {"path": "/w/b.rs", "kind": {"type": "update"}, "diff": "-one\n+two"},
+        ]}),
+    );
+    log.diff("/w/a.rs", "x\n", "y\n");
+    log.diff("/w/b.rs", "one\n", "two\n");
+    let text = seed_text(&log);
+    assert!(text.contains("[edit] a.rs +1 more\ninput: {"), "{text}");
+    assert!(!text.contains("diff:"), "{text}");
+    assert_eq!(text.matches("[edit]").count(), 1);
+}
+
+#[test]
+fn a_patch_of_two_bare_paths_gets_each_diff() {
+    let mut log = Log::default();
+    log.user("edit both");
+    log.turn(None);
+    log.call(
+        "p1",
+        "Patch",
+        json!({"changes": [{"path": "a.rs"}, {"path": "b.rs"}]}),
+    );
+    log.diff("/w/a.rs", "x\n", "y\n");
+    log.diff("/w/b.rs", "one\n", "two\n");
+    let text = seed_text(&log);
+    assert!(
+        text.contains("diff: /w/a.rs\n-x\n+y\ndiff: /w/b.rs\n-one\n+two"),
+        "{text}"
+    );
+    assert_eq!(text.matches("[edit]").count(), 1);
+}
+
+#[test]
+fn a_file_diff_without_its_texts_sends_no_hash() {
+    let cwd = Path::new("/w");
+    let event = pb::thread::FileDiffEvent {
+        path: "/w/c.rs".into(),
+        before: Some(b"BEFOREHASH".to_vec()),
+        after: Some(b"AFTERHASH".to_vec()),
+    };
+    let e = Entry::from_log(3, "thread.file_diff", &event.encode_to_vec(), cwd);
+    assert!(matches!(
+        &e.body,
+        Body::FileDiff {
+            before_text: None,
+            after_text: None,
+            ..
+        }
+    ));
+    assert_eq!(estimate(&e), 0);
+    let mut log = Log::default();
+    log.user("edit it");
+    log.turn(None);
+    log.push(e.body);
+    let text = seed_text(&log);
+    assert!(text.contains("[edit] /w/c.rs\n</turn>"), "{text}");
+    assert!(!text.contains("HASH"), "{text}");
+    assert!(!text.contains("diff:"), "{text}");
 }
 
 #[test]
@@ -278,6 +350,18 @@ fn chips_follow_the_persons_text() {
     log.turn(None);
     let text = seed_text(&log);
     assert!(text.contains("User: why does it fail\nContext: build log\nerror: E0308\n"));
+}
+
+#[test]
+fn an_escaped_close_tag_in_any_case_comes_back() {
+    let mut log = Log::default();
+    log.user("<context source=\"notes\">\na &lt;/CONTEXT> b &lt;/context> c\n</context>\n\nlook");
+    log.turn(None);
+    let text = seed_text(&log);
+    assert!(
+        text.contains("Context: notes\na </CONTEXT> b </context> c\n"),
+        "{text}"
+    );
 }
 
 /// A turn of a person's message, a reply and a run, each `size` chars.
