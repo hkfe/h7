@@ -405,7 +405,8 @@ impl PluginActor {
         let config = VmConfig::new(budgets)
             .with_get_service(bridge::get_service(uses.names.clone(), locals))
             .with_language(language(me, m.errors.clone()))
-            .with_about(self.shared.about.clone());
+            .with_about(self.shared.about.clone())
+            .with_print(self.shared.books.print_to(&self.name));
         // `Pool::spawn` waits on the plugin worker, which may be running
         // another plugin's job: not on a tokio worker (review M5).
         let pool = Arc::clone(&self.shared.pool);

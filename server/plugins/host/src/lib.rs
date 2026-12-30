@@ -3,6 +3,7 @@
 //! budget and grant.
 
 pub mod actor;
+pub mod audit;
 pub mod books;
 pub mod catalog;
 pub mod clock;
