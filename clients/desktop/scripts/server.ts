@@ -4,7 +4,7 @@
 
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 import { type Conn, decodeEnvelope, DEFAULT_WIRE, encodeEnvelope, H7Error } from "@h7/client"
 import { clientKeyPath, defaultEndpoint, dialPipe, ensureClientKey, loadClientSigner } from "@h7/client/node"
@@ -138,10 +138,13 @@ export async function stopServer(home: string, patience = 20_000): Promise<void>
   throw new Error(`h7-server of ${home} did not stop${why}`)
 }
 
-// `bun scripts/server.ts`: stops the server of the temporary `H7_HOME`.
+// `bun scripts/server.ts`: stops the server of the temporary `H7_HOME`, which must run.
 if (import.meta.main) {
-  const home = process.env.H7_HOME
   // Never the user's own server.
-  if (!home) throw new Error("set H7_HOME to the temporary home of the server to stop")
+  if (!process.env.H7_HOME) throw new Error("set H7_HOME to the temporary home of the server to stop")
+  // As the app gives it to the server (src-tauri/src/wire/home.rs): the pipe
+  // on Windows is named after the path as written, `/` or `\`.
+  const home = resolve(process.env.H7_HOME)
+  if (!(await listens(home))) throw new Error(`no h7-server listens for ${home}`)
   await stopServer(home)
 }

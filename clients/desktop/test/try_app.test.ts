@@ -2,6 +2,7 @@
 // app: what it is given, and what is said when it fails.
 
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -191,3 +192,10 @@ test.skipIf(!SERVER)("the server the app started is stopped again", async () => 
   expect(lives(pid)).toBe(false)
   expect(existsSync(dirname(env.H7_HOME!))).toBe(false)
 }, 60_000)
+
+test("scripts/server.ts looks for the server of the home as the app names it, and fails when none runs", () => {
+  const env = { ...process.env, H7_HOME: `${folder}/./none` }
+  const done = spawnSync(process.execPath, [join(import.meta.dir, "../scripts/server.ts")], { env, encoding: "utf8" })
+  expect(done.status).not.toBe(0)
+  expect(done.stderr).toContain(`no h7-server listens for ${join(folder, "none")}`)
+})
