@@ -1,6 +1,6 @@
 # H7 Plugin API v3 and ecosystem: design
 
-Date: 30 December 2026. Status: draft for review.
+Date: 30 December 2026. Status: draft for review, revised after the review of 30 December 2026 (32 points, checked against `41dd3d938`, the contract spec and its four plans).
 Based on the Plugin API v3 research of 30 December 2026 (`PROPOSAL.md` and its six notes, read against `staging` at `41dd3d938`) and the owner's decisions of 30 December 2026 (section 4).
 Builds on `docs/superpowers/specs/2026-12-30-h7-0.6-contract-design.md` (cited here as "contract", with its sections as "contract 7.3" and its plan tasks as "contract C5"). This spec adds to the contract and never replaces it. Where the two disagree on anything the contract defines, the contract wins. Section 6 lists every place where this spec extends it.
 
@@ -26,13 +26,13 @@ H7 already owns the hard parts: a Warden that checks every plugin call, one serv
 
 | Measure | Today (`41dd3d938`) | After |
 |---|---|---|
-| Default features that are not authority, protocol or window state but live in client code | status line, approval logic, context from git, models list rebuilt in clients | none: each is a plugin in `plugins/` on the public API |
+| Default features that are not authority, protocol or window state but live in client code | status line, approval logic, context from git rebuilt in clients | none: each is a plugin in `plugins/` on the public API (the models list is not one: the contract makes it catalog data behind the `/model` built-in) |
 | Places a plugin can act before something happens | one, `ApprovalHooks`, fed only by declarative rules | a fixed list of hook points in the schema, each typed, ordered, timed and visible |
 | Hook behaviour that depends on which agent CLI runs the thread | all of it (Claude hook callbacks only) | none: hook inputs use H7 thread, turn and tool ids; coverage per backend is published data |
-| Plugin tools an agent can call | none (`NoRunner`) | every `[tools]` entry, on every backend that takes MCP |
+| Plugin tools an agent can call | none (`NoRunner`) | every `[tools]` entry, on every backend: MCP for agent CLIs, native for `api` |
 | Time from saving a plugin file to seeing the change | restart the server | under 2 s with `h7 plugin dev` |
 | What an update prompt shows | the whole grant | only what the update adds, and nothing at all when it adds nothing sensitive |
-| Errors with a class that says who must act | 0 | every code, core and plugin; a CI lint fails a code without one |
+| Errors with a class that says who must act | 0; clients guess from code text (`clients/tui/src/connection/sdk/errors.ts`) | every code: schema, Rust `BUILTIN`, miette, SDK, TUI and plugin; a Rust lint and a TS lint fail a code without one |
 | A known bad plugin version on installed machines | stays until the person acts | stopped within 6 hours by the signed revocation feed |
 
 ## 2. Non-goals
@@ -117,8 +117,8 @@ The contract runs (a) intents, then (b) typed state, then (c) schema scopes, the
 
 | v3 part | Needs from the contract | Why |
 |---|---|---|
-| Error classes (7) | (c) C1 to C3, alongside (d) D4 | the generator must be stable before `[errors]` gains keys; D4 writes the reference the classes go into |
-| Typed thread events (7.3, 8) | (b) B1 to B3, (c) C3 | typed enums, the log kind registry and the generated `.d.luau` |
+| Error classes (7) | (c) C1 to C3, alongside (d) D4; (d) D10 for client routing | the generator must be stable before `[errors]` gains keys; D4 writes the reference the classes go into; D10 is the warnings sink the SDK routes through |
+| Typed thread events (8.5) | (b) B1 to B3, (c) C3 | typed enums, the log kind registry and the generated `.d.luau` |
 | Hook points (8) | (c) C1 to C4, (d) D5 and D6 | hook scopes are default-deny scopes; hook faults use the loud-once books |
 | Ask and picker (9) | (a) A1, A4, A8 | the `ask` intent, the caller and the SDK intent surface |
 | Keys, commands, settings metadata (10) | (a) A6, (b) B4, (d) D8, D9 | catalog actions, one `catalog.Command`, namespaced ids and the `conflicts` prop |
@@ -127,15 +127,16 @@ The contract runs (a) intents, then (b) typed state, then (c) schema scopes, the
 | Plugin-to-plugin APIs (13) | (c) C10, (d) D5 | harness production gates; cross-plugin faults in the plugin log |
 | Model tools (14.1) | (c) C7, C12 | the parked status and `PARKED_REFUSES_FROM` that v3 lifts |
 | Backends as data (14.4) | (b) B4, (c) C5 | provider facts in the catalog; consent from scope data |
-| Dev loop, fork (16.1) | none | starts now |
+| Dev folders from config, reload leaves nothing behind (16.1) | none | starts now |
+| `h7 plugin dev`, fork (16.1) | (c) C2 | new `plugins` calls need scopes in the contract's model |
 | Shipped types, docs (16.2, 16.4) | (c) C3, C11 | committed service `.d.luau`, generated reference |
 | `health()` (16.3) | (d) D5, D6 | the fault book and refusal counts it reports with |
-| Pin, rollback, permission diff (17.1, 17.2) | (c) C5, C6b | lock format with `consented`, incompatible builds |
+| Pin, rollback, permission diff (17.1, 17.2) | (c) C5, C6b | lock format with `consented` (v3 adds lock format 3 on top), incompatible builds |
 | Trust card (17.3) | (b) B2b, (c) C6 | `Plugin.trust`, `trust` in `marketplace.json` |
 | Revocation feed (17.4) | registry side: none; server side: (c) C6b | the index reader |
 | Agent-written plugins (17.5) | v3 tools, dev loop, dry run, trust card | |
 | Author dashboard (17.6) | v3 error classes and `health()` | |
-| Team packs (17.7) | v3 folder settings, pin | |
+| Team packs (17.7) | v3 folder settings, pin, kind-keyed rules (14.3) | |
 | Registry quality, scan, compat, provenance (17.8) | none | starts now |
 
 ### 5.2 Backend-neutral keys
@@ -144,7 +145,7 @@ The coming restructure lets one thread move between backends and models freely. 
 
 | Key | What it is | Stable across a backend switch |
 |---|---|---|
-| thread | the H7 thread address, `h7://<owner>/thread/<id>` | yes |
+| thread | the H7 thread address, `h7://<owner>/<node>/thread/<id>` | yes |
 | turn | the `seq` of the turn's `turn_started` log entry | yes |
 | call | the `seq` of the `tool_call` log entry | yes |
 | tool kind | `thread.ToolKind`, and the `ToolView` H7 derives | yes |
@@ -154,6 +155,8 @@ The coming restructure lets one thread move between backends and models freely. 
 Rules:
 
 - A hook input, an event envelope, a tool call and a context request carry thread, turn and call. They may carry backend and tool name for display. The docs and the scaffold teach matching on tool kind and `ToolView`, never on a raw tool name like `Bash` or `shell`.
+- `ToolView` gains two neutral input fields, filled by each backend's parser: `command = string?` (the command line of a `run` tool) and `paths = list<string>` (the files an `edit`, `create` or `look` tool names). A hook or rule reads these, never a backend's own input field. `input_json` stays for display and for tools H7 cannot normalize.
+- Approval rules match the same keys (14.3), so a rule kept on Claude still holds after a swap to Codex.
 - No v3 type carries a CLI's wire format. Backend parsers map CLI events into thread events before any plugin sees them (the existing `server/backends/contract/src/event.rs` path).
 - Registrations are per plugin, not per backend. A swap (`thread.swap_backend`, `backend_swapped` event) never re-registers a hook or a tool. The host re-offers plugin tools to the new backend session (14.1) and re-reads hook coverage (8.6).
 - H7-side hook points (`prompt.before_send`, `turn.on_stop`) run in the thread actor, so they work on every backend by construction.
@@ -164,32 +167,46 @@ Each extension is additive and follows the `fields.lock` rule (contract 5.2): ev
 
 | # | Contract part | Extension | Section |
 |---|---|---|---|
-| X1 | 8.9, D4 (`h7 explain`, `docs/errors.md`) | `[errors]` gains `class` and `retry`; plugins declare their own codes under their own namespace | 7 |
-| X2 | 7.1 (schema keys) | `[hooks.<name>]` in service files; a local `hooks` service with scopes `check`, `rewrite`, `continue` | 8.1 |
+| X1 | 8.9, D4 (`h7 explain`, `docs/errors.md`) | `[errors]` gains `class` and `retry` in the schema, Rust, miette and the new client code table; `ServiceError` and `gateway.Failure` carry them; the existing plugin `[errors]` and `H7Error` gain lowercase `class` and `retry` | 7 |
+| X2 | 7.1 (schema keys), 7.3 (grant calculator) | `[hooks.<name>]` in service files; a local `hooks` service with scopes `check`, `rewrite`, `continue`, all install consent; a manifest `[hooks.<key>]` grants its scope | 8.1, 8.4 |
 | X3 | 7.1 (schema keys) | `level` (`stable`, `proposed`, `internal`), `since` and `deprecated` on calls, events and hook points | 16.5 |
-| X4 | 6.1, 6.4 (typed state, `kinds.ts`) | a `ThreadEvent` envelope with `turn` and `backend` for plugins | 7.3 |
+| X4 | 6.1, 6.4 (typed state, `kinds.ts`) | a `ThreadEvent` envelope with `turn` and `backend` for plugins, stamped by the host from two new `Thread` props | 8.5 |
 | X5 | 5.2 (`intents.toml` 1.0.0) | intents 1.1.0: `multi` form, choice `group`, `preview`, `pattern`, `who`, paged sources; `ViewKind` gains `pack` | 9, 17.7 |
 | X6 | 6.5 (`catalog.Command`) | typed `args`, `aliases`, `category`, `hidden`; `plugin.complete` | 10.1 |
-| X7 | 5.7 (catalog actions) | one reserved key list in `actions.toml`; a user `[keys]` and `[aliases]` layer | 10.2 |
+| X7 | 5.7 (catalog actions), A8 (`keymap`) | one reserved key list in `actions.toml`; the documented `[keys]` format honoured again, plus `[aliases]` | 10.2 |
 | X8 | 8.8 (namespaced settings) | folder and thread layers, `origin` and `layers` on `catalog.Option` | 11 |
 | X9 | 6.1 (`Trust` enum) | `Trust` gains `agent = 4` | 17.5 |
 | X10 | 7.4 (consent on new methods) | a full grant diff on update: scopes, hosts, programs, hooks, tools, outside-sandbox items | 17.2 |
 | X11 | 7.6 (parked capabilities) | v3 unparks `tools.invoke` and `tools.register`; new reserved manifest keys are refused with a coded error | 14.1, 18.3 |
 | X12 | 7.8 (harness) | harness drivers for hooks, events, tools, context, two plugins at once and dry run | 16.6 |
-| X13 | 6.2 (backend facts) | `catalog.Provider` gains `hook_coverage` and `mcp` | 8.6, 14.1 |
+| X13 | 6.2 (backend facts) | `catalog.Provider` gains `hook_coverage` and `plugin_tools` | 8.6, 14.1 |
+| X14 | 5.4 (`inv:Fail(text)`) | `inv:Fail` also takes an `H7Error` from `h7:Error`, so a reply carries a plugin code | 7.4 |
+| X15 | 5.2 (`Reply.code`, "when tone is error") | `Reply.code` may be set at any tone: a `policy` code replies with tone `normal`, a `user` code with `warn` | 7.2 |
+| X16 | none (`.h7/config.toml`, documented in `docs/guide/config.md`) | folder trust: `[settings]` and the pack tables of the existing folder file apply only after the person accepts; `[git]` and unbind-only `[keys]` keep their current rules | 11.3, 17.7 |
 
 ## 7. Error codes and classes (repo wide)
 
 ### 7.1 What exists
 
-Every code is declared once (`server/errors/src/registry.rs` `ErrorSpec { code, title, next, doc }`, schema `[errors.<name>]` in 25 files, generated `ERRORS` tables). The contract adds `h7 explain` and one reference page (D4). What nothing says is who must act. Clients guess tone from the code text, plugins raise plain strings, and the model gets the same text as the person.
+Codes are declared in four places today, and none of them says who must act:
+
+| Where | What it holds |
+|---|---|
+| Schema `[errors.<name>]` in 24 service files today (25 once contract `intents.toml` lands) | `doc`, `message`, `next`, `fields`; generated into `ERRORS` tables and `ErrorSpec { code, title, next, doc }` (`server/errors/src/registry.rs`) |
+| Rust `BUILTIN` in `server/errors/src/registry.rs`, `server/backends/contract/src/codes.rs`, `server/backends/runtime/src/codes.rs` | about 214 codes; `h7_errors::Code` accepts only `h7/` names as `&'static str` (`server/errors/src/code.rs`) |
+| The miette `h7::services::...` and `h7::gen::...` codes | documented by contract D4, not classified |
+| SDK and TUI literals in `sdk/ts/src/client` and `clients/tui/src` | about 13 codes declared nowhere: `h7/sdk_timeout`, `h7/sdk_closed`, `h7/sdk_decode`, `h7/sdk_refused`, `h7/sdk_reconnected`, `h7/sdk_not_attached`, `h7/client_unpaired`, `h7/tui_unbound`, `h7/tui_no_address_of`, `h7/wire_busy`, `h7/wire_not_admitted`, `h7/conflict`, and the `h7/warden_` prefix match |
+| Plugin `[errors.<code>]` in `plugin.toml` | `level` (`info`, `warn`, `error`), `message`, `help` (`server/plugins/host/src/manifest/parse/v2.rs`, used by `v3.rs`); `h7:Error(code, vars)` returns an `H7Error` table `{ code, message, next?, vars? }` with code `"<plugin>/<code>"` (`types/Global.d.luau`, `types/Core.d.luau`) |
+
+Clients pick the kind of an error by matching code text: `clients/tui/src/connection/sdk/errors.ts` maps `_not_found`, `_invalid`, `_too_large` and the `h7/warden_` prefix to a kind. The model gets the same text as the person. The contract adds `h7 explain` and one reference page (D4). This section adds the class, and extends what exists rather than adding a second error API.
 
 ### 7.2 The class and retry keys
 
-`[errors.<name>]` gains two keys. `ErrorSpec` gains two fields.
+Schema `[errors.<name>]` gains two keys. `ErrorSpec` gains two fields. The keys it has today (`doc`, `message`, `next`, `fields`) are unchanged.
 
 ```toml
 [errors.hook_timeout]
+doc = "A plugin's hook did not answer before the chain's deadline."
 message = "{plugin} took longer than {ms} ms on {point}"
 next = "tell the plugin's author, or turn the plugin off in /plugin"
 class = "author"
@@ -206,33 +223,49 @@ fields = { plugin = { n = 1, type = "string" }, ms = { n = 2, type = "u64" }, po
 | `environment` | the world outside H7 | network down, program missing, disk full, rate limit | `reply` or notice with `next`; retry by `retry` |
 | `h7` | the H7 team | `h7/internal`, a broken invariant | `server.log` in full, a short notice that points at `h7 bug` |
 
-`retry` is `no`, `yes` (safe to try again now) or `backoff` (try again later; the SDK and runtime back off). The generator refuses a code without both keys once the classification task lands (plan V0.2). `h7-lints` refuses a new `h7/...` code in Rust without a spec, as today, and now also without a class.
+`retry` is `no`, `yes` (safe to try again now) or `backoff` (try again later; the SDK and runtime back off).
+
+Every code gets both keys, wherever it is declared:
+
+- **Schema codes:** in the service file. The generator refuses a code without both keys once the classification tasks land (plan V0.2e).
+- **Rust `BUILTIN` and backend codes:** in their `ErrorSpec` entries. `h7-lints` refuses a new `h7/...` code in Rust without a spec, as today, and now also without a class.
+- **Miette codes:** the D4 reference gains a class column; each `h7::services::...` and `h7::gen::...` code is classified in the table D4 generates from.
+- **SDK and TUI codes:** declared in a new errors-only schema file, `server/services/schema/local/client.toml`, with a class each, so they reach the generated `ERRORS` table like every other code. A TS lint (in `devtools/lints/tests/it`) fails on an `h7/` string literal in `sdk/ts/src` or `clients/tui/src` that names no declared code. A prefix match such as `"h7/warden_"` names no code, so it fails too.
 
 ### 7.3 Routing by class
 
-- `@h7/client` reads `class` from the generated `ERRORS` table and picks tone and placement from it. No client matches on code text.
-- The plugin runtime raises errors into Luau as a table with `Code`, `Class`, `Retry`, `Message` and `Next`. `pcall` results keep the class.
+- **The class travels with the error.** The `ServiceError` envelope (emitted by `server/services/gen/src/emit/proto.rs`) gains `class` (6) and `retry` (7), and `gateway.Failure` gains the same. The server fills them from the spec of the code it raises, plugin codes included. Clients never look a class up to route an error.
+- `@h7/client` `classOf(err)` reads the wire field. Only when an older server leaves it unset does it fall back to the generated `ERRORS` table, then to the catalog's `plugins.Plugin.errors` for a plugin code, then to "unclassified" (shown as today). `presentError(err)` picks tone and placement from the class. No client matches on code text: `clients/tui/src/connection/sdk/errors.ts` loses its suffix and prefix rules and maps from `class` and `retry`.
+- **Rust.** `server/errors` gains a runtime-owned plugin code (`PluginCode { plugin, name }`, owned strings, checked against the plugin's declared codes when the host loads the manifest). `H7Error` carries either an `h7/` `Code` or a `PluginCode`, so a plugin failure is an `H7Error` like any other and reaches the envelope with its class.
+- **Luau.** The `H7Error` table a plugin gets today keeps its shape: lowercase `code`, `message`, `next` and `vars`. It gains two optional fields, lowercase `class` and `retry`. Nothing is renamed or removed, and `tostring(err)` gives the same text as today, so a 3.0 plugin that reads `pcall` results keeps working (section 19).
 - Tool errors returned to a model (14.1) are worded by class. `policy` says "the person's rules do not allow this; do not retry". `environment` with `retry = "backoff"` says "try again later". `author` says "this tool is broken; tell the person". The model never sees `next` text written for people.
 - The author dashboard counts only `author` and `h7` classes.
 - `docs/errors.md` groups codes by class. `h7 explain` prints the class and what it means.
 
-### 7.4 Plugin codes
+### 7.4 Plugin codes: classify what exists
 
-A plugin declares its own codes. They live under its name.
+Plugins already declare codes in `plugin.toml` and raise them with `h7:Error`. v3 keeps that API and adds two keys:
 
 ```toml
 [errors.rate_limited]
+level = "warn"
 message = "GitHub said to wait {seconds} s"
-next = "try again in a minute"
+help = "try again in a minute"
 class = "environment"
 retry = "backoff"
 ```
 
-- The code is `<plugin>/<name>`, here `github/rate_limited`. `h7/` is H7's alone; `plugin check` refuses a plugin code that starts with `h7/` or with another plugin's name.
-- In Luau: `inv:Fail({ Code = "rate_limited", Fields = { seconds = 30 } })` or `error(Errors.rate_limited({ seconds = 30 }))`, with a generated `Errors` table per plugin (16.2).
-- A plugin may rethrow an `h7/` error it received unchanged. It may not make a new one.
+```luau
+return inv:Fail(h7:Error("rate_limited", { seconds = 30 }))
+```
+
+- **The keys.** `class` and `retry` take the values of 7.2. `level` stays and keeps its meaning: the tone the error is drawn in where its class puts it (`info`, `warn`, `error`). `class` decides who must act and where it shows. `help` stays the plugin key for the next step and fills `next` on the wire and in the `H7Error` table, as today.
+- **Unclassified codes.** A plugin code without `class` keeps working. `plugin check` warns; `check --strict` and the registry refuse it. At run time it is shown as today and is not counted for the author dashboard.
+- **The code** is `<plugin>/<name>`, here `github/rate_limited`, as `h7:Error` makes it today. A declared name is lowercase letters, digits and `_` (as today), so it cannot name `h7/` or another plugin.
+- **Raising.** `h7:Error(code, vars)` stays the one way to make a plugin error. `inv:Fail` takes either the text of contract 5.4 or an `H7Error` (extension X14). `error(h7:Error(...))` raises it. Per-plugin types (16.2) type the `code` argument as the union of the plugin's declared codes.
+- A plugin may rethrow an `h7/` error it received unchanged. It may not make a new one: `h7:Error` refuses a code with a `/`.
 - An uncaught Luau error with no code becomes `h7/plugin_error`, class `author`, with the traceback in the plugin log (contract 8.2).
-- Plugin codes go into the catalog (`plugins.Plugin.errors = list<ErrorInfo>`), so `h7 explain github/rate_limited` works offline for installed plugins.
+- Plugin codes go into the catalog (`plugins.Plugin.errors = list<ErrorInfo>`, with class and retry), so `h7 explain github/rate_limited` works offline for installed plugins, and `classOf` can fall back to it.
 
 ## 8. Typed events and hook points
 
@@ -283,14 +316,14 @@ fail_choices = ["pass"]
 | `verdicts` | A subset of `thread.HookVerdict`. |
 | `combine` | `strictest` (deny over ask over pass; stop at the first deny), `sequence` (each hook sees the last one's output), or `first` (the first non-pass verdict wins). |
 | `deadline_ms` | One deadline for the whole chain, at most 5,000. |
-| `fail` | What a fault (error, timeout, bad verdict) counts as, by default. |
+| `fail` | What a fault (error, timeout, bad verdict) or a lost holder (8.3) counts as, by default. |
 | `fail_choices` | What a plugin may choose instead with `fail = ...` in its manifest. A security plugin can pick `deny` on `tool.check`. |
 
 Generator rules (plan V0.4):
 
 - `thread.HookVerdict` is `{ pass = 1, ask = 2, deny = 3, rewrite = 4, add_context = 5, block = 6, continue = 7 }`. A value named `allow`, `approve` or `accept` is refused, in any enum used as a hook verdict. A golden test keeps it that way.
 - A `strictest` point may list only `pass`, `ask` and `deny`.
-- `fail` and every `fail_choices` value must be in `verdicts`, except `pass`, which is always allowed.
+- `fail` and every `fail_choices` value must be in `verdicts`. On a `strictest` point neither may be `pass`, so a guard that faults, times out or is lost never lets a request through. This keeps today's gate rule: a request is auto-allowed only if every hook answered in time (`gate.rs`).
 - The input type may not contain a field typed as a backend's own message.
 - Each hook point generates its Luau types, its docs page and a harness driver.
 
@@ -298,9 +331,11 @@ Hook scopes (`local/hooks.toml`):
 
 | Scope | Points | Sensitive | Consent | Eager |
 |---|---|---|---|---|
-| `check` | `tool.check` | no (it can only narrow) | none | yes: a gate must never be missed by a lazy load |
+| `check` | `tool.check` | yes: it can only narrow, but it reads every tool call's full input (commands, file contents, possibly secrets) | install | yes: a gate must never be missed by a lazy load |
 | `rewrite` | `prompt.before_send` | yes: it changes what the agent reads | install | yes |
 | `continue` | `turn.on_stop` | yes: it spends the person's money | install | yes |
+
+The trust card (17.3) words `check` as "sees every command and file change the agent makes". It stays narrow-only: holding it never lets a plugin allow anything.
 
 Later points are added the same way and are not planned here: `compact.before`, `model.before_request`, `tool.offer`. Adding a point is a minor version of `thread`; removing or changing one is a major version.
 
@@ -317,19 +352,20 @@ fields = { thread = { n = 1, type = "address" }, text = { n = 2, type = "string"
 fields = { thread = { n = 1, type = "address" }, turn = { n = 2, type = "u64" }, status = { n = 3, type = "TurnStatus" }, last_text = { n = 4, type = "string", doc = "The last 4 KB of agent text." }, rounds = { n = 5, type = "u32", doc = "Continues already run for this person's message." } }
 ```
 
-`SendOrigin` is `{ person = 1, plugin = 2, queue = 3, continue = 4 }`. `call` is unset when the backend asks before it logs the call.
+`SendOrigin` is `{ person = 1, plugin = 2, queue = 3, continue = 4 }`. `call` is unset when the backend asks before it logs the call. `view` carries the neutral `command` and `paths` (5.2); a handler reads those, not `input_json`, which stays for display.
 
 ### 8.3 Running the chain
 
 The plugin host runs a chain when the thread actor calls `plugins.run_hook(point, input, deadline)`, a new internal call in `plugins.toml` (`I0`, scope `plugins:hooks`, `grantable = false`).
 
-1. **Who runs.** Every running plugin that holds the point's scope and registered a handler, in this order: tier first (`policy`, then `user`, then `builtin`), then the manifest `priority` (-100 to 100, default 0, higher first), then plugin name. `policy` is a team pack's approval policy the person accepted (17.7). `user` is anything the person installed, agent-written plugins included. `builtin` is a default plugin.
+1. **Who runs.** Every plugin that holds the point's scope and registered a handler, in this order: tier first (`user`, then `builtin`), then the manifest `priority` (-100 to 100, default 0, higher first), then plugin name. `user` is anything the person installed, agent-written plugins and plugins a team pack installed included. `builtin` is a default plugin. A team pack's approval policy is not a plugin and has no tier: it loads as rules (14.3, 17.7).
 2. **Deadline.** One deadline for the chain. Each hook gets what is left. A hook that overruns is a fault.
 3. **Faults.** An error, a timeout, a verdict the point does not allow, or a rewrite larger than the point's cap counts as the plugin's `fail` choice. Each fault raises `h7/hook_fault` or `h7/hook_timeout` (class `author`) loud-once through the contract's books (contract 8.1): counted per `(plugin, point)`, one notice per plugin version, a row in `/plugin`.
-4. **No allow.** A `strictest` chain ends at pass, ask or deny. Pass means "the gate goes on as it would without plugins". The approval gate's own rules, the mode and the person decide the rest. This is the 0.6 narrow-only rule (`server/threads/src/approval/gate.rs:1-11`) applied to every plugin.
-5. **Record.** Every verdict other than pass, and every fault, is logged as a new replicated event `thread.hooked { point, plugin, verdict, reason?, ms, code? }`. Clients draw it as a small row: "edited by autotitle", "held back by guard: tests are red". A rewritten message carries `taint = plugin:<name>` (the existing `taint::PLUGIN` mark).
-6. **Caps.** A rewrite may not grow the text past 64 KB. `add_context` follows the existing chip limits (8 chips, 64 KB each). `continue` runs at most `hooks/max_continues` times per person's message (default 3, a global setting) and stops early when the thread hits its spend limit.
-7. **Trace.** `h7 debug --kind hook` shows each chain: points, plugins, verdicts, times (contract 8.5 tap).
+4. **Lost holders.** A plugin that holds a hook scope and was stopped by faults or crashed stays in the chain as lost. It counts as its `fail` choice on every run until the person fixes, disables or removes it. This is today's `Verdicts.lost` rule (`server/threads/src/approval/gate.rs`) applied to every point: a crashed guard's deny does not vanish. A plugin the person stopped or disabled leaves the chain at once.
+5. **No allow.** A `strictest` chain ends at pass, ask or deny. Pass means "the gate goes on as it would without plugins". The approval gate's own rules, the mode and the person decide the rest. This is the 0.6 narrow-only rule (`server/threads/src/approval/gate.rs:1-11`) applied to every plugin.
+6. **Record.** Every verdict other than pass, and every fault, is logged as a new replicated event `thread.hooked { point, plugin, verdict, reason?, ms, code? }`. Clients draw it as a small row: "edited by autotitle", "held back by guard: tests are red". A rewritten message carries `taint = plugin:<name>` (the existing `taint::PLUGIN` mark).
+7. **Caps.** A rewrite may not grow the text past 64 KB. `add_context` follows the existing chip limits (8 chips, 64 KB each). `continue` runs at most `hooks/max_continues` times per person's message (default 3, a global setting) and stops early when the thread hits its spend limit.
+8. **Trace.** `h7 debug --kind hook` shows each chain: points, plugins, verdicts, times (contract 8.5 tap).
 
 ### 8.4 Luau API
 
@@ -337,7 +373,8 @@ The plugin host runs a chain when the thread actor calls `plugins.run_hook(point
 local Hooks = h7.Hooks
 
 local handle = Hooks:On("tool.check", function(req: Hooks.ToolCheck): Hooks.CheckVerdict
-    if req.Kind == "shell" and string.find(req.Input.command or "", "git push", 1, true) then
+    local command = req.View and req.View.Command or ""
+    if req.Kind == "run" and string.find(command, "git push", 1, true) then
         return { Deny = "tests are red" }
     end
     return "pass"
@@ -345,7 +382,9 @@ end)
 ```
 
 - `Hooks:On(name, fn)` returns a handle (principle 6). One handler per point per plugin.
+- `req.Kind` is a `thread.ToolKind` value (`run`, `look`, `edit`, `create`, `web`, `agent`, `plan`, `mcp`, `other`). `req.View.Command` and `req.View.Paths` are the neutral input (5.2).
 - Verdicts are `"pass"`, `"ask"`, `{ Ask = reason }`, `{ Deny = reason }`, `{ Rewrite = text }`, `{ AddContext = chip }`, `{ Block = reason }` and `{ Continue = message }`, typed per point by the generated `.d.luau`.
+- **The "don't ask again" offer.** On `tool.check`, a `pass` or `ask` verdict may also shape the offer the approval card makes, as hooks can today (`OfferChoice { suppress, scopes }` in `gate.rs`): `{ Pass = true, Offer = "none" }` removes it, `{ Ask = reason, Offer = { "thread" } }` keeps only the scopes listed (`RuleScope` names). A hook can only remove the offer or remove scopes from it, never add one. In the schema this is `HookVerdictOut.offer = OfferChoice?`.
 - The handler runs as a task in the plugin's VM under its budget. It may call other services within the deadline.
 - `Hooks:Coverage(thread)` returns the current backend's coverage of each point (8.6).
 
@@ -358,7 +397,9 @@ priority = 0
 fail = "deny"
 ```
 
-`plugin check` refuses a `Hooks:On` without a declaration, a declaration without a handler, an unknown point, and a `fail` not in `fail_choices`.
+**One rule for the scope.** The manifest names a point by its schema key (`[hooks.tool_check]`); Luau names it by its dotted `name` (`"tool.check"`); `registry::HOOKS` maps one to the other. A `[hooks.<key>]` declaration is what grants the point's scope: the grant calculator (`catalog::uses`, contract 7.3) adds `hooks:<scope>` for each declared point, as it adds `exec:<program>` for each declared program, and consent follows the scope (`install` for all three). No other entry is needed, and a `hooks` entry in the plugin's service list is refused as a second way to say it.
+
+`plugin check` refuses a `Hooks:On` without a declaration, a declaration without a handler, an unknown point, a `fail` not in `fail_choices`, and a `hooks` service entry. The same `catalog::uses` runs at check and at start, so check and the host agree (contract C12).
 
 ### 8.5 Typed thread events for plugins
 
@@ -371,8 +412,8 @@ end)
 ```
 
 - The envelope is `threads.ThreadEvent { thread, seq, turn, kind, at_ms, backend, body }` (extension X4). `body` is the event's own schema type, decoded by the runtime through `DESCRIPTORS` and typed by a generated Luau union over the log kinds (contract B3 `KINDS`).
-- `turn` is set by the thread deriver: the `seq` of the open turn's `turn_started`, or unset outside a turn.
-- The host filters by kind and thread before it sends anything into a VM. A subscriber that falls behind by more than 1,000 events gets `h7/svc_busy` once and a gap marker, as `threads.toml` already defines for slow subscribers.
+- `turn` and `backend` are stamped by the plugin host when it delivers the event, not by a deriver. Derivers stay pure functions of one entry (`server/threads/src/derive.rs`). They write two props on the `Thread` node, each from one entry: `turn` (set by `turn_started` to its seq, cleared by `turn_ended`) and `backend` (set by `thread.created` and `backend_swapped`). The host reads both from the node as it delivers each entry. Outside a turn, `turn` is unset.
+- The host filters by kind and thread before it sends anything into a VM. A subscriber that falls behind by more than 1,000 events is closed with `h7/svc_busy` and may subscribe again, as `threads.toml` already defines for `appended`. The connection's error callback gets the code and the last seq it delivered, so the plugin can read what it missed with `threads.transcript`. There is no gap marker.
 - Reading event bodies needs the scope that `threads.transcript` needs today. No new trust.
 - `Threads.Appended` stays through 3.x, marked `deprecated` (16.5), and is removed at the next major.
 - After-the-fact observation (`tool.after` in the research) is this event stream (`tool_result`), not a hook point.
@@ -388,10 +429,12 @@ tool_check = "all"     # all | asked
 
 | Backend | `tool_check` | How |
 |---|---|---|
-| `claude` | `all` | the `PreToolUse` callback H7 already registers for every tool (`server/backends/claude/src/wire.rs`) answers from the chain: deny becomes a deny decision with the reason, ask routes into H7's approval card, pass answers "no change" as today |
-| `api` | `all` | H7 runs the tools itself |
+| `claude` | `all` | the `PreToolUse` callback H7 already registers for every tool (`server/backends/claude/src/wire.rs`) runs the chain once and answers from it: deny becomes a deny decision with the reason, ask makes Claude send `can_use_tool`, which H7 already routes into its approval gate (`server/backends/claude/src/parse.rs`), pass answers "no change" as today |
+| `api` | `all` | H7 runs the tools itself (`ApiTool`, `server/backends/api/src/engine.rs`) and gates each call |
 | `codex` | `asked` | only tool requests Codex sends for approval reach the gate |
 | `acp` | `asked` | only `session/request_permission` reaches the gate |
+
+**One decision per call.** A tool call can reach H7 more than once: Claude's `PreToolUse` and then its `can_use_tool` for the same call, or a plugin tool's MCP call after the backend already asked about it (14.1). The gate keeps one decision per `(thread, call)`, keyed by the backend's tool use id until the `tool_call` entry gives a seq. The chain runs once per call. A second request for the same call reuses the chain's verdict and goes straight to the approval card or the stored answer; it never runs `tool.check` again and never shows a second card. The cache entry ends when the call's `tool_result` is logged.
 
 - `catalog.Provider` gains `hook_coverage = list<HookCoverage>` (extension X13). `prompt.before_send` and `turn.on_stop` are `all` on every backend, because H7 runs them.
 - When a thread's mode or backend makes coverage of a held point less than `all`, the person sees one notice per thread (`h7/hook_coverage`, class `config`): "guard cannot see tools Codex runs without asking in this mode". A guard plugin can read `Hooks:Coverage` and report it in `health()`.
@@ -431,10 +474,15 @@ local answer = inv:Ask({
 
 ### 9.3 A replaceable picker
 
-- H7 defines a named interface `picker` 1.0 (13.2): `Show(ask, caller) -> Answer`.
+A picker provider only draws. It never answers. Answering a prompt is the window's alone: `prompt:answer` is a client tool and not grantable (contract 7.1), and the answer always goes through `gateway.answer_prompt` from the window.
+
+- H7 defines a named interface `picker` 1.0 (13.2). It is a mount contract, not an export: a provider declares `[provides] picker = "1.0"` and a mount named `picker`. `check` verifies the mount exists.
 - A plugin that provides it is offered in the setting `ui/picker` (default: the client's own picker). The person picks the winner.
-- When the provider faults or does not answer within 500 ms of the ask, the client draws its own picker and the fault is counted (class `author`).
-- Asks that need a human answer from a window the person trusts (consent, install, trust cards) never go to a provider. They are drawn natively.
+- **Client to provider.** The client opens the provider's `picker` mount for the ask and feeds it with `plugin.ui_event`, the path every mount already uses: `ask_shown { prompt, form, question, choices or source }`, `ask_query { text }` and `ask_highlight { id }`. Exports are plugin-to-plugin only, so the SDK never calls a plugin export.
+- **Provider to client.** The provider draws a UI tree. Each choice row carries its choice id. It has no call that answers.
+- **The answer.** The person moves and confirms in the window. The client sends the confirmed id (or ids, for `multi`) with `gateway.answer_prompt`, after checking each id is one of the ask's choices or came from the ask's `source`. The reply line shows the label from the ask itself, not from the provider's drawing.
+- **Forms.** A provider draws only `pick` and `multi`. `confirm` and `text` asks are always native, so no plugin draws another plugin's yes or no, destructive confirms included. Consent, install, trust card and `pack` asks are always native.
+- When the provider faults or does not draw within 500 ms of the ask, the client draws its own picker and the fault is counted (class `author`).
 
 ## 10. Keys, commands and settings metadata
 
@@ -463,18 +511,20 @@ doc = "A branch or commit"
 ### 10.2 Keys (extension X7)
 
 - One reserved key list, as data, in `actions.toml` `[reserved]`. It replaces `CORE_KEYS` and `INPUT_KEYS` in `server/plugins/host/src/manifest/keys.rs` and the TUI's derived list in `clients/tui/src/input/keymap.ts`. `plugin check` and `@h7/client` `keymap` both read the generated list.
-- A user layer in `config.toml`:
+- **The user layer keeps the documented format.** `docs/guide/config.md` (Keys) already documents `[keys]` in `config.toml`: `leader`, an action id mapped to one chord or a list of chords, `[]` to unbind, and a folder `.h7/config.toml` `[keys]` that may only unbind. That format is the user layer. v3 adds nothing to it except `[aliases]` for commands:
 
 ```toml
 [keys]
-"git.stage" = "ctrl+g s"
-"usage.open" = ""          # unbind
+leader = "ctrl+g"
+"git.status" = ["ctrl+b", "<leader>g s"]
+"agents.plan" = []                  # unbind
 
 [aliases]
 "r" = "review"
 ```
 
-- `server/config/src/partial.rs` learns `[keys]` and `[aliases]`. The catalog applies them with `source = "user"`. A user chord that hits a reserved key is refused with `h7/key_reserved` (class `config`).
+- **What 0.6 honours today.** Nothing: the page describes the 0.5 behaviour. `server/config/src/partial.rs` knows only `[limits]` and `[isolation]`, and the TUI builds its keymap from the action registry and plugin bindings with no user layer. v3 brings the documented format back, and the guide says so until it lands.
+- `server/config/src/partial.rs` learns `[keys]` and `[aliases]`, and the folder layer reads `[keys]` from `.h7/config.toml` with the documented unbind-only rule. The catalog applies them with `source = "user"` or `source = "folder"`. `@h7/client` `keymap(actions, userBindings)` (contract A8, in `sdk/ts/src/client/intents.ts`) merges them. A user chord that hits a reserved key is refused with `h7/key_reserved` (class `config`). The reserved list in the guide is generated from `[reserved]`.
 - Which-key and help in every client come from catalog `actions` with their `doc`, `mode` and `source`.
 - Not planned: `when` expressions on keys.
 
@@ -514,10 +564,11 @@ thread = true
 
 ### 11.3 Repo trust (rule R6)
 
-A repo's `.h7/config.toml` is untrusted input that came with a clone.
+A repo's `.h7/config.toml` is untrusted input that came with a clone. The file already exists as a folder file: `docs/guide/config.md` documents `[git] coauthor` and unbind-only `[keys]` in it, applied with no acceptance.
 
-- The first time a thread opens in a folder whose file sets plugin settings, H7 shows one consent view (the `pack` view, 17.7) listing each value and its plugin. Until the person accepts, the folder layer is ignored.
-- Acceptance is stored by file hash in `<home>/trusted-folders.toml`. A changed file asks again, showing only what changed.
+- **Which tables are gated.** Only the tables v3 adds: `[settings]` and the pack tables (17.7, the approval rules and the reference to `.h7/plugins.lock`). The existing keys keep their current rules: `[git] coauthor` and unbind-only `[keys]` apply with no acceptance, as documented, because each can only turn something off.
+- The first time a thread opens in a folder whose file sets gated tables, H7 shows one consent view (the `pack` view, 17.7) listing each value and its plugin. Until the person accepts, the gated tables are ignored.
+- Acceptance is stored in `<home>/trusted-folders.toml` by a hash of the gated tables only, in a canonical form (keys sorted, comments and whitespace dropped), plus the hash of `.h7/plugins.lock`. An edit to `[git]`, `[keys]` or a comment does not ask again. A change to a gated table asks again, showing only what changed.
 - Refused keys (`loosens`, `secret`, `hosts`, unknown ids) are shown greyed with the reason and never applied.
 
 ## 12. Lazy loading by trigger
@@ -552,7 +603,7 @@ picker = "1.0"
 context = "^1.0"
 ```
 
-  H7 defines the interfaces it calls (`picker`, `context`) in `server/plugins/interfaces/<name>/<major>.d.luau`. `check` verifies a provider's export matches the interface type. When two plugins provide the same interface, the setting `interfaces/<name>` picks the winner (default: the first installed, then by name), and the other is listed in `conflicts`.
+  H7 defines the interfaces it calls (`picker`, `context`) in `server/plugins/interfaces/<name>/<major>.d.luau`. An interface is either an export interface (`context`: `check` verifies the provider's export matches the interface type) or a mount interface (`picker`: `check` verifies the provider declares the mount, 9.3). When two plugins provide the same interface, the setting `interfaces/<name>` picks the winner (default: the first installed, then by name), and the other is listed in `conflicts`.
 
 ## 14. Agent plugin types
 
@@ -563,13 +614,17 @@ The manifest `[tools.<name>]`, the tools service and the approval rules for H7 t
 1. **Unpark.** `tools.invoke` and `tools.register` become `status = "served"` (extension X11). The check warning of contract 7.6 goes away for `[tools]`. `PARKED_REFUSES_FROM` stays for any other parked call.
 2. **Register at start.** The host registers a plugin's `[tools]` with `svc/tools` when the plugin starts (or, for a lazy plugin, when the catalog lists it before load) and removes them when it stops.
 3. **Runner.** `PluginToolRunner` (`server/plugins/host/src/tools.rs`, new) posts the call to the plugin actor, which runs the Luau handler as a task with the tool's timeout. The result is cut at 256 KiB as today.
-4. **One MCP endpoint per thread.** `server/h7-server/src/mcp/` (new) serves the tools of every plugin running for that thread as an MCP server on a local socket, through a small stdio shim (`h7-server mcp-shim <socket>`) that no window ever sees. Each backend that takes MCP gets it: Claude with `--mcp-config`, Codex with its `mcp_servers` config at session start, ACP in `session/new` `mcpServers`. `backend.toml` declares `mcp = true | false`; `catalog.Provider.mcp` publishes it. A thread on a backend without MCP shows its plugin tools as "not available on this agent".
+4. **How each backend gets the tools.** `backend.toml` declares `[tools] plugin_tools = "mcp" | "native" | "none"`; `catalog.Provider.plugin_tools` publishes it (extension X13).
+   - `native`: the `api` backend runs tools itself through `ApiTool` (`server/backends/api/src/engine.rs`) and takes no MCP. It gets the thread's `svc/tools` entries as `ApiTool`s directly. It is the first adapter, because it needs no transport.
+   - `mcp`: one MCP endpoint per thread, `server/h7-server/src/mcp/` (new), serves the tools of every plugin running for that thread. The transport is streamable HTTP on `127.0.0.1`, on a port the server picks, with a per-session bearer token in the MCP config H7 hands the CLI. There is no shim process, so nothing can open a console window. Claude gets it with `--mcp-config`, Codex with its `mcp_servers` config at session start, ACP in `session/new` `mcpServers` when the agent declares HTTP MCP support.
+   - A CLI that takes only stdio MCP gets `h7-mcp-shim`, a separate small binary built for the Windows GUI subsystem (`windows_subsystem = "windows"`). The agent CLI spawns it, not H7, so H7 cannot pass `CREATE_NO_WINDOW`; a GUI-subsystem binary never gets a console whoever spawns it. CI reads the PE header of the release binary and checks the subsystem. `backend.toml` `[tools] transport = "http" | "stdio"` says which a backend needs.
+   - `none`: a thread on such a backend shows its plugin tools as "not available on this agent".
 5. **Neutral names.** A tool is `<plugin>.<tool>` in H7. Each backend adapter maps it to that CLI's form (`mcp__h7__<plugin>_<tool>` for Claude), and `ToolView` maps it back, so the transcript, the approval card and the hook inputs show the H7 name on every backend.
-6. **Approval.** A plugin tool call goes through the gate like any tool, `tool.check` included. "Always allow this tool" is stored as an approval rule with the H7 name, so it survives a backend switch.
+6. **Approval, once.** A plugin tool call goes through the gate like any tool, `tool.check` included, and is decided once per call (8.6). On a backend whose `tool_check` coverage is `all` (Claude, `api`), the backend's own request already reached the gate, so the MCP endpoint does not gate `mcp__h7__*` calls again. On a backend whose coverage is `asked` (Codex, ACP), the CLI may run an MCP tool without asking, so the endpoint gates the call itself; if the CLI did ask first, the cached decision for that call is reused. "Always allow this tool" is stored as an approval rule with the H7 name, so it survives a backend switch.
 7. **Model wording.** Tool errors reach the model worded by class (7.3).
 8. **Manifest additions:** `model_doc` (what the model reads, separate from the person's `description`) and `confirm` (a short text for the approval card, with `{field}` holes from the input).
 9. **Lazy.** `tool:<name>` triggers and derived tool triggers fire on the first call (12).
-10. **Backend switch.** The new backend session gets the same endpoint. Tool names and approval rules do not change.
+10. **Backend switch.** The new backend session gets the same endpoint, or the same native tools for `api`. Tool names and approval rules do not change.
 
 ### 14.2 Context providers
 
@@ -588,6 +643,24 @@ An approval policy is a `tool.check` handler. There is no separate type.
 - The default `approvals` plugin keeps its lists as rules and gains a handler for logic the lists cannot express (deny `git push` while the last test run failed).
 - `Approvals:Narrow` from 0.5 is not brought back. `Hooks:On("tool.check", ...)` replaces it.
 
+**Rules match neutral keys.** Today a rule globs the raw tool name (`narrow.rs`: `Bash`, `mcp__h7__*`), and the `approvals` plugin's lists use the same form (`Bash(rm -rf *)`, `Write(**/.env)`). After a swap from Claude to Codex those rules stop matching. v3 keys rules on `ToolKind` and the neutral `ToolView` fields (5.2):
+
+| Rule | Matches |
+|---|---|
+| `run(git push*)` | a `run` tool whose `ToolView.command` matches the glob |
+| `edit(**/.env)`, `create(**/.env)` | an `edit` or `create` tool with a path in `ToolView.paths` that matches |
+| `look(**/secrets/**)` | a `look` tool with a matching path |
+| `web`, `agent`, `plan`, `mcp`, `other` | every tool of that kind |
+| `github.create_issue`, `github.*` | an H7 plugin tool by its H7 name (14.1) |
+
+Migration of name-keyed rules, done when the rules are read (config, kept rules and plugin lists), never by rewriting the person's file:
+
+- `Bash(x)` and `PowerShell(x)` read as `run(x)`. `Write(x)`, `Edit(x)` and `MultiEdit(x)` read as `edit(x)` plus `create(x)`. `Read(x)` reads as `look(x)`. `mcp__h7__<plugin>_<tool>` reads as `<plugin>.<tool>`. The mapping is one table in `narrow.rs`.
+- Any other raw name keeps matching that name only, and raises `h7/rule_backend_bound` (class `config`) once: "this rule only matches on <backend>; write it as a kind rule".
+- New kept rules ("don't ask again") are stored in the kind form. The `approvals` plugin docs and help text teach the kind form.
+
+**Team pack rules are rules.** A team pack's approval policy (17.7) is declarative deny and ask rules. They load as folder `ApprovalRules` and run with the other rules, before the plugin chain. They are not a plugin and have no tier.
+
 ### 14.4 Backends as data (rule R7)
 
 A plugin may ship backend data, never backend code:
@@ -602,7 +675,7 @@ Rule R3 for imported MCP servers uses the same label and consent pattern under a
 
 ## 15. H7's own features as plugins
 
-The contract already makes `/model`, `/mode`, `/effort` and `/backend` server built-ins backed by the catalog, returns `/rename`, `/pin` and `/fork` to the `chats` and `fork` plugins, and keeps the threads list and plan as client actions (contract 5.7, 6.5). v3 does not move those again. It moves the rest:
+The contract already makes `/model`, `/mode`, `/effort` and `/backend` server built-ins backed by the catalog, returns `/rename`, `/pin` and `/fork` to the `chats` and `fork` plugins, and keeps the threads list and plan as client actions (contract 5.7, 6.5). The models list belongs to `/model`: it is catalog data (contract 6.2), not a plugin. v3 does not move those again. It moves the rest:
 
 | Feature | Today | v3 |
 |---|---|---|
@@ -621,25 +694,26 @@ Rules that hold this line:
 
 ### 16.1 Dev loop (starts now)
 
-- **Dev folders.** `config.toml` gains `[plugins] dev = ["~/code/my-plugin"]`. `h7 plugin dev <dir>` adds a folder for the life of the server without editing config.
+- **Dev folders.** `config.toml` gains `[plugins] dev = ["~/code/my-plugin"]`. The host already has a `dev: Vec<PathBuf>` field that nothing fills (`server/h7-server/src/systems/plugins.rs`, marked "owner question 12"); this fills it, and answers that question. This half needs no schema change and starts now.
+- **`h7 plugin dev <dir>`** adds a folder for the life of the server without editing config. It needs two new calls in `plugins.toml`: `plugins.dev_add(dir)` and `plugins.dev_remove(dir)`, under a scope `plugins:dev`, `grantable = false`, held only by the CLI's pairing. Log lines stream through the existing `plugins.log` call. Because new calls need scopes in the contract's model, this half waits for contract C2.
 - **Watch and reload.** The server watches each dev folder and calls the existing `plugins.reload` on change, debounced by 200 ms. `h7 plugin dev` stays attached and prints, per reload: check results, load cause, the plugin log, faults and refusals.
 - **Nothing left behind.** A stop releases every handle the plugin holds: commands, keys, hooks, subscriptions, mounts, prompts, timers, tools, exports and catalog rows. A test loads, registers one of each, reloads, and checks the host holds none of the old ones.
 - **Storage survives reload.** VM state does not. This is the documented contract.
-- **Fork.** `h7 plugin fork <name> [dir]` copies the installed build into a dev folder, records the upstream (`.h7-fork.toml`: name, version, repository) and stops the installed copy while the fork is active. Forks run as dev origin: no secrets (as today), trust `dev`, grants asked again.
+- **Fork.** `h7 plugin fork <name> [dir]` copies the installed build into a dev folder (added with `plugins.dev_add`), records the upstream (`.h7-fork.toml`: name, version, repository) and stops the installed copy while the fork is active. Forks run as dev origin: no secrets (as today), trust `dev`, grants asked again.
 
 ### 16.2 Shipped Luau types
 
-- The contract commits one `.d.luau` per service (contract C3). v3 adds per-plugin types: `h7 plugin types <dir>` writes `types/plugin.d.luau` with the plugin's settings, stores, dependency exports, hook verdicts and `Errors`.
+- The contract commits one `.d.luau` per service (contract C3). v3 adds per-plugin types: `h7 plugin types <dir>` writes `types/plugin.d.luau` with the plugin's settings, stores, dependency exports, hook verdicts and the union of its declared error codes (the `code` argument of `h7:Error`).
 - The scaffold writes `.luaurc` and a luau-lsp settings file that point at the shipped types.
 - Release archives include the types under `share/h7/types/`, so authors outside this repo get them.
 - `plugin check` runs the type stage (contract C7) with the per-plugin file.
 
 ### 16.3 `health()`
 
-- A plugin may export `health` from `src/health.luau`, returning a list of `{ Level = "ok" | "info" | "warn" | "error", Text = string, Next = string? }`.
-- The host runs it after load, on `/plugin`, on `h7 plugin health` and every 10 minutes while the plugin runs, with a 1 s deadline. A timeout is an `error` item.
-- The `Plugin` node gains `health = list<HealthItem>` and `health_ms = time?`. `/plugin` shows it next to the refusal counts (contract 8.1).
-- Red health after an update triggers the automatic rollback (17.1).
+- A plugin may export `health` from `src/health.luau`, returning a list of `{ Level = "ok" | "info" | "warn" | "error", Text = string, Next = string?, Code = string? }`. `Code` is one of the plugin's declared codes (7.4) or an `h7/` code it received, and gives the item its class. Most `error` items will be the world, not the plugin (offline, a missing login), so they carry a `config` or `environment` code.
+- The host runs it after load, on `/plugin`, on `h7 plugin health` and every 10 minutes while the plugin runs, with a 1 s deadline. A timeout is an `error` item of class `author`.
+- The `Plugin` node gains `health = list<HealthItem>` (with `code?` and `class?`) and `health_ms = time?`. `/plugin` shows it next to the refusal counts (contract 8.1).
+- Only some red health after an update triggers the automatic rollback (17.1): the health timeout, or an `error` item whose class is `author` or `h7`. An `error` item with another class, or with no code, never rolls back.
 
 ### 16.4 Docs from the schema
 
@@ -673,9 +747,10 @@ Every new extension point lands with its harness driver in the same task (princi
 
 ### 17.1 Pin, rollback, automatic rollback
 
-- `plugins.pin(name, version?)` and `plugins.unpin(name)` write the existing `pinned` field in `lock.json`. `/plugin` and `h7 plugin pin` use them.
+- `plugins.pin(name, version?)` and `plugins.unpin(name)` write the pin into `lock.json`. `/plugin` and `h7 plugin pin` use them.
+- **Lock format 3.** Today `pinned` is a bool, and it is one of `OF_THE_FILES`, so replacing a plugin's files clears it (`server/plugins/host/src/packages/lockfile.rs`). A rollback replaces files, so it would erase the pin. Lock version 3 makes `pinned = "<version>"` (the version held) and moves it out of `OF_THE_FILES`, so it survives a file replace. A version 2 lock upgrades `pinned = true` to the version installed at upgrade time. `update` skips a pinned entry, as today.
 - Builds are kept by hash in `<home>/plugins/.builds/<name>/<sha256>/`, the last three per plugin. `plugins.rollback(name)` moves to the previous kept build. The resolver goes to an older version only through rollback or an explicit `install name@version`.
-- If a new version fails to load, or its `health()` reports `error` within 10 minutes of the update, the host rolls back once and raises `h7/plugin_rolled_back` (class `author`) with the reason. A second failure of the same version pins the old one until the person unpins.
+- If a new version fails to load, or its `health()` times out or reports an `author` or `h7` class `error` (16.3) within 10 minutes of the update, the host rolls back once and raises `h7/plugin_rolled_back` (class `author`) with the reason. A second failure of the same version pins the old version (`pinned = "<old>"`) until the person unpins.
 
 ### 17.2 Permission diff on update (extension X10)
 
@@ -710,7 +785,8 @@ Every badge is computed by a check. None comes from a form the author fills in.
 ### 17.4 Signed revocation feed
 
 - The registry publishes `revoked.json` next to `marketplace.json` on the `plugin-index` branch, signed with the same keys the index uses (`server/plugins/host/src/packages/keys.toml`).
-- Entry: `{ name, versions (a semver range), floor (the first safe version, optional), reason, action = "disable" | "warn", since }`.
+- The feed carries `seq` (a number that only grows, one per published feed) and `expires` (a time, 7 days after publishing). Entry: `{ name, versions (a semver range), floor (the first safe version, optional), reason, action = "disable" | "warn", since }`.
+- **Freshness.** The server keeps the last accepted feed and its `seq`. A validly signed feed with a lower `seq` is refused, so an attacker or a stale mirror cannot serve an older feed to hide a new revocation. The publish job republishes the feed at least every 3 days, so a current feed never expires. A feed past `expires` stays in force, and `h7 plugin health` and `/plugin` report it as stale.
 - The server checks the feed at start and every 6 hours. A disabled plugin is stopped, marked `broken` with the reason, and raises `h7/plugin_revoked` (class `policy`) once. It is never deleted. If a `floor` exists, the notice offers that update. `warn` entries show on the trust card and in `/plugin` only.
 - A dev-origin plugin is never stopped by the feed; it is warned.
 - A feed that fails its signature is ignored, and `h7 plugin health` says so.
@@ -733,7 +809,7 @@ All five pass the approval gate like any tool. File writes into the dev folder u
 
 **The install request.** The server, never the agent, draws an `ask` to the person's window with the trust card (17.3), the full source (a `View` of the plugin's files), the scopes with one switch each, and the dry-run trace. Rules:
 
-- Sensitive scopes, hook scopes `rewrite` and `continue`, `exec`, `net` hosts and anything outside the sandbox start switched off. The person turns each on by hand.
+- Sensitive scopes (all three hook scopes among them), `exec`, `net` hosts and anything outside the sandbox start switched off. The person turns each on by hand.
 - Only a window answers. No agent tool answers prompts (contract: `prompt:answer` is a client tool, not grantable).
 - The answer is recorded in the thread as a notice entry: "you installed agent-written plugin X with scopes Y".
 
@@ -741,17 +817,19 @@ All five pass the approval gate like any tool. File writes into the dev folder u
 
 - `Plugin.trust` is `agent` (extension X9). The card and `/plugin` show "agent-written" for as long as it is installed.
 - It runs as dev origin: no secrets.
-- When the agent edits it, the server reloads it only if the new grant is not larger. A larger grant needs a new install request with the diff.
-- The person ends probation with "keep" in `/plugin`, after which edits by the agent need an install request every time.
+- **Every agent edit is a new request.** When the agent changes any file of an agent-written plugin, the server does not reload it. The running build stays as it was. The change goes live only through a new install request that shows the code diff against the running build, the `GrantDiff` (17.2), and a new dry-run trace. The person approves or refuses it in a window, as for the first install. This holds whether or not the grant grows, because a granted `rewrite` or `continue` hook can turn hostile with no new scope (open risk 4).
+- **"Keep" ends probation, not approval.** The person ends probation with "keep" in `/plugin`. After that, an agent edit still needs an install request with the code diff and the person's approval; only the dry-run trace becomes optional (the request offers "run dry run" instead of running it first). Nothing ever lets an agent edit go live without the person.
+- Edits the person makes by hand in their editor reload as for any dev plugin. The server tells the two apart by who wrote the file: agent file tools in a thread mark the plugin "edited by the agent", and the mark clears only when a request is answered.
 - Publishing to the registry is a separate human step (`h7 plugin publish`), and the registry shows the agent-written label.
 
 ### 17.6 Author dashboard (rule R5)
 
 - **Opt-in.** A setting `telemetry/plugin_reports`, off by default, asked once by the `telemetry` plugin's existing consent flow, separate from the token count.
+- **Which plugins.** Only plugins installed from the registry and listed in its signed index. Dev, fork and agent-written plugins, and anything installed from a path or a private source, are never reported. The client never builds a report for them, and the collector refuses a name the index does not list.
 - **What is sent**, per plugin and day: counts of error codes of class `author` and `h7`; stack frames as plugin-relative `file:line` and function names only; Warden refusal counts by tool; `health()` error rate; hook fault and timeout counts by point; H7 version, OS, plugin version. Never message text, prompts, file contents, paths outside the plugin, setting values or thread ids.
 - **Redaction** runs before anything is queued, with the same redactor as the plugin log (contract 8.2), and then drops every free-text field.
-- **Collector.** `site/api/plugin-reports.mjs`, a Vercel function next to `site/api/tokens.mjs`, on the same Upstash store. It accepts one batch per install per day, keeps daily aggregates per plugin and version for 90 days, and stores no install id, IP or user agent.
-- **Dashboard.** A public page per plugin under `h7.adam.lol/plugins/<name>/health` with the aggregates. Stack frames name only public plugin code, so no login is needed.
+- **Collector.** `site/api/plugin-reports.mjs`, a Vercel function next to `site/api/tokens.mjs`, on the same Upstash store. It accepts one batch per install per day and keeps daily aggregates per plugin and version for 90 days. To refuse a second batch from one install on one day it keeps a hash of the install id for 24 hours, in a key that expires, and never in the aggregates. This is the pattern `/api/tokens` already uses (`site/api/_lib/tokens.mjs` keeps a hash of each install id for its rate window and "never stores an install id"). It stores no install id, IP or user agent. Whether a 24 hour hash is acceptable is an open question for the owner.
+- **Dashboard.** A public page per plugin under `h7.adam.lol/plugins/<name>/health` with the aggregates. Because only registry-listed plugins are reported, stack frames name only public plugin code, so no login is needed.
 - **No plugin analytics.** Registry policy refuses `net` hosts on a list of analytics services, and the scan flags calls that send install ids.
 
 ### 17.7 Team packs (rule R6)
@@ -763,8 +841,8 @@ A repo can propose a pack:
 
 When a thread opens in a folder with a pack the person has not accepted, H7 sends one `open { kind = pack }` intent to the caller. The view shows each plugin with its trust card, each setting, each rule, and what is already installed. The person accepts all, some or none. H7 never installs anything without that answer.
 
-- Accepted packs are recorded by file hash in `<home>/trusted-folders.toml`. A changed file shows only the change.
-- A pack's approval policy runs in the `policy` tier (8.3) and can only narrow.
+- Accepted packs are recorded in `<home>/trusted-folders.toml` by the hash of the gated tables and of `.h7/plugins.lock` (11.3). A changed pack shows only the change.
+- A pack's approval policy loads as folder `ApprovalRules` (14.3), deny and ask only, and runs with the other rules before the plugin chain. It can only narrow. An allow rule in a pack is refused.
 - Pack plugins install through the normal install path with the normal consent.
 - Not planned: org-wide required and blocked lists.
 
@@ -794,7 +872,7 @@ If the owner approves it later, `h7 plugin import <path or url>` would wrap a fo
 
 ### 18.2 Away mode (undecided)
 
-Durable triggers and staged effects would need: a `[triggers]` manifest table (reserved, 18.3), `CallerKind.schedule` (exists in the contract), `if_away` on `Ask` (field number reserved, 9.1) and a stricter approval policy tier while no window is active. v3 adds nothing else.
+Durable triggers and staged effects would need: a `[triggers]` manifest table (reserved, 18.3), `CallerKind.schedule` (exists in the contract), `if_away` on `Ask` (field number reserved, 9.1) and stricter approval rules while no window is active. v3 adds nothing else.
 
 ### 18.3 Reserved manifest keys
 
@@ -809,6 +887,10 @@ Row renderers as data, thread-attached plugin state, an orchestration API, cost 
 - Every v3 change to an existing service is an additive minor bump. Unchanged clients, the desktop included, still attach (contract 5.2).
 - Plugins written for 3.0 keep working on every 3.x. A plugin that uses a 3.x feature sets `[h7] min` to the release that has it; `check` enforces it from `since` (16.5).
 - `Threads.Appended` and `Approvals:Narrow` (already gone) are the only behaviours v3 deprecates. `Appended` stays through 3.x.
+- The plugin error API does not change shape: `[errors.<code>]` keeps `level`, `message` and `help`, `h7:Error` keeps its signature, and the `H7Error` table only gains optional `class` and `retry` (7.3, 7.4).
+- Name-keyed approval rules keep working: they are read as kind rules where a mapping exists, and keep matching their name otherwise (14.3).
+- `hooks:check` is install-consented (8.1). No 3.0 plugin holds it, so nothing already installed asks again.
+- The lock moves to format 3 (17.1). The reader upgrades a format 2 lock in place. An older H7 keeps keys it does not know (`lockfile.rs`), but reads a string `pinned` as not pinned, so going back to an older H7 loses pins in effect; the release notes say so.
 - Folder settings are ignored until the person accepts the folder (11.3), so no repo changes a plugin's behaviour on upgrade.
 - Hook points add work on the hot path only when a plugin holds a hook scope. With none, the thread actor skips the call.
 
@@ -816,12 +898,14 @@ Row renderers as data, thread-attached plugin state, an orchestration API, cost 
 
 Follow `docs/contributing/testing.md`. The gate is GitHub `ci` on Linux and Windows. No devbox, no local cargo builds.
 
-- **Generator rules:** an `allow` verdict is refused; a `strictest` point with `rewrite` is refused; `fail` outside `fail_choices`; an error without `class` or `retry` (after V0.2); a hook input with a backend message type. Goldens for the generated hook types, docs and `ERRORS` with classes.
-- **Hook chain** (`server/threads`): ordering by tier, priority and name; one deadline for the chain; each fault kind maps to the point's `fail`; strictest stops at the first deny; sequence passes rewrites along; first stops at the first continue; caps on rewrite size and continue rounds; the `hooked` record; a thread with no hook holders makes no host call.
-- **One guard:** the same `tool.check` plugin, run against recorded Claude, Codex and ACP fixtures in the backends' fake runtimes, denies the same tool call on each, and a mid-thread swap keeps it denying.
-- **Tools:** a fake backend session calls a plugin tool through the MCP endpoint; the call passes the gate; an error comes back worded by class; a swap keeps the tool and its "always allow" rule.
-- **Settings:** each layer order; a folder file with a `loosens` key; a changed folder file re-asks; bad values fall through and notify.
-- **Ecosystem:** grant diff tables; auto-rollback on load failure and on red health; the revocation feed with a bad signature, a disable entry and a floor; the agent install request with every risky switch off by default; a pack never installs without an answer.
+- **Generator rules:** an `allow` verdict is refused; a `strictest` point with `rewrite` is refused; a `strictest` point with `pass` in `fail` or `fail_choices` is refused; `fail` outside `fail_choices`; an error without `class` or `retry` (after V0.2e); a hook input with a backend message type. Goldens for the generated hook types, docs and `ERRORS` with classes.
+- **Error routing:** the TS lint fails on an undeclared `h7/` literal and on a prefix match; `ServiceError` carries class and retry for an `h7/` code and a plugin code; `classOf` falls back to `ERRORS`, then to `Plugin.errors`; a 3.0 plugin's `pcall` result keeps its fields and string form.
+- **Hook chain** (`server/threads`): ordering by tier, priority and name; a lost `check` holder counts as its `fail` until the person acts; a hook's offer choice suppresses or narrows the "don't ask again" offer; one deadline for the chain; each fault kind maps to the point's `fail`; strictest stops at the first deny; sequence passes rewrites along; first stops at the first continue; caps on rewrite size and continue rounds; the `hooked` record; a thread with no hook holders makes no host call.
+- **One guard:** the same `tool.check` plugin, run against recorded Claude, Codex and ACP fixtures in the backends' fake runtimes, denies the same tool call on each, and a mid-thread swap keeps it denying. On Claude, a `PreToolUse` ask followed by `can_use_tool` for the same call runs the chain once and shows one card.
+- **Rules:** `Bash(rm -rf *)` and `run(rm -rf *)` deny the same call on Claude and Codex fixtures; an unmappable name raises `h7/rule_backend_bound` once.
+- **Tools:** a fake backend session calls a plugin tool through the MCP endpoint; the call passes the gate once; the `api` engine calls the same tool natively; an error comes back worded by class; a swap keeps the tool and its "always allow" rule; the stdio shim's PE header says GUI subsystem.
+- **Settings:** each layer order; a folder file with a `loosens` key; a change to a gated table re-asks; an edit to `[git]` or a comment does not; bad values fall through and notify.
+- **Ecosystem:** grant diff tables; auto-rollback on load failure and on `author` class red health, none on `environment` class red health; a pin survives a rollback; the revocation feed with a bad signature, a lower `seq`, an expired feed, a disable entry and a floor; the agent install request with every risky switch off by default; an agent edit with no grant change does not reload without a new request, before and after "keep"; a pack never installs without an answer; the collector refuses a plugin the index does not list.
 - **Harness:** every driver in 16.6 has self-tests; every default plugin's spec runs with production gates (contract C10).
 - **Registry:** tests in `devtools/registry` for tiers, scans, the revocation signer and the trust card JSON.
 
@@ -829,29 +913,31 @@ Follow `docs/contributing/testing.md`. The gate is GitHub `ci` on Linux and Wind
 
 ```
 Layer 0: foundation, inside the contract parts
-   error classes (with contract D4), hook and level keys in the generator (after C3),
+   error classes (with contract D4), client routing (after D10), hook and level keys in the generator (after C3),
    event envelope (after B3), reserved keys (after C8), two-plugin harness (after C10)
 Layer 1: API v3 core
    hooks -> tool.check -> coverage | on_stop | before_send
    typed events | ask 1.1 -> paged sources -> picker provider | command args | keys
    folder settings -> thread settings | lazy triggers | interfaces, live values
 Layer 2: agent plugin types
-   tools -> MCP endpoint -> backend adapters -> tool triggers | context | approvals policy | backends as data
+   tools -> api native | MCP endpoint -> backend adapters -> tool triggers | context | kind rules -> approvals policy | backends as data
 Layer 3: author tooling
-   dev loop and fork (now) | types | health | docs | scaffold | levels | dry run
+   dev folders (now) -> h7 plugin dev -> fork | types | health | docs | scaffold | levels | dry run
 Layer 4: ecosystem
    registry side (now) | pin -> rollback | grant diff -> trust card -> agent-written | revocation | packs | dashboard
 ```
 
-The plan gives each task, its dependencies and what runs in parallel. Tasks marked "starts now" need no contract part: the dev loop (16.1) and the registry side (17.8, the revocation feed's registry half). Every other task waits for its contract part (5.1).
+The plan gives each task, its dependencies and what runs in parallel. Tasks marked "starts now" need no contract part: reload cleanup and dev folders from config (16.1), the registry side (17.8, the revocation feed's registry half) and the collector (17.6). Every other task waits for its contract part (5.1).
 
 ## 22. Open risks
 
 1. **Hook latency.** `tool.check` and `prompt.before_send` sit in front of every tool call and message. One chain deadline, skip when nobody holds the scope, and visible timings in `h7 debug`. If p95 chain time passes 50 ms on the benchmark threads, the point's deadline is reviewed.
 2. **Coverage gaps.** Codex and ACP only show H7 the tools they ask about. A guard cannot see the rest. The coverage notice says so; it cannot fix it.
 3. **Review throughput.** Agent-written plugins will flood the registry first. Automated scans and tiers from day one; human review only for featured or flagged plugins.
-4. **Prompt injection into agent-written plugins.** A hostile page can steer the agent to write a hostile plugin. Mitigations: the server draws the request, risky switches start off, dry-run trace shown, probation grants cannot grow without a new request.
+4. **Prompt injection into agent-written plugins.** A hostile page can steer the agent to write a hostile plugin, or to rewrite a trusted one. Mitigations: the server draws the request, risky switches start off, a dry-run trace is shown, and every agent edit needs a new request with the code diff and the person's approval, before and after "keep" (17.5).
 5. **Client parity.** Pickers, previews, `pack` views and hook rows need TUI and desktop work. Text fallbacks always work; the SDK owns the logic; the desktop follows on Bressie10's schedule.
 6. **Fake drift.** Drivers and dry run read generated types. A CI test fails if a schema hook point has no driver.
-7. **Collector privacy.** Even counts can identify a person with a rare plugin. Daily aggregates only, no install id, opt-in.
-8. **Folder trust fatigue.** Every new clone asks once. Packs show only changes after the first answer.
+7. **Collector privacy.** Even counts can identify a person with a rare plugin. Daily aggregates only, registry-listed plugins only, opt-in, and no install id kept past a 24 hour rate-limit hash (17.6).
+8. **Folder trust fatigue.** Every new clone that sets gated tables asks once. Packs show only changes after the first answer, and edits outside the gated tables never ask (11.3).
+9. **Local MCP port.** The HTTP MCP endpoint listens on `127.0.0.1`. Any local process could try it, so each session gets its own bearer token, the endpoint serves only that thread's tools, and every call still passes the gate.
+10. **Rule migration.** Reading `Bash(...)` as `run(...)` widens a rule to every shell on every backend. That is the intent of a rule written for one CLI, and it is what lets a rule survive a swap. `/approvals` shows each migrated rule in its kind form, so the person sees what it now matches.
