@@ -13,8 +13,10 @@ It writes:
   words, its screenshots, its README, and its versions with their notes;
 - `<name>/assets/*`: the screenshots, copied from `plugins/<name>/assets/`.
 
-A removed plugin is not listed. All registry and README text is
-HTML-escaped (the README goes through the docs' Markdown subset).
+A removed plugin is not listed. One whose registry entry sets `h7` (such
+as `"<0.6.0"`, a plugin built on H7 0.5's services) is marked "for H7 0.5".
+All registry and README text is HTML-escaped (the README goes through the
+docs' Markdown subset).
 """
 
 import html
@@ -176,11 +178,30 @@ def tier(plugin: dict) -> str:
     return plugin.get("tier") if plugin.get("tier") in TIERS else "community"
 
 
+def built_for(h7: str) -> str:
+    """The H7 a registry `h7` range is for: "H7 0.5" for `<0.6.0`, else
+    "H7 <range>" (packaging/h7pkg/core.py built_for)."""
+    req = h7.strip()
+    m = re.fullmatch(r"<\s*(\d+)\.(\d+)\.0", req)
+    if m and int(m.group(2)) > 0:
+        return f"H7 {m.group(1)}.{int(m.group(2)) - 1}"
+    return f"H7 {req}"
+
+
+def old_h7(plugin: dict) -> Optional[str]:
+    """The registry's `h7` range, when it sets one."""
+    h7 = plugin.get("h7")
+    return h7 if isinstance(h7, str) and h7.strip() else None
+
+
 def badge(plugin: dict) -> str:
     t = tier(plugin)
     out = f'<span class="badge {esc(t)}" title="{esc(TIERS[t][1])}">{esc(TIERS[t][0])}</span>'
     if plugin.get("default"):
         out += ' <span class="tag">default</span>'
+    h7 = old_h7(plugin)
+    if h7:
+        out += f' <span class="tag old" title="Runs on H7 {esc(h7)} only">for {esc(built_for(h7))}</span>'
     return out
 
 
@@ -298,6 +319,13 @@ def readme_html(name: str, text: str, shots: List[str]) -> str:
 
 
 def install_html(name: str, plugin: dict) -> str:
+    h7 = old_h7(plugin)
+    if h7:
+        return (
+            f"<p><b>For {esc(built_for(h7))}.</b> Built on that H7's services, it does not start on"
+            f" other H7s, and they do not install it. On {esc(built_for(h7))}:</p>"
+            f"<pre><code>h7 plugin install {esc(name)}</code></pre>"
+        )
     if plugin.get("default"):
         return (
             "<p>Installed with H7. To bring it back after removing it:</p>"
