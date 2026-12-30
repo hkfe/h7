@@ -19,7 +19,7 @@ export default {
     s.set(`${THREAD}/selection/current`, "Selection", "provider", "claude")
     s.set(`${THREAD}/selection/current`, "Selection", "model", "opus")
     await s.until(() => s.app.selectionLabels().model === "Opus 5.5", "the thread's model")
-    s.app.runAction("ui.pick_model")
+    s.app.runAction("actions.pick_model")
     await s.until(() => s.app.picker?.kind === "option" && s.app.picker.off !== undefined, "the backends that are off")
   },
 } satisfies Scene

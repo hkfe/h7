@@ -177,6 +177,18 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("Yanked: broke the panel", page)
         self.assertIn("<strong>panel</strong>", page)
 
+    def test_each_plugin_has_a_health_tab(self):
+        self.build()
+        page = self.f.page("ghpr.html")
+        self.assertIn('<a href="/plugins/ghpr" aria-current="page">about</a>', page)
+        self.assertIn('<a href="/plugins/ghpr/health">health</a>', page)
+        health = self.f.page("ghpr/health.html")
+        self.assertIn('<a href="/plugins/ghpr/health" aria-current="page">health</a>', health)
+        self.assertIn('<div id="health" data-plugin="ghpr">', health)
+        self.assertIn('href="https://h7.adam.lol/api/plugin-reports/ghpr"', health)
+        self.assertIn('<script src="/plugins.js" defer></script>', health)
+        self.assertFalse((self.f.out / "old" / "health.html").exists())
+
     def test_a_default_plugin_says_it_ships_with_h7(self):
         self.build()
         page = self.f.page("git.html")

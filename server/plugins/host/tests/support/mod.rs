@@ -647,6 +647,26 @@ pub async fn start_host_ui(
     policy: RestartPolicy,
     ui: Arc<dyn h7_plugins_host::ui::UiSink>,
 ) -> Host {
+    let dev = dev.iter().map(|d| fixture(d)).collect();
+    start_host_dirs_ui(home, dev, policy, ui).await
+}
+
+/// [`start_host_in`] with dev folders anywhere (a test's own copies).
+pub async fn start_host_dirs(
+    home: tempfile::TempDir,
+    dev: Vec<PathBuf>,
+    policy: RestartPolicy,
+) -> Host {
+    start_host_dirs_ui(home, dev, policy, Arc::new(h7_plugins_host::ui::NoUi)).await
+}
+
+/// [`start_host_dirs`] with the plugins' UI mounts going to `ui`.
+pub async fn start_host_dirs_ui(
+    home: tempfile::TempDir,
+    dev: Vec<PathBuf>,
+    policy: RestartPolicy,
+    ui: Arc<dyn h7_plugins_host::ui::UiSink>,
+) -> Host {
     use h7_plugins_host::host::{PluginHost, PluginHostConfig};
     use h7_plugins_host::packages::Folder;
     use h7_services_host::subscribe::Subscriptions;
@@ -695,7 +715,7 @@ pub async fn start_host_ui(
     kernel.register(AddrPattern::exact(&config), Arc::new(StandFactory(f)));
     let cfg = PluginHostConfig {
         home: home.path().to_path_buf(),
-        dev: dev.iter().map(|d| fixture(d)).collect(),
+        dev,
         node: node(),
         owner: "you".into(),
         key,

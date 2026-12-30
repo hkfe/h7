@@ -130,7 +130,7 @@ function withContext(chips: Chip[], text: string): string {
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
 const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
 /** The services the mock lists as an H7 0.6 server does, whatever the client declared: its catalog and the shared actions. Not as an older server (`caps` given). */
-const SERVICE_CAPS = ["catalog.v1", "ui.v1"]
+const SERVICE_CAPS = ["catalog.v1", "actions.v1"]
 
 interface Connection {
   /** The window's end. */
