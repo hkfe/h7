@@ -84,8 +84,8 @@ EXTRA = {
     # crate, and sdk_ts_fresh checks the committed TS SDK against it.
     "server/services/schema/*": ["h7-services-gen"],
     "sdk/ts/src/gen/*": ["h7-services-gen"],
-    # h7-lints scans the 0.6 core folders (no plain-string errors, every
-    # error code registered); nothing depends on it, so map them to it.
+    # h7-lints scans the 0.6 core folders (no plain-string errors, no error
+    # code literals); nothing depends on it, so map them to it.
     "server/kernel/*": ["h7-lints"],
     "server/wire/*": ["h7-lints"],
     "server/identity/*": ["h7-lints"],

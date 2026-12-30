@@ -30,12 +30,6 @@ pub const CORE_DIRS: &[&str] = &[
 /// as (line, name)).
 pub type Case = (&'static str, &'static str, &'static [(usize, &'static str)]);
 
-/// The error registry as the server installs it: `h7_errors::BUILTIN`,
-/// generated from the schema.
-pub fn installed_registry() -> h7_errors::Registry {
-    h7_errors::Registry::from_parts(&[h7_errors::BUILTIN]).unwrap()
-}
-
 pub fn repo_root() -> PathBuf {
     // devtools/lints -> the repository root.
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")

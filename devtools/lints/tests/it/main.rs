@@ -7,7 +7,6 @@
 #[path = "../support/mod.rs"]
 mod support;
 
-mod codes_registered;
-mod codes_unique;
+mod code_literals;
 mod imports;
 mod plain_errors;
