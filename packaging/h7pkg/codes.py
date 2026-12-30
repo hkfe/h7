@@ -2784,6 +2784,26 @@ CODES = {
         "deprecated": None,
         "replaces": []
     },
+    "h7/history_no_folder": {
+        "area": "history",
+        "title": "The stored chat's folder is gone",
+        "message": "the folder of chat {id} is gone: {cwd}",
+        "next": "put the folder back, or read the chat with history.read",
+        "fix": "",
+        "doc": "The folder a stored chat ran in is not there any more, so nothing can run in it.",
+        "class": "state",
+        "severity": "error",
+        "fixer": "person",
+        "retry": "no",
+        "show": "message",
+        "caller_fault": False,
+        "link": None,
+        "once": [],
+        "fields": ["id", "cwd"],
+        "since": "0.6.0",
+        "deprecated": None,
+        "replaces": []
+    },
     "h7/history_not_found": {
         "area": "history",
         "title": "No such stored chat",
