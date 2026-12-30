@@ -282,6 +282,35 @@ class FolderLayoutTest(Case):
         names = [line.split()[0] for line in self.ok("search", "--registry", str(self.folder))]
         self.assertEqual(names, ["motion", "shiny", "sparkle"])
 
+    def test_a_plugin_for_another_h7_says_so_and_does_not_install(self):
+        text = (self.folder / "registry.toml").read_text(encoding="utf-8")
+        text = text.replace("verified = true\n", 'verified = true\nh7 = "<0.6.0"\n')
+        (self.folder / "registry.toml").write_text(text, encoding="utf-8")
+        here = ["--registry", str(self.folder)]
+        on_06 = {"H7_VERSION": "0.6.0"}
+        self.assertIn(
+            "shiny 1.2.0  Shiny things, everywhere  [for H7 0.5, not this H7 0.6.0]",
+            self.ok("search", *here, env=on_06),
+        )
+        # On H7 0.5 it is offered as any other.
+        self.assertIn("shiny 1.2.0  Shiny things, everywhere", self.ok("search", *here))
+        self.assertIn("  for:         H7 0.5 (H7 <0.6.0)", self.ok("info", "shiny", *here))
+        code, lines = self.run_cli("install", "shiny", *here, env=on_06)
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["error: shiny 1.2.0 is for H7 0.5 (it needs H7 <0.6.0); this is H7 0.6.0"])
+        self.assertEqual(self.lock()["plugins"], {})
+        lines = self.ok("install", "shiny", *here, env={"H7_VERSION": "0.5.3-rc.1"})
+        self.assertEqual(lines[-1], "installed shiny 1.2.0")
+
+    def test_runs_on_and_built_for(self):
+        self.assertTrue(core.runs_on({}, None))
+        self.assertTrue(core.runs_on({"h7": "<0.6.0"}, "0.5.9"))
+        self.assertFalse(core.runs_on({"h7": "<0.6.0"}, "0.6.0"))
+        self.assertFalse(core.runs_on({"h7": "<0.6.0"}, None))
+        self.assertFalse(core.runs_on({"h7": "soon"}, "0.5.0"))
+        self.assertEqual(core.built_for({"h7": "<0.6.0"}), "H7 0.5")
+        self.assertEqual(core.built_for({"h7": ">=0.7.0"}), "H7 >=0.7.0")
+
     def test_a_folder_with_an_index_is_read_as_before(self):
         (self.folder / "index.json").write_text(json.dumps(FROZEN_INDEX))
         names = [line.split()[0] for line in self.ok("search", "--registry", str(self.folder))]

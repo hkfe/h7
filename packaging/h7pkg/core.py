@@ -30,6 +30,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from . import semver
+
 #: Where the registry is: this repo at a branch or tag. The ref defaults to
 #: the branch h7-server was built from (``H7_DEFAULT_REF``, else
 #: ``$H7_SERVER --registry-ref``), else this. Since 0.5 the plugin folders
@@ -1117,8 +1119,34 @@ def source_index(
             entry["blobs"] = dict(blobs[name])
         if meta.get("default") is True:
             entry["default"] = True
+        if isinstance(meta.get("h7"), str):
+            entry["h7"] = meta["h7"]
         plugins[name] = entry
     return {"format": INDEX_FORMAT, "plugins": plugins}
+
+
+def runs_on(entry: dict, h7_version: str | None) -> bool:
+    """Whether the entry's registry ``h7`` range (``"<0.6.0"``) allows this
+    H7. An entry without one runs on any; with one, an unknown H7 does not
+    count as in it. A pre-release counts as its release, as in the server."""
+    req = entry.get("h7")
+    if not isinstance(req, str):
+        return True
+    try:
+        v = semver.Version.parse(h7_version or "")
+        return semver.Req.parse(req).matches(semver.Version.parse(f"{v.major}.{v.minor}.{v.patch}"))
+    except semver.SemverError:
+        return False
+
+
+def built_for(entry: dict) -> str:
+    """The H7 an entry's registry ``h7`` range is for: "H7 0.5" for
+    ``"<0.6.0"``, else "H7 <range>"."""
+    req = str(entry.get("h7", "")).strip()
+    m = re.fullmatch(r"<\s*(\d+)\.(\d+)\.0", req)
+    if m and int(m.group(2)) > 0:
+        return f"H7 {m.group(1)}.{int(m.group(2)) - 1}"
+    return f"H7 {req}"
 
 
 # ------------------------------------------------------------------ state
@@ -1276,6 +1304,11 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
             if stack:
                 raise Failure(f"{stack[-1]} needs {name}, which is not in the registry")
             raise Failure(f"no plugin {name} in the registry (h7 plugin search lists them)")
+        if h7_version and not runs_on(entry, h7_version):
+            raise Failure(
+                f"{name} {entry['version']} is for {built_for(entry)} (it needs H7 {entry['h7']});"
+                f" this is H7 {h7_version}"
+            )
         need = entry.get("min_h7")
         if need and h7_version and VERSION.match(h7_version):
             if parse_version(h7_version) < parse_version(need):
@@ -2134,7 +2167,10 @@ def listing(home: Home, env: dict[str, str] | None = None) -> list[str]:
     return lines or ["no plugins installed"]
 
 
-def search(query: str, registry: Registry, home: Home) -> list[str]:
+def search(query: str, registry: Registry, home: Home, h7_version: str | None = None) -> list[str]:
+    """One line a matching plugin. One that does not run on this H7 (its
+    registry ``h7`` range, such as a plugin for H7 0.5) says which H7 it
+    is for."""
     installed = home.installed()
     query = query.lower()
     lines = []
@@ -2144,6 +2180,9 @@ def search(query: str, registry: Registry, home: Home) -> list[str]:
             continue
         mark = "  [default]" if entry.get("default") else ""
         mark += "  [installed]" if name in installed else ""
+        if not runs_on(entry, h7_version):
+            this = f", not this H7 {h7_version}" if h7_version else ""
+            mark += f"  [for {built_for(entry)}{this}]"
         lines.append(f"{name} {entry['version']}  {entry.get('description', '')}{mark}")
     return lines or [f"no plugin matches {query!r}" if query else "the registry is empty"]
 
@@ -2151,7 +2190,7 @@ def search(query: str, registry: Registry, home: Home) -> list[str]:
 def available(registry: Registry, home: Home) -> list[str]:
     """Every registry plugin as one JSON object a line, for a plugin
     manager: ``name``, ``version``, ``description``, ``default``,
-    ``requires``, ``min_h7``, ``notes`` (the latest version's, from
+    ``requires``, ``min_h7``, ``h7`` (registry.toml's range, when set), ``notes`` (the latest version's, from
     index.v2.json) and, when installed, ``installed`` (its version, or
     ``"?"`` for one H7 did not install), ``source`` (``registry``,
     ``default``, ...), ``edited``, ``pinned`` and ``update``: whether
@@ -2169,6 +2208,8 @@ def available(registry: Registry, home: Home) -> list[str]:
         }
         if entry.get("min_h7"):
             item["min_h7"] = entry["min_h7"]
+        if entry.get("h7"):
+            item["h7"] = entry["h7"]
         if entry.get("notes"):
             item["notes"] = entry["notes"]
         if name in installed:
@@ -2195,6 +2236,7 @@ def info(name: str, registry: Registry, home: Home) -> list[str]:
             f"  author:      {entry.get('author', '')}",
             f"  requires:    {', '.join(entry.get('requires', [])) or '-'}",
             f"  min h7:      {entry.get('min_h7', '-')}",
+            *([f"  for:         {built_for(entry)} (H7 {entry['h7']})"] if entry.get("h7") else []),
             f"  default:     {'yes: H7 ships it' if entry.get('default') else 'no'}",
             f"  files:       {', '.join(entry['files'])}",
             f"  hash:        {entry['hash'] or '- (known once downloaded)'}",

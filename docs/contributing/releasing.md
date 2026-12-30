@@ -517,6 +517,9 @@ against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.
   out; one that needs a plugin never published there stops the run. A
   published build left with no installable dependency is listed in the
   run summary as broken, not yanked: yank it or publish the dependency.
+  A plugin whose `registry.toml` entry sets `h7` (`"<0.6.0"` for one
+  built on H7 0.5's services) has every build's H7 range narrowed to it,
+  published builds included, so H7s outside it refuse to install it.
   A removed plugin whose folder is still in `plugins/` is skipped and
   listed in the run summary, so its yank still goes out; delete the
   folder. If it was never published, the run stops.

@@ -185,6 +185,17 @@ class LibraryTest(unittest.TestCase):
         self.assertNotIn("h7 plugin install git", page)
         self.assertIn("asks for no services", page)
 
+    def test_a_plugin_for_an_older_h7_says_so(self):
+        idx = sample()
+        idx["plugins"]["presence"]["h7"] = "<0.6.0"
+        self.build(idx)
+        page = self.f.page("presence.html")
+        self.assertIn('<span class="tag old" title="Runs on H7 &lt;0.6.0 only">for H7 0.5</span>', page)
+        self.assertIn("<b>For H7 0.5.</b> Built on that H7's services, it does not start on other H7s", page)
+        self.assertIn("for H7 0.5</span>", self.f.page("index.html"))
+        self.assertNotIn("tag old", self.f.page("git.html"))
+        self.assertEqual(library.built_for("<1.0.0"), "H7 <1.0.0")
+
     def test_a_v1_plugin_shows_its_permissions(self):
         self.build()
         page = self.f.page("presence.html")
@@ -370,6 +381,9 @@ class RepoTest(unittest.TestCase):
         library.write_site(out, idx, ROOT)
         self.assertIn('href="/plugins/git"', (out / "index.html").read_text(encoding="utf-8"))
         self.assertTrue((out / "git.html").is_file())
+        # Built on H7 0.5 services, they say so (registry.toml h7).
+        for name in ("agents", "backend", "groups", "models", "status", "thinking"):
+            self.assertIn("for H7 0.5</span>", (out / f"{name}.html").read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":

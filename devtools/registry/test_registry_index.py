@@ -238,6 +238,36 @@ class SchemaTest(Base):
         )
 
 
+    def test_h7_is_an_h7_version_range_and_not_on_a_default(self):
+        for name in "abcd":
+            self.t.plugin(name, manifest_v1(name, default=name == "d"))
+        self.t.registry(
+            """\
+            [plugins.a]
+            tier = "official"
+            h7 = "<0.6.0"
+
+            [plugins.b]
+            tier = "official"
+            h7 = "soon"
+
+            [plugins.c]
+            tier = "official"
+            h7 = 6
+
+            [plugins.d]
+            tier = "official"
+            default = true
+            h7 = "<0.6.0"
+            """
+        )
+        found = self.problems()
+        self.assertEqual(len(found), 3, found)
+        self.assertTrue(found[0].startswith('plugins/registry.toml: [plugins.b] h7 "soon" is not an H7 version range'))
+        self.assertEqual(found[1], "plugins/registry.toml: [plugins.c] h7 is not an H7 version range")
+        self.assertEqual(found[2], "plugins/registry.toml: [plugins.d] a default ships with every H7, so it has no h7 range")
+
+
 class FoldersTest(Base):
     def test_every_folder_has_an_entry_and_every_entry_a_folder(self):
         self.t.plugin("a", manifest_v1("a"))
@@ -557,6 +587,17 @@ class IndexTest(Base):
         self.assertFalse(lazy["default"])
         self.assertEqual(lazy["yanked"], {"1.2.0": "deletes the wrong file"})
 
+    def test_the_h7_range_is_in_the_index_only_when_set(self):
+        self.t.registry(
+            (self.t.plugins / "registry.toml").read_text(encoding="utf-8").replace(
+                '[plugins.lazy]\ntier = "community"\n', '[plugins.lazy]\ntier = "community"\nh7 = "<0.6.0"\n'
+            )
+        )
+        self.assertEqual(build_index.problems(self.t.root), [])
+        plugins = build_index.build(self.t.root)["plugins"]
+        self.assertEqual(plugins["lazy"]["h7"], "<0.6.0")
+        self.assertNotIn("h7", plugins["git"])
+
     def test_the_previous_index_keeps_older_versions(self):
         old = build_index.build(self.t.root)
         self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
@@ -667,6 +708,10 @@ class RepoTest(unittest.TestCase):
         unported: set[str] = set()
         defaults = {name for name, entry in entries.items() if entry.get("default")}
         self.assertEqual(defaults, kept - {"discord", "groups", "thinking", "agents", "status", "models", "backend"} - unported)
+        # The six not defaults are built on H7 0.5 services and do not
+        # start on 0.6: the registry says so, so 0.6 does not install them.
+        for_05 = {name for name, entry in entries.items() if entry.get("h7") == "<0.6.0"}
+        self.assertEqual(for_05, {"groups", "thinking", "agents", "status", "models", "backend"})
         for name in unported:
             manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))
             self.assertNotEqual(manifest.get("schema"), 3, f"make {name} a default and drop it from unported")
