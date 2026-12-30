@@ -13,6 +13,7 @@ export const CAPABILITIES = [
   "gateway.v1",
   "git.v1",
   "history.v1",
+  "intents.v1",
   "limits.v1",
   "net.v1",
   "notices.v1",
