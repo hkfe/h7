@@ -92,7 +92,7 @@ export interface SidebarProps {
   hide: () => void
   /** Opens or closes the list of keys. */
   showKeys: () => void
-  /** Shows the plugins' panels (H7 0.6). */
+  /** Shows the plugins' panels. */
   showPanels: () => void
   showSettings: () => void
 }
@@ -113,7 +113,7 @@ export function Sidebar(props: SidebarProps) {
   const update = read(app.control.watch, () => app.control.update)
   /** What the menu at the bottom does. */
   const serverItems = (): SideItem[] => [
-    ...(app.settings.can ? [{ id: "settings", label: "Settings", note: "H7's and its plugins'" }] : []),
+    { id: "settings", label: "Settings", note: "H7's and its plugins'" },
     ...(panels() ? [{ id: "panels", label: PANELS, note: "What plugins show, palettes and words" }] : []),
     { id: "keys", label: "Keys", note: "What each key does" },
     ...(status() === "connected" && app.control.canStop

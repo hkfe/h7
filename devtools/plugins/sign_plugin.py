@@ -6,7 +6,7 @@
         [--signatures FILE] [--previous DIR]
         [--stable-version V --stable-apis DIR [--stable-schema DIR]]
         [--next-version V --next-apis DIR [--next-schema DIR]]
-        [--released DIR] [--attestation ID --commit SHA] [--summary FILE]
+        [--released DIR] [--attestation ID --commit SHA] [--scan FILE] [--summary FILE]
     python devtools/plugins/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
     python devtools/plugins/sign_plugin.py verify --dir DIR --keys FILE
@@ -73,6 +73,11 @@ published by this run records its provenance: ``attestation``, the id of
 the GitHub build attestation the ``attest`` job made for the packed builds,
 and ``commit``, the commit they were packed from. H7 ignores both keys; the
 trust card shows them. A build published before keeps what it had.
+
+With ``--scan`` (design spec 17.8), the results of
+``devtools/registry/scan.py run``, a version not published yet must have
+passed its scan. One that failed is held with ``scan = "failed: <reason>"``,
+and each build this run publishes records ``scan = "passed"``.
 
 Held builds are listed under ``held`` in the index (H7 ignores the key; the
 site shows it) and tried again on the next run. A version published before
@@ -787,6 +792,22 @@ def provenance(attestation: str | None, commit: str | None) -> dict[str, str]:
     return {"attestation": attestation, "commit": commit}
 
 
+def read_scans(path: Path | None) -> dict[str, str] | None:
+    """``devtools/registry/scan.py run``'s results file: name: ``passed``
+    or ``failed: <reason>``."""
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise SignError(f"{path} is not a scan results file: {e}") from None
+    if not isinstance(data, dict) or not all(
+        isinstance(v, str) and (v == "passed" or v.startswith("failed: ")) for v in data.values()
+    ):
+        raise SignError(f"{path} is not a scan results file")
+    return data
+
+
 def _registry(path: Path) -> dict[str, dict]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -869,13 +890,15 @@ def publish(
     released: list[Offer] = (),
     stable_keys: dict[str, Key] | None = None,
     built: dict[str, str] | None = None,
+    scans: dict[str, str] | None = None,
 ) -> dict:
     """Writes the signed index, its signature, its builds and
     ``pending.json`` to ``out``; returns what was published and held.
     ``sources`` is this commit's ``plugins/``: each packed build must hold
     exactly its folder's files. ``stable_keys`` is the latest stable H7's
     keys.toml, None if it has none. ``built`` is :func:`provenance`'s
-    keys, added to each build this run publishes."""
+    keys, added to each build this run publishes. ``scans`` is
+    :func:`read_scans`' result, None to publish without a scan."""
     ci = _signer(keys, key_id, seed)
     if not ci.index:
         raise SignError(f"key {key_id} may not sign the index")
@@ -968,6 +991,14 @@ def publish(
             ):
                 raise SignError(f"{what} is already published with other contents; bump its version")
             continue
+        if scans is not None:
+            result = scans.get(name)
+            if result is None:
+                raise SignError(f"{what}: the scan has no result for it")
+            if result != "passed":
+                held[name] = {"version": version, "waits_for": "a passing scan", "scan": result}
+                report["held"].append(f"{what}: its scan {result}")
+                continue
         services = services_of(manifest, what)
         fields = index_fields(manifest, what)
         gone = None
@@ -1067,6 +1098,7 @@ def publish(
             "services": services,
             "grants": grants,
             **(built or {}),
+            **({"scan": "passed"} if scans is not None else {}),
         }
         fresh.append((name, version, fields, data))
 
@@ -1350,6 +1382,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     p.add_argument("--stable-keys", type=Path)
     p.add_argument("--attestation")
     p.add_argument("--commit")
+    p.add_argument("--scan", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--summary", type=Path)
     _key_args(p)
@@ -1377,6 +1410,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
                 released=Offer.released(args.released),
                 stable_keys=read_keys(args.stable_keys) if args.stable_keys else None,
                 built=provenance(args.attestation, args.commit),
+                scans=read_scans(args.scan),
             )
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]

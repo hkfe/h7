@@ -1,4 +1,4 @@
-// Renaming a chat from its title in the top bar, on H7 0.6: `/rename` is
+// Renaming a chat from its title in the top bar,: `/rename` is
 // thread.rename, and the name shown is the Thread node's title.
 
 import { afterEach, expect, test } from "bun:test"
@@ -37,7 +37,7 @@ async function world() {
     w.get(NAME).click()
     w.write(name)
   }
-  /** Named elsewhere: a 0.6 thread's name is its title. */
+  /** Named elsewhere: a thread's name is its title. */
   const named = (thread: string, name: string) => w.gw.set(thread, "Thread", "title", name, thread)
   return {
     ...w,

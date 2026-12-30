@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import type { Agent, Todo } from "../src/protocol"
+import type { Agent, Todo } from "../src/model"
 import { taskList } from "../src/state/tasks"
 
 const agent = (id: string, more: Partial<Agent> = {}): Agent => ({ id, n: 1, name: id, kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [], ...more })

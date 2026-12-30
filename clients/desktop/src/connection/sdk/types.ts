@@ -1,4 +1,4 @@
-// What SdkServer needs of H7 0.6.0's services beyond the gateway: the
+// What SdkServer needs of H7's services beyond the gateway: the
 // requests of the page's model as service calls (Ports), and log entries
 // as the page's events (Decoders). ports.ts and decode.ts (Plan 12 Task 12)
 // are the only files that name the thread, commands, node and plugin
@@ -10,16 +10,12 @@ import type {
   ApproveScope,
   Attachment,
   Chat,
-  CommandRunResult,
   Decision,
   Event,
-  QueueGetResult,
   QueueOp,
   Scope,
   SendResult,
-  ViewEventKind,
-  ViewEventResult,
-} from "../../protocol"
+} from "../../model"
 
 /** What a pick changes for a thread (`catalog.select`): omitted parts keep their value; "" clears an option. */
 export interface CatalogPick {
@@ -45,7 +41,8 @@ export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
   /** A thread's folder, from its first entry (thread.created); none when it cannot be read, or for a subagent's thread. */
   folder?(thread: string): Promise<string | undefined>
-  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  /** `listed`: whether the window's own list has the thread, so that it is there although `threads.get` may not find it yet. */
+  open(req: { thread?: string; chatId?: string; cwd: string; listed?: () => boolean }): Promise<{ thread: string }>
   /** The chats Claude Code stored outside H7, as `listChats` named them last. */
   stored?: Pick<Stored, "has" | "open">
   detach(thread: string): Promise<void>
@@ -65,7 +62,7 @@ export interface Ports {
   seen(thread: string, requestId: string): Promise<void>
   answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
   interrupt(thread: string): Promise<void>
-  queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
+  queue(thread: string, item: string, rev: number, op: QueueOp): Promise<Record<string, never>>
   /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
   /** thread.swap_backend: the thread goes on with another coding agent, on its own default model. */
@@ -74,10 +71,9 @@ export interface Ports {
   set(id: string, value: string): Promise<void>
   /** secrets.set_plugin: a plugin's secret setting, write-only; "" removes it. */
   setSecret(plugin: string, key: string, value: string): Promise<void>
-  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult & { /** What it says, to show. */ text?: string }>
+  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<{ handled: boolean; /** What it says, to show. */ text?: string }>
   /** commands.stop; with `ifIdle` only when no thread runs a turn or waits, else it fails h7/command_threads_busy. */
   stop(ifIdle?: boolean): Promise<void>
-  viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void
 }

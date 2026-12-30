@@ -38,6 +38,12 @@ export class PluginClient {
     return fromBinary(pb.KeyReplySchema, reply);
   }
 
+  /** The prompt desk's answer to one of the plugin's asks (prompt.reply, contract spec 5.4): the first answer settles it, and its live Prompt node goes. Needs `prompt:reply`, isolation up to I0. */
+  async reply(request: MessageInitShape<typeof pb.ReplyRequestSchema>): Promise<pb.ReplyReply> {
+    const reply = await this.transport.call(SERVICE, "reply", toBinary(pb.ReplyRequestSchema, create(pb.ReplyRequestSchema, request)));
+    return fromBinary(pb.ReplyReplySchema, reply);
+  }
+
   /** A person used an input of one of the plugin's UI mounts (spec 9.6): runs the node's handler or sets its value. Sent to the mount owner's address, so a plugin only gets events for its own UI. Needs `plugin:ui`. Errors: h7/plugin_stopped, h7/plugin_ui_unknown. */
   async uiEvent(request: MessageInitShape<typeof pb.UiEventRequestSchema>): Promise<pb.UiEventReply> {
     const reply = await this.transport.call(SERVICE, "ui_event", toBinary(pb.UiEventRequestSchema, create(pb.UiEventRequestSchema, request)));

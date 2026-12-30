@@ -1,4 +1,4 @@
-// What the user does in a plugin's UI on H7 0.6 goes to that plugin with
+// What the user does in a plugin's UI goes to that plugin with
 // `plugin.ui_event`, once, and what did not get there is said.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"

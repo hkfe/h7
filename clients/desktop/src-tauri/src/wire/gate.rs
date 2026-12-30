@@ -1,4 +1,4 @@
-//! What the page may send on an H7 0.6 link. The core does not trust the
+//! What the page may send on a link. The core does not trust the
 //! page: each envelope it writes is read here first, by kind, by the
 //! address it goes to on this node, and for calls by the method or remote
 //! it names. Only what the app uses passes; the rest is refused with
@@ -28,10 +28,10 @@ use crate::wire::ui_event;
 /// The handshake's address (sdk/ts/src/wire/handshake.ts HANDSHAKE_ADDR).
 pub const HANDSHAKE: &str = "h7://_/_/wire/handshake";
 
-/// The mode the app never sets (the 0.5 gate's rule, kept).
+/// The mode the app never sets.
 const NO_APPROVALS: &str = "bypasspermissions";
 
-/// The model Option a thread's mode is (the SDK's `ui.pick_mode` target).
+/// The model Option a thread's mode is (the SDK's `actions.pick_mode` target).
 const MODE: &str = "mode";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

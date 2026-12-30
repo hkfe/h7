@@ -80,8 +80,7 @@ server/            the Rust server, one crate per folder
 clients/
   tui/             the terminal UI (Bun, OpenTUI, Solid)
   desktop/         the desktop app (Tauri 2, Solid); its Rust core,
-                   src-tauri/, is a Cargo workspace of its own, and
-                   protocol/ the 0.5 wire types it uses (h7-protocol)
+                   src-tauri/, is a Cargo workspace of its own
 sdk/ts/            the TypeScript client SDK (@h7/client)
 plugins/           every plugin, the defaults too: <name>/ and registry.toml
 devtools/          dev-only crates and tools, each with its tests
@@ -136,16 +135,13 @@ install.py         builds and installs H7 from a clone (packaging/h7up);
 `devtools/scripts/check-deps.py` checks them on every pull request (CI's `changes`
 job), from the files alone: `python devtools/scripts/check-deps.py`.
 
-- `clients/desktop/protocol/rust` (`h7-protocol`, the 0.5 wire types the
-  desktop app still uses) depends on no other H7 crate; `h7-client` beside
-  it depends only on it.
 - `server/` crates depend only on `server/` (their tests may also use
   `devtools/test-support`); only
   `devtools/` may depend on `h7-server`. The 0.6 crates have
   stricter rules of their own (the L0 crates, no 0.5 crate in 0.6 code),
   which `devtools/lints/tests/it/imports.rs` checks.
-- A client under `clients/<name>/` uses only those protocol crates (Rust)
-  and imports only its own files (TypeScript).
+- A client under `clients/<name>/` uses no other H7 crate (Rust) and
+  imports only its own files and the SDK (TypeScript).
 - `devtools/` may use anything except clients.
 - Every crate is listed by name in the root `members`, except the three
   with a workspace of their own (the script's `STANDALONE`):
@@ -159,10 +155,7 @@ job), from the files alone: `python devtools/scripts/check-deps.py`.
 
 An exception goes in the script's `ALLOW`, with the reason.
 
-`clients/desktop/src/protocol.ts` is
-generated from `h7-protocol`
-(`H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`); don't
-edit it by hand. The design is
+The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](../docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
 ## The docs site
@@ -324,11 +317,10 @@ cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| a crate under `server/`, `clients/desktop/protocol/` or `devtools/`, `rust-toolchain.toml`, `.cargo/` (with `clippy.toml`), `.config/nextest.toml` | rust |
+| a crate under `server/` or `devtools/`, `rust-toolchain.toml`, `.cargo/` (with `clippy.toml`), `.config/nextest.toml` | rust |
 | a `Cargo.toml` or `Cargo.lock` change | rust, every crate |
-| `clients/desktop/protocol/rust/` | rust, tui, desktop |
 | `clients/tui/` | tui |
-| `clients/desktop/` | desktop (`src/protocol.ts`: rust too; `src-tauri/Cargo.lock`: python too) |
+| `clients/desktop/` | desktop (`src-tauri/Cargo.lock`: python too) |
 | `Cargo.toml`, `rust-toolchain.toml`, `.cargo/` (with `clippy.toml`; what the desktop's Rust core builds with), `Cargo.lock`, `server/*/Cargo.toml` (its installers name their licences) | desktop too |
 | `clients/desktop/test/fixtures/golden/` (recorded 0.5 event streams the desktop's transcript test reads) | desktop |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |

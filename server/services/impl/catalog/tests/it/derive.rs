@@ -202,6 +202,41 @@ fn the_merged_lists_are_written_whole_as_encoded_items() {
 }
 
 #[test]
+fn the_actions_list_is_written_whole_to_catalog_main() {
+    let actions = vec![c::Action {
+        id: "actions.threads".into(),
+        label: "Threads".into(),
+        keys: vec!["ctrl+b".into()],
+        mode: c::ActionMode::Global as i32,
+        source: "builtin".into(),
+        ..Default::default()
+    }];
+    let ops = derive(
+        &catalog(),
+        "catalog.actions_set",
+        &c::ActionsSetEvent {
+            actions: actions.clone(),
+        },
+    )
+    .unwrap();
+    let [Op::Set { addr, prop, value }] = ops.as_slice() else {
+        panic!("one set: {ops:?}");
+    };
+    assert_eq!((addr, prop.as_str()), (&catalog(), "actions"));
+    let Value::List(items) = value else {
+        panic!("a list: {value:?}")
+    };
+    let back: Vec<c::Action> = items
+        .iter()
+        .map(|v| match v {
+            Value::Bytes(b) => c::Action::decode(b.as_ref()).unwrap(),
+            other => panic!("not bytes: {other:?}"),
+        })
+        .collect();
+    assert_eq!(back, actions);
+}
+
+#[test]
 fn a_selection_goes_to_the_threads_selection_node() {
     let s = c::SelectedEvent {
         thread: "h7://you/laptop/thread/t1".into(),

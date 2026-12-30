@@ -2,18 +2,18 @@
 // groups and lines made from them. What a thread's row says and the order
 // are the `agents` plugin's threads list (plugins/agents/src/threads.luau).
 
-import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/client"
+import type { SessionsChangedMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
-import type { BackendTag, Chat, SessionInfo } from "../protocol"
+import type { BackendTag, Chat, SessionInfo } from "../model"
 import { oneLine, revealed } from "../view/unseen"
 import { Closed } from "./closed"
 import type { Target } from "./session"
 import type { Swarms } from "./swarms"
 import { Watch } from "./watch"
 
-/** What a thread is called in lists: its name (a plugin's, for one it runs in the background), or its chat's title. */
+/** What a thread is called in lists: its name, or its chat's title. */
 export function label(session: SessionInfo): string {
-  return oneLine(session.background?.name || session.name || session.title) || "new chat"
+  return oneLine(session.name || session.title) || "new chat"
 }
 
 /** The title a chat shows: its H7 name, else its title. */
@@ -24,9 +24,8 @@ export const backendName = ({ backend }: { backend?: BackendTag }) => oneLine(ba
 
 export const USUAL_AGENT = "Claude Code"
 
-/** The coding agent a thread runs on, Claude Code too; nothing where that is not sure: H7 0.5.0 says it of no thread, and another agent's model gives it away. */
-export const agentName = (info: { backend?: BackendTag; model?: string | null }) =>
-  backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : USUAL_AGENT)
+/** The coding agent a thread runs on, Claude Code too. */
+export const agentName = (info: { backend?: BackendTag }) => backendName(info) || USUAL_AGENT
 
 /** What the mark before a thread's row says; a subagent's row, elsewhere, uses the same. */
 export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "stopped" | "dormant"
@@ -107,31 +106,11 @@ const ARCHIVED_ROWS = 50
 function markOf(info: SessionInfo): Mark {
   if (info.dormant) return "dormant"
   if (info.waiting) return "needs"
-  if (info.background?.ended) return "failed"
   return info.busy ? "working" : "idle"
 }
 
-/** What a thread asks, in words: the server's summary of a tool it has no words for is the tool's name and its raw input. */
-function asksOf(asks: string): string {
-  if (/^ExitPlanMode\b/.test(asks)) return "Plan to approve"
-  const [, server, tool] = /^([\w-]+):([\w.-]+)(?: \{.*)?$/.exec(asks) ?? []
-  if (server) return `Use ${server}: ${tool}`
-  const [, name] = /^(\w+) \{".*$/.exec(asks) ?? []
-  return name ? `Use ${name}` : revealed(asks)
-}
-
-function noteOf(info: SessionInfo, mark: Mark): string {
-  switch (mark) {
-    case "needs":
-      return info.asks ? asksOf(info.asks) : "waiting on you"
-    case "working":
-      return revealed(info.action || info.background?.action || "thinking")
-    case "failed":
-      return "its claude ended"
-    default:
-      return info.interrupted ? "stopped in the middle of a turn" : ""
-  }
-}
+/** What the row says of it: the server says no more than that it works or waits. */
+const noteOf = (mark: Mark): string => (mark === "needs" ? "waiting on you" : mark === "working" ? "thinking" : "")
 
 function rowOf(info: SessionInfo): ThreadRow {
   const mark = markOf(info)
@@ -140,7 +119,7 @@ function rowOf(info: SessionInfo): ThreadRow {
     key: info.session_id,
     mark,
     title,
-    note: noteOf(info, mark),
+    note: noteOf(mark),
     backend: backendName(info),
     pinned: info.pinned,
     since: info.since_ms,
@@ -163,7 +142,7 @@ const chatRow = (chat: Chat): ThreadRow => ({
 /** What opens a chat no thread has: its own folder as it was listed, also when it has none: the Rust core knows it by that. */
 const chatTarget = (chat: Chat): Target => ({ chat_id: chat.id, cwd: chat.cwd, title: chatTitle(chat) })
 
-const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id || info.aliases?.includes(chat.id) === true
+const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id
 
 /** By when each last changed, then by id, so that the order never depends on the server's. */
 const bySince = (oldest: boolean) => (a: ThreadRow, b: ThreadRow) =>
@@ -332,8 +311,6 @@ export class Threads {
   private drops = 0
   /** The `chats.list` on its way: whoever asks meanwhile waits for the same one. */
   private loading: Promise<void> | undefined
-  /** Chats that changed since it was asked for: it may have been read before. */
-  private changedChats = new Map<string, Chat>()
 
   constructor(
     private readonly link: Link,
@@ -389,14 +366,13 @@ export class Threads {
 
   private async askChats() {
     const drop = this.drops
-    this.changedChats.clear()
     try {
       // The folder says only whose chats come first, and they are sorted
       // here. The real one may be on the network, which the Rust core
       // refuses until the server named it.
       const { chats } = await this.link.request({ type: "chats.list", cwd: "/", scope: "all" })
       if (drop !== this.drops) return
-      this.chats = byPin(chats.map((chat) => this.changedChats.get(chat.id) ?? chat))
+      this.chats = byPin([...chats])
       this.retag()
       this.chatsListed = true
       this.chatsProblem = undefined
@@ -462,19 +438,6 @@ export class Threads {
     this.watch.changed()
   }
 
-  /** A chat was renamed or (un)pinned. */
-  chatChanged(message: ChatsChangedMessage) {
-    const { chat } = message
-    if (this.loading) this.changedChats.set(chat.id, chat)
-    // Not listed yet: the list brings it.
-    if (!this.chats) return
-    // One row for a thread that changed agent: the chat it had before goes.
-    const held = this.sessions.find((info) => info.chat_id === chat.id)
-    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id && !(held && has(held, known))), chat])
-    this.retag()
-    this.watch.changed()
-  }
-
   /** The connection dropped: what is known stays in sight, but is no longer an answer. */
   lost() {
     this.drops++
@@ -486,7 +449,7 @@ export class Threads {
 
   /**
    * A chat a thread has is on the agent its record names: another may have
-   * taken over since the chats were listed. A thread of H7 0.6 is its own
+   * taken over since the chats were listed. A thread is its own
    * chat, listed as it was made: its record has the title and the pin.
    */
   private retag() {

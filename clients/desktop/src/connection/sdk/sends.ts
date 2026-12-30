@@ -1,8 +1,8 @@
 // The messages this window sends, matched with the rows their threads' logs
 // give them.
 
-import type { Event, Queued } from "../../protocol"
-import type { Request, Results } from "../client"
+import type { Event, Queued } from "../../model"
+import type { Request, Results } from "../messages"
 import type { Host } from "./host"
 import { queuedOf } from "./model"
 

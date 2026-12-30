@@ -1,9 +1,10 @@
 //! What a thread hands to the backend it moved to (`swap_backend`), as
 //! 0.5's handoff did: the conversation so far, as a record, before the
-//! person's first message there. A backend the thread worked on before
-//! goes on in its earlier chat and gets only what it missed since its
-//! last turn there ([`Reader::Returning`]). Pure: the actor reads the
-//! turns from its log (`ThreadActor::handoff_text`).
+//! person's messages there until a turn that got it completes. A backend
+//! the thread worked on before goes on in its earlier chat and gets only
+//! what it missed since its last turn there ([`Reader::Returning`]).
+//! Pure: the actor reads the turns from its log
+//! (`ThreadActor::handoff_text`).
 //!
 //! Rules (0.5's, in short):
 //! - the person's messages, the agent's texts, and each tool call and

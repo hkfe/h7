@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { Agent } from "../src/protocol"
+import type { Agent } from "../src/model"
 import type { Card } from "../src/state/cards"
 import { beside, boxKey, closesPicker, composes, menuKey, outsideKey, type Pressed, reloads, repeats, windowKey } from "../src/ui/keys"
 import { agentSays, agentState, linkSays, shortPath, titleOf, waitSays } from "../src/ui/says"
@@ -163,9 +163,4 @@ test("a question's card is called by its header, and several by what they are", 
   expect(titleOf(asks("Colour"))).toBe("Colour")
   expect(titleOf(asks(""))).toBe("Question")
   expect(titleOf(asks("Colour", "Size"))).toBe("h7 has questions")
-})
-
-test("whether to trust a folder is said before what Claude waits for, as it is in front", () => {
-  const bash: Card = { kind: "approval", requestId: "r", tool: "Bash", input: { command: "ls" } }
-  expect(waitSays([bash], "/w/a\u202eb")).toBe("H7 asks whether to trust the folder /w/a<U+202E>b.")
 })

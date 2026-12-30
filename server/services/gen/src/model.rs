@@ -110,7 +110,7 @@ pub enum ParamKind {
 }
 
 /// `[actions.<name>]`: a client action that keys bind to, with the id
-/// `<key>.<name>`. Keys stay local to each client; the ids are shared.
+/// `<key>.<name>`. The ids are shared; most keys stay local to each client.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActionDef {
@@ -119,6 +119,10 @@ pub struct ActionDef {
     pub label: String,
     #[serde(default)]
     pub doc: String,
+    /// Its default keys (`"ctrl+b"`), listed in the catalog's actions.
+    /// Empty leaves the keys to each client.
+    #[serde(default)]
+    pub keys: Vec<String>,
 }
 
 /// `[service]`: who this file describes.

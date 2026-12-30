@@ -5,7 +5,7 @@
 import { fromBinary } from "@bufbuild/protobuf"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Event } from "../../protocol"
+import type { Event } from "../../model"
 import type { Decoders, Ports } from "./types"
 
 /** How many forks of forks are followed back. */

@@ -9,7 +9,8 @@ use h7_commands::plugin::{
 use h7_commands::service::{Caller, Commands};
 use h7_commands::{About, COMMANDS};
 use h7_services_api::errors::CommandsError;
-use h7_services_api::pb::commands::RunRequest;
+use h7_services_api::pb::commands::{Action, RunRequest};
+use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::pb::plugins::{
     InstallReply, InstallRequest, ListReply, LogLine, LogReply, LogRequest, PluginInfo,
     ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
@@ -296,6 +297,42 @@ async fn each_verb_is_one_plugins_call_with_the_right_args() {
             version: Some("1.2.0".into())
         }
     );
+}
+
+/// A `/plugin` verb replies with its text; `/plugin log <name>` opens
+/// that plugin's log instead (contract spec 5.2).
+#[tokio::test]
+async fn verbs_reply_and_the_log_opens_its_view() {
+    let s = Script::default();
+    let reload = svc()
+        .run_line(req("/plugin reload manager"), &s)
+        .await
+        .unwrap();
+    let r = reload.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    assert!(!r.request.is_empty());
+    assert_eq!(r.intents.len(), 1);
+    let it = &r.intents[0];
+    assert_eq!(it.kind, IntentKind::Reply as i32);
+    assert_eq!(it.from, "server");
+    assert!(it.id.starts_with("server/"), "{}", it.id);
+    assert_eq!(it.reply.as_ref().unwrap().text, "manager reloaded");
+
+    let log = svc()
+        .run_line(req("/plugin log manager 2"), &s)
+        .await
+        .unwrap();
+    assert_eq!(log.action(), Action::Show);
+    assert_eq!(log.text, "2  warn  second\n3  warn  slow tick");
+    let r = log.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    let [it] = r.intents.as_slice() else {
+        panic!("one intent: {:?}", r.intents)
+    };
+    assert_eq!(it.kind, IntentKind::Open as i32);
+    let view = it.view.as_ref().unwrap();
+    assert_eq!(view.kind, ViewKind::Log as i32);
+    assert_eq!(view.plugin_log.as_deref(), Some("manager"));
 }
 
 #[tokio::test]
