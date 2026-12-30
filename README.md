@@ -23,46 +23,36 @@ curl -fsSL https://h7.adam.lol/install.sh | sh
 
 <a href="#install"><b>Install</b></a> &nbsp;·&nbsp; <a href="#use"><b>Use</b></a> &nbsp;·&nbsp; <a href="https://h7.adam.lol/docs"><b>Docs</b></a> &nbsp;·&nbsp; <a href="docs/guide/plugins.md"><b>Plugins</b></a>
 
-<img src="docs/assets/readme/hero.png" width="100%" alt="H7 after one turn: Claude searches for the expiry check, edits src/auth/token.ts with a red and green diff, runs the tests and reports 14 passing.">
+<img src="docs/assets/readme/desktop.webp" width="100%" alt="The H7 desktop app. The sidebar lists threads by folder, with two that need you at the top. The open thread shows Claude finding a token refresh race, editing src/auth/refresh.ts and asking to run bun test test/auth: Yes, No, or edit the command first.">
+
+<sub>The desktop app, in development. The terminal app has the same threads and approvals.</sub>
 
 </div>
-
-<img align="right" hspace="12" width="56%" src="docs/assets/readme/threads.png" alt="The threads list: two folders, a chat that is working with a subagent under it, a chat waiting on you, and a Codex chat that is idle.">
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-threads-light.png"><img src="docs/assets/readme/head-threads-dark.png" width="216" alt="Threads. Every thread. One list."></picture>
 
 Chats from every folder, the agents they started, and the one waiting on you. <kbd>Ctrl+B</kbd> opens the list. Close the window mid-turn and the turn keeps going.
 
-<br clear="both">
 <br>
-
-<img align="left" hspace="12" width="56%" src="docs/assets/readme/approval.png" alt="Waiting for you: an edit to src/auth/token.ts with its one-line diff, and the question Do you want to make this edit, Yes or No.">
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-approval-light.png"><img src="docs/assets/readme/head-approval-dark.png" width="222" alt="Approvals. See it first. Then say yes."></picture>
 
 Before an agent edits a file or runs a command, H7 shows you exactly what and asks. Say yes once, stop it asking about a command for the session, the folder or everywhere, or say no and tell it what to do instead.
 
-<br clear="both">
 <br>
-
-<img align="right" hspace="12" width="56%" src="docs/assets/readme/plan.png" alt="The plan: one step done, one in progress with its subagent running under it, one to do.">
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-plan-light.png"><img src="docs/assets/readme/head-plan-dark.png" width="209" alt="Subagents. One plan. Agents on it."></picture>
 
 <kbd>Ctrl+T</kbd> shows the plan. Each subagent sits under its step, live, and gets its own row in the threads list.
 
-<br clear="both">
 <br>
-
-<img align="left" hspace="12" width="56%" src="docs/assets/readme/plugin.png" alt="A panel drawn by a plugin: status badges, a progress bar at 72 percent and a list of build steps.">
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-plugins-light.png"><img src="docs/assets/readme/head-plugins-dark.png" width="229" alt="Extend. Plugins make it yours."></picture>
 
-Plugins are Luau files the server runs. They add commands, keys, status segments, whole screens and panels like this one.
+Plugins are Luau files the server runs. They add commands, keys, status segments, whole screens and panels.
 
 [Write your first plugin →](docs/plugins/guide/first-plugin.md)
 
-<br clear="both">
 
 Claude Code works as it is, with your settings, MCP servers and skills. Codex, Gemini CLI and OpenCode are [experimental backends](docs/reference/backends.md).
 
