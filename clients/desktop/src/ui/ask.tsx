@@ -142,7 +142,8 @@ const hides = (text: string) => reveal(text, true).some((piece) => piece.escape 
 function Approve(props: { app: App; card: Approval }) {
   const { app, card } = props
   const { asks } = app
-  const options = approvalOptions(card)
+  const offered = read(asks.watch, () => asks.offered(card))
+  const options = createMemo(() => approvalOptions(offered()))
   const fields = fieldsOf(card)
   const answering = read(asks.watch, () => asks.of(card))
   const shows = createMemo(() => answering().shows)
@@ -162,7 +163,7 @@ function Approve(props: { app: App; card: Approval }) {
 
   const back = () => asks.change(card, { shows: "options" })
   const choose = (at: number) => {
-    const option = options[at]
+    const option = options()[at]
     if (!ready() || !option) return
     // The highlight comes along: what was chosen shows, and a box leads back to its row.
     asks.change(card, { choice: at })
@@ -186,7 +187,7 @@ function Approve(props: { app: App; card: Approval }) {
     asks,
     () => root,
     (key) => {
-      const act = approvalKey(key, answering(), options, fields.length > 0)
+      const act = approvalKey(key, answering(), options(), fields.length > 0)
       if (act?.do === "move") asks.change(card, { choice: act.at })
       else if (act?.do === "choose") choose(act.at)
       else if (act?.do === "edit") edit()
@@ -228,12 +229,12 @@ function Approve(props: { app: App; card: Approval }) {
         <Switch>
           <Match when={shows() === "options"}>
             <div role="group" aria-label="Answers">
-              <For each={options}>
+              <For each={options()}>
                 {(option, at) => (
                   <AnswerRow
                     n={at() + 1}
                     label={option.label}
-                    rule={ruleIn(option, card)}
+                    rule={ruleIn(option, offered())}
                     hint={at() === answering().choice ? "enter" : option.answer === "no" ? "esc" : undefined}
                     current={at() === answering().choice}
                     off={!ready()}
@@ -262,7 +263,7 @@ function Approve(props: { app: App; card: Approval }) {
           <Match when={shows() === "allow"}>
             <label class="answer-field">
               <span>
-                Not all of the input is shown. Type <b>allow</b> to answer it with: <Show when={answering().allow?.option}>{(option) => <Label text={option().label} rule={ruleIn(option(), card)} />}</Show>
+                Not all of the input is shown. Type <b>allow</b> to answer it with: <Show when={answering().allow?.option}>{(option) => <Label text={option().label} rule={ruleIn(option(), offered())} />}</Show>
               </span>
               <input
                 maxlength={20}

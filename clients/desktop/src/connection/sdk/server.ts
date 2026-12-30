@@ -14,7 +14,7 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Event, SessionInfo, SessionResult } from "../../protocol"
+import type { ApproveScope, Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../client"
 import { ServerError } from "../client"
 import type { ServerLink } from "../link"
@@ -29,6 +29,7 @@ import { LiveAgents } from "./live_agents"
 import { type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
 import { Prompts } from "./prompts"
 import { SendQueue } from "./queue"
+import { type AskOf, type Keeps, Rules } from "./rules"
 import { Sends } from "./sends"
 import { READ_ONLY } from "../read_only"
 import { isThreadCommand, runThreadCommand } from "./thread_commands"
@@ -139,6 +140,7 @@ export class SdkServer implements ServerLink {
   private readonly folders = new Map<string, string>()
   private readonly asked = new Set<string>()
   private readonly prompts: Prompts
+  private readonly rules: Rules
   private readonly sends: Sends
   private readonly queue: SendQueue
   private readonly agents: Agents
@@ -158,6 +160,7 @@ export class SdkServer implements ServerLink {
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
     const host = this.host()
     this.prompts = new Prompts(host)
+    this.rules = new Rules(host)
     this.sends = new Sends(host)
     this.queue = new SendQueue(host, this.sends)
     this.live = new LiveAgents(host, decoders, this.openTimeoutMs)
@@ -207,6 +210,15 @@ export class SdkServer implements ServerLink {
   async swapAgent(thread: string, to: string): Promise<void> {
     if (this.catalog.selection(thread) && this.catalog.models({ provider: to }).length > 0) return this.ports.select({ thread, provider: to, options: {} })
     return this.ports.swapBackend(thread, to)
+  }
+
+  /** Where "don't ask again" may be kept for an ask of `thread`. */
+  keeps(thread: string, ask: AskOf): Keeps | undefined {
+    return this.rules.keeps(thread, ask)
+  }
+
+  keepRule(prompt: string, scope: ApproveScope): Promise<void> {
+    return this.rules.keep(prompt, scope)
   }
 
   /** catalog.set: a setting's value. */

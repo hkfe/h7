@@ -12,7 +12,7 @@ import { ServerError, type UiMessage } from "../connection/client"
 import type { ServerLink as Link } from "../connection/link"
 import type { ApproveScope, Decision } from "../protocol"
 import { inexact } from "../view/unseen"
-import type { Approval, Asking, Card, Option } from "./cards"
+import { type Approval, approvalOptions, type Asking, type Card, type Option } from "./cards"
 import { Questions, type Step } from "./questions"
 import type { Session } from "./session"
 import { sameFolder } from "./threads"
@@ -130,7 +130,13 @@ export class Asks {
   prompts: readonly PromptPick[] = []
 
   private readonly answers = new Map<string, Answering>()
+  /** How long the server may take to pass a kept rule's yes on to the thread. */
+  keepMs = 5000
   private readonly keys = new WeakMap<Card, string>()
+  /** The cards with the rules the server offers to keep for them, where it says so apart from the ask (H7 0.6). */
+  private readonly offers = new WeakMap<Card, Approval>()
+  /** The prompts whose answer was taken and never reached the thread: nothing more is offered for them. */
+  private readonly undelivered = new Set<string>()
   private changes: { session: string; change: ModeChange } | undefined
   /** The mode each thread was given last, until it shows: the server takes it before Claude does. */
   private readonly given = new Map<string, string>()
@@ -151,7 +157,8 @@ export class Asks {
       const { info } = session
       if (info && this.given.get(info.session_id) === info.mode) this.given.delete(info.session_id)
       const gone = this.prune()
-      if (this.look() || gone) this.watch.changed()
+      const offered = this.reoffer()
+      if (this.look() || gone || offered) this.watch.changed()
     })
     // The modes listed, and the one a thread has, are the catalog's on 0.6.
     link.onCatalog?.(() => this.watch.changed())
@@ -233,6 +240,42 @@ export class Asks {
     return answering
   }
 
+  /** `card` with the rules that may be kept for it: its answers are `approvalOptions` of this. */
+  offered(card: Approval): Approval {
+    return this.offers.get(card) ?? card
+  }
+
+  /** Where a rule may be kept for `card` now; none for one of two that ask the same, as the server does not say which is which. */
+  private keeps(card: Approval) {
+    const { info, cards } = this.session
+    const keeps = info && this.link.keeps?.(info.session_id, card)
+    if (!keeps || this.undelivered.has(keeps.prompt)) return undefined
+    const twin = cards.some((c) => c !== card && c.kind === "approval" && this.link.keeps?.(info.session_id, c)?.prompt === keeps.prompt)
+    return twin ? undefined : keeps
+  }
+
+  /**
+   * What the server offers comes apart from the ask, and may come after it.
+   * The highlight then stays on the answer it was on, and the card takes no
+   * answer at first: another one may be under the user's key. True if any changed.
+   */
+  private reoffer(): boolean {
+    if (!this.link.keeps) return false
+    let changed = false
+    for (const card of this.session.cards) {
+      if (card.kind !== "approval" || this.of(card).stage !== "open") continue
+      const keeps = this.keeps(card)
+      const was = this.offered(card)
+      if ((was.scopes ?? []).join() === (keeps?.scopes ?? []).join()) continue
+      const now = keeps ? { ...card, always: keeps.covers, scopes: keeps.scopes } : card
+      this.offers.set(card, now)
+      if (this.of(card).choice > 0) this.put(card, { choice: approvalOptions(now).length - 1 })
+      if (card === this.session.cards[0]) this.shownAt = this.now()
+      changed = true
+    }
+    return changed
+  }
+
   /** The user moved, wrote or went back in `card`. Nothing changes while an answer is on its way. */
   change(card: Card, change: Partial<Pick<Answering, "shows" | "choice" | "reason" | "edits" | "allow">>) {
     if (this.of(card).stage === "open") this.put(card, change)
@@ -283,8 +326,40 @@ export class Asks {
 
   private allow(card: Approval, option: Option) {
     if (option.answer === "yes") return this.approve(card, "allow", {})
+    if (this.link.keepRule && card.always === undefined) return this.keep(card, option.scope ?? "session")
     // The session is the default: a server without scopes takes it so.
     this.approve(card, "always", option.scope && option.scope !== "session" ? { scope: option.scope } : {})
+  }
+
+  /** Yes to `card`, and its rule kept at `scope` (H7 0.6): the core asks first where that goes beyond the thread. */
+  private keep(card: Approval, scope: ApproveScope) {
+    this.send(card, scope === "session" || this.link.dialogs === false ? "sending" : "dialog", async () => {
+      const keeps = this.keeps(card)
+      if (!keeps?.scopes.includes(scope)) throw new ServerError("bad_request", "the server no longer offers this")
+      await this.link.keepRule?.(keeps.prompt, scope)
+      if (await this.goes(card)) return
+      this.undelivered.add(keeps.prompt)
+      throw new ServerError("unavailable", "the server did not pass this on to the chat. Answer Yes or No instead")
+    })
+  }
+
+  /** Whether `card` goes, or its thread is left, within `keepMs`: the prompt desk's yes does not say that the thread took it. */
+  private goes(card: Card): Promise<boolean> {
+    return new Promise((resolve) => {
+      const page = this.session.page
+      const look = () => {
+        if (this.session.page === page && this.session.cards.includes(card)) return
+        done(true)
+      }
+      const done = (gone: boolean) => {
+        clearTimeout(timer)
+        stop()
+        resolve(gone)
+      }
+      const stop = this.session.watch.on(look)
+      const timer = setTimeout(() => done(false), this.keepMs)
+      look()
+    })
   }
 
   private approve(card: Card, decision: Decision, more: { input?: unknown; reason?: string; scope?: ApproveScope }, stops = false) {
@@ -333,6 +408,7 @@ export class Asks {
         this.session.drop(card.requestId)
         this.session.page?.transcript.notice(said.text, "info")
       }
+      this.reoffer()
       this.watch.changed()
     })
   }
@@ -361,6 +437,7 @@ export class Asks {
   /** A piece of the `ui` channel: a question whether to trust a folder, or on H7 0.6 another of the server's, is kept, or goes once answered in any window. */
   ui(message: UiMessage) {
     const { ui_id, piece } = message
+    if (this.reoffer()) this.watch.changed()
     if (piece.kind === "answered") {
       this.unprompt(piece.ui_id)
       return this.unpick(piece.ui_id)

@@ -460,6 +460,13 @@ closes; a queued message edited or sent now counts as words). The core acks the 
 checked again and goes on, after a no the page hears why. The dialogs are
 the 0.5 links' own: one at a time, and fewer after each no.
 
+"Don't ask again" on a card is the answer to its ask's prompt
+(`src/connection/sdk/rules.ts`), offered where the server offers it: for the
+session, the folder or everywhere. A prompt does not name its ask, so the
+page matches the two by the question the server makes of the tool and its
+input, and offers nothing when two asks have the same one. A yes that does
+not reach the thread within 5 seconds opens the card again.
+
 ## Install
 
 Rust and Node.js as in [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md#setup), and
