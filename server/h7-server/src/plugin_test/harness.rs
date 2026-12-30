@@ -349,12 +349,25 @@ async fn call_plugin(
     method: &str,
     args: Vec<u8>,
 ) -> mlua::Result<Result<Vec<u8>, MultiValue>> {
+    let answer = ask_plugin(lua, test, parts, method, args).await?;
+    settle(lua, test, parts).await?;
+    Ok(answer)
+}
+
+/// Calls the plugin service of the plugin under test and waits for its
+/// reply, without settling. The caller settles once it has used the reply.
+async fn ask_plugin(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    method: &str,
+    args: Vec<u8>,
+) -> mlua::Result<Result<Vec<u8>, MultiValue>> {
     let rx = match parts.send_plugin(method, args) {
         Ok(rx) => rx,
         Err(e) => return Ok(Err(send_failed(lua, &e)?)),
     };
     let answer = wait_reply(lua, test, parts, rx).await?;
-    settle(lua, test, parts).await?;
     match answer {
         Some(Answer::Ok(bytes)) => Ok(Ok(bytes)),
         Some(Answer::Failed(e)) => Ok(Err(failed(lua, &e.code, &e.message, &e.next)?)),
@@ -794,13 +807,20 @@ impl UserData for TestRef {
                         request: Some(test.next_request()),
                     }
                     .encode_to_vec();
-                    match call_plugin(lua, test, parts, "command", req).await? {
+                    // The reply's intents come before any the settle sends.
+                    let answer = ask_plugin(lua, test, parts, "command", req).await?;
+                    let ran = match answer {
                         Ok(b) => {
                             let r = CommandReply::decode(b.as_slice())
                                 .map_err(mlua::Error::external)?;
                             keep(parts, r.reply);
-                            done(lua, r.ran)
+                            Ok(r.ran)
                         }
+                        Err(f) => Err(f),
+                    };
+                    settle(lua, test, parts).await?;
+                    match ran {
+                        Ok(ran) => done(lua, ran),
                         Err(f) => Ok(f),
                     }
                 })
@@ -818,13 +838,20 @@ impl UserData for TestRef {
                         request: Some(test.next_request()),
                     }
                     .encode_to_vec();
-                    match call_plugin(lua, test, parts, "key", req).await? {
+                    // The reply's intents come before any the settle sends.
+                    let answer = ask_plugin(lua, test, parts, "key", req).await?;
+                    let ran = match answer {
                         Ok(b) => {
                             let r =
                                 KeyReply::decode(b.as_slice()).map_err(mlua::Error::external)?;
                             keep(parts, r.reply);
-                            done(lua, r.ran)
+                            Ok(r.ran)
                         }
+                        Err(f) => Err(f),
+                    };
+                    settle(lua, test, parts).await?;
+                    match ran {
+                        Ok(ran) => done(lua, ran),
                         Err(f) => Ok(f),
                     }
                 })
