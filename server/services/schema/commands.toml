@@ -10,7 +10,7 @@ doc = "What the client does after it shows the text. Deprecated: a client reads 
 values = { show = 1, quit = 2, help = 3 }
 
 [types.Command]
-doc = "One built-in command, as /help and completion list it. Deprecated: removed at 0.7."
+doc = "One built-in command, as /help and completion list it. Deprecated: read catalog.Command, which lists every command; removed at 0.7."
 fields = { name = { n = 1, type = "string", doc = "Without the slash, for example `plugin`." }, summary = { n = 2, type = "string" }, usage = { n = 3, type = "string", doc = "For example `/plugin reload <name>`." } }
 
 [types.Client]
@@ -18,7 +18,7 @@ doc = "The client that runs a command, as it describes itself (for /version)."
 fields = { kind = { n = 1, type = "string" }, name = { n = 2, type = "string" }, version = { n = 3, type = "string" }, os = { n = 4, type = "string" }, arch = { n = 5, type = "string" }, terminal = { n = 6, type = "string?" } }
 
 [calls.list]
-doc = "Lists the built-in commands, for /help and completion. Deprecated: removed at 0.7."
+doc = "Lists the built-in commands, for /help and completion. Deprecated: read the catalog's commands list (catalog/main.commands); removed at 0.7."
 returns = { commands = { n = 1, type = "list<Command>" } }
 requires = { tool = "commands:list" }
 

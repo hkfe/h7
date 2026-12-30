@@ -168,6 +168,10 @@ pub struct Conflict {
 #[derive(Debug, Clone)]
 pub struct Decl {
     pub description: String,
+    /// Schema 3: how to type it with its arguments, such as `/wt new <name>`.
+    pub usage: Option<String>,
+    /// Schema 3: it runs only in a thread.
+    pub needs_thread: Option<bool>,
 }
 
 /// A key: in schema 2 a key such as `ctrl+b`, in schema 3 an action with

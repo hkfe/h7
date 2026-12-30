@@ -2,7 +2,7 @@
 [service]
 name = "Catalog"
 key = "catalog"
-version = "1.3.0"
+version = "1.4.0"
 doc = """
 What a person can pick: providers, models, their options, commands, settings
 and the actions keys bind to.
@@ -18,6 +18,13 @@ values = { choice = 1, toggle = 2, text = 3, number = 4 }
 doc = "Where an Action's keys act: everywhere, in the composer, in the transcript, or only in its plugin's own surface."
 values = { global = 1, composer = 2, transcript = 3, surface = 4 }
 
+[enums.Risk]
+doc = """
+How much a Choice lets the agent do without asking. A client confirms a
+change to elevated, and asks again with a system dialog for bypass. Unset
+reads as normal."""
+values = { normal = 1, elevated = 2, bypass = 3 }
+
 [types.Choice]
 doc = "One value a choice Option can take."
 
@@ -25,6 +32,7 @@ doc = "One value a choice Option can take."
 value = { n = 1, type = "string", doc = "What the Option's value is set to when this is picked." }
 label = { n = 2, type = "string", doc = "What the person sees." }
 help = { n = 3, type = "string", doc = "One line on what it does; may be empty." }
+risk = { n = 4, type = "Risk?", doc = "How much it lets the agent do without asking, from the backend: a mode such as acceptEdits is elevated, bypassPermissions is bypass. Unset (and before 1.4) reads as normal." }
 
 [types.Option]
 doc = """
@@ -50,13 +58,24 @@ list = { n = 11, type = "bool?", doc = "True for a list of values of its kind: v
 secret = { n = 12, type = "bool?", doc = "True for a secret (a plugin's secret setting): its value is never in the catalog, so value is unset, and catalog.set refuses it: a client stores it with secrets.set_plugin (the plugin is source's name, the key is id). Unset (and before 1.1) for any other Option; disabled with a reason before 1.2." }
 
 [types.Command]
-doc = "One command a person can run from a client."
+doc = """
+One command a person can run from a client. When two sources offer one
+name, the first of client, builtin, plugin and the skills of a provider
+keeps it. The loser is still listed, as <plugin>:<name> for a plugin's
+command or <provider>:<name> for a skill, with shadowed_by set. Skills are
+listed per provider: two providers' skills never shadow each other, and a
+client shows only those of the thread's provider."""
 
 [types.Command.fields]
 name = { n = 1, type = "string", doc = "What the person types, without the leading slash." }
 description = { n = 2, type = "string", doc = "One line on what it does." }
 args_hint = { n = 3, type = "string", doc = "A short hint for its arguments; may be empty." }
 source = { n = 4, type = "string", doc = "Who offers it: client, builtin, plugin:<name> or skill:<provider> (any command a backend reports)." }
+usage = { n = 5, type = "string?", doc = "How to type it with its arguments, such as /plugin reload <name>. Unset shows nothing." }
+needs_thread = { n = 6, type = "bool?", doc = "True when it runs only in a thread, as a skill does. Unset reads as false." }
+takes_args = { n = 7, type = "bool?", doc = "True when it takes words after its name. Unset reads as false." }
+arg_option = { n = 8, type = "string?", doc = "The id of a catalog Option whose choices complete its argument, such as mode for /mode. Unset completes nothing." }
+shadowed_by = { n = 9, type = "string?", doc = "Set when another source took its name: the source of the command that keeps it. Its name is then <plugin>:<name> or <provider>:<name>. Unset for a command that keeps its name." }
 
 [types.Action]
 doc = """
@@ -178,7 +197,7 @@ Written to the catalog service's own log; the catalog deriver replaces the
 provider's node and all its Model nodes with it."""
 visibility = "server-only"
 log = true
-fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" } }
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." } }
 
 [events.provider_removed]
 doc = "A provider is gone; the catalog deriver removes its node and its models."
@@ -260,7 +279,7 @@ visibility = "replicated"
 children = ["Provider"]
 
 [nodes.Catalog.props]
-commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, builtin, plugin and skill ones together." }
+commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, client, builtin, plugin and skill ones together, with the losers of a name listed under their prefix (see Command)." }
 settings = { n = 2, type = "list<Option>", visibility = "replicated", doc = "Every setting; clients draw one generic settings form from them." }
 actions = { n = 3, type = "list<Action>", visibility = "replicated", doc = "Every action keys bind to: the built-in client actions, then each plugin's [keys], by plugin name. Unset before 1.3." }
 
@@ -277,6 +296,8 @@ label = { n = 1, type = "string", visibility = "replicated", doc = "What the per
 enabled = { n = 2, type = "bool", visibility = "replicated", doc = "Whether it can be picked now." }
 reason = { n = 3, type = "string?", visibility = "replicated", doc = "Why it is disabled; set exactly when enabled is false." }
 order = { n = 4, type = "u32", visibility = "replicated", doc = "Display position among providers, lowest first." }
+takes_over = { n = 5, type = "bool?", visibility = "replicated", doc = "True when its agent can continue a thread in place, so /backend moves the thread instead of starting a new one. Unset (and before 1.4) reads as false." }
+default = { n = 6, type = "bool?", visibility = "replicated", doc = "True for the provider a new thread starts on. Unset (and before 1.4) reads as false." }
 
 [nodes.Model]
 doc = """

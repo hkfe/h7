@@ -273,3 +273,33 @@ fn a_log_that_is_not_the_catalogs_is_an_address_error_with_no_ops() {
     .unwrap_err();
     assert!(matches!(err, DeriveError::Address(_)), "{err:?}");
 }
+
+/// The provider facts land on its node when the backend gave them; an old
+/// entry without them leaves them unset, which reads as false.
+#[test]
+fn takes_over_and_default_are_written_on_the_provider_node() {
+    let node = "h7://you/laptop/catalog/main/provider/claude";
+    let p = c::ProviderSetEvent {
+        id: "claude".into(),
+        label: "Claude".into(),
+        enabled: true,
+        takes_over: Some(true),
+        default: Some(false),
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    assert!(ops.contains(&set(node, "takes_over", true)), "{ops:?}");
+    assert!(ops.contains(&set(node, "default", false)), "{ops:?}");
+    let old = c::ProviderSetEvent {
+        takes_over: None,
+        default: None,
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &old).unwrap();
+    assert!(
+        !ops.iter().any(
+            |op| matches!(op, Op::Set { prop, .. } if prop == "takes_over" || prop == "default")
+        ),
+        "{ops:?}"
+    );
+}

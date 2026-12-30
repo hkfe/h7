@@ -23,7 +23,7 @@ export class CommandsClient {
     this.transport = transport;
   }
 
-  /** Lists the built-in commands, for /help and completion. Deprecated: removed at 0.7. Needs `commands:list`. */
+  /** Lists the built-in commands, for /help and completion. Deprecated: read the catalog's commands list (catalog/main.commands); removed at 0.7. Needs `commands:list`. */
   async list(request: MessageInitShape<typeof pb.ListRequestSchema>): Promise<pb.ListReply> {
     const reply = await this.transport.call(SERVICE, "list", toBinary(pb.ListRequestSchema, create(pb.ListRequestSchema, request)));
     return fromBinary(pb.ListReplySchema, reply);

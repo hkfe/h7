@@ -460,9 +460,35 @@ pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
             }
             match v.as_table() {
                 Some(c) => {
-                    ck.only(c, &p, &["description"]);
+                    // Schema 3 also takes `usage` and `needs_thread`
+                    // (contract spec 6.5).
+                    let keys: &[&str] = if v3 {
+                        &["description", "usage", "needs_thread"]
+                    } else {
+                        &["description"]
+                    };
+                    ck.only(c, &p, keys);
                     let description = ck.required_string(c, &p, "description").unwrap_or_default();
-                    m.commands.insert(cmd.clone(), Decl { description });
+                    let usage = if v3 { ck.string(c, &p, "usage") } else { None };
+                    if let Some(u) = &usage
+                        && !usage_of(cmd, u)
+                    {
+                        ck.bad(
+                            path!["commands", cmd, "usage"],
+                            format!("usage starts with /{cmd}, then its arguments: {u:?}"),
+                        );
+                    }
+                    let needs_thread = if v3 {
+                        ck.boolean(c, &p, "needs_thread")
+                    } else {
+                        None
+                    };
+                    let decl = Decl {
+                        description,
+                        usage,
+                        needs_thread,
+                    };
+                    m.commands.insert(cmd.clone(), decl);
                 }
                 None => ck.bad(
                     p,
@@ -471,6 +497,15 @@ pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
             }
         }
     }
+}
+
+/// Whether `usage` is command `cmd`'s: `/<cmd>`, then nothing or its
+/// arguments after a space.
+fn usage_of(cmd: &str, usage: &str) -> bool {
+    usage
+        .strip_prefix('/')
+        .and_then(|u| u.strip_prefix(cmd))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 /// `[settings]`, in file order. `network`: the hosts a secret may go to.

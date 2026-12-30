@@ -179,7 +179,14 @@ pub fn to_json(m: &Manifest) -> J {
     let commands: Map<String, J> = m
         .commands
         .iter()
-        .map(|(k, c)| (k.clone(), json!({"description": c.description})))
+        .map(|(k, c)| {
+            let v = object(vec![
+                ("description", Some(J::from(c.description.clone()))),
+                ("usage", c.usage.clone().map(J::from)),
+                ("needs_thread", c.needs_thread.map(J::from)),
+            ]);
+            (k.clone(), v)
+        })
         .collect();
     let keys: Map<String, J> = (m.keys.iter())
         .map(|(k, d)| {

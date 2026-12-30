@@ -22,7 +22,7 @@ pub const KINDS: [&str; 6] = [
     "catalog.selected",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 3;
+pub const RULES: u32 = 4;
 
 /// Writes `catalog/main` (its `commands`, `settings` and `actions` lists), the
 /// `provider/<id>` and `model/<m>` nodes under it, and each thread's
@@ -58,6 +58,12 @@ fn provider(tx: &mut Tx<'_>, owner: &Address, p: &c::ProviderSetEvent) -> Result
         tx.set(&node, "reason", reason.clone());
     }
     tx.set(&node, "order", u64::from(p.order));
+    if let Some(takes_over) = p.takes_over {
+        tx.set(&node, "takes_over", takes_over);
+    }
+    if let Some(default) = p.default {
+        tx.set(&node, "default", default);
+    }
     for (order, m) in (0u64..).zip(&p.models) {
         let model = child(&node, "model", &model_segment(&m.id))?;
         tx.set(&model, "id", m.id.clone());

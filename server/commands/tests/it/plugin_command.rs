@@ -15,12 +15,14 @@ use h7_services_api::pb::plugin::{CommandReply, CommandRequest};
 use h7_services_api::rt::{BoxFuture, ServiceError};
 use prost::Message;
 
-/// The catalog's plugin commands (name to plugin) and agent skills
-/// (thread to the skills of its provider; `None` for no thread).
+/// The catalog's plugin commands (name to plugin), agent skills (thread to
+/// the skills of its provider; `None` for no thread) and shadowed names
+/// (listed name to the name its owner knows).
 #[derive(Default)]
 struct FakeCatalog {
     plugins: BTreeMap<&'static str, &'static str>,
     skills: BTreeMap<Option<&'static str>, Vec<&'static str>>,
+    own: BTreeMap<&'static str, &'static str>,
 }
 
 impl PluginCommands for FakeCatalog {
@@ -36,12 +38,17 @@ impl PluginCommands for FakeCatalog {
             .any(|(t, names)| *t == thread && names.contains(&name));
         Box::pin(async move { skill })
     }
+
+    fn own_name<'a>(&'a self, name: &'a str) -> BoxFuture<'a, String> {
+        let own = self.own.get(name).copied().unwrap_or(name).to_owned();
+        Box::pin(async move { own })
+    }
 }
 
 fn fake_catalog(entries: &[(&'static str, &'static str)]) -> Arc<FakeCatalog> {
     Arc::new(FakeCatalog {
         plugins: entries.iter().copied().collect(),
-        skills: BTreeMap::new(),
+        ..FakeCatalog::default()
     })
 }
 
@@ -51,6 +58,7 @@ fn with_skills() -> Arc<FakeCatalog> {
     Arc::new(FakeCatalog {
         plugins: BTreeMap::from([("usage", "usage"), ("lint", "lint")]),
         skills: BTreeMap::from([(Some(THREAD), vec!["review", "lint"])]),
+        ..FakeCatalog::default()
     })
 }
 
@@ -346,4 +354,47 @@ async fn a_plugin_error_comes_back_with_its_own_code() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "h7/plugin_stopped");
+}
+
+/// A shadowed plugin command is listed as `<plugin>:<name>`: the plugin
+/// still gets the name it declared.
+#[tokio::test]
+async fn a_shadowed_plugin_command_runs_by_its_own_name() {
+    let svc = commands(Arc::new(FakeCatalog {
+        plugins: BTreeMap::from([("usage:usage", "usage")]),
+        own: BTreeMap::from([("usage:usage", "usage")]),
+        ..FakeCatalog::default()
+    }));
+    let plugins = fake_plugins(Answer::Ran(true));
+    svc.run_line(run("/usage:usage 7", None), &plugins)
+        .await
+        .unwrap();
+    let calls = plugins.calls.lock().unwrap();
+    let (plugin, _, req) = &calls[0];
+    assert_eq!(
+        (plugin.as_str(), req.name.as_str(), req.args.as_str()),
+        ("usage", "usage", "7")
+    );
+}
+
+/// A shadowed skill is listed as `<provider>:<name>`: the agent gets
+/// `/<name>` and the words, never the prefix.
+#[tokio::test]
+async fn a_shadowed_skill_goes_to_the_agent_by_its_own_name() {
+    let svc = commands(Arc::new(FakeCatalog {
+        skills: BTreeMap::from([(Some(THREAD), vec!["claude:review"])]),
+        own: BTreeMap::from([("claude:review", "review")]),
+        ..FakeCatalog::default()
+    }));
+    let plugins = fake_plugins(Answer::Ran(true));
+    for (line, sent) in [
+        ("/claude:review src/lib.rs", "/review src/lib.rs"),
+        ("/claude:review", "/review"),
+    ] {
+        let reply = svc.run_line(run(line, Some(THREAD)), &plugins).await;
+        let r = reply.unwrap().reply.unwrap();
+        assert_eq!(r.outcome, Outcome::SendToAgent as i32, "{line}");
+        assert_eq!(r.message.as_deref(), Some(sent), "{line}");
+    }
+    assert!(plugins.calls.lock().unwrap().is_empty());
 }
