@@ -1871,6 +1871,66 @@ async fn a_snapshot_of_the_older_version_loses_nothing() {
 }
 
 #[tokio::test]
+async fn a_snapshot_from_before_routes_rebuilds_from_the_log() {
+    let mut s = shop().await;
+    s.say("one").await;
+    s.swap("codex").await.unwrap();
+    s.say("two").await;
+    s.swap("claude").await.unwrap();
+    let at = s.at.clone();
+    s.rig.call(&at, ThreadMsg::Cool).await;
+    s.restart().await;
+    let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
+    // As version 2 wrote it: one session id, earlier chats and a handoff
+    // where the state now keeps native sessions. All of it is wrong here.
+    let bytes = snap.state.to_vec();
+    let len = u32::from_le_bytes(bytes[1..5].try_into().unwrap()) as usize;
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes[5..5 + len]).unwrap();
+    let old = json.as_object_mut().unwrap();
+    for field in ["native", "seed_due", "routes", "pending_route"] {
+        old.remove(field);
+    }
+    old.insert("session_id".into(), serde_json::json!("stale-1"));
+    old.insert(
+        "earlier".into(),
+        serde_json::json!({"codex": {"session_id": "stale-2", "synced_to": 1}}),
+    );
+    old.insert(
+        "handoff".into(),
+        serde_json::json!({"from": "codex", "since": null}),
+    );
+    let json = serde_json::to_vec(&json).unwrap();
+    let mut frame = vec![2];
+    frame.extend(u32::try_from(json.len()).unwrap().to_le_bytes());
+    frame.extend(json);
+    frame.extend(&bytes[5 + len..]);
+    let head = h7_store::log::Appended {
+        seq: snap.seq,
+        hash: snap.hash,
+    };
+    s.rig.store.put_snapshot(&at, head, frame).await.unwrap();
+
+    // The log says Claude's session goes on and owes what it missed.
+    let want = s.state().await;
+    assert_eq!(want.resume(), Some("claude-1"));
+    assert!(want.seed_due.is_some());
+    s.say("three").await;
+    assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
+    assert_eq!(s.last_sent(), ("three".into(), true));
+    // What the woken actor keeps is the log's fold.
+    s.rig.call(&at, ThreadMsg::Cool).await;
+    let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
+    assert_eq!(snap.state[0], 3);
+    let len = u32::from_le_bytes(snap.state[1..5].try_into().unwrap()) as usize;
+    let kept = ThreadState::decode(&at, &snap.state[5..5 + len], snap.seq, snap.hash).unwrap();
+    let want = s.state().await;
+    assert_eq!(kept.session_id(), want.session_id());
+    assert_eq!(kept.native, want.native);
+    assert_eq!(kept.seed_due, want.seed_due);
+    s.knows_all().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_fork_whose_parent_cannot_be_read_does_not_move() {
     let mut s = shop().await;
     let (_, created) = s.entries().await.remove(0);

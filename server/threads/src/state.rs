@@ -660,6 +660,10 @@ impl ThreadState {
             self.switch(to, seq, seq.saturating_sub(1));
             self.set_mode(e.mode);
         } else {
+            // Starts read the created model when none is set: it moves too.
+            if let Some(c) = &mut self.created {
+                c.model = to.model.clone();
+            }
             self.model = to.model.clone();
             if let Some(d) = &mut self.seed_due {
                 d.route = to.clone();

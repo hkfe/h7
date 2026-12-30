@@ -460,7 +460,10 @@ impl ThreadDeriver {
                 if is_thread {
                     tx.set(me, "session_id", session_id);
                 }
-                if !model.is_empty() && has_model(me) {
+                // A Thread with a route shows the route's model: the full
+                // id a backend reports would make the two disagree.
+                let routed = is_thread && applied_route(tx, me).is_some();
+                if !model.is_empty() && has_model(me) && !routed {
                     tx.set(me, "model", model);
                 }
             }

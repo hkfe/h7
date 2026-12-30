@@ -401,6 +401,19 @@ fn a_model_change_keeps_the_native_session() {
 }
 
 #[test]
+fn a_model_change_to_the_default_model_drops_the_created_model() {
+    let mut log = Log::new();
+    let default = Route::new("claude", None);
+    log.changed(&default, t::RouteChange::Model, None);
+    let s = &log.state;
+    assert_eq!(s.route(), Some(&default));
+    assert_eq!(s.model, None);
+    // A start that falls back to the created model gets no old one.
+    assert_eq!(s.created.as_ref().unwrap().model, None);
+    assert_eq!(s.session_id(), Some("claude-1"));
+}
+
+#[test]
 fn a_model_change_the_backend_reports_moves_the_route() {
     let mut log = Log::new();
     let e = t::ModelChangedEvent {
@@ -597,6 +610,22 @@ fn a_model_change_the_backend_reports_moves_the_route_prop() {
     ]);
     assert_eq!(m["route"], route_prop(&route("claude", "haiku")));
     assert_eq!(m["model"], Value::from("haiku"));
+}
+
+#[test]
+fn a_reported_session_model_leaves_the_route_model() {
+    let started = t::SessionStartedEvent {
+        session_id: "claude-1".into(),
+        model: "claude-opus-4".into(),
+        ..Default::default()
+    };
+    let m = props(vec![
+        (thread::CREATED, created_payload()),
+        (stored::SESSION_STARTED, started.encode_to_vec()),
+    ]);
+    assert_eq!(m["route"], route_prop(&route("claude", "opus")));
+    assert_eq!(m["model"], Value::from("opus"));
+    assert_eq!(m["session_id"], Value::from("claude-1"));
 }
 
 #[test]
