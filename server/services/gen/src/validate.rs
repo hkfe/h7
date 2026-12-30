@@ -8,9 +8,7 @@ use heck::ToUpperCamelCase;
 
 use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
 use crate::error::Diag;
-use crate::ir::{
-    BUILTIN_ERRORS, ErrorInfo, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields,
-};
+use crate::ir::{ErrorInfo, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields};
 use crate::model::{Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{Scalar, TypeRef};
 
@@ -90,10 +88,6 @@ pub fn is_snake(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && !s.contains("__")
         && !s.ends_with('_')
-}
-
-fn is_builtin(code: &str) -> bool {
-    BUILTIN_ERRORS.iter().any(|(c, _, _)| *c == code)
 }
 
 fn services(ir: &Ir, d: &mut Vec<Diag>) {
@@ -238,16 +232,6 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 format!("`{}` is not h7/snake_case", e.code),
             ));
         }
-        if is_builtin(&e.code) {
-            d.push(Diag::new(
-                f,
-                at("code"),
-                format!(
-                    "`{}` is built in; name it in a call's errors without declaring it",
-                    e.code
-                ),
-            ));
-        }
         if !seen.insert(e.code.as_str()) {
             d.push(Diag::new(
                 f,
@@ -342,7 +326,7 @@ fn classified(ir: &Ir, e: &ErrorInfo, d: &mut Vec<Diag>) {
         }
     }
     for old in &e.replaces {
-        if !old.strip_prefix("h7/").is_some_and(is_snake) {
+        if !old.strip_prefix("h7/").is_some_and(is_snake) && !is_second_namespace(old) {
             d.push(Diag::new(
                 f,
                 at("replaces"),
@@ -369,13 +353,11 @@ fn classified(ir: &Ir, e: &ErrorInfo, d: &mut Vec<Diag>) {
         }
     }
     let Some(c) = e.class else {
-        if e.in_area_file() {
-            d.push(Diag::new(
-                f,
-                format!("errors.{}", e.name),
-                "a code in an area file needs `class`, `severity`, `fixer` and `retry`",
-            ));
-        }
+        d.push(Diag::new(
+            f,
+            format!("errors.{}", e.name),
+            "a code needs `class`, `severity`, `fixer` and `retry`",
+        ));
         return;
     };
     for (key, text) in [("title", &e.title), ("doc", &e.doc)] {
@@ -428,6 +410,14 @@ fn classified(ir: &Ir, e: &ErrorInfo, d: &mut Vec<Diag>) {
             format!("{broken} (error codes rule {})", broken.rule),
         ));
     }
+}
+
+/// A name of the miette namespace that ended (error codes spec 5.1):
+/// `h7::<snake_case>::<snake_case>`. A code may replace one.
+fn is_second_namespace(name: &str) -> bool {
+    name.strip_prefix("h7::")
+        .and_then(|rest| rest.split_once("::"))
+        .is_some_and(|(a, b)| is_snake(a) && is_snake(b))
 }
 
 /// Each `[area]`: a snake_case name and a prefix that is empty or
@@ -616,7 +606,9 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                     format!("`{code}` is listed twice"),
                 ));
             }
-            if ir.error(code).is_none() && !is_builtin(code) {
+            // A call names its service's codes, shared ones and the core
+            // area's, which any call can end in.
+            if ir.error(code).is_none() && !ir.is_core(code) {
                 d.push(Diag::new(
                     f,
                     at,

@@ -80,12 +80,13 @@ fn the_real_schema_validates_and_its_lock_is_current() {
         lock,
         "fields.lock is stale: rerun h7-services-gen with --write-lock"
     );
-    // The schema has no errors.lock until its codes carry their class keys.
-    if let Some(codes) = errlock::read(&dir.join(errlock::FILE)).unwrap() {
-        assert_eq!(
-            errlock::check(&ir, &codes, &errlock::release()).unwrap(),
-            codes,
-            "errors.lock is stale: rerun h7-services-gen with --write-lock"
-        );
-    }
+    let codes = errlock::read(&dir.join(errlock::FILE))
+        .unwrap()
+        .expect("the schema's errors.lock is committed");
+    assert_eq!(
+        errlock::check(&ir, &codes, &errlock::release()).unwrap(),
+        codes,
+        "errors.lock is stale: rerun h7-services-gen with --write-lock"
+    );
+    assert_eq!(ir.unclassified(), 0);
 }
