@@ -89,7 +89,7 @@ export type Mode = (typeof MODES)[number]
 /** Those the core asks about in a system dialog. */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
 
-/** The model Option a thread's mode is on H7 0.6 (the SDK's `ui.pick_mode` target). */
+/** The model Option a thread's mode is on H7 0.6 (the SDK's `actions.pick_mode` target). */
 const MODE_OPTION = "mode"
 
 /** The one mode no window sets: without approvals. The core refuses it too. */
