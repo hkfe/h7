@@ -20,6 +20,7 @@
 // `mock.trust("/a/folder")`) and `start.app` the window's state. `?sdk` has
 // the page on H7 0.6 over the SDK's FakeGateway, with the scenes' threads
 // (./sdk.ts); `?thread=` opens one there too, and the rest is the mock's.
+// With `&plugins` a plugin shows something in every place (./plugin_demo.ts).
 
 import { render } from "solid-js/web"
 
@@ -32,6 +33,7 @@ import { watchPresence } from "../src/ui/presence"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
 import { MockServer } from "../test/mock"
+import { DEMO } from "./plugin_demo"
 import { ANSWERS, fill, run, SHOWS, systemOf } from "./scenes"
 import { sdkLink } from "./sdk"
 
@@ -60,7 +62,7 @@ const native: Native = {
 const connect = () => Client.connect(mock.open)
 // The window waits for the server as long as it takes, but for `gone`, which it says at once.
 /** H7 0.6, made once: the window's link after a drop is the same. */
-const sdk = asked.has("sdk") ? sdkLink(mock) : undefined
+const sdk = asked.has("sdk") ? sdkLink(mock, asked.has("plugins") ? { thread: asked.get("thread") } : undefined) : undefined
 const start = new Start(
   async () => {
     if (sdk) return (await sdk).link
@@ -150,6 +152,14 @@ async function lay(app: App, what: string | null) {
   }
 }
 
+/** On H7 0.6 with `&plugins`: `&open=list` has the list of the plugins' panels, `&open=<id>` that mount, and `&palette` the light one picked. */
+function plugins({ pluginUi }: App) {
+  const palette = pluginUi.accents().find((accent) => accent.kind === "palette")
+  if (palette && pluginUi.isPicked(palette) !== asked.has("palette")) pluginUi.pick(palette)
+  const open = asked.get("open")
+  if (open) pluginUi.open(open === "list" ? undefined : `${DEMO}/ui/${open}`)
+}
+
 /** Shows what the address asks for. */
 async function show() {
   await start.begin()
@@ -164,7 +174,7 @@ async function show() {
     app.session.view(asked.get("agent") ?? undefined)
   }
   // The rest acts on the mock.
-  if (sdk) return
+  if (sdk) return plugins(app)
   await state?.act(app, mock)
   const answer = asked.get("answer") as keyof typeof ANSWERS | null
   if (answer && Object.hasOwn(ANSWERS, answer)) {

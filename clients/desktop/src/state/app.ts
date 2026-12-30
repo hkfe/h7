@@ -15,6 +15,7 @@ import { Composer } from "./composer"
 import { Folders } from "./folders"
 import type { Card } from "./cards"
 import { ModelPicker } from "./models"
+import { PluginUi } from "./plugin_ui"
 import { Presence } from "./presence"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
@@ -79,6 +80,8 @@ export class App {
   readonly models: ModelPicker
   /** The bundled plugins' floats and screens. */
   readonly surfaces: Surfaces
+  /** What the plugins show, and the palette and words picked (H7 0.6). */
+  readonly pluginUi: PluginUi
   /** Whether someone looks at this window, as the server is told. */
   readonly presence: Presence
   /** The asks the server was told are on the screen. */
@@ -135,6 +138,7 @@ export class App {
     }
     this.models = new ModelPicker(this)
     this.surfaces = new Surfaces(this)
+    this.pluginUi = new PluginUi({ link: link.pluginUi, thread: () => this.session.info?.session_id, cardWaits: () => this.cardWaits })
     this.presence = new Presence(link, { now })
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
@@ -143,6 +147,7 @@ export class App {
       this.sends.event(message)
       this.session.event(message)
       this.sends.taken()
+      this.pluginUi.followed()
     })
     link.onUi((message) => {
       this.session.ui(message)
@@ -276,6 +281,7 @@ export class App {
 
   /** Takes the place of `old`, whose connection is gone for good: its thread shows again after `enter`, and nothing written is lost. */
   takeOver(old: App) {
+    old.pluginUi.close()
     this.swarms.takeOver(old.swarms)
     this.draftsRead = old.draftsRead
     this.swarmWaits = old.swarmWaits

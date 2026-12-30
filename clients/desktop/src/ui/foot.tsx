@@ -22,6 +22,7 @@ import { ModeButton } from "./mode"
 import { ModelButton } from "./model"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
 import { Segments } from "./segments"
+import { PluginStatus, wordOf } from "./plugin_places"
 import { PromptCard } from "./prompt"
 import { TrustCard } from "./trust"
 import { nowEvery, read, tick } from "./watch"
@@ -54,7 +55,8 @@ function Working(props: { app: App; started: number }) {
   const doing = () => {
     now()
     const transcript = page()?.transcript
-    return activityOf(transcript?.lastServer())
+    const does = activityOf(transcript?.lastServer())
+    return does === "Thinking" ? wordOf(props.app, does, now() - props.started) : does
   }
   const hint = () => `${clock(now() - props.started)}${written() > 0 ? ` · ↓ ${tokens(written())} tokens` : ""}`
   return (
@@ -134,6 +136,7 @@ function Under(props: { app: App }) {
   return (
     <div class="under" ref={line} data-least={less() === LEAST ? "" : undefined}>
       <Folder app={app} />
+      <PluginStatus app={app} />
       <span class="under-end" ref={end}>
         <Segments app={app} bar="status" most={less() < NO_BAR ? undefined : Math.max(1, LEAST - less())} />
         <Show when={info() && bare()}>

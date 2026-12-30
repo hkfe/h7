@@ -157,6 +157,11 @@ export function Composer(props: { app: App }) {
         newLine()
         return true
       case "leave":
+        // What a plugin shows in the thread's place goes first.
+        if (app.pluginUi.page !== undefined) {
+          app.pluginUi.back()
+          return true
+        }
         // The card's next: it takes no key while a field has the focus.
         if (!composer.escape() && app.cardWaits) box.blur()
         return true

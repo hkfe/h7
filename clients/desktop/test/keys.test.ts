@@ -87,7 +87,7 @@ test("every key that works is in the list", () => {
 })
 
 test("ctrl everywhere, cmd too where the TUI's keys are, and never both", () => {
-  for (const [key, what] of [["r", "chats"], ["b", "threads"], ["t", "tasks"], ["/", "keys"]] as const) {
+  for (const [key, what] of [["r", "chats"], ["b", "threads"], ["t", "tasks"], ["l", "panels"], ["/", "keys"]] as const) {
     expect(windowKey(ctrl(key), false)).toBe(what)
     expect(windowKey(cmd(key), false)).toBe(what)
     expect(windowKey(ctrl(key, { metaKey: true }), false)).toBeUndefined()

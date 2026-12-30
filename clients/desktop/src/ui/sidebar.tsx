@@ -18,6 +18,7 @@ import { type Filter, type Group, type Line, linesOf, type Mark, moved, nextTick
 import { oneLine } from "../view/unseen"
 import { copyKey, listStep, NEW_THREAD } from "./keys"
 import { Backend, Icon, Logo } from "./marks"
+import { PANELS } from "../state/plugin_ui"
 import { SideMenu } from "./side_menu"
 import { read, tick } from "./watch"
 
@@ -91,6 +92,8 @@ export interface SidebarProps {
   hide: () => void
   /** Opens or closes the list of keys. */
   showKeys: () => void
+  /** Shows the plugins' panels (H7 0.6). */
+  showPanels: () => void
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -109,6 +112,7 @@ export function Sidebar(props: SidebarProps) {
   const listed = read(threads.watch, () => threads.listed)
   /** What stands in place of the archived chats while there are none. */
   const noChats = read(threads.watch, () => (threads.chats ? "Nothing archived" : (threads.chatsProblem ?? "Loading the chats")))
+  const panels = read(app.pluginUi.watch, () => app.pluginUi.any)
   const info = read(session.watch, () => session.info)
   const opening = read(session.watch, () => session.switching)
   const agents = read(session.watch, () => activeOf(session.agents))
@@ -471,8 +475,8 @@ export function Sidebar(props: SidebarProps) {
           class="button-row side-user"
           title="The server and the keys"
           name="The server and the keys"
-          items={[{ id: "keys", label: "Keys", note: "What each key does" }]}
-          choose={() => props.showKeys()}
+          items={[...(panels() ? [{ id: "panels", label: PANELS }] : []), { id: "keys", label: "Keys", note: "What each key does" }]}
+          choose={(id) => (id === "panels" ? props.showPanels() : props.showKeys())}
           head={
             <p class="side-server">
               <span class="side-version">h7-server {version()}</span>
