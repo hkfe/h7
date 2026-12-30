@@ -32,4 +32,5 @@ mod service;
 mod settings;
 mod ui;
 mod warden;
+mod watch;
 mod workspaces;

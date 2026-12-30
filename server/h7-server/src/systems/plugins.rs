@@ -30,6 +30,7 @@ use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{INDEX_URL, Web};
 use h7_plugins_host::ui::UiSink;
+use h7_plugins_host::watch as dev_watch;
 use h7_plugins_host::workspaces::{NoWorkspaces, WorkspaceFinder};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_host::now_ms;
@@ -78,11 +79,14 @@ struct Running {
     host: Option<PluginHost>,
     /// Feeds the host's listings to the catalog.
     feed: Option<tokio::task::JoinHandle<()>>,
+    /// Reloads a dev plugin when its folder changes.
+    watch: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub struct PluginsSystem {
     home: PathBuf,
-    /// Plan 11a's Config has no `[plugins]` table yet: no dev folders (owner question 12).
+    /// `[plugins] dev` in `config.toml`: folders loaded as dev plugins,
+    /// watched and reloaded on change.
     dev: Vec<PathBuf>,
     plugin_agents: u32,
     /// The default plugins installed at start (`Booted::default_plugins`).
@@ -103,7 +107,7 @@ impl PluginsSystem {
     pub fn new(booted: &Booted, subs: Arc<Subscriptions>) -> PluginsSystem {
         PluginsSystem {
             home: booted.home.clone(),
-            dev: Vec::new(),
+            dev: booted.config.dev_plugins().to_vec(),
             plugin_agents: booted.config.limits().plugin_agents,
             defaults: booted.default_plugins,
             books: Books::default(),
@@ -224,9 +228,11 @@ impl PluginsSystem {
             .as_ref()
             .and_then(|s| s.catalog())
             .map(|catalog| tokio::spawn(feed_catalog(host.listings(), catalog)));
+        let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         let mut running = self.running();
         running.host = Some(host);
         running.feed = feed;
+        running.watch = watch;
         Ok(())
     }
 
@@ -246,6 +252,9 @@ impl PluginsSystem {
         running.host = None;
         if let Some(feed) = running.feed.take() {
             feed.abort();
+        }
+        if let Some(watch) = running.watch.take() {
+            watch.abort();
         }
     }
 }
