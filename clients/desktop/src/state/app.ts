@@ -18,6 +18,7 @@ import type { Card } from "./cards"
 import { ModelPicker } from "./models"
 import { Presence } from "./presence"
 import { ServerControl } from "./server_control"
+import { Settings } from "./settings"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
 import { Surfaces } from "./surfaces"
@@ -87,6 +88,8 @@ export class App {
   readonly presence: Presence
   /** Stops the server, and says that an update waits. */
   readonly control: ServerControl
+  /** H7's settings and its plugins' (H7 0.6). */
+  readonly settings: Settings
   /** The asks the server was told are on the screen. */
   private readonly seen = new Set<string>()
   status: LinkStatus = "connected"
@@ -144,6 +147,7 @@ export class App {
     this.surfaces = new Surfaces(this)
     this.presence = new Presence(link, { now })
     this.control = new ServerControl(this)
+    this.settings = new Settings(this)
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
     link.onChats((message) => this.threads.chatChanged(message))

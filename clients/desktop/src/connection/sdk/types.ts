@@ -72,6 +72,8 @@ export interface Ports {
   swapBackend(thread: string, backend: string): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
+  /** secrets.set_plugin: a plugin's secret setting, write-only; "" removes it. */
+  setSecret(plugin: string, key: string, value: string): Promise<void>
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
   /** commands.stop; with `ifIdle` only when no thread runs a turn or waits, else it fails h7/command_threads_busy. */
   stop(ifIdle?: boolean): Promise<void>

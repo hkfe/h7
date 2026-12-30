@@ -416,7 +416,8 @@ handshake passes. After it only these pass, on the link's own node:
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
 | `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
-| `svc/catalog` | `select`, never with the mode without approvals |
+| `svc/catalog` | `select` and `set`, never with the mode without approvals; `set` after a yes in a system dialog, but for a few settings |
+| `svc/secrets` | `set_plugin`, always after a yes in a system dialog |
 | a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `rename`, `pin` and `fork` for any whole chat, never a subagent; `close` for a whole chat whose log this window follows; of a thread this window follows, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
 
 Anything else is answered `h7/denied`, as the server would. An envelope
@@ -436,6 +437,17 @@ waits (`update_ready` on the tree's `Server` node) the sidebar says so, and the
 same menu switches at once: it stops the server, which `h7 update` waits for.
 The app pairs with `logs:read` and `server:stop` for this, which `*` leaves
 out, as the terminal's window does; one paired before is paired again.
+
+The settings (ctrl+, or the menu at the bottom of the sidebar) are the
+catalog's list, H7's own and then each plugin's. The core reads that list from
+the tree too, so its dialog names the setting, its plugin, its value now and the
+new one, whatever the page says. Without a dialog pass only those in `HARMLESS`
+(`src-tauri/src/wire/settings.rs`): what is drawn, and when H7 notifies. All
+others ask, one the core does not know included. A value that names the mode
+without approvals is refused, also as the default a cleared setting goes back
+to, and so is one too long to show whole. A plugin's secret is typed in a
+password box, sent once with `secrets.set_plugin` and dropped from the page at
+once; the dialog names it and never shows it.
 
 What outlives the moment waits for the user's yes in a system dialog, which
 the page cannot draw or press (`src-tauri/src/wire/lasting.rs`), as on 0.5:

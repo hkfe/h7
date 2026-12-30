@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use crate::dialogs::GUARD;
 use crate::wire::pb::{self, Value, kind};
+use crate::wire::settings::Settings;
 
 /// The most asks a thread keeps, and the most prompts and titles kept:
 /// past that the oldest go, and an answer to one of them is refused.
@@ -38,12 +39,14 @@ const CLOSED: &str = "thread.closed";
 /// thread's `title`, `status` and `mode`. `Value.text` is 5, `Value.items` 9 (a
 /// `ValueList`: items = 1).
 const PROMPT: &str = "Prompt";
+const CATALOG: &str = "Catalog";
 const THREAD: &str = "Thread";
 const QUESTION: u64 = 1;
 const CHOICES: u64 = 2;
 const TITLE: u64 = 1;
 const STATUS: u64 = 2;
 const MODE: u64 = 18;
+const SETTINGS: u64 = 2;
 
 /// The mode that asks for nothing.
 const NO_APPROVALS: &str = "bypasspermissions";
@@ -67,6 +70,8 @@ pub struct Asks {
     unasked: HashSet<String>,
     /// The threads the tree says run a turn or wait for an answer.
     working: HashSet<String>,
+    /// The settings the catalog lists.
+    settings: Settings,
 }
 
 #[derive(Debug, Default)]
@@ -270,6 +275,10 @@ impl Asks {
                             left.push(address.to_owned());
                         }
                     }
+                    (1, CATALOG) if prop == SETTINGS => {
+                        (self.settings).hear(pb::bytes_at(node, 4).unwrap_or_default());
+                    }
+                    (2, CATALOG) => self.settings.clear(),
                     (2, PROMPT) => {
                         self.prompts.remove(address);
                     }
@@ -334,6 +343,10 @@ impl Asks {
     pub fn without_approvals(&self, thread: &str) -> bool {
         self.unasked.contains(thread)
             || (self.threads.get(thread)).is_some_and(Thread::without_approvals)
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The threads that run a turn or wait for an answer, by address.
@@ -472,7 +485,8 @@ pub(crate) mod tests {
         tree_value(address, node_type, prop, &value)
     }
 
-    fn tree_value(address: &str, node_type: &str, prop: u64, value: &[u8]) -> Vec<u8> {
+    /// The same of any `Value`.
+    pub fn tree_value(address: &str, node_type: &str, prop: u64, value: &[u8]) -> Vec<u8> {
         let mut node = Vec::new();
         put_bytes(&mut node, 1, address.as_bytes());
         put_bytes(&mut node, 2, node_type.as_bytes());
