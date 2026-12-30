@@ -370,7 +370,7 @@ impl ServicesSystem {
         let store = at.store.clone();
         let config_at = service_address(at.node, "config")
             .map_err(|e| ServerError::start("the config service", e))?;
-        let hook = tells(replicator);
+        let hook = tells(replicator.clone());
         let catalog = Arc::new(
             Catalog::new(
                 at.node,
@@ -451,7 +451,7 @@ impl ServicesSystem {
             )),
             Arc::new(threads),
             Arc::new(h7_svc_approvals::Approvals::new(store.clone())),
-            Arc::new(h7_svc_notices::Notices::new(store.clone()).with_hook(hook)),
+            Arc::new(h7_svc_notices::Notices::new(store.clone()).with_hook(hook.clone())),
             Arc::new(
                 h7_svc_config::Configuration::new(config, at.home.to_path_buf(), store.clone())
                     .with_subs(&subs),
@@ -465,7 +465,16 @@ impl ServicesSystem {
                 h7_svc_activity::DiscordSink::start_h7(),
             ))),
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
-            Arc::new(h7_svc_history::History::new(vec![history])),
+            Arc::new(
+                h7_svc_history::History::new(vec![history]).with_opener(Arc::new(
+                    crate::open_chat::StoredChats::new(
+                        store.clone(),
+                        claude_dir(),
+                        hook,
+                        replicator,
+                    ),
+                )),
+            ),
             Arc::new(h7_svc_usage::Usage::new(store, budget_reader)),
             Arc::new(h7_svc_backends::Backends::new(Arc::new(backends), helper)),
             catalog.clone(),

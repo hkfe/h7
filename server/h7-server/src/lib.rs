@@ -15,6 +15,7 @@ pub mod error;
 pub mod import05;
 pub mod node;
 pub mod offers;
+pub mod open_chat;
 pub mod pair;
 pub mod plugin_cmd;
 pub mod plugin_settings;
