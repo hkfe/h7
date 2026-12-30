@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { Address } from "../src/address"
 import { type ConnectOptions, H7Client, MAX_TIMEOUT_MS, SDK_VERSION } from "../src/client/client"
 import { H7Error } from "../src/errors"
+import { NODES as TREE_NODES } from "../src/gen/tree"
 import type { Conn } from "../src/wire/conn"
 import { newSeed, signerFromSeed } from "../src/wire/keys"
 import { type FakeClock, fakeClock } from "../src/testing/clock"
@@ -109,6 +110,24 @@ test("a tree subscription fills its replica and follows live changes", async () 
   gw.remove(`${T1}/agent/7`, "Agent")
   await settle()
   expect(sub.replica.node(`${T1}/agent/7`)).toBeUndefined()
+})
+
+test("a thread lists its selection, and a thread/*/selection/* subscription sees only the selections", async () => {
+  expect(TREE_NODES.Thread.children).toContain("catalog.Selection")
+  const { gw, c } = await setup()
+  const at = `${T1}/selection/current`
+  gw.set(T1, "Thread", "title", "first", T1)
+  gw.set(at, "Selection", "provider", "codex")
+  gw.set(at, "Selection", "options", { effort: "high", mode: "plan" })
+  const sub = c.tree("thread/*/selection/*")
+  await sub.ready
+  expect(sub.replica.node(at)?.props.get("provider")).toBe("codex")
+  expect(sub.replica.node(at)?.props.get("options")).toEqual({ effort: "high", mode: "plan" })
+  expect(sub.replica.node(T1)).toBeUndefined()
+  const changed = sub.replica.changed.next()
+  gw.set(at, "Selection", "model", "gpt-5")
+  expect((await changed).changed.has(at)).toBe(true)
+  expect(sub.replica.node(at)?.props.get("model")).toBe("gpt-5")
 })
 
 test("after a drop the client attaches again and resumes from its marks", async () => {

@@ -493,7 +493,10 @@ impl ThreadDeriver {
                     tx.set(me, "model", model);
                 }
             }
-            // Only a Thread node has `mode` (tree.toml).
+            // Only a Thread node has `mode` (tree.toml). `mode` and `effort`
+            // mirror what the thread runs with, from its own log; the
+            // person's pick is the catalog's Selection, which can differ
+            // while a change waits (routes spec 6.5).
             Fact::ModeChanged { mode } => {
                 if is_thread {
                     tx.set(me, "mode", mode);

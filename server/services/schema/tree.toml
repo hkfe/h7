@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.8.0"
+version = "1.9.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -90,7 +90,9 @@ fields = { id = { n = 1, type = "string" } }
 doc = "A thread."
 path = "thread/{id}"
 visibility = "replicated"
-children = ["Agent", "Workflow", "Prompt", "Notice", "Context"]
+# catalog.Selection (selection/current) holds the person's pick of
+# provider, model and options; the catalog writes it (contract 6.3).
+children = ["Agent", "Workflow", "Prompt", "Notice", "Context", "catalog.Selection"]
 
 [nodes.Thread.props]
 title = { n = 1, type = "string", visibility = "replicated" }
