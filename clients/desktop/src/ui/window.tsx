@@ -7,6 +7,7 @@ import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Swi
 import type { App } from "../state/app"
 import { nextWaiting, pickThread, stepThread } from "../state/pick"
 import type { Start } from "../state/start"
+import { isOver } from "../state/tasks"
 import { resize } from "../state/zoom"
 import { AgentView } from "./agent"
 import { AgentsPage, newPage, type PageKept } from "./agents_page"
@@ -142,7 +143,7 @@ function Connected(props: { app: App; start: Start }) {
   const [swarmed, setSwarmed] = createSignal<ReadonlySet<string>>(new Set())
   createEffect(() => {
     const id = thread()
-    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => agent.ended_at === undefined)) setSwarmed(new Set([...swarmed(), id]))
+    if (id !== undefined && !swarmed().has(id) && agents().some((agent) => !isOver(agent))) setSwarmed(new Set([...swarmed(), id]))
   })
   /** What the user chose, by thread: to show the agents or to hide them. */
   const [swarmChoice, setSwarmChoice] = createSignal<ReadonlyMap<string, boolean>>(new Map())
