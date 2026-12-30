@@ -88,9 +88,20 @@ the top right hides the sidebar, also for the next start; the button in the
 top bar or `ctrl+b` brings it back.
 
 A press on the thread's title in the top bar, or Enter on it, makes it a field:
-Enter or leaving it renames the chat, `esc` does not (`src/state/rename.ts`). It
-is `/rename` of the chats plugin; a name that was not kept is told, and the
-words are back in the field.
+Enter or leaving it renames the chat, `esc` does not (`src/state/rename.ts`).
+`/rename` alone does the same, and `/rename a name` names it at once. A name
+that was not kept is told, and the words are back in the field.
+
+On H7 0.6 each chat in the sidebar has a menu (`src/state/chat_actions.ts`):
+the three dots on its row, a right click, or `shift+F10`. It renames, pins and
+forks the chat, as `/rename`, `/pin`, `/unpin` and `/fork [title]` do for the
+open one. Pinned chats say so and come first in their group. A fork is a new
+chat with the conversation so far, and opens once it is made; the server
+refuses one while a turn runs. The open chat can also be closed: what it does
+is stopped, and it is under "Archived" until it is opened or written to again.
+The server does not say which chats were closed, so this app keeps that itself
+(`src/state/closed.ts`), and other clients still list them. Chats made in Claude
+Code outside H7 can only be read and have no menu.
 
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title there. An open thread's agent stands under the message
@@ -136,7 +147,7 @@ also brings it back once it was closed.
 | arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
 | `ctrl+c` | copy what is selected |
-| `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |
+| `shift+F10`, the menu key | the menu: Copy, Copy link, Select all; on a chat in the sidebar, the chat's own |
 | `ctrl+plus`, `ctrl+minus`, `ctrl+0` | everything larger, smaller, the usual size |
 | `?`, `F1`, `ctrl+/` | the list of keys |
 | `1` to `9`, the arrows, Enter | on a card: its answers |
@@ -401,7 +412,7 @@ handshake passes. After it only these pass, on the link's own node:
 | `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select`, never with the mode without approvals |
-| a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `close` for a thread whose log this window follows; of such a thread, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
+| a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `rename`, `pin` and `fork` for any whole chat, never a subagent; `close` for a whole chat whose log this window follows; of a thread this window follows, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
 
 Anything else is answered `h7/denied`, as the server would. An envelope
 larger than 16 MiB ends the link.

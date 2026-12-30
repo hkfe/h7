@@ -7,7 +7,7 @@
 // say so with UNBOUND, so nothing pretends to work.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, type H7Client, serviceAddress } from "@h7/client"
+import { Address, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
@@ -15,7 +15,7 @@ import type { Chat, SendResult } from "../../protocol"
 import { CLIENT_VERSION } from "../client"
 import { ServerError } from "../client"
 import { Stored } from "./stored"
-import type { Ports } from "./types"
+import type { LogRecord, Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
 export const UNBOUND = "h7/desktop_unbound"
@@ -224,6 +224,28 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     detach: async () => {},
     close: async (address) => {
       await thread(address).close({})
+    },
+    rename: (address, title) => renameThread(t, address, title),
+    pin: (address, pinned) => pinThread(t, address, pinned),
+    fork: async (address, title) => {
+      const fork = await forkThread(t, address, title ? { title } : {})
+      made.set(fork, Date.now())
+      return fork
+    },
+    entries: async (address, last) => {
+      const records: LogRecord[] = []
+      let at: { seq: bigint; hash?: Uint8Array } = { seq: 0n }
+      // A page ends where the server says; one with nothing in it was the last.
+      for (let more = true; more; ) {
+        more = false
+        for await (const { entry } of threads.transcript({ thread: address, afterSeq: at.seq, limit: 0, ...(at.hash ? { afterHash: at.hash } : {}) })) {
+          if (!entry || entry.seq > last) return records
+          records.push({ thread: address, seq: entry.seq, kind: entry.kind, actor: entry.actor, timeMs: entry.timeMs, payload: entry.payload })
+          at = { seq: entry.seq, hash: entry.hash }
+          more = entry.seq < last
+        }
+      }
+      return records
     },
     send: async (req): Promise<Partial<SendResult> & { item?: string }> => {
       const th = thread(req.thread)

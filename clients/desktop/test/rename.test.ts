@@ -1,5 +1,5 @@
 // Renaming a chat from its title in the top bar, on H7 0.6: `/rename` is
-// commands.run, and the name shown is the Thread node's title.
+// thread.rename, and the name shown is the Thread node's title.
 
 import { afterEach, expect, test } from "bun:test"
 
@@ -21,15 +21,14 @@ async function world() {
   const w = await openSdkWindow(new Clock(), ["Fix the rows", "Write docs"], 1)
   end = w.end
   const [one, two] = w.threads as [string, string]
-  /** What /rename was run with, by thread. */
-  const runs: [string | undefined, string, string | undefined][] = []
-  /** What the next ones answer; by default the chats plugin takes it and names the thread. */
-  let answer: () => Promise<{ handled: boolean }> = async () => ({ handled: true })
-  w.ports.runCommand = async (req) => {
-    runs.push([req.thread, req.name, req.args])
-    const done = await answer()
-    if (done.handled && req.thread) w.gw.set(req.thread, "Thread", "title", req.args ?? "", req.thread)
-    return done
+  /** The names given, by thread. */
+  const runs: [string, string][] = []
+  /** Refuses the next ones; by default the thread is named. */
+  let answer: () => Promise<void> = async () => {}
+  w.ports.rename = async (thread, title) => {
+    runs.push([thread, title])
+    await answer()
+    w.gw.set(thread, "Thread", "title", title, thread)
   }
   /** Opens the field and writes `name` in it. */
   const type = (name: string) => {
@@ -66,7 +65,7 @@ test("a press on the title makes it a field with the name; Enter names the chat,
   w.press("Enter")
   expect(w.has(FIELD)).toBe(false)
   expect(w.title()).toBe("Rows of a CSV")
-  expect(await w.sent()).toEqual([[w.one, "rename", "Rows of a CSV"]])
+  expect(await w.sent()).toEqual([[w.one, "Rows of a CSV"]])
   await waitFor(() => w.app.session.info?.title === "Rows of a CSV", "the name in the tree")
   expect(w.title()).toBe("Rows of a CSV")
 })
@@ -105,7 +104,7 @@ test("leaving the field saves, once", async () => {
   w.type("Rows")
   w.get("textarea").focus()
   expect(w.title()).toBe("Rows")
-  expect(await w.sent()).toEqual([[w.one, "rename", "Rows"]])
+  expect(await w.sent()).toEqual([[w.one, "Rows"]])
   expect(w.focused()).toBe(w.get("textarea"))
 })
 
@@ -114,17 +113,19 @@ test("another thread shown meanwhile: the name is for the one it was written for
   w.type("Rows")
   await w.open(w.two)
   await waitFor(() => w.title() === "Write docs", "the other thread")
-  expect(await w.sent()).toEqual([[w.one, "rename", "Rows"]])
+  expect(await w.sent()).toEqual([[w.one, "Rows"]])
   expect(w.app.threads.get(w.two)?.title).toBe("Write docs")
 })
 
-test("with the plugin off, or refused, it is told and the words are back in the field", async () => {
+test("refused, it is told and the words are back in the field", async () => {
   const w = await world()
-  w.answer(async () => ({ handled: false }))
+  w.answer(async () => {
+    throw new Error("it is gone")
+  })
   w.type("Rows")
   w.press("Enter")
   await waitFor(() => w.has(FIELD), "the field")
-  expect(w.told()).toBe("Could not rename the chat: the chats plugin is off")
+  expect(w.told()).toBe("Could not rename the chat: it is gone")
   expect([w.focused(), w.focused().value]).toEqual([w.get(FIELD), "Rows"])
   w.press("Escape")
   expect(w.title()).toBe("Fix the rows")
@@ -141,7 +142,9 @@ test("with the plugin off, or refused, it is told and the words are back in the 
 
 test("a refusal that comes once another thread shows says which name was lost", async () => {
   const w = await world()
-  w.answer(async () => ({ handled: false }))
+  w.answer(async () => {
+    throw new Error("it is gone")
+  })
   w.type("Rows")
   await w.open(w.two)
   await waitFor(() => w.told() !== undefined, "the words")

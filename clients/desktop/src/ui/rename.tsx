@@ -29,6 +29,8 @@ export function ChatTitle(props: { app: App; chat: string }) {
     // Backward: of a long name the start stays in sight.
     field!.setSelectionRange(0, field!.value.length, "backward")
   }
+  // Asked for elsewhere in the window.
+  onCleanup(props.app.renameAsked.on(() => !open() && press()))
   const back = () => (fromTitle ? button?.focus() : giveBack(before))
   const onKey = (event: KeyboardEvent) => {
     if (composes(event)) return

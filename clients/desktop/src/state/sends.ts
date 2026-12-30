@@ -197,6 +197,12 @@ export class Sends {
             if (this.app.session.info?.session_id === session_id) pickAgent(this.app)
             return
           }
+          // Nor this: the name is typed over the chat.
+          if (this.on06 && route.own === undefined && route.name === "rename" && route.args === "") {
+            this.forget(f)
+            if (this.app.session.info?.session_id === session_id) this.app.renameAsked.changed()
+            return
+          }
           if (route.own === undefined && route.name === "model" && route.args === "") {
             this.forget(f)
             // As the button does: the list is for the thread it was asked in.

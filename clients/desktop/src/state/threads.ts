@@ -6,6 +6,7 @@ import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/
 import type { ServerLink as Link } from "../connection/link"
 import type { BackendTag, Chat, SessionInfo } from "../protocol"
 import { oneLine, revealed } from "../view/unseen"
+import { Closed } from "./closed"
 import type { Target } from "./session"
 import type { Swarms } from "./swarms"
 import { Watch } from "./watch"
@@ -39,6 +40,7 @@ export interface ThreadRow {
   note: string
   /** Its coding agent (`backendName`). */
   backend: string
+  pinned: boolean
   /** Since when it is as it is, Unix ms; the row says how long ago. */
   since?: number
   /** What a click opens. */
@@ -140,6 +142,7 @@ function rowOf(info: SessionInfo): ThreadRow {
     title,
     note: noteOf(info, mark),
     backend: backendName(info),
+    pinned: info.pinned,
     since: info.since_ms,
     target: { session_id: info.session_id, ...(info.chat_id ? { chat_id: info.chat_id } : {}), cwd: info.cwd, title },
   }
@@ -152,6 +155,7 @@ const chatRow = (chat: Chat): ThreadRow => ({
   title: chatTitle(chat),
   note: "",
   backend: backendName(chat),
+  pinned: chat.pinned,
   since: chat.updated_at,
   target: chatTarget(chat),
 })
@@ -164,6 +168,9 @@ const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id || info.
 /** By when each last changed, then by id, so that the order never depends on the server's. */
 const bySince = (oldest: boolean) => (a: ThreadRow, b: ThreadRow) =>
   (oldest ? 1 : -1) * ((a.since ?? 0) - (b.since ?? 0)) || (a.key < b.key ? -1 : 1)
+
+/** The pinned ones first, else in the order they are in. */
+const pinnedFirst = (rows: readonly ThreadRow[]) => [...rows].sort((a, b) => Number(b.pinned) - Number(a.pinned))
 
 /** One key for the ways to write a folder, as far as its text says: Windows reads `/` as `\` and no case. */
 export function folderOf(path: string): string {
@@ -216,8 +223,8 @@ export function groupsOf(sessions: readonly SessionInfo[]): Group[] {
   const names = folderNames([...written.values()])
   const groups: Group[] = [
     { key: "needs", tone: "needs", label: "Needs you", rows: needs },
-    ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(written.get(folder)!)!), rows })),
-    { key: "dormant", tone: "plain", label: "Dormant", rows: dormant },
+    ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(written.get(folder)!)!), rows: pinnedFirst(rows) })),
+    { key: "dormant", tone: "plain", label: "Dormant", rows: pinnedFirst(dormant) },
   ]
   return groups.filter((group) => group.rows.length > 0)
 }
@@ -316,6 +323,7 @@ export class Threads {
   chatsProblem: string | undefined
   /** The folder of the thread shown last (Session sets it): the home screen lists its chats. */
   folder: string | undefined
+  private readonly closed = new Closed()
   /** Every session the server holds, by id. */
   private held = new Map<string, SessionInfo>()
   /** Sessions the server said are gone: a late record of one does not bring it back. */
@@ -331,6 +339,19 @@ export class Threads {
     private readonly link: Link,
     private readonly swarms: Pick<Swarms, "has"> = { has: () => false },
   ) {}
+
+  /** The user closed `info`: its chat is under the archived ones. */
+  close(info: SessionInfo) {
+    this.closed.add(info)
+    this.watch.changed()
+    // It may be newer than the list.
+    void this.loadChats()
+  }
+
+  /** Thread `id` shows again. */
+  reopened(id: string) {
+    if (this.closed.delete(id)) this.watch.changed()
+  }
 
   /** The threads the server holds, in the order they came. */
   get sessions(): SessionInfo[] {
@@ -401,14 +422,14 @@ export class Threads {
 
   /** The sidebar's sections; `filter` is of the threads only. */
   side(filter: Filter): Side {
-    const { sessions } = this
+    const sessions = this.sessions.filter((info) => !this.closed.has(info))
     const swarms: SessionInfo[] = []
     const others: SessionInfo[] = []
     for (const info of sessions) (this.swarms.has(info) ? swarms : others).push(info)
     const { needs, active, dormant } = sorted(swarms)
     const working = sorted(sessions).active.filter((row) => row.mark === "working")
     return {
-      swarms: { key: "swarms", tone: "plain", label: "Swarms", rows: [...needs, ...active, ...dormant] },
+      swarms: { key: "swarms", tone: "plain", label: "Swarms", rows: [...needs, ...pinnedFirst(active), ...pinnedFirst(dormant)] },
       threads: groupsOf(others.filter((info) => this.passes(info, filter))),
       progress: { key: "progress", tone: "plain", label: "In progress", rows: working },
       archived: archivedOf(sessions, this.chats ?? []),
@@ -463,15 +484,21 @@ export class Threads {
     this.watch.changed()
   }
 
-  /** A chat a thread has is on the agent its record names: another may have taken over since the chats were listed. */
+  /**
+   * A chat a thread has is on the agent its record names: another may have
+   * taken over since the chats were listed. A thread of H7 0.6 is its own
+   * chat, listed as it was made: its record has the title and the pin.
+   */
   private retag() {
     const sessions = this.sessions
     const chats = this.chats?.map((chat) => {
       const held = sessions.find((info) => has(info, chat))
-      return !held || held.backend?.id === chat.backend?.id ? chat : { ...chat, backend: held.backend }
+      if (!held) return chat
+      const { title, pinned } = held.session_id === chat.id ? { title: held.title || chat.title, pinned: held.pinned } : chat
+      return held.backend?.id === chat.backend?.id && title === chat.title && pinned === chat.pinned ? chat : { ...chat, title, pinned, backend: held.backend }
     })
     // The same list while nothing changed: what is drawn from it stays.
-    if (chats?.some((chat, i) => chat !== this.chats![i])) this.chats = chats
+    if (chats?.some((chat, i) => chat !== this.chats![i])) this.chats = byPin(chats)
   }
 
   /** Keeps `info` if it is newer than what is held. */

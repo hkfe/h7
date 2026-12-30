@@ -22,12 +22,14 @@ import { Agents } from "./agents"
 import { PageCatalog } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
+import { saidBefore } from "./forked"
 import type { Host } from "./host"
 import { agentInfo, type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
 import { Prompts } from "./prompts"
 import { SendQueue } from "./queue"
 import { Sends } from "./sends"
 import { READ_ONLY } from "../read_only"
+import { isThreadCommand, runThreadCommand } from "./thread_commands"
 import type { CatalogPick, Decoders, Ports } from "./types"
 
 /**
@@ -285,10 +287,13 @@ export class SdkServer implements ServerLink {
         return this.openSession(r, attached)
       case "session.detach":
       case "session.close": {
+        // First the call for the thread shown: refused, the window stays on it.
+        const first = r.type === "session.close" && this.open.get(r.session_id)?.answered === true
+        if (first) await p.close(r.session_id)
         // An open of the thread still on its way fails (see openSession).
         this.closedAt.set(r.session_id, ++this.closes)
         this.drop(r.session_id, `${r.session_id} was closed while it opened`)
-        await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
+        if (!first) await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
         return {}
       }
       case "session.send":
@@ -324,6 +329,7 @@ export class SdkServer implements ServerLink {
       case "commands.list":
         return { commands: commandsOf(this.catalog, r.session_id) }
       case "command.run":
+        if (isThreadCommand(r.name)) return runThreadCommand(this.host(), r.name, r.args, r.session_id, this.shown)
         return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
       case "ui.reply": {
         if (r.value === null) return {}
@@ -481,6 +487,9 @@ export class SdkServer implements ServerLink {
     }
     this.open.set(thread, entry)
     const transcript: Event[] = []
+    /** What was said before, where the thread is a fork. */
+    let before: Event[] = []
+    let reading = false
     let live = false
     let treeReady = false
     let settled = false
@@ -490,7 +499,7 @@ export class SdkServer implements ServerLink {
       for (const w of waiters.splice(0)) w.reject(e)
     }
     const answer = () => {
-      if (settled || !live || !treeReady) return
+      if (settled || !live || !treeReady || reading) return
       settled = true
       entry.answered = true
       clearTimeout(timer)
@@ -506,7 +515,7 @@ export class SdkServer implements ServerLink {
       this.shown = thread
       const session = this.session(thread)
       for (const w of waiters.splice(0)) {
-        const res: SessionResult = { session, transcript: [...transcript], more: false, seq: entry.seq }
+        const res: SessionResult = { session, transcript: [...before, ...transcript], more: false, seq: entry.seq }
         w.attached?.(res)
         w.resolve(res)
       }
@@ -533,6 +542,14 @@ export class SdkServer implements ServerLink {
       if (b.reset && !entry.answered) transcript.length = 0
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
+        if (e.kind === "thread.created" && !entry.answered) {
+          reading = true
+          void saidBefore(e.payload, this.ports, this.decoders).then((events) => {
+            before = events
+            reading = false
+            answer()
+          })
+        }
         const events = this.decoders.decode(toRecord(thread, e))
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.sends.stamp(thread, event) })
         else transcript.push(...events)

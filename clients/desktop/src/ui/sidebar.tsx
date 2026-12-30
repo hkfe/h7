@@ -12,10 +12,11 @@
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 
 import type { App, LinkStatus } from "../state/app"
+import { actionsOf, actOn, type ChatAction } from "../state/chat_actions"
 import { activeOf } from "../state/swarm"
 import { type Filter, type Group, type Line, linesOf, type Mark, moved, nextTick, type SideView, since, startOf } from "../state/threads"
 import { oneLine } from "../view/unseen"
-import { listStep, NEW_THREAD } from "./keys"
+import { copyKey, listStep, NEW_THREAD } from "./keys"
 import { Backend, Icon, Logo } from "./marks"
 import { SideMenu } from "./side_menu"
 import { read, tick } from "./watch"
@@ -240,6 +241,35 @@ export function Sidebar(props: SidebarProps) {
     const current = () => thread()?.current ?? false
     const works = () => thread()?.agents ?? 0
     let element: HTMLElement | undefined
+    let showMenu: (() => void) | undefined
+    const actions = createMemo(() => {
+      const row = thread()?.row
+      // Whether it is the chat shown says whether it can be closed.
+      return info(), row ? actionsOf(app, row) : []
+    })
+    const act = (action: ChatAction) => {
+      const row = thread()?.row
+      if (!row) return
+      if (action === "rename" || action === "fork") {
+        // Another chat shows, among the threads; under the sidebar of a narrow window.
+        if (view() === "archived") setView("main")
+        props.chosen(true)
+      }
+      void actOn(app, row, action)
+    }
+    const onRowKey = (event: KeyboardEvent) => {
+      // The menu's own: the list must not move too.
+      if (event.defaultPrevented) return event.stopPropagation()
+      if (copyKey(event) !== "menu" || event.target !== element || actions().length === 0) return
+      event.preventDefault()
+      showMenu?.()
+    }
+    const onRowMenu = (event: MouseEvent) => {
+      if (actions().length === 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      showMenu?.()
+    }
     // In another section by now, it has a new element.
     onCleanup(() => elements.get(row.key) === element && elements.delete(row.key))
     return (
@@ -253,32 +283,52 @@ export function Sidebar(props: SidebarProps) {
           )}
         </Match>
         <Match when={!group()}>
-          <button
-            type="button"
-            class="thread button-row"
-            ref={(made) => elements.set(row.key, (element = made))}
-            data-mark={mark()}
-            data-current={current() ? "" : undefined}
-            data-all={all() ? "" : undefined}
-            aria-current={current() ? "true" : undefined}
-            tabindex={row.stop === row.key ? 0 : -1}
-            title={hint()}
-            onFocus={() => setCursor(row.key)}
-            onClick={(e) => open(line(), e.detail > 0)}
-          >
-            <Show when={!all()}>
-              <span class="mark" role="img" aria-label={MARKS[mark()]} />
+          <div class="thread-row" data-menu={actions().length > 0 ? "" : undefined} onKeyDown={onRowKey} onContextMenu={onRowMenu}>
+            <button
+              type="button"
+              class="thread button-row"
+              ref={(made) => elements.set(row.key, (element = made))}
+              data-mark={mark()}
+              data-current={current() ? "" : undefined}
+              data-all={all() ? "" : undefined}
+              aria-current={current() ? "true" : undefined}
+              tabindex={row.stop === row.key ? 0 : -1}
+              title={hint()}
+              onFocus={() => setCursor(row.key)}
+              onClick={(e) => open(line(), e.detail > 0)}
+            >
+              <Show when={!all()}>
+                <span class="mark" role="img" aria-label={MARKS[mark()]} />
+              </Show>
+              <span class="thread-title">{title()}</span>
+              <Backend name={thread()?.row.backend ?? ""} />
+              <Show when={works() > 0}>
+                <span class="thread-agents">{works() === 1 ? "1 agent" : `${works()} agents`}</span>
+              </Show>
+              <Show when={thread()?.row.pinned}>
+                <span class="thread-pin">pinned</span>
+              </Show>
+              <span class="thread-time">{time() === undefined ? "" : since(time()!, now())}</span>
+              <Show when={note()}>
+                <span class="thread-note">{note()}</span>
+              </Show>
+            </button>
+            <Show when={actions().length > 0}>
+              <SideMenu
+                class="side-icon thread-more"
+                label={`What to do with ${title()}`}
+                title="Rename, pin, fork, close"
+                name={title()}
+                items={actions()}
+                choose={(id) => act(id as ChatAction)}
+                tabindex={-1}
+                reach={(show) => (showMenu = show)}
+                back={() => element?.focus({ preventScroll: true })}
+              >
+                <Icon name="more" />
+              </SideMenu>
             </Show>
-            <span class="thread-title">{title()}</span>
-            <Backend name={thread()?.row.backend ?? ""} />
-            <Show when={works() > 0}>
-              <span class="thread-agents">{works() === 1 ? "1 agent" : `${works()} agents`}</span>
-            </Show>
-            <span class="thread-time">{time() === undefined ? "" : since(time()!, now())}</span>
-            <Show when={note()}>
-              <span class="thread-note">{note()}</span>
-            </Show>
-          </button>
+          </div>
         </Match>
       </Switch>
     )

@@ -49,6 +49,12 @@ export interface Ports {
   stored?: Pick<Stored, "has" | "open">
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
+  rename(thread: string, title: string): Promise<void>
+  pin(thread: string, pinned: boolean): Promise<void>
+  /** thread.fork: a new thread that goes on with this one's whole conversation; without a title the server gives one. */
+  fork(thread: string, title?: string): Promise<string>
+  /** A thread's log from its first entry to entry `last`. */
+  entries?(thread: string, last: bigint): Promise<LogRecord[]>
   /** `item`: its id in the thread's queue, when it waits there. */
   send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<Partial<SendResult> & { item?: string }>
   chipRemove(thread: string, chip: number): Promise<void>

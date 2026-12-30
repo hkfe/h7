@@ -12,7 +12,7 @@
    sidebar     .sidebar .side-head(.side-icon .side-hide) .side-scroll > .side-section(h2 .side-note .side-back) .side-first .side-none .side-list
                .side-ways(.side-count) .side-foot > .side-user(.side-avatar[data-link] .link-dot .side-name .side-link) .side-menu(.side-server .side-version)
                .group[data-tone] .group-name .group-count
-               .thread[data-mark][data-current][data-all] > .mark .thread-title .thread-agents .thread-time .thread-note
+               .thread-row[data-menu] > .thread[data-mark][data-current][data-all](.mark .thread-title .thread-pin .thread-agents .thread-time .thread-note) .thread-more
    home        .home .logo .problem .notice .recent(-n -title -pin -folder -time)
    chats       .picker(-head -list -foot -filter -title -pin -folder -time) .picker-row[data-current]
    transcript  .transcript (scrolls) .column (--column in base.css, in its middle) .blocks .block-place .below

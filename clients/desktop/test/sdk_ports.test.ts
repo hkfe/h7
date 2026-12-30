@@ -197,6 +197,41 @@ describe("open refusals", () => {
   })
 })
 
+describe("rename, pin, fork and the entries of a log", () => {
+  test("each goes to the thread's own address", async () => {
+    const seen: unknown[] = []
+    const ports = portsOver(
+      scripted({
+        "thread:rename": (req, to) => (seen.push([to, fromBinary(th.RenameRequestSchema, req).title]), bin(th.RenameReplySchema, {})),
+        "thread:pin": (req, to) => (seen.push([to, fromBinary(th.PinRequestSchema, req).pinned]), bin(th.PinReplySchema, {})),
+        "thread:fork": (req, to) => (seen.push([to, fromBinary(th.ForkRequestSchema, req).title]), bin(th.ForkReplySchema, { thread: "h7://you/laptop/thread/9" })),
+      }),
+    )
+    await ports.rename(T1, "A name")
+    await ports.pin(T1, true)
+    expect([await ports.fork(T1), await ports.fork(T1, "Try")]).toEqual(["h7://you/laptop/thread/9", "h7://you/laptop/thread/9"])
+    expect(seen).toEqual([[T1, "A name"], [T1, true], [T1, undefined], [T1, "Try"]])
+  })
+
+  test("a log is read page by page, up to the entry asked for", async () => {
+    const all = [1, 2, 3, 4, 5].map((n) => ({ seq: BigInt(n), hash: new Uint8Array([n]), kind: "thread.text", payload: new Uint8Array([n]) }))
+    const from: [bigint, number | undefined][] = []
+    const ports = portsOver(
+      scripted({
+        "threads.transcript": (req) => {
+          const { afterSeq, afterHash } = fromBinary(ths.TranscriptRequestSchema, req)
+          from.push([afterSeq, afterHash?.[0]])
+          return all.filter((entry) => entry.seq > afterSeq).slice(0, 2).map((entry) => bin(ths.TranscriptReplySchema, { entry }))
+        },
+      }),
+    )
+    expect((await ports.entries!(T1, 3n)).map((entry) => entry.seq)).toEqual([1n, 2n, 3n])
+    expect(from).toEqual([[0n, undefined], [2n, 2]])
+    // More than there are.
+    expect(await ports.entries!(T1, 9n)).toHaveLength(5)
+  })
+})
+
 describe("commands", () => {
   test("run, an unknown command and a usage error", async () => {
     const { gw, ports } = await world()

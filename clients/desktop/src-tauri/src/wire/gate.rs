@@ -6,8 +6,8 @@
 //!
 //! Some calls are read further: `commands.run` passes only the built-in
 //! commands the page runs (never `/plugin install`, `update`, `remove` or
-//! `reload`), and `thread.close` passes only for a thread this window
-//! follows. An answer counts only to an ask or prompt the server sent on
+//! `reload`), and `thread.close` passes only for a whole chat this
+//! window follows (rename, pin and fork for any whole chat). An answer counts only to an ask or prompt the server sent on
 //! this link, and not in its first second (`asks.rs`). What outlives the
 //! moment waits for the user's yes in a system dialog (`lasting.rs`): a rule
 //! kept beyond the thread, a folder trusted, a plugin installed, an edited
@@ -91,8 +91,10 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         // The chats Claude Code stored itself: to list and to read.
         (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
         (["svc", "catalog"], Target::Method(m)) => m == "select",
-        // Of a whole chat only, never of a subagent.
-        (["thread", _], Target::Method("swap_backend")) => true,
+        // Of a whole chat only, never of a subagent. A name or a pin is
+        // changed back as easily, and a fork is a new thread that does
+        // nothing before its first message: any chat's, followed or not.
+        (["thread", _], Target::Method("swap_backend" | "rename" | "pin" | "fork")) => true,
         // Only a whole chat has a queue.
         (["thread", _], Target::Method(m)) if m.starts_with("queue_") => matches!(
             m,
@@ -240,7 +242,10 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
             let from = seen.asks.backend(env.to);
             Verdict::Confirm(lasting::agent(env.to, from, to, &named(env.to)))
         }),
-        (["thread", ..], Target::Method("close")) if !seen.threads.contains(env.to) => {
+        (["thread", _, _, ..], Target::Method("close")) => {
+            Ok(refuse("the app closes only a whole chat, never a subagent"))
+        }
+        (["thread", _], Target::Method("close")) if !seen.threads.contains(env.to) => {
             Ok(refuse("the app closes only a thread this window has open"))
         }
         _ => Ok(Verdict::Pass),
@@ -551,6 +556,43 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_is_renamed_pinned_and_forked_unfollowed_but_never_a_subagent() {
+        for name in ["rename", "pin", "fork"] {
+            assert_eq!(method("thread/7", name), Verdict::Pass, "{name}");
+            for to in [
+                "thread/7/agent/a1",
+                "thread/7/thread/9",
+                "svc/threads",
+                "thread",
+            ] {
+                let verdict = method(to, name);
+                assert!(matches!(verdict, Verdict::Refuse(_)), "{to} {name}");
+            }
+            let elsewhere = call(kind::CALL, "h7://ann/other/thread/7", 1, name, &[]);
+            assert!(matches!(elsewhere, Verdict::Refuse(_)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_fork_without_approvals_asks_before_its_first_words() {
+        let fork = format!("{NODE}/thread/8");
+        let mut seen = Seen::default();
+        // As the server makes one: in the mode of the thread it came from.
+        let made = [
+            (4, "/w"),
+            (7, "h7://ann/box/thread/7"),
+            (10, "bypassPermissions"),
+        ];
+        hear(
+            &mut seen.asks,
+            &entry(&fork, "thread.created", &made),
+            Instant::now(),
+        );
+        let send = call_seen(kind::CALL, &fork, 1, "send", &[], &seen);
+        assert!(matches!(send, Verdict::Confirm(_)));
+    }
+
+    #[test]
     fn the_queue_is_changed_only_of_a_whole_thread_this_window_follows() {
         let mut seen = Seen::default();
         let thread = format!("{NODE}/thread/7");
@@ -785,6 +827,11 @@ mod tests {
             &seen,
         );
         assert!(matches!(other, Verdict::Refuse(_)));
+        // Not a subagent, followed or not.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.insert(agent.clone());
+        let sub = call_seen(kind::CALL, &agent, 1, "close", &[], &seen);
+        assert!(matches!(sub, Verdict::Refuse(_)));
     }
 
     #[test]
