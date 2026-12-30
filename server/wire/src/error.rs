@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use h7_errors::{Code, codes};
+
 /// Which side of a link lacks something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -161,38 +163,38 @@ impl From<h7_kernel::DecodeError> for WireError {
 
 impl WireError {
     /// The stable error code (spec 10.2).
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> Code {
         match self {
-            WireError::FrameTooLarge { .. } => "h7/wire_frame_too_large",
-            WireError::BadVarint | WireError::Decode(_) => "h7/wire_bad_frame",
-            WireError::Envelope(_) => "h7/wire_bad_envelope",
-            WireError::TextFrame => "h7/wire_text_frame",
-            WireError::Version { .. } => "h7/wire_version",
-            WireError::MissingFeature { .. } => "h7/wire_feature_missing",
-            WireError::Refused { .. } => "h7/wire_refused",
-            WireError::BadProof => "h7/wire_bad_proof",
-            WireError::BadKey => "h7/wire_bad_key",
-            WireError::PeerKeyMismatch => "h7/wire_peer_key",
-            WireError::Unexpected { .. } => "h7/wire_handshake",
-            WireError::Timeout { .. } => "h7/wire_timeout",
-            WireError::Closed => "h7/wire_closed",
-            WireError::Busy { .. } => "h7/wire_busy",
-            WireError::NoRoute { .. } => "h7/wire_no_route",
-            WireError::NotAdmitted { .. } => "h7/wire_not_admitted",
-            WireError::BadEndpoint { .. } => "h7/wire_endpoint",
-            WireError::Entropy => "h7/wire_entropy",
-            WireError::Io(_) => "h7/wire_io",
-            WireError::Tls(_) => "h7/wire_tls",
+            WireError::FrameTooLarge { .. } => codes::WIRE_FRAME_TOO_LARGE,
+            WireError::BadVarint | WireError::Decode(_) => codes::WIRE_BAD_FRAME,
+            WireError::Envelope(_) => codes::WIRE_BAD_ENVELOPE,
+            WireError::TextFrame => codes::WIRE_TEXT_FRAME,
+            WireError::Version { .. } => codes::WIRE_VERSION,
+            WireError::MissingFeature { .. } => codes::WIRE_FEATURE_MISSING,
+            WireError::Refused { .. } => codes::WIRE_REFUSED,
+            WireError::BadProof => codes::WIRE_BAD_PROOF,
+            WireError::BadKey => codes::WIRE_BAD_KEY,
+            WireError::PeerKeyMismatch => codes::WIRE_PEER_KEY,
+            WireError::Unexpected { .. } => codes::WIRE_HANDSHAKE,
+            WireError::Timeout { .. } => codes::WIRE_TIMEOUT,
+            WireError::Closed => codes::WIRE_CLOSED,
+            WireError::Busy { .. } => codes::WIRE_BUSY,
+            WireError::NoRoute { .. } => codes::WIRE_NO_ROUTE,
+            WireError::NotAdmitted { .. } => codes::WIRE_NOT_ADMITTED,
+            WireError::BadEndpoint { .. } => codes::WIRE_ENDPOINT,
+            WireError::Entropy => codes::WIRE_ENTROPY,
+            WireError::Io(_) => codes::WIRE_IO,
+            WireError::Tls(_) => codes::WIRE_TLS,
             WireError::QuicConnect(_) | WireError::QuicConnection(_) | WireError::QuicCrypto => {
-                "h7/wire_quic"
+                codes::WIRE_QUIC
             }
-            WireError::Ws(_) => "h7/wire_ws",
-            WireError::Spoofed { .. } => "h7/wire_spoofed",
-            WireError::Protocol { .. } => "h7/wire_protocol",
-            WireError::CreditExceeded => "h7/wire_credit_exceeded",
-            WireError::DuplicateLink => "h7/wire_duplicate_link",
-            WireError::PeerDown { .. } => "h7/wire_peer_down",
-            WireError::PublicListen { .. } => "h7/wire_public_listen",
+            WireError::Ws(_) => codes::WIRE_WS,
+            WireError::Spoofed { .. } => codes::WIRE_SPOOFED,
+            WireError::Protocol { .. } => codes::WIRE_PROTOCOL,
+            WireError::CreditExceeded => codes::WIRE_CREDIT_EXCEEDED,
+            WireError::DuplicateLink => codes::WIRE_DUPLICATE_LINK,
+            WireError::PeerDown { .. } => codes::WIRE_PEER_DOWN,
+            WireError::PublicListen { .. } => codes::WIRE_PUBLIC_LISTEN,
         }
     }
 

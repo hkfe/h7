@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use h7_errors::{Code, H7Error};
+use h7_errors::H7Error;
 use h7_identity::{IdentityError, KeyKind, KeyStore, Keypair, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::{Address, Body, KernelConfig, Letter, SpanHook};
@@ -230,13 +230,8 @@ pub struct Core {
 /// A store error with the store's own code and next step (`h7/store_locked`:
 /// another server holds this home).
 pub fn store_error(e: StoreError) -> ServerError {
-    match Code::parse(e.code()) {
-        Ok(code) => {
-            let (message, next) = (e.to_string(), e.next_step());
-            ServerError::Coded(H7Error::new(code, message).with_next(next).with_source(e))
-        }
-        Err(_) => ServerError::start("the store", e),
-    }
+    let (code, message, next) = (e.code(), e.to_string(), e.next_step());
+    ServerError::Coded(H7Error::new(code, message).with_next(next).with_source(e))
 }
 
 fn identity_error(e: IdentityError) -> ServerError {

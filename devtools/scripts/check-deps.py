@@ -41,7 +41,8 @@ true` (through the root [workspace.dependencies]).
     R12 an L0 crate of the 0.6 core (L0, matched by package name wherever
         it lives) depends on no internal crate but its allowed list:
         h7-errors-model on none, h7-errors on h7-errors-model, h7-config on
-        h7-errors, h7-trace on h7-errors and h7-config, h7-kernel on none.
+        h7-errors, h7-trace on h7-errors and h7-config, h7-kernel on
+        h7-errors (it names its notice codes by constant).
         Every table counts, dev and build dependencies included, and so
         does a path dependency outside the workspace members: everything
         else in 0.6 builds on these crates.
@@ -114,7 +115,7 @@ L0: dict[str, tuple[tuple[str, ...], str]] = {
     "h7-errors": (("h7-errors-model",), "coded errors: every 0.6 crate uses them"),
     "h7-config": (("h7-errors",), "settings: every 0.6 crate reads them"),
     "h7-trace": (("h7-errors", "h7-config"), "tracing: every 0.6 crate logs through it"),
-    "h7-kernel": ((), "the kernel types: every 0.6 crate builds on them"),
+    "h7-kernel": (("h7-errors",), "the kernel types: every 0.6 crate builds on them"),
     "h7-test-support": ((), "dev-only test helpers: every L0 crate's tests may use them"),
 }
 #: R12: what any L0 crate may also use in [dev-dependencies]: test helpers

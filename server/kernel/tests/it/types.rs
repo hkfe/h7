@@ -5,10 +5,11 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use h7_errors::codes;
 use h7_kernel::error::{ActorFault, KernelError, SendError};
 use h7_kernel::gate::Gate;
 use h7_kernel::letter::{Body, Letter};
-use h7_kernel::notice::{Notice, NoticeSink, TracingNotices, codes, next_step};
+use h7_kernel::notice::{Notice, NoticeSink, TracingNotices};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, StoreFault};
 use h7_kernel::{Address, ChainHead, Envelope, Kind, MsgId};
 
@@ -135,19 +136,26 @@ fn the_kernel_seams_are_thread_safe_trait_objects() {
     sink::<TracingNotices>();
 }
 
-/// The code shape is h7-errors' contract; here: each kernel code has its
-/// own next step, and kernel notices carry it.
+/// A kernel notice takes its next step from its code's spec (error codes
+/// spec 7.5), and each kernel code has one of its own.
 #[test]
-fn every_kernel_code_has_its_own_next_step() {
-    for code in codes::ALL {
-        assert_ne!(
-            next_step(code),
-            next_step("h7/not_a_kernel_code"),
-            "{code} has no next step of its own"
-        );
+fn an_actor_notice_takes_next_from_its_spec() {
+    let kernel: Vec<_> = h7_errors::global()
+        .iter()
+        .filter(|s| s.area == "kernel")
+        .collect();
+    assert!(!kernel.is_empty(), "the h7/actor_* codes have specs");
+    for spec in kernel {
+        let n = Notice::kernel(spec.code, a("h7://t/n/thread/1"), "held");
+        assert_eq!(n.code, spec.code.as_str());
+        assert_eq!(n.next, spec.next, "{}", spec.code);
+        assert!(!n.next.is_empty(), "{} has no next step", spec.code);
     }
-    let n = Notice::kernel(codes::ACTOR_COLD, a("h7://t/n/thread/1"), "held");
-    assert_eq!(n.next, next_step(codes::ACTOR_COLD));
+    let cold = Notice::kernel(codes::ACTOR_COLD, a("h7://t/n/thread/1"), "held");
+    assert_eq!(
+        cold.next,
+        "messages to it answer busy until the hold ends; h7 log shows the cause"
+    );
 }
 
 #[test]

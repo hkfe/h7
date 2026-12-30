@@ -285,7 +285,7 @@ pub async fn import(target: &Target<'_>, backup: &Path) -> Report {
                 report.rules_dropped += built.rules_dropped as u64;
             }
             Err(StoreError::NotEmpty { .. }) => report.already += 1,
-            Err(e) => report.failed.push(failed(label, e.code(), e)),
+            Err(e) => report.failed.push(failed(label, e.code().as_str(), e)),
         }
     }
     if report.threads > 0
@@ -293,7 +293,7 @@ pub async fn import(target: &Target<'_>, backup: &Path) -> Report {
     {
         report
             .failed
-            .push(failed("the thread index".into(), e.code(), e));
+            .push(failed("the thread index".into(), e.code().as_str(), e));
     }
 
     match settings::carry_rules(backup, target.home) {
@@ -463,7 +463,7 @@ pub fn cli(home: Option<&Path>, backup: &Path) -> Result<Report, crate::error::S
             ));
         }
         if let Err(e) = store.close().await {
-            tracing::warn!(code = e.code(), "the store did not close cleanly: {e}");
+            tracing::warn!(code = %e.code(), "the store did not close cleanly: {e}");
         }
         report
     });
