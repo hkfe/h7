@@ -25,7 +25,7 @@ export { DEFAULT_WIRE, type WireConfig, wireConfig } from "./wire/config.js"
 export { dialWs, wsUrl } from "./wire/ws.js"
 export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus, refusalText } from "./wire/dialer.js"
 export { CLIENT_FEATURES, clientHello, type ExpectedServer, type Peer } from "./wire/handshake.js"
-export { Capabilities } from "./client/caps.js"
+export { Capabilities, type CapsSource, LiveCapabilities, pluginCapabilities, PLUGINS_PATTERN } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
 export type { LogEntry } from "./gen/pb/log_entry_pb.js"
@@ -174,6 +174,12 @@ export {
   type View,
   ViewKind,
 } from "./gen/pb/h7/svc/intents_pb.js"
+// The thread view model (contract spec 6.4): threads, agents, transcript, queue and send, read from the replica and log streams.
+export { THREAD_PATTERNS, type ThreadRow, type ThreadSelection, ThreadsModel, type ThreadUsage, type TreeSource, threadRow } from "./model/threads.js"
+export { type AgentRow, AgentsModel, agentsPattern } from "./model/agents.js"
+export { type PendingSend, summaryOf, type Todo, todosOf, type ToolViewRow, TranscriptReducer, type TranscriptRow } from "./model/transcript.js"
+export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
+export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
 // Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
 export {
   DEBUG_TOOLS,

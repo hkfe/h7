@@ -16,6 +16,7 @@ import { Signal } from "../signal.js"
  * - `intent_declined`: this window declined an intent (contract spec 5.6). The detail is `<kind>:<reason>`.
  * - `key_conflict`: two actions want one key where both act (contract spec 5.7). The detail is the key.
  * - `unknown_enum`: an enum value this client does not know (contract spec 6.1); a generated `decode<Enum>` reads it as `unknown`. The detail is `<Enum>:<value>`.
+ * - `unknown_log_kind`: a log entry kind this client does not know (contract spec 6.4); the transcript shows it as a fallback row. The detail is the kind.
  */
 export type ClientWarningKind =
   | "unknown_option_kind"
@@ -28,6 +29,7 @@ export type ClientWarningKind =
   | "intent_declined"
   | "key_conflict"
   | "unknown_enum"
+  | "unknown_log_kind"
 
 export interface ClientWarning {
   readonly kind: ClientWarningKind

@@ -34,11 +34,12 @@ import type { DialFn } from "../wire/dialer.js"
 import { Signal } from "../signal.js"
 import { type Connection, TestPeer } from "./peer.js"
 
-export type CallHandler = (args: Uint8Array, from: Address) => Uint8Array | Promise<Uint8Array>
+/** `id` is the call envelope's id: a handler that logs passes it to `append` as the cause, as the server does. */
+export type CallHandler = (args: Uint8Array, from: Address, id: Uint8Array) => Uint8Array | Promise<Uint8Array>
 
 type DeltaInit = MessageInitShape<typeof DeltaSchema>
 interface Stream { kind: "attach" | "tree" | "summary" | "log"; open: Envelope; conn?: Connection; pattern?: string; thread?: string; held?: boolean }
-interface Logged { seq: bigint; kind: string; actor: string; payload: Uint8Array }
+interface Logged { seq: bigint; kind: string; actor: string; payload: Uint8Array; cause?: Uint8Array; timeMs?: number }
 
 const types = generatedNodeTypes()
 const ZERO = new Uint8Array(32)
@@ -83,6 +84,8 @@ export class FakeGateway {
   attaches = 0
   rules = 1
   limits: { remote: string; count: number; perSecs: number }[] = []
+  /** AttachInfo.features: the service capabilities the attach lists. */
+  features: string[] = []
   /** Streams opened, by kind (refused and held ones count). */
   readonly opens = { attach: 0, tree: 0, summary: 0, log: 0 }
   /** Fires with the method of each stream open it receives, before it answers. */
@@ -166,10 +169,11 @@ export class FakeGateway {
     this.publish(node, srcThread, { removed: { node, nodeType: type } })
   }
 
-  append(thread: string, kind: string, payload: Uint8Array, actor = `${thread}/agent/main`): void {
+  /** Logs an entry; `cause` is the id of the call that caused it, `timeMs` its time (default the clock's now). */
+  append(thread: string, kind: string, payload: Uint8Array, actor = `${thread}/agent/main`, more: { cause?: Uint8Array; timeMs?: number } = {}): void {
     const log = this.logs.get(thread) ?? []
     this.logs.set(thread, log)
-    const entry: Logged = { seq: BigInt(log.length + 1), kind, actor, payload }
+    const entry: Logged = { seq: BigInt(log.length + 1), kind, actor, payload, ...more }
     log.push(entry)
     for (const s of this.streams.values()) if (s.kind === "log" && s.thread === thread) this.sendLog(s, [entry])
   }
@@ -265,7 +269,7 @@ export class FakeGateway {
     const h = this.handlers.get(`${service}.${method}`)
     if (!h) return this.refuse(env, GATEWAY_REFUSALS.noHandler, `${service}.${method}`)
     try {
-      this.ok(env, await h(call.args, env.from))
+      this.ok(env, await h(call.args, env.from, env.id))
     } catch (e) {
       this.fail(env, (e as { code?: string }).code ?? "h7/fake_failed", (e as Error).message)
     }
@@ -318,7 +322,7 @@ export class FakeGateway {
 
   private sendAttach(s: Stream): void {
     s.held = false
-    this.chunk(s, { attach: { client: s.open.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(this.clock.now() + this.grantTtlMs), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits } })
+    this.chunk(s, { attach: { client: s.open.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(this.clock.now() + this.grantTtlMs), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits, features: this.features } })
   }
 
   private close(env: Envelope, code: string, message: string): void {
@@ -352,7 +356,7 @@ export class FakeGateway {
   private sendLog(s: Stream, entries: Logged[]): void {
     const all = this.logs.get(s.thread ?? "") ?? []
     const last = all.at(-1)
-    const bytes = entries.map((e) => toBinary(LogEntrySchema, create(LogEntrySchema, { seq: e.seq, kind: e.kind, actor: e.actor, payload: e.payload, timeMs: BigInt(this.clock.now()) })))
+    const bytes = entries.map((e) => toBinary(LogEntrySchema, create(LogEntrySchema, { seq: e.seq, kind: e.kind, actor: e.actor, payload: e.payload, timeMs: BigInt(e.timeMs ?? this.clock.now()), ...(e.cause ? { cause: e.cause } : {}) })))
     this.chunk(s, { log: { thread: s.thread ?? "", entries: bytes, reset: false, live: true, ...(last ? { head: { thread: s.thread ?? "", seq: last.seq, hash: ZERO } } : {}) } })
   }
 
