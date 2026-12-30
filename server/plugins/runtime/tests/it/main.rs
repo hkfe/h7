@@ -7,6 +7,7 @@
 mod bridge;
 mod exports;
 mod faults;
+mod intents;
 mod lazy;
 mod loader;
 mod net05;

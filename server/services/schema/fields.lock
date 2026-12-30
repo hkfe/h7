@@ -2648,6 +2648,24 @@ mount = "string"
 name = "string"
 path = "string"
 
+[messages."h7.svc.plugin.ReplyReply".live]
+
+[messages."h7.svc.plugin.ReplyReply".retired]
+
+[messages."h7.svc.plugin.ReplyRequest".live]
+answer = 2
+by = 3
+prompt = 1
+timed_out = 4
+
+[messages."h7.svc.plugin.ReplyRequest".retired]
+
+[messages."h7.svc.plugin.ReplyRequest".types]
+answer = "string?"
+by = "address?"
+prompt = "address"
+timed_out = "bool"
+
 [messages."h7.svc.plugin.UiEventReply".live]
 handled = 1
 

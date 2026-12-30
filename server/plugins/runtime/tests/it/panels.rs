@@ -99,6 +99,7 @@ fn set_panel_sends_a_listed_screen_mount_with_every_kind_built() {
         order: 0.0,
         target: String::new(),
         at: 0,
+        client: String::new(),
         nodes: vec![
             UiNode {
                 component: UiComponent::Stack as i32,
