@@ -1,0 +1,15 @@
+#:schema ../schema.json
+[area]
+name = "problems"
+prefix = "problems_"
+doc = "Looking codes up: h7 explain and /explain."
+owner = "server/h7-server"
+
+[errors.problems_unknown_code]
+title = "No such error code"
+next = "check the spelling; h7 explain --list lists every code"
+doc = "h7 explain or /explain was given a code that neither H7 nor an installed plugin declares."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"

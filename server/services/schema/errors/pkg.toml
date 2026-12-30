@@ -1,0 +1,43 @@
+#:schema ../schema.json
+[area]
+name = "pkg"
+prefix = "pkg_"
+doc = "h7 plugin: installing and packing plugins."
+owner = "packaging/h7pkg"
+
+[errors.pkg_txn_recovered]
+title = "An interrupted install or update was undone"
+next = "run it again"
+doc = "An install or update was interrupted; H7 put the plugins back as they were before it."
+class = "setup"
+severity = "warn"
+fixer = "person"
+retry = "no"
+replaces = ["h7/txn_recovered"]
+
+[errors.pkg_usage]
+title = "h7 plugin was given the wrong words"
+next = "run h7 plugin --help to see what it takes"
+doc = "h7 plugin was run with an argument or flag it does not know."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.pkg_not_in_06]
+title = "This command is not in H7 0.6"
+next = "run h7 plugin --help to see the commands 0.6 has"
+doc = "The h7 plugin command or flag existed in 0.5 but is not in 0.6."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.pkg_failed]
+title = "h7 plugin failed"
+next = "read the message, fix what it names, then run it again"
+doc = "An h7 plugin command could not finish."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
