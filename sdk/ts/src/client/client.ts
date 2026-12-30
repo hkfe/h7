@@ -120,9 +120,12 @@ export class H7Client {
   readonly gone = new Signal<H7Error>()
   readonly transport: Rpc
   readonly types: NodeTypes = generatedNodeTypes()
-  /** Fires with the server's capabilities on each connection (a redial may reach a newer server). */
+  /** Fires with the server's capabilities on each connection and attach (a redial may reach a newer server). */
   readonly capabilitiesChanged = new Signal<Capabilities>()
   private caps: Capabilities = Capabilities.from([])
+  // The hello reply's list and the attach's (AttachInfo.features); caps is both.
+  private offered: readonly string[] = []
+  private features: readonly string[] = []
   private readonly dialer: Dialer
   private readonly subs = new Set<Sub>()
   private readonly handles = new Map<Sub, StreamHandle>()
@@ -184,8 +187,10 @@ export class H7Client {
     })
     // Before onConnected, so the attach and the subs see this server's list.
     this.dialer.connected.connect(({ peer }) => {
-      this.caps = Capabilities.from(peer.offered)
-      this.capabilitiesChanged.fire(this.caps)
+      this.offered = [...peer.offered]
+      // A redial may reach another server: its attach lists its own features.
+      this.features = []
+      this.setCaps(true)
     })
     // The dialer gave up (redials used up, or a refusal no redial fixes, such as a newer server's wire version).
     this.dialer.gone.connect((e) => void this.shutdown(e))
@@ -233,11 +238,21 @@ export class H7Client {
   }
 
   /**
-   * The features the server listed in its hello reply (client parity, design
-   * section 4): show only listed features. Empty before the first connection.
+   * The features the server listed in its hello reply and in AttachInfo.features
+   * (client parity, design section 4; contract spec 6.4): show only listed
+   * features. Empty before the first connection. LiveCapabilities adds the
+   * running plugins'.
    */
   get capabilities(): Capabilities {
     return this.caps
+  }
+
+  /** The merged list; fires capabilitiesChanged when it changed, or always with `always`. */
+  private setCaps(always: boolean): void {
+    const next = Capabilities.union(this.offered, this.features)
+    if (!always && next.equals(this.caps)) return
+    this.caps = next
+    this.capabilitiesChanged.fire(next)
   }
 
   tree(pattern: string): TreeSub {
@@ -357,6 +372,8 @@ export class H7Client {
         if (this.closing) continue
         got = true
         this.attachInfo = ev.attach
+        this.features = [...ev.attach.features]
+        this.setCaps(false)
         this.grantBytes = ev.attach.grant
         this.attachedNow = true
         this.transport.setLimits(ev.attach.limits.map((l) => ({ remote: l.remote, count: Number(l.count), perSecs: Number(l.perSecs) })))

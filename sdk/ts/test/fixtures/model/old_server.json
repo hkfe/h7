@@ -1,0 +1,17 @@
+[
+  { "set": ["h7://you/laptop/thread/1", "Thread", "title", "an old thread"] },
+  { "set": ["h7://you/laptop/thread/1", "Thread", "status", "running"] },
+  { "set": ["h7://you/laptop/thread/1", "Thread", "tier", "cold"] },
+  { "set": ["h7://you/laptop/thread/1", "Thread", "backend", "claude"] },
+  { "set": ["h7://you/laptop/thread/1", "Thread", "model", "opus"] },
+  { "set": ["h7://you/laptop/thread/1", "Thread", "updated_ms", 2000] },
+  { "set": ["h7://you/laptop/thread/2", "Thread", "title", "a dormant one"] },
+  { "set": ["h7://you/laptop/thread/2", "Thread", "status", "dormant"] },
+  { "set": ["h7://you/laptop/thread/2", "Thread", "updated_ms", 1000] },
+  { "set": ["h7://you/laptop/thread/1/agent/a", "Agent", "name", "explore"] },
+  { "set": ["h7://you/laptop/thread/1/agent/a", "Agent", "status", "running"] },
+  { "set": ["h7://you/laptop/thread/1/agent/a", "Agent", "started_ms", 300] },
+  { "set": ["h7://you/laptop/thread/1/agent/b", "Agent", "name", "review"] },
+  { "set": ["h7://you/laptop/thread/1/agent/b", "Agent", "status", "done"] },
+  { "set": ["h7://you/laptop/thread/1/agent/b", "Agent", "started_ms", 100] }
+]
