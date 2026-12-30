@@ -128,7 +128,9 @@ fn index(ir: &Ir) -> String {
             cell(first_line(&s.doc))
         );
     }
-    o.push_str("\nSee also [errors](errors.md) and [permissions](permissions.md).\n");
+    o.push_str(
+        "\nSee also the error codes page, `docs/errors.md` in the repo, and [permissions](permissions.md).\n",
+    );
     o
 }
 
@@ -320,7 +322,7 @@ fn service(ir: &Ir, s: &Service) -> String {
     }
     let errs = s.errors(ir);
     if !errs.is_empty() {
-        o.push_str("## Errors\n\nBesides the built-in ones in [errors](errors.md).\n\n| Code | Message | Cause | Next step | Details |\n|---|---|---|---|---|\n");
+        o.push_str("## Errors\n\nBesides the built-in ones on the error codes page, `docs/errors.md` in the repo.\n\n| Code | Message | Cause | Next step | Details |\n|---|---|---|---|---|\n");
         for e in errs {
             let details = e
                 .details
@@ -443,7 +445,9 @@ fn show_meaning(s: Show) -> &'static str {
         Show::Title => {
             "Only the title. The full text stays in server.log, the plugin log and `h7 debug`."
         }
-        Show::Log => "Nothing. It is kept in server.log only.",
+        Show::Log => {
+            "No notice. A call that fails with it answers with the title; the full text is kept in server.log only."
+        }
     }
 }
 
@@ -615,7 +619,7 @@ pub fn errors_page(ir: &Ir, lock: &ErrorsLock) -> String {
         o.push('\n');
     }
 
-    o.push_str("## Plugin codes\n\nPlugin codes are not on this page. A plugin declares its own under `[errors]` in its `plugin.toml`, and its page in the [plugin library](https://h7.adam.lol/plugins) lists them. `h7 explain <code>` reads them from an installed plugin.\n");
+    o.push_str("## Plugin codes\n\nPlugin codes are not on this page. A plugin declares its own under `[errors]` in its `plugin.toml`, and its page in the [plugin library](https://h7.adam.lol/plugins) will list them. `h7 explain <code>` reads them from an installed plugin.\n");
     o
 }
 

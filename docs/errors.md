@@ -67,7 +67,7 @@ Most codes show their filled message. Some show less, because their text may hol
 |---|---|
 | `message` | The filled message. |
 | `title` | Only the title. The full text stays in server.log, the plugin log and `h7 debug`. |
-| `log` | Nothing. It is kept in server.log only. |
+| `log` | No notice. A call that fails with it answers with the title; the full text is kept in server.log only. |
 
 ## Areas
 
@@ -1465,7 +1465,7 @@ state · info · nobody · do not retry
 The target client left.
 
 - Next: nothing to do: the client resumes from its marks when it reconnects
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-gateway_grant"></a>
@@ -1479,7 +1479,7 @@ h7 · error · H7 · do not retry
 Minting the grant for a client failed.
 
 - Next: the gateway could not mint the client grant; check server.log
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-gateway_no_handler"></a>
@@ -2452,7 +2452,7 @@ grant · error · nobody · do not retry
 A node advert named an owner other than this node's; it was ignored.
 
 - Next: pair the node with this owner first
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-placement_remote"></a>
@@ -3428,7 +3428,7 @@ transient · info · nobody · H7 retries
 A stream ended because its connection did; the SDK opens it again on the new connection.
 
 - Next: nothing to do: the client opens it again
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-sdk_refused"></a>
@@ -3455,7 +3455,7 @@ grant · error · H7 · do not retry
 An envelope came from an address the server does not speak for. The SDK drops it.
 
 - Next: reconnect; if it repeats, report it
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-sdk_timeout"></a>
@@ -4112,7 +4112,7 @@ info · info · nobody · do not retry
 Thread actors reported tier changes faster than the limits keeper read them; the oldest were counted and dropped.
 
 - Next: nothing to do: tier changes catch up on the next tick
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-keeper_restarted"></a>
@@ -4908,7 +4908,7 @@ network · error · nobody · do not retry
 The envelope claims a sender node other than the one the link's handshake proved.
 
 - Next: send from the node this link belongs to; relaying is not supported in 0.6.0
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-grant_too_large"></a>
@@ -5000,7 +5000,7 @@ h7 · error · H7 · do not retry
 Ack and busy frames are link control; one reaching the Warden is a bug in the sender. Ack and busy frames are link control; one reaching the Warden is a bug in the sender.
 
 - Next: fix the sender: this is a bug, run /log for details
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-no_workspace"></a>
@@ -5080,7 +5080,7 @@ h7 · error · H7 · do not retry
 A reply or stream message names a cause the Warden never admitted between these actors.
 
 - Next: fix the sender: this is a bug, run /log for details
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-unknown_event"></a>
@@ -5418,7 +5418,7 @@ grant · error · H7 · do not retry
 An envelope's sender is not an actor the peer's node may speak for.
 
 - Next: the peer is buggy or hostile; update it or revoke its key
-- Shows: Nothing. It is kept in server.log only.
+- Shows: No notice. A call that fails with it answers with the title; the full text is kept in server.log only.
 - Since: 0.6.0
 
 <a id="h7-wire_text_frame"></a>
@@ -5638,4 +5638,4 @@ The old name still works until the release named.
 
 ## Plugin codes
 
-Plugin codes are not on this page. A plugin declares its own under `[errors]` in its `plugin.toml`, and its page in the [plugin library](https://h7.adam.lol/plugins) lists them. `h7 explain <code>` reads them from an installed plugin.
+Plugin codes are not on this page. A plugin declares its own under `[errors]` in its `plugin.toml`, and its page in the [plugin library](https://h7.adam.lol/plugins) will list them. `h7 explain <code>` reads them from an installed plugin.

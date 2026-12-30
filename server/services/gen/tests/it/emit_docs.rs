@@ -50,7 +50,9 @@ fn pages_say_what_matters() {
             "| [Other](other.md) | 1.2.0 | A second service that only declares a type. |\n"
         )
     );
-    assert!(index.contains("See also [errors](errors.md) and [permissions](permissions.md).\n"));
+    assert!(index.contains(
+        "See also the error codes page, `docs/errors.md` in the repo, and [permissions](permissions.md).\n"
+    ));
     let other = file(&files, "docs/other.md");
     assert!(other.contains("# Other 1.2.0\n\nA second service that only declares a type.\n\nLuau: `h7:GetService(\"Other\")`. Protobuf package: `h7.svc.other`. Schema file: `other.toml`.\n"));
     assert!(other.contains("| `hash` | 1 | `bytes` |  |\n| `size` | 2 | `u64` |  |\n"));
@@ -303,6 +305,51 @@ fn the_committed_errors_page_is_fresh() {
         have == page,
         "docs/errors.md is stale: add the regen label, or run `cargo run -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --errors-page docs/errors.md`"
     );
+}
+
+#[test]
+fn every_link_on_the_committed_errors_page_resolves() {
+    let (ir, lock) = real_page_inputs();
+    let page = docs::errors_page(&ir, &lock);
+    let mut targets: Vec<String> = Vec::new();
+    for line in page.lines() {
+        if line.starts_with('#')
+            && let Some(text) = line.trim_start_matches('#').strip_prefix(' ')
+        {
+            targets.push(slug(text));
+        }
+    }
+    for part in page.split("<a id=\"").skip(1) {
+        targets.push(part.split('"').next().unwrap().to_string());
+    }
+    let mut links = 0;
+    for part in page.split("](").skip(1) {
+        let link = part.split(')').next().unwrap();
+        if link.starts_with("https://") {
+            continue;
+        }
+        let id = link
+            .strip_prefix('#')
+            .unwrap_or_else(|| panic!("{link} is not an in-page or https link"));
+        assert!(targets.iter().any(|t| t == id), "#{id} has no target");
+        links += 1;
+    }
+    assert!(links > 0);
+}
+
+/// A heading's anchor as GitHub makes it: lower case, only letters,
+/// digits, `-` and `_` kept, spaces made dashes.
+fn slug(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
 }
 
 fn page_opts(page: PathBuf, check: bool) -> Options {
