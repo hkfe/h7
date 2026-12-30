@@ -1,0 +1,28 @@
+# Revoked plugin versions: the source of the signed revocation feed
+# (plugin API v3 spec 17.4). The Plugins publish job turns this list into
+# revoked.json beside marketplace.json (devtools/registry/revoke.py), and
+# H7 reads it at start and every 6 hours (the server side is plugin API v3
+# task V4.6). CI checks this file on every pull request (revoke.py check).
+# Only a maintainer edits it.
+#
+#   name      the plugin. Required.
+#   versions  the bad versions, a semver range such as ">=1.0.0, <1.2.3". Required.
+#   floor     the first safe version, offered as the update. Optional; the
+#             range must not match it.
+#   reason    one line the person sees. Required.
+#   action    "disable" stops the plugin and marks it broken (never deleted);
+#             "warn" only shows the reason. Required. A dev plugin is only
+#             ever warned.
+#   since     the day it was revoked, a TOML date such as 2026-12-30. Required.
+#
+# An entry stays as long as the versions it names may be installed
+# somewhere. Yanking (registry.toml) stops new installs; this reaches
+# installed ones.
+#
+# [[revoked]]
+# name = "notes"
+# versions = ">=1.0.0, <1.2.3"
+# floor = "1.2.3"
+# reason = "sends note text to a third-party host"
+# action = "disable"
+# since = 2026-12-30
