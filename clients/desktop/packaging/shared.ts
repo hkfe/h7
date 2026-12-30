@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
 
-import { answers } from "../scripts/try_app"
+import { answers } from "../scripts/server"
 
 /** Throws with all of `problems`, unless there are none. */
 export function must(problems: string[], what: string): void {
