@@ -301,6 +301,7 @@ JOBS = [
         Step("The manifest checker", INDEX_MANIFEST, run=MANIFEST_LOCAL, why=TARGET_WHY),
         Step("Registry index, names and dependencies", "python devtools/scripts/registry.py check --verify-history"),
         Step("registry.toml and plugins/marketplace.json", "python devtools/registry/build_index.py check"),
+        Step("plugins/revoked.toml", "python devtools/registry/revoke.py check plugins/revoked.toml"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
     Job("luau", "luau", "lint", [
         Step("The generated type fixtures", LUAU_FIXTURES, always=True),

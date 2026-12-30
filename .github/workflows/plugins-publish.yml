@@ -18,6 +18,13 @@ name: Plugins publish
 # index.json for H7 0.6.0 and older, until 0.6.2), which
 # devtools/scripts/site-build.sh serves at h7.adam.lol/plugins/.
 #
+# Beside it goes the signed revocation feed (plugin API v3 spec 17.4):
+# devtools/registry/revoke.py turns plugins/revoked.toml into revoked.json,
+# signed with the same key, with a seq one higher than the last feed and
+# an expires 7 days out. An unchanged feed is published again once it is
+# 2 days old, so with the daily run it is at most 3 days old and a current
+# feed never expires.
+#
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
 # variable; its public half must be in server/plugins/host/src/packages/keys.toml
@@ -51,6 +58,7 @@ on:
       - "plugins/**"
       - "server/plugins/host/src/packages/keys.toml"
       - "devtools/plugins/sign_plugin.py"
+      - "devtools/registry/revoke.py"
       - "devtools/registry/scan.py"
       - "devtools/registry/analytics_hosts.txt"
       - ".github/workflows/plugins-publish.yml"
@@ -285,6 +293,12 @@ jobs:
             --next-version "$NEXT" --next-schema server/services/schema \
             --released "$RUNNER_TEMP/released" --scan "$RUNNER_TEMP/scan.json" \
             --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
+          feed=()
+          [ -d "$RUNNER_TEMP/previous" ] && feed+=(--previous "$RUNNER_TEMP/previous")
+          python devtools/registry/revoke.py publish --source plugins/revoked.toml \
+            --keys server/plugins/host/src/packages/keys.toml \
+            --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \
+            --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${feed[@]}"
           python devtools/plugins/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
             --keys server/plugins/host/src/packages/keys.toml
       # The official builds waiting for counter-signing, for the maintainer.

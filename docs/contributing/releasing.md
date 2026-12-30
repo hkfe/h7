@@ -541,6 +541,18 @@ against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.
   `-KeyDir` and opens the pull request into `staging`. A held build that the packer later packs to
   another hash goes back to waiting, and the run summary says it was
   counter-signed for the old hash: counter-sign it again.
+- **Revoking a version.** Add a `[[revoked]]` entry to
+  `plugins/revoked.toml` (its header lists the keys) in a pull request
+  into `staging`; CI checks it. The next run publishes `revoked.json`
+  beside the index, signed with the CI key (`devtools/registry/revoke.py`),
+  for H7 to read at start and every 6 hours (the server side is plugin
+  API v3 task V4.6).
+  Each new feed has a `seq` one higher than the last, and H7 refuses a
+  lower one; a feed with no change goes out again after 2 days (so at
+  least every 3 days, whatever time the daily run gets there), so it
+  never passes its 7-day `expires`. After a full re-sign the feed starts
+  again from the run's time in Unix seconds, which is above any `seq`
+  before it.
 - **Rotation and compromise.** List the next key in `keys.toml` before
   switching to it. Keep the old key listed while the published index or
   any published build uses it: every run checks what was published
