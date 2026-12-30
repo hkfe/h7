@@ -92,8 +92,11 @@ const NOT_YET: ReadonlySet<string> = new Set(["effort"])
 /** Commands H7 runs itself; the others go to the agent. */
 const ours = (command: Command) => command.source === "h7"
 
-/** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what needs no thread. */
-const offered = (command: Command, home: boolean) => !ours(command) || (Object.hasOwn(HERE, command.name) && (!home || command.name === "resume"))
+/** Those that work on the home screen: `/resume` needs no thread, and `/account` starts one, as the model's button does. */
+const AT_HOME: ReadonlySet<string> = new Set(["resume", "account"])
+
+/** Whether the menu has `command`: of H7's own only what works here, and on the `home` screen only what does there. */
+const offered = (command: Command, home: boolean) => !ours(command) || (Object.hasOwn(HERE, command.name) && (!home || AT_HOME.has(command.name)))
 
 /** Where it comes from. */
 const origin = ({ source, detail }: Command): string => (detail ? `${source} · ${detail}` : source)
@@ -160,7 +163,7 @@ export function parseCommand(text: string): { name: string; args: string } | und
 /**
  * What is done with `text`, by the server's list. A name nobody has is
  * text: `/usr/bin is full`. `home`: there is no thread yet, so of H7's
- * commands only `/resume` can run.
+ * commands only those `AT_HOME` can run.
  */
 export function routeOf(text: string, commands: readonly Command[], home = false): Route {
   const parsed = parseCommand(text)

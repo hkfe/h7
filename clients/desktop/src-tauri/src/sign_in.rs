@@ -9,52 +9,79 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
+use crate::dialogs::{self, Answer, Asker, Question};
 #[cfg(not(target_os = "macos"))]
 use crate::search_path;
 use crate::wire::home::Home;
+use crate::wire::lasting::provider_name;
 use crate::wire::launch;
 
 /// The providers that can have several logins (their manifests'
 /// `[accounts]`).
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
 
-/// The least time between two windows: a page gone wrong must not fill the
-/// screen with them.
-const APART: Duration = Duration::from_secs(3);
-
 /// What says where the main login of a provider is.
 #[cfg(target_os = "macos")]
 const FOLDERS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 
-/// When the last window was opened.
-#[derive(Default)]
-pub struct SignIn(Mutex<Option<Instant>>);
+pub struct SignIn {
+    /// One dialog at a time with those of the links.
+    asker: Asker,
+}
 
 impl SignIn {
-    /// Opens a terminal window that adds an account of `provider`.
-    pub async fn add(&self, provider: &str) -> Result<(), String> {
+    pub fn new(asker: Asker) -> SignIn {
+        SignIn { asker }
+    }
+
+    /// Says how a login goes and, after a yes, opens a terminal window that
+    /// adds an account of `provider`. False if the user does not want it.
+    pub async fn add(&self, provider: &str) -> Result<bool, String> {
         let provider = known(provider)?;
-        self.turn(Instant::now())?;
+        if !self.agreed(provider).await? {
+            return Ok(false);
+        }
         let home = Home::find();
         let opened = match launch::server_path(&home.path) {
             Ok(server) => open(&server, &home.path, provider).await,
             Err(e) => Err(io::Error::other(e.message)),
         };
-        opened.map_err(|e| {
+        opened.map(|()| true).map_err(|e| {
             format!("no terminal window opened ({e}). In one, run: h7 account add {provider}")
         })
     }
 
-    fn turn(&self, now: Instant) -> Result<(), String> {
-        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if last.is_some_and(|last| now.saturating_duration_since(last) < APART) {
-            return Err("a terminal window was opened just now".into());
+    async fn agreed(&self, provider: &str) -> Result<bool, String> {
+        let mut noes = self.asker.turn()?;
+        let answer = self.asker.confirm(question(provider)).await;
+        let answer = answer.unwrap_or(Answer::No);
+        let said = dialogs::said(&mut noes, answer);
+        match answer {
+            Answer::No => Ok(false),
+            Answer::Yes(_) => said.map(|()| true).map_err(Into::into),
         }
-        *last = Some(now);
-        Ok(())
+    }
+}
+
+/// How a login goes, before the first window opens: above all where the
+/// password goes.
+fn question(provider: &str) -> Question {
+    let name = provider_name(provider);
+    Question {
+        title: format!("Add a {name} account?"),
+        text: format!(
+            "A terminal window opens and takes you through it:\n\n\
+             1. Give the account a name, such as Work.\n\
+             2. {name} opens its own sign-in page in your browser. Sign in there as you \
+             always do, with the account you want to add.\n\
+             3. Back in the terminal window, check who is signed in and answer y.\n\n\
+             Your password goes only into that page: H7 does not ask for it or see it.\n\n\
+             If your browser is signed in to another account, switch there first, or that \
+             one is added again."
+        ),
+        yes: "Open the window".into(),
+        about: format!("add account {provider}"),
     }
 }
 
@@ -229,15 +256,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_provider_with_accounts_gets_a_window_and_not_two_at_once() {
+    fn only_a_provider_with_accounts_gets_a_window() {
         assert_eq!(known("codex"), Ok("codex"));
         for other in ["", "Claude", "gemini", "claude --folder /x", "claude;x"] {
             assert!(known(other).is_err(), "{other}");
         }
-        let (sign_in, now) = (SignIn::default(), Instant::now());
-        assert_eq!(sign_in.turn(now), Ok(()));
-        assert!(sign_in.turn(now + APART / 2).is_err());
-        assert_eq!(sign_in.turn(now + APART), Ok(()));
+    }
+
+    #[test]
+    fn the_question_fits_and_says_where_the_password_goes() {
+        for (provider, name) in [("claude", "Claude Code"), ("codex", "Codex")] {
+            let asked = question(provider).readable().unwrap();
+            assert_eq!(asked.title, format!("Add a {name} account?"));
+            assert!(asked.text.contains(&format!("2. {name} opens its own")));
+            assert!(asked.text.contains("H7 does not ask for it or see it"));
+            assert!(!asked.text.contains('\u{fffd}') && !asked.text.contains("  "));
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_yes_nothing_opens() {
+        let sign_in = SignIn::new(Asker::new(std::sync::Arc::new(dialogs::Nobody)));
+        assert_eq!(sign_in.add("claude").await, Ok(false));
+        assert!(sign_in.add("gemini").await.is_err());
     }
 
     #[cfg(unix)]

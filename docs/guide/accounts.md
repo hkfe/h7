@@ -22,7 +22,7 @@ h7 account add claude Work
 
 1. H7 makes a folder for the login and says where it is.
 2. It asks whether to use your usual `CLAUDE.md` there too (Claude Code only).
-3. Claude Code's own login runs in your terminal. H7 does not see your password or token. Your browser may be signed in to another account: check the name before you approve.
+3. Claude Code's own login opens its sign-in page in your browser. Your password goes only there: H7 does not ask for it, and sees neither it nor the token. Your browser may be signed in to another account: check the name before you approve.
 4. Claude Code says who is signed in, and H7 asks whether that is the account you want. Only your `y` makes it ready.
 
 Without a name, H7 asks for one. In the desktop app, **Add an account** under the list of `/account` opens a terminal window that does the same.

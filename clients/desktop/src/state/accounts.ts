@@ -37,6 +37,10 @@ const plain = (name: string) => name.normalize("NFC").toLowerCase().split(/\s+/)
 /** What `/account` does with other words in the terminal. */
 const TERMINAL = /^(all|list|default|fresh|agree)(\s|$)/i
 
+/** How often, and how far apart, a chat's login is looked for. */
+const LOGIN_TRIES = 100
+const LOGIN_MS = 50
+
 /**
  * `/account`: opens the list of accounts this chat can go on with; with a
  * name after it, that one is chosen in it. It never rejects: a failure is told.
@@ -50,6 +54,11 @@ export async function pickAccount(app: App, words = ""): Promise<void> {
     const accounts = await link.readAccounts()
     // Another chat shows by now.
     if (!shown()) return
+    // Of a thread that was started just now the server says it a moment later.
+    for (let n = 0; link.loginOf(thread) === undefined && n < LOGIN_TRIES; n++) {
+      await new Promise((resolve) => setTimeout(resolve, LOGIN_MS))
+      if (!shown()) return
+    }
     const login = link.loginOf(thread)
     if (login === undefined) throw new Error("the server has not said which account this chat is on")
     const rows = accountRows(accounts, login)
@@ -73,15 +82,14 @@ export async function pickAccount(app: App, words = ""): Promise<void> {
   }
 }
 
-/** The list's button: a terminal window opens, where the user signs in to one more account of the chat's agent. It never rejects. */
+/** The list's button: after a dialog that says how it goes a terminal window opens, where the user signs in to one more account of the chat's agent. It never rejects. */
 export async function addAccount(app: App): Promise<void> {
   const thread = app.session.info?.session_id
   const login = thread === undefined ? undefined : app.link.loginOf(thread)
   app.models.close()
   if (login === undefined) return
   try {
-    await app.native.addAccount?.(providerOf(login))
-    app.tells.tell("Sign in in the terminal window that opened. After that, /account lists the new account", "info")
+    if (await app.native.addAccount?.(providerOf(login))) app.tells.tell("Go on in the terminal window that opened. After that, /account lists the new account", "info")
   } catch (error) {
     app.tells.tell(`Could not add an account: ${(error as Error).message}`, "warn")
   }

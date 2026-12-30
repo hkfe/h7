@@ -853,8 +853,15 @@ staged("a chat moves to another account and back, only when it is chosen and agr
     await enter(app, text)
     await until(() => settled(app) && said(app, "assistant").length === replies, `the reply to ${text}`)
   }
+  // On the home screen it starts the thread, and nothing is said in it.
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list of a new thread")
+  expect(app.tells.now).toBeUndefined()
+  app.models.close()
+  const begun = app.session.info!.session_id
   await turn("the first", 1)
   const thread = app.session.info!.session_id
+  expect(thread).toBe(begun)
   const asked: string[][] = []
   const { link } = app
   const use = link.useAccount.bind(link)

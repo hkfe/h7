@@ -22,8 +22,8 @@ export interface Native {
   zoom?: (percent: number) => Promise<void>
   /** The first name of the account on this computer, "" when it is not known. For the sidebar only: it goes to no server and no log. */
   accountName?: () => Promise<string>
-  /** Opens a terminal window where the user adds an account of `provider`: its own program does the login. None in a plain browser. */
-  addAccount?: (provider: string) => Promise<void>
+  /** Says in the system's dialog how a login goes, then opens a terminal window where the user adds an account of `provider`: its own program does the login. False when the user said no. None in a plain browser. */
+  addAccount?: (provider: string) => Promise<boolean>
 }
 
 export const tauriNative: Native = {

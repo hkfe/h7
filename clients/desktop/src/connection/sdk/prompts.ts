@@ -13,6 +13,9 @@ export class Prompts {
   /** The prompts shown and still open, and the notices shown. */
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
+  /** What the notices service has said, and what the limits have in the same words but the part's address, by notice id (see `isTwin`). */
+  private readonly raised = new Set<string>()
+  private readonly limits = new Map<string, string>()
   /** The catalog warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
   /** The waiting count last shown; 0 when none is. */
@@ -117,8 +120,35 @@ export class Prompts {
   noticeChanged(node: ReplicaNode): void {
     if (this.notices.has(node.address) || !node.props.get("message")) return
     this.notices.add(node.address)
+    if (this.isTwin(node)) return
     const thread = threadOf(node.address)
     this.host.ui({ type: "ui", ui_id: node.address, piece: noticePiece(node), ...(thread ? { session_id: thread } : {}) })
+  }
+
+  /**
+   * The server keeps what one of its parts raises twice: with the notices
+   * service, which can clear it, and in its limits, after the part's address.
+   * Whichever comes first, only the service's stays.
+   */
+  private isTwin(node: ReplicaNode): boolean {
+    const [code, message] = [String(node.props.get("code") ?? ""), String(node.props.get("message"))]
+    if (code === "" || threadOf(node.address)) return false
+    const cleared = node.address.includes("/svc/notices/")
+    const key = (message: string) => `${code} ${message}`
+    if (cleared) {
+      this.raised.add(key(message))
+      for (const [address, twin] of this.limits) {
+        if (!twin.startsWith(`${code} h7://`) || !twin.endsWith(`: ${message}`)) continue
+        this.limits.delete(address)
+        this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
+      }
+      return false
+    }
+    const bare = /^h7:\/\/\S+: ([\s\S]*)$/.exec(message)?.[1]
+    if (bare === undefined) return false
+    if (this.raised.has(key(bare))) return true
+    this.limits.set(node.address, key(message))
+    return false
   }
 
   /**

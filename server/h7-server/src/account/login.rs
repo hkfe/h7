@@ -418,8 +418,11 @@ impl App {
         let agent = &who.agent;
         say_left_out(agent, place);
         println!(
-            "\nYour browser may be signed in to another account. Check the name before you\n\
-             approve.\n"
+            "\nNow sign in to {0}, on its own page in your browser. Your password goes only\n\
+             there, not into this window.\n\
+             Your browser may be signed in to another account. Check the name before you\n\
+             approve.\n",
+            agent.name()
         );
         let args = [agent.table.login.as_slice(), login].concat();
         let run = run_attached(agent.install, &args, &place.env, &place.cwd);

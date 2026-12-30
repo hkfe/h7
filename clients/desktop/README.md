@@ -226,7 +226,8 @@ whole.
 `/fork`, `/rename`, `/model`, `/backend`, `/account`, `/mode`, `/plugin`, `/plugins`,
 `/help`, `/version` and `/log`. Alone, `/model`, `/rename` and `/backend` open
 their list or field; the choice in the list of `/backend`, which takes no words
-here, asks in a system dialog. `/account` lists the accounts of the chat's agent
+here, asks in a system dialog. `/account` lists the accounts of the chat's agent, on
+the home screen of the thread it starts there
 (`src/state/accounts.ts`), and `/account work` chooses one of them: each move
 asks in a system dialog (`src-tauri/src/wire/accounts.rs`), and nothing in the
 app moves a chat by itself. **Add an account** under that list opens a terminal
@@ -366,9 +367,10 @@ The page's other commands are these:
 - `zoom`: sizes the window's contents, from 80 to 200 percent.
 - `account_name`: the first name of the account on this computer, for the
   sidebar; it is sent to no server and not logged.
-- `add_account`: opens a terminal window with `h7-server account add` for
-  `claude` or `codex`, and nothing else the page says. At most one in 3
-  seconds.
+- `add_account`: says in a system dialog how a login goes and where the
+  password is typed and, after a yes, opens a terminal window with
+  `h7-server account add` for `claude` or `codex`, and nothing else the page
+  says.
 - `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
   name each: at most 200, 64 MiB in all, and no other file. Those of windows
   that are gone are taken over up to that; the rest wait for a later window.

@@ -143,9 +143,11 @@ test("with one login it says how to add another; a server that cannot list them 
 test("the button opens the login of the chat's agent, moves nothing, and says why it cannot", async () => {
   const asked: string[] = []
   let fails: Error | undefined
+  let yes = false
   const addAccountOf = async (provider: string) => {
     asked.push(provider)
     if (fails) throw fails
+    return yes
   }
   const { app, server, type, moves } = await world(WORK, [account("claude", "Main"), account(WORK, "Work")], { ...noNative, addAccount: addAccountOf })
   await type("/account")
@@ -154,6 +156,10 @@ test("the button opens the login of the chat's agent, moves nothing, and says wh
   // The provider's name, never the account's id.
   expect(asked).toEqual(["claude"])
   expect(app.models.list).toBeUndefined()
+  // A no in the dialog needs no word on it.
+  expect(app.tells.now).toBeUndefined()
+  yes = true
+  await addAccount(app)
   expect(app.tells.now?.text).toContain("in the terminal window that opened")
   fails = new Error("no terminal window opened")
   await addAccount(app)
@@ -163,6 +169,15 @@ test("the button opens the login of the chat's agent, moves nothing, and says wh
   server.accounts = [account(WORK, "Work")]
   await type("/account")
   await waitFor(() => app.models.list?.rows.length === 1, "the list of one")
+})
+
+test("a chat just started has no account yet: the list waits for it", async () => {
+  const { gw, app, type } = await world("")
+  await type("/account")
+  await Bun.sleep(150)
+  expect([app.models.list, app.tells.now]).toEqual([undefined, undefined])
+  gw.set(T1, "Thread", "backend", WORK, T1)
+  await waitFor(() => app.models.list?.current === WORK, "the list")
 })
 
 test("a chat says which account it is on, and follows a new name; an id is never shown", async () => {

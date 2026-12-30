@@ -153,7 +153,7 @@ if (process.platform === "darwin") {
     test("the list of accounts has a button that adds one, which Tab reaches and Enter does not press by itself", async () => {
       const { get, until, key } = await open("thread=agents&show=account")
       await until(`$(".pick-row")`)
-      await get(`(() => { window.added = []; start.app.native.addAccount = async (provider) => void added.push(provider) })()`)
+      await get(`(() => { window.added = []; start.app.native.addAccount = async (provider) => added.push(provider) > 0 })()`)
       const at = () => get<string>(`document.activeElement.textContent.trim()`)
       await get(`$('.model-room [role="listbox"]').focus()`)
       await key("Tab")

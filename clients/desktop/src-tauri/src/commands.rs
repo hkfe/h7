@@ -184,9 +184,10 @@ pub async fn account_name() -> String {
     (tauri::async_runtime::spawn_blocking(account::first_name).await).unwrap_or_default()
 }
 
-/// Opens a terminal window where the user adds an account of `provider`.
+/// Asks, then opens a terminal window where the user adds an account of
+/// `provider`. False if they said no.
 #[tauri::command]
-pub async fn add_account(sign_in: State<'_, SignIn>, provider: String) -> Result<(), OpenError> {
+pub async fn add_account(sign_in: State<'_, SignIn>, provider: String) -> Result<bool, OpenError> {
     sign_in.add(&provider).await.map_err(OpenError::failed)
 }
 

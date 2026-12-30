@@ -130,7 +130,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
     let asker = Asker::new(dialogs);
     app.manage(Arc::new(Relay::new(asker.clone())));
     app.manage(Arc::new(Folders::new(asker.clone())));
-    app.manage(SignIn::default());
+    app.manage(SignIn::new(asker.clone()));
     app.manage(asker);
     app.manage(Arc::new(match smoke {
         true => Drafts::default(),
