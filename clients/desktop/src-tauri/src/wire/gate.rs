@@ -31,7 +31,7 @@ pub const HANDSHAKE: &str = "h7://_/_/wire/handshake";
 /// The mode the app never sets.
 const NO_APPROVALS: &str = "bypasspermissions";
 
-/// The model Option a thread's mode is (the SDK's `ui.pick_mode` target).
+/// The model Option a thread's mode is (the SDK's `actions.pick_mode` target).
 const MODE: &str = "mode";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
