@@ -217,10 +217,8 @@ impl Wire {
             Ok(()) => {
                 // The first words to a thread without approvals: the next
                 // ones are not asked about.
-                if matches!(
-                    pb::target(env.payload),
-                    Ok(Target::Method("send" | "steer"))
-                ) {
+                if matches!(pb::target(env.payload), Ok(Target::Method(m)) if gate::WORDS.contains(&m))
+                {
                     state.seen.said.allow_writes(env.to);
                 }
                 state.passed.insert(env.id.to_vec());
