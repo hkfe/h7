@@ -15,6 +15,10 @@ pub const CONFIG: &str = "config.toml";
 /// plugin's settings, so never moved.
 pub const GRANTS: &str = "allowed";
 
+/// `[plugins] dev`, the dev plugin folders (`h7_config`): not a plugin's
+/// settings, so never moved.
+pub const DEV: &str = "dev";
+
 /// A plugin's settings file under `home`.
 pub fn file_of(home: &Path, plugin: &str) -> PathBuf {
     home.join("plugins").join(plugin).join("settings.toml")
@@ -134,7 +138,7 @@ pub fn move_out_of_config(home: &Path) -> Moved {
         return out;
     };
     for (name, value) in plugins {
-        if name == GRANTS {
+        if name == GRANTS || name == DEV {
             continue;
         }
         let Some(values) = value.as_table() else {

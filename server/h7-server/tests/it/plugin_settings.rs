@@ -140,6 +140,19 @@ fn a_home_without_plugin_settings_in_config_is_untouched() {
 }
 
 #[test]
+fn the_dev_folders_stay_in_config() {
+    let home = tempfile::tempdir().unwrap();
+    let text = "[plugins]\ndev = [\"~/code/p\"]\n";
+    std::fs::write(home.path().join("config.toml"), text).unwrap();
+    let moved = move_out_of_config(home.path());
+    assert!(moved.moved.is_empty() && moved.left.is_empty(), "{moved:?}");
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+        text
+    );
+}
+
+#[test]
 fn merge_refuses_a_name_that_is_not_a_plugin() {
     let home = tempfile::tempdir().unwrap();
     for bad in ["", "../x", "Weather", "con", "a/b"] {

@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::{
-    ConfigError, Host, Isolation, Limits, Origins, Partial, PartialIsolation, PartialLimits, Source,
+    ConfigError, Host, Isolation, Limits, Origins, Partial, PartialIsolation, PartialLimits,
+    PartialPlugins, Source,
 };
 
 /// `H7_LIMITS_MAILBOX=2048` sets `limits.mailbox`.
@@ -67,6 +68,7 @@ impl Layer {
             let spanned = match section {
                 "limits" => toml::from_str::<LimitsOnly>(text).err(),
                 "isolation" => toml::from_str::<IsolationOnly>(text).err(),
+                "plugins" => toml::from_str::<PluginsOnly>(text).err(),
                 _ => None,
             };
             return Err(ConfigError::Shape {
@@ -143,6 +145,13 @@ struct IsolationOnly {
     _isolation: PartialIsolation,
 }
 
+/// `[plugins]` alone, likewise.
+#[derive(Deserialize)]
+struct PluginsOnly {
+    #[serde(rename = "plugins")]
+    _plugins: PartialPlugins,
+}
+
 /// Whether a variable name starts with `H7_LIMITS_` or `H7_ISOLATION_`,
 /// in any case.
 fn has_env_prefix(name: &[u8]) -> bool {
@@ -168,6 +177,7 @@ fn env_value(raw: &str) -> toml::Value {
 pub struct Config {
     limits: Limits,
     isolation: Isolation,
+    dev: Vec<PathBuf>,
     origins: Origins,
 }
 
@@ -180,10 +190,12 @@ impl Config {
             let partial = Partial::from_root(&layer.root, &layer.at)?;
             merged.merge(partial, &layer.at, &mut origins);
         }
+        let dev = merged.plugins.dev.take().unwrap_or_default();
         let (limits, isolation) = merged.resolve(&origins, host)?;
         Ok(Config {
             limits,
             isolation,
+            dev,
             origins,
         })
     }
@@ -213,6 +225,13 @@ impl Config {
 
     pub fn isolation(&self) -> &Isolation {
         &self.isolation
+    }
+
+    /// `[plugins] dev`: the folders loaded as dev plugins, placed (`~`
+    /// and relative paths resolved) but not checked: a missing folder is
+    /// the plugin host's to report.
+    pub fn dev_plugins(&self) -> &[PathBuf] {
+        &self.dev
     }
 
     /// The layer that set `key` (`"limits.mailbox"`).

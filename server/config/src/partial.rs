@@ -1,5 +1,7 @@
-//! One layer's `[limits]` and `[isolation]`, merging layers, and turning
-//! the result into checked values.
+//! One layer's `[limits]`, `[isolation]` and `[plugins] dev`, merging
+//! layers, and turning the result into checked values.
+
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -35,12 +37,22 @@ pub struct PartialIsolation {
     pub max: Option<Level>,
 }
 
-/// The `[limits]` and `[isolation]` parts of one layer. Other tables in
-/// the file belong to other parts of H7 and are ignored here.
+/// The `[plugins]` keys read here. The table's other keys belong to
+/// other parts of H7 and are ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PartialPlugins {
+    /// Folders loaded as dev plugins, one plugin each. A later layer's
+    /// list replaces an earlier one.
+    pub dev: Option<Vec<PathBuf>>,
+}
+
+/// The `[limits]`, `[isolation]` and `[plugins]` parts of one layer. Other
+/// tables in the file belong to other parts of H7 and are ignored here.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partial {
     pub limits: PartialLimits,
     pub isolation: PartialIsolation,
+    pub plugins: PartialPlugins,
 }
 
 fn section<T: DeserializeOwned + Default>(
@@ -79,10 +91,26 @@ macro_rules! lay {
 }
 
 impl Partial {
+    /// A dev folder is placed as it is read: `~` is the home folder, and
+    /// a relative path is relative to the file that names it.
     pub fn from_root(root: &toml::Table, at: &Source) -> Result<Partial, ConfigError> {
+        let limits = section(root, "limits", at)?;
+        let isolation = section(root, "isolation", at)?;
+        let mut plugins: PartialPlugins = section(root, "plugins", at)?;
+        if let Some(dev) = plugins.dev.as_mut() {
+            let base = match at {
+                Source::File(file) => file.parent(),
+                _ => None,
+            };
+            let home = std::env::home_dir();
+            for dir in dev.iter_mut() {
+                *dir = place_dev(dir, base, home.as_deref());
+            }
+        }
         Ok(Partial {
-            limits: section(root, "limits", at)?,
-            isolation: section(root, "isolation", at)?,
+            limits,
+            isolation,
+            plugins,
         })
     }
 
@@ -125,6 +153,8 @@ impl Partial {
             "isolation",
             [default, swarm_workers, max]
         );
+        let p = top.plugins;
+        lay!(self.plugins, p, origins, at, "plugins", [dev]);
     }
 
     /// Fills defaults and checks every value; errors name the layer that
@@ -205,6 +235,23 @@ impl Partial {
             rate: RateLimits::parse(&p.rate.unwrap_or_default(), origins)?,
         };
         Ok((limits, resolve_isolation(self.isolation, origins)?))
+    }
+}
+
+/// `dir` with a leading `~` made the home folder and a relative path
+/// joined to `base`. Without a home folder `~` stays as written.
+pub fn place_dev(dir: &Path, base: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    let mut parts = dir.components();
+    if parts.next().is_some_and(|c| c.as_os_str() == "~") {
+        return match home {
+            Some(home) if parts.as_path().as_os_str().is_empty() => home.to_path_buf(),
+            Some(home) => home.join(parts.as_path()),
+            None => dir.to_path_buf(),
+        };
+    }
+    match base {
+        Some(base) if dir.is_relative() => base.join(dir),
+        _ => dir.to_path_buf(),
     }
 }
 
