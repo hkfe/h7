@@ -8,7 +8,7 @@
 //! commands the page runs (never `/plugin install`, `update`, `remove` or
 //! `reload`) and those of plugins (`commands.rs`), and `thread.close` passes only for a whole chat this
 //! window follows (rename, pin and fork for any whole chat). A plugin gets
-//! only what the user did in its UI (`ui_event.rs`). An answer counts only to an ask or prompt the server sent on
+//! only what the user did in its UI (`ui_event.rs`), and a key of its own that the server lists. An answer counts only to an ask or prompt the server sent on
 //! this link, and not in its first second (`asks.rs`). What outlives the
 //! moment waits for the user's yes in a system dialog (`lasting.rs`): a rule
 //! kept beyond the thread, a folder trusted, a plugin installed, an edited
@@ -122,9 +122,33 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
             "send" | "steer" | "approve" | "answer_question" | "interrupt"
         ),
         // What the user did in a plugin's UI, to that plugin alone. Its
-        // other methods (`command`, `key`, `invoke`, `exports`) stay closed.
-        (["plugin", name], Target::Method("ui_event")) => !name.is_empty(),
+        // other methods (`command`, `invoke`, `exports`) stay closed. Or that
+        // a key the server lists for it was pressed.
+        (["plugin", name], Target::Method("ui_event" | "key")) => !name.is_empty(),
         _ => false,
+    }
+}
+
+/// A press of a key of `plugin`'s: an action the server lists for it, on
+/// no thread or one this window follows. Who asks (caller = 3) and for which
+/// command (request = 4) is the gateway's to say.
+fn key(plugin: &str, payload: &[u8], seen: &Seen) -> Verdict {
+    let read = || {
+        let args = pb::args(payload)?;
+        let (action, thread) = (pb::text_at(args, 1)?, pb::text_at(args, 2)?);
+        let more = !pb::bytes_at(args, 3)?.is_empty() || !pb::bytes_at(args, 4)?.is_empty();
+        Ok((action, thread, more))
+    };
+    match read() {
+        Err(pb::Bad(why)) => refuse(format!("an unreadable plugin key: {why}")),
+        Ok((_, _, true)) => refuse("a plugin key says only its action and its thread"),
+        Ok((action, _, _)) if !seen.asks.actions().has(plugin, action) => {
+            refuse("the server lists no such key of this plugin")
+        }
+        Ok((_, thread, _)) if !thread.is_empty() && !seen.threads.contains(thread) => {
+            refuse("a plugin key names only a thread this window has open")
+        }
+        Ok(_) => Verdict::Pass,
     }
 }
 
@@ -214,6 +238,7 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
         }
         (["svc", "commands"], Target::Method("stop")) => Ok(stop(env.payload, &seen.asks)),
         (["plugin", _], _) if env.kind != kind::CALL => Ok(refuse("a plugin event is one call")),
+        (["plugin", name], Target::Method("key")) => Ok(key(name, env.payload, seen)),
         (["plugin", _], _) => Ok(match pb::args(env.payload) {
             Err(pb::Bad(why)) => refuse(format!("an unreadable plugin event: {why}")),
             Ok(args) => {
@@ -549,6 +574,42 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_s_key_runs_only_as_the_server_lists_it() {
+        let to = "h7://ann/box/plugin/demo";
+        let jump = strings(&[(1, "jump")]);
+        let refused = |to: &str, args: &[u8], seen: &Seen| {
+            let verdict = call_seen(kind::CALL, to, 1, "key", args, seen);
+            assert!(matches!(verdict, Verdict::Refuse(_)), "{to}: {args:?}");
+        };
+        let mut seen = Seen::default();
+        refused(to, &jump, &seen);
+        let list = commands::tests::listed_actions(&[
+            ("demo.jump", "plugin:demo"),
+            ("actions.quit", "builtin"),
+            ("other.steal", "plugin:demo"),
+        ]);
+        let heard = tree_value(&format!("{NODE}/catalog/main"), "Catalog", 3, &list);
+        hear(&mut seen.asks, &heard, Instant::now());
+        let pass = call_seen(kind::CALL, to, 1, "key", &jump, &seen);
+        assert_eq!(pass, Verdict::Pass);
+        // No other action, plugin or node, and not as a stream.
+        refused(to, &strings(&[(1, "steal")]), &seen);
+        refused(to, &strings(&[(1, "")]), &seen);
+        refused("h7://ann/box/plugin/other", &jump, &seen);
+        refused("h7://ann/other/plugin/demo", &jump, &seen);
+        let stream = call_seen(kind::STREAM_OPEN, to, 1, "key", &jump, &seen);
+        assert!(matches!(stream, Verdict::Refuse(_)));
+        // Only a thread this window follows, and no word on who asks.
+        let on = strings(&[(1, "jump"), (2, "h7://ann/box/thread/1")]);
+        refused(to, &on, &seen);
+        seen.threads.insert("h7://ann/box/thread/1".into());
+        let followed = call_seen(kind::CALL, to, 1, "key", &on, &seen);
+        assert_eq!(followed, Verdict::Pass);
+        refused(to, &strings(&[(1, "jump"), (3, "x")]), &seen);
+        refused(to, &strings(&[(1, "jump"), (4, "r1")]), &seen);
+    }
+
+    #[test]
     fn a_plugin_gets_only_what_was_done_in_its_ui() {
         let press = strings(&[(1, "main"), (2, "0"), (3, "press")]);
         let to = "h7://ann/box/plugin/demo";
@@ -557,7 +618,7 @@ mod tests {
             let verdict = call(kind, to, target, name, args);
             assert!(matches!(verdict, Verdict::Refuse(_)), "{name} at {to}");
         };
-        for name in ["command", "key", "invoke", "exports", "reload", "ui_events"] {
+        for name in ["command", "invoke", "exports", "reload", "ui_events"] {
             refused(kind::CALL, to, 1, name, &press);
         }
         // Neither another node, nor another's address, nor what is below a plugin.

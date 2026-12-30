@@ -2,6 +2,7 @@
 // server writes it: for `?plugins` (./main.tsx) and the tests.
 
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
+import { ActionMode, ActionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { AccentKind, UiColorSchema, UiComponent as C, UiMotion as M, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 import type { FakeGateway } from "@h7/client/testing"
 
@@ -99,8 +100,15 @@ export function accent(gw: FakeGateway, id: string, label: string, given: Record
   return address
 }
 
+const KEYS = [
+  ["services", "ctrl+g s", "Show the services"],
+  ["deploys", "ctrl+g d", "Show the deploys of the week"],
+  ["restart", "ctrl+alt+r", "Restart the service that is down"],
+] as const
+
 /** A plugin that shows something in every slot, around and in `thread`. */
 export function fillPlugins(gw: FakeGateway, thread: string | undefined) {
+  gw.set(DEMO.replace(/plugin\/.*$/, "catalog/main"), "Catalog", "actions", KEYS.map(([id, key, doc]) => toBinary(ActionSchema, create(ActionSchema, { id: `demo.${id}`, keys: [key], doc, mode: ActionMode.GLOBAL, source: "plugin:demo" }))))
   mount(gw, "every", { slot: UiSlot.SCREEN, title: "All components", tree: EVERY })
   mount(gw, "side", { slot: UiSlot.SIDEBAR, title: "Services", tree: node(C.STACK, {}, node(C.LIST, { items: [item("api", "api", "up 12 days", "ok"), item("web", "web", "3 errors", "warn")], selected: "web", events: ["select"] }), node(C.PROGRESS, { label: "Rollout", value: 0.62 })) })
   mount(gw, "line", { slot: UiSlot.STATUS, title: "Branch", tree: node(C.ROW, {}, node(C.TEXT, { text: "main +2" }), node(C.BADGE, { text: "1 slow", tone: "warn" })) })

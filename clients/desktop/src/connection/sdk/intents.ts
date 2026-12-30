@@ -6,7 +6,7 @@
 // is waited for up to VIEW_WAIT_MS, then the window says so. No view is
 // declined but one of a kind this window does not know.
 
-import { type Ask, AskForm, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, Outcome, type Reply, Tone, type View, ViewKind } from "@h7/client"
+import { type Action, type Ask, AskForm, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, Outcome, type Reply, Tone, type View, ViewKind } from "@h7/client"
 
 import type { Level, UiPiece } from "../../model"
 import { type IntentLink, viewKey, type WindowNote, type WindowView } from "../intents"
@@ -68,6 +68,11 @@ export class Intents implements IntentSurface, IntentLink {
     } finally {
       this.answering = undefined
     }
+  }
+
+  /** Has its plugin run `action`, about `thread`, and does what it answers. */
+  async press(action: Action, thread: string | undefined): Promise<void> {
+    await this.handler.pressAction(action, thread)
   }
 
   /** The tree changed: a view that waited may be there. */

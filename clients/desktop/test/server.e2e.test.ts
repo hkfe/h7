@@ -4,7 +4,7 @@
 // must sit next to it (`cargo build -p h7-server -p fake-claude`).
 
 import { expect, test } from "bun:test"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Conn } from "@h7/client"
@@ -20,8 +20,10 @@ import { pictured } from "../src/state/attachments"
 import { agentOutcome, callState, launched, pendingCalls } from "../src/state/calls"
 import { type Approval, approvalOptions, type Asking } from "../src/state/cards"
 import { effortRows, pickModel } from "../src/state/models"
+import { PluginKeys } from "../src/state/plugin_keys"
 import type { Target } from "../src/state/session"
 import { taskList } from "../src/state/tasks"
+import { OWN_KEYS } from "../src/ui/keys"
 import type { Item, Transcript } from "../src/view/transcript"
 import { noNative } from "./sdk_fakes"
 
@@ -835,6 +837,23 @@ staged("a plugin's command runs in its plugin, and what H7's own say shows; neit
   expect(app.pluginUi.page).toBeUndefined()
   await enter(app, "/usage")
   await until(() => page()?.pluginName === "usage", "the panel again")
+  expect(stage.got()).toEqual(["first"])
+})
+
+staged("a plugin's key runs in its plugin, and its answer shows in the chat", async (stage) => {
+  // The server's own fixture: ctrl+g answers "jumped".
+  cpSync(join(import.meta.dir, "..", "..", "..", "server", "h7-server", "tests", "fixtures", "plugin_test", "intents"), join(stage.home, "plugins", "intents"), { recursive: true })
+  stage.answers(1)
+  const app = await home(stage)
+  await enter(app, "first")
+  await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
+  const keys = new PluginKeys(app.pluginUi, app.tells, OWN_KEYS)
+  await until(() => keys.rows().some((row) => row.plugin === "intents"), "its key in the list")
+  // Every other key the bundled plugins ask for is the app's own.
+  expect(keys.rows()).toEqual([{ keys: ["ctrl+g"], what: "Jump", plugin: "intents" }])
+  expect(keys.press("ctrl+g", true)).toBe(true)
+  await until(() => said(app, "notice").includes("jumped"), "what it answered")
+  expect(app.tells.now).toBeUndefined()
   expect(stage.got()).toEqual(["first"])
 })
 

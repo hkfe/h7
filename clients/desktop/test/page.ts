@@ -45,6 +45,10 @@ export class Happened {
   preventDefault() {
     this.defaultPrevented = true
   }
+  /** Nobody holds AltGr here. */
+  getModifierState() {
+    return false
+  }
   stopPropagation() {
     this.stopped = true
   }

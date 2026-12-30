@@ -5,7 +5,7 @@
 // comes at once (`now`) or when nobody is there (`idle`) only takes the
 // thread's place, and goes with Esc. Drawn by src/ui/plugin_places.tsx.
 
-import { type AccentView, actionInfo, type DecodedOption, type MountView, type UiEvent, type UiSlot } from "@h7/client"
+import { type AccentView, type Action, actionInfo, type DecodedOption, type MountView, type UiEvent, type UiSlot } from "@h7/client"
 
 import type { PluginUiLink } from "../connection/plugin_ui"
 import { label } from "../view/plugin_ui"
@@ -112,6 +112,15 @@ export class PluginUi {
 
   settings(): readonly DecodedOption[] {
     return this.host.link?.settings() ?? []
+  }
+
+  /** The plugins' actions that keys run: ./plugin_keys.ts. */
+  actions(): readonly Action[] {
+    return this.host.link?.actions() ?? []
+  }
+
+  async press(action: Action): Promise<void> {
+    await this.host.link?.press(action)
   }
 
   /** The user, or the setting, asks for nothing that moves. */
