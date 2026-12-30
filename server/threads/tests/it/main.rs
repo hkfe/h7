@@ -27,6 +27,7 @@ mod pool;
 mod queue;
 mod rules_props;
 mod schema_facts;
+mod seed;
 mod settings;
 mod spawnq;
 mod state;

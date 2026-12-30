@@ -482,8 +482,8 @@ impl Pump {
                     self.queued.remove(0);
                 }
                 self.queued.push(cause);
-                // The agent gets a swap's handoff; the log keeps only what
-                // the person wrote.
+                // The agent gets a seed's history (or an old swap's
+                // handoff); the log keeps only what the person wrote.
                 let body = RecordBody::UserMessage {
                     text: crate::handoff::without_frame(&text).to_owned(),
                     images: images.len(),

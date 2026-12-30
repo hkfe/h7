@@ -306,6 +306,23 @@ async fn a_message_is_recorded_without_a_swap_handoff() {
 }
 
 #[tokio::test]
+async fn a_message_is_recorded_without_a_seed() {
+    let store = Arc::new(MemStore::default());
+    let s = session(&store, Vec::new(), None);
+    let framed = format!(
+        "{}fix it",
+        h7_backend_runtime::handoff::history_frame("1-3", "2-3", "earlier talk")
+    );
+    s.send(user(&framed), None).await.unwrap();
+    let entries = store.entries(&root());
+    let v: serde_json::Value = serde_json::from_slice(&entries[0].payload).unwrap();
+    assert_eq!(
+        (entries[0].kind.as_str(), &v["text"]),
+        (kinds::USER_MESSAGE, &serde_json::json!("fix it"))
+    );
+}
+
+#[tokio::test]
 async fn the_tap_sees_every_event_first() {
     let store = Arc::new(MemStore::default());
     let (tap, mut seen) = mpsc::channel(64);
