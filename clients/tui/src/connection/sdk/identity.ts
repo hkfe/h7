@@ -5,11 +5,26 @@
 // server's files; if it picks others, this is the one file to change.
 
 import { type ChildProcess, spawn } from "node:child_process"
-import { readFile } from "node:fs/promises"
+import { access, readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { Address, DEFAULT_WIRE, type DialFn, type ExpectedServer, H7Client, H7Error, type Signer } from "@h7/client"
-import { defaultEndpoint, dialEndpoint, ensureClientKey, expectedServer, knownKeysPath, loadClientSigner } from "@h7/client/node"
+import {
+  Address,
+  DEBUG_TOOLS,
+  DEFAULT_WIRE,
+  type DialFn,
+  type ExpectedServer,
+  H7Client,
+  H7Error,
+  type KeyStore,
+  LOCAL_ISOLATION,
+  LOCAL_TOOLS,
+  NOT_PAIRED,
+  type Pairing,
+  preparePairing,
+  type Signer,
+} from "@h7/client"
+import { clientKeyPath, defaultEndpoint, dialEndpoint, ensureClientKey, expectedServer, knownKeysPath, loadClientSigner } from "@h7/client/node"
 
 import { CLIENT_VERSION } from "../../version"
 import { refusalText } from "../refused"
@@ -20,27 +35,10 @@ import { SdkServer } from "./server"
 import type { Decoders, Ports } from "./types"
 
 export { UNBOUND } from "./ports"
+// The pairing rules live in @h7/client; the window's files stay here.
+export { DEBUG_TOOLS, LOCAL_ISOLATION, LOCAL_TOOLS, lacksNamed, refusedUnpaired } from "@h7/client"
 /** About 10 minutes of redials at the 10 s backoff cap. */
 export const REDIALS = 60
-
-/**
- * The refusals a running server gives a key it has not read: the wire's
- * admission refusal (the handshake keeps h7/wire_* codes as they are), the
- * SDK's generic refusal, and the gateway's attach refusal.
- */
-const NOT_PAIRED: ReadonlySet<string> = new Set(["h7/wire_not_admitted", "h7/sdk_refused", "h7/client_unpaired"])
-
-/** Whether `error` (or its cause) is a server's refusal of a key it has not paired. */
-export function refusedUnpaired(error: unknown): boolean {
-  let e = error
-  // A few causes deep: openSdk keeps the refusal as its error's cause.
-  for (let depth = 0; e && depth < 4; depth++) {
-    const code = (e as { code?: unknown }).code
-    if (typeof code === "string" && NOT_PAIRED.has(code)) return true
-    e = (e as { cause?: unknown }).cause
-  }
-  return false
-}
 
 export interface Identity {
   home: string
@@ -54,8 +52,6 @@ export interface Identity {
 }
 
 type Pair = (name: string, keyHex: string) => Promise<void>
-
-const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
 
 export function nodeFile(home: string): string {
   return join(home, "node.toml")
@@ -155,14 +151,13 @@ function toolsOf(block: string): string[] {
  * nothing.
  */
 export async function pairedTools(home: string, name: string, keyHex: string): Promise<string[] | undefined> {
-  const block = await pairedBlock(home, name, keyHex)
-  return block === undefined ? undefined : toolsOf(block)
+  const has = await pairingOf(home, name, keyHex)
+  return has === undefined ? undefined : [...has.tools]
 }
 
 /** The isolation level of that `[[client]]` (the server's default, I1, when it names none), or undefined when there is none. */
 export async function pairedIsolation(home: string, name: string, keyHex: string): Promise<string | undefined> {
-  const block = await pairedBlock(home, name, keyHex)
-  return block === undefined ? undefined : (field(block, "isolation") ?? "I1").toUpperCase()
+  return (await pairingOf(home, name, keyHex))?.isolation
 }
 
 async function pairedBlock(home: string, name: string, keyHex: string): Promise<string | undefined> {
@@ -179,17 +174,32 @@ export async function isPaired(home: string, name: string, keyHex: string): Prom
   return (await pairedTools(home, name, keyHex)) !== undefined
 }
 
+/** That `[[client]]`'s tools and isolation, or undefined when there is none. */
+export async function pairingOf(home: string, name: string, keyHex: string): Promise<Pairing | undefined> {
+  const block = await pairedBlock(home, name, keyHex)
+  return block === undefined ? undefined : { tools: toolsOf(block), isolation: (field(block, "isolation") ?? "I1").toUpperCase() }
+}
+
 /**
- * Whether a pairing with `has` lacks a tool of `wanted` (a comma list such
- * as LOCAL_TOOLS) that `*` does not cover. Only a pairing that has `*`
- * counts: one narrowed by hand is the owner's choice and stays.
+ * The window's key file, <home>/identity/client/<name>.key. A missing file
+ * loads as no key; any other failure is the SDK's h7/sdk_key error.
  */
-export function lacksNamed(has: readonly string[], wanted: string): boolean {
-  if (!has.includes("*")) return false
-  return wanted
-    .split(",")
-    .map((t) => t.trim())
-    .some((t) => t !== "" && t !== "*" && !has.includes(t))
+export class FileKeyStore implements KeyStore {
+  constructor(readonly home: string) {}
+
+  async load(name: string): Promise<Signer | undefined> {
+    const path = clientKeyPath(this.home, name)
+    try {
+      await access(path)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined
+    }
+    return loadClientSigner(this.home, name)
+  }
+
+  create(name: string): Promise<{ signer: Signer; created: boolean }> {
+    return ensureClientKey(this.home, name)
+  }
 }
 
 /**
@@ -206,13 +216,14 @@ export async function prepareClient(
   tools: string = LOCAL_TOOLS,
   isolation: string | undefined = tools === LOCAL_TOOLS ? LOCAL_ISOLATION : undefined,
 ): Promise<{ signer: Signer; created: boolean; paired: boolean }> {
-  const { signer, created } = await ensureClientKey(home, name)
-  const key = hex(signer.publicKey)
-  const has = await pairedTools(home, name, key)
-  const stale = has !== undefined && has.includes("*") && isolation !== undefined && (await pairedIsolation(home, name, key)) !== isolation
-  if (has !== undefined && !lacksNamed(has, tools) && !stale) return { signer, created, paired: false }
-  await pair(name, key)
-  return { signer, created, paired: true }
+  return preparePairing({
+    store: new FileKeyStore(home),
+    name,
+    lookup: (n, k) => pairingOf(home, n, k),
+    pair: (n, k) => pair(n, k),
+    tools,
+    ...(isolation === undefined ? {} : { isolation }),
+  })
 }
 
 /** How long `pair` may take before the window gives up on it. */
@@ -229,28 +240,6 @@ export interface PairOptions {
   /** node:child_process spawn; tests inject a fake child. */
   spawn?: (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; stdio: ["ignore", "ignore", "pipe"]; windowsHide: boolean }) => ChildProcess
 }
-
-/**
- * The local owner's window gets every tool, `logs:read` (`/log`) and
- * `server:stop` (`h7 stop`), which `*` alone leaves out: a device paired by
- * hand with the default `*` cannot read the whole server.log or stop the
- * server.
- */
-export const LOCAL_TOOLS = "*,logs:read,server:stop"
-
-/**
- * The local owner's window pairs at I0, as 0.5 ran: its threads may work
- * in any folder it opens (threads.create in a folder no workspace holds).
- * A device paired by hand keeps the server's default, I1.
- */
-export const LOCAL_ISOLATION = "I0"
-
-/**
- * `h7 debug` links as its own client beside the window (two links as one
- * client would push each other off), paired with only these tools: it can
- * attach and read the server's debug tap, which `*` does not cover.
- */
-export const DEBUG_TOOLS = "gateway:attach,debug:tap"
 
 /** The client `h7 debug` links as: `tui-1-debug` for the window `tui-1`. */
 export function debugName(window: string): string {

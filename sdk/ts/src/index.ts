@@ -166,3 +166,24 @@ export { type AgentRow, AgentsModel, agentsPattern } from "./model/agents.js"
 export { type PendingSend, summaryOf, type Todo, todosOf, type ToolViewRow, TranscriptReducer, type TranscriptRow } from "./model/transcript.js"
 export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
 export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
+// Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
+export {
+  DEBUG_TOOLS,
+  ensureKey,
+  type KeyStore,
+  lacksNamed,
+  LOCAL_ISOLATION,
+  LOCAL_TOOLS,
+  MemoryKeyStore,
+  NOT_PAIRED,
+  type PairFn,
+  type Pairing,
+  type PairingLookup,
+  type PairingOptions,
+  type PairingResult,
+  type PairingStep,
+  type PairReason,
+  pairReason,
+  preparePairing,
+  refusedUnpaired,
+} from "./model/pairing.js"
