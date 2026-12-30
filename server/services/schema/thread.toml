@@ -354,6 +354,7 @@ fields = { pre_tokens = { n = 1, type = "u64" }, post_tokens = { n = 2, type = "
 
 [events.model_changed]
 doc = "The model changed. asked: a person or client chose it (set_model); false, the backend reports the model it runs, which may be its own choice. Unset: from before this was noted, and either."
+summary = "The model changed: {model}"
 visibility = "replicated"
 log = true
 fields = { model = { n = 1, type = "string" }, asked = { n = 2, type = "bool?" } }

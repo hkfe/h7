@@ -56,7 +56,7 @@ export const KINDS = {
   "thread.goal": { service: "thread", event: "goal", schema: pb_thread.GoalEventSchema, summary: "A goal condition's state: {condition}, {state}" },
   "thread.limits": { service: "thread", event: "limits", schema: pb_thread.LimitsEventSchema, summary: "The account's usage limits as the backend reports them: {session}, {weekly}" },
   "thread.mode_changed": { service: "thread", event: "mode_changed", schema: pb_thread.ModeChangedEventSchema, summary: "The mode changed: {mode}" },
-  "thread.model_changed": { service: "thread", event: "model_changed", schema: pb_thread.ModelChangedEventSchema, summary: "The model changed: {model}, {asked}" },
+  "thread.model_changed": { service: "thread", event: "model_changed", schema: pb_thread.ModelChangedEventSchema, summary: "The model changed: {model}" },
   "thread.notice": { service: "thread", event: "notice", schema: pb_thread.NoticeEventSchema, summary: "A notice from the backend or the thread: {level}, {code}" },
   "thread.pinned": { service: "thread", event: "pinned", schema: pb_thread.PinnedEventSchema, summary: "The thread was pinned or unpinned: {pinned}" },
   "thread.question": { service: "thread", event: "question", schema: pb_thread.QuestionEventSchema, summary: "The agent asks the person questions: {request_id}, {input_json}" },
