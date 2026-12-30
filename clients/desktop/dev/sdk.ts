@@ -29,5 +29,7 @@ export async function sdkLink(mock: MockServer): Promise<{ gw: FakeGateway; link
     for (const event of answer) say(gw, event, req.thread)
     return {}
   }
+  ports.rename = async (thread, title) => gw.set(thread, "Thread", "title", title, thread)
+  ports.pin = async (thread, pinned) => gw.set(thread, "Thread", "pinned", pinned, thread)
   return { gw, link: new SdkServer(await fakeClient(gw), ports, decoders), ids }
 }
