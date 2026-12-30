@@ -110,6 +110,103 @@ fn a_created_thread_gets_its_node() {
     assert_eq!(get(&m, at, "updated_ms"), Some(&Value::Time(77)));
 }
 
+/// Derives `entries` (kind, payload) in one transaction, as seq 1, 2, ...
+/// of `at`'s log, and returns the final value of each property it sets.
+fn run_log(
+    d: &dyn Deriver,
+    at: &Address,
+    entries: Vec<(&str, Vec<u8>)>,
+) -> BTreeMap<(String, String), Value> {
+    let mut tx = Tx::new(&Empty);
+    for (i, (kind, payload)) in entries.into_iter().enumerate() {
+        let mut e = entry(at, kind, payload);
+        e.seq = u64::try_from(i).unwrap() + 1;
+        d.derive(at, &e, &mut tx).unwrap();
+    }
+    let mut out = BTreeMap::new();
+    for op in tx.ops() {
+        if let Op::Set { addr, prop, .. } = op {
+            out.insert(
+                (addr.to_string(), prop.clone()),
+                tx.get(addr, prop).unwrap_or(Value::Null),
+            );
+        }
+    }
+    out
+}
+
+#[test]
+fn a_mirrored_agents_late_created_keeps_it_running_and_named() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let ag = a("h7://you/laptop/thread/1/agent/toolu_1");
+    let at = "h7://you/laptop/thread/1/agent/toolu_1";
+    // The parent's CLI writes `agent_started` into the subagent's own log
+    // before the parent's actor creates its thread (an untitled create).
+    let started = json!({"record": "agent_started", "child": at, "parent": "h7://you/laptop/thread/1",
+        "kind": "task", "description": "audit the lexer", "subagent_type": null,
+        "background": false, "implicit": false, "opaque": false});
+    let created = pb::thread::CreatedEvent {
+        kind: Some("agent".into()),
+        title: Some(String::new()),
+        backend: "claude".into(),
+        mirrored: Some(true),
+        ..Default::default()
+    };
+    let m = run_log(
+        &d,
+        &ag,
+        vec![
+            (
+                backend::AGENT_STARTED,
+                serde_json::to_vec(&started).unwrap(),
+            ),
+            (thread::CREATED, created.encode_to_vec()),
+            // Replayed or repeated, it still sets nothing back.
+            (thread::CREATED, created.encode_to_vec()),
+        ],
+    );
+    assert_eq!(get(&m, at, "status"), Some(&Value::from("running")));
+    assert_eq!(get(&m, at, "name"), Some(&Value::from("audit the lexer")));
+    assert_eq!(
+        get(&m, at, "tier"),
+        Some(&Value::from("warm")),
+        "a tier it lacked"
+    );
+}
+
+#[test]
+fn a_repeated_created_resets_nothing_and_an_empty_title_blanks_no_name() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a("h7://you/laptop/thread/1");
+    let at = "h7://you/laptop/thread/1";
+    let named = pb::thread::CreatedEvent {
+        kind: Some("thread".into()),
+        title: Some("fix".into()),
+        backend: "claude".into(),
+        ..Default::default()
+    };
+    let untitled = pb::thread::CreatedEvent {
+        title: Some(String::new()),
+        ..named.clone()
+    };
+    let started = json!({"record": "event", "type": "turn_started"});
+    let m = run_log(
+        &d,
+        &t,
+        vec![
+            (thread::CREATED, named.encode_to_vec()),
+            (backend::TURN_STARTED, serde_json::to_vec(&started).unwrap()),
+            (thread::CREATED, untitled.encode_to_vec()),
+        ],
+    );
+    assert_eq!(get(&m, at, "status"), Some(&Value::from("running")));
+    assert_eq!(get(&m, at, "title"), Some(&Value::from("fix")));
+    // A first creation, untitled, still sets the initial state.
+    let m = run_log(&d, &t, vec![(thread::CREATED, untitled.encode_to_vec())]);
+    assert_eq!(get(&m, at, "status"), Some(&Value::from("idle")));
+    assert_eq!(get(&m, at, "title"), Some(&Value::from("")));
+}
+
 #[test]
 fn a_created_workflow_has_a_name_and_no_model() {
     let d = ThreadDeriver::new(Arc::new(JsonFacts));
