@@ -4,7 +4,7 @@ order: 8
 description: What to run when something goes wrong: the logs, h7 debug and h7 bug.
 ---
 
-Each section below is a symptom and the commands that answer it. None of them starts a server, and only `h7 bug --issue` sends anything, after asking. A command marked "from 0.6.0" is not in your build yet.
+Each section below is a symptom and the commands that answer it. `h7 debug` and `h7 bug` never start a server; `h7 plugin list` and `h7 plugin log` start it when none runs. Only `h7 bug --issue` sends anything, after asking. A command marked "from 0.6.0" is not in your build yet.
 
 ## Where the logs are
 
@@ -35,7 +35,7 @@ Most H7 errors carry a code such as `h7/plugin_stopped`: `/log` with the code fi
 
 `/manager` opens the Plugins panel: every plugin, its problems and its log. From a shell, `h7 plugin list` and `h7 plugin log <name>` do the same.
 
-A plugin that raises 5 errors in a minute, or runs over its time 3 times, stops until you reload it. Its log says why: the error's text and the Luau stack.
+A plugin that raises 5 errors in a minute, or runs over its time 3 times, stops. H7 starts it again after 30 seconds, then 2 minutes, then 10 minutes. After that it waits for `/plugin reload <name>` (or `/plugin log <name>`). Its log says why: the error's text and the Luau stack.
 
 ## A plugin call was refused
 
@@ -50,7 +50,7 @@ From 0.6.0, `/plugin` and the Plugins panel show each refused tool with its coun
 `h7 debug` watches this home's server live: every envelope a client sends and gets, clients linking and leaving, and `server.log` lines. Ctrl-C stops it. It never starts a server.
 
 ```commands
-h7 debug                          everything, live
+h7 debug                          everything but plugin and backend lines, live
 h7 debug --kind plugin            each plugin entry, its time and its fault
 h7 debug --kind log               server.log lines only
 h7 debug --session 3              one thread
@@ -62,7 +62,7 @@ h7 debug stats run.jsonl          counts, times and failures per call
 h7 debug state                    the server and its links
 ```
 
-`--kind backend` adds each line H7 and a backend CLI such as `claude` send each other. It is the chat itself, so it shows only when named. `--redact` keeps only kinds, ids, addresses and targets, for a recording you want to share. `h7 debug --help` lists every filter.
+`--kind plugin` and `--kind backend` show only when named. `--kind backend` adds each line H7 and a backend CLI such as `claude` send each other: the chat itself. `--redact` keeps only kinds, ids, addresses and targets, for a recording you want to share. `h7 debug --help` lists every filter.
 
 State updates (a thread's status, the catalog, plugin UI) show as the nodes they change, such as `thread/3 status="running"`. `--type '*gateway.tree'` picks them.
 
