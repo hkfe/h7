@@ -46,7 +46,7 @@ pub fn unknown_event(key: &str, event: &str) -> ServiceError {
     ServiceError::new(
         codes::UNKNOWN_EVENT,
         format!("{key} has no event {event}"),
-        "check the service docs",
+        "update the client or plugin that sent it, or tell its author",
     )
 }
 

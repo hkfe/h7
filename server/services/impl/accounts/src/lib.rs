@@ -144,7 +144,7 @@ fn refusal(ctx: &CallCtx, e: &AccountsError) -> Refusal {
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Refusal> {
     tokio::task::spawn_blocking(f).await.map_err(|_| {
         Refusal::Other(ServiceError::new(
-            "h7/accounts_unreadable",
+            "h7/account_list_unreadable",
             "reading the accounts failed",
             "try again",
         ))

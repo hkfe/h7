@@ -2652,7 +2652,7 @@ async fn travel(trips: Vec<Trip>, gone_exits: bool, early: bool) -> Result<(), S
                         return Err(format!("step {n}: it is not on {to}"));
                     }
                 }
-                Err(e) if e.code == "h7/account_needs_ok" => {}
+                Err(e) if e.code == "h7/thread_account_needs_ok" => {}
                 Err(e) if e.code == "h7/account_missing" => {}
                 Err(e) if stopped(&e.message) => {}
                 got => return Err(format!("step {n}: {was} to {to}: {got:?}")),

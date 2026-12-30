@@ -225,22 +225,37 @@ log = true
 fields = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string" }, model = { n = 3, type = "string" }, options = { n = 4, type = "map<string, string>" }, moved_seq = { n = 5, type = "u64?" }, follows = { n = 6, type = "bool?" }, model_label = { n = 7, type = "string?" } }
 
 [errors.catalog_unknown_option]
+title = "No such option"
 doc = "No option has that id."
 message = "no option {id}"
 next = "pick one the client lists"
 fields = { id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.catalog_bad_value]
+title = "The value is not one the option takes"
 doc = "The value is not one the option takes."
 message = "{value} is not a valid value for {id}"
 next = "pick one of the values the client lists"
 fields = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.catalog_disabled]
+title = "The option cannot be changed now"
 doc = "The option cannot be changed now."
 message = "{id} is unavailable: {reason}"
 next = "pick another option, or fix what the reason names"
 fields = { id = { n = 1, type = "string" }, reason = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "no"
 
 [nodes.Catalog]
 doc = """

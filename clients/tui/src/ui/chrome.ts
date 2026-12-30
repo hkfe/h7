@@ -13,7 +13,7 @@
 import { PICK_OPTIONS } from "@h7/client"
 
 import type { App } from "../state/app"
-import { statusSegments } from "./mounts"
+import { statusSegments, toneStyle } from "./mounts"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, timeOfDay, width } from "../view/text"
@@ -265,7 +265,7 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const left: Line = app.reconnecting
     ? [span("  "), span(app.serverStopped ? "h7-server stopped, waiting for it to start again…" : "reconnecting to h7-server…", T2)]
     : toast
-      ? [span("  "), span(toast, T1)]
+      ? [span("  "), span(toast, toneStyle(app.toast?.tone))]
       : app.cursor
         ? [span("  "), span("transcript", ACCB), span("  j k move · enter open · ? who drew it · esc back", T3)]
         : [span("  "), ...(own ?? [span(app.selectionLabels().options[MODE_OPTION] ?? "", ACCB)])]

@@ -29,6 +29,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use h7_errors::{Code, codes};
+
 use super::api::{BYPASS_MODE, COLOUR_PROPS, GETTERS, MEMBERS, OBJECT_METHODS, TOKENS, raw_colour};
 use super::lex::{Tok, Token, lex};
 use crate::manifest::parse::services;
@@ -376,7 +378,7 @@ impl<'a> Lints<'a> {
         }
     }
 
-    fn at(&mut self, f: &File<'_>, i: usize, code: &str, message: String) -> &mut Problem {
+    fn at(&mut self, f: &File<'_>, i: usize, code: Code, message: String) -> &mut Problem {
         let mut p = Problem::core(&self.m.name, code, message);
         if let Some(t) = f.t.get(i) {
             p.at = Some((f.path.to_string(), t.line, t.col));
@@ -386,7 +388,7 @@ impl<'a> Lints<'a> {
         &mut self.out[last]
     }
 
-    fn key(&mut self, key: Vec<String>, code: &str, message: String) {
+    fn key(&mut self, key: Vec<String>, code: Code, message: String) {
         self.out
             .push(Problem::core(&self.m.name, code, message).with_key(key));
     }
@@ -474,7 +476,7 @@ impl<'a> Lints<'a> {
                 ),
                 None => format!("h7:GetService({name:?}): there is no service {name:?}"),
             };
-            self.at(f, i, "service_undeclared", message);
+            self.at(f, i, codes::legacy::SERVICE_UNDECLARED, message);
             return;
         };
         self.used.insert(def.key);
@@ -545,14 +547,14 @@ impl<'a> Lints<'a> {
                     "{what} needs {} scope {scope:?}; add it to [services] {}",
                     def.name, def.key
                 );
-                self.at(f, i, "scope_denied", message).level = level;
+                self.at(f, i, codes::legacy::SCOPE_DENIED, message).level = level;
             }
             None => {
                 let message = format!(
                     "{what} needs the {} service with scope {scope:?}; add {} to [services]",
                     def.name, def.key
                 );
-                self.at(f, i, "scope_denied", message).level = level;
+                self.at(f, i, codes::legacy::SCOPE_DENIED, message).level = level;
             }
         }
     }
@@ -602,7 +604,7 @@ impl<'a> Lints<'a> {
                 None => return,
             },
         };
-        self.at(f, i + 1, "setting_getter", message);
+        self.at(f, i + 1, codes::legacy::SETTING_GETTER, message);
     }
 
     /// `Storage:GetStore(name)` or `Storage:GetRecord(name)` at `i`.
@@ -626,7 +628,7 @@ impl<'a> Lints<'a> {
             ),
             Some(_) => return,
         };
-        self.at(f, i + 1, "store_undeclared", message);
+        self.at(f, i + 1, codes::legacy::STORE_UNDECLARED, message);
     }
 
     /// `Storage:Migrate(name, from, fn)` at `i`.
@@ -640,7 +642,7 @@ impl<'a> Lints<'a> {
                 "Storage:Migrate takes the store's name and the version it migrates from \
                            as literals, so `h7 plugin check` can see them"
                     .to_string();
-            self.at(f, i + 1, "store_migration", message);
+            self.at(f, i + 1, codes::legacy::STORE_MIGRATION, message);
             return;
         };
         let store = self.m.storage.as_ref().and_then(|s| s.stores.get(name));
@@ -649,7 +651,7 @@ impl<'a> Lints<'a> {
                 let message = format!(
                     "Storage:Migrate({name:?}, ...) migrates a store plugin.toml does not declare"
                 );
-                self.at(f, i + 1, "store_undeclared", message);
+                self.at(f, i + 1, codes::legacy::STORE_UNDECLARED, message);
             }
             // From 0 takes in what a 0.4 home kept (spec 20.1), as the
             // host allows (services/storage.rs `migrate`).
@@ -660,7 +662,7 @@ impl<'a> Lints<'a> {
                     s.version,
                     s.version.saturating_sub(1)
                 );
-                self.at(f, i + 1, "store_migration", message);
+                self.at(f, i + 1, codes::legacy::STORE_MIGRATION, message);
             }
             Some(_) => {
                 self.migrations.insert((name.to_string(), from));
@@ -687,7 +689,7 @@ impl<'a> Lints<'a> {
                 kind.call(),
                 kind.table()
             );
-            self.at(f, i + 1, "binding_undeclared", message);
+            self.at(f, i + 1, codes::legacy::BINDING_UNDECLARED, message);
         }
         if let (Binding::Key, Some(t), Some(decl)) = (kind, table, self.m.keys.get(&name)) {
             self.map_differs(f, i, t, &name, decl);
@@ -713,7 +715,7 @@ impl<'a> Lints<'a> {
                 "Input:Map gives {name:?} Keys = {keys:?}, but H7 binds [keys.{name}] keys = {:?} from plugin.toml",
                 decl.keys
             );
-            self.at(f, i + 1, "binding_differs", message);
+            self.at(f, i + 1, codes::legacy::BINDING_DIFFERS, message);
         }
         let declared = decl.mode.as_deref().unwrap_or("global");
         if let Some(Some(mode)) = f.field(t, "Mode")
@@ -722,7 +724,7 @@ impl<'a> Lints<'a> {
             let message = format!(
                 "Input:Map gives {name:?} Mode = {mode:?}, but H7 binds it in [keys.{name}] mode {declared:?} from plugin.toml"
             );
-            self.at(f, i + 1, "binding_differs", message);
+            self.at(f, i + 1, codes::legacy::BINDING_DIFFERS, message);
         }
     }
 
@@ -740,7 +742,7 @@ impl<'a> Lints<'a> {
                 let message = format!(
                     "{text:?} is a raw colour; use a tone (raw colours belong in UI:Palette)"
                 );
-                self.at(f, k, "raw_colour", message);
+                self.at(f, k, codes::legacy::RAW_COLOUR, message);
                 continue;
             }
             // A colour prop is a table field: `{ Color = "accent" }` or
@@ -762,7 +764,7 @@ impl<'a> Lints<'a> {
                 && !TOKENS.contains(&text)
             {
                 let message = format!("{prop} = {text:?} is not a theme token");
-                self.at(f, k, "raw_colour", message);
+                self.at(f, k, codes::legacy::RAW_COLOUR, message);
             }
         }
     }
@@ -780,7 +782,7 @@ impl<'a> Lints<'a> {
                 );
                 self.key(
                     vec!["services".into(), key.clone()],
-                    "service_unused",
+                    codes::legacy::SERVICE_UNUSED,
                     message,
                 );
             }
@@ -801,7 +803,11 @@ impl<'a> Lints<'a> {
                     kind.table(),
                     kind.call()
                 );
-                self.key(vec![kind.table().into(), name], "lazy_undeclared", message);
+                self.key(
+                    vec![kind.table().into(), name],
+                    codes::legacy::LAZY_UNDECLARED,
+                    message,
+                );
             }
         }
         if let Some(storage) = &m.storage {
@@ -842,7 +848,7 @@ impl<'a> Lints<'a> {
                     name.clone(),
                     "version".into(),
                 ];
-                self.key(key, "store_migration", message);
+                self.key(key, codes::legacy::STORE_MIGRATION, message);
             }
         }
         self.out

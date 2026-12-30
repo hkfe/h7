@@ -8,12 +8,12 @@ use h7_errors::{Code, Coded, H7Error};
 /// The binary's codes, each also in `h7_errors::BUILTIN`.
 pub mod codes {
     use h7_errors::Code;
-    pub const SERVER_USAGE: Code = Code::new("h7/server_usage");
-    pub const SERVER_START: Code = Code::new("h7/server_start");
-    pub const SERVER_OLD_HOME: Code = Code::new("h7/server_old_home");
-    pub const PAIR_INVALID: Code = Code::new("h7/pair_invalid");
-    pub const SERVER_UNENCODABLE: Code = Code::new("h7/server_unencodable");
-    pub const BUG_REPORT: Code = Code::new("h7/bug_report");
+    pub const SERVER_USAGE: Code = h7_errors::codes::SERVER_USAGE;
+    pub const SERVER_START: Code = h7_errors::codes::SERVER_START;
+    pub const SERVER_OLD_HOME: Code = h7_errors::codes::SERVER_OLD_HOME;
+    pub const PAIR_INVALID: Code = h7_errors::codes::PAIR_INVALID;
+    pub const SERVER_UNENCODABLE: Code = h7_errors::codes::SERVER_UNENCODABLE;
+    pub const BUG_REPORT: Code = h7_errors::codes::BUG_REPORT;
 }
 
 #[derive(Debug, thiserror::Error)]

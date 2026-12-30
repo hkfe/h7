@@ -84,6 +84,12 @@ export function pickerBox(state: ChatPick | OptionPick | PromptPick, cwd: string
 /** A server's question: its choices in its order, the highlighted one marked, each one's help beside it. */
 function promptBox(state: PromptPick, columns: number, rows: number): Line[] {
   const list = state.list
+  // A question answered with text: one line, what is typed or the placeholder.
+  if (state.text) {
+    const typed = list.filter
+    const shown = typed !== "" ? span(cutTo(typed, Math.max(1, columns - 8)), { fg: "t1" }) : span(state.text.placeholder ?? "type the answer", DIM)
+    return box([[span("❯ ", ACCENT), shown]], columns, { title: [span(state.title, { bold: true })], footer: [span("enter answer · esc", DIM)] })
+  }
   const choices = list.choices
   const listRows = Math.max(1, Math.min(PICKER_ROWS, rows))
   const first = Math.max(0, list.selected - (listRows - 1))

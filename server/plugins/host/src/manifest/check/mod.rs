@@ -12,6 +12,8 @@ mod strict;
 
 use std::path::Path;
 
+use h7_errors::codes;
+
 use crate::manifest::Manifest;
 use crate::manifest::problem::Problem;
 
@@ -28,7 +30,7 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
             Ok(text) => lints.file(&rel, &text),
             Err(e) => out.push(Problem::core(
                 &m.name,
-                "layout",
+                codes::legacy::LAYOUT,
                 format!("cannot read {rel} as UTF-8 text: {e}"),
             )),
         }

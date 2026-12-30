@@ -18,7 +18,7 @@ const LAB: &str = "codex.a1b2c3d4";
 
 const NO_HELPER: &str = "h7/backends_no_helper";
 const BAD: &str = "h7/bad_argument";
-const UNREADABLE: &str = "h7/accounts_unreadable";
+const UNREADABLE: &str = "h7/account_list_unreadable";
 
 /// Answers for `claude` only, and keeps what each call ran on.
 #[derive(Default)]

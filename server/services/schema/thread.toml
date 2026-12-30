@@ -115,11 +115,11 @@ returns = {}
 requires = { tool = "thread:control" }
 
 [calls.swap_backend]
-doc = "Moves the thread to another backend. backend is a backend's own id; an account's id is refused with h7/bad_argument (use_account is for that). Where the backend has accounts, the thread goes to the one it was on last there. It is refused when there is none, when that one cannot be used, or when the user has not agreed that the conversation goes there (h7/account_needs_ok)."
+doc = "Moves the thread to another backend. backend is a backend's own id; an account's id is refused with h7/bad_argument (use_account is for that). Where the backend has accounts, the thread goes to the one it was on last there. It is refused when there is none, when that one cannot be used, or when the user has not agreed that the conversation goes there (h7/thread_account_needs_ok)."
 args = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" } }
 returns = { swapped = { n = 1, type = "bool" } }
 requires = { tool = "thread:control" }
-errors = ["h7/account_needs_ok"]
+errors = ["h7/thread_account_needs_ok"]
 
 [calls.use_account]
 doc = """
@@ -134,7 +134,7 @@ with that list in accepted; what was accepted is kept. For the account the
 thread is on, without fresh, it only asks and moves nothing."""
 returns = { moved = { n = 1, type = "bool" }, needs_ok = { n = 2, type = "list<string>" } }
 requires = { tool = "accounts:use" }
-errors = ["h7/thread_cannot_swap", "h7/account_signed_out"]
+errors = ["h7/thread_cannot_swap", "h7/thread_account_signed_out"]
 
 [calls.use_account.args]
 account = { n = 1, type = "string" }
@@ -503,55 +503,100 @@ log = true
 fields = { hashes = { n = 1, type = "list<bytes>" }, media_types = { n = 2, type = "list<string>" } }
 
 [errors.thread_closed]
+title = "The thread is closed"
 doc = "The thread is closed."
 message = "{thread} is closed"
 next = "open a new thread, or fork this one"
 fields = { thread = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.thread_exists]
+title = "The thread already exists"
 doc = "init was called for a thread that already has entries."
 message = "{thread} already exists"
 next = "create the thread with a new address"
 fields = { thread = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.thread_cannot_fork]
+title = "The thread cannot be forked"
 doc = "fork was refused: the backend cannot fork, the thread has no session yet, or the entry is not the newest."
 message = "{thread} cannot be forked: {why}"
 next = "send a message first if the thread is new; otherwise start a new thread in the same folder"
 fields = { thread = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.thread_queue_full]
+title = "The thread's queue is full"
 doc = "The thread's queue holds as many messages as it takes."
 message = "{thread} has {max} messages waiting already"
 next = "wait for the queue to send some, or withdraw one"
 fields = { thread = { n = 1, type = "string" }, max = { n = 2, type = "u32" } }
+class = "limit"
+severity = "warn"
+fixer = "person"
+retry = "yes"
 
 [errors.thread_queue_changed]
+title = "The queue changed since it was read"
 doc = "A queue call named a message that was sent or withdrawn since, or a rev that is not its rev (another window changed it)."
 message = "queued message {id} was sent, withdrawn or changed since"
 next = "read the queue again and retry on what it holds now"
 fields = { thread = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "yes"
 
 [errors.thread_cannot_swap]
+title = "The thread cannot move to the account"
 doc = "use_account was refused: the thread is busy, or its conversation cannot move."
 message = "{why}"
 next = "nothing was changed"
 fields = { why = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
-[errors.account_needs_ok]
+[errors.thread_account_needs_ok]
+title = "This move needs your word first"
 doc = "Text of the conversation would go to an account, or somebody else might pay, and the user has not agreed to that."
 message = "{why}"
 next = "{how}"
 fields = { why = { n = 1, type = "string" }, how = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "no"
 
-[errors.account_signed_out]
+[errors.thread_account_signed_out]
+title = "Nobody is signed in on the account"
 doc = "The provider's own program says that nobody is signed in on the account."
 message = "{name} is signed out. Nothing was sent."
 next = "on the computer H7 runs on: h7 account login {account}"
 fields = { name = { n = 1, type = "string" }, account = { n = 2, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
 
 [errors.thread_no_request]
+title = "Nothing is waiting for that answer"
 doc = "No open approval or question has this id."
 message = "nothing is waiting for an answer with id {request_id}"
 next = "it was answered or withdrawn already; nothing to do"
 fields = { request_id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"

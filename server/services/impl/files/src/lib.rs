@@ -85,7 +85,7 @@ impl Files {
             .map_err(|e| FilesError::Other(internal(e.to_string())))?;
         if login {
             return Err(FilesError::Other(rt::ServiceError::new(
-                "h7/login_protected",
+                "h7/account_login_protected",
                 format!("{path:?} holds a login"),
                 "nothing to do: the login is only for the provider's own program",
             )));

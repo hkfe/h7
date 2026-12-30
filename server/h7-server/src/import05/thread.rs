@@ -104,7 +104,7 @@ pub fn rule_spec(rule: &Rule, cwd: &Path) -> String {
 }
 
 /// A transcript item: a backend record body and its time, if known.
-type Item = (Option<u64>, RecordBody);
+pub(crate) type Item = (Option<u64>, RecordBody);
 
 /// The 0.5 events of a transcript snapshot that 0.6 shows. Live state of a
 /// session that is over (status, deltas, turn ends, open approvals) and
@@ -159,7 +159,10 @@ pub fn snapshot_items(events: Vec<Value>) -> Vec<Item> {
 }
 
 /// A chat the agent CLI stores itself, read with the backend's own reader.
-fn cli_items(claude_dir: &Path, chat_id: &str) -> Result<Option<Vec<Item>>, ImportError> {
+pub(crate) fn cli_items(
+    claude_dir: &Path,
+    chat_id: &str,
+) -> Result<Option<Vec<Item>>, ImportError> {
     use h7_backend_claude::history::{Entry, find_chat, load_timed_transcript};
     let Some(found) = find_chat(claude_dir, chat_id) else {
         return Ok(None);
@@ -312,6 +315,19 @@ pub fn build(
         }
     }
 
+    write(me, old, chat, &items, problems, ctx)
+}
+
+/// The entries of the log for `old`, whose conversation is `items`;
+/// `problems`: why some of it is missing.
+pub(crate) fn write(
+    me: &Address,
+    old: &OldThread,
+    chat: Option<&OldChat>,
+    items: &[Item],
+    problems: Vec<ImportError>,
+    ctx: &Ctx<'_>,
+) -> Result<Built, ImportError> {
     let first_at = items.iter().find_map(|(at, _)| *at);
     let start = [first_at, old.since_ms]
         .into_iter()
@@ -328,7 +344,7 @@ pub fn build(
     let mode = old.mode.clone().filter(|m| m != BYPASS);
     let created = CreateThread {
         kind: ThreadKind::Thread,
-        title: title_of(old, chat, &items),
+        title: title_of(old, chat, items),
         backend: old.backend.clone(),
         model: old.model.clone(),
         mode: mode.clone(),
@@ -363,7 +379,7 @@ pub fn build(
         }
     }
 
-    for (at, body) in &items {
+    for (at, body) in items {
         w.record(*at, body)?;
     }
 

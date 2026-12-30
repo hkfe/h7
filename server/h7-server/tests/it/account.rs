@@ -644,7 +644,7 @@ fn a_damaged_list_is_reported_and_kept() {
         &["login", "work"],
     ] {
         let ran: Ran = m.run(args, "n\ny\n").fails();
-        ran.says("h7/accounts_unreadable");
+        ran.says("h7/account_list_unreadable");
     }
     assert_eq!(fs::read_to_string(&file).unwrap(), broken);
 }

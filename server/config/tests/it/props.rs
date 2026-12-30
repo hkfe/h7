@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use h7_config::rate::RateLimit;
-use h7_config::{CONFIG_INVALID, Config, ConfigError, Host, HotMemory, Layer, Level, Source};
+use h7_config::{Config, ConfigError, Host, HotMemory, Layer, Level, Source};
+use h7_errors::codes::CONFIG_INVALID;
 use h7_test_support::cases;
 use proptest::prelude::*;
 

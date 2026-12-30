@@ -21,6 +21,7 @@ mod clients;
 mod debug;
 mod default_plugins;
 mod defaults;
+mod explain;
 mod helper_logins;
 mod helpers;
 mod import05;

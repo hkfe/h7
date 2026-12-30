@@ -65,7 +65,10 @@ impl PlanLimits {
     /// read gives none: the next report is as good.
     pub fn new(store: Arc<Store>) -> PlanLimits {
         let stored = store.index().state(KEY).unwrap_or_else(|e| {
-            tracing::warn!(code = e.code(), "reading the last plan limits failed: {e}");
+            tracing::warn!(
+                code = e.code().as_str(),
+                "reading the last plan limits failed: {e}"
+            );
             None
         });
         let book = stored.and_then(|b| u::PlanLimitsBook::decode(b.as_slice()).ok());

@@ -1,0 +1,23 @@
+#:schema ../schema.json
+# More codes of the `gateway` service's area (error codes spec 7.1). The area
+# is the service's, so the file has no [area].
+
+[errors.gateway_client_gone]
+title = "The client is not connected"
+next = "nothing to do: the client resumes from its marks when it reconnects"
+doc = "The target client left."
+class = "state"
+severity = "info"
+fixer = "none"
+retry = "no"
+show = "log"
+
+[errors.gateway_grant]
+title = "The gateway could not make a client grant"
+next = "the gateway could not mint the client grant; check server.log"
+doc = "Minting the grant for a client failed."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "log"

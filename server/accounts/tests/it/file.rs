@@ -177,10 +177,10 @@ fn a_file_h7_cannot_read_is_refused_and_never_overwritten() {
         let h = home();
         h.write(&text);
         let error = h.file.read().unwrap_err();
-        assert_eq!(error.code(), "h7/accounts_unreadable", "{what}");
+        assert_eq!(error.code(), "h7/account_list_unreadable", "{what}");
         assert!(error.to_string().contains(at), "{what}: {error}");
         let changed = h.file.add(&new("claude", "Work"));
-        assert_eq!(code(changed), "h7/accounts_unreadable", "{what}");
+        assert_eq!(code(changed), "h7/account_list_unreadable", "{what}");
         assert_eq!(h.text(), text, "{what}");
         assert!(!h.path.join(FOLDERS).exists(), "{what}");
     }
@@ -211,13 +211,13 @@ fn an_unreadable_file_is_described_without_what_it_holds() {
 fn what_is_not_a_text_file_is_unreadable_not_empty() {
     let h = home();
     std::fs::write(h.file.path(), [0xff, 0xfe, 0x00]).unwrap();
-    assert_eq!(code(h.file.read()), "h7/accounts_unreadable");
+    assert_eq!(code(h.file.read()), "h7/account_list_unreadable");
     std::fs::remove_file(h.file.path()).unwrap();
     std::fs::create_dir(h.file.path()).unwrap();
-    assert_eq!(code(h.file.read()), "h7/accounts_unreadable");
+    assert_eq!(code(h.file.read()), "h7/account_list_unreadable");
     assert_eq!(
         code(h.file.add(&new("claude", "A"))),
-        "h7/accounts_unreadable"
+        "h7/account_list_unreadable"
     );
 }
 
@@ -226,7 +226,7 @@ fn what_is_not_a_text_file_is_unreadable_not_empty() {
 fn a_link_to_a_file_that_is_gone_is_unreadable_not_empty() {
     let h = home();
     std::os::unix::fs::symlink(h.path.join("not-mounted"), h.file.path()).unwrap();
-    assert_eq!(code(h.file.read()), "h7/accounts_unreadable");
+    assert_eq!(code(h.file.read()), "h7/account_list_unreadable");
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn a_disk_that_takes_no_file_keeps_the_old_one_and_leaves_no_folder() {
     }
     let failed = h.file.add(&new("claude", "Lab"));
     set(0o700);
-    assert_eq!(code(failed), "h7/accounts_not_saved");
+    assert_eq!(code(failed), "h7/account_list_not_saved");
     assert_eq!(h.text(), before);
     assert_eq!(folders(), 1);
 }
@@ -328,7 +328,7 @@ fn a_home_on_a_file_cannot_be_saved_to() {
     let taken = h.path.join("taken");
     std::fs::write(&taken, "").unwrap();
     let failed = AccountsFile::new(&taken).add(&new("claude", "Work"));
-    assert_eq!(code(failed), "h7/accounts_not_saved");
+    assert_eq!(code(failed), "h7/account_list_not_saved");
 }
 
 #[test]

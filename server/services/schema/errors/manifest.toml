@@ -1,0 +1,38 @@
+#:schema ../schema.json
+[area]
+name = "manifest"
+prefix = "manifest_"
+doc = "Plugin manifests: plugin.toml."
+owner = "server/plugins/host"
+
+[errors.manifest_invalid]
+title = "A plugin's plugin.toml is not valid, so the plugin is not loaded"
+next = "update the plugin, or tell its author; h7 plugin check <folder> lists every problem"
+fix = "fix the key the problem names; h7 plugin check <folder> lists every problem"
+doc = "The plugin's manifest has an error (an unknown key, a wrong type or a bad value), so H7 does not load the plugin."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.manifest_needs_migrate]
+title = "A plugin is plugin API v1 code, which this H7 does not load"
+next = "update the plugin to a version made for this H7, or tell its author"
+fix = "port the plugin to schema = 3: run h7 plugin migrate <folder>, finish its TODOs, then check it with h7 plugin check and h7 plugin test"
+doc = "The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 plugins."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/needs_migrate"]
+
+[errors.manifest_name_legacy]
+title = "The plugin's name only fits old manifests"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "rename it to lowercase letters, digits and dashes before moving to schema = 2"
+doc = "The plugin's name is only allowed in old (schema 1) manifests."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/name_legacy"]

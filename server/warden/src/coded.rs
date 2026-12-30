@@ -1,7 +1,7 @@
 //! The Warden errors as `h7_errors::Coded` (spec 10.2). Each code is
 //! defined once, in its enum's `code()`; these impls hand it to the trait.
 
-use h7_errors::{Code, Coded, INTERNAL};
+use h7_errors::{Code, Coded, INTERNAL, codes};
 
 use crate::{JailError, Refusal, VaultError};
 
@@ -32,31 +32,31 @@ coded!(Refusal, JailError, VaultError);
 /// `h7/path_outside_workspace` is shared by `Refusal::PathOutsideWorkspace`
 /// and `JailError::Outside`, so it is listed once.
 pub const CODES: &[&str] = &[
-    "h7/grant_missing",
-    "h7/grant_invalid",
-    "h7/grant_untrusted",
-    "h7/grant_expired",
-    "h7/grant_unknown_ref",
-    "h7/grant_sender_mismatch",
-    "h7/grant_owner_mismatch",
-    "h7/isolation_unavailable",
-    "h7/tool_not_granted",
-    "h7/tool_paths_unknown",
-    "h7/no_workspace",
-    "h7/workspace_unknown",
-    "h7/path_outside_workspace",
-    "h7/read_only",
-    "h7/budget_tokens",
-    "h7/budget_wall",
-    "h7/budget_concurrency",
-    "h7/unknown_cause",
-    "h7/link_control",
-    "h7/jail_root",
-    "h7/bad_path",
-    "h7/vault_bad_name",
-    "h7/vault_bad_env_key",
-    "h7/vault_missing",
-    "h7/vault_io",
-    "h7/vault_parse",
-    "h7/vault_too_open",
+    codes::GRANT_MISSING.as_str(),
+    codes::GRANT_INVALID.as_str(),
+    codes::GRANT_UNTRUSTED.as_str(),
+    codes::GRANT_EXPIRED.as_str(),
+    codes::GRANT_UNKNOWN_REF.as_str(),
+    codes::GRANT_SENDER_MISMATCH.as_str(),
+    codes::GRANT_OWNER_MISMATCH.as_str(),
+    codes::ISOLATION_UNAVAILABLE.as_str(),
+    codes::TOOL_NOT_GRANTED.as_str(),
+    codes::TOOL_PATHS_UNKNOWN.as_str(),
+    codes::NO_WORKSPACE.as_str(),
+    codes::WORKSPACE_UNKNOWN.as_str(),
+    codes::PATH_OUTSIDE_WORKSPACE.as_str(),
+    codes::READ_ONLY.as_str(),
+    codes::BUDGET_TOKENS.as_str(),
+    codes::BUDGET_WALL.as_str(),
+    codes::BUDGET_CONCURRENCY.as_str(),
+    codes::UNKNOWN_CAUSE.as_str(),
+    codes::LINK_CONTROL.as_str(),
+    codes::JAIL_ROOT.as_str(),
+    codes::BAD_PATH.as_str(),
+    codes::VAULT_BAD_NAME.as_str(),
+    codes::VAULT_BAD_ENV_KEY.as_str(),
+    codes::VAULT_MISSING.as_str(),
+    codes::VAULT_IO.as_str(),
+    codes::VAULT_PARSE.as_str(),
+    codes::VAULT_TOO_OPEN.as_str(),
 ];

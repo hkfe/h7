@@ -9,7 +9,7 @@ use crate::emit::rust::{self, RustOptions};
 use crate::emit::{OutFile, dluau, docs, proto, ts};
 use crate::error::GenError;
 use crate::ir::Ir;
-use crate::lock;
+use crate::{errlock, lock};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -52,8 +52,23 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
         let ir = build::load_valid(&opts.schema)?;
         let old = lock::read(&opts.lock)?;
         let new = lock::check(&ir, &old).map_err(GenError::Schema)?;
-        if new != old {
+        // Both locks are checked before either is written.
+        let errors_path = errlock::beside(&opts.lock);
+        let errors_old = errlock::read(&errors_path)?;
+        // Only a lock on disk applies the prefix rule: the first one
+        // grandfathers every code the schema declares today.
+        let errors_new = match &errors_old {
+            Some(old) => errlock::check(&ir, old, &errlock::release()),
+            None => errlock::first(&ir, &errlock::release()),
+        }
+        .map_err(GenError::Schema)?;
+        // A missing lock is written even when it would be empty, so the
+        // first `--write-lock` always leaves one on disk.
+        if new != old || !opts.lock.exists() {
             write(&opts.lock, &lock::render(&new)?)?;
+        }
+        if errors_old.as_ref() != Some(&errors_new) {
+            write(&errors_path, &errlock::render(&errors_new))?;
         }
     }
     let ir = build::load_checked(&opts.schema, &opts.lock)?;

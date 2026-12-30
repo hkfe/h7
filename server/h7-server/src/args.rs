@@ -52,6 +52,8 @@ pub enum Command {
     Bug(crate::bug::BugOptions),
     /// `account`: the logins of the providers (`h7 account`).
     Account(crate::account::AccountOptions),
+    /// `explain`: what an error code means (`h7 explain`).
+    Explain(crate::explain::ExplainCommand),
 }
 
 pub const USAGE: &str = "\
@@ -137,6 +139,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
         },
         "bug" => Ok(Command::Bug(crate::bug::parse(rest)?)),
         "account" => Ok(Command::Account(crate::account::parse(rest)?)),
+        "explain" => Ok(Command::Explain(crate::explain::parse(rest)?)),
         "wire" => match rest.split_first() {
             Some((sub, words)) if sub == "dump" => wire_dump(words),
             _ => Err(usage("wire takes one command: dump")),

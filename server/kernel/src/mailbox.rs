@@ -18,10 +18,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use h7_errors::codes;
 use tokio::time::Instant;
 
 use crate::Address;
-use crate::notice::{Notice, NoticeSink, codes};
+use crate::notice::{Notice, NoticeSink};
 
 /// The shortest `retry_after` a busy answer carries.
 pub const MIN_RETRY: Duration = Duration::from_millis(1);
@@ -347,7 +348,7 @@ mod tests {
         drop(i);
         let notices = log.0.lock().unwrap();
         assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].code, codes::ACTOR_UNDELIVERED);
+        assert_eq!(notices[0].code, codes::ACTOR_UNDELIVERED.as_str());
         assert!(notices[0].detail.starts_with("3 "), "{}", notices[0].detail);
         assert_eq!(total.load(Ordering::Relaxed), 3);
     }

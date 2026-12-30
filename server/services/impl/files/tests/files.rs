@@ -726,7 +726,7 @@ async fn logins_are_not_read_or_written_and_their_folders_not_changed() {
                     },
                 )
                 .await;
-                assert_eq!(read.unwrap_err(), "h7/login_protected", "{path}");
+                assert_eq!(read.unwrap_err(), "h7/account_login_protected", "{path}");
                 let read = call::<f::ReadTextReply>(
                     &svc,
                     &ctx,
@@ -734,13 +734,13 @@ async fn logins_are_not_read_or_written_and_their_folders_not_changed() {
                     f::ReadTextRequest { path: path.clone() },
                 )
                 .await;
-                assert_eq!(read.unwrap_err(), "h7/login_protected", "{path}");
+                assert_eq!(read.unwrap_err(), "h7/account_login_protected", "{path}");
                 let write =
                     call::<f::WriteReply>(&svc, &ctx, "write", write_req(&path, b"x", false)).await;
-                assert_eq!(write.unwrap_err(), "h7/login_protected", "{path}");
+                assert_eq!(write.unwrap_err(), "h7/account_login_protected", "{path}");
                 let remove =
                     call::<f::RemoveReply>(&svc, &ctx, "remove", f::RemoveRequest { path }).await;
-                assert_eq!(remove.unwrap_err(), "h7/login_protected");
+                assert_eq!(remove.unwrap_err(), "h7/account_login_protected");
             }
             assert_eq!(std::fs::read(env.root().join(&login)).unwrap(), b"MARKER");
             // Its other files may be read; only a thread with no jail writes them.

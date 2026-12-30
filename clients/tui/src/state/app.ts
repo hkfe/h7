@@ -37,13 +37,14 @@ import type {
   UiMessage,
   ViewMessage,
 } from "../connection/port"
+import { BACKEND_LIST_UI } from "../connection/port"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../model"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, IntentOp, IntentView, KeyBinding, Note, QueueOp, Queued, SessionInfo, Tone, Transition, UiPiece } from "../model"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"
@@ -86,6 +87,8 @@ const RECENT = 4
 
 /** How long a toast shows. */
 export const TOAST_MS = 2500
+/** How long a command's or a key's reply shows under the input. */
+export const REPLY_MS = 6000
 /** A plugin's working-line words change this often. */
 const WORDS_EVERY_MS = 4000
 
@@ -234,7 +237,12 @@ export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendSt
  * guard is over; another window's answer closes it. `sessionId`: the thread
  * it is about; `asked`: its own title, before the name of another thread.
  */
-export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; sessionId?: string; asked?: string }
+/**
+ * A server's question: its choices in a ChoiceList, or with `text` an
+ * answer the person types (an intent's ask of form text): what is typed
+ * is then the list's filter, and Enter sends it.
+ */
+export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; sessionId?: string; asked?: string; text?: { placeholder?: string } }
 export type ChatPick = { kind: "chats"; picker: Picker<Chat> }
 /** `/account`: the accounts of the thread's provider, and the question before a move to one. */
 export type AccountPick = { kind: "accounts"; accounts: AccountPicker } | { kind: "account_ask"; ask: AccountAsk }
@@ -394,8 +402,18 @@ export class App {
   scroll = new Scroll()
   /** Unfolded tools and thinking, by item index. */
   expanded = new Set<number>()
-  /** A brief message under the input, until `until`. */
-  toast: { text: string; until: number } | undefined
+  /** A brief message under the input, until `until`; a reply has its tone. */
+  toast: { text: string; until: number; tone?: Tone } | undefined
+  /** The notes (intents' notify), as the SDK's ToastQueue holds them: it expires them. */
+  notes: Note[] = []
+  /** Views an intent opened, by key (`viewKey`), but a picker: the person closing one tells the server. */
+  private readonly intentViews = new Map<string, IntentView>()
+  /**
+   * The picker an intent opened, while it shows or waits: its key, and the
+   * option picker, or the ui id of the /backend list (a question the
+   * server sends once the command runs; unset until it comes).
+   */
+  private intentPicker: IntentPicker | undefined
   /** The mouse selection, once a window is drawn. */
   selection: Selection | undefined
   /** The pager, over the whole window while it is open. */
@@ -883,8 +901,8 @@ export class App {
     return this.toast && this.now() < this.toast.until ? this.toast.text : undefined
   }
 
-  showToast(text: string, ms = TOAST_MS) {
-    this.toast = { text, until: this.now() + ms }
+  showToast(text: string, ms = TOAST_MS, tone?: Tone) {
+    this.toast = { text, until: this.now() + ms, ...(tone ? { tone } : {}) }
     this.changed()
   }
 
@@ -1791,8 +1809,10 @@ export class App {
     // The pager shows the chat it was opened on: another thread's card or tool is not the one it shows.
     // Back in the same thread, a subagent's tool closes too: the subagent's chat is loaded again, and its view is closed.
     if (!rejoin || this.pagerTool?.agent !== undefined) {
+      const old = this.pager
       this.pager = undefined
       this.pagerTool = undefined
+      this.pagerGone(old)
     }
     // A card with the same request id in another thread is another card: it starts on its first option.
     if (!rejoin) this.topCard = undefined
@@ -2369,17 +2389,23 @@ export class App {
         const uiId = message.ui_id
         if (this.picker?.kind === "pick" && this.picker.uiId === uiId) break
         if (this.picks.some((p) => p.uiId === uiId)) break
+        const list = new ChoiceList({
+          id: uiId,
+          enabled: true,
+          choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "" })),
+          ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
+        })
+        if (piece.text) for (const c of piece.answer ?? "") list.typeChar(c)
+        // The /backend list an intent's picker asked for.
+        const mine = this.intentPicker
+        if (mine && mine.option === undefined && mine.uiId === undefined && uiId.startsWith(BACKEND_LIST_UI)) mine.uiId = uiId
         const state: PromptPick = {
           kind: "pick",
           uiId,
           title: piece.title,
-          list: new ChoiceList({
-            id: uiId,
-            enabled: true,
-            choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "" })),
-            ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
-          }),
+          list,
           ...(message.session_id !== undefined ? { sessionId: message.session_id } : {}),
+          ...(piece.text ? { text: piece.placeholder ? { placeholder: piece.placeholder } : {} } : {}),
         }
         // An open picker (another question, the chats, an option) is not
         // replaced: the question waits until it closes.
@@ -2389,6 +2415,17 @@ export class App {
       }
       case "answered":
         this.answered(piece.ui_id)
+        break
+      case "view":
+        this.intentView(piece.op, piece.key, piece.view)
+        break
+      case "reply":
+        // One line under the input; a longer reply goes in the chat.
+        if (piece.text.includes("\n")) this.transcript.notice(piece.text, piece.tone === "error" ? "error" : piece.tone === "warn" ? "warn" : "info", message.ui_id)
+        else this.showToast(piece.text, REPLY_MS, piece.tone)
+        break
+      case "notes":
+        this.notes = piece.notes
         break
       default:
         break
@@ -2415,10 +2452,12 @@ export class App {
 
   /** Closes the picker; the next waiting question, if any, opens. */
   private closePicker() {
+    const closing = this.picker
     // A list asked for again before it closed does not open it again.
     if (this.picker?.kind === "chats") this.chatsAsked.clear()
     const next = this.picks.shift()
     this.picker = next ? this.titled(next) : undefined
+    if (closing) this.pickerGone(closing)
   }
 
   /**
@@ -2427,8 +2466,10 @@ export class App {
    * this picker closes.
    */
   private showPicker(state: PickerState) {
-    if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
+    const replaced = this.picker
+    if (replaced?.kind === "pick") this.picks.unshift(replaced)
     this.picker = state
+    if (replaced && replaced.kind !== "pick") this.pickerGone(replaced)
   }
 
   /** Answers a server's question with the choice at `value`, or leaves it unanswered (`null`). */
@@ -2768,6 +2809,167 @@ export class App {
         .catch(() => {})
   }
 
+  /**
+   * An intent opens, focuses or closes a view in this window (contract spec
+   * 5.1). Opening an open view brings it forward; focusing a closed one
+   * opens it; closing a closed one does nothing. A view an intent opened
+   * and the person closes tells the server (`intent.closed`).
+   */
+  private intentView(op: IntentOp, key: string, view: IntentView) {
+    if (view.kind === "picker") this.pickerIntent(op, key, view.option)
+    else if (op === "close") {
+      this.intentViews.delete(key)
+      this.closeView(view)
+    } else {
+      this.intentViews.set(key, view)
+      this.openView(view, op === "focus")
+    }
+    this.changed()
+  }
+
+  private openView(view: IntentView, focus: boolean) {
+    switch (view.kind) {
+      case "mount":
+        return this.openMount(view.address)
+      case "thread":
+        if (view.thread !== this.session?.session_id) void this.openSession(view.thread).catch((error) => this.fail("could not open that thread", error))
+        return
+      case "settings":
+        if (!this.settings) this.openSettings()
+        return
+      case "plugins":
+        if (this.uiBrowser?.direct) this.uiBrowser = undefined
+        this.uiBrowser ??= new UiBrowser()
+        this.uiBrowser.shown = undefined
+        return
+      case "help":
+        return this.help()
+      case "log":
+        if (focus && this.pager?.title === `${LOG_TITLE}${view.plugin}`) return
+        return this.openPager(textPage(`${LOG_TITLE}${view.plugin}`, view.lines.length > 0 ? view.lines.join("\n") : `${view.plugin} has logged nothing`))
+    }
+  }
+
+  private closeView(view: IntentView) {
+    switch (view.kind) {
+      case "mount": {
+        if (this.uiBrowser?.shown === view.address) {
+          if (this.uiBrowser.direct) this.uiBrowser = undefined
+          else this.uiBrowser.shown = undefined
+        }
+        if (this.inlineMount === view.address) this.inlineMount = undefined
+        const mount = this.uiMounts().find((m) => m.address === view.address)
+        if (mount?.slot === "screen" && mount.show === "now") this.dismissed.add(mount.address)
+        return
+      }
+      case "settings":
+        this.settings = undefined
+        this.settingsScope = undefined
+        return
+      case "plugins":
+        this.uiBrowser = undefined
+        return
+      case "log":
+        if (this.pager?.title === `${LOG_TITLE}${view.plugin}`) this.pager = undefined
+        return
+      // A window always shows a thread; help is a notice in the chat.
+      default:
+        return
+    }
+  }
+
+  /**
+   * A mount an intent opened: a screen shows over the window (a now screen
+   * shows again, once closed); a mount elsewhere that takes keys gets them.
+   */
+  private openMount(address: string) {
+    const mount = this.uiMounts().find((m) => m.address === address)
+    if (!mount) return
+    if (mount.slot === "screen") {
+      if (mount.show === "now") {
+        this.dismissed.delete(address)
+        return
+      }
+      this.uiBrowser = new UiBrowser()
+      this.uiBrowser.shown = address
+      this.uiBrowser.direct = true
+      this.mountFocus(address).adopt(mount)
+      return
+    }
+    if (stopsOf(mount.root).length > 0) {
+      this.inlineMount = address
+      this.mountFocus(address).adopt(mount)
+    }
+  }
+
+  /**
+   * An intent's picker over catalog option `option`: the models, the
+   * backends (the /backend list), one of the thread's options, else a
+   * setting. Open or focus shows it once: shown or waiting, it stays.
+   * Close takes it away, a /backend list unanswered.
+   */
+  private pickerIntent(op: IntentOp, key: string, option: string) {
+    const mine = this.intentPicker?.key === key ? this.intentPicker : undefined
+    if (op === "close") {
+      if (!mine) return
+      this.intentPicker = undefined
+      if (mine.uiId !== undefined) {
+        const shown = this.picker?.kind === "pick" && this.picker.uiId === mine.uiId
+        const waiting = this.picks.some((p) => p.uiId === mine.uiId)
+        this.picks = this.picks.filter((p) => p.uiId !== mine.uiId)
+        if (shown) this.closePicker()
+        if (shown || waiting) this.reply(mine.uiId, null)
+      } else if (this.picker && ownsPicker(mine, this.picker)) this.closePicker()
+      return
+    }
+    // The /backend list on its way, or this picker shown or waiting.
+    if (mine && mine.option === undefined && mine.uiId === undefined) return
+    if (mine && ((this.picker && ownsPicker(mine, this.picker)) || this.picks.some((p) => ownsPicker(mine, p)))) return
+    const thread = this.thread()
+    if (option === "backend") {
+      if (thread === undefined) return
+      this.intentPicker = { key }
+      this.server.request({ type: "command.run", session_id: thread, cwd: this.cwd, name: "backend", args: "" }).catch((error) => {
+        if (this.intentPicker?.key === key && this.intentPicker.uiId === undefined) this.intentPicker = undefined
+        this.fail("could not list the backends", error)
+      })
+      return
+    }
+    const before = this.picker
+    if (option === "model") this.runAction("actions.pick_model")
+    else {
+      const catalog = this.server.catalog
+      if (!catalog) return
+      const own = thread === undefined ? undefined : OptionPicker.open(catalog, { kind: "option", thread, id: option })
+      const picker = own ?? OptionPicker.open(catalog, { kind: "setting", id: option })
+      if (picker) this.showPicker({ kind: "option", option: picker })
+    }
+    if (this.picker !== before && this.picker?.kind === "option") this.intentPicker = { key, option: this.picker.option }
+  }
+
+  /** A picker went (picked, esc, ctrl+c, another in its place): when an intent opened it, the server tells its owner. */
+  private pickerGone(state: PickerState) {
+    const mine = this.intentPicker
+    if (!mine || !ownsPicker(mine, state)) return
+    this.intentPicker = undefined
+    this.server.request({ type: "intent.closed", key: mine.key }).catch(() => {})
+  }
+
+  /** The pager went from a plugin's log (esc, ctrl+c, a thread switch, another page): as a view closed by hand. */
+  private pagerGone(old: Pager | undefined) {
+    if (!old || this.pager === old || !old.title.startsWith(LOG_TITLE)) return
+    this.closedByHand({ kind: "log", plugin: old.title.slice(LOG_TITLE.length), lines: [] })
+  }
+
+  /** The person closed a view (esc, ctrl+c): when an intent opened it, the server tells its owner. */
+  private closedByHand(view: IntentView) {
+    for (const [key, v] of this.intentViews) {
+      if (!sameView(v, view)) continue
+      this.intentViews.delete(key)
+      this.server.request({ type: "intent.closed", key }).catch(() => {})
+    }
+  }
+
   /** The settings form over the catalog's settings, the whole window, until it closes. */
   private openSettings() {
     const catalog = this.server.catalog
@@ -2943,11 +3145,21 @@ export class App {
     }
   }
 
+  /** Esc on a screen shown from the plugin UI list: back to the list, or, when an intent opened the screen, out of it. */
+  private closeBrowserMount(browser: UiBrowser, address: string) {
+    if (browser.direct) this.uiBrowser = undefined
+    else browser.shown = undefined
+    this.closedByHand({ kind: "mount", address })
+  }
+
   /** What a key in the plugin UI list did: close it, or open or pick an entry. */
   private browserStep(step: BrowserStep) {
     const browser = this.uiBrowser
     if (!browser) return
-    if (step.kind === "close") this.uiBrowser = undefined
+    if (step.kind === "close") {
+      this.uiBrowser = undefined
+      this.closedByHand({ kind: "plugins" })
+    }
     else if (step.kind === "entry") {
       const accent = this.pluginAccents().find((a) => a.address === step.address)
       const inline = this.inlineMounts().find((m) => m.address === step.address)
@@ -2955,6 +3167,7 @@ export class App {
       else if (inline) {
         // The list closes; the keys go to the mount where it shows.
         this.uiBrowser = undefined
+        this.closedByHand({ kind: "plugins" })
         this.inlineMount = inline.address
         this.mountFocus(inline.address).adopt(inline)
       } else {
@@ -2981,8 +3194,8 @@ export class App {
       if (where instanceof SettingsForm) {
         this.settings = undefined
         this.settingsScope = undefined
-      }
-      else this.closePicker()
+        this.closedByHand({ kind: "settings" })
+      } else this.closePicker()
     } else if (step.kind === "pick" && where instanceof OptionPicker) {
       const call = where.pick.request(step.value)
       this.closePicker()
@@ -3401,23 +3614,34 @@ export class App {
     if (this.uiBrowser) {
       const browser = this.uiBrowser
       const mount = this.browserMount()
-      if (ctrlC) this.uiBrowser = undefined
-      else if (mount) this.mountKey(mount, key, () => (browser.shown = undefined))
+      if (ctrlC) {
+        this.uiBrowser = undefined
+        if (mount) this.closedByHand({ kind: "mount", address: mount.address })
+        this.closedByHand({ kind: "plugins" })
+      } else if (mount) this.mountKey(mount, key, () => this.closeBrowserMount(browser, mount.address))
       else this.browserStep(browser.key(key, this.browserOthers()))
       return
     }
     // A plugin's screen shown at once (show now): the whole window until closed.
     const nowScreen = this.nowMount()
     if (nowScreen) {
-      if (ctrlC) this.dismissed.add(nowScreen.address)
-      else this.mountKey(nowScreen, key, () => this.dismissed.add(nowScreen.address))
+      const close = () => {
+        this.dismissed.add(nowScreen.address)
+        this.closedByHand({ kind: "mount", address: nowScreen.address })
+      }
+      if (ctrlC) close()
+      else this.mountKey(nowScreen, key, close)
       return this.changed()
     }
     // A sidebar, toast, card or decoration mount picked from the list takes the keys until esc (or ctrl+c).
     const inline = this.inlineFocused()
     if (inline) {
-      if (ctrlC) this.inlineMount = undefined
-      else this.mountKey(inline, key, () => (this.inlineMount = undefined))
+      const close = () => {
+        this.inlineMount = undefined
+        this.closedByHand({ kind: "mount", address: inline.address })
+      }
+      if (ctrlC) close()
+      else this.mountKey(inline, key, close)
       return this.changed()
     }
     if (shown) {
@@ -4280,6 +4504,15 @@ export class App {
       this.closePicker()
       return this.reply(state.uiId, null)
     }
+    // A question answered with text: what is typed is the answer.
+    if (state.text) {
+      if (key.name === "backspace") return list.backspace()
+      if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
+      if (key.name !== "enter" || list.filter.trim() === "") return
+      this.closePicker()
+      this.server.request({ type: "ui.reply", ui_id: state.uiId, value: null, text: list.filter.trim() }).catch((error) => this.fail("could not answer", error))
+      return
+    }
     if (key.name === "up" || key.name === "down") return list.moveBy(key.name === "up" ? -1 : 1)
     if (key.name === "backspace") return list.backspace()
     // A digit with no filter typed highlights that choice (Enter answers); other characters filter.
@@ -4344,8 +4577,10 @@ export class App {
 
   /** Opens `pager` over the whole window. */
   openPager(pager: Pager) {
+    const old = this.pager
     this.pager = pager
     this.pagerTool = undefined
+    this.pagerGone(old)
     this.changed()
   }
 
@@ -4371,7 +4606,9 @@ export class App {
     }
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
+    const old = this.pager
     this.pager = toolPage(item.tool, transcript.cwd, true)
+    this.pagerGone(old)
     this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length, agent }
     this.pagerFrom = pagedOf(item.tool)
     this.changed()
@@ -4430,7 +4667,10 @@ export class App {
   private pagerKey(key: Key, ctrlC: boolean) {
     const pager = this.pager!
     const did = ctrlC ? "close" : pager.key(key)
-    if (did === "close") this.pager = undefined
+    if (did === "close") {
+      this.pager = undefined
+      this.pagerGone(pager)
+    }
     else if (did === "prev" || did === "next") return this.stepTool(did === "prev" ? -1 : 1)
     else if (did === "copy") {
       const copied = this.selection?.copy(pager.text()) ?? false
@@ -5050,4 +5290,25 @@ export class App {
     const all = shown ? [{ label: this.session ? label(this.session) : "this window", text: shown }, ...others] : others
     return all.map((d) => `[${d.label}]\n${d.text}`).join("\n\n")
   }
+}
+
+/** The title of the pager over a plugin's log, before the plugin's name. */
+const LOG_TITLE = "log · "
+
+/** An intent's picker: its view key, and the option picker or the /backend list's ui id (neither while that list is on its way). */
+type IntentPicker = { key: string; option?: OptionPicker; uiId?: string }
+
+/** Whether `state` is the picker an intent opened. */
+function ownsPicker(mine: IntentPicker, state: PickerState): boolean {
+  if (state.kind === "option") return mine.option !== undefined && state.option === mine.option
+  return state.kind === "pick" && mine.uiId !== undefined && state.uiId === mine.uiId
+}
+
+/** Whether two views are the same view of this window: a log of any lines, a mount by address. */
+function sameView(a: IntentView, b: IntentView): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === "mount" && b.kind === "mount") return a.address === b.address
+  if (a.kind === "thread" && b.kind === "thread") return a.thread === b.thread
+  if (a.kind === "log" && b.kind === "log") return a.plugin === b.plugin
+  return true
 }

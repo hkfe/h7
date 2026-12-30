@@ -2090,6 +2090,16 @@ why = 1
 [messages."h7.svc.history.HistoryFailedDetails".types]
 why = "string"
 
+[messages."h7.svc.history.HistoryNoFolderDetails".live]
+cwd = 2
+id = 1
+
+[messages."h7.svc.history.HistoryNoFolderDetails".retired]
+
+[messages."h7.svc.history.HistoryNoFolderDetails".types]
+cwd = "string"
+id = "string"
+
 [messages."h7.svc.history.HistoryNotFoundDetails".live]
 id = 1
 
@@ -2123,6 +2133,24 @@ cwd = 2
 [messages."h7.svc.history.ListRequest".types]
 backend = "string?"
 cwd = "string?"
+
+[messages."h7.svc.history.OpenReply".live]
+thread = 1
+
+[messages."h7.svc.history.OpenReply".retired]
+
+[messages."h7.svc.history.OpenReply".types]
+thread = "address"
+
+[messages."h7.svc.history.OpenRequest".live]
+backend = 1
+id = 2
+
+[messages."h7.svc.history.OpenRequest".retired]
+
+[messages."h7.svc.history.OpenRequest".types]
+backend = "string"
+id = "string"
 
 [messages."h7.svc.history.ReadReply".live]
 entries = 1
@@ -3697,10 +3725,10 @@ keys = "u32"
 [messages."h7.svc.storage.UsageRequest".retired]
 
 [messages."h7.svc.thread.AccountNeedsOkDetails".live]
-how = 2
-why = 1
 
 [messages."h7.svc.thread.AccountNeedsOkDetails".retired]
+how = 2
+why = 1
 
 [messages."h7.svc.thread.AccountNeedsOkDetails".types]
 how = "string"
@@ -3721,10 +3749,10 @@ told = "list<string>"
 [messages."h7.svc.thread.AccountRequest".retired]
 
 [messages."h7.svc.thread.AccountSignedOutDetails".live]
-account = 2
-name = 1
 
 [messages."h7.svc.thread.AccountSignedOutDetails".retired]
+account = 2
+name = 1
 
 [messages."h7.svc.thread.AccountSignedOutDetails".types]
 account = "string"
@@ -4563,6 +4591,26 @@ text = 1
 
 [messages."h7.svc.thread.ThinkingEvent".types]
 text = "string"
+
+[messages."h7.svc.thread.ThreadAccountNeedsOkDetails".live]
+how = 2
+why = 1
+
+[messages."h7.svc.thread.ThreadAccountNeedsOkDetails".retired]
+
+[messages."h7.svc.thread.ThreadAccountNeedsOkDetails".types]
+how = "string"
+why = "string"
+
+[messages."h7.svc.thread.ThreadAccountSignedOutDetails".live]
+account = 2
+name = 1
+
+[messages."h7.svc.thread.ThreadAccountSignedOutDetails".retired]
+
+[messages."h7.svc.thread.ThreadAccountSignedOutDetails".types]
+account = "string"
+name = "string"
 
 [messages."h7.svc.thread.ThreadCannotForkDetails".live]
 thread = 1

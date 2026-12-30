@@ -1,0 +1,16 @@
+#:schema ../schema.json
+[area]
+name = "registry"
+prefix = "registry_"
+doc = "The plugin registry and its signatures."
+owner = "server/plugins/host"
+
+[errors.registry_signature]
+title = "A plugin build or the registry index failed its signature check"
+next = "nothing was installed; try again later, and report it if it keeps failing"
+doc = "H7 installs plugins only from its signed registry. The index, or a build in it, did not match the keys this H7 trusts, so it was refused."
+class = "grant"
+severity = "error"
+fixer = "h7"
+retry = "yes"
+replaces = ["h7/signature"]
