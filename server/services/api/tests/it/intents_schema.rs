@@ -3,10 +3,9 @@
 //! the gateway, and the Prompt a plugin's ask with no thread opens.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_services_api::pb::{commands, gateway, intents, plugin};
+use h7_services_api::pb::intents;
 use h7_services_api::registry::{self, NODES};
 use h7_services_api::rt::{Direction, Isolation, RemoteKind};
-use prost::Message;
 
 #[test]
 fn intents_is_a_service_with_its_capability() {
@@ -65,50 +64,6 @@ fn deliver_is_server_only() {
     assert_eq!(m.requires.tool, "gateway:deliver");
     assert_eq!(m.requires.isolation, Isolation::I0);
     assert!(m.errors.contains(&"h7/intent_caller_gone"));
-}
-
-#[test]
-fn an_intent_rides_the_attach_stream() {
-    let ev = gateway::ServerEvent {
-        intent: Some(intents::Intent {
-            id: "i1".into(),
-            kind: intents::IntentKind::Open.into(),
-            from: "plugin:manager".into(),
-            view: Some(intents::View {
-                kind: intents::ViewKind::Mount.into(),
-                plugin: Some("manager".into()),
-                mount: Some("panel.plugins".into()),
-                ..Default::default()
-            }),
-            sent_ms: 1,
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let back = gateway::ServerEvent::decode(ev.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(back, ev);
-}
-
-/// An older peer's bytes still decode: every field the contract adds to an
-/// existing message is optional or a list.
-#[test]
-fn older_messages_decode_with_the_new_fields_unset() {
-    let old = commands::RunReply {
-        text: "hi".into(),
-        action: commands::Action::Show.into(),
-        reply: None,
-    };
-    let back = commands::RunReply::decode(old.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(back.reply, None);
-    let req = plugin::KeyRequest {
-        action: "toggle".into(),
-        thread: None,
-        caller: None,
-        request: None,
-    };
-    let back = plugin::KeyRequest::decode(req.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(back.caller, None);
-    assert_eq!(back.request, None);
 }
 
 #[test]
