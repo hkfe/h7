@@ -557,6 +557,14 @@ pub fn client_grant(grants: &NodeGrants) -> h7_kernel::Grant {
 /// A rig with the default deps, changed by `tweak` (Tasks 14 to 18 swap
 /// in their own sinks and seams).
 pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
+    rig_over(|store| store, tweak).await
+}
+
+/// `rig_with` whose actors append through what `wrap` makes of the store.
+pub async fn rig_over(
+    wrap: impl FnOnce(Arc<dyn ActorStore>) -> Arc<dyn ActorStore>,
+    tweak: impl FnOnce(ThreadDeps) -> ThreadDeps,
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(StoreConfig::new(dir.path())).unwrap());
     let actor_store: Arc<dyn ActorStore> = Arc::new(store.logs().clone());
@@ -570,7 +578,7 @@ pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
         .with_grace(Duration::from_millis(10));
     let deps = Arc::new(tweak(deps));
     let grant = client_grant(&deps.grants);
-    let kernel = Kernel::start(KernelConfig::new(actor_store, Arc::new(AllowAll))).unwrap();
+    let kernel = Kernel::start(KernelConfig::new(wrap(actor_store), Arc::new(AllowAll))).unwrap();
     let factory: Arc<dyn Factory> = Arc::new(ThreadFactory::new(deps.clone()));
     kernel.register(thread_pattern(&home()), factory);
     let (tx, replies) = mpsc::unbounded_channel();

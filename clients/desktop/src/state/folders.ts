@@ -47,11 +47,10 @@ export class Folders {
     return latest
   }
 
-  /** The folders of the threads and the chats, the latest used first. A plugin's background threads are not the user's. */
+  /** The folders of the threads and the chats, the latest used first. */
   private used(): string[] {
     const { sessions, chats } = this.threads
-    const own = sessions.filter((s) => !s.background)
-    const used = [...own.map((s) => ({ cwd: s.cwd, at: s.since_ms ?? 0 })), ...(chats ?? []).map((c) => ({ cwd: c.cwd, at: c.updated_at }))]
+    const used = [...sessions.map((s) => ({ cwd: s.cwd, at: s.since_ms ?? 0 })), ...(chats ?? []).map((c) => ({ cwd: c.cwd, at: c.updated_at }))]
     return used.filter((u) => u.cwd !== "").sort((a, b) => b.at - a.at).map((u) => u.cwd)
   }
 

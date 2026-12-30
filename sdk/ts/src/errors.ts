@@ -19,6 +19,7 @@ export const SDK_ERRORS = {
     message: "the server is not the H7 node this client expects",
     next: "another program may hold the endpoint: stop it (h7 stop), start the H7 server and connect again; if the node's key changed, check identity/known.toml",
   },
+  "h7/sdk_not_plugin_action": { message: "not a plugin's action", next: "press only actions whose source is plugin:<name>" },
   "h7/sdk_node_key": { message: "the node's key could not be read", next: "start the H7 server once on this home, so it writes identity/known.toml" },
 } as const
 

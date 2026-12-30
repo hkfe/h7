@@ -6,13 +6,13 @@
 import { expect, test } from "bun:test"
 
 import { ANSWERS, fill } from "../dev/scenes"
-import type { Request } from "../src/connection/client"
-import type { Event } from "../src/protocol"
+import type { Request } from "../src/connection/messages"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 import { GUARD_MS } from "../src/state/asks"
 import { type Approval, approvalOptions, type Asking } from "../src/state/cards"
 import { waitFor } from "./helpers"
-import { type Answered, MockServer, type Played } from "./mock_h7"
+import { type Answered, MockServer, type Played } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -246,7 +246,7 @@ test("in a thread that may be without approvals the page's own words ask, an ans
   mock.confirm = () => "yes"
   wait(120_000)
   expect(await approve("r2", { decision: "deny", reason: "do this" })).toBe("ok")
-  expect(await why({ type: "session.send", session_id: id, text: "go on" })).toBe("ok")
+  expect(await why({ type: "session.send", session_id: id, text: "go on", send_id: "s1" })).toBe("ok")
   expect(mock.asked).toHaveLength(3)
 })
 

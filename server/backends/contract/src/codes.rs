@@ -42,6 +42,9 @@ codes! {
     DECLINED = BACKEND_DECLINED;
     /// The backend reported an error of its own.
     BACKEND_ERROR = BACKEND_ERROR;
+    /// The backend no longer has the chat it was asked to go on with. Only
+    /// for that: a login or a folder that fails is another error.
+    SESSION_NOT_FOUND = BACKEND_SESSION_NOT_FOUND;
     /// A `backend.toml` that does not load.
     MANIFEST = BACKEND_MANIFEST;
     /// A model or option the backend listed with no id; it was left out.

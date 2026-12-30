@@ -5,8 +5,8 @@ Sources read: `git show 18c561f0:<path>` (the commit before #1544) of
 closed-threads.json, transcript snapshots), `server/h7-core/src/home.rs`
 (config.toml, chats.json, rules.json, trusted.json), `server/h7-lua/src/secret.rs`
 and `settings.rs` (secrets.toml, plugin settings), `server/h7-server/src/plugins_v2/`
-(scripts/, lock.json, consent.toml), `protocol/rust/src/event.rs` (the 0.5
-`h7_protocol::Event` still in the workspace).
+(scripts/, lock.json, consent.toml), `protocol/rust/src/event.rs`
+(`h7_protocol::Event`).
 
 #1524 moves every 0.5 entry of the home into `<home>/backup-0.5-<secs>/` on
 the first 0.6 start. The importer reads only that folder and never changes it.

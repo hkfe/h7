@@ -1,4 +1,4 @@
-/* A question's card, and the one that asks whether to trust a folder. */
+/* A question's card, and the one of the server's own questions. */
 
 .steps {
   display: flex;
@@ -130,7 +130,7 @@
   padding: 0 8px;
 }
 
-.card:is([data-kind="trust"], [data-kind="prompt"]) .card-question {
+.card[data-kind="prompt"] .card-question {
   padding: 2px 8px 6px;
   font-weight: 500;
   line-height: 22px;

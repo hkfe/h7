@@ -12,8 +12,20 @@ import { Signal } from "../signal.js"
  * - `bad_value`: a list item (an Option, a Command or a UI node) that cannot be decoded; it is skipped.
  * - `unknown_ui_component`: a plugin UI node whose component is not one this client knows (spec 9.6); it is kept as `unknown` and drawn as its fallback.
  * - `unknown_ui_slot`: a plugin UI mount in a slot this client does not know (spec 9.6); it is left out.
+ * - `unknown_intent`: an intent kind this client does not know (a newer server); it is declined with too_old. The detail is the kind.
+ * - `intent_declined`: this window declined an intent (contract spec 5.6). The detail is `<kind>:<reason>`.
+ * - `key_conflict`: two actions want one key where both act (contract spec 5.7). The detail is the key.
  */
-export type ClientWarningKind = "unknown_option_kind" | "unknown_node" | "unknown_choice" | "bad_value" | "unknown_ui_component" | "unknown_ui_slot"
+export type ClientWarningKind =
+  | "unknown_option_kind"
+  | "unknown_node"
+  | "unknown_choice"
+  | "bad_value"
+  | "unknown_ui_component"
+  | "unknown_ui_slot"
+  | "unknown_intent"
+  | "intent_declined"
+  | "key_conflict"
 
 export interface ClientWarning {
   readonly kind: ClientWarningKind

@@ -216,7 +216,7 @@ impl ThreadActor {
                 Err(e) => Ok(bad_request(e)),
             },
             "fork" => match pb::thread::ForkRequest::decode(args) {
-                Ok(req) => Ok(self.fork(ctx, letter, req)),
+                Ok(req) => self.fork(ctx, letter, req).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "queue_edit" => match pb::thread::QueueEditRequest::decode(args) {
@@ -700,22 +700,35 @@ impl ThreadActor {
     /// one, which answers once it is created (`fork_answered`). Refused
     /// with `h7/thread_cannot_fork` when the backend cannot fork, the
     /// thread is not a top-level one, a turn runs, there is no session yet
-    /// or `at_seq` would cut the conversation.
-    fn fork(&mut self, ctx: &Ctx, letter: &Letter, req: pb::thread::ForkRequest) -> Option<Body> {
+    /// or `at_seq` would cut the conversation. Nor before a backend the
+    /// thread moved to has the conversation: its session is what is forked.
+    async fn fork(
+        &mut self,
+        ctx: &Ctx,
+        letter: &Letter,
+        req: pb::thread::ForkRequest,
+    ) -> Result<Option<Body>, ActorFault> {
         let Some(created) = self.state.created.clone() else {
-            return self.not_created();
+            return Ok(self.not_created());
         };
         if created.kind != ThreadKind::Thread || created.chain.len() != 1 || created.mirrored {
-            return self.cannot_fork("only a top-level thread can be forked");
+            return Ok(self.cannot_fork("only a top-level thread can be forked"));
         }
         if !self.deps.host.can_fork(&created.backend) {
-            return self.cannot_fork(format!(
+            return Ok(self.cannot_fork(format!(
                 "the {} backend cannot fork a thread",
                 created.backend
-            ));
+            )));
         }
         if self.state.turn_open {
-            return self.cannot_fork("a turn is running; fork it when the turn ends");
+            return Ok(self.cannot_fork("a turn is running; fork it when the turn ends"));
+        }
+        let since = self.state.handoff_since;
+        if self.state.handoff && self.handoff_text(since).await? != Some(None) {
+            return Ok(self.cannot_fork(format!(
+                "{} does not have its conversation yet; send it a message first",
+                self.backend_name()
+            )));
         }
         let session = self
             .state
@@ -723,21 +736,21 @@ impl ThreadActor {
             .clone()
             .or_else(|| self.warm.as_ref().and_then(|w| w.session_id.clone()));
         let Some(session) = session else {
-            return self.cannot_fork("it has no backend session yet");
+            return Ok(self.cannot_fork("it has no backend session yet"));
         };
         let head = self.state.head_seq;
         let seq = match req.at_seq {
             None => head,
             Some(n) if n > head => {
-                return self.cannot_fork(format!("entry {n} is not on this thread"));
+                return Ok(self.cannot_fork(format!("entry {n} is not on this thread")));
             }
             // The backend forks the whole session: an entry before the
             // last turn would keep turns the fork must not have.
             Some(n) if n < self.state.turn_seq => {
-                return self.cannot_fork(format!(
+                return Ok(self.cannot_fork(format!(
                     "only the whole conversation can be forked: from entry {} or later",
                     self.state.turn_seq
-                ));
+                )));
             }
             Some(n) => n,
         };
@@ -753,11 +766,11 @@ impl ThreadActor {
         {
             Ok(a) => a,
             Err(e) => {
-                return failed(rt::ServiceError::new(
+                return Ok(failed(rt::ServiceError::new(
                     h7_errors::codes::INTERNAL.as_str(),
                     e.to_string(),
                     "",
-                ));
+                )));
             }
         };
         let create = CreateThread {
@@ -775,6 +788,7 @@ impl ThreadActor {
             thread: self.me.clone(),
             seq,
             session,
+            behind: self.state.behind(),
         };
         let out = ctx.letter(
             child.clone(),
@@ -783,11 +797,11 @@ impl ThreadActor {
         );
         let id = out.id;
         if let Err(e) = ctx.send_letter(out) {
-            return failed(rt::ServiceError::new(
+            return Ok(failed(rt::ServiceError::new(
                 codes::THREAD_NO_REPLY,
                 format!("the fork {child} could not be reached: {e}"),
                 codes::next_step(codes::THREAD_NO_REPLY),
-            ));
+            )));
         }
         // Only the sender and the id are needed to answer the call.
         let mut call = Envelope::new(
@@ -798,7 +812,7 @@ impl ThreadActor {
         );
         call.id = letter.id;
         self.forks.insert(id, PendingFork { call, child });
-        None
+        Ok(None)
     }
 
     /// The new thread answered its `Fork`: the caller gets its address,

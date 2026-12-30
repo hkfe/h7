@@ -4,7 +4,7 @@
 // closed swarm hides it; what works is a tree, each under the one that
 // started it; what is finished is under the swarm it was of.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import { agentMark, isOver } from "./tasks"
 import type { Mark } from "./threads"
 

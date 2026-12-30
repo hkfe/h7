@@ -42,7 +42,7 @@ use crate::session::{
 };
 use crate::signals::{NullTier, TierEvent, TierSink};
 use crate::spawnq::SpawnQueue;
-use crate::state::{ThreadState, encode_created, encode_fork};
+use crate::state::{Carries, REFUSED, ThreadState, encode_created, encode_fork};
 
 pub struct ThreadDeps {
     pub store: Arc<Store>,
@@ -206,27 +206,34 @@ pub(crate) enum SelfMsg {
 }
 
 /// Version byte of the snapshot frame.
+const SNAPSHOT_V2: u8 = 2;
+/// The state in such a frame lacks what later fields hold of the entries
+/// before it: it is read from the log again. The warm state is as good.
 const SNAPSHOT_V1: u8 = 1;
 
 /// The snapshot a thread keeps (Plan 2 stores the bytes in one redb value):
-/// `[1][u32 LE state length][state][warm state bytes, empty for none]`.
+/// `[2][u32 LE state length][state][warm state bytes, empty for none]`.
 /// A frame, not JSON, so a 1 MiB warm state stays 1 MiB.
 fn encode_snapshot(state: &[u8], warm: Option<&[u8]>) -> Option<Vec<u8>> {
     let len = u32::try_from(state.len()).ok()?;
     let warm = warm.unwrap_or_default();
     let mut out = Vec::with_capacity(5 + state.len() + warm.len());
-    out.push(SNAPSHOT_V1);
+    out.push(SNAPSHOT_V2);
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(state);
     out.extend_from_slice(warm);
     Some(out)
 }
 
-/// The state and warm bytes of a snapshot frame; `None` for a short frame
-/// or an unknown version (the actor then replays from genesis).
-fn decode_snapshot(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+/// The state bytes (`None` in an old frame: the actor then replays from
+/// genesis) and the warm bytes of a snapshot.
+type SnapshotParts<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
+
+/// The parts of a snapshot frame; `None` for a short frame or an unknown
+/// version (the actor then replays from genesis).
+fn decode_snapshot(bytes: &[u8]) -> Option<SnapshotParts<'_>> {
     let (&v, rest) = bytes.split_first()?;
-    if v != SNAPSHOT_V1 || rest.len() < 4 {
+    if !matches!(v, SNAPSHOT_V1 | SNAPSHOT_V2) || rest.len() < 4 {
         return None;
     }
     let (len, rest) = rest.split_at(4);
@@ -235,7 +242,17 @@ fn decode_snapshot(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
         return None;
     }
     let (state, warm) = rest.split_at(len);
-    Some((state, (!warm.is_empty()).then_some(warm)))
+    Some((
+        (v == SNAPSHOT_V2).then_some(state),
+        (!warm.is_empty()).then_some(warm),
+    ))
+}
+
+/// A part of a thread's conversation (`ThreadActor::said`).
+struct Part {
+    turns: Vec<crate::handoff::Turn>,
+    /// The thread this one was forked from, and the entry it was forked at.
+    forked_from: Option<(Address, u64)>,
 }
 
 /// What became of a message (`ThreadActor::say`).
@@ -292,10 +309,43 @@ pub struct ThreadActor {
     /// The person was told that the relaunch waits for running agents
     /// (0.5's `relaunch_told`): once per wait.
     relaunch_told: bool,
+    /// Why the last stop could not save the end of the conversation.
+    pub(crate) unsaved: Option<String>,
+    /// A message went out with only what the backend's earlier chat
+    /// lacks: the person is told once if that chat is lost.
+    returning: bool,
+}
+
+/// Told when a command goes to a backend that lacks the conversation
+/// (0.5's words).
+const COMMAND_ALONE: &str = "This command was sent without the earlier conversation: your next \
+     ordinary message brings it along.";
+
+/// Whether `text` is a slash command: `/`, a name of letters, digits, `_`,
+/// `-`, `:` and `.`, then white space or the end (0.5's rule).
+/// `/usr/lib is broken` is an ordinary message.
+fn is_command(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-:.".contains(c))
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
     ActorFault::failed(code, e)
+}
+
+/// What `e` comes from: the end of its chain of sources.
+fn root_cause(e: &dyn std::error::Error) -> String {
+    let mut at = e;
+    while let Some(source) = at.source() {
+        at = source;
+    }
+    at.to_string()
 }
 
 /// The store still answers `Fork` or `Ahead` after a replay from genesis.
@@ -348,6 +398,8 @@ impl ThreadActor {
             asked: false,
             relaunch: false,
             relaunch_told: false,
+            unsaved: None,
+            returning: false,
         }
     }
 
@@ -484,10 +536,13 @@ impl ThreadActor {
         let Some((state, warm)) = decode_snapshot(&snap.state) else {
             return;
         };
-        if let Ok(state) = ThreadState::decode(&self.me, state, snap.seq, snap.hash) {
+        if let Some(state) = state {
+            let Ok(state) = ThreadState::decode(&self.me, state, snap.seq, snap.hash) else {
+                return;
+            };
             self.state = state;
-            self.warm = warm.and_then(|b| WarmState::decode(b).ok());
         }
+        self.warm = warm.and_then(|b| WarmState::decode(b).ok());
     }
 
     pub(crate) fn children_hook(&self) -> Arc<dyn Children> {
@@ -506,9 +561,14 @@ impl ThreadActor {
         // The warm state comes from the last snapshot (usually the last
         // cool). After a crash while hot the log can name a newer session;
         // the log wins, so a warm state for another session is dropped.
-        if let (Some(w), Some(id)) = (&self.warm, &self.state.session_id)
+        let resume = self.state.resume().map(str::to_owned);
+        if let (Some(w), Some(id)) = (&self.warm, &resume)
             && w.session_id.as_ref() != Some(id)
         {
+            self.warm = None;
+        }
+        // Nor is a chat that did not get the conversation yet.
+        if self.state.handoff && resume.is_none() {
             self.warm = None;
         }
         // A warm state of the backend the thread moved from (a snapshot
@@ -520,7 +580,7 @@ impl ThreadActor {
         {
             self.warm = None;
         }
-        let (mut start, fresh) = match (&self.warm, &self.state.session_id) {
+        let (mut start, fresh) = match (&self.warm, &resume) {
             (Some(w), _) => (w.resume_start(), false),
             (None, Some(id)) => {
                 let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
@@ -560,6 +620,7 @@ impl ThreadActor {
         };
         let session = self.deps.host.heat(req).await?;
         self.warm = None;
+        self.unsaved = None;
         let pid = session.pid();
         self.hot = Some(session);
         self.tap = Some(rx);
@@ -653,7 +714,10 @@ impl ThreadActor {
         };
         match hot.stop(self.deps.grace).await {
             Ok(w) => self.warm = Some(w),
-            Err(e) => self.notice(codes::THREAD_COOL_FAILED, e.to_string()),
+            Err(e) => {
+                self.unsaved = Some(root_cause(&e));
+                self.notice(codes::THREAD_COOL_FAILED, e.to_string());
+            }
         }
         self.cancel_asks(ctx).await?;
         self.set_tier(ctx, "warm", reason).await?;
@@ -848,19 +912,39 @@ impl ThreadActor {
         // The chips go before the text; they go once the session has it.
         let (chips, text) = self.take_chips(&say.text);
         let mut say = Say { text, ..say };
-        // The first message to a backend the thread moved to carries the
-        // conversation so far (or, back in its earlier chat, what it
-        // missed since).
-        if self.state.handoff
-            && let Some(handoff) = self.handoff_text().await?
-        {
-            say.text = format!("{}{}", handoff.text, say.text);
+        // Until a turn on a backend the thread moved to completes, each
+        // message there carries the conversation so far (or, back in its
+        // earlier chat, what it missed since): the turn of the one before
+        // can fail. A command would no longer be one: it goes alone.
+        let mut carries = None;
+        if self.state.handoff {
+            let since = self.state.handoff_since;
+            let Some(handoff) = self.handoff_text(since).await? else {
+                return Ok(ThreadReply::failed(&ThreadError::BadMessage {
+                    addr: self.me.clone(),
+                    what: "the conversation before this message cannot be read",
+                }));
+            };
+            carries = Some(match (&handoff, since) {
+                (Some(_), _) if self.takes_command(&say.text) => Carries::Nothing,
+                (_, Some(_)) => Carries::Missed,
+                (_, None) => Carries::Whole,
+            });
+            if carries != Some(Carries::Nothing)
+                && let Some(handoff) = handoff
+            {
+                say.text = format!("{}{}", handoff.text, say.text);
+            }
         }
         if let Err(e) = self.heat(ctx).await {
             return Ok(ThreadReply::failed(&e));
         }
         if let Err(e) = self.store_images(ctx, &say).await {
             return Ok(ThreadReply::failed(&e));
+        }
+        if let Some(carries) = carries {
+            self.log_handoff(ctx, carries.as_str()).await?;
+            self.returning |= carries == Carries::Missed;
         }
         let before = (self.state.head_seq, self.state.head_hash);
         let input = Input::User {
@@ -877,6 +961,9 @@ impl ThreadActor {
                 code: e.code(),
                 source: ThreadError::source_of(e),
             };
+            if self.user_message_after(before.0, before.1).await != 0 {
+                self.log_handoff(ctx, REFUSED).await?;
+            }
             return Ok(ThreadReply::failed(&err));
         }
         self.sent_seq = self.user_message_after(before.0, before.1).await;
@@ -886,7 +973,41 @@ impl ThreadActor {
             thread: self.me.clone(),
             busy: true,
         });
+        if carries == Some(Carries::Nothing) {
+            self.tell(ctx, COMMAND_ALONE.into()).await?;
+        }
         Ok(ThreadReply::Accepted)
+    }
+
+    async fn log_handoff(&mut self, ctx: &Ctx, carries: &str) -> Result<(), ActorFault> {
+        let ev = pb::thread::HandoffEvent {
+            carries: carries.to_owned(),
+        };
+        self.append(ctx, tk::HANDOFF, ev.encode_to_vec()).await
+    }
+
+    /// Whether `text` is a command of the thread's backend.
+    fn takes_command(&self, text: &str) -> bool {
+        let backend = self.state.created.as_ref().map(|c| c.backend.as_str());
+        let manifest = backend.and_then(|b| self.deps.host.manifest(b));
+        is_command(text) && manifest.is_some_and(|m| m.capabilities.commands)
+    }
+
+    /// Says once that the backend's earlier chat is lost.
+    async fn tell_lost(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        if !self.state.handoff {
+            self.returning = false;
+        }
+        if !self.returning || self.state.handoff_since.is_some() {
+            return Ok(());
+        }
+        self.returning = false;
+        let name = self.backend_name();
+        let text = format!(
+            "{name} could not open its earlier chat. Your next message sends it the \
+             conversation so far."
+        );
+        self.tell(ctx, text).await
     }
 
     /// The first `thread.user_message` entry after `(seq, hash)`: the one
@@ -1023,17 +1144,52 @@ impl ThreadActor {
     /// The swap handoff (`handoff.rs`) from this thread's log: the
     /// person's messages, the agent's texts and its tool calls and
     /// results, in turns; back in an earlier chat, only those after the
-    /// swap that left it (`ThreadState::handoff_since`).
-    pub(crate) async fn handoff_text(&self) -> Result<Option<crate::handoff::Handoff>, ActorFault> {
-        use crate::handoff::{Line, Reader, Turn};
+    /// entry `since`. A fork's conversation begins in the thread it was
+    /// forked from. The outer `None`: that thread cannot be read.
+    pub(crate) async fn handoff_text(
+        &self,
+        since: Option<u64>,
+    ) -> Result<Option<Option<crate::handoff::Handoff>>, ActorFault> {
+        use crate::handoff::{Reader, Turn};
+        let Some(own) = self.said(&self.me, since.unwrap_or(0), u64::MAX).await? else {
+            return Ok(None);
+        };
+        let mut parent = own.forked_from.filter(|_| since.is_none());
+        let mut parts = vec![own.turns];
+        while let Some((thread, last)) = parent {
+            // A fork is newer than its parent, so this ends.
+            let Some(part) = self.said(&thread, 0, last).await? else {
+                return Ok(None);
+            };
+            parts.push(part.turns);
+            parent = part.forked_from;
+        }
+        let turns: Vec<Turn> = parts.into_iter().rev().flatten().collect();
+        let reader = if since.is_some() {
+            Reader::Returning
+        } else {
+            Reader::New
+        };
+        Ok(Some(crate::handoff::build(&turns, reader)))
+    }
+
+    /// What the log of `thread` says after the entry `since`, up to `last`;
+    /// `None` when there is no such log.
+    async fn said(
+        &self,
+        thread: &Address,
+        since: u64,
+        last: u64,
+    ) -> Result<Option<Part>, ActorFault> {
+        use crate::handoff::{Line, Turn};
         use crate::kinds::backend::stored;
-        let since = self.state.handoff_since;
         let cwd = self
             .state
             .created
             .as_ref()
             .map(|c| c.cwd.clone())
             .unwrap_or_default();
+        let mut forked_from = None;
         let mut turns: Vec<Turn> = Vec::new();
         let push = |turns: &mut Vec<Turn>, line: Line| {
             if turns.is_empty() {
@@ -1043,23 +1199,29 @@ impl ThreadActor {
                 t.lines.push(line);
             }
         };
-        let (mut seq, mut hash) = (0, h7_kernel::genesis_hash(&self.me));
+        let (mut seq, mut hash) = (0, h7_kernel::genesis_hash(thread));
         loop {
             let got = self
                 .deps
                 .store
                 .logs()
-                .catch_up(&self.me, seq, hash, 512)
+                .catch_up(thread, seq, hash, 512)
                 .await
                 .map_err(|e| fault(codes::THREAD_STATE, e))?;
             let CatchUp::Entries { entries, more } = got else {
                 return Ok(None);
             };
-            for item in &entries {
-                if since.is_some_and(|s| item.entry.seq <= s) {
+            for item in entries.iter().take_while(|e| e.entry.seq <= last) {
+                let payload = item.entry.payload.as_ref();
+                if item.entry.kind == tk::CREATED
+                    && let Ok(e) = pb::thread::CreatedEvent::decode(payload)
+                {
+                    let from = e.forked_from.and_then(|t| t.parse::<Address>().ok());
+                    forked_from = from.zip(e.from_seq);
+                }
+                if item.entry.seq <= since {
                     continue;
                 }
-                let payload = item.entry.payload.as_ref();
                 match item.entry.kind.as_str() {
                     stored::USER_MESSAGE => {
                         if let Ok(e) = pb::thread::UserMessageEvent::decode(payload) {
@@ -1103,24 +1265,19 @@ impl ThreadActor {
                     _ => {}
                 }
             }
-            if let Some(last) = entries.last() {
-                (seq, hash) = (last.entry.seq, last.hash);
+            if let Some(end) = entries.last() {
+                (seq, hash) = (end.entry.seq, end.hash);
             }
-            if !more || entries.is_empty() {
+            if !more || entries.is_empty() || seq >= last {
                 break;
             }
         }
-        let reader = if since.is_some() {
-            Reader::Returning
-        } else {
-            Reader::New
-        };
-        Ok(crate::handoff::build(&turns, reader))
+        Ok((seq > 0).then_some(Part { turns, forked_from }))
     }
 
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to
     /// the approval flow.
-    async fn drain(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+    pub(crate) async fn drain(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
         // Before the tap is read, so it runs even when the tap is empty.
         self.open_mirrored(ctx).await?;
         let mut events = Vec::new();
@@ -1157,6 +1314,7 @@ impl ThreadActor {
             }
         }
         self.sync_state().await?;
+        self.tell_lost(ctx).await?;
         if let Some(status) = self.turn_done.take() {
             self.report_done(ctx, status).await;
             self.turn_ended(ctx, status).await?;
@@ -1404,22 +1562,29 @@ impl Behaviour for ThreadActor {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{SNAPSHOT_V1, STDERR_NOTICE_CHARS, decode_snapshot, encode_snapshot, last_line};
+    use super::{
+        SNAPSHOT_V1, SNAPSHOT_V2, STDERR_NOTICE_CHARS, decode_snapshot, encode_snapshot,
+        is_command, last_line,
+    };
 
     #[test]
     fn a_snapshot_frame_round_trips() {
         let bytes = encode_snapshot(b"state", Some(b"warm")).unwrap();
-        assert_eq!(bytes[0], SNAPSHOT_V1);
+        assert_eq!(bytes[0], SNAPSHOT_V2);
         assert_eq!(
             decode_snapshot(&bytes),
-            Some((&b"state"[..], Some(&b"warm"[..])))
+            Some((Some(&b"state"[..]), Some(&b"warm"[..])))
         );
+        // An old one: only its warm state is used.
+        let mut old = bytes;
+        old[0] = SNAPSHOT_V1;
+        assert_eq!(decode_snapshot(&old), Some((None, Some(&b"warm"[..]))));
         let bytes = encode_snapshot(b"state", None).unwrap();
-        assert_eq!(decode_snapshot(&bytes), Some((&b"state"[..], None)));
+        assert_eq!(decode_snapshot(&bytes), Some((Some(&b"state"[..]), None)));
         let bytes = encode_snapshot(b"", Some(b"warm")).unwrap();
         assert_eq!(
             decode_snapshot(&bytes),
-            Some((&b""[..], Some(&b"warm"[..])))
+            Some((Some(&b""[..]), Some(&b"warm"[..])))
         );
     }
 
@@ -1429,9 +1594,27 @@ mod tests {
         assert_eq!(decode_snapshot(&[]), None, "empty");
         assert_eq!(decode_snapshot(&good[..3]), None, "cut in the length");
         assert_eq!(decode_snapshot(&good[..7]), None, "cut in the state");
-        let mut v2 = good;
-        v2[0] = SNAPSHOT_V1 + 1;
-        assert_eq!(decode_snapshot(&v2), None, "unknown version");
+        let mut next = good;
+        next[0] = SNAPSHOT_V2 + 1;
+        assert_eq!(decode_snapshot(&next), None, "unknown version");
+    }
+
+    #[test]
+    fn only_a_slash_and_a_name_is_a_command() {
+        for text in ["/compact", "/model opus", "/mcp__x \nmore"] {
+            assert!(is_command(text), "{text}");
+        }
+        for text in [
+            "",
+            "/",
+            "/ x",
+            "hi /compact",
+            "/usr/bin is missing",
+            "//x",
+            " /compact",
+        ] {
+            assert!(!is_command(text), "{text}");
+        }
     }
 
     #[test]

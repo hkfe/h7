@@ -4,11 +4,11 @@
 // a menu open, a message refused. test/mock.test.ts plays them too.
 
 import type { Native } from "../src/connection/native"
-import type { Agent, Event, Question, Queued } from "../src/protocol"
+import type { Agent, Event, Question, Queued } from "../src/model"
 import type { App } from "../src/state/app"
 import { type Draft, EMPTY, pasted, type Picture, pictured } from "../src/state/attachments"
 import { approvalOptions } from "../src/state/cards"
-import type { Answered, MockServer, Played } from "../test/mock_h7"
+import type { Answered, MockServer, Played } from "../test/mock"
 import { noNative } from "../test/sdk_fakes"
 
 /** How many items the long thread has. */
@@ -646,7 +646,7 @@ export const SHOWS: Record<string, Show> = {
   refused: {
     thread: "tools",
     async act(app, mock) {
-      mock.refuse.set("session.send", { code: "claude_failed", message: "claude was not found: is it installed?" })
+      mock.refuse.set("session.send", { code: "internal", message: "claude was not found: is it installed?" })
       app.composer.put(withChips("Nothing of this is lost:"))
       await app.composer.enter()
     },
