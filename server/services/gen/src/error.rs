@@ -39,44 +39,62 @@ fn render(diags: &[Diag]) -> String {
         .join("\n")
 }
 
+/// The generator's codes, declared in `errors/gen.toml`. They are text,
+/// not `h7_errors` constants: the generator writes that crate's generated
+/// files, so it never depends on it (error codes spec 7.3). A test checks
+/// each against the schema.
+pub mod codes {
+    pub const IO: &str = "h7/gen_io";
+    pub const TOML: &str = "h7/gen_toml";
+    pub const SCHEMA: &str = "h7/gen_schema";
+    pub const PROTO: &str = "h7/gen_proto";
+    pub const RUST: &str = "h7/gen_rust";
+    pub const LOCK: &str = "h7/gen_lock";
+    pub const STALE: &str = "h7/gen_stale";
+    /// Every code above, in order.
+    pub const ALL: [&str; 7] = [IO, TOML, SCHEMA, PROTO, RUST, LOCK, STALE];
+}
+
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum GenError {
     #[error("cannot read or write {path}: {source}")]
-    #[diagnostic(code(h7::gen::io))]
     Io {
         path: String,
         #[source]
         source: std::io::Error,
     },
     #[error("{file}: {source}")]
-    #[diagnostic(
-        code(h7::gen::toml),
-        help("the format is in server/services/schema/README.md")
-    )]
+    #[diagnostic(help("the format is in server/services/schema/README.md"))]
     Toml {
         file: String,
         #[source]
         source: toml::de::Error,
     },
     #[error("the schema has {} problem(s):\n{}", .0.len(), render(.0))]
-    #[diagnostic(
-        code(h7::gen::schema),
-        help("fix each listed key; the format is in server/services/schema/README.md")
-    )]
+    #[diagnostic(help("fix each listed key; the format is in server/services/schema/README.md"))]
     Schema(Vec<Diag>),
     #[error("protobuf: {0}")]
-    #[diagnostic(code(h7::gen::proto))]
     Proto(String),
     #[error("generated Rust does not parse: {0}")]
-    #[diagnostic(code(h7::gen::rust))]
     Rust(String),
     #[error("{0}")]
-    #[diagnostic(code(h7::gen::lock))]
     Lock(String),
     #[error("generated files are stale:\n{}", .0.iter().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n"))]
-    #[diagnostic(
-        code(h7::gen::stale),
-        help("rerun h7-services-gen without --check and commit the result")
-    )]
+    #[diagnostic(help("rerun h7-services-gen without --check and commit the result"))]
     Stale(Vec<String>),
+}
+
+impl GenError {
+    /// Its code, from [`codes`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            GenError::Io { .. } => codes::IO,
+            GenError::Toml { .. } => codes::TOML,
+            GenError::Schema(_) => codes::SCHEMA,
+            GenError::Proto(_) => codes::PROTO,
+            GenError::Rust(_) => codes::RUST,
+            GenError::Lock(_) => codes::LOCK,
+            GenError::Stale(_) => codes::STALE,
+        }
+    }
 }
