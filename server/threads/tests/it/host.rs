@@ -689,7 +689,15 @@ clear_env = ["VENDOR_*"]
             ("VENDOR_NEW_THING", "x"),
         ];
         if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            // The machine's own, such as AGENT_TOOLSDIRECTORY on GitHub.
+            for (name, _) in std::env::vars_os() {
+                let name = name.to_string_lossy();
+                if name.starts_with("AGENT") || name.starts_with("VENDOR_") {
+                    child.env_remove(&*name);
+                }
+            }
+            let out = child
                 .args([
                     "--exact",
                     "host::environment::main_keeps_the_servers_environment_and_an_account_gets_its_own",

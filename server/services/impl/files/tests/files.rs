@@ -680,6 +680,9 @@ async fn logins_are_not_read_or_written_and_their_folders_not_changed() {
     let file = AccountsFile::new(&home);
     let chosen = env.root().join("chosen");
     std::fs::create_dir(&chosen).unwrap();
+    // As a person writes it: the test's folder is a `\\?\` path on Windows.
+    let chosen = chosen.to_str().unwrap();
+    let chosen = Path::new(chosen.strip_prefix(r"\\?\").unwrap_or(chosen));
     let add = |name, folder| {
         file.add(&NewAccount {
             backend: "claude",
@@ -691,7 +694,7 @@ async fn logins_are_not_read_or_written_and_their_folders_not_changed() {
         .unwrap()
     };
     let work = add("Work", None);
-    add("Away", Some(chosen.as_path()));
+    add("Away", Some(chosen));
     let provider = Provider {
         backend: "claude".into(),
         login_files: vec!["login.json".into()],
