@@ -11,7 +11,9 @@ name: Nightly of a branch
 #   UTC time of the build: v0.4.2 gives 0.5.0-nightly.202612190341 and
 #   0.5.0-nightly-v2.202612190341. It sorts after 0.4.2 and before
 #   0.5.0-rc.1 and 0.5.0, and each night after the last.
-#   Cargo.toml is not touched: the binaries' --version says the Cargo one.
+#   Cargo.toml is not touched: build.yml bakes the version into the
+#   binaries (H7_BUILD_VERSION), and --version says it with the short
+#   commit (h7-server 0.5.0-nightly.202612190341+1a2b3c4).
 # - It skips a night when BRANCH has not moved since the last TAG release
 #   (the TAG tag), unless run by hand with `force`, and when BRANCH does
 #   not exist (v2 before it is cut).

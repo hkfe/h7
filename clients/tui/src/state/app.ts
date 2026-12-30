@@ -318,11 +318,11 @@ export class App {
   picker: PickerState | undefined
   /** Server questions that came while a picker was open, oldest first: each opens when the one before it closes. */
   picks: PromptPick[] = []
-  /** The settings form (`ui.open_settings`), the whole window while open. */
+  /** The settings form (`actions.open_settings`), the whole window while open. */
   settings: SettingsForm | undefined
   /** Which of the catalog's settings the form shows: a plugin form shows only its own (undefined: all). */
   private settingsScope: ((all: DecodedOption[]) => DecodedOption[]) | undefined
-  /** The plugin UI list (`ui.open_panels`), the whole window while open; the settings form opens over it. */
+  /** The plugin UI list (`actions.open_panels`), the whole window while open; the settings form opens over it. */
   uiBrowser: UiBrowser | undefined
   /** Plugin UI (spec 9.6): each screen mount's focus, by the mount's address. */
   private readonly mountFoci = new Map<string, MountFocus>()
@@ -1062,8 +1062,12 @@ export class App {
     this.threads.set(info.session_id, info)
     const session = this.session
     if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) {
+      const was = session.busy
       this.session = { ...info }
       this.followQueue()
+      // A 0.6 server sends no `status` event: the thread's record says when
+      // its turn starts and ends, and the working line follows it.
+      if (info.busy !== was) this.setBusy(info.busy)
     }
   }
 
@@ -2305,7 +2309,7 @@ export class App {
         this.transcript.notice(piece.text, piece.level, message.ui_id)
         break
       case "action":
-        // A shared action id (`ui.pick_model`): the server asks for a picker or a form.
+        // A shared action id (`actions.pick_model`): the server asks for a picker or a form.
         if (isActionId(piece.name)) this.runAction(piece.name)
         else this.action(piece.name, piece.arg, piece.session_id, piece.back)
         break
@@ -2540,8 +2544,8 @@ export class App {
    * (the server port runs them as thread calls); clear clears the newest
    * notice the server can clear.
    */
-  private threadAction(action: "ui.rename_thread" | "ui.pin_thread" | "ui.fork_thread" | "ui.clear_notice") {
-    if (action === "ui.clear_notice") {
+  private threadAction(action: "actions.rename_thread" | "actions.pin_thread" | "actions.fork_thread" | "actions.clear_notice") {
+    if (action === "actions.clear_notice") {
       this.server
         .request({ type: "notice.clear" })
         .then(({ cleared }) => cleared || this.showToast("No notice here can be cleared"))
@@ -2550,13 +2554,13 @@ export class App {
     }
     const session = this.session
     if (!session) return this.showToast("Open a thread first")
-    if (action === "ui.rename_thread") {
+    if (action === "actions.rename_thread") {
       if (!this.composer.isEmpty()) return this.showToast("Empty the input first: the new title goes there")
       this.composer.insert(`/rename ${this.title()}`)
       this.changed()
       return
     }
-    const name = action === "ui.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
+    const name = action === "actions.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
     this.server
       .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
       .catch((error) => this.fail(`could not ${name} the thread`, error))
@@ -2599,11 +2603,11 @@ export class App {
    */
   runAction(action: ActionId) {
     if (!availableActions(this.actionCaps()).includes(action)) return
-    if (action === "ui.rename_thread" || action === "ui.pin_thread" || action === "ui.fork_thread" || action === "ui.clear_notice") return this.threadAction(action)
+    if (action === "actions.rename_thread" || action === "actions.pin_thread" || action === "actions.fork_thread" || action === "actions.clear_notice") return this.threadAction(action)
     // The settings form is the whole window: a picker opened under it could not be seen.
     if (this.settings) return
-    if (action === "ui.open_settings") this.openSettings()
-    else if (action === "ui.open_panels") this.uiBrowser = new UiBrowser()
+    if (action === "actions.open_settings") this.openSettings()
+    else if (action === "actions.open_panels") this.uiBrowser = new UiBrowser()
     else if (this.uiBrowser) return
     else this.openOptionPicker(action)
     this.changed()
@@ -3366,7 +3370,7 @@ export class App {
     }
     // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
     // The card hides the input, but a draft typed before it came is kept and is what goes.
-    const steerKey = this.actionOf(card ? "card" : "composer", key) === "ui.steer"
+    const steerKey = this.actionOf(card ? "card" : "composer", key) === "actions.steer"
     // An approval's edited input is answered with Enter, never steered.
     if (steerKey && this.editing !== undefined) return this.showToast("ctrl+enter does not answer an approval: press enter to allow it")
     // The card's guard holds its answer keys; ctrl+enter answers nothing, so it goes through.
@@ -3397,7 +3401,7 @@ export class App {
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if (this.chipKey(key)) return
-    if (this.actionOf("composer", key) === "ui.paste_image") return this.pasteImage()
+    if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
     this.inputKey(key)
   }
 
@@ -3756,13 +3760,13 @@ export class App {
     // The page keys move the picker's list while it is open.
     const page = !key.ctrl && (key.name === "pageup" || key.name === "pagedown")
     if (page && pickerOpen) return false
-    if (action === "ui.scroll_up") page ? scroll.page(-1) : scroll.by(-3)
-    else if (action === "ui.scroll_down") page ? scroll.page(1) : scroll.by(3)
+    if (action === "actions.scroll_up") page ? scroll.page(-1) : scroll.by(-3)
+    else if (action === "actions.scroll_down") page ? scroll.page(1) : scroll.by(3)
     // No action id for this one yet (see `UNBOUND_KEYS`).
     else if (key.ctrl && key.name === "home") scroll.by(-Number.MAX_SAFE_INTEGER)
-    else if (action === "ui.scroll_bottom") scroll.toBottom()
-    else if (action === "ui.tool_detail") this.openTool()
-    else if (action === "ui.expand_tools") this.toggleAll()
+    else if (action === "actions.scroll_bottom") scroll.toBottom()
+    else if (action === "actions.tool_detail") this.openTool()
+    else if (action === "actions.expand_tools") this.toggleAll()
     else return this.unlisted("composer", key) && (page || key.ctrl === true || key.alt === true)
     return true
   }
@@ -3805,27 +3809,27 @@ export class App {
     // `?` on an empty input shows the shortcuts; any key hides them.
     if (this.shortcuts) {
       this.shortcuts = false
-      if (action === "ui.shortcuts" || key.name === "escape") return
-    } else if (action === "ui.shortcuts" && this.editing === undefined) {
+      if (action === "actions.shortcuts" || key.name === "escape") return
+    } else if (action === "actions.shortcuts" && this.editing === undefined) {
       this.shortcuts = true
       return
     }
     if (c !== undefined && !key.ctrl) this.recentSelected = undefined
-    if (action === "ui.quit") {
+    if (action === "actions.quit") {
       if (this.composer.isEmpty()) this.quit = true
-    } else if (action === "ui.recent_chats") void this.openChatPicker()
-    else if (action === "ui.next_waiting_thread") void this.nextNeedingYou()
-    else if (action === "ui.pick_model" || action === "ui.pick_effort" || action === "ui.pick_mode" || action === "ui.open_settings" || action === "ui.open_panels") this.runAction(action)
-    else if (action === "ui.newline" || c === "\n") this.composer.insert("\n")
+    } else if (action === "actions.recent_chats") void this.openChatPicker()
+    else if (action === "actions.next_waiting_thread") void this.nextNeedingYou()
+    else if (action === "actions.pick_model" || action === "actions.pick_effort" || action === "actions.pick_mode" || action === "actions.open_settings" || action === "actions.open_panels") this.runAction(action)
+    else if (action === "actions.newline" || c === "\n") this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
     // ctrl+enter steers (D10): into the running turn, or first in the queue.
-    else if (action === "ui.send" || action === "ui.steer") {
-      if (!this.held) this.submit(action === "ui.steer")
+    else if (action === "actions.send" || action === "actions.steer") {
+      if (!this.held) this.submit(action === "actions.steer")
     } else if (leaveEdit && this.editing !== undefined) this.endEdit()
     else if (leaveEdit) this.endQueueEdit()
     // Idle, Esc still goes to the server: it cancels a wait to resume
     // after a usage limit ("esc cancels"), which the TUI cannot see.
-    else if (action === "ui.stop" && this.session) {
+    else if (action === "actions.stop" && this.session) {
       this.interrupt()
       // Idle with nothing typed: transcript mode.
       if (!this.session.busy && this.composer.isEmpty()) this.enterTranscript()
@@ -3845,9 +3849,9 @@ export class App {
     }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
-    else if (action === "ui.history_prev" && this.canPickQueue()) this.pickQueue(this.queued().length - 1)
-    else if (action === "ui.history_prev") this.composer.up()
-    else if (action === "ui.history_next") this.composer.down()
+    else if (action === "actions.history_prev" && this.canPickQueue()) this.pickQueue(this.queued().length - 1)
+    else if (action === "actions.history_prev") this.composer.up()
+    else if (action === "actions.history_next") this.composer.down()
     else if (key.name === "home") this.composer.home()
     else if (key.name === "end") this.composer.end()
   }
@@ -3920,9 +3924,9 @@ export class App {
     const action = this.actionOf("card", key)
     if (key.name === "enter" && !key.ctrl) ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
     else if (n !== undefined && n <= last) ({ answer, scope } = options[n]!)
-    else if (action === "ui.approve") answer = "yes"
-    else if (action === "ui.deny") answer = "no"
-    else if (action === "ui.approve_edit") {
+    else if (action === "actions.approve") answer = "yes"
+    else if (action === "actions.deny") answer = "no"
+    else if (action === "actions.approve_edit") {
       // Its input was cut to fit: editing it would send the cut text back.
       if (card.cut) return this.showToast("This input is too large to edit here: allow or deny it as it is")
       answer = "edit"

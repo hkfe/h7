@@ -8,5 +8,6 @@ mod codes;
 mod isolation;
 mod isolation_matrix;
 mod load;
+mod plugins;
 mod props;
 mod resolve;

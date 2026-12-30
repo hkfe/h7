@@ -184,11 +184,11 @@ export function usageSegment(app: App): Line | undefined {
   return parts.flatMap((p, i) => (i > 0 ? [span(PART_GAP, T4), ...p] : p))
 }
 
-/** The mode option the status line names: the one `ui.pick_mode` opens. */
-const MODE_OPTION = PICK_OPTIONS["ui.pick_mode"] ?? ""
+/** The mode option the status line names: the one `actions.pick_mode` opens. */
+const MODE_OPTION = PICK_OPTIONS["actions.pick_mode"] ?? ""
 
-/** The effort option named after the model: the one `ui.pick_effort` opens. */
-const EFFORT_OPTION = PICK_OPTIONS["ui.pick_effort"] ?? ""
+/** The effort option named after the model: the one `actions.pick_effort` opens. */
+const EFFORT_OPTION = PICK_OPTIONS["actions.pick_effort"] ?? ""
 
 /** The context meter's cells. */
 const METER = 6

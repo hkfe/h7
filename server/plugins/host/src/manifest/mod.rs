@@ -52,7 +52,7 @@ pub use parse::{
 pub use problem::{
     Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
 };
-pub use set::{SetCheck, check_set};
+pub use set::{SetCheck, check_set, cmp_release};
 pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,
 };

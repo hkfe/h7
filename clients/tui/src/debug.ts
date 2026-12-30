@@ -17,8 +17,10 @@ export const DEBUG_USAGE = `usage: h7 debug [filters] [--out FILE] [--json] [--r
        h7 debug chrome FILE [filters but --grep] [--out TRACE.json]
 
 Watches what this home's H7 server does, live: every envelope each client
-sends and gets, clients linking and leaving, and server.log lines. The
-server hides grant tokens and vault arguments and cuts bodies to 32 KiB.
+sends and gets, clients linking and leaving, and server.log lines. A
+state-tree batch reads by node: its address, type, and each property set
+by name, or that it was removed. The server hides grant tokens and vault
+arguments and cuts bodies to 32 KiB.
 It never starts a server. view reads what --out wrote. state shows the
 server and its links; clients only the links.
 
@@ -29,7 +31,10 @@ filters (each but --grep may repeat, or take a comma-separated list):
                    prints; claude, claude_in, claude_out and claude_err
                    name the same) and plugin (each plugin entry, its time
                    and fault): these two come only when named
-  --type GLOB      what it was: call commands.*, *threads.*, reply
+  --type GLOB      what it was: call commands.*, *threads.*, reply;
+                   a gateway stream's item by what it carries:
+                   stream_chunk gateway.tree (a state-tree batch),
+                   *gateway.summary, *gateway.log, *gateway.failure
   --client NAME    a client's name (tui-1) or address
   --client-kind K  tui, desktop, cli, debug, ... (a client's name without
                    its number), node, agent, plugin
@@ -41,7 +46,8 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --out FILE       also write each record to FILE, one JSON line each
   --json           print records as JSON lines instead of one line each
   --redact         keep only the kind, ids, addresses and target of
-                   envelopes, and no backend line
+                   envelopes, a tree batch's addresses and property names
+                   but not their values, and no backend line
   --count N        stop after N records
 
 Reading a recording (view, stats, chrome) keeps its plugin records unless
@@ -49,7 +55,8 @@ Reading a recording (view, stats, chrome) keeps its plugin records unless
 
 stats counts each kind of call and stream in a recording: how many, how
 long each took to its first answer, which failed and how, and which were
-never answered; plugin entry times and backend line counts too.
+never answered; state-tree batches, plugin entry times and backend line
+counts too.
 
 chrome writes a recording as a Chrome trace for ui.perfetto.dev or
 chrome://tracing: each call or stream a span from send to its first answer,
@@ -294,7 +301,47 @@ export function fromWire(r: {
   return out
 }
 
-/** Only the envelope's kind, ids, addresses and payload frame and target: what a person typed or a model said is gone. */
+/** One change of a state-tree batch: a node's properties set (by name, `null` cleared) or the node removed. */
+export interface TreeChange {
+  node: string
+  type: string
+  /** Each property set and its value; only the names once redacted. */
+  set?: Record<string, unknown> | string[]
+  removed?: boolean
+}
+
+/** A state-tree batch as the server reads it out: `tree` in an envelope's body. */
+export interface TreeView {
+  full?: boolean
+  live?: boolean
+  reset_ephemeral?: boolean
+  resets?: string[]
+  changes?: TreeChange[]
+  /** Each thread's log seq the client now has. */
+  marks?: Record<string, number>
+  /** Changes the server cut to fit the body. */
+  more?: number
+}
+
+/** The state-tree batch a record holds, if it holds one. */
+export function treeOf(r: DebugRecord): TreeView | undefined {
+  if (r.kind !== "in" && r.kind !== "out") return undefined
+  const tree = r.body && typeof r.body === "object" ? (r.body as { tree?: unknown }).tree : undefined
+  return tree && typeof tree === "object" ? (tree as TreeView) : undefined
+}
+
+/** The names of the properties a change set. */
+export const propsOf = (c: TreeChange): string[] => (Array.isArray(c.set) ? c.set : Object.keys(c.set ?? {}))
+
+/** A tree batch with its addresses, types and property names, and no value. */
+function redactTree(t: TreeView): TreeView {
+  const changes = (t.changes ?? []).map((c): TreeChange => (c.removed ? { node: c.node, type: c.type, removed: true } : { node: c.node, type: c.type, set: propsOf(c) }))
+  const out: TreeView = { full: t.full ?? false, live: t.live ?? false, changes }
+  if (t.more !== undefined) out.more = t.more
+  return out
+}
+
+/** Only the envelope's kind, ids, addresses and payload frame and target, and a tree batch's addresses and property names: what a person typed or a model said is gone. */
 export function redact(r: DebugRecord): DebugRecord {
   // A backend line is the chat itself: only that there was one.
   if (isBackend(r.kind)) return { ...r, body: { redacted: true } }
@@ -306,6 +353,8 @@ export function redact(r: DebugRecord): DebugRecord {
   for (const key of ["kind", "id", "cause", "from", "to"]) if (key in src) kept[key] = src[key]
   const payload = src.payload as { frame?: unknown; target?: unknown } | null | undefined
   if (payload && typeof payload === "object") kept.payload = { frame: payload.frame ?? null, target: payload.target ?? null }
+  const tree = treeOf(r)
+  if (tree) kept.tree = redactTree(tree)
   kept.redacted = true
   return { ...r, body: kept }
 }
@@ -327,13 +376,30 @@ function entry(body: unknown): string {
   return [ms, how].filter((s) => s.length > 0).join(" ")
 }
 
+/** `thread/3` for `h7://you/laptop/thread/3`. */
+const nodePath = (address: string) => address.replace(/^h7:\/\/[^/]+\/[^/]+\//, "")
+
+/** A tree batch on one line: `thread/3 status="running" title="x"; -thread/4`. */
+export function treeText(t: TreeView): string {
+  const changes = (t.changes ?? []).map((c) => {
+    if (c.removed) return `-${nodePath(c.node)}`
+    const props = Array.isArray(c.set) ? c.set : Object.entries(c.set ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+    return [nodePath(c.node), ...props].join(" ")
+  })
+  if (t.more) changes.push(`+${t.more} more`)
+  const head = t.full ? "full: " : ""
+  return `${head}${changes.length > 0 ? changes.join("; ") : "no change"}`
+}
+
 /** One record as one line: time, kind, link, client, thread, what it was, and the body cut short. */
 export function line(r: DebugRecord): string {
   const who = r.client ? shortClient(r.client) : ""
   const link = r.link !== undefined ? `#${r.link}` : ""
   const thread = r.thread ? `thread ${shortClient(r.thread)}` : ""
   let body = ""
-  if (r.kind === "in" || r.kind === "out") {
+  const tree = treeOf(r)
+  if (tree) body = cutText(treeText(tree))
+  else if (r.kind === "in" || r.kind === "out") {
     const b = r.body as { payload?: { body?: unknown } } | string | null
     body = cutText(typeof b === "string" ? b : b && typeof b === "object" && b.payload?.body != null ? JSON.stringify(b.payload.body) : "")
   } else if (r.kind === "log") body = String(r.body)

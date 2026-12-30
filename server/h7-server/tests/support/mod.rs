@@ -157,7 +157,17 @@ pub async fn paired_server_installing(
     tools: Option<&str>,
     defaults: &'static [h7_server::defaults::Embedded],
 ) -> (tempfile::TempDir, Server, Client) {
-    let home = tempfile::tempdir().unwrap();
+    paired_server_in(tempfile::tempdir().unwrap(), seed, tools, defaults).await
+}
+
+/// Like [`paired_server_installing`], over `home`, which a test may fill
+/// first (a `config.toml`, a dev plugin folder).
+pub async fn paired_server_in(
+    home: tempfile::TempDir,
+    seed: u8,
+    tools: Option<&str>,
+    defaults: &'static [h7_server::defaults::Embedded],
+) -> (tempfile::TempDir, Server, Client) {
     let key = Keypair::from_seed(KeyKind::Client, &[seed; 32]);
     pair(
         home.path(),
