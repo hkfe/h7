@@ -28,6 +28,7 @@ A2 and A3 run in parallel. A5, A6 and A7 run in parallel (A6 is the only schema 
   - `tree.Prompt` gains `form` (n 7, `intents.AskForm?`), `client` (n 8, `address?`), `choices_detail` (n 9, `list<intents.AskChoice>`). `plugins.Mount` gains `client` (n 9, `address?`).
   - The generator accepts cross-service children (`children = ["tree.Prompt"]`), moved here from plan (b) B6. `plugins.Plugin` lists `tree.Prompt` as a child, for asks with no thread (spec 5.4).
   - Update the lock with `--write-lock` and regenerate `sdk/ts/src/gen`.
+  - Error codes note (error codes plan E-2): every `[errors.*]` entry carries the class keys of error codes spec 18.3 (`class`, `severity`, `fixer`, `retry`), a `title` and a `doc`; the generator refuses an entry without them. For `fixer = "author"` (`intent_not_yours`, `plugin_command_unhandled`), `next` is the person's step and `fix` what the author changes. E-2 already classified the four codes this task declared; a later change keeps those keys.
 - **Tests:** generator golden output for the new file; the generator refuses a type named like its service (a fixture with service `Intent` and type `Intent`); the lock accepts the new optional fields and refuses a fixture with a required one; the generator accepts a cross-service child and refuses an unknown one; a schema test that `Intent` with an unknown kind is refused by the TS decoder fixture; `gateway:deliver` is not in any grant `*` gives.
 - **Parallel:** none; blocks every other task.
 

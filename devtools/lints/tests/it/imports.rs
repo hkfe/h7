@@ -47,6 +47,8 @@ enum Area {
 /// Prefix entries end with `/` and match every crate below them.
 const AREAS: &[(&str, Area)] = &[
     ("server/errors", Area::Foundation),
+    // The classification values and rules: no dependencies at all.
+    ("server/errors/model", Area::Foundation),
     ("server/config", Area::Foundation),
     ("server/trace", Area::Foundation),
     // Dev-only test helpers (proptest counts, paused clock, temp folders).

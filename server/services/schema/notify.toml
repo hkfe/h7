@@ -14,13 +14,25 @@ requires = { tool = "notify:send" }
 errors = ["h7/notify_failed", "h7/notify_bad_urgency"]
 
 [errors.notify_failed]
+title = "The notification was not shown"
 doc = "The operating system did not show it."
 message = "the notification was not shown: {why}"
 next = "check that notifications are allowed for H7"
 fields = { why = { n = 1, type = "string" } }
+class = "setup"
+severity = "warn"
+fixer = "person"
+retry = "no"
 
 [errors.notify_bad_urgency]
+title = "Unknown urgency"
 doc = "Unknown urgency."
 message = "{urgency} is not an urgency"
-next = "use low, normal or critical"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "use low, normal or critical"
 fields = { urgency = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true

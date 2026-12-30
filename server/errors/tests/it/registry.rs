@@ -1,12 +1,38 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_errors::{BUILTIN, Code, Coded, ErrorSpec, REGISTRY_INVALID, Registry, RegistryError};
+use h7_errors::{
+    BUILTIN, Class, Code, Coded, ErrorSpec, Fixer, REGISTRY_INVALID, Registry, RegistryError,
+    Retry, Severity, Show,
+};
+
+/// A spec for tests: every key at its plainest.
+const BASE: ErrorSpec = ErrorSpec {
+    code: Code::new("h7/test_base"),
+    area: "test",
+    title: "",
+    message: "",
+    next: "",
+    fix: "",
+    doc: "",
+    class: Class::State,
+    severity: Severity::Error,
+    fixer: Fixer::Person,
+    retry: Retry::No,
+    show: Show::Message,
+    caller_fault: false,
+    link: None,
+    once: &[],
+    fields: &[],
+    since: "0.6.0",
+    deprecated: None,
+    replaces: &[],
+};
 
 const A: ErrorSpec = ErrorSpec {
     code: Code::new("h7/test_a"),
     title: "A",
     next: "do a to {name}",
-    doc: "",
+    ..BASE
 };
 
 #[test]
@@ -48,8 +74,8 @@ fn the_codes_this_plan_uses_are_builtin() {
     }
 }
 
-/// The service runtime's own codes (`h7_services_gen::ir::BUILTIN_ERRORS`):
-/// the generator never emits them in a schema's part, so they live here.
+/// The service runtime's own codes, the `core` area of the schema
+/// (`errors/core.toml`).
 #[test]
 fn the_service_runtime_codes_are_builtin() {
     let reg = Registry::builtin();
@@ -61,7 +87,7 @@ fn the_service_runtime_codes_are_builtin() {
         "h7/internal",
         "h7/unknown_method",
     ] {
-        assert!(reg.by_text(code).is_some(), "{code}");
+        assert_eq!(reg.by_text(code).map(|s| s.area), Some("core"), "{code}");
     }
 }
 
@@ -122,7 +148,7 @@ fn filled_values_are_not_filled_again() {
         code: Code::new("h7/test_b"),
         title: "B",
         next: "{a} then {b}, {unknown} stays",
-        doc: "",
+        ..BASE
     };
     assert_eq!(
         B.next_with(&[("a", "{b}"), ("b", "x")]),
@@ -148,8 +174,7 @@ fn a_spec_with_no_next_step_renders_no_next_line() {
     const C: ErrorSpec = ErrorSpec {
         code: Code::new("h7/test_c"),
         title: "C",
-        next: "",
-        doc: "",
+        ..BASE
     };
     let e = C.error("c failed", &[("name", "x")]);
     assert_eq!(e.next_step(), None);
@@ -162,7 +187,7 @@ fn next_with_edge_cases() {
         code: Code::new("h7/test_e"),
         title: "E",
         next,
-        doc: "",
+        ..BASE
     };
     let args = [("name", "m")];
     assert_eq!(spec("open {name").next_with(&args), "open {name");

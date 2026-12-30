@@ -52,19 +52,34 @@ requires = { tool = "history:usage" }
 errors = ["h7/history_unknown_backend", "h7/history_failed"]
 
 [errors.history_unknown_backend]
+title = "No stored history for this backend"
 doc = "No history source for this backend."
 message = "no stored history for backend {backend}"
 next = "list backends with backends.list"
 fields = { backend = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.history_not_found]
+title = "No such stored chat"
 doc = "No stored chat has this id."
 message = "no stored chat {id}"
 next = "list chats with history.list"
 fields = { id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.history_failed]
+title = "Reading stored chats failed"
 doc = "Reading the CLI's files failed."
 message = "reading stored chats failed: {why}"
 next = "check the CLI's data folder can be read"
 fields = { why = { n = 1, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"

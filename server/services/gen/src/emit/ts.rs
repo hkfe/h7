@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use heck::{ToLowerCamelCase, ToUpperCamelCase};
 
 use crate::emit::{HEADER_LINE, OutFile, first_line};
-use crate::ir::{BUILTIN_ERRORS, Ir, Node, Requires, Service};
+use crate::ir::{Ir, Node, Requires, Service};
 use crate::model::{Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
 
 pub const TRANSPORT: &str = r#"/**
@@ -184,9 +184,10 @@ fn comment(text: &str) -> String {
 }
 
 fn errors(ir: &Ir) -> String {
-    let mut rows: Vec<(String, String, String)> = BUILTIN_ERRORS
-        .iter()
-        .map(|(c, m, n)| (c.to_string(), m.to_string(), n.to_string()))
+    // The core area's codes, which any call can end in, then the declared ones.
+    let mut rows: Vec<(String, String, String)> = ir
+        .core_errors()
+        .map(|e| (e.code.clone(), e.shown().to_string(), e.next.clone()))
         .collect();
     rows.extend(
         ir.errors
