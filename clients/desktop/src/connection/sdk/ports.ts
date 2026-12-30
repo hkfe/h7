@@ -13,6 +13,7 @@ import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/
 import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../version"
 import { ServerError } from "../errors"
+import { storedChatOf } from "../read_only"
 import { Stored } from "./stored"
 import type { LogRecord, Ports } from "./types"
 
@@ -156,6 +157,8 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     let chat: Chat | undefined
     // The import from 0.5 writes the chat's id last. Looked for once: such a log only grows after it.
     const imported = /\/thread\/v05-[^/]*$/.test(address)
+    const own = storedChatOf(address)
+    if (own !== undefined) agentChats.set(address, own)
     const limit = agentChats.has(address) ? 1 : imported ? 0 : FIRST_ENTRIES
     try {
       for await (const r of threads.transcript({ thread: address, afterSeq: 0n, limit })) {

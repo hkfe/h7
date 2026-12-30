@@ -549,14 +549,17 @@ export class SdkServer implements ServerLink {
    */
   private async openSession(r: Extract<Request, { type: "session.open" }>, attached?: Attached): Promise<SessionResult> {
     const { stored } = this.ports
-    if (r.chat_id && !r.session_id && stored?.has(r.chat_id)) return this.openStored(r.chat_id, stored, attached)
     const start = this.closes
-    const known = r.session_id ?? r.chat_id
+    const chat = !r.session_id && r.chat_id && stored?.has(r.chat_id) ? r.chat_id : undefined
+    // A stored chat goes on as the thread the server makes of it.
+    const made = chat === undefined ? undefined : await stored?.thread(chat)
+    if (chat !== undefined && stored && made === undefined) return this.openStored(chat, stored, attached)
+    const known = made ?? r.session_id ?? r.chat_id
     const { thread } = await this.ports.open({
       cwd: r.cwd,
-      ...(known ? { listed: () => this.node(known) !== undefined } : {}),
-      ...(r.session_id ? { thread: r.session_id } : {}),
-      ...(r.chat_id ? { chatId: r.chat_id } : {}),
+      ...(known ? { listed: () => made !== undefined || this.node(known) !== undefined } : {}),
+      ...(made ?? r.session_id ? { thread: made ?? r.session_id } : {}),
+      ...(r.chat_id && !made ? { chatId: r.chat_id } : {}),
     })
     // A thread made just now is in the folder it was made in.
     if (!r.session_id && !r.chat_id && r.cwd) this.folders.set(thread, r.cwd)
