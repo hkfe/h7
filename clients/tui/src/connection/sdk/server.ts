@@ -30,6 +30,10 @@ import {
   type Prop,
   type ThreadRow,
   threadRow,
+  routeLabel,
+  routeRowText,
+  TranscriptReducer,
+  type TranscriptRow,
   type TreeSub,
   Warnings,
 } from "@h7/client"
@@ -650,13 +654,15 @@ export class SdkServer implements LinkedServer {
         answer()
       },
     )
+    const routes = new RouteRows(thread, this.catalog)
     const stop = log.batches.connect((b) => {
       // A reset after the answer is not handled: the 0.6.0 gateway sends
       // none (its log subscriptions only resume). Before it, the transcript starts again.
       if (b.reset && !entry.answered) transcript.length = 0
+      if (b.reset) routes.reset()
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
-        const events = this.decoders.decode(toRecord(thread, e))
+        const events = routes.add(e, this.decoders.decode(toRecord(thread, e)))
         for (const event of events) {
           entrySeqs.set(event, entry.seq)
           const todos = todosOf(event)
@@ -723,7 +729,7 @@ export class SdkServer implements LinkedServer {
     this.backendPicks.set(uiId, { thread, providers: providers.map((p) => p.id) })
     const options = providers.map((p) => {
       const current = row?.route?.backend === p.id
-      const about = !p.enabled ? p.reason || "off" : row?.pendingRoute?.backend === p.id ? "next, after this turn" : ""
+      const about = !p.enabled ? p.reason || "off" : current ? "this thread runs on it" : row?.pendingRoute?.backend === p.id ? "next, after this turn" : ""
       return { label: p.label || p.id, ...(about ? { description: about } : {}), ...(current ? { current: true } : {}) }
     })
     this.ui({ type: "ui", ui_id: uiId, session_id: thread, piece: { kind: "pick", title: "coding agent", options } })
@@ -1304,6 +1310,87 @@ export function todosOf(event: Event): Todo[] | undefined {
     if (typeof o?.content !== "string") return []
     return [{ content: o.content, status: typeof o.status === "string" ? o.status : "pending", ...(typeof o.activeForm === "string" ? { active_form: o.activeForm } : {}) }]
   })
+}
+
+/** The log kinds that add, change or take away a route row. */
+const ROUTE_KINDS: ReadonlySet<string> = new Set([
+  "thread.route_requested",
+  "thread.route_changed",
+  "thread.seed_sent",
+  "thread.context_summary",
+  "thread.user_message",
+  "thread.turn_started",
+  "thread.turn_ended",
+])
+
+/**
+ * The SDK's TranscriptReducer beside the log decoders, for what the
+ * reducer owns (routes spec 11): the route, pending route, seed and
+ * summary rows, and the route that wrote each agent answer. A summary
+ * turn's own rows fold into its summary row, so they are not shown again.
+ */
+class RouteRows {
+  private reducer: TranscriptReducer
+  /** The route rows shown, by key, as last drawn. */
+  private shown = new Map<string, string>()
+
+  constructor(
+    private readonly thread: string,
+    private readonly catalog: Catalog,
+  ) {
+    this.reducer = new TranscriptReducer(thread)
+  }
+
+  reset(): void {
+    this.reducer = new TranscriptReducer(this.thread)
+    this.shown.clear()
+  }
+
+  /** The events of entry `e`: its decoded ones with their origin, then the route rows it changed. */
+  add(e: LogEntry, decoded: Event[]): Event[] {
+    this.reducer.apply({ reset: false, live: false, entries: [e] })
+    const rows = this.reducer.rows()
+    const key = `e${e.seq}`
+    // An entry's row is near the end: look from there.
+    const own = rows.findLast((r) => r.key === key)
+    // Folded into a summary: the summary row stands for it.
+    if (!own && rows.findLast((r) => r.kind === "summary")?.rows.some((x) => x.key === key) === true) decoded = []
+    const origin = own?.kind === "message" && own.origin ? routeLabel(own.origin, this.catalog, this.thread) : undefined
+    const out = decoded.map((ev) => (origin !== undefined && ev.kind === "text" ? { ...ev, origin } : ev))
+    if (!ROUTE_KINDS.has(e.kind)) return out
+    const now = new Set<string>()
+    for (const row of rows) {
+      const ev = this.routeEvent(row)
+      if (!ev) continue
+      now.add(row.key)
+      const drawn = JSON.stringify(ev)
+      if (this.shown.get(row.key) === drawn) continue
+      this.shown.set(row.key, drawn)
+      out.push(ev)
+    }
+    for (const gone of [...this.shown.keys()].filter((k) => !now.has(k))) {
+      this.shown.delete(gone)
+      out.push({ kind: "route", key: gone, tone: "pending", text: "", gone: true })
+    }
+    return out
+  }
+
+  private routeEvent(row: TranscriptRow): Extract<Event, { kind: "route" }> | undefined {
+    const text = routeRowText(row, this.catalog, this.thread)
+    if (text === undefined) return undefined
+    switch (row.kind) {
+      case "route":
+        return { kind: "route", key: row.key, tone: "route", text }
+      case "pending_route":
+        return { kind: "route", key: row.key, tone: "pending", text }
+      case "seed":
+        return { kind: "route", key: row.key, tone: "seed", text }
+      case "summary":
+        return { kind: "route", key: row.key, tone: "summary", text, ...(row.done ? { body: row.text } : {}) }
+      default:
+        return undefined
+    }
+  }
 }
 
 // Tree nodes as the App's pieces: a Context node as a chip, an Agent as an

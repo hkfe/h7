@@ -35,7 +35,7 @@ export function sameFolder(a: string, b: string, platform: string = process.plat
 
 /** The picker box, `columns` wide, showing at most `rows` entries. */
 export function pickerBox(state: PickerState, cwd: string, columns: number, now = Date.now(), rows = PICKER_ROWS, home = ""): Line[] {
-  if (state.kind === "option") return choiceBox(state.option, columns, rows, state.off)
+  if (state.kind === "option") return choiceBox(state.option, columns, rows, state.off, state.routes?.())
   if (state.kind === "pick") return promptBox(state, columns, rows)
   const picker = state.picker
   const inner = Math.max(8, columns - 4)

@@ -61,7 +61,7 @@ export type Event =
   | { "kind": "user", text: string, send_id?: string, context?: Array<string> }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
-  | { "kind": "text", text: string }
+  | { "kind": "text", text: string, origin?: string }
   | { "kind": "thinking", id: string, text: string, duration_ms?: number }
   | { "kind": "usage", output_tokens: number }
   | { "kind": "tool_output", id: string, text: string }
@@ -80,6 +80,14 @@ export type Event =
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }
   | { "kind": "goal", condition: string, state: GoalState, reason?: string }
+  | { "kind": "route", key: string, tone: RouteTone, text: string, body?: string, gone?: boolean }
+
+/**
+ * A thread's route rows, as the SDK's TranscriptReducer gives them (routes
+ * spec 11): it moved (`route`), it waits to move (`pending`), the history a
+ * message carried (`seed`), or a summary (`summary`, with its text as `body`).
+ */
+export type RouteTone = "route" | "pending" | "seed" | "summary"
 
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }

@@ -14,6 +14,7 @@ import {
   type MountView,
   type PickRequest,
   pickTargetFor,
+  type RouteRef,
   type SelectionLabels,
   uiFormOptions,
   type UiNodeView,
@@ -61,7 +62,7 @@ import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions
 import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
-import { type OptionStep, OptionPicker, type SaveCatalog, SettingsForm } from "./options"
+import { type OptionStep, OptionPicker, type RouteMarks, type SaveCatalog, SettingsForm } from "./options"
 import { type BrowserStep, UiBrowser } from "./browser"
 import { type AccentPicks, type AccentStore, accentKey } from "./accent_store"
 import { IDLE_SCREEN_MS, MountFocus, SLOT_NAMES, stopsOf, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
@@ -148,7 +149,7 @@ function sameCommand(a: CatalogCommand, b: CatalogCommand): boolean {
 const QUESTION_TOOL = "AskUserQuestion"
 
 /** The pager's title on a row's own text (ctrl+o on a focused row that is not a tool). */
-const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice" } as const
+const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice", route: "route" } as const
 
 /**
  * The ids of the tool calls a card asks the user about: an approval's, or
@@ -222,7 +223,8 @@ const guardedFront = (front: string) => front.startsWith("card:") || front.start
 
 /** A choice the catalog offers for the thread: a model, or one of its options (`state/options`). */
 /** `off`: for the model picker, the backends that are off, each with how to turn it on (backends.list). */
-export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendState[] }
+/** `routes`: for the models, the thread's route and pending route as the list's values (routes spec 11). */
+export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendState[]; routes?: () => RouteMarks }
 /**
  * A question the server asks with choices (a 0.6 Prompt node): its choices
  * in an SDK ChoiceList, each valued by its place. Enter answers it once the
@@ -2666,7 +2668,7 @@ export class App {
     if (!catalog || !target) return
     const picker = OptionPicker.open(catalog, target)
     if (!picker) return
-    const state: OptionPick = { kind: "option", option: picker }
+    const state: OptionPick = { kind: "option", option: picker, ...(target.kind === "model" ? { routes: () => this.routeMarks(target.thread) } : {}) }
     this.showPicker(state)
     // Under the models, the backends that are off, dimmed, with how to turn each on (0.5 showed them so).
     if (target.kind === "model")
@@ -2679,6 +2681,23 @@ export class App {
           this.changed()
         })
         .catch(() => {})
+  }
+
+  /**
+   * The model picker's marks: every provider's models are one list, the
+   * model the thread runs on and the one it waits for marked, from its
+   * route (an unset model is the provider's default).
+   */
+  routeMarks(thread: string): RouteMarks {
+    const models = this.server.catalog?.models({ thread }) ?? []
+    const row = this.server.threadRow?.(thread)
+    const valueOf = (route: RouteRef | undefined) =>
+      route && models.find((m) => m.provider === route.backend && (route.model === undefined ? m.default : m.id === route.model))?.address
+    const labels = new Map((this.server.catalog?.providers(thread) ?? []).map((p) => [p.id, p.label || p.id]))
+    const providers = Object.fromEntries(models.map((m) => [m.address, labels.get(m.provider) ?? m.provider]))
+    const applied = valueOf(row?.route)
+    const pending = valueOf(row?.pendingRoute)
+    return { providers, ...(applied === undefined ? {} : { applied }), ...(pending === undefined ? {} : { pending }) }
   }
 
   /**
@@ -4453,7 +4472,7 @@ export class App {
     const item = transcript.items[at]
     // A focused row that is not a tool: its own text, as a plugin may have drawn over it.
     if (index === undefined && focused !== undefined && item && item.kind !== "tool" && "text" in item) {
-      return this.openPager(textPage(TEXT_TITLE[item.kind], item.text))
+      return this.openPager(textPage(TEXT_TITLE[item.kind], item.kind === "route" && item.body !== undefined ? item.body : item.text))
     }
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
