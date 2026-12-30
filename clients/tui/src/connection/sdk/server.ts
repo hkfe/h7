@@ -2,13 +2,17 @@
 // and logs through @h7/client, other requests through the service ports.
 
 import {
+  ACTIONS,
   type AnswerResult,
   answerPrompt,
   Catalog,
   type Changes,
   type ClientWarning,
+  ActionMode,
   H7Error,
   type H7Client,
+  IntentHandler,
+  keymap,
   type LinkStatus,
   type LogSub,
   type AccentView,
@@ -21,15 +25,21 @@ import {
   type ReplicaNode,
   serverText,
   type TreeSub,
+  Warnings,
 } from "@h7/client"
+import { create, fromBinary } from "@bufbuild/protobuf"
+import { type Action as CatalogAction, ActionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { AskChoiceSchema } from "@h7/client/pb/h7/svc/intents_pb"
 
-import type { Agent, Chat, CommandRunResult, Event, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
+import { boundActions, linkCaps } from "../../input/actions"
+import type { Agent, Chat, CommandRunResult, Event, KeyBinding, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { homedir } from "node:os"
 
-import { AgentsLists, type ThreadInfo } from "./agents"
+import { toneOf, TuiIntents } from "../intents"
+import { AgentsLists, LIST_KEYS, type ThreadInfo } from "./agents"
 import { BuiltinCommands, TUI_COMMANDS } from "./builtins"
 import { toServerError } from "./errors"
 import { isTopThread } from "./ports"
@@ -62,6 +72,10 @@ export const THREAD_COMMANDS: ReadonlySet<string> = new Set(["rename", "pin", "u
 export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
 export const WAITING_UI = "h7:waiting"
+/** The ui id of the window's key bindings (`keys`): the threads list, the plan and the plugins' actions. */
+export const PLUGIN_KEYS_UI = "h7:plugin-keys"
+/** The ui id of the notes (`notes`), the SDK's ToastQueue whole. */
+export const NOTES_UI = "h7:notes"
 const TYPING_MS = 2_000
 
 /**
@@ -132,6 +146,12 @@ export class SdkServer implements LinkedServer {
   private readonly prompts = new Set<string>()
   /** Free-text prompts shown as a question card, by address (each is its own request id). */
   private readonly textPrompts = new Set<string>()
+  /**
+   * Asks another window pops up (spec 5.4: any window may answer), listed
+   * here as a question card in their thread's chat, by address: the
+   * answers their options stand for, in order.
+   */
+  private readonly askCards = new Map<string, string[]>()
   private readonly notices = new Set<string>()
   /** How many built-in commands said something: each its own ui id. */
   private commands = 0
@@ -159,6 +179,18 @@ export class SdkServer implements LinkedServer {
   private focused = true
   /** The TUI's own `/` commands (/model, /backend, /clear...), run before commands.run. */
   private readonly builtins: BuiltinCommands
+  /** The window's IntentSurface (contract spec 5.6): intents become UI pieces. */
+  readonly intents: TuiIntents
+  /** Reads intents once each, from the attach stream and from command and key replies. */
+  private readonly intentHandler: IntentHandler
+  /** Declines and intent kinds this window does not know, and plugin keys that lost a conflict. */
+  readonly intentWarnings = new Warnings()
+  /** The lists' and the plugins' key actions as bound (`keymap`), by chord. */
+  private boundKeys = new Map<string, CatalogAction>()
+  /** The keys two actions want, from the last `keymap`: who kept each and who lost it. */
+  private keyConflicts: { key: string; kept: string; dropped: string }[] = []
+  /** The key bindings last sent to the App, as JSON: sent again only when they change; undefined until a thread opens. */
+  private pluginKeysSent: string | undefined
 
   constructor(
     private readonly client: H7Client,
@@ -184,6 +216,24 @@ export class SdkServer implements LinkedServer {
       backends: () => this.ports.backends(),
       ui: (m) => this.ui(m),
     })
+    this.intents = new TuiIntents({
+      mountAddress: (plugin, id) => this.mounts().find((m) => m.pluginName === plugin && m.id === id)?.address,
+      hasThread: (address) => this.node(address)?.type === "Thread",
+      pickerProblem: (option) => this.pickerProblem(option),
+      pluginLog: (plugin) => this.ports.pluginLog(plugin),
+      asked: (prompt) => {
+        if (this.askCards.delete(prompt)) this.textPromptClosed(prompt)
+      },
+      ui: (m) => this.ui(m),
+    })
+    this.intentHandler = new IntentHandler(client, this.intents, { name: "tui", warnings: this.intentWarnings })
+    this.stops.push(() => {
+      this.intentHandler.dispose()
+      this.intents.dispose()
+    })
+    this.stops.push(this.intentHandler.toasts.changed.connect((all) => this.ui({ type: "ui", ui_id: NOTES_UI, piece: { kind: "notes", notes: all.map((t) => ({ id: t.id, text: t.text, tone: toneOf(t.tone) })) } })))
+    this.stops.push(this.catalogTree.replica.changed.connect(() => this.pluginKeysChanged()))
+    this.stops.push(this.intentWarnings.connect((w) => this.intentWarned(w)))
     this.builtins = new BuiltinCommands({
       catalog: this.catalog,
       ports,
@@ -377,7 +427,7 @@ export class SdkServer implements LinkedServer {
         return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
         // A free-text prompt's card dismissed: it stays open for the other windows until it times out.
-        if (this.textPrompts.has(r.request_id)) return {}
+        if (this.textPrompts.has(r.request_id) || this.askCards.has(r.request_id)) return {}
         return p
           .approve({
             thread: r.session_id,
@@ -392,6 +442,7 @@ export class SdkServer implements LinkedServer {
         return p.seen(r.session_id, r.request_id).then(() => ({}))
       case "session.answer":
         if (this.textPrompts.has(r.request_id)) return this.answerText(r.request_id, Object.values(r.answers)[0] ?? "")
+        if (this.askCards.has(r.request_id)) return this.answerAsk(r.request_id, Object.values(r.answers)[0] ?? "")
         return p.answer(r.session_id, r.request_id, r.answers).then(() => ({}))
       case "session.interrupt":
         return p.interrupt(r.session_id).then(() => ({}))
@@ -404,21 +455,33 @@ export class SdkServer implements LinkedServer {
         const events = await this.agentLog(address)
         return { agent: this.agentOf(node), events, more: false, next: events.length }
       }
-      case "ui.key":
-        this.agentsLists.key(r.key, r.view, r.row)
+      case "ui.key": {
+        // ctrl+b, ctrl+t (or what they are bound to) reach the lists as their action ids.
+        const bound = this.boundKeys.get(r.key)
+        const key = bound?.source === "builtin" ? bound.id : r.key
+        if (!this.agentsLists.key(key, r.view, r.row) && r.view === undefined) await this.pluginKey(r.key)
         return {}
+      }
       case "sessions.list":
         return { sessions: this.sessions() }
       case "command.run": {
         if (THREAD_COMMANDS.has(r.name)) return this.threadCommand(r.name, r.args, r.session_id)
         if (await this.builtins.run(r.name, r.args, r.session_id, r.cwd)) return { handled: true }
         const ran = await p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
-        if (ran.handled) this.commandRan(ran, r.session_id)
+        if (ran.handled && ran.reply && ran.action !== "quit") this.intentHandler.handle(ran.reply)
+        else if (ran.handled) this.commandRan(ran, r.session_id)
         return { handled: ran.handled }
       }
       case "notice.clear":
         return { cleared: await this.clearNewestNotice() }
+      case "intent.closed": {
+        const view = this.intents.closedByHand(r.key)
+        if (view) this.intentHandler.closed(view)
+        return {}
+      }
       case "ui.reply": {
+        // An ask's pick: the SDK answers its prompt.
+        if (this.intents.answered(r.ui_id, r.value, r.text)) return {}
         if (await this.builtins.reply(r.ui_id, r.value)) return {}
         if (r.value === null) return {}
         return this.replyPrompt(r.ui_id, r.value)
@@ -555,8 +618,9 @@ export class SdkServer implements LinkedServer {
         }
       }
       this.shown = thread
-      // ctrl+b and ctrl+t: the threads list and the plan.
-      this.ui(this.agentsLists.keysPiece())
+      // The window's key bindings: ctrl+b, ctrl+t and the plugins' keys, as the catalog has them now.
+      this.pluginKeysSent = ""
+      this.pluginKeysChanged()
       const session = this.session(thread)
       // The thread's agents as the tree has them now: the replay draws them.
       const agents = this.ofType("Agent")
@@ -783,7 +847,8 @@ export class SdkServer implements LinkedServer {
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       if (this.prompts.delete(address)) this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
-      if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+      if (this.textPrompts.delete(address) || this.askCards.delete(address)) this.textPromptClosed(address)
+      this.intents.promptGone(address)
       // A notice the server removed (cleared, or its cause gone) shows as resolved.
       if (this.notices.delete(address)) {
         const thread = threadOf(address)
@@ -797,6 +862,8 @@ export class SdkServer implements LinkedServer {
     this.limitsChanged()
     this.updateChanged()
     this.agentsLists.changed()
+    // A view an intent named, waiting for its mount or thread.
+    this.intents.changed()
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -922,6 +989,7 @@ export class SdkServer implements LinkedServer {
    * before its choices came would stay empty.
    */
   private promptChanged(node: ReplicaNode): void {
+    if (isAsk(node)) return this.askChanged(node)
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
     // Open, and the server wrote no choices (an empty list, not one still to come): the prompt takes free text.
@@ -941,6 +1009,29 @@ export class SdkServer implements LinkedServer {
     } else if (this.prompts.delete(node.address)) {
       this.ui({ type: "ui", ui_id: node.address, piece: { kind: "answered", ui_id: node.address }, ...(thread ? { session_id: thread } : {}) })
     }
+  }
+
+  /**
+   * An ask's prompt (it has a form). Only the window the ask went to pops
+   * it up, through the intent (spec 5.4). Any other window may answer it,
+   * so one with the ask's thread lists it as a question card in that chat,
+   * which pops nothing up; an ask with no thread shows only where it went.
+   */
+  private askChanged(node: ReplicaNode): void {
+    const address = node.address
+    if (node.props.get("status") !== "open") {
+      this.intents.promptGone(address)
+      if (this.askCards.delete(address)) this.textPromptClosed(address)
+      return
+    }
+    const thread = threadOf(address)
+    if (!thread || this.intents.asking(address) || this.askCards.has(address)) return
+    const choices = askChoices(node)
+    this.askCards.set(address, choices.map((c) => c.id))
+    const asked = node.props.get("question")
+    const question = { question: typeof asked === "string" ? asked : "", header: "", multi_select: false, options: choices.map((c) => ({ label: c.label, description: c.detail })) }
+    // A pick or a confirm takes one of its choices only (no `Other`); a text ask takes what is typed.
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "question", request_id: address, questions: [question], ...(choices.length > 0 ? { cut: true } : {}) } })
   }
 
   /** A free-text prompt closed (answered anywhere, timed out, removed): its card goes. */
@@ -969,8 +1060,15 @@ export class SdkServer implements LinkedServer {
     }
     if (out.kind === "answered") return {}
     if (out.kind === "lost") this.say(address, serverText(out), "warn")
-    if (this.textPrompts.delete(address)) this.textPromptClosed(address)
+    if (this.textPrompts.delete(address) || this.askCards.delete(address)) this.textPromptClosed(address)
     return {}
+  }
+
+  /** Answers an ask listed as a card: the chosen label stands for its answer; a text ask's answer is what was typed. */
+  private answerAsk(address: string, label: string): Promise<object> {
+    const node = this.node(address)
+    const choice = node ? askChoices(node).find((c) => c.label === label) : undefined
+    return this.answerText(address, choice?.id ?? label)
   }
 
   /** A notice shows once, on the first change that has its message: the App keeps notices in the transcript. */
@@ -1028,6 +1126,89 @@ export class SdkServer implements LinkedServer {
     }
   }
 
+  /**
+   * Why a picker over catalog option `option` cannot open now (an intent's
+   * picker view); undefined when it can. The model, the backend and a
+   * thread's options need a chat open; a setting does not.
+   */
+  private pickerProblem(option: string): string | undefined {
+    const thread = this.shown
+    if (this.catalog.settings().some((o) => o.id === option)) return undefined
+    if (!thread) return "no chat is open here"
+    if (option === "model" || option === "backend") return undefined
+    return this.catalog.effortOptions(thread).some((o) => o.id === option) ? undefined : `the catalog lists no option ${option} for this chat`
+  }
+
+  /**
+   * The key bindings the App runs through `ui.key`: the threads list and
+   * the plan (the TUI's own actions, contract spec 5.7), then the plugins'
+   * key actions (catalog/main.actions, source plugin:<name>). All go
+   * through `keymap` after the TUI's other keys: a plugin key one of those
+   * has loses it (a key_conflict warning). Keys for the transcript or a
+   * plugin's own surface are not bound yet.
+   */
+  private pluginKeysChanged(): void {
+    const builtin = (id: string, keys: readonly string[]) => create(ActionSchema, { id, keys: [...keys], mode: ActionMode.GLOBAL, source: "builtin" })
+    const own = boundActions(linkCaps([])).map(([id, keys]) => builtin(id, keys))
+    const lists = Object.entries(LIST_KEYS).map(([id, keys]) => {
+      const a = builtin(id, keys)
+      a.label = ACTIONS[id as keyof typeof LIST_KEYS].label
+      a.doc = ACTIONS[id as keyof typeof LIST_KEYS].doc
+      return a
+    })
+    const plugins = this.catalog.actions().filter((a) => a.source.startsWith("plugin:") && (a.mode === ActionMode.GLOBAL || a.mode === ActionMode.COMPOSER))
+    const map = keymap([...own, ...lists, ...plugins])
+    // Each key a plugin lost is a warning, shown once (intentWarned). The
+    // TUI's own keys all go in as global here, so two of them on one key
+    // (esc: deny a card, stop a turn) act in different places and are no conflict.
+    const fromPlugin = new Set(plugins.map((a) => a.id))
+    this.keyConflicts = map.conflicts.filter((c) => fromPlugin.has(c.dropped)).map((c) => ({ key: c.key, kept: c.kept, dropped: c.dropped }))
+    for (const c of this.keyConflicts) this.intentWarnings.warn({ kind: "key_conflict", detail: c.key })
+    const ownIds = new Set(own.map((a) => a.id))
+    const keys = new Map<string, CatalogAction>()
+    const bindings: KeyBinding[] = []
+    for (const { action, keys: bound } of map.actions) {
+      if (ownIds.has(action.id)) continue
+      for (const key of bound) {
+        keys.set(key, action)
+        bindings.push({ key, action: action.id, description: action.doc || action.label })
+      }
+    }
+    this.boundKeys = keys
+    const sent = JSON.stringify(bindings)
+    // As 0.5's agents plugin did, the window gets its bindings once a thread opens.
+    if (this.pluginKeysSent === undefined || sent === this.pluginKeysSent) return
+    this.pluginKeysSent = sent
+    this.ui({ type: "ui", ui_id: PLUGIN_KEYS_UI, piece: { kind: "keys", bindings } })
+  }
+
+  /**
+   * A warning from intents or key bindings. A key two actions want shows a
+   * notice once: who kept it and who lost it (spec 5.7). A declined intent
+   * or one this window does not know already shows its line under the
+   * input (IntentHandler), so it adds nothing here.
+   */
+  private intentWarned(w: ClientWarning): void {
+    if (w.kind !== "key_conflict") return
+    const lost = this.keyConflicts.filter((c) => c.key === w.detail)
+    const ui_id = `h7:keys:${w.kind}:${w.detail}`
+    if (this.catalogWarnings.has(ui_id)) return
+    this.catalogWarnings.add(ui_id)
+    const who = lost.map((c) => `${c.dropped} loses it to ${c.kept}`).join("; ")
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `two actions want the key ${w.detail}${who ? `: ${who}` : ""}`, level: "warn" } })
+  }
+
+  /** A key bound to a plugin's action: `plugin.key` about the thread shown; its reply is handled like a command's. */
+  private async pluginKey(key: string): Promise<void> {
+    const action = this.boundKeys.get(key)
+    if (!action || !action.source.startsWith("plugin:")) return
+    try {
+      await this.intentHandler.pressAction(action, this.shown)
+    } catch (e) {
+      this.say(`${PLUGIN_KEYS_UI}:${action.id}`, e instanceof H7Error ? serverText(e) : (e as Error).message, "error")
+    }
+  }
+
   private emit(m: EventMessage): void {
     for (const fn of this.events) fn(m)
   }
@@ -1035,6 +1216,36 @@ export class SdkServer implements LinkedServer {
   private ui(m: UiMessage): void {
     for (const fn of this.uis) fn(m)
   }
+}
+
+/** A prompt an intent's ask opened: it has a form. */
+function isAsk(node: ReplicaNode): boolean {
+  const form = node.props.get("form")
+  return form !== undefined && form !== null && form !== 0 && form !== 0n
+}
+
+/**
+ * An ask's answers as its Prompt node has them: `choices` holds what is
+ * sent back (yes and no, or each pick's id), `choices_detail` the labels.
+ * A text ask has none.
+ */
+function askChoices(node: ReplicaNode): { id: string; label: string; detail: string }[] {
+  const ids = node.props.get("choices")
+  const detail = node.props.get("choices_detail")
+  const details = (Array.isArray(detail) ? detail : []).flatMap((d) => {
+    if (!(d instanceof Uint8Array)) return []
+    try {
+      return [fromBinary(AskChoiceSchema, d)]
+    } catch {
+      return []
+    }
+  })
+  return (Array.isArray(ids) ? ids : []).flatMap((id) => {
+    if (typeof id !== "string") return []
+    const c = details.find((d) => d.id === id)
+    const label = c?.label || (id === "yes" ? "Yes" : id === "no" ? "No" : id)
+    return [{ id, label, detail: c?.detail ?? "" }]
+  })
 }
 
 /** The todos a TodoWrite call sets (Claude's `{ todos: [{ content, status, activeForm }] }`); none for any other event. */

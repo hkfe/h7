@@ -22,7 +22,7 @@ export type ClientMessage =
   | { "type": "sessions.list", id: number }
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
-  | { "type": "ui.reply", id: number, ui_id: string, value: number | null }
+  | { "type": "ui.reply", id: number, ui_id: string, value: number | null, text?: string }
   | { "type": "ui.form.reply", id: number, ui_id: string, rev: string, op: FormOp, values?: Record<string, unknown> }
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
@@ -35,6 +35,7 @@ export type ClientMessage =
   | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
   | { "type": "window.state", id: number, window: number, focused?: boolean, idle_ms?: number }
   | { "type": "notice.clear", id: number }
+  | { "type": "intent.closed", id: number, key: string }
 
 export type ServerMessage =
   | { "type": "ok", id: number, result: unknown }
@@ -81,7 +82,7 @@ export type Event =
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
   | { "kind": "notice", text: string, level: Level }
-  | { "kind": "pick", title: string, options: Array<PickOption> }
+  | { "kind": "pick", title: string, options: Array<PickOption>, text?: boolean, placeholder?: string, answer?: string }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
   | { "kind": "action", name: Action, arg?: string, session_id?: string, back?: string }
   | { "kind": "theme", name: string, colors: Record<string, string> }
@@ -94,7 +95,29 @@ export type UiPiece =
   | { "kind": "answered", ui_id: string }
   | { "kind": "label", target: string, text: string, style?: Style }
   | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
+  | { "kind": "view", op: IntentOp, key: string, view: IntentView }
+  | { "kind": "reply", text: string, tone: Tone }
+  | { "kind": "notes", notes: Array<Note> }
   | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }
+
+/** What an intent does to a view (contract spec 5.1). */
+export type IntentOp = "open" | "focus" | "close"
+
+/** A view an intent names, as the window finds it (contract spec 5.2, intents.View). */
+export type IntentView =
+  | { kind: "mount", address: string }
+  | { kind: "thread", thread: string }
+  | { kind: "picker", option: string }
+  | { kind: "settings" }
+  | { kind: "plugins" }
+  | { kind: "help" }
+  | { kind: "log", plugin: string, lines: Array<string> }
+
+/** A meaning, not a colour (intents.Tone). */
+export type Tone = "normal" | "ok" | "warn" | "error"
+
+/** A short note that goes away by itself, as the SDK's ToastQueue holds it. */
+export type Note = { id: number, text: string, tone: Tone }
 
 export type BackendTag = {
   id: string,
