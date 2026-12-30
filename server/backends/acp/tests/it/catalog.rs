@@ -46,6 +46,7 @@ fn choice(value: &str, label: &str, help: &str) -> OptionChoice {
         value: value.into(),
         label: label.into(),
         help: help.into(),
+        risk: None,
     }
 }
 
@@ -439,4 +440,68 @@ fn catalog_reports_open_no_turn() {
         // The output's end fails no turn.
         assert!(parser.finish().is_empty(), "{change}");
     }
+}
+
+/// A mode named like one of H7's, or a known agent mode, carries its risk;
+/// any other mode, and any option that is not the mode, carries none.
+#[test]
+fn a_mode_named_like_an_h7_mode_carries_its_risk() {
+    let modes = json!({"id": "perm", "name": "Mode", "category": "mode", "type": "select",
+        "currentValue": "default", "options": [
+            {"value": "default"}, {"value": "acceptEdits"}, {"value": "auto"},
+            {"value": "bypassPermissions"}, {"value": "autoEdit"}, {"value": "yolo"},
+            {"value": "plan"}]});
+    let other = json!({"id": "speed", "name": "Speed", "type": "select",
+        "currentValue": "auto", "options": [{"value": "auto"}]});
+    let mut parser = parser();
+    let events = feed(
+        &mut parser,
+        &answer(json!({"sessionId": "s1",
+            "configOptions": [model_option("m", &["m"]), modes, other]})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    let risks = |id: &str| -> Vec<(String, Option<Risk>)> {
+        let o = models[0].options.iter().find(|o| o.id == id).unwrap();
+        o.choices
+            .iter()
+            .map(|c| (c.value.clone(), c.risk))
+            .collect()
+    };
+    assert_eq!(
+        risks("mode"),
+        [
+            ("default".to_owned(), None),
+            ("acceptEdits".to_owned(), Some(Risk::Elevated)),
+            ("auto".to_owned(), Some(Risk::Elevated)),
+            ("bypassPermissions".to_owned(), Some(Risk::Bypass)),
+            ("autoEdit".to_owned(), Some(Risk::Elevated)),
+            ("yolo".to_owned(), Some(Risk::Bypass)),
+            ("plan".to_owned(), None),
+        ]
+    );
+    assert_eq!(risks("speed"), [("auto".to_owned(), None)]);
+}
+
+#[test]
+fn an_older_mode_list_carries_the_risk_too() {
+    let mut parser = parser();
+    let events = feed(
+        &mut parser,
+        &answer(json!({"sessionId": "s1",
+            "models": {"currentModelId": "m", "availableModels": [{"modelId": "m", "name": "M"}]},
+            "modes": {"currentModeId": "default", "availableModes": [
+                {"id": "default", "name": "Default"},
+                {"id": "acceptEdits", "name": "Accept edits"}]}})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    let risks: Vec<Option<Risk>> = models[0].options[0]
+        .choices
+        .iter()
+        .map(|c| c.risk)
+        .collect();
+    assert_eq!(risks, [None, Some(Risk::Elevated)]);
 }

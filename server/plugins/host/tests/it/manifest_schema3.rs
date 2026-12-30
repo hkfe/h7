@@ -355,3 +355,46 @@ fn a_tool_input_is_at_most_16_kib() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn a_command_may_declare_its_usage_and_that_it_needs_a_thread() {
+    let m = read(
+        "[commands.wt]\ndescription = \"Worktrees\"\nusage = \"/wt new <name>\"\nneeds_thread = true\n\
+         [commands.plain]\ndescription = \"Plain\"\n",
+    )
+    .unwrap();
+    let wt = &m.commands["wt"];
+    assert_eq!(
+        (wt.usage.as_deref(), wt.needs_thread),
+        (Some("/wt new <name>"), Some(true))
+    );
+    let plain = &m.commands["plain"];
+    assert_eq!((plain.usage.as_deref(), plain.needs_thread), (None, None));
+    assert_eq!(to_json(&m)["commands"]["wt"]["usage"], "/wt new <name>");
+    assert_eq!(to_json(&m)["commands"]["wt"]["needs_thread"], true);
+    assert!(to_json(&m)["commands"]["plain"].get("usage").is_none());
+}
+
+#[test]
+fn a_usage_names_its_own_command() {
+    for usage in ["wt new", "/other <name>", "/wtx"] {
+        let extra = format!("[commands.wt]\ndescription = \"d\"\nusage = \"{usage}\"\n");
+        let said = said(&extra, &["commands", "wt", "usage"]);
+        assert!(said.contains("/wt"), "{usage}: {said}");
+    }
+    let bad_type = "[commands.wt]\ndescription = \"d\"\nneeds_thread = \"yes\"\n";
+    assert!(said(bad_type, &["commands", "wt", "needs_thread"]).contains("true or false"));
+}
+
+#[test]
+fn schema_2_keeps_a_command_to_its_description() {
+    let text = "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\
+                [h7]\napi = \"^1\"\n[commands.wt]\ndescription = \"d\"\nusage = \"/wt\"\n";
+    let problems = parse(text, "plugin.toml").unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.key == ["commands", "wt", "usage"]),
+        "{problems:?}"
+    );
+}

@@ -21,7 +21,7 @@ use h7_store::store::Store;
 use prost::Message;
 use tokio::sync::Mutex;
 
-use crate::book::{Book, apply, merged_actions, merged_commands, merged_settings};
+use crate::book::{Book, apply, merged_actions, merged_commands, merged_settings, own_name};
 use crate::settings::{PluginSettings, valid_plugin};
 
 /// The catalog's id: its log and node are at `<node>/catalog/main`.
@@ -181,11 +181,13 @@ async fn apply_pick(
     Ok(())
 }
 
-/// A command name without its leading `/`.
+/// A command name without its leading `/`, and not shadowed: only the
+/// merge sets `shadowed_by`.
 fn bare(mut cmd: c::Command) -> c::Command {
     if let Some(name) = cmd.name.strip_prefix('/') {
         cmd.name = name.to_owned();
     }
+    cmd.shadowed_by = None;
     cmd
 }
 
@@ -561,7 +563,9 @@ impl Catalog {
     /// `catalog_rules::model_segment` (so `opus[1m]` is kept). Models with
     /// an empty id, an id too long once encoded, repeated models and
     /// malformed options are left out with a warning; commands get the
-    /// source `skill:<id>`, options `provider:<id>`.
+    /// source `skill:<id>`, options `provider:<id>`. A skill needs a thread
+    /// (it goes to the thread's agent) and takes words when it has an
+    /// args hint. `takes_over` and `default` are kept as the backend says.
     pub async fn offer_provider(&self, mut p: c::ProviderSetEvent) -> Result<(), ServiceError> {
         if self.log.child("provider", &p.id).is_err() {
             return Err(bad_argument(format!(
@@ -621,6 +625,8 @@ impl Catalog {
             .filter(|cmd| !cmd.name.trim().is_empty() && names.insert(cmd.name.clone()))
             .map(|mut cmd| {
                 cmd.source = skill.clone();
+                cmd.needs_thread = Some(true);
+                cmd.takes_args = Some(!cmd.args_hint.trim().is_empty());
                 cmd
             })
             .collect();
@@ -872,8 +878,10 @@ impl Catalog {
     }
 
     /// Whether `name` (a leading `/` is ignored) is an agent skill of the
-    /// provider `thread` has selected. A thread with no selection, or no
-    /// thread, takes a skill of any enabled provider. Names match in any case.
+    /// provider `thread` has selected, as the merged commands list names
+    /// it: a skill another source shadows counts as `<provider>:<name>`. A
+    /// thread with no selection, or no thread, takes a skill of any enabled
+    /// provider. Names match in any case.
     pub async fn is_skill(&self, thread: Option<&str>, name: &str) -> Result<bool, ServiceError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let book = self.book().await?;
@@ -881,15 +889,27 @@ impl Catalog {
             .and_then(|t| t.parse::<Address>().ok())
             .and_then(|t| book.selections.get(&t.to_string()))
             .map(|s| s.provider.clone());
+        Ok(book.commands.iter().any(|cmd| {
+            cmd.source
+                .strip_prefix("skill:")
+                .is_some_and(|p| chosen.as_deref().is_none_or(|c| c == p))
+                && cmd.name.eq_ignore_ascii_case(name)
+        }))
+    }
+
+    /// The name the owner of the listed command `name` knows it by (a
+    /// leading `/` is ignored; names match in any case): for a command
+    /// another source shadows, listed as `<plugin>:<name>` or
+    /// `<provider>:<name>`, the part after the prefix; else `name` itself.
+    pub async fn own_name(&self, name: &str) -> Result<String, ServiceError> {
+        let name = name.strip_prefix('/').unwrap_or(name);
+        let book = self.book().await?;
         Ok(book
-            .providers
+            .commands
             .iter()
-            .filter(|p| p.enabled && chosen.as_ref().is_none_or(|c| *c == p.id))
-            .any(|p| {
-                p.commands
-                    .iter()
-                    .any(|cmd| cmd.name.eq_ignore_ascii_case(name))
-            }))
+            .find(|cmd| cmd.shadowed_by.is_some() && cmd.name.eq_ignore_ascii_case(name))
+            .map_or(name, own_name)
+            .to_owned())
     }
 
     /// The caller's plugin name; anyone else is refused.

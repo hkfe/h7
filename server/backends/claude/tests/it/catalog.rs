@@ -32,6 +32,7 @@ fn effort(levels: &[&str]) -> Vec<ModelOption> {
             value: (*level).into(),
             label: (*level).into(),
             help: String::new(),
+            risk: None,
         })
         .collect();
     effort_option(choices, None).into_iter().collect()

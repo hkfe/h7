@@ -70,6 +70,10 @@ pub struct Capabilities {
     pub effort: EffortWhen,
     /// Efforts every model takes; a model's own add to them.
     pub efforts: Vec<String>,
+    /// Its agent can continue a thread another backend started, in place
+    /// (the catalog's `Provider.takes_over`), so `/backend` moves the
+    /// thread instead of starting a new one.
+    pub takes_over: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

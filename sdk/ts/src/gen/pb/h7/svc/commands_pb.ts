@@ -62,7 +62,7 @@ export const ClientSchema: GenMessage<Client> = /*@__PURE__*/
   messageDesc(file_h7_svc_commands, 0);
 
 /**
- * One built-in command, as /help and completion list it. Deprecated: removed at 0.7.
+ * One built-in command, as /help and completion list it. Deprecated: read catalog.Command, which lists every command; removed at 0.7.
  *
  * @generated from message h7.svc.commands.Command
  */
@@ -456,7 +456,7 @@ export const ActionSchema: GenEnum<Action> = /*@__PURE__*/
  */
 export const Commands: GenService<{
   /**
-   * Lists the built-in commands, for /help and completion. Deprecated: removed at 0.7.
+   * Lists the built-in commands, for /help and completion. Deprecated: read the catalog's commands list (catalog/main.commands); removed at 0.7.
    *
    * @generated from rpc h7.svc.commands.Commands.List
    */

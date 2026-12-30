@@ -52,6 +52,7 @@ fn model(entry: &Value) -> Option<ProviderModel> {
             label: level.clone(),
             help: String::new(),
             value: level,
+            risk: None,
         })
         .collect();
     Some(ProviderModel {

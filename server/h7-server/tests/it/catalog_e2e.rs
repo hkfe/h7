@@ -37,6 +37,7 @@ fn model(id: &str, default: bool) -> ProviderModel {
         value: v.into(),
         label: v.into(),
         help: String::new(),
+        risk: None,
     };
     ProviderModel {
         id: id.into(),
