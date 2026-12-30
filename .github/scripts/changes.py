@@ -140,12 +140,14 @@ GROUPS = {
         "packaging/h7pkg/*",
         ".gitattributes",
         "devtools/qa/fixtures/*",
-        # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
+        # h7-services-gen's sdk_ts_fresh checks the generated TS SDK, and
+        # its emit_docs tests the generated errors page.
         "sdk/ts/src/gen/*",
         # h7-services-gen's code_tables_are_fresh checks the generated
         # error code tables.
         "packaging/h7up/codes.py",
         "devtools/docs/types/services/*",
+        "docs/errors.md",
     ],
     # The TUI.
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.

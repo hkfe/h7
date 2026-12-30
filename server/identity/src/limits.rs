@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use h7_errors::codes;
 use h7_kernel::{MAX_SEGMENT, WorkspaceRef};
 use serde::{Deserialize, Serialize};
 
@@ -389,13 +390,13 @@ pub enum LimitsError {
 impl LimitsError {
     pub fn code(&self) -> &'static str {
         match self {
-            LimitsError::BadHandle(_) => "h7/bad_workspace_handle",
-            LimitsError::BadSubdir(_) => "h7/bad_workspace_subdir",
-            LimitsError::BadTool(_) => "h7/bad_tool_name",
-            LimitsError::NoOwner => "h7/grant_no_owner",
-            LimitsError::BadOwner(_) => "h7/grant_bad_owner",
-            LimitsError::OwnerMismatch(_) => "h7/grant_owner_mismatch",
-            LimitsError::TooLarge(_) => "h7/grant_value_too_large",
+            LimitsError::BadHandle(_) => codes::BAD_WORKSPACE_HANDLE.as_str(),
+            LimitsError::BadSubdir(_) => codes::BAD_WORKSPACE_SUBDIR.as_str(),
+            LimitsError::BadTool(_) => codes::BAD_TOOL_NAME.as_str(),
+            LimitsError::NoOwner => codes::GRANT_NO_OWNER.as_str(),
+            LimitsError::BadOwner(_) => codes::GRANT_BAD_OWNER.as_str(),
+            LimitsError::OwnerMismatch(_) => codes::GRANT_OWNER_MISMATCH.as_str(),
+            LimitsError::TooLarge(_) => codes::GRANT_VALUE_TOO_LARGE.as_str(),
         }
     }
 

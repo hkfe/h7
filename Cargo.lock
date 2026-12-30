@@ -1707,6 +1707,7 @@ dependencies = [
  "criterion",
  "dashmap",
  "futures",
+ "h7-errors",
  "h7-kernel",
  "hex",
  "proptest",
@@ -1995,6 +1996,7 @@ name = "h7-statetree"
 version = "0.6.0-dev"
 dependencies = [
  "bytes",
+ "h7-errors",
  "h7-kernel",
  "h7-statetree",
  "h7-store",
@@ -2014,6 +2016,7 @@ dependencies = [
  "blake3",
  "bytes",
  "criterion",
+ "h7-errors",
  "h7-kernel",
  "h7-store",
  "proptest",
@@ -2140,6 +2143,7 @@ name = "h7-svc-history"
 version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
+ "h7-kernel",
  "h7-services-api",
  "h7-services-host",
  "h7-warden",
@@ -2386,6 +2390,7 @@ dependencies = [
  "criterion",
  "futures-util",
  "getrandom 0.4.4",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-test-support",

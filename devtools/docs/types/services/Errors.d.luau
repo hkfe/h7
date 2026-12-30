@@ -143,6 +143,7 @@ export type ErrorCode =
 	| "h7/grant_widens"
 	| "h7/grant_wider"
 	| "h7/history_failed"
+	| "h7/history_no_folder"
 	| "h7/history_not_found"
 	| "h7/history_unknown_backend"
 	| "h7/hot_over_budget"

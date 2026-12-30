@@ -109,8 +109,8 @@ pub type Heard = Arc<std::sync::Mutex<Vec<String>>>;
 
 /// A backend that talks back, for end-to-end tests: each message is one
 /// turn that says `echo: <text>`. The message `ask` asks to run `Bash`
-/// (request `r1`) and ends its turn once answered; `question` asks one
-/// question (request `q1`, "Which?") and ends once answered; `wait` runs
+/// (request `r1`) and ends its turn once answered, `run <command>` the
+/// same for that command (request `r2`); `question` asks one question (request `q1`, "Which?") and ends once answered; `wait` runs
 /// until interrupted.
 pub struct ChatFactory {
     manifest: BackendManifest,
@@ -152,6 +152,13 @@ impl Engine for ChatEngine {
                         event(
                             serde_json::json!({"type": "approval_needed", "request_id": "r1",
                             "tool": "Bash", "input": {"command": "rm -rf build"}, "tool_use_id": null}),
+                        ),
+                    ],
+                    run if run.starts_with("run ") => vec![
+                        started,
+                        event(
+                            serde_json::json!({"type": "approval_needed", "request_id": "r2",
+                            "tool": "Bash", "input": {"command": &run[4..]}, "tool_use_id": null}),
                         ),
                     ],
                     "question" => vec![

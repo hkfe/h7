@@ -30,7 +30,7 @@ pub fn refused(r: &Refusal) -> ServiceError {
 }
 
 pub fn store_error(e: &StoreError) -> ServiceError {
-    ServiceError::new(e.code(), e.to_string(), e.next_step())
+    ServiceError::new(e.code().as_str(), e.to_string(), e.next_step())
 }
 
 pub fn denied(message: impl Into<String>) -> ServiceError {

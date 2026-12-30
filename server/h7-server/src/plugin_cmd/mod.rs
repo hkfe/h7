@@ -58,9 +58,9 @@ pub const USAGE: &str = "\
 pub mod codes {
     use h7_errors::Code;
     /// A plugin folder has problems that stop it.
-    pub const PLUGIN_PROBLEMS: Code = Code::new("h7/plugin_problems");
+    pub const PLUGIN_PROBLEMS: Code = h7_errors::codes::PLUGIN_PROBLEMS;
     /// A plugin folder cannot be packed or made.
-    pub const PLUGIN_FOLDER: Code = Code::new("h7/plugin_folder");
+    pub const PLUGIN_FOLDER: Code = h7_errors::codes::PLUGIN_FOLDER;
 }
 
 /// One `plugin` command.

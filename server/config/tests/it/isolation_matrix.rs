@@ -10,12 +10,12 @@
 
 use std::ffi::OsString;
 
-use h7_config::isolation::{
-    ISOLATION_ABOVE_MAX, ISOLATION_LOOSER, ISOLATION_UNAVAILABLE, IsolationError,
-};
+use h7_config::isolation::IsolationError;
 use h7_config::{
-    CONFIG_INVALID, Config, ConfigError, Effective, Enforce, Host, Isolation, Level, Source,
-    config_path,
+    Config, ConfigError, Effective, Enforce, Host, Isolation, Level, Source, config_path,
+};
+use h7_errors::codes::{
+    CONFIG_INVALID, ISOLATION_ABOVE_MAX, ISOLATION_LOOSER, ISOLATION_UNAVAILABLE,
 };
 
 const HOST: Host = Host { total_ram_mb: 8192 };

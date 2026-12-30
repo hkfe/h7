@@ -12,6 +12,7 @@ blake3.workspace = true
 bytes.workspace = true
 dashmap.workspace = true
 futures.workspace = true
+h7-errors.workspace = true
 hex.workspace = true
 prost.workspace = true
 ractor.workspace = true

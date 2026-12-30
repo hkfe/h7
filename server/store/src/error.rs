@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use h7_errors::{Code, codes};
+
 /// The underlying error, kept as a source so miette can show the chain.
 pub type Cause = Box<dyn std::error::Error + Send + Sync>;
 
@@ -51,22 +53,22 @@ pub(crate) enum FsError {
 
 impl StoreError {
     /// Stable code, `h7/store_*`.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> Code {
         match self {
-            Self::HashMismatch { .. } => "h7/store_hash_mismatch",
-            Self::SeqAhead { .. } => "h7/store_seq_ahead",
-            Self::BadChain { .. } => "h7/store_bad_chain",
-            Self::Corrupt { .. } => "h7/store_corrupt",
-            Self::Busy { .. } => "h7/store_busy",
-            Self::TooLarge { .. } => "h7/store_too_large",
-            Self::Locked { .. } => "h7/store_locked",
-            Self::NotEmpty { .. } => "h7/store_not_empty",
-            Self::BlobCorrupt { .. } => "h7/store_blob_corrupt",
-            Self::WorkspaceMismatch { .. } => "h7/store_workspace_mismatch",
-            Self::Index(_) => "h7/store_index",
-            Self::Search(_) => "h7/store_search",
-            Self::Task(_) => "h7/store_task",
-            Self::Io(_) => "h7/store_io",
+            Self::HashMismatch { .. } => codes::STORE_HASH_MISMATCH,
+            Self::SeqAhead { .. } => codes::STORE_SEQ_AHEAD,
+            Self::BadChain { .. } => codes::STORE_BAD_CHAIN,
+            Self::Corrupt { .. } => codes::STORE_CORRUPT,
+            Self::Busy { .. } => codes::STORE_BUSY,
+            Self::TooLarge { .. } => codes::STORE_TOO_LARGE,
+            Self::Locked { .. } => codes::STORE_LOCKED,
+            Self::NotEmpty { .. } => codes::STORE_NOT_EMPTY,
+            Self::BlobCorrupt { .. } => codes::STORE_BLOB_CORRUPT,
+            Self::WorkspaceMismatch { .. } => codes::STORE_WORKSPACE_MISMATCH,
+            Self::Index(_) => codes::STORE_INDEX,
+            Self::Search(_) => codes::STORE_SEARCH,
+            Self::Task(_) => codes::STORE_TASK,
+            Self::Io(_) => codes::STORE_IO,
         }
     }
 

@@ -86,6 +86,8 @@ EXTRA = {
     "packaging/h7up/codes.py": ["h7-services-gen"],
     "packaging/h7pkg/codes.py": ["h7-services-gen"],
     "devtools/docs/types/services/*": ["h7-services-gen"],
+    # The errors page is generated too; emit_docs checks it is current.
+    "docs/errors.md": ["h7-services-gen"],
     # h7-lints scans the 0.6 core folders (no plain-string errors, every
     # error code registered); nothing depends on it, so map them to it.
     "server/kernel/*": ["h7-lints"],

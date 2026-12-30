@@ -26,7 +26,7 @@ import type { Catalog, DecodedOption, ReplicaNode } from "@h7/client"
 import { type Command, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 
 import type { UiPiece } from "../../model"
-import type { BackendState, UiMessage } from "../port"
+import { BACKEND_LIST_UI, type BackendState, type UiMessage } from "../port"
 import type { Ports } from "./types"
 
 /** The ui id prefix of what these commands put on the window. */
@@ -283,7 +283,7 @@ export class BuiltinCommands {
     }
     const current = this.backendOf(thread)
     const inPlace = new Set(all.filter((b) => !parsed.new && this.whyNot(current, all, b) === undefined).map((b) => b.id))
-    const uiId = `${BUILTIN_UI}backend:${++this.uis}`
+    const uiId = `${BACKEND_LIST_UI}${++this.uis}`
     this.picks.set(uiId, { thread, cwd, rows: all, inPlace })
     const options = all.map((b) => {
       const about = describe(b, b.id === current, inPlace.has(b.id))

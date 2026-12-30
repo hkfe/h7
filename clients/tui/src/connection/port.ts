@@ -24,6 +24,9 @@ import type { AccentView, Catalog, Command as CatalogCommand, MountView, UiEvent
 
 export type { CatalogCommand }
 
+/** The start of the ui id of the /backend list (a `pick`): an intent's picker for `backend` is that list. */
+export const BACKEND_LIST_UI = "h7:builtin:backend:"
+
 /** What a pick changes for a thread (`catalog.select`): omitted parts keep their value; "" clears an option. */
 export interface CatalogPick {
   provider?: string
@@ -90,6 +93,8 @@ export interface Results {
   "window.state": Record<string, never>
   /** Clears the newest notice this window shows that the server can clear. */
   "notice.clear": { cleared: boolean }
+  /** The person closed a view an intent opened: the server tells its owner. */
+  "intent.closed": Record<string, never>
 }
 
 /** An `error` reply. */

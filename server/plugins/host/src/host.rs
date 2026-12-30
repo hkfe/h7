@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
-use h7_errors::{Code, Coded, INTERNAL};
+use h7_errors::{Code, Coded, INTERNAL, codes};
 use h7_identity::Keypair;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::{Notice, NoticeSink};
@@ -58,8 +58,7 @@ use crate::packages::{Source, lockfile};
 use crate::workspaces::{AskFirst, Consents, Leave, Leaves, WorkspaceFinder};
 
 /// A plugin whose `plugin.toml` does not parse, or that its set refuses.
-pub const MANIFEST_INVALID: Code = Code::new("h7/manifest_invalid");
-const BUSY: Code = Code::new("h7/busy");
+pub const MANIFEST_INVALID: Code = codes::MANIFEST_INVALID;
 
 /// The plugin API this host runs (`check_set`'s `api`): schema 3 is `^2`.
 pub const PLUGIN_API: Version = Version::new(2, 0, 0);
@@ -134,7 +133,7 @@ impl Coded for HostError {
     fn code(&self) -> Code {
         match self {
             HostError::Unknown(_) => PLUGIN_UNKNOWN,
-            HostError::Kernel(KernelError::Cold { .. }) => BUSY,
+            HostError::Kernel(KernelError::Cold { .. }) => codes::BUSY,
             HostError::Kernel(_)
             | HostError::Io(_)
             | HostError::Address(_)

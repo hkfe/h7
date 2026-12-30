@@ -278,6 +278,13 @@ class PublishTest(unittest.TestCase):
         (out / "index.json").write_text("{}\n", encoding="utf-8")
         self.assertIn("index.json or its signature is not the same as marketplace.json's", sp.verify_dir(out, r.keys()))
 
+    def test_a_feed_signature_without_the_feed_is_reported(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        (out / "revoked.json.sig").write_text("{}\n", encoding="utf-8")
+        self.assertIn("revoked.json.sig is there without revoked.json", sp.verify_dir(out, r.keys()))
+
     def test_a_previous_index_with_only_the_old_name_is_read(self):
         r = Registry(self)
         first = add_packed(r.packed, "notes", "1.0.0")
