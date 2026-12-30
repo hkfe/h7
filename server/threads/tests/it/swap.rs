@@ -906,6 +906,7 @@ impl Engine for AnsweringEngine {
                     tools: vec![],
                     mcp_servers: vec![],
                     slash_commands: vec![],
+                    resumed: None,
                 },
                 EventBody::TurnStarted,
                 EventBody::Text {

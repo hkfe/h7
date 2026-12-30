@@ -645,10 +645,10 @@ impl ThreadActor {
             ),
         };
         // The log's model, mode and effort win over the warm state's: a
-        // change made while the thread was not running is only there.
-        if let Some(model) = self.state.model.clone().or(created.model.clone()) {
-            start.model = Some(model);
-        }
+        // change made while the thread was not running is only there. An
+        // unset model stays unset: the warm state's is the name the backend
+        // resolved, not a pick, and the route keeps the default.
+        start.model = self.state.model.clone().or(created.model.clone());
         if let Some(mode) = self.state.mode.clone().or(created.mode.clone()) {
             start.mode = Some(mode);
         }
