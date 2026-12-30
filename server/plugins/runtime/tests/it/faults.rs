@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use h7_plugins_runtime::fault::Fault;
 use h7_plugins_runtime::faults::{
-    FaultBook, Level, REFUSALS_KEPT, Stopped, Verdict, cause_of, error_line, next_step,
+    ERROR_CHARS, FaultBook, LINE_CHARS, Level, REFUSALS_KEPT, Stopped, Verdict, cause_of,
+    error_line, next_step,
 };
 
 fn error(text: &str) -> Fault {
@@ -176,13 +177,15 @@ fn log_lines_keep_the_error_text_with_secrets_redacted() {
     let mut book = FaultBook::new("git");
     let t = Instant::now();
     let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    // The host redacts a fault before it takes the books' lock.
     book.record(
         &error(&format!(
             "runtime error: src/a.luau:7: push failed for /home/ann/repo with token={token}"
-        )),
+        ))
+        .redacted(),
         t,
     );
-    book.record(&Fault::Handled(format!("Bearer {token}")), t);
+    book.record(&Fault::Handled(format!("Bearer {token}")).redacted(), t);
     let lines: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
     assert!(
         lines[0].starts_with("error: src/a.luau:7 push failed for ~/repo with token=<"),
@@ -195,6 +198,40 @@ fn log_lines_keep_the_error_text_with_secrets_redacted() {
             .all(|l| !l.contains(token) && !l.contains("ann")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn a_stop_cause_is_redacted_too() {
+    let mut book = FaultBook::new("git");
+    let t = Instant::now();
+    let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    let fault = error(&format!("src/a.luau:3: token={token} at /home/ann/repo")).redacted();
+    for _ in 1..5 {
+        book.record(&fault, t);
+    }
+    let s = stopped(book.record(&fault, t));
+    assert!(s.cause.starts_with("src/a.luau:3 token=<"), "{}", s.cause);
+    assert!(
+        !s.cause.contains(token) && !s.cause.contains("ann"),
+        "{}",
+        s.cause
+    );
+    let panic = Fault::Panic(format!("bad {token}")).redacted();
+    let mut book = FaultBook::new("p");
+    let s = stopped(book.record(&panic, t));
+    assert!(!s.cause.contains(token), "{}", s.cause);
+}
+
+#[test]
+fn an_error_line_keeps_more_than_a_plain_line() {
+    let mut book = FaultBook::new("p");
+    let long = format!("src/a.luau:3: {}\nstack traceback: here", "x".repeat(1000));
+    book.record(&error(&long), Instant::now());
+    let line = &book.take_new()[0].text;
+    assert!(line.chars().count() > LINE_CHARS, "{line}");
+    assert!(line.ends_with("stack traceback: here"), "{line}");
+    book.record(&error(&"y".repeat(ERROR_CHARS + 50)), Instant::now());
+    assert_eq!(book.take_new()[0].text.chars().count(), ERROR_CHARS);
 }
 
 #[test]

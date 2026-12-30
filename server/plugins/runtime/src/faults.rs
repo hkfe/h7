@@ -20,10 +20,14 @@
 //!   keeps them, with the plugin's log. The host moves the lines this
 //!   book writes there ([`FaultBook::take_new`]), so each plugin has one
 //!   log.
-//! - The log ring keeps the error's text, redacted first: an error can
-//!   hold anything (a token, a password, a home path), so it goes through
-//!   the same scrubber as `Secrets:Redact` and `h7 bug`
-//!   ([`crate::scrub::redact`]). Control characters become spaces, so a
+//! - The log ring and the stop's cause keep the error's text, redacted
+//!   first: an error can hold anything (a token, a password, a home
+//!   path), so it goes through the same scrubber as `Secrets:Redact` and
+//!   `h7 bug` ([`crate::scrub::redact`]). The host redacts before it
+//!   takes the books' lock ([`Fault::redacted`]), as the scrubber runs
+//!   Luau: the book gets text that is already redacted. An error line
+//!   keeps up to [`ERROR_CHARS`] characters, the stack included; other
+//!   lines keep [`LINE_CHARS`]. Control characters become spaces, so a
 //!   line never moves a terminal's cursor.
 //! - A call the Warden refused is one line per tool and code, with the
 //!   fix ([`FaultBook::refused`]); repeats are only counted.
@@ -38,7 +42,7 @@ use h7_errors::Code;
 
 use crate::error::PLUGIN_ERROR;
 use crate::fault::Fault;
-use crate::scrub::redact;
+use crate::scrub::REDACT_BYTES;
 
 /// Errors within [`ERROR_WINDOW`] that stop a plugin. An error exactly
 /// [`ERROR_WINDOW`] old is outside it.
@@ -50,6 +54,8 @@ pub const TIMEOUT_LIMIT: u32 = 3;
 pub const LOG_LINES: usize = 200;
 /// Characters kept of a log line.
 pub const LINE_CHARS: usize = 200;
+/// Characters kept of an error's log line: all the scrubber read.
+pub const ERROR_CHARS: usize = REDACT_BYTES;
 /// Refused (tool, code) pairs kept per plugin. Past it, a new pair is
 /// only counted, apart, and never logged.
 pub const REFUSALS_KEPT: usize = 64;
@@ -100,7 +106,7 @@ pub enum Level {
 pub struct LogLine {
     pub at: SystemTime,
     pub level: Level,
-    /// At most [`LINE_CHARS`] characters.
+    /// At most [`LINE_CHARS`] characters, [`ERROR_CHARS`] for an error.
     pub text: String,
 }
 
@@ -183,7 +189,8 @@ impl FaultBook {
         self.totals
     }
 
-    /// Records `fault` at `now`.
+    /// Records `fault` at `now`. Its text must be redacted already
+    /// ([`Fault::redacted`]).
     pub fn record(&mut self, fault: &Fault, now: Instant) -> Verdict {
         if self.halted {
             self.late(fault);
@@ -192,11 +199,11 @@ impl FaultBook {
         match fault {
             Fault::Dead => Verdict::Ignored,
             Fault::CallError(text) | Fault::Handled(text) => {
-                self.write(Level::Warn, &soft_line(fault, text));
+                self.write_error(Level::Warn, &soft_line(fault, text));
                 Verdict::Logged
             }
             Fault::Error(text) => {
-                self.write(Level::Error, &error_line(text));
+                self.write_error(Level::Error, &error_line(text));
                 self.totals.0 += 1;
                 self.errors.push_back(now);
                 while (self.errors.front())
@@ -245,10 +252,10 @@ impl FaultBook {
     fn late(&mut self, fault: &Fault) {
         match fault {
             Fault::CallError(text) | Fault::Handled(text) => {
-                self.write(Level::Warn, &soft_line(fault, text));
+                self.write_error(Level::Warn, &soft_line(fault, text));
             }
             Fault::Error(text) => {
-                self.write(Level::Error, &error_line(text));
+                self.write_error(Level::Error, &error_line(text));
                 self.totals.0 += 1;
             }
             Fault::Timeout { budget, file } => {
@@ -259,11 +266,12 @@ impl FaultBook {
         }
     }
 
-    /// A load that failed with `error`: it always stops the plugin.
-    /// `now` is kept for symmetry with [`FaultBook::record`].
+    /// A load that failed with `error`, redacted already: it always
+    /// stops the plugin. `now` is kept for symmetry with
+    /// [`FaultBook::record`].
     pub fn load_failed(&mut self, error: &str, _now: Instant) -> Stopped {
         let line = error_line(error);
-        self.write(Level::Error, &format!("load {line}"));
+        self.write_error(Level::Error, &format!("load {line}"));
         let message = format!("{} failed to load", self.name);
         self.stop(message, cause_of(error))
     }
@@ -343,6 +351,15 @@ impl FaultBook {
     /// stamped with the wall clock. Control characters (a newline, an
     /// escape) become spaces.
     pub fn write(&mut self, level: Level, text: &str) {
+        self.push(level, text, LINE_CHARS);
+    }
+
+    /// [`FaultBook::write`] for an error's line: cut to [`ERROR_CHARS`].
+    fn write_error(&mut self, level: Level, text: &str) {
+        self.push(level, text, ERROR_CHARS);
+    }
+
+    fn push(&mut self, level: Level, text: &str, max: usize) {
         if self.log.len() >= LOG_LINES {
             self.log.pop_front();
         }
@@ -351,7 +368,7 @@ impl FaultBook {
             level,
             text: (text.chars())
                 .map(|c| if c.is_control() { ' ' } else { c })
-                .take(LINE_CHARS)
+                .take(max)
                 .collect(),
         });
         self.unread = (self.unread + 1).min(self.log.len());
@@ -435,8 +452,8 @@ pub fn cause_of(error: &str) -> String {
     text.chars().take(LINE_CHARS).collect()
 }
 
-/// The log line for an error: its text, redacted, with mlua's kind
-/// (`runtime error: `) dropped and its `file:line` first, as
+/// The log line for an error: its text (redacted by the caller), with
+/// mlua's kind (`runtime error: `) dropped and its `file:line` first, as
 /// [`cause_of`] puts it: `error: src/a.luau:12 git/no_repo: not a repo`.
 /// An empty error gives `error`.
 pub fn error_line(error: &str) -> String {
@@ -447,7 +464,6 @@ pub fn error_line(error: &str) -> String {
         Some((place, rest)) => format!("{place} {rest}"),
         None => text.to_string(),
     };
-    let text = redact(&text);
     if text.trim().is_empty() {
         return "error".into();
     }

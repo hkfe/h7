@@ -214,3 +214,22 @@ async fn print_and_warn_reach_the_plugin_log_redacted() {
     assert_eq!(warned.level, Level::Warn);
     assert!(!warned.text.contains("ghp_"), "{lines:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_error_is_redacted_in_the_log_and_the_stop_cause() {
+    use h7_services_api::pb::plugins::StoppedEvent;
+    use prost::Message;
+
+    let h = start_host(&["leaky"], RestartPolicy::plugin()).await;
+    let stopped = until("stopped", || {
+        h.store.last(&addr("leaky"), "plugins.stopped")
+    })
+    .await;
+    let cause = StoppedEvent::decode(stopped.as_slice()).unwrap().cause;
+    assert!(cause.contains("push failed with token=<"), "{cause}");
+    assert!(!cause.contains("ghp_"), "{cause}");
+    let lines = h.host.log("leaky").unwrap();
+    let load = lines.iter().find(|l| l.text.starts_with("load error:"));
+    assert!(load.is_some(), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.text.contains("ghp_")), "{lines:?}");
+}
