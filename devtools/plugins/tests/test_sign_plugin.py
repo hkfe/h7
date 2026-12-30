@@ -213,7 +213,7 @@ class Registry:
     def keys(self):
         return sp.read_keys(self.keys_path)
 
-    def publish(self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test") -> tuple[Path, dict]:
+    def publish(self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test", built=None) -> tuple[Path, dict]:
         self.runs += 1
         out = self.dir / f"out{self.runs}"
         report = sp.publish(
@@ -230,6 +230,7 @@ class Registry:
             released=self.released,
             stable_keys=self.stable_keys,
             out=out,
+            built=built,
         )
         return out, report
 
@@ -1270,6 +1271,82 @@ class MalformedTest(unittest.TestCase):
         self.assertIn("ui/service.toml", err.getvalue())
 
 
+COMMIT_A = "a" * 40
+COMMIT_B = "b" * 40
+
+
+class ProvenanceTest(unittest.TestCase):
+    def test_each_build_a_run_publishes_records_its_attestation_and_commit(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish(built=sp.provenance("101", COMMIT_A))
+        build = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual((build["attestation"], build["commit"]), ("101", COMMIT_A))
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # A later run keeps what the first one recorded.
+        add_packed(r.packed, "boards", "0.3.0")
+        out, report = r.publish(previous=out, built=sp.provenance("202", COMMIT_B))
+        self.assertEqual(report["published"], ["boards 0.3.0"])
+        plugins = index_of(out)["plugins"]
+        notes = plugins["notes"]["versions"]["1.0.0"]
+        boards = plugins["boards"]["versions"]["0.3.0"]
+        self.assertEqual((notes["attestation"], notes["commit"]), ("101", COMMIT_A))
+        self.assertEqual((boards["attestation"], boards["commit"]), ("202", COMMIT_B))
+
+    def test_a_held_build_gets_the_run_that_publishes_it(self):
+        r = Registry(self)
+        add_packed(r.packed, "hello", "1.0.0")
+        out, _ = r.publish(built=sp.provenance("101", COMMIT_A))
+        self.assertNotIn("hello", index_of(out)["plugins"])
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        out, _ = r.publish(previous=out, built=sp.provenance("202", COMMIT_B))
+        build = index_of(out)["plugins"]["hello"]["versions"]["1.0.0"]
+        self.assertEqual((build["attestation"], build["commit"]), ("202", COMMIT_B))
+
+    def test_without_an_attestation_a_build_records_none(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        build = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertNotIn("attestation", build)
+        self.assertNotIn("commit", build)
+
+    def test_provenance_needs_both_and_well_formed(self):
+        self.assertEqual(sp.provenance(None, None), {})
+        self.assertEqual(sp.provenance("", ""), {})
+        self.assertEqual(sp.provenance("7", COMMIT_A), {"attestation": "7", "commit": COMMIT_A})
+        for attestation, commit, message in (
+            ("7", None, "go together"),
+            (None, COMMIT_A, "go together"),
+            ("07", COMMIT_A, "not an attestation id"),
+            ("sha256:7", COMMIT_A, "not an attestation id"),
+            ("7", "abc1234", "not a full commit hash"),
+            ("7", "A" * 40, "not a full commit hash"),
+        ):
+            with self.assertRaisesRegex(sp.SignError, message):
+                sp.provenance(attestation, commit)
+
+    def test_the_cli_records_them_and_refuses_one_alone(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        base = [
+            "publish", "--packed", str(r.packed), "--plugins", str(r.plugins), "--registry", str(r.registry),
+            "--keys", str(r.keys_path), "--key-id", "ci-test", "--key-env", "SIGN_PLUGIN_TEST_SEED",
+            "--stable-version", "0.5.0", "--stable-apis", str(r.stable),
+        ]
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"SIGN_PLUGIN_TEST_SEED": CI_SEED.hex()}):
+            code = sp.main(base + ["--out", str(r.dir / "alone"), "--attestation", "101"],
+                           stdout=io.StringIO(), stderr=err)
+            self.assertEqual(code, 1)
+            self.assertIn("--attestation and --commit go together", err.getvalue())
+            code = sp.main(base + ["--out", str(r.dir / "cli"), "--attestation", "101", "--commit", COMMIT_A],
+                           stdout=io.StringIO(), stderr=io.StringIO())
+        self.assertEqual(code, 0)
+        build = index_of(r.dir / "cli")["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual((build["attestation"], build["commit"]), ("101", COMMIT_A))
+
+
 class WorkflowTest(unittest.TestCase):
     """The CI key never shares a job with third-party code or cargo."""
 
@@ -1286,7 +1363,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_key_and_the_build_are_in_separate_jobs(self):
         jobs = self.jobs()
-        self.assertEqual(sorted(jobs), ["key", "pack", "sign"])
+        self.assertEqual(sorted(jobs), ["attest", "key", "pack", "sign"])
         for name, job in jobs.items():
             with_key = "secrets.PLUGINS_CI_KEY" in job
             self.assertEqual(with_key, "environment: plugins-publish" in job, name)
@@ -1304,6 +1381,21 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("persist-credentials: false", pack)
         self.assertIn("permissions: {}", jobs["key"])
         self.assertNotIn("uses:", jobs["key"])
+
+    def test_only_the_attest_job_can_mint_an_attestation(self):
+        jobs = self.jobs()
+        for name, job in jobs.items():
+            self.assertEqual("id-token: write" in job, name == "attest", name)
+            self.assertEqual("attestations: write" in job, name == "attest", name)
+        attest = jobs["attest"]
+        self.assertNotRegex(attest, r"cargo|rust-toolchain|rust-cache|h7-server plugin|secrets\.|environment:")
+        self.assertNotIn("run: python", attest)
+        self.assertEqual(
+            set(re.findall(r"uses: ([\w-]+/[\w-]+)@", attest)),
+            {"actions/download-artifact", "actions/attest-build-provenance"},
+        )
+        self.assertIn("needs: [pack, attest]", jobs["sign"])
+        self.assertIn('--attestation "$ATTESTATION" --commit "$GITHUB_SHA"', jobs["sign"])
 
 
 class CliTest(unittest.TestCase):
