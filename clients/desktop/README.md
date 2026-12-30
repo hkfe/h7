@@ -280,6 +280,18 @@ of a subagent, the words after a thought and the sign of a call a rule asked
 about or refused (`src/ui/decor.tsx`). Another plugin's is not drawn: it could
 hide what a tool did.
 
+On H7 0.6 a plugin shows a tree of the 21 components of the SDK
+(`sdk/ts/src/client/ui.ts`), drawn by `src/ui/plugin_ui.tsx` within the limits
+of `src/view/plugin_ui.ts`: the plugin says what, the window how. Where it
+stands is `src/state/plugin_ui.ts` and `src/ui/plugin_places.tsx`: a screen in
+the thread's place, the sidebar at the right, the line under the box, a toast
+over the foot, or in the thread, under an entry or at its end. Each says whose
+it is, and none covers a card or takes the keys by itself. ctrl+l lists the
+screens, and the palettes and words plugins offer; a palette whose text could
+not be read is not taken (`src/view/accent.ts`). To see it all:
+`npm run dev:mock`, then `?sdk&plugins&thread=tools`, with `&open=every` for the
+components and `&palette` for a light window.
+
 ## What the page may ask
 
 The core does not trust the page. Each connection has a gate

@@ -24,6 +24,7 @@ export type WindowKey =
   | "previous-thread"
   | Place
   | "tasks"
+  | "panels"
   | "keys"
   | "settings"
   | Resize
@@ -36,7 +37,7 @@ export type WindowKey =
 export type Pressed = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing"> & Partial<Pick<KeyboardEvent, "code" | "repeat">>
 
 /** What ctrl or cmd with a letter asks for. */
-const LETTERS: Record<string, WindowKey> = { r: "chats", b: "threads", t: "tasks", ",": "settings" }
+const LETTERS: Record<string, WindowKey> = { r: "chats", b: "threads", t: "tasks", l: "panels", ",": "settings" }
 
 /** What a key alone scrolls to, unless a text box has the keys. */
 const ALONE: Record<string, Scroll> = { Home: "start", End: "end" }
@@ -256,6 +257,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+shift+tab", "ctrl+pgup"], what: "the previous thread" },
   { keys: ["alt+1-4"], what: "on the home screen, while nothing is written: a recent chat", mac: ["cmd+alt+1-4"], by: "home.tsx" },
   { keys: ["ctrl+t"], what: "this thread's tasks", cmd: true },
+  { keys: ["ctrl+l"], what: "the plugins' panels, palettes and words", cmd: true },
   { keys: ["ctrl+,"], what: "the settings of H7 and its plugins", cmd: true },
   { keys: ["pgup", "pgdn"], what: "scroll the chat by a page" },
   { keys: ["ctrl+up", "ctrl+down"], what: "scroll it by three lines", mac: [] /* The system takes both, for its own windows. */ },

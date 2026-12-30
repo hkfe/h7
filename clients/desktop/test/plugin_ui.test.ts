@@ -6,13 +6,16 @@ import { create } from "@bufbuild/protobuf"
 import { expect, test } from "bun:test"
 import { type MountView, OptionKind, type UiNodeView, UI_COMPONENTS, uiTree } from "@h7/client"
 import { OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
-import { UiComponent as C } from "@h7/client/pb/h7/svc/plugins_pb"
+import { UiComponent as C, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
-import { EVERY, node, nodesOf, type Tree } from "../dev/plugin_demo"
+import { EVERY, mount as mountOn, node, nodesOf, type Tree } from "../dev/plugin_demo"
 import { answers, bounded, characters, lineOf, MAX_ALL_ROWS, MAX_DEPTH, MAX_NODES, MAX_ROWS, pixels, plot, settingWords } from "../src/view/plugin_ui"
 import { drawn } from "./drawn"
+import { waitFor } from "./helpers"
+import { sdkApp } from "./sdk_fakes"
 
 const { UiTree, UiLine } = await import("../src/ui/plugin_ui")
+const { PluginSidebar } = await import("../src/ui/plugin_places")
 
 const tree = (t: Tree): UiNodeView => uiTree(nodesOf(t))!
 const mount = (root: UiNodeView | undefined): MountView => ({
@@ -143,4 +146,16 @@ test("on one line a tree is its first row, short, and has nothing to press", () 
   expect(line(node(C.TEXT, { text: "x".repeat(100) }))[0]).toHaveLength(48)
   expect(line(node(C.FORM))).toEqual([])
   expect(drawn(() => UiLine({ root: tree(node(C.BUTTON, { text: "Go", events: ["press"] })) }))).not.toContain("<button")
+})
+
+test("the sidebar has a box for each mount, by order, with whose it is and why one could not be drawn again", async () => {
+  const { gw, app, close } = await sdkApp("one")
+  mountOn(gw, "b", { slot: UiSlot.SIDEBAR, title: "Later", order: 5, tree: node(C.TEXT, { text: "two" }) })
+  mountOn(gw, "a", { slot: UiSlot.SIDEBAR, title: "Sooner", order: 1, tree: node(C.TEXT, { text: "one" }), problem: "TypeError: no" })
+  await waitFor(() => app.pluginUi.mounts().every((one) => one.title !== "") && app.pluginUi.mounts().length === 2, "both")
+  const said = drawn(() => PluginSidebar({ app }))
+  close()
+  expect(said.indexOf("Sooner")).toBeLessThan(said.indexOf("Later"))
+  expect(said).toContain("Could not draw again: TypeError: no")
+  expect(said).toContain("plugin demo")
 })

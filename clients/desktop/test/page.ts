@@ -49,6 +49,11 @@ export class Happened {
   stopPropagation() {
     this.stopped = true
   }
+  /** Also not to what else listens at the same place. */
+  halted = false
+  stopImmediatePropagation() {
+    this.stopped = this.halted = true
+  }
 }
 
 class Target {
@@ -61,7 +66,7 @@ class Target {
     if (at >= 0) this.listeners.splice(at, 1)
   }
   hear(event: Happened, capture: boolean) {
-    for (const l of [...this.listeners]) if (l.type === event.type && l.capture === capture) l.handler(event)
+    for (const l of [...this.listeners]) if (!event.halted && l.type === event.type && l.capture === capture) l.handler(event)
   }
 }
 

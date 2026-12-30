@@ -2,7 +2,8 @@
 // server writes it: for `?sdk&show=plugin` (./main.tsx) and the tests.
 
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
-import { UiComponent as C, UiMotion as M, UiNodeSchema } from "@h7/client/pb/h7/svc/plugins_pb"
+import { AccentKind, UiColorSchema, UiComponent as C, UiMotion as M, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
+import type { FakeGateway } from "@h7/client/testing"
 
 type Props = Omit<MessageInitShape<typeof UiNodeSchema>, "$typeName" | "path" | "depth" | "component">
 
@@ -65,3 +66,49 @@ export const EVERY: Tree = node(
     ),
   ),
 )
+
+export const DEMO = "h7://you/laptop/plugin/demo"
+
+export interface Mounted {
+  slot: UiSlot
+  tree?: Tree
+  title?: string
+  order?: number
+  show?: UiShow
+  target?: string
+  at?: number
+  problem?: string
+}
+
+/** Mounts `one` as `id` of `plugin`, as the server writes a Mount node; mounted before, it is drawn again. */
+export function mount(gw: FakeGateway, id: string, { tree, ...props }: Mounted, plugin = DEMO): string {
+  const address = `${plugin}/ui/${id}`
+  gw.set(address, "Mount", "nodes", tree ? nodesOf(tree) : [])
+  for (const [name, value] of Object.entries({ title: "", order: 0, show: UiShow.LISTED, target: "", at: 0, problem: "", ...props })) gw.set(address, "Mount", name, value)
+  return address
+}
+
+/** Offers a palette, or words. */
+export function accent(gw: FakeGateway, id: string, label: string, given: Record<string, string> | string[], plugin = DEMO): string {
+  const address = `${plugin}/accent/${id}`
+  const words = Array.isArray(given)
+  gw.set(address, "Accent", "kind", words ? AccentKind.WORDS : AccentKind.PALETTE)
+  gw.set(address, "Accent", "label", label)
+  if (words) gw.set(address, "Accent", "words", given)
+  else gw.set(address, "Accent", "colors", Object.entries(given).map(([tone, color]) => toBinary(UiColorSchema, create(UiColorSchema, { tone, color }))))
+  return address
+}
+
+/** A plugin that shows something in every slot, around and in `thread`. */
+export function fillPlugins(gw: FakeGateway, thread: string | undefined) {
+  mount(gw, "every", { slot: UiSlot.SCREEN, title: "All components", tree: EVERY })
+  mount(gw, "side", { slot: UiSlot.SIDEBAR, title: "Services", tree: node(C.STACK, {}, node(C.LIST, { items: [item("api", "api", "up 12 days", "ok"), item("web", "web", "3 errors", "warn")], selected: "web", events: ["select"] }), node(C.PROGRESS, { label: "Rollout", value: 0.62 })) })
+  mount(gw, "line", { slot: UiSlot.STATUS, title: "Branch", tree: node(C.ROW, {}, node(C.TEXT, { text: "main +2" }), node(C.BADGE, { text: "1 slow", tone: "warn" })) })
+  mount(gw, "toast", { slot: UiSlot.TOAST, title: "Deploy", tree: node(C.STACK, {}, node(C.TEXT, { text: "api went out" }), node(C.BUTTON, { text: "Open the log", events: ["press"] })) })
+  if (thread) {
+    mount(gw, "under", { slot: UiSlot.DECORATION, target: thread, at: 1, tree: node(C.TEXT, { text: "asked again since yesterday", tone: "dim" }) })
+    mount(gw, "card", { slot: UiSlot.CARD, title: "Checks", target: thread, tree: node(C.ROW, {}, node(C.BADGE, { text: "passed", tone: "ok" }), node(C.TEXT, { text: "12 of 12" }), node(C.BUTTON, { text: "Run again", events: ["press"] })) })
+  }
+  accent(gw, "paper", "Paper", { normal: "#2a2622", dim: "#8a827a", accent: "#c8561a", ok: "#3f7d2a", warn: "#9a6a00", error: "#b8392a", bg: "#f4f2ee", border: "#bdb5ad" })
+  accent(gw, "words", "Kitchen", ["Simmering", "Folding", "Proving"])
+}

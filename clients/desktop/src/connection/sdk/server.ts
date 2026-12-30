@@ -27,9 +27,11 @@ import { saidBefore } from "./forked"
 import type { Host } from "./host"
 import { LiveAgents } from "./live_agents"
 import { type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
+import { PluginNodes } from "./plugin_ui"
 import { Prompts } from "./prompts"
 import { SendQueue } from "./queue"
 import { Sends } from "./sends"
+import { entrySeqs } from "../../view/transcript"
 import { READ_ONLY } from "../read_only"
 import { isThreadCommand, runThreadCommand } from "./thread_commands"
 import type { CatalogPick, Decoders, Ports } from "./types"
@@ -105,6 +107,8 @@ export class SdkServer implements ServerLink {
   private readonly catalogTree: TreeSub
   /** The server's lists (models, options, commands, settings) and the threads' selections. */
   readonly catalog: PageCatalog
+  /** The plugins' UI (spec 9.6). */
+  readonly pluginUi: PluginNodes
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
@@ -167,6 +171,8 @@ export class SdkServer implements ServerLink {
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
     this.catalog = new PageCatalog(this.catalogTree.replica, this.catalogTree.warnings)
+    this.pluginUi = new PluginNodes(this.trees[TREE_PATTERNS.indexOf("plugin/**")]!, this.catalogTree.replica, () => this.catalog.settings())
+    this.stops.push(() => this.pluginUi.close())
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
@@ -611,9 +617,10 @@ export class SdkServer implements ServerLink {
         }
         const record = toRecord(thread, e)
         this.facts.logged(record)
-        const events = this.decoders.decode(record)
+        const events = this.decoders.decode(record).map((event) => (entry.answered ? this.sends.stamp(thread, event) : event))
+        for (const event of events) entrySeqs.set(event, entry.seq)
         this.live.heard(thread, e)
-        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.sends.stamp(thread, event) })
+        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
         else {
           if (events[0]?.kind === "user") users.push({ index: transcript.length, at: Number(e.timeMs) })
           transcript.push(...events)

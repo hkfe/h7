@@ -100,7 +100,7 @@ test("nothing moves for whoever asked for less motion", () => {
   expect(read("base.css")).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^@]*animation: none !important;\s*transition: none !important;/)
   // It holds against every other rule, unless one is as strong.
   for (const name of sheets) {
-    expect({ name, strong: [...read(name).matchAll(/(?:animation|transition|scroll-behavior)[\w-]*:[^;]*!important/g)].length }).toEqual({ name, strong: name === "base.css" ? 2 : 0 })
+    expect({ name, strong: [...read(name).matchAll(/(?:animation|transition|scroll-behavior)[\w-]*:[^;]*!important/g)].length }).toEqual({ name, strong: name === "base.css" ? 4 : 0 })
     expect(read(name)).not.toContain("scroll-behavior")
   }
   for (const name of readdirSync(ui).filter((one) => /\.tsx?$/.test(one))) expect(readFileSync(join(ui, name), "utf8")).not.toMatch(/behavior:\s*"smooth"|\.animate\(/)

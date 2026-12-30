@@ -13,10 +13,11 @@ import { SdkServer } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/protocol"
 import type { MockServer } from "../test/mock"
+import { fillPlugins } from "./plugin_demo"
 import { decoders, fakeClient, fakePorts, say, sdkGateway } from "../test/sdk_fakes"
 
-/** The FakeGateway with the threads of `mock`, the link to it, and each thread's address by its id in the scenes. */
-export async function sdkLink(mock: MockServer): Promise<{ gw: FakeGateway; link: ServerLink; ids: Map<string, string> }> {
+/** The FakeGateway with the threads of `mock`, the link to it, and each thread's address by its id in the scenes; with `plugins`, one that shows something everywhere. */
+export async function sdkLink(mock: MockServer, plugins?: { thread: string | null }): Promise<{ gw: FakeGateway; link: ServerLink; ids: Map<string, string> }> {
   const records = mock.ids().map((id) => mock.record(id))
   const { gw, threads } = await sdkGateway(
     records.map((r) => ({ title: r.name ?? r.title, status: r.waiting ? "waiting" : r.busy ? "running" : "idle", updated_ms: r.since_ms ?? 0 })),
@@ -31,5 +32,6 @@ export async function sdkLink(mock: MockServer): Promise<{ gw: FakeGateway; link
   }
   ports.rename = async (thread, title) => gw.set(thread, "Thread", "title", title, thread)
   ports.pin = async (thread, pinned) => gw.set(thread, "Thread", "pinned", pinned, thread)
+  if (plugins) fillPlugins(gw, ids.get(plugins.thread ?? ""))
   return { gw, link: new SdkServer(await fakeClient(gw), ports, decoders), ids }
 }
