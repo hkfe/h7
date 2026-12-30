@@ -384,6 +384,9 @@ impl Server {
             self.started += 1;
             tracing::info!(system = s.name(), "started");
         }
+        for s in &self.systems {
+            s.gateway_ready(&gateway);
+        }
 
         // Only paired clients link; node and agent peers are refused in 0.6.0 (decision 6).
         let adm = admission.clone();
