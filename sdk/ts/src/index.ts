@@ -160,3 +160,24 @@ export {
   type View,
   ViewKind,
 } from "./gen/pb/h7/svc/intents_pb.js"
+// Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
+export {
+  DEBUG_TOOLS,
+  ensureKey,
+  type KeyStore,
+  lacksNamed,
+  LOCAL_ISOLATION,
+  LOCAL_TOOLS,
+  MemoryKeyStore,
+  NOT_PAIRED,
+  type PairFn,
+  type Pairing,
+  type PairingLookup,
+  type PairingOptions,
+  type PairingResult,
+  type PairingStep,
+  type PairReason,
+  pairReason,
+  preparePairing,
+  refusedUnpaired,
+} from "./model/pairing.js"
