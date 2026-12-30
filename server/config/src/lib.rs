@@ -13,7 +13,7 @@ mod partial;
 pub mod rate;
 mod source;
 
-pub use error::{CONFIG_INVALID, ConfigError};
+pub use error::ConfigError;
 pub use host::Host;
 pub use isolation::{Effective, Enforce, Isolation, Level};
 pub use limits::{HotMemory, Limits};

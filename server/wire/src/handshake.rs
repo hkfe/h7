@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use h7_errors::codes;
 use h7_identity::{Keypair, PublicKey};
 use h7_kernel::{Address, Envelope, Kind, PROTOWIRE_VERSION};
 use prost::Message;
@@ -391,7 +392,7 @@ async fn refuse(conn: &mut Conn, from: &Address, err: &WireError) {
         _ => String::new(),
     };
     let refusal = pb::Refusal {
-        code: err.code().to_owned(),
+        code: err.code().as_str().to_owned(),
         detail,
         refuser_lacks,
         message,
@@ -441,7 +442,7 @@ fn from_refusal(r: pb::Refusal, local: &LocalHello, peer_kind: PeerKind) -> Wire
         ..r
     };
     match r.code.as_str() {
-        "h7/wire_feature_missing" => WireError::MissingFeature {
+        c if codes::WIRE_FEATURE_MISSING == c => WireError::MissingFeature {
             feature: r.detail,
             missing_on: if r.refuser_lacks {
                 Side::Remote
@@ -449,9 +450,9 @@ fn from_refusal(r: pb::Refusal, local: &LocalHello, peer_kind: PeerKind) -> Wire
                 Side::Local
             },
         },
-        "h7/wire_not_admitted" => WireError::NotAdmitted { node: r.detail },
-        "h7/wire_bad_proof" => WireError::BadProof,
-        "h7/wire_version" => {
+        c if codes::WIRE_NOT_ADMITTED == c => WireError::NotAdmitted { node: r.detail },
+        c if codes::WIRE_BAD_PROOF == c => WireError::BadProof,
+        c if codes::WIRE_VERSION == c => {
             // A detail without ranges stays a plain refusal: never made-up
             // versions in the message.
             let Some((theirs, ours)) = parse_version_detail(&r.detail) else {

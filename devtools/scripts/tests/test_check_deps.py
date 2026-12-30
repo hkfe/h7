@@ -168,7 +168,7 @@ class RustTest(Base):
             'h7-errors = { path = "../errors" }\n',
             "\n[dev-dependencies]\nh7-config.workspace = true\n",
         )
-        crates["server/kernel"] = crate("h7-kernel")
+        crates["server/kernel"] = crate("h7-kernel", 'h7-errors = { path = "../errors" }\n')
         crates["devtools/test-support"] = crate("h7-test-support")
         return crates
 
@@ -210,13 +210,13 @@ class RustTest(Base):
         cases = {
             "normal": ("server/config", crate("h7-config", 'h7-kernel = { path = "../kernel" }\n')),
             "dev": ("server/errors", crate("h7-errors", "", '\n[dev-dependencies]\nh7-config = { path = "../config" }\n')),
-            "build": ("server/kernel", crate("h7-kernel", "", '\n[build-dependencies]\nh7-errors = { path = "../errors" }\n')),
+            "build": ("server/kernel", crate("h7-kernel", "", '\n[build-dependencies]\nh7-config = { path = "../config" }\n')),
             "target": (
                 "server/trace",
                 crate("h7-trace", "", "\n[target.'cfg(unix)'.dependencies]\nh7-kernel = { path = \"../kernel\" }\n"),
             ),
             "rename": ("server/config", crate("h7-config", 'k = { package = "h7-kernel", path = "../kernel" }\n')),
-            "workspace": ("server/kernel", crate("h7-kernel", "h7-errors.workspace = true\n")),
+            "workspace": ("server/kernel", crate("h7-kernel", "h7-config.workspace = true\n")),
             "workspace rename": (
                 "server/config",
                 crate("h7-config", 'kernel = { workspace = true, package = "h7-kernel" }\n'),

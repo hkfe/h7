@@ -1,6 +1,8 @@
 //! Coded refusals. Messages carry no code; `code()` does. Task 13 joins
 //! them to `h7_errors::Coded`, Plan 11 registers the codes.
 
+use h7_errors::codes;
+
 /// Why the Warden refused an envelope. Peer-supplied text (node, owner,
 /// level, workspace, path, tool) renders with `{:?}` so control characters
 /// and ANSI escapes reach logs and the TUI escaped, never raw.
@@ -52,48 +54,48 @@ pub enum Refusal {
 
 impl Refusal {
     pub const CODES: [&'static str; 19] = [
-        "h7/grant_missing",
-        "h7/grant_invalid",
-        "h7/grant_untrusted",
-        "h7/grant_expired",
-        "h7/grant_unknown_ref",
-        "h7/grant_sender_mismatch",
-        "h7/grant_owner_mismatch",
-        "h7/isolation_unavailable",
-        "h7/tool_not_granted",
-        "h7/tool_paths_unknown",
-        "h7/no_workspace",
-        "h7/workspace_unknown",
-        "h7/path_outside_workspace",
-        "h7/read_only",
-        "h7/budget_tokens",
-        "h7/budget_wall",
-        "h7/budget_concurrency",
-        "h7/unknown_cause",
-        "h7/link_control",
+        codes::GRANT_MISSING.as_str(),
+        codes::GRANT_INVALID.as_str(),
+        codes::GRANT_UNTRUSTED.as_str(),
+        codes::GRANT_EXPIRED.as_str(),
+        codes::GRANT_UNKNOWN_REF.as_str(),
+        codes::GRANT_SENDER_MISMATCH.as_str(),
+        codes::GRANT_OWNER_MISMATCH.as_str(),
+        codes::ISOLATION_UNAVAILABLE.as_str(),
+        codes::TOOL_NOT_GRANTED.as_str(),
+        codes::TOOL_PATHS_UNKNOWN.as_str(),
+        codes::NO_WORKSPACE.as_str(),
+        codes::WORKSPACE_UNKNOWN.as_str(),
+        codes::PATH_OUTSIDE_WORKSPACE.as_str(),
+        codes::READ_ONLY.as_str(),
+        codes::BUDGET_TOKENS.as_str(),
+        codes::BUDGET_WALL.as_str(),
+        codes::BUDGET_CONCURRENCY.as_str(),
+        codes::UNKNOWN_CAUSE.as_str(),
+        codes::LINK_CONTROL.as_str(),
     ];
 
     pub fn code(&self) -> &'static str {
         match self {
-            Refusal::GrantMissing => "h7/grant_missing",
-            Refusal::GrantInvalid(_) => "h7/grant_invalid",
-            Refusal::GrantUntrusted => "h7/grant_untrusted",
-            Refusal::GrantExpired => "h7/grant_expired",
-            Refusal::GrantUnknownRef => "h7/grant_unknown_ref",
-            Refusal::GrantSenderMismatch(_) => "h7/grant_sender_mismatch",
-            Refusal::GrantOwnerMismatch(_) => "h7/grant_owner_mismatch",
-            Refusal::IsolationUnavailable(_) => "h7/isolation_unavailable",
-            Refusal::ToolNotGranted(_) => "h7/tool_not_granted",
-            Refusal::ToolPathsUnknown(_) => "h7/tool_paths_unknown",
-            Refusal::NoWorkspace => "h7/no_workspace",
-            Refusal::WorkspaceUnknown(_) => "h7/workspace_unknown",
-            Refusal::PathOutsideWorkspace(_) => "h7/path_outside_workspace",
-            Refusal::ReadOnly(_) => "h7/read_only",
-            Refusal::TokenBudget => "h7/budget_tokens",
-            Refusal::WallBudget => "h7/budget_wall",
-            Refusal::Concurrency(_) => "h7/budget_concurrency",
-            Refusal::UnknownCause => "h7/unknown_cause",
-            Refusal::LinkControl => "h7/link_control",
+            Refusal::GrantMissing => codes::GRANT_MISSING.as_str(),
+            Refusal::GrantInvalid(_) => codes::GRANT_INVALID.as_str(),
+            Refusal::GrantUntrusted => codes::GRANT_UNTRUSTED.as_str(),
+            Refusal::GrantExpired => codes::GRANT_EXPIRED.as_str(),
+            Refusal::GrantUnknownRef => codes::GRANT_UNKNOWN_REF.as_str(),
+            Refusal::GrantSenderMismatch(_) => codes::GRANT_SENDER_MISMATCH.as_str(),
+            Refusal::GrantOwnerMismatch(_) => codes::GRANT_OWNER_MISMATCH.as_str(),
+            Refusal::IsolationUnavailable(_) => codes::ISOLATION_UNAVAILABLE.as_str(),
+            Refusal::ToolNotGranted(_) => codes::TOOL_NOT_GRANTED.as_str(),
+            Refusal::ToolPathsUnknown(_) => codes::TOOL_PATHS_UNKNOWN.as_str(),
+            Refusal::NoWorkspace => codes::NO_WORKSPACE.as_str(),
+            Refusal::WorkspaceUnknown(_) => codes::WORKSPACE_UNKNOWN.as_str(),
+            Refusal::PathOutsideWorkspace(_) => codes::PATH_OUTSIDE_WORKSPACE.as_str(),
+            Refusal::ReadOnly(_) => codes::READ_ONLY.as_str(),
+            Refusal::TokenBudget => codes::BUDGET_TOKENS.as_str(),
+            Refusal::WallBudget => codes::BUDGET_WALL.as_str(),
+            Refusal::Concurrency(_) => codes::BUDGET_CONCURRENCY.as_str(),
+            Refusal::UnknownCause => codes::UNKNOWN_CAUSE.as_str(),
+            Refusal::LinkControl => codes::LINK_CONTROL.as_str(),
         }
     }
 

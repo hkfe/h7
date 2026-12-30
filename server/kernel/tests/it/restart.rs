@@ -9,9 +9,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
+use h7_errors::codes;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::mailbox::MAX_RETRY;
-use h7_kernel::notice::codes;
 use h7_kernel::{KernelError, Presence};
 use tokio::sync::oneshot;
 

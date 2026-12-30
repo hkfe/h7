@@ -97,7 +97,11 @@ fn coded(e: &WireError) -> String {
         .map(|c| c.to_string())
         .unwrap_or_default();
     assert!(code.starts_with("h7/wire_"), "uncoded error: {e:?}");
-    assert_eq!(code, e.code(), "miette code differs from WireError::code");
+    assert_eq!(
+        code,
+        e.code().as_str(),
+        "miette code differs from WireError::code"
+    );
     code
 }
 

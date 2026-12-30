@@ -254,7 +254,7 @@ pub fn codec_raw(data: &[u8]) {
 }
 
 fn assert_decode_error(e: &WireError) {
-    let code = e.code();
+    let code = e.code().as_str();
     assert!(DECODE_CODES.contains(&code), "decode error code {code}");
     match e {
         WireError::Decode(_) => assert_eq!(code, "h7/wire_bad_frame"),
@@ -474,9 +474,9 @@ pub fn dump_model(input: &[u8], max: usize) -> (String, Option<&'static str>) {
                     text.push_str(&env.to_canonical_json());
                     text.push('\n');
                 }
-                Err(e) => return (text, Some(e.code())),
+                Err(e) => return (text, Some(e.code().as_str())),
             },
-            Err(e) => return (text, Some(e.code())),
+            Err(e) => return (text, Some(e.code().as_str())),
         }
     }
 }
@@ -497,7 +497,7 @@ fn dump_checked(input: &[u8], max: usize) -> (String, Option<&'static str>) {
             assert_eq!(n, lines as u64, "dump count is not its line count");
         }
         Err(e) => {
-            assert_eq!(Some(e.code()), want_err, "dump error {e:?}");
+            assert_eq!(Some(e.code().as_str()), want_err, "dump error {e:?}");
             assert!(
                 [
                     "h7/wire_bad_frame",
@@ -505,7 +505,7 @@ fn dump_checked(input: &[u8], max: usize) -> (String, Option<&'static str>) {
                     "h7/wire_frame_too_large",
                     "h7/wire_io"
                 ]
-                .contains(&e.code())
+                .contains(&e.code().as_str())
             );
         }
     }
@@ -684,7 +684,7 @@ fn undump_checked<R: BufRead>(input: R, raw: &[u8]) -> (Vec<u8>, Option<&'static
             assert_eq!(want_err, None, "undump accepted a bad line");
             assert_eq!(n, want_n);
         }
-        Err(e) => assert_eq!(Some(e.code()), want_err, "undump error {e:?}"),
+        Err(e) => assert_eq!(Some(e.code().as_str()), want_err, "undump error {e:?}"),
     }
     (out, want_err)
 }

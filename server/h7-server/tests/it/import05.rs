@@ -7,19 +7,27 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use h7_gateway::kinds::{TreeKinds, node_types};
 use h7_identity::{Level, Limits, Tools};
 use h7_kernel::{Address, genesis_hash};
 use h7_server::import05::{
     self, Report, Target, codes, marker, pending, run_pending, settings, thread::TEXT_MAX,
 };
+use h7_server::open_chat::StoredChats;
+use h7_services_api::pb::history::HistoryChat;
 use h7_services_api::pb::thread as t;
+use h7_statetree::derive::Derivers;
+use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_store::StoreConfig;
 use h7_store::catchup::CatchUp;
 use h7_store::frame::StoredEntry;
 use h7_store::store::Store;
+use h7_svc_history::{ChatOpener, OpenChat};
 use h7_threads::approval::kept::{RULES_FILE, RulesFile};
 use h7_threads::approval::rules::Rule;
+use h7_threads::derive::ThreadDeriver;
 use h7_threads::facts::SchemaFacts;
 use h7_threads::state::ThreadState;
 use prost::Message;
@@ -396,6 +404,129 @@ async fn queued_messages_become_a_notice_and_are_never_sent() {
         .filter(|e| e.entry.kind == "thread.user_message")
         .count();
     assert_eq!(users, 1);
+}
+
+/// The chat `id` as the history service hands it to the opener.
+fn stored(old: &Old, id: &str) -> OpenChat {
+    OpenChat {
+        chat: HistoryChat {
+            id: id.into(),
+            backend: "claude".into(),
+            title: "List the files".into(),
+            cwd: Some(old.cwd.display().to_string()),
+            modified_ms: 0,
+            here: false,
+        },
+        cwd: old.cwd.clone(),
+        node: node(),
+        limits: limits(),
+    }
+}
+
+/// `history.list` also gives the chats H7's own threads go on with. Opening
+/// one gives that thread: a second would write to the CLI's same file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_a_thread_goes_on_with_already_opens_as_that_thread() {
+    let old = old_home();
+    let store = Arc::new(open_store(&old.home));
+    assert_eq!(run(&old, &store).await.failed, vec![]);
+    let driver = thread("v05-s3-1");
+    let mut derivers = Derivers::new();
+    derivers.add(Arc::new(TreeKinds));
+    derivers.add(Arc::new(ThreadDeriver::new(Arc::new(SchemaFacts))));
+    let tree = Replicator::new(
+        node_types().unwrap(),
+        derivers,
+        Arc::new(store.logs().clone()),
+        ReplicatorConfig::default(),
+    );
+    // Logged, and not in the tree yet: nothing pumps it here.
+    tree.appended(&driver);
+    let opener = StoredChats::new(
+        store.clone(),
+        old.claude.clone(),
+        Arc::new(|log| panic!("wrote {log}")),
+        Arc::new(OnceLock::from(tree)),
+    );
+    let opened = opener.open(stored(&old, "chat-claude")).await.unwrap();
+    assert_eq!(opened, driver);
+    let second = thread("cli-claude-chat-claude").to_string();
+    assert!(store.index().thread(&second).unwrap().is_none());
+}
+
+/// Another agent's chat is refused, not looked for in this CLI's folder,
+/// where one with the same id may be.
+#[tokio::test]
+async fn a_chat_of_another_backend_is_not_opened() {
+    let old = old_home();
+    let store = Arc::new(open_store(&old.home));
+    let opener = StoredChats::new(
+        store.clone(),
+        old.claude.clone(),
+        Arc::new(|log| panic!("wrote {log}")),
+        Arc::default(),
+    );
+    let mut other = stored(&old, "chat-claude");
+    other.chat.backend = "codex".into();
+    let refused = opener.open(other).await.unwrap_err();
+    assert_eq!(refused.why, "only claude chats can be opened");
+}
+
+/// `history.open`: the chat the CLI stored becomes a thread that goes on
+/// with it, one however often it is opened, listed at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_only_the_cli_has_opens_as_one_thread_that_resumes_it() {
+    let old = old_home();
+    let before = tree(&old.claude);
+    let store = Arc::new(open_store(&old.home));
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hook = told.clone();
+    let opener = StoredChats::new(
+        store.clone(),
+        old.claude.clone(),
+        Arc::new(move |log| hook.lock().unwrap().push(log.clone())),
+        Arc::default(),
+    );
+    let chat = |id: &str| stored(&old, id);
+
+    // Two windows at once.
+    let (one, two) = tokio::join!(
+        opener.open(chat("chat-claude")),
+        opener.open(chat("chat-claude"))
+    );
+    let me = one.unwrap();
+    assert_eq!(two.unwrap(), me);
+    assert_eq!(me, thread("cli-claude-chat-claude"));
+    assert!(store.index().thread(&me.to_string()).unwrap().is_some());
+
+    let entries = log(&store, &me).await;
+    assert_eq!(
+        kinds(&entries),
+        [
+            "thread.created",
+            "thread.user_message",
+            "thread.tool_call",
+            "thread.tool_result",
+            "thread.text",
+            "thread.session_started",
+        ]
+    );
+    let state = fold(&me, &entries);
+    assert_eq!(state.session_id.as_deref(), Some("chat-claude"));
+    assert_eq!(state.title, "List the files");
+    assert!(!state.turn_open);
+
+    assert_eq!(opener.open(chat("chat-claude")).await.unwrap(), me);
+    assert_eq!(log(&store, &me).await.len(), entries.len());
+
+    let missing = opener.open(chat("no-such-chat")).await.unwrap_err();
+    assert!(missing.why.contains("no-such-chat"), "{missing}");
+    let none = store
+        .index()
+        .thread(&thread("cli-claude-no-such-chat").to_string());
+    assert!(none.unwrap().is_none());
+    assert_eq!(*told.lock().unwrap(), [me], "the state tree is told once");
+    assert_eq!(tree(&old.claude), before, "the CLI's files changed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

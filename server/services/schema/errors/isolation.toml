@@ -1,0 +1,42 @@
+#:schema ../schema.json
+[area]
+name = "isolation"
+prefix = "isolation_"
+doc = "Isolation levels: what a thread may be asked to run at."
+owner = "server/config"
+
+[errors.isolation_looser]
+title = "A child asked for looser isolation than its parent"
+next = "start the child at its parent's level or stricter"
+doc = "A child thread is never looser than its parent's grant (spec 8)."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.isolation_above_max]
+title = "Isolation stricter than isolation.max"
+next = "ask for a looser level, or raise isolation.max in config.toml"
+doc = "isolation.max is the strictest level this node allows."
+class = "config"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.isolation_unavailable]
+title = "This isolation level is not built yet"
+next = "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)"
+doc = "0.6.0 enforces I0 and I1. I3 and I4 are refused with this code rather than run weaker. I2 is not refused: it runs as I1 until worktrees ship, and says so with h7/isolation_fell_back."
+class = "setup"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.isolation_fell_back]
+title = "I2 runs as I1 until worktrees ship"
+next = "nothing to do to go on; ask for I1, or set isolation.swarm_workers = \"I1\", to stop this notice"
+doc = "A notice, not a refusal. A thread that asks for I2 (its own worktree), as swarm workers do by default (isolation.swarm_workers = \"I2\"), runs as I1 in 0.6.0: its granted tools inside the workspace folder it shares with other threads, with no worktree of its own. It is told once in its conversation (and its parent's, for a child), as a node notice, and in server.log; every Warden audit entry for its grant shows \"I2 as I1\"."
+class = "info"
+severity = "warn"
+fixer = "none"
+retry = "no"

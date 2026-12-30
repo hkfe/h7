@@ -1,0 +1,40 @@
+#:schema ../schema.json
+[area]
+name = "codec"
+prefix = "codec_"
+doc = "Canonical JSON of the service messages."
+owner = "server/services/api"
+
+[errors.codec_descriptors]
+title = "The descriptor set does not decode"
+next = "regenerate services.rs; DESCRIPTORS comes from h7-services-gen"
+doc = "The encoded FileDescriptorSet the canonical JSON reads is not valid. It is a bug in H7."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::services::descriptors"]
+
+[errors.codec_unknown_message]
+title = "No schema message has that name"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "use a full name such as h7.svc.files.ReadRequest; registry::METHODS lists them"
+doc = "Canonical JSON was asked for a message the schema does not have."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+replaces = ["h7::services::unknown_message"]
+
+[errors.codec_bad_payload]
+title = "The payload does not decode as its message"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "check that the payload is the message its envelope names"
+doc = "The bytes are not an encoding of the message their envelope names."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+replaces = ["h7::services::bad_payload"]

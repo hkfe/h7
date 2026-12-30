@@ -45,13 +45,23 @@ log = true
 fields = { plugin = { n = 1, type = "string" }, rev = { n = 2, type = "string" } }
 
 [errors.config_stale]
+title = "The settings changed since they were read"
 doc = "The settings changed since they were read."
 message = "the settings of {plugin} changed since you read them"
 next = "read them again, then save"
 fields = { plugin = { n = 1, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "yes"
 
 [errors.config_bad_settings]
+title = "The settings are not valid"
 doc = "The settings are not a TOML table, or the plugin name is not valid."
 message = "those settings are not valid: {why}"
 next = "send a TOML table for a plugin name of a-z, 0-9 and -"
 fields = { why = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"

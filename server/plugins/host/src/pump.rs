@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use h7_errors::codes;
 use h7_kernel::error::SendError;
 use h7_kernel::{Address, Body, Ctx, Envelope, Grant, Kind, Letter, MsgId};
 use h7_plugins_runtime::error::{BAD_ARGUMENT, UNAVAILABLE};
@@ -41,7 +42,7 @@ use crate::workspaces::{
 
 /// A call a plugin made without a consent it needs: asked the first time
 /// for a default plugin, else refused (`first_use`).
-pub const CONSENT_NEEDED: &str = "h7/consent_needed";
+pub const CONSENT_NEEDED: &str = codes::CONSENT_NEEDED.as_str();
 
 /// What each letter the plugin sent waits for, by the letter's id.
 pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;

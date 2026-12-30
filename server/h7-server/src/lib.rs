@@ -12,9 +12,11 @@ pub mod bug;
 pub mod clients;
 pub mod defaults;
 pub mod error;
+pub mod explain;
 pub mod import05;
 pub mod node;
 pub mod offers;
+pub mod open_chat;
 pub mod pair;
 pub mod plugin_cmd;
 pub mod plugin_settings;
@@ -54,7 +56,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             public,
         } => serve::serve(home, listen, public),
         Command::Help => {
-            println!("{}\n{}", args::USAGE, plugin_cmd::USAGE);
+            println!("{}\n{}\n{}", args::USAGE, explain::USAGE, plugin_cmd::USAGE);
             Ok(())
         }
         Command::Version => {
@@ -111,6 +113,18 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
         Command::Plugin(cmd) => plugin_cmd::run(cmd),
         Command::Bug(opts) => bug::run(opts),
+        Command::Explain(cmd) => explain::run(cmd),
+    }
+}
+
+/// The exit status for a failed command. `explain` of a code nobody knows
+/// exits 2, as an input error does (error codes spec 12); every other
+/// failure still exits 1.
+pub fn exit_status(e: &h7_errors::H7Error) -> u8 {
+    if e.code() == h7_errors::codes::PROBLEMS_UNKNOWN_CODE {
+        2
+    } else {
+        1
     }
 }
 

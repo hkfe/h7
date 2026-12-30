@@ -62,7 +62,7 @@ pub fn root_limits(
 }
 
 /// When a root grant minted at `now_secs` expires: `GRANT_DAYS` later.
-pub(crate) fn root_expiry(now_secs: u64) -> u64 {
+pub fn root_expiry(now_secs: u64) -> u64 {
     now_secs.saturating_add(GRANT_DAYS * DAY_SECS)
 }
 

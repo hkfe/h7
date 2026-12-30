@@ -921,6 +921,8 @@ jobs:
         run: python devtools/scripts/registry.py check --verify-history
       - name: registry.toml and plugins/marketplace.json
         run: python devtools/registry/build_index.py check
+      - name: plugins/revoked.toml
+        run: python devtools/registry/revoke.py check plugins/revoked.toml
 
   # The publish gates for each changed plugins/<name>/ (plugins.yml): a
   # pull request that touches only plugins/ runs these and `index`.

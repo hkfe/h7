@@ -33,6 +33,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
 
+use h7_errors::codes;
+
 /// Why a path was refused. Paths come from agents, so they render with
 /// `{:?}`: control characters and ANSI escapes reach logs escaped.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -49,9 +51,9 @@ impl JailError {
     /// The stable `h7/` code for this refusal.
     pub fn code(&self) -> &'static str {
         match self {
-            JailError::Root(_) => "h7/jail_root",
-            JailError::Outside(_) => "h7/path_outside_workspace",
-            JailError::BadPath(_) => "h7/bad_path",
+            JailError::Root(_) => codes::JAIL_ROOT.as_str(),
+            JailError::Outside(_) => codes::PATH_OUTSIDE_WORKSPACE.as_str(),
+            JailError::BadPath(_) => codes::BAD_PATH.as_str(),
         }
     }
 
