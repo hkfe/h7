@@ -5,8 +5,8 @@
 
 import { expect, test } from "bun:test"
 
-import { ServerError } from "../src/connection/client"
-import type { ErrorCode, Event, SessionInfo } from "../src/protocol"
+import { type ErrorCode, ServerError } from "../src/connection/errors"
+import type { Event, SessionInfo } from "../src/model"
 import { App } from "../src/state/app"
 import { GUARD_MS, refusal } from "../src/state/asks"
 import type { Approval, Asking } from "../src/state/cards"
@@ -215,7 +215,7 @@ test("a yes to an input that was cut waits for allow to be typed", async () => {
   expect(await w.sent()).toEqual([{ ...YES, decision: "always" }])
 })
 
-test("a question is answered with its text and the label chosen, or dismissed", async () => {
+test("a question is answered with its text and the label chosen, and cannot be dismissed", async () => {
   const w = await window(question("q1"), question("q2", { agent_id: "a1" }))
   const [one, two] = [w.asking(0), w.asking(1)]
   let rang = 0
@@ -231,8 +231,8 @@ test("a question is answered with its text and the label chosen, or dismissed", 
   w.asks.step(two, () => "cancel")
   expect(await w.sent()).toEqual([
     { type: "session.answer", session_id: "s1", request_id: "q1", answers: { "Which colour?": "Blue" } },
-    { ...YES, request_id: "q2", decision: "deny", reason: "The user dismissed the questions." },
   ])
+  expect(w.asks.of(two)).toMatchObject({ stage: "open", said: { text: expect.stringContaining("cannot dismiss") } })
   // Refused, it can be answered again, from where it was.
   await w.refuse("it came up less than a second ago: read it, then answer again")
   expect(w.asks.of(one)).toMatchObject({ stage: "open", said: { kind: "early" } })
@@ -268,7 +268,7 @@ test("the words of a refusal: the server's own where they say something new", ()
   expect(text("too many dialogs were declined: wait a moment", "busy")).toContain("wait a moment")
   expect(text("the queue is full", "busy")).toBe("Not now: the queue is full")
   expect(refusal(new ServerError("not_found", "no such request")).kind).toBe("gone")
-  // The core's words on the 0.6 link.
+  // The core's words on the link.
   expect(refusal(new ServerError("forbidden", "refused by the desktop app: nothing waits for this answer: it was answered or withdrawn")).kind).toBe("gone")
   expect(refusal(new ServerError("forbidden", "refused by the desktop app: it came up less than a second ago: read it, then answer again")).kind).toBe("early")
   expect(refusal(new ServerError("forbidden", "refused by the desktop app: declined in the system's dialog")).kind).toBe("declined")
@@ -304,7 +304,7 @@ test("an answer refused after the turn ended brings no card back, and says why i
   const card = w.approval()
   w.asks.choose(card, approvalOptions(card)[0]!)
   await w.play("s1", { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 1, context_used: 1, context_window: 2 } as Event)
-  await w.refuse("could not keep the rule", "claude_failed")
+  await w.refuse("could not keep the rule", "internal")
   expect(w.ids()).toEqual([])
   expect(w.notices()).toEqual(["Not taken: could not keep the rule"])
 })
@@ -477,9 +477,9 @@ test("the mode is asked for once at a time, and shows only when the server says 
   expect(w.asks.mode).toMatchObject({ to: "plan", stage: "sending" })
   await w.take()
   expect(w.asks.mode).toMatchObject({ stage: "open", said: undefined })
-  expect(w.asks.catalogModes()!.current).toBe("default")
+  expect(w.asks.modes()!.current).toBe("default")
   w.link.mode("s1", "plan")
-  expect(w.asks.catalogModes()!.current).toBe("plan")
+  expect(w.asks.modes()!.current).toBe("plan")
   for (const to of ["acceptEdits", "auto"] as const) {
     w.asks.setMode(to)
     expect(w.asks.mode).toMatchObject({ to, stage: "dialog" })
@@ -490,7 +490,7 @@ test("the mode is asked for once at a time, and shows only when the server says 
   w.asks.dismissMode()
   expect(w.asks.mode).toEqual({ stage: "open" })
   // Never the one without approvals, which the server lists too.
-  expect(w.asks.catalogModes()!.choices.map((c) => c.value)).toEqual(["default", "plan", "acceptEdits", "auto"])
+  expect(w.asks.modes()!.choices.map((c) => c.value)).toEqual(["default", "plan", "acceptEdits", "auto"])
 })
 
 test("a mode change that fails is said in its own thread, in words for a mode", async () => {

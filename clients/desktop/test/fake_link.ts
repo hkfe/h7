@@ -1,12 +1,13 @@
 // A link whose answers the test gives, for the page's state apart from any
 // server: what the user asks for while an answer is on its way, answers
 // that overtake each other, and drops. It speaks what the state layer
-// hears (src/connection/link.ts); a whole server is ./mock_h7.ts.
+// hears (src/connection/link.ts); a whole server is ./mock.ts.
 
-import { type Attached, type EventMessage, type Request, type Results, ServerError, type SessionsChangedMessage, type UiMessage } from "../src/connection/client"
+import { ServerError } from "../src/connection/errors"
+import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../src/connection/messages"
 import type { ServerLink } from "../src/connection/link"
 import type { CatalogPick } from "../src/connection/sdk/types"
-import type { Event, SessionInfo, SessionResult } from "../src/protocol"
+import type { Event, SessionInfo, SessionResult } from "../src/model"
 
 /** A request as it was sent; `id` is for the answer. */
 export type Sent = (Request | ({ type: "catalog.select"; thread: string } & CatalogPick)) & { id: number }
@@ -24,9 +25,6 @@ export class FakeLink {
   serverVersion = "0.6.0"
   epoch = 1
   protocol = 1
-  readonly caps: string[] = ["output.delta"]
-  readonly conn = 0
-  readonly serverPrompts = true
   /** Every request, in order. */
   readonly sent: Sent[] = []
   /** Answers a request at once, by its type; the test answers the others. */
@@ -42,12 +40,17 @@ export class FakeLink {
     selection: () => undefined,
   }
 
+  readonly facts = { of: () => ({ used: {}, limits: undefined, chips: [] }), waits: 0, onChange: () => {} }
+  readonly pluginUi = { onChange: () => {}, mounts: () => [], accents: () => [], settings: () => [] }
+
   /** As the app takes it: what it lacks no state under test asks of it. */
   get link(): ServerLink {
     return this as unknown as ServerLink
   }
 
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
+    // How the user is, which no test here is about.
+    if (request.type === "window.state") return Promise.resolve({}) as never
     return this.ask({ ...request }, attached) as Promise<Results[R["type"]]>
   }
 
@@ -101,8 +104,7 @@ export class FakeLink {
   onBack = (handler: () => void) => void this.handlers.back.push(handler)
   onGone = (handler: (error: Error) => void) => void this.handlers.gone.push(handler)
   onCatalog = (handler: () => void) => void this.handlers.catalog.push(handler)
-  onChats = () => {}
-  onView = () => {}
+  onUpdate = () => {}
   close = () => {}
 
   event(session_id: string, event: Event) {

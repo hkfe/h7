@@ -1,4 +1,4 @@
-//! What waits for the user's answer on an H7 0.6 link, as the core reads it
+//! What waits for the user's answer on a link, as the core reads it
 //! on its way to the page: the asks in the logs of the threads the window
 //! follows (`thread.approval_needed`, `thread.question`) and the prompts in
 //! its tree (`Prompt` nodes). With them what a system dialog says of a
@@ -6,7 +6,7 @@
 //!
 //! Only an ask or a prompt the server sent on this link may be answered,
 //! and not in its first second, so a click or key meant for something else
-//! never answers it: the 0.5 gate's rule (`gate/asks.rs`). An ask behind
+//! never answers it. An ask behind
 //! another comes up only when the one in front goes, and its second starts
 //! then. Whether it is still open is the server's to say.
 

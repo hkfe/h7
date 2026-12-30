@@ -4,10 +4,6 @@
 fn main() {
     let commands = tauri_build::AppManifest::new().commands(&[
         "app_info",
-        "link_open",
-        "link_send",
-        "link_close",
-        "link_caught_up",
         "wire_open",
         "wire_send",
         "wire_sign",

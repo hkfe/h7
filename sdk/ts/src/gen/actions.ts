@@ -20,6 +20,7 @@ export const ACTIONS = {
   "actions.pick_mode": { service: "actions", label: "Pick a mode", doc: "Choose the thread's mode." },
   "actions.pick_model": { service: "actions", label: "Pick a model", doc: "Choose the thread's model." },
   "actions.pin_thread": { service: "actions", label: "Pin or unpin the thread", doc: "Keep the open thread at the top of recent chats, or stop keeping it there." },
+  "actions.plan": { service: "actions", label: "Plan", doc: "This thread's todos, with the subagent each took." },
   "actions.quit": { service: "actions", label: "Quit", doc: "Close the client." },
   "actions.recent_chats": { service: "actions", label: "Recent chats", doc: "Open another chat." },
   "actions.rename_thread": { service: "actions", label: "Rename the thread", doc: "Give the open thread a new title." },
@@ -30,6 +31,7 @@ export const ACTIONS = {
   "actions.shortcuts": { service: "actions", label: "Shortcuts", doc: "Show the keyboard shortcuts." },
   "actions.steer": { service: "actions", label: "Steer", doc: "Add the message to the running turn, or send it first after the turn." },
   "actions.stop": { service: "actions", label: "Stop the turn", doc: "Stop the running turn." },
+  "actions.threads": { service: "actions", label: "Threads", doc: "Every thread, and the subagents at work." },
   "actions.tool_detail": { service: "actions", label: "Tool details", doc: "Show the newest tool's whole input and output." },
 } as const;
 

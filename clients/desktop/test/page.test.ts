@@ -6,14 +6,13 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { daysOf, timeOf } from "../src/state/timeline"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { Clock, openSdkWindow, openWindow } from "./page"
 import { waitFor } from "./helpers"
 import { NODE, say } from "./sdk_fakes"
 
-const busy: Event = { kind: "status", model: "opus", mode: "default", busy: true }
 const bash = (request_id: string, more: Record<string, unknown> = {}) => ({ kind: "approval_needed", request_id, tool: "Bash", input: { command: "rm -rf build", description: "Clean up" }, ...more }) as Event
 const KEEPS = { always: "rm:*", always_scopes: ["session", "folder", "global"] }
 const COLOUR = { question: "Which colour?", header: "Colour", multi_select: false, options: ["Red", "Blue"].map((label) => ({ label, description: "" })) }
@@ -27,7 +26,7 @@ afterEach(() => {
 })
 
 /**
- * The window on H7 0.6 on a thread where `events` came (thread/1; thread/2
+ * The window on a thread where `events` came (thread/1; thread/2
  * and thread/3 beside it), its card's first second over unless `early`.
  * `answers` are what the window answered, as the ports were asked.
  */
@@ -37,9 +36,9 @@ async function on(events: Event[], { early = false, narrow = false } = {}) {
     clock,
     [
       // At work: the thread's status says so on 0.6.
-      { title: "one", status: "running", events: [{ kind: "user", text: "hello" }, busy, ...events] },
+      { title: "one", status: "running", events: [{ kind: "user", text: "hello" }, ...events] },
       { title: "two", events: [{ kind: "user", text: "hello" }] },
-      { title: "three", status: "running", events: [{ kind: "user", text: "hello" }, busy, bash("r3")] },
+      { title: "three", status: "running", events: [{ kind: "user", text: "hello" }, bash("r3")] },
     ],
     1,
     { narrow },
@@ -84,9 +83,9 @@ async function on(events: Event[], { early = false, narrow = false } = {}) {
 async function onMock(events: Event[], { early = false, narrow = false } = {}) {
   const clock = new Clock()
   const mock = new MockServer({ now: clock.now })
-  mock.thread({ session_id: "s1", title: "one" }, [{ kind: "user", text: "hello" }, busy, ...events])
+  mock.thread({ session_id: "s1", title: "one" }, [{ kind: "user", text: "hello" }, ...events])
   mock.thread({ session_id: "s2", title: "two" }, [{ kind: "user", text: "hello" }])
-  mock.thread({ session_id: "s3", title: "three" }, [{ kind: "user", text: "hello" }, busy, bash("r3")])
+  mock.thread({ session_id: "s3", title: "three" }, [{ kind: "user", text: "hello" }, bash("r3")])
   const window = await openWindow(mock, clock, "s1", { narrow })
   end = window.end
   if (!early) window.pass()
@@ -446,10 +445,10 @@ test("closed, the chat list gives the card back its first second", async () => {
   expect(w.focused()).toBe(w.get(".picker-filter"))
   w.press("Escape")
   expect(w.has(".picker")).toBe(false)
-  w.press("Escape")
+  w.press("1")
   expect(await w.sent()).toEqual([])
   w.pass()
-  w.press("Escape")
+  w.press("1")
   expect(await w.sent()).toHaveLength(1)
 })
 
@@ -863,7 +862,7 @@ test("the timeline goes on with the clock and with agents that come and end, and
 test("the usual mode is an icon alone, another says its name", async () => {
   const w = await onMock([])
   expect([w.text("button.mode"), w.get("button.mode").attributes.get("aria-label")]).toEqual(["", "Mode: default"])
-  w.mock.play("s1", { kind: "status", mode: "plan", busy: false } as Event)
+  w.mock.update("s1", { mode: "plan" })
   await w.settle()
   expect(w.text("button.mode")).toBe("plan")
 })
@@ -886,7 +885,7 @@ test("on a new machine the sidebar says what a swarm is; with a thread there is 
 test("up to six threads that wait say what for, with more only the current one", async () => {
   const clock = new Clock()
   const mock = new MockServer({ now: clock.now })
-  const add = (n: number) => mock.thread({ session_id: `s${n}`, title: `t${n}`, since_ms: n, waiting: true, asks: "Run ls" }, [])
+  const add = (n: number) => mock.thread({ session_id: `s${n}`, title: `t${n}`, since_ms: n, waiting: true }, [])
   for (let n = 1; n <= 6; n++) add(n)
   const w = await openWindow(mock, clock)
   end = w.end

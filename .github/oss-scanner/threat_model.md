@@ -16,8 +16,8 @@ Rust.
   (owner-only DACL), a Unix socket in the H7 home elsewhere (mode 0600). The
   server opens no network port.
 - Clients: the full-screen TUI (`clients/tui`, TypeScript on Bun) and the
-  `h7` launcher. The wire is the service schema in `server/services/schema/`; the
-  desktop app still speaks the 0.5 protocol in `clients/desktop/protocol/`.
+  `h7` launcher, and the desktop app (`clients/desktop`, Tauri 2). The wire is
+  the service schema in `server/services/schema/`.
 - Plugins are Luau source run by the server in a sandbox, with permissions
   the user grants. They come from the registry (`plugins/` in this
   repository, via `h7 plugin install`) or from `scripts` in the H7 home. A

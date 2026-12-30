@@ -1,5 +1,5 @@
 // State-tree nodes (Plan 8 tree.toml, plus the Thread properties of Plan
-// 12's contract with Plan 9) as the page's model types (src/protocol.ts),
+// 12's contract with Plan 9) as the page's model types (src/model.ts),
 // as the TUI reads them (clients/tui/src/connection/sdk/model.ts). A property a node
 // does not have yet reads as empty.
 
@@ -7,7 +7,7 @@ import { fromBinary } from "@bufbuild/protobuf"
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
-import type { Level, Queued, SessionInfo, UiPiece } from "../../protocol"
+import type { Level, Queued, SessionInfo, UiPiece } from "../../model"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
@@ -20,10 +20,11 @@ export function threadOf(address: string): string | undefined {
   return m?.[1]
 }
 
-/** What a Thread node does not carry, from elsewhere: its folder (its first entry, thread.created) and its mode (the catalog's selection). */
+/** What a Thread node does not carry, from elsewhere: its folder (its first entry, thread.created), and its mode and effort (the catalog's selection). */
 export interface Known {
   cwd?: string
   mode?: string
+  effort?: string
   /** Its coding agent's name, when that is not Claude Code: that one is the usual, and rows do not name it. */
   agent?: string
 }
@@ -43,7 +44,7 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
     waiting: status === "waiting",
     attached_clients: attached,
   }
-  // A 0.6 thread is its own chat: the Recent list (listChats) names it by its address.
+  // A thread is its own chat: the Recent list (listChats) names it by its address.
   info.chat_id = opt(p.get("chat_id")) ?? node.address
   const backend = text(p.get("backend"))
   if (known.agent) info.backend = { id: backend, name: known.agent }
@@ -51,6 +52,7 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
   if (name) info.name = name
   const model = opt(p.get("model"))
   if (model) info.model = model
+  if (known.effort) info.effort = known.effort
   const since = num(p.get("updated_ms"))
   if (since) info.since_ms = since
   if (status === "idle" || status === "dormant") info.dormant = status === "dormant"

@@ -85,6 +85,15 @@ fn bad_unlabelled_and_duplicate_actions_are_refused() {
             ),
         ),
         (
+            "a blank default key",
+            t("[actions.send]\nlabel = \"Send\"\nkeys = [\"ctrl+s\", \" \"]\n"),
+            Diag::new(
+                "t.toml",
+                "actions.send.keys",
+                "a default key cannot be blank",
+            ),
+        ),
+        (
             "an id another service already declares",
             duplicate_id(),
             Diag::new(
@@ -190,4 +199,24 @@ fn capabilities_list_one_major_per_service_in_rust_and_ts() {
     let ts = ts_file(&ir, "ts/capabilities.ts");
     assert_eq!(quoted_after(&ts, "  \""), want);
     assert!(ts_file(&ir, "ts/index.ts").contains("export * from \"./capabilities.js\";\n"));
+}
+
+#[test]
+fn default_keys_reach_the_rust_registry() {
+    let ir = valid(&[(
+        "t.toml",
+        format!(
+            "{}[actions.threads]\nlabel = \"Threads\"\nkeys = [\"ctrl+b\"]\n[actions.send]\nlabel = \"Send\"\n",
+            head("T", "t", "1.0.0")
+        ),
+    )]);
+    let rust = rust_registry::emit(&ir);
+    let line = |id: &str| {
+        rust.lines()
+            .find(|l| l.contains(&format!("ActionInfo {{ id: \"{id}\"")))
+            .unwrap_or_else(|| panic!("no {id}"))
+            .to_owned()
+    };
+    assert!(line("t.threads").ends_with("keys: &[\"ctrl+b\"] },"));
+    assert!(line("t.send").ends_with("keys: &[] },"));
 }

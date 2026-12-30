@@ -2,16 +2,16 @@
 // it again after a drop. It is the TUI App's `attach`, `show` and `follow`
 // (clients/tui/src/state/app.ts) without the input, the picks and the keys.
 //
-// Every open asks for the whole transcript (`full`), so an open that
+// Every open brings the whole transcript, so an open that
 // another overtook needs nothing kept: the last one asked for brings all
 // of its thread. The reply is taken in the request's `attached` callback,
 // never after an `await`: the events that follow it on the wire are read
 // right after.
 
 import { isStored } from "../connection/read_only"
-import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/client"
+import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
-import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
+import type { Agent, Event, Level, SessionInfo, Todo } from "../model"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
@@ -198,7 +198,7 @@ export class Session {
     let shown = false
     this.inFlight++
     try {
-      await this.link.request({ type: "session.open", cwd, full: true }, (reply) => {
+      await this.link.request({ type: "session.open", cwd }, (reply) => {
         this.on = reply.session.session_id
         if (n !== this.asks) return void (this.behind = true)
         this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: reply.session.model !== undefined }
@@ -327,8 +327,7 @@ export class Session {
 
   /**
    * A piece of the `ui` channel: a notice for this thread shows in its chat;
-   * ./asks.ts takes the questions whether to trust a folder, and the rest
-   * has no place in the window yet. One for every window waits for a thread
+   * ./asks.ts takes the server's questions. One for every window waits for a thread
    * to show in: the server says what it could not reopen only once, to the
    * first window, right after hello.
    */
@@ -376,7 +375,6 @@ export class Session {
     const newest = this.threads.get(info.session_id)
     if (newest && newer(newest, info)) {
       this.info = newest
-      // The working line and Stop follow the record too: H7 0.6 sends no `status` event.
       this.setBusy(newest.busy)
       this.watch.changed()
     }
@@ -461,7 +459,7 @@ export class Session {
     let error: Error | undefined
     this.inFlight++
     try {
-      await this.link.request({ type: "session.open", ...named, full: true }, (reply) => {
+      await this.link.request({ type: "session.open", ...named }, (reply) => {
         const id = reply.session.session_id
         this.on = id
         // The thread went as it was asked for, and the server made a new chat, which nobody asked for.
@@ -488,7 +486,7 @@ export class Session {
   private held(target: Target): Named | undefined {
     const info =
       (target.session_id !== undefined ? this.threads.get(target.session_id) : undefined) ??
-      this.threads.sessions.find((s) => same(targetOf(s), target) || (target.chat_id !== undefined && s.aliases?.includes(target.chat_id)))
+      this.threads.sessions.find((s) => same(targetOf(s), target))
     return info && { session_id: info.session_id, ...(info.chat_id !== undefined ? { chat_id: info.chat_id } : {}), cwd: info.cwd }
   }
 
@@ -656,24 +654,11 @@ export class Session {
         this.cards = []
         if (live) this.setBusy(false)
         return true
-      // The reply's record is the newest: a replay's older ones say nothing.
-      case "status":
-        if (!live || !info) return false
-        this.info = { ...info, model: event.model, mode: event.mode, effort: event.effort, busy: event.busy }
-        this.noteSet(this.info)
-        this.setBusy(event.busy)
-        return true
-      case "session_updated":
-        if (!info || !newer(event.session, info)) return false
-        this.info = event.session
-        this.noteSet(this.info)
-        return true
       case "started":
         if (!live || !info) return false
         // Nobody chose it, so the next new thread gets it too.
         if (this.made?.id === info.session_id && !this.made.set && this.made.backend === (info.backend?.id ?? "")) keepModel({ model: event.model, backend: this.made.backend })
-        // Claude may resume a chat under a new id: this is the one now.
-        this.info = { ...info, model: event.model, chat_id: event.session_id }
+        this.info = { ...info, model: event.model }
         return true
       default:
         return false
@@ -689,10 +674,6 @@ export class Session {
     this.cards = known ? this.cards.map((c) => (c.requestId === card.requestId ? card : c)) : [...this.cards, card]
   }
 
-  private noteSet({ session_id, model, chat_id }: SessionInfo) {
-    if (this.made?.id === session_id && model && !chat_id) this.made.set = true
-  }
-
   private keepAgent(agent: Agent) {
     const at = this.agents.findIndex((a) => a.id === agent.id)
     this.agents = at >= 0 && this.agents[at]!.n === agent.n ? this.agents.with(at, agent) : [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
@@ -706,12 +687,8 @@ export class Session {
     this.turn = { tokens, ...(worked >= 1000 ? { worked } : {}) }
   }
 
-  /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
   private newTranscript(): Transcript {
-    return new Transcript(
-      () => this.link.caps.includes("output.delta"),
-      (run) => this.pace(run),
-    )
+    return new Transcript((run) => this.pace(run))
   }
 
   /** Fetches subagent `id`'s whole transcript. */

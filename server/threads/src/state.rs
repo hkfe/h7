@@ -7,9 +7,10 @@
 //! `#[serde(default)]` so older snapshots still decode; when `decode`
 //! fails the actor replays the log from seq 1.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
+use h7_backend_contract::codes::SESSION_NOT_FOUND;
 use h7_backend_contract::{SubagentStatus, TurnStatus};
 use h7_identity::Limits;
 use h7_kernel::{Address, Hash, LogEntry, genesis_hash};
@@ -126,13 +127,13 @@ pub struct ThreadState {
     /// backend's default.
     #[serde(default)]
     pub effort: Option<String>,
-    /// The thread moved to another backend and that backend has no
-    /// session yet: its first message carries the conversation so far
-    /// (the handoff). Cleared when the new session starts.
+    /// The thread moved to another backend and no turn there completed
+    /// yet that brought the conversation so far (the handoff): each
+    /// message carries it, and a new process starts over.
     #[serde(default)]
     pub handoff: bool,
     /// While `handoff`: the backend goes on in its earlier chat, and the
-    /// handoff is what happened after this entry (its last swap away).
+    /// handoff is what happened after this entry ([`EarlierChat::seq`]).
     /// `None`: a new chat, and the whole conversation.
     #[serde(default)]
     pub handoff_since: Option<u64>,
@@ -141,6 +142,21 @@ pub struct ThreadState {
     /// back resumes that chat with only what it missed.
     #[serde(default)]
     pub earlier: Vec<EarlierChat>,
+    /// What the next message carries, once the actor logged it
+    /// (`thread.handoff`).
+    #[serde(default)]
+    pub carries: Option<Carries>,
+    /// The messages no turn has started for yet, oldest first.
+    #[serde(default)]
+    pub waiting: VecDeque<SentMessage>,
+    /// The message whose turn runs.
+    #[serde(default)]
+    pub answering: Option<SentMessage>,
+    /// The first message the backend it is on may lack: its turn did not
+    /// complete, or its process died first. 0: one of the thread that
+    /// this one was forked from.
+    #[serde(default)]
+    pub unheard: Option<u64>,
     /// The context chips the next message takes, oldest first.
     #[serde(default)]
     pub chips: Vec<crate::context::Chip>,
@@ -154,8 +170,48 @@ pub struct ThreadState {
 pub struct EarlierChat {
     pub backend: String,
     pub session_id: String,
-    /// The `thread.backend_swapped` entry that left it.
+    /// What it is known to have ends here: at the
+    /// `thread.backend_swapped` entry that left it, or before the first
+    /// message without a completed turn there.
     pub seq: u64,
+}
+
+/// `thread.handoff` after a message that the backend did not take.
+pub const REFUSED: &str = "refused";
+
+/// What a message brings to the backend the thread moved to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Carries {
+    /// Nothing: no swap waits for it, or it is a slash command.
+    Nothing,
+    /// What the backend's earlier chat lacks.
+    Missed,
+    /// The conversation so far.
+    Whole,
+}
+
+impl Carries {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Carries::Nothing => "nothing",
+            Carries::Missed => "missed",
+            Carries::Whole => "whole",
+        }
+    }
+
+    fn read(s: &str) -> Option<Carries> {
+        let all = [Carries::Nothing, Carries::Missed, Carries::Whole];
+        all.into_iter().find(|c| c.as_str() == s)
+    }
+}
+
+/// A message the session was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentMessage {
+    /// Its `thread.user_message` entry.
+    pub seq: u64,
+    pub carries: Carries,
 }
 
 fn subagent_status(s: SubagentStatus) -> &'static str {
@@ -204,6 +260,7 @@ pub fn encode_fork(c: &CreateThread, me: &Address, of: &ForkOf) -> Result<Vec<u8
     e.forked_from = Some(of.thread.to_string());
     e.from_seq = Some(of.seq);
     e.fork_session = Some(of.session.clone());
+    e.fork_behind = of.behind.then_some(true);
     Ok(e.encode_to_vec())
 }
 
@@ -265,6 +322,10 @@ impl ThreadState {
             chip_seq: 0,
             handoff_since: None,
             earlier: Vec::new(),
+            carries: None,
+            waiting: VecDeque::new(),
+            answering: None,
+            unheard: None,
         }
     }
 
@@ -274,6 +335,9 @@ impl ThreadState {
     pub fn apply(&mut self, me: &Address, entry: &LogEntry, hash: Hash, facts: &dyn RecordFacts) {
         self.head_seq = entry.seq;
         self.head_hash = hash;
+        if entry.kind == backend::stored::USER_MESSAGE {
+            self.message_sent(entry.seq);
+        }
         let payload = entry.payload.as_ref();
         let ok = match entry.kind.as_str() {
             thread::CREATED => self.created(entry),
@@ -292,6 +356,25 @@ impl ThreadState {
             thread::BACKEND_SWAPPED => pb::thread::BackendSwappedEvent::decode(payload)
                 .map(|e| self.swapped(e, entry.seq))
                 .is_ok(),
+            thread::HANDOFF => match pb::thread::HandoffEvent::decode(payload) {
+                Ok(e) if e.carries == REFUSED => {
+                    let message = self.waiting.pop_back();
+                    self.may_lack(message);
+                    true
+                }
+                Ok(e) => {
+                    self.carries = Carries::read(&e.carries);
+                    self.carries.is_some()
+                }
+                Err(_) => false,
+            },
+            backend::stored::NOTICE => pb::thread::NoticeEvent::decode(payload)
+                .map(|e| {
+                    if e.code.as_deref() == Some(SESSION_NOT_FOUND) {
+                        self.earlier_lost();
+                    }
+                })
+                .is_ok(),
             thread::CONTEXT_ATTACHED => pb::thread::ContextAttachedEvent::decode(payload)
                 .map(|e| self.chip_attached(e))
                 .is_ok(),
@@ -308,6 +391,9 @@ impl ThreadState {
                 match tier {
                     Some(t) => {
                         self.tier = t;
+                        if t != Tier::Hot {
+                            self.process_gone();
+                        }
                         true
                     }
                     None => false,
@@ -390,6 +476,7 @@ impl ThreadState {
         self.model = e.model.clone();
         self.mode = e.mode.clone();
         self.status = Status::Idle;
+        self.unheard = (e.fork_behind == Some(true)).then_some(0);
         self.created = Some(Created {
             kind,
             title,
@@ -407,9 +494,6 @@ impl ThreadState {
         true
     }
 
-    /// A swap: `created` now names the backend the thread runs on, with
-    /// the swap's model and mode (what every later start reads), and the
-    /// old backend's session is gone. The effort goes back to default.
     fn chip_attached(&mut self, e: pb::thread::ContextAttachedEvent) {
         let Some(chip) = e.chip else { return };
         if let Ok(n) = chip.id.parse::<u64>() {
@@ -420,17 +504,115 @@ impl ThreadState {
         }
     }
 
+    /// The session was given a message.
+    fn message_sent(&mut self, seq: u64) {
+        let carries = match (self.carries.take(), self.handoff) {
+            (Some(carries), true) => carries,
+            (_, false) => Carries::Nothing,
+            // A log from before `thread.handoff`: each one carried it.
+            (None, true) if self.handoff_since.is_some() => Carries::Missed,
+            (None, true) => Carries::Whole,
+        };
+        self.waiting.push_back(SentMessage { seq, carries });
+    }
+
+    /// The thread's process ended, and its turn with it.
+    fn process_gone(&mut self) {
+        if std::mem::take(&mut self.turn_open)
+            && matches!(self.status, Status::Running | Status::Waiting)
+        {
+            self.status = Status::Idle;
+        }
+        self.unanswered();
+    }
+
+    /// No turn of the messages so far can complete any more.
+    fn unanswered(&mut self) {
+        let waiting = std::mem::take(&mut self.waiting);
+        let first = self.answering.take().or(waiting.front().copied());
+        self.may_lack(first);
+    }
+
+    /// Whether the backend may lack a message.
+    pub fn behind(&self) -> bool {
+        self.unheard.is_some() || self.answering.is_some() || !self.waiting.is_empty()
+    }
+
+    /// The backend may lack the conversation from this message on.
+    fn may_lack(&mut self, message: Option<SentMessage>) {
+        let known = self.unheard.into_iter().chain(message.map(|m| m.seq));
+        self.unheard = known.min();
+    }
+
+    /// The backend does not have its earlier chat: it needs all of the
+    /// conversation. A thread that waits for no handoff keeps its session,
+    /// as one that never changed its backend.
+    fn earlier_lost(&mut self) {
+        if self.handoff && self.handoff_since.take().is_some() {
+            self.forget_earlier();
+            self.session_id = None;
+        }
+    }
+
+    fn forget_earlier(&mut self) {
+        if let Some(c) = &self.created {
+            let backend = c.backend.clone();
+            self.earlier.retain(|e| e.backend != backend);
+        }
+    }
+
+    /// The turn of `message` completed: what it carried has arrived.
+    fn heard(&mut self, message: SentMessage) {
+        let arrived = match message.carries {
+            Carries::Nothing => false,
+            // Without its earlier chat it needs the rest too.
+            Carries::Missed => self.handoff_since.is_some(),
+            Carries::Whole => true,
+        };
+        if !self.handoff || !arrived {
+            return;
+        }
+        // Its earlier chat is its current one now.
+        self.forget_earlier();
+        self.handoff = false;
+        self.handoff_since = None;
+        // It had every message before this one. A later one can have failed
+        // already.
+        self.unheard.take_if(|seq| *seq < message.seq);
+    }
+
+    /// The chat a new process goes on in: of a backend that waits for its
+    /// handoff only one from before, as a first turn that failed can leave
+    /// a chat that does not open.
+    pub fn resume(&self) -> Option<&str> {
+        if !self.handoff {
+            return self.session_id.as_deref();
+        }
+        let backend = &self.created.as_ref()?.backend;
+        let back = self.earlier.iter().find(|c| c.backend == *backend);
+        back.map(|c| c.session_id.as_str())
+    }
+
+    /// A swap: `created` now names the backend the thread runs on, with
+    /// the swap's model and mode (what every later start reads), and the
+    /// old backend's session is gone. The effort goes back to default.
     fn swapped(&mut self, e: pb::thread::BackendSwappedEvent, seq: u64) {
+        self.unanswered();
+        self.carries = None;
+        let unheard = self.unheard.take();
         // The backend left keeps its chat, if it had settled on one (a
-        // backend still waiting for its first session leaves no trace).
+        // backend still waiting for its handoff is left as it was found).
+        // One that lacks messages from before the fork would need more than
+        // this log holds: coming back, it starts a new chat.
         if !self.handoff
+            && unheard != Some(0)
             && let Some(session_id) = self.session_id.clone()
         {
             self.earlier.retain(|c| c.backend != e.from);
             self.earlier.push(EarlierChat {
                 backend: e.from.clone(),
                 session_id,
-                seq,
+                seq: unheard.map_or(seq, |first| first.saturating_sub(1)),
             });
         }
         let back = self.earlier.iter().find(|c| c.backend == e.backend);
@@ -494,26 +676,29 @@ impl ThreadState {
     fn fact(&mut self, me: &Address, fact: Fact) {
         match fact {
             Fact::SessionStarted { session_id, model } => {
-                self.session_id = Some(session_id);
-                // Settled: the backend's earlier chat is its current one.
-                if self.handoff
-                    && let Some(c) = &self.created
-                {
-                    let backend = c.backend.clone();
-                    self.earlier.retain(|e| e.backend != backend);
+                // Another chat than the earlier one it was asked for: that
+                // one is lost.
+                if self.handoff && self.resume().is_some_and(|id| id != session_id) {
+                    self.earlier_lost();
                 }
-                self.handoff = false;
-                self.handoff_since = None;
+                self.session_id = Some(session_id);
                 if !model.is_empty() {
                     self.model = Some(model);
                 }
             }
             Fact::TurnStarted => {
+                let last = self.answering.take();
+                self.may_lack(last);
+                self.answering = self.waiting.pop_front();
                 self.turn_open = true;
                 self.turn_seq = self.head_seq;
                 self.status = Status::Running;
             }
             Fact::TurnEnded { status, tokens, .. } => {
+                match self.answering.take() {
+                    Some(m) if status == TurnStatus::Completed => self.heard(m),
+                    lost => self.may_lack(lost),
+                }
                 self.turn_open = false;
                 self.turn_seq = self.head_seq;
                 self.turns = self.turns.saturating_add(1);

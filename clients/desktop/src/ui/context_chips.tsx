@@ -1,5 +1,5 @@
 // Over the message box: the context that plugins added to the thread's next
-// message (H7 0.6). A press on one shows what is in it, the cross takes it off.
+// message. A press on one shows what is in it, the cross takes it off.
 
 import { createMemo, createSignal, For, Show } from "solid-js"
 

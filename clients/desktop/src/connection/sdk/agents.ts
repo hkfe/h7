@@ -5,7 +5,7 @@
 
 import type { ReplicaNode } from "@h7/client"
 
-import type { Event } from "../../protocol"
+import type { Event } from "../../model"
 import type { Host } from "./host"
 import { threadOf, toRecord } from "./model"
 import type { Decoders } from "./types"

@@ -26,7 +26,7 @@ function chance(seed: number) {
 
 const KEYS = ["Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Backspace", "1", "2", "3", "y", "n", "e", " ", "?", "/", "@", "s"]
 const CHORDS = [["r", "Control"], ["t", "Control"], ["n", "Control"], ["b", "Control"], ["Tab", "Shift"], ["Enter", "Shift"], ["ArrowUp", "Shift"], ["a", "Meta"]] as const
-const COMMANDS = ["/usage", "/model", "/mode", "/rename", "/clear", "/backend", "/help", "/nothing"]
+const COMMANDS = ["/model", "/mode", "/rename", "/clear", "/backend", "/help", "/nothing"]
 
 /** The middle of something in sight that can be pressed: what it says, and where. */
 const PRESSABLE = `[...document.querySelectorAll('button, a, input, textarea:not([aria-hidden]), [role="option"], [role="treeitem"], [role="menuitem"]')].map((e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, says: (e.getAttribute("aria-label") ?? e.innerText ?? "").replace(/\\s+/g, " ").slice(0, 40) } }).filter((b) => b.w > 0 && b.x > 0 && b.y > 0 && b.x < innerWidth && b.y < innerHeight)`
@@ -48,9 +48,9 @@ for (const seed of seeds) {
     const answers = Array.from({ length: 40 }, (_, i) =>
       i % 4 === 1 ? turn(asksToRun(`r${i}`, `make ${i}`), says(`Made ${i}.`)) : i % 4 === 3 ? turn(asksUser(`q${i}`, { question: `Which ${i}?`, header: "Which", multiSelect: i % 8 === 3, options: [{ label: "This", description: "one" }, { label: "That", description: "other" }] }), says(`Chosen ${i}.`)) : turn(says(`Answer ${i}.`)),
     )
-    for (const name of ["shop", "blog", "game"]) world.chat(world.folder(name, ...answers), `The ${name} chat`)
+    for (const name of ["shop", "blog", "game"]) await world.thread(world.folder(name, ...answers), `The ${name} chat`)
     const last = world.folder("last", turn(says("Still at work.")))
-    world.chat(last, "The last chat")
+    await world.thread(last, "The last chat")
     let app: Robot = await world.open()
     try {
       await app.sees("The last chat")
@@ -101,9 +101,14 @@ for (const seed of seeds) {
         return !box
       })
       for (let i = 0; i < 6; i++) await app.press("Escape")
+      // It may have said yes to stopping the server.
+      if ((await app.screen()).includes("Start it now")) await app.click("Start it now")
       await app.body.evaluate(KEY_LOG)
-      await app.click("The last chat")
-      await app.sees("Hello.")
+      // By the list of chats: the sidebar may be hidden, or show others.
+      await app.press("r", "Control")
+      await app.types("The last chat")
+      await until("only that chat", async () => (await app.count(".picker-row")) === 1)
+      await app.click("", ".picker-row")
       // Typed as the chat still opens: not a letter may go astray.
       await app.write("are you there")
       await until("the words in the last chat's box", async () => (await app.written()) === "are you there" && (await app.screen()).includes("The last chat\n"), 3000)
@@ -115,7 +120,7 @@ for (const seed of seeds) {
       expect(world.messages(last).filter((m) => m === "are you there")).toHaveLength(1)
       expect(await app.errors()).toEqual([])
     } catch (error) {
-      const log = world.read("server.log").trimEnd().split("\n").slice(-8).join("\n")
+      const log = world.read("logs/server.log").trimEnd().split("\n").slice(-8).join("\n")
       throw new Error(`seed ${seed}, step ${steps.length}: ${error instanceof Error ? error.message : String(error)}\nsent: ${["shop", "blog", "game", "last", "picked"].map((f) => `${f}: ${world.messages(join(world.temp, f)).join(", ")}`).join(" | ")}\nin the box: ${await app.written().catch(() => "?")}\nthe screen:\n${await app.screen().catch(() => "?")}\nkeys:\n${(await app.body.evaluate<string[]>("window.L ?? []").catch(() => [])).join("\n")}\nsteps:\n${steps.slice(-30).join("\n")}\nserver.log ends:\n${log}`, { cause: error })
     } finally {
       await world.end()

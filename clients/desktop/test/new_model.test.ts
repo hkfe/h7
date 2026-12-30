@@ -2,11 +2,11 @@
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 import { keepModel, keptModel } from "../src/state/new_model"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 const kept = new Map<string, string>()
@@ -39,7 +39,7 @@ async function begun(change: object = {}, newModel?: string): Promise<{ app: App
     mock,
     play: async (...events) => {
       mock.play(id, ...events)
-      await waitFor(() => app.session.info?.chat_id === "c9", "the agent's start")
+      await waitFor(() => { const last = events.at(-1); return last?.kind !== "started" || app.session.info?.model === last.model }, "the agent's start")
     },
   }
 }
@@ -47,8 +47,7 @@ async function begun(change: object = {}, newModel?: string): Promise<{ app: App
 test("the model the agent picked is the next new thread's; the home screen says it", async () => {
   const { app, mock, play } = await begun()
   expect(app.session.model).toBeUndefined()
-  // As the server sends it: the thread's record, with the chat's id, comes first.
-  mock.update(app.session.info!.session_id, { model: "claude-opus-5-6", chat_id: "c9" })
+  mock.update(app.session.info!.session_id, { model: "claude-opus-5-6" })
   await play(started("claude-opus-5-6"))
   await waitFor(() => keptModel() !== undefined, "the model to be kept")
   expect(keptModel()).toEqual({ model: "claude-opus-5-6", backend: "" })

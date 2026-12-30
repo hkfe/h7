@@ -5,8 +5,8 @@
 
 import type { LogEntry, ReplicaNode } from "@h7/client"
 
-import type { Agent, AgentResult, Event } from "../../protocol"
-import { ServerError } from "../client"
+import type { Agent, AgentResult, Event } from "../../model"
+import { ServerError } from "../errors"
 import { AgentFacts, type How, OVER, starterOf } from "./agent_facts"
 import { AgentLogs } from "./agent_logs"
 import type { Host } from "./host"
@@ -204,7 +204,7 @@ export class LiveAgents {
         clearTimeout(timer)
         page.live = true
         page.next = page.events.length
-        resolve({ agent: this.record(this.host.node(address) ?? node), events: page.events, more: false, next: page.next })
+        resolve({ agent: this.record(this.host.node(address) ?? node), events: page.events, next: page.next })
       })
     })
   }
