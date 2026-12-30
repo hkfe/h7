@@ -15,10 +15,16 @@ use tokio::sync::mpsc::Receiver;
 
 /// A driver over `sh -c <script>`: stdout lines `text:<t>` are text,
 /// `turn` opens a turn, `end` ends it; a user message is written as is.
+/// With a fallback script, `lost` on stdout or `no such chat` on stderr
+/// asks for it once, and the fallback gets the messages again.
 struct ShDriver {
     script: String,
     buf: Vec<u8>,
     ask_on_hello: bool,
+    fallback: Option<String>,
+    lost: bool,
+    relaunched: bool,
+    sent: Vec<String>,
 }
 
 fn sh(script: &str) -> Box<ShDriver> {
@@ -26,7 +32,23 @@ fn sh(script: &str) -> Box<ShDriver> {
         script: script.into(),
         buf: Vec::new(),
         ask_on_hello: false,
+        fallback: None,
+        lost: false,
+        relaunched: false,
+        sent: Vec::new(),
     })
+}
+
+fn sh_or(script: &str, fallback: &str) -> Box<ShDriver> {
+    let mut driver = sh(script);
+    driver.fallback = Some(fallback.into());
+    driver
+}
+
+fn sh_spec(script: &str) -> LaunchSpec {
+    let mut spec = LaunchSpec::new("sh", "/");
+    spec.args = vec!["-c".into(), script.into()];
+    spec
 }
 
 fn ended(status: TurnStatus) -> EventBody {
@@ -42,12 +64,13 @@ fn ended(status: TurnStatus) -> EventBody {
 
 impl CliDriver for ShDriver {
     fn launch(&self) -> Result<LaunchSpec, DriverError> {
-        let mut spec = LaunchSpec::new("sh", "/");
-        spec.args = vec!["-c".into(), self.script.clone()];
-        Ok(spec)
+        Ok(sh_spec(&self.script))
     }
 
     fn hello(&mut self, rpc: &mut RpcOutbox) -> Vec<String> {
+        if self.relaunched {
+            return std::mem::take(&mut self.sent);
+        }
         if self.ask_on_hello {
             vec![rpc.request("ping", serde_json::json!({})).1]
         } else {
@@ -62,6 +85,10 @@ impl CliDriver for ShDriver {
             let line: Vec<u8> = self.buf.drain(..=at).collect();
             let line = String::from_utf8_lossy(&line).trim().to_owned();
             let body = match line.as_str() {
+                "lost" => {
+                    self.lost = true;
+                    continue;
+                }
                 "turn" => EventBody::TurnStarted,
                 "end" => ended(TurnStatus::Completed),
                 l => match l.strip_prefix("text:") {
@@ -80,6 +107,7 @@ impl CliDriver for ShDriver {
 
     fn exited(&mut self, stderr_tail: &str) -> Vec<BackendEvent> {
         let lost = stderr_tail.contains("no such chat");
+        self.lost |= lost;
         let e = EventBody::error("h7/test", "no such chat".into());
         lost.then(|| BackendEvent::main(e)).into_iter().collect()
     }
@@ -103,9 +131,27 @@ impl CliDriver for ShDriver {
 
     fn input(&mut self, input: Input, _rpc: &mut RpcOutbox) -> Result<Reaction, DriverError> {
         match input {
-            Input::User { text, .. } => Ok(Reaction::lines(vec![text])),
+            Input::User { text, .. } => {
+                if self.fallback.is_some() && !self.relaunched {
+                    self.sent.push(text.clone());
+                }
+                Ok(Reaction::lines(vec![text]))
+            }
             _ => Err(DriverError::Unsupported("anything but text")),
         }
+    }
+
+    fn fallback(&self) -> Option<LaunchSpec> {
+        self.fallback.as_deref().map(sh_spec)
+    }
+
+    fn relaunch_due(&self) -> bool {
+        self.lost && !self.relaunched
+    }
+
+    fn relaunched(&mut self) {
+        self.relaunched = true;
+        self.buf.clear();
     }
 }
 
@@ -498,4 +544,146 @@ async fn the_driver_tells_what_the_end_of_stderr_means() {
         all.iter().any(|e| matches!(e, SessionEvent::Backend(b) if matches!(&b.body, EventBody::Notice { code: Some(code), .. } if code == "h7/test"))),
         "{all:?}"
     );
+}
+
+/// The backend events of `all`, in order.
+fn bodies(all: &[SessionEvent]) -> Vec<&EventBody> {
+    (all.iter())
+        .filter_map(|e| match e {
+            SessionEvent::Backend(b) => Some(&b.body),
+            SessionEvent::Exited { .. } => None,
+        })
+        .collect()
+}
+
+fn coded<'a>(bodies: &[&'a EventBody]) -> Vec<&'a str> {
+    (bodies.iter())
+        .filter_map(|b| match b {
+            EventBody::Notice {
+                code: Some(code), ..
+            } => Some(code.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_process_that_lost_its_chat_is_replaced_by_the_fallback() {
+    let (engine, mut events) = start(sh_or(
+        "echo 'no such chat' >&2; exit 1",
+        "while read l; do echo \"text:$l\"; done",
+    ));
+    let first = engine.pid();
+    // The input reaches the fallback process.
+    engine
+        .send(Input::User {
+            text: "hi".into(),
+            images: vec![],
+        })
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    loop {
+        let body = next_body(&mut events).await;
+        let text = matches!(body, EventBody::Text { .. });
+        seen.push(body);
+        if text {
+            break;
+        }
+    }
+    assert_eq!(
+        seen.last(),
+        Some(&EventBody::Text { text: "hi".into() }),
+        "{seen:?}"
+    );
+    // The lost chat is told; its exit is no error. A write that raced
+    // the exit is not told as lost: the fallback got the message again.
+    let seen: Vec<&EventBody> = seen.iter().collect();
+    assert_eq!(coded(&seen), ["h7/test"], "{seen:?}");
+    // The engine says the process that runs now.
+    assert!(engine.pid().is_some() && engine.pid() != first);
+    Box::new(engine).stop(Duration::from_secs(2)).await;
+    let tail = rest(&mut events).await;
+    assert!(
+        matches!(
+            tail.last(),
+            Some(SessionEvent::Exited { expected: true, .. })
+        ),
+        "{tail:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_write_is_told_when_no_fallback_starts() {
+    let (engine, mut events) = start(sh_or(
+        "exec 0<&-; echo text:closed; sleep 1",
+        "echo text:fallback",
+    ));
+    assert_eq!(
+        next_body(&mut events).await,
+        EventBody::Text {
+            text: "closed".into()
+        }
+    );
+    let first = engine
+        .send(Input::User {
+            text: "first".into(),
+            images: vec![],
+        })
+        .await;
+    let all = rest(&mut events).await;
+    // Kept while a fallback could send it again, then told at the end.
+    let want: &[&str] = match first {
+        Ok(()) => &[codes::INPUT_REFUSED, codes::EXITED],
+        Err(_) => &[codes::EXITED],
+    };
+    assert_eq!(coded(&bodies(&all)), want, "{all:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_process_that_goes_on_after_losing_its_chat_is_ended_for_the_fallback() {
+    let (engine, mut events) = start(sh_or(
+        "echo lost; while read l; do :; done",
+        "echo text:fresh; while read l; do :; done",
+    ));
+    assert_eq!(
+        next_body(&mut events).await,
+        EventBody::Text {
+            text: "fresh".into()
+        }
+    );
+    Box::new(engine).stop(Duration::from_secs(2)).await;
+    let all = rest(&mut events).await;
+    assert!(coded(&bodies(&all)).is_empty(), "{all:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_fallback_runs_once() {
+    let lost = "echo 'no such chat' >&2; exit 1";
+    let (_engine, mut events) = start(sh_or(lost, lost));
+    let all = rest(&mut events).await;
+    // Each process tells its lost chat; only the second exit is an error.
+    assert_eq!(
+        coded(&bodies(&all)),
+        ["h7/test", "h7/test", codes::EXITED],
+        "{all:?}"
+    );
+    assert!(
+        matches!(
+            all.last(),
+            Some(SessionEvent::Exited {
+                code: Some(1),
+                expected: false,
+                ..
+            })
+        ),
+        "{all:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_fallback_a_lost_chat_ends_the_session() {
+    let (_engine, mut events) = start(sh("echo lost; echo 'no such chat' >&2; exit 1"));
+    let all = rest(&mut events).await;
+    assert_eq!(coded(&bodies(&all)), ["h7/test", codes::EXITED], "{all:?}");
 }

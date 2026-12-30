@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,7 +60,13 @@ pub struct CliEngine {
     ctl: mpsc::Sender<Ctl>,
     stop: watch::Sender<Option<Duration>>,
     done: oneshot::Receiver<RunEnd>,
-    pid: Option<u32>,
+    /// The process that runs now: a fallback launch has its own.
+    pid: Arc<AtomicU32>,
+}
+
+/// A pid shared with the run loop; 0 is none.
+fn pid_of(pid: &AtomicU32) -> Option<u32> {
+    Some(pid.load(Ordering::SeqCst)).filter(|p| *p != 0)
 }
 
 impl CliEngine {
@@ -72,7 +78,20 @@ impl CliEngine {
     ) -> Result<(CliEngine, mpsc::Receiver<SessionEvent>), SpawnError> {
         let spec = driver.launch()?;
         let spawned = launch::spawn(&spec, vault)?;
+        // Built now: the vault is only lent for the spawn. One that cannot
+        // be built is no fallback.
+        let fallback = driver.fallback().and_then(|spec| {
+            Some(Fallback {
+                command: launch::command(&spec, vault).ok()?,
+                program: spec.program.display().to_string(),
+            })
+        });
         let pid = spawned.pid;
+        let live = Arc::new(AtomicU32::new(pid.unwrap_or(0)));
+        let kept = Arc::new(Kept {
+            on: AtomicBool::new(fallback.is_some()),
+            lost: AtomicUsize::new(0),
+        });
         let (events_tx, events_rx) = mpsc::channel(options.channel.max(1));
         let (ctl_tx, ctl_rx) = mpsc::channel(64);
         let (stop_tx, stop_rx) = watch::channel(None);
@@ -90,7 +109,10 @@ impl CliEngine {
             stop: stop_rx,
             lines: None,
             pid,
+            live: live.clone(),
             out_split: LineSplit::default(),
+            fallback,
+            kept,
         };
         tokio::spawn(async move {
             let end = run.run(spawned, ctl_rx).await;
@@ -101,18 +123,22 @@ impl CliEngine {
                 ctl: ctl_tx,
                 stop: stop_tx,
                 done: done_rx,
-                pid,
+                pid: live,
             },
             events_rx,
         ))
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.pid
+        pid_of(&self.pid)
     }
 }
 
 impl Engine for CliEngine {
+    fn pid(&self) -> Option<u32> {
+        pid_of(&self.pid)
+    }
+
     fn send(&self, input: Input) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             let (tx, rx) = oneshot::channel();
@@ -150,12 +176,15 @@ impl Engine for CliEngine {
 /// reads stdin keeps a write waiting here (later inputs queue, without a
 /// limit: what H7 sends is bounded by its user); `stop` still ends it, since
 /// the write selects on the stop signal. A failed write is told once, with
-/// the lines it lost: their inputs were already acknowledged.
+/// the lines it lost: their inputs were already acknowledged. While a
+/// fallback launch may send them again, the count is kept for the run loop.
+#[allow(clippy::too_many_arguments)]
 fn writer(
     mut stdin: ChildStdin,
     mut lines: mpsc::UnboundedReceiver<String>,
     mut stop: StopSignal,
     gone: Arc<AtomicBool>,
+    kept: Arc<Kept>,
     events: mpsc::Sender<SessionEvent>,
     program: String,
     pid: Option<u32>,
@@ -186,11 +215,11 @@ fn writer(
                 while lines.try_recv().is_ok() {
                     lost += 1;
                 }
-                let text = format!("{program} closed its input: {lost} message(s) to it were lost");
-                let event = SessionEvent::Backend(BackendEvent::main(EventBody::warn(
-                    codes::INPUT_REFUSED,
-                    text,
-                )));
+                if kept.on.load(Ordering::SeqCst) {
+                    kept.lost.fetch_add(lost, Ordering::SeqCst);
+                    break;
+                }
+                let event = SessionEvent::Backend(lost_input(&program, lost));
                 tokio::select! {
                     _ = events.send(event) => {}
                     _ = stop.wait_for(Option::is_some) => {}
@@ -200,6 +229,12 @@ fn writer(
         }
         gone.store(true, Ordering::SeqCst);
     })
+}
+
+/// A failed write's warning: `lost` lines never reached `program`.
+fn lost_input(program: &str, lost: usize) -> BackendEvent {
+    let text = format!("{program} closed its input: {lost} message(s) to it were lost");
+    BackendEvent::main(EventBody::warn(codes::INPUT_REFUSED, text))
 }
 
 /// Waits for a stop, then its grace, then kills the tree.
@@ -271,6 +306,28 @@ fn wait_text(wait: Duration) -> String {
     }
 }
 
+/// The driver's fallback launch, ready to start.
+struct Fallback {
+    command: tokio::process::Command,
+    program: String,
+}
+
+/// Lines a failed write lost while a fallback launch was held: told only
+/// if the fallback does not start, since it gets them again.
+struct Kept {
+    /// A fallback is held.
+    on: AtomicBool,
+    lost: AtomicUsize,
+}
+
+/// How one process ended.
+struct Ended {
+    status: Option<ExitStatus>,
+    /// It was asked to stop, or its engine was dropped.
+    expected: bool,
+    stderr_tail: String,
+}
+
 struct Run {
     driver: Box<dyn CliDriver>,
     rpc: RpcOutbox,
@@ -281,8 +338,14 @@ struct Run {
     stop: StopSignal,
     lines: Option<mpsc::UnboundedSender<String>>,
     pid: Option<u32>,
+    /// `pid`, for the engine.
+    live: Arc<AtomicU32>,
     /// Stdout's lines for the debug tap.
     out_split: LineSplit,
+    /// Started at most once, in place of the process that runs. Dropped
+    /// once the session started: its environment holds the vault's secrets.
+    fallback: Option<Fallback>,
+    kept: Arc<Kept>,
 }
 
 impl Run {
@@ -294,6 +357,10 @@ impl Run {
     /// is asked, never waits (what does not fit is dropped).
     async fn emit(&mut self, event: BackendEvent) {
         self.observed.observe(&event);
+        // A session that started has no use for a fallback.
+        if event.agent.is_none() && matches!(event.body, EventBody::Started { .. }) {
+            self.drop_fallback();
+        }
         let event = SessionEvent::Backend(event);
         if self.stopping() {
             let _ = self.events.try_send(event);
@@ -336,7 +403,60 @@ impl Run {
         }
     }
 
+    fn drop_fallback(&mut self) {
+        self.fallback = None;
+        self.kept.on.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the driver wants its fallback launch, and has one.
+    fn relaunch_due(&self) -> bool {
+        self.fallback.is_some() && self.driver.relaunch_due()
+    }
+
     async fn run(mut self, spawned: launch::Spawned, mut ctl: mpsc::Receiver<Ctl>) -> RunEnd {
+        let mut ended = self.run_process(spawned, &mut ctl).await;
+        let due = !ended.expected && self.relaunch_due();
+        let fallback = self.fallback.take();
+        self.drop_fallback();
+        // A launch the driver gave up on (a chat to resume that is gone)
+        // is replaced once by its fallback, which takes the inputs from here.
+        if due && let Some(Fallback { command, program }) = fallback {
+            match launch::spawn_command(command, &program) {
+                Ok(next) => {
+                    // The fallback gets the lines the lost process did not.
+                    self.kept.lost.store(0, Ordering::SeqCst);
+                    self.pid = next.pid;
+                    self.live.store(next.pid.unwrap_or(0), Ordering::SeqCst);
+                    self.program = program;
+                    // Its chat is gone: a later resume must not ask for it.
+                    self.observed.session_id = None;
+                    self.driver.relaunched();
+                    ended = self.run_process(next, &mut ctl).await;
+                }
+                Err(e) => {
+                    let text = format!("{program} could not start again: {e}");
+                    self.emit(BackendEvent::main(EventBody::error(
+                        codes::SPAWN_FAILED,
+                        text,
+                    )))
+                    .await;
+                }
+            }
+        }
+        let lost = self.kept.lost.swap(0, Ordering::SeqCst);
+        if lost > 0 {
+            let event = lost_input(&self.program, lost);
+            self.emit(event).await;
+        }
+        self.end(ended, ctl).await
+    }
+
+    /// Runs one process to its end.
+    async fn run_process(
+        &mut self,
+        spawned: launch::Spawned,
+        ctl: &mut mpsc::Receiver<Ctl>,
+    ) -> Ended {
         let launch::Spawned {
             mut child,
             tree,
@@ -359,6 +479,7 @@ impl Run {
             lines_rx,
             self.stop.clone(),
             gone.clone(),
+            self.kept.clone(),
             self.events.clone(),
             self.program.clone(),
             self.pid,
@@ -374,6 +495,7 @@ impl Run {
         let mut ctl_open = true;
         let mut stdout_open = true;
         let mut dropped = false;
+        let mut replacing = false;
         let status: Option<ExitStatus> = loop {
             tokio::select! {
                 read = stdout.read(&mut buf), if stdout_open => match read {
@@ -382,6 +504,12 @@ impl Run {
                         self.out_split.feed(self.pid, &self.program, IoStream::Out, &buf[..n]);
                         let events = self.driver.feed(&buf[..n]);
                         self.after_feed(events).await;
+                        // A CLI that goes on after giving up its chat is
+                        // ended for the fallback.
+                        if !replacing && self.relaunch_due() {
+                            replacing = true;
+                            tree.kill();
+                        }
                     }
                 },
                 msg = ctl.recv(), if ctl_open => match msg {
@@ -468,6 +596,20 @@ impl Run {
         for event in self.driver.exited(&tail) {
             self.emit(event).await;
         }
+        Ended {
+            status,
+            expected,
+            stderr_tail: tail,
+        }
+    }
+
+    /// Tells how the session ended and hands over what it leaves.
+    async fn end(mut self, ended: Ended, mut ctl: mpsc::Receiver<Ctl>) -> RunEnd {
+        let Ended {
+            status,
+            expected,
+            stderr_tail: tail,
+        } = ended;
         if !expected {
             let last = tail
                 .lines()

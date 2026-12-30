@@ -548,13 +548,13 @@ A request H7 sent was answered with an error, or never answered before the proce
 
 ### `h7/backend_session_not_found`
 
-backend · error · you · do not retry
+info · warn · H7 · do not retry
 
-**The backend no longer has this chat**
+**H7 started a new chat**
 
-The CLI was asked to go on with an earlier chat and said that it does not exist. H7's own log still has the whole conversation.
+The CLI was asked to go on with an earlier chat and said that it does not exist. H7 started a new chat in its place and sent it what the old one never read. H7's own log still has the whole conversation.
 
-- Next: send a message, or move the thread to another backend: H7's own log has the conversation
+- Next: nothing to do: the new chat got the message; it does not know the earlier turns
 - Since: 0.6.0
 
 <a id="h7-backend_spawn_failed"></a>

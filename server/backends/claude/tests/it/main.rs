@@ -15,6 +15,7 @@ mod history;
 mod keyed;
 mod parse_props;
 mod reads;
+mod resume;
 mod scenarios;
 mod session;
 mod subagents;

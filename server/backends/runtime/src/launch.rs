@@ -263,11 +263,20 @@ pub struct Spawned {
 /// Starts `spec`. Needs a tokio runtime.
 pub fn spawn(spec: &LaunchSpec, vault: &Vault) -> Result<Spawned, SpawnError> {
     let program = spec.program.display().to_string();
+    spawn_command(command(spec, vault)?, &program)
+}
+
+/// Starts a command [`command`] built, for `program`. Needs a tokio runtime.
+pub fn spawn_command(
+    mut cmd: tokio::process::Command,
+    program: &str,
+) -> Result<Spawned, SpawnError> {
+    let program = program.to_owned();
     let io = |source| SpawnError::Io {
         program: program.clone(),
         source,
     };
-    let mut child = command(spec, vault)?.spawn().map_err(io)?;
+    let mut child = cmd.spawn().map_err(io)?;
     // The tree first: the Job Object must hold the CLI before it starts children.
     let tree = ProcessTree::of(&child);
     let missing = |pipe: &'static str| SpawnError::NoPipe {
