@@ -22,7 +22,8 @@ R3 -> R4a -> R4b
 R5 -> R8 -> R9 (after B5b)
 { R4b, R7, R8 } -> R10 (before R11)
 { B7, R1 } -> R14
-{ R14, B8, B9 } -> B10 -> B11 -> B12
+{ R14, B8, B9 } -> B10a
+{ B10a, B7b } -> B10b -> B11 -> B12
 { R7, R9, R10 } -> R15
 
 * waits for other plans (R11: plan (a) A2, A3 and v3 V1.1, V1.2, V1.3; R12: v3 V5.3)
@@ -46,7 +47,7 @@ Which R tasks run beside which B tasks:
 | R8 | B7 to B12, R4b, R6, R7, R14 |
 | R9 | B7 to B12, R6, R7, R10, R13, R14 |
 | R10 | B7 to B12, R9, R12, R13, R14 |
-| R13 | B10, B11, B12, R9, R10, R11, R14 |
+| R13 | B10a, B10b, B11, B12, R9, R10, R11, R14 |
 | R14 | B8, B9, R2 to R10, R13 |
 | R11 (S), R12, R15 | any B task still open that is not (S) |
 
@@ -243,13 +244,33 @@ These are notes for the tasks named. Each lands with that task, or with the R ta
 - **Depends on:** B7, R1. Plan (a) A8.
 - **Parallel:** with B8, B9, R2 to R10, R13.
 
-### B10. TUI renders the SDK models
+### B10. TUI renders the SDK models (split)
 
-- **Files:** `clients/tui/src/state/app.ts`, `clients/tui/src/state/agents.ts`, `clients/tui/src/state/plugin_ui.ts`, `clients/tui/src/state/questions.ts`, `clients/tui/src/state/views.ts`, `clients/tui/src/connection/sdk/server.ts`, `clients/tui/src/connection/sdk/ports.ts`; deleted: `clients/tui/src/connection/sdk/model.ts`, `decode.ts`, `agents.ts`, `builtins.ts`, `identity.ts`, `clients/tui/src/model.ts`.
-- **Changes:** `app.ts` reads `ThreadsModel`, `AgentsModel`, `TranscriptReducer`, `presentation` and `runCommand`, and keeps only layout, focus and key dispatch. `/clear`, `/resume` and `/quit` run locally from `runCommand`'s `{ local }` result (so the TUI stops sending `/quit` to the server). Delete the 0.5 event model, the 0.5 view pieces, `THREAD_COMMANDS`, `TUI_COMMANDS` and the no-op `onDelta`. `/rename`, `/pin`, `/fork` reach the plugins. `/model`, `/mode`, `/effort`, `/backend` reach the server built-ins (B5b) with their full argument forms. Mode risk comes from `Choice.risk`. The TUI port file keeps only spawn, connect and a pass-through adapter.
-- **Routes:** deleting `builtins.ts` removes `IN_PLACE`. The TUI draws the R14 rows (route, seed, summary, pending line) and the origin label on agent turns, and the model picker lists every provider's models as one list with the applied and pending route marked.
-- **Tests:** existing TUI tests updated to the SDK models; a test that `/rename` calls `commands.run`; `/quit` and `/clear` run locally; `/backend codex --new` reaches the server; `choice_lint` passes with the lists gone; a recorded switch draws the route row, the seed line and origin labels; the picker shows models of two providers in one list.
+B10 is two PRs. The TUI's log decoder (`connection/sdk/decode.ts`) draws approval and question cards, turn end, usage, limits and goal, which the shared layer does not have yet, so the 0.5 event model cannot go in one step. B10a moves what the SDK already owns. B7b adds the rest to the SDK, and B10b then moves the App onto the SDK models.
+
+### B10a. TUI: commands, thread rows and routes from the SDK
+
+- **Files:** `clients/tui/src/state/app.ts`, `clients/tui/src/state/options.ts`, `clients/tui/src/connection/sdk/server.ts`, `clients/tui/src/connection/sdk/ports.ts`, `clients/tui/src/connection/sdk/types.ts`, `clients/tui/src/connection/port.ts`, `clients/tui/src/view/transcript.ts`, `clients/tui/src/ui/options.ts`, `clients/tui/src/ui/picker.ts`, `clients/tui/src/model.ts` (a `route` event and an answer's `origin`, until B10b deletes it), `clients/tui/src/plugin.ts`, `clients/tui/snap/`, `clients/tui/parity.toml`; deleted: `clients/tui/src/connection/sdk/model.ts`, `builtins.ts`.
+- **Changes:** `/` lines go through the SDK's `CommandRouter`. `/clear`, `/resume` and `/quit` run locally from its `{ local }` result (so the TUI stops sending `/quit` to the server). `/rename`, `/pin`, `/fork` reach the plugins; with no such plugin the pin and fork keys say so in a toast. `/model`, `/mode`, `/effort`, `/backend` reach the server built-ins (B5b) with their full argument forms. Mode risk comes from `Choice.risk`. Session info comes from `ThreadsModel` rows. Delete `THREAD_COMMANDS`, `TUI_COMMANDS` and the no-op `onDelta`.
+- **Routes:** deleting `builtins.ts` removes `IN_PLACE`. The TUI draws the R14 rows (route, seed, summary, pending line) from the SDK's `TranscriptReducer` and the origin label on agent turns, and the model picker lists every provider's models as one list with the applied and pending route marked.
+- **Tests:** existing TUI tests updated; a test that `/rename` calls `commands.run`; `/quit` and `/clear` run locally; `/backend codex --new` reaches the server; pin and fork with no plugin show a toast; `choice_lint` passes with the lists gone; the SDK's recorded route logs draw the route row, the seed line and origin labels, an old thread's swap gives origins, and the picker shows models of two providers in one list.
 - **Depends on:** B7, B8, B9, R14.
+- **Parallel:** none among B tasks; R3 to R13 may run beside it.
+
+### B7b. `@h7/client`: the rest of the transcript
+
+- **Files:** `sdk/ts/src/model/transcript.ts`, `sdk/ts/src/index.ts`, `sdk/ts/test/model/transcript.test.ts`, `sdk/ts/test/fixtures/*.json`.
+- **Changes:** `TranscriptReducer` gives rows for what the TUI's `decode.ts` draws today and the SDK does not: approval and question cards (with their answers and cancels), turn end with its status, usage, limits and goal. The rows carry what a client needs to draw them, with no TUI types.
+- **Tests:** on `FakeGateway` with recorded fixtures: an approval asked then answered, and one cancelled; a question answered; a turn that ends failed and one interrupted; usage and limits rows; a goal set and cleared.
+- **Depends on:** B7, R14 (same `transcript.ts`).
+- **Parallel:** with B10a.
+
+### B10b. TUI renders the SDK models
+
+- **Files:** `clients/tui/src/state/app.ts`, `clients/tui/src/state/agents.ts`, `clients/tui/src/state/plugin_ui.ts`, `clients/tui/src/state/questions.ts`, `clients/tui/src/state/views.ts`, `clients/tui/src/connection/sdk/server.ts`, `clients/tui/src/connection/sdk/ports.ts`; deleted: `clients/tui/src/connection/sdk/decode.ts`, `agents.ts`, `identity.ts`, `clients/tui/src/model.ts`.
+- **Changes:** `app.ts` reads `ThreadsModel`, `AgentsModel`, `TranscriptReducer`, `presentation` and `runCommand`, and keeps only layout, focus and key dispatch. Delete the 0.5 event model and the 0.5 view pieces. The TUI port file keeps only spawn, connect and a pass-through adapter.
+- **Tests:** existing TUI tests updated to the SDK models; the B10a tests still pass.
+- **Depends on:** B10a, B7b.
 - **Parallel:** none among B tasks; R3 to R13 may run beside it.
 
 ### B11. Conformance runner and generated ledger
@@ -258,6 +279,7 @@ These are notes for the tasks named. Each lands with that task, or with the R ta
 - **Changes:** Scenario fixtures (recorded stream plus expected model outputs and intents) for busy, needs you, agent end, unknown kind, every intent kind, every `ViewKind`, every command outcome. A runner each client calls with its adapter and `IntentSurface`. The ledger is generated per property, enum value and intent kind; `supported` must name a scenario id; `gap: not triaged yet` fails the release check; allow-list entries carry an expiry date. `clients/desktop/parity.toml` is left out of the check and is never regenerated until Bressie10's proposal (B12) lands; it has open "not triaged" items and only he edits it.
 - **Routes:** five more scenarios (routes spec 11): pending route shown then applied, route change row, origin labels, summary row, seed row. The ledger gains items for `Thread.route`, `pending_route` and the four new log kinds.
 - **Tests:** runner self-tests; the parity check fails on a `supported` item with no scenario; the check skips the desktop ledger and does not write it; the TUI passes the five route scenarios.
+- **Depends on:** B10b.
 - **Parallel:** none among B tasks; R3 to R13 may run beside it.
 
 ### B12. Desktop proposal PR (for Bressie10's review)
@@ -290,7 +312,7 @@ These are notes for the tasks named. Each lands with that task, or with the R ta
 - **Changes:** Routes spec 7.8. With the config-only setting `claude_session_file` on, a full seed to Claude is written as a new Claude Code session file at `<CLAUDE_CONFIG_DIR of the account, else ~/.claude>/projects/<the thread's folder, encoded as the CLI does>/<new id>.jsonl` (Claude-origin tool calls as `tool_use` and `tool_result` pairs, others as text, thinking left out) and resumed with `--resume <new id>`; `seed_sent.kind = session_file`. Any error falls back to the text seed. It never edits a file the CLI wrote. The proposal doc records fidelity, token use and whether each CLI version resumes the file. Those numbers come from a manual run on the devbox with a logged-in Claude Code, stated as such in the doc, because CI cannot run a logged-in `--resume` turn. No follow-up task is planned until the owner decides.
 - **Tests:** in CI: the writer's output for a recorded log matches the format of the recorded files from both CLI versions (line shapes, ids, parent links); the path follows the account's `CLAUDE_CONFIG_DIR`; a write error falls back to a text seed; the flag off sends a text seed; no existing file is modified.
 - **Depends on:** R7 (same `seed/mod.rs`). After R12 when both are ready.
-- **Parallel:** with B10, B11, B12, R9, R10, R11, R14.
+- **Parallel:** with B10a, B10b, B11, B12, R9, R10, R11, R14.
 
 ### R15. Docs: moving a thread between models and backends
 
