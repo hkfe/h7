@@ -425,7 +425,7 @@ fn another_plugins_mount_is_not_yours() {
 fn an_ask_waits_within_bounds() {
     let ask = |ms: Option<u64>| i::Ask {
         timeout_ms: ms,
-        ..i::Ask::default()
+        ..Default::default()
     };
     assert_eq!(ask_wait_ms(&ask(None)), ASK_WAIT_MS);
     assert_eq!(ask_wait_ms(&ask(Some(1))), MIN_ASK_WAIT_MS);
@@ -442,7 +442,7 @@ fn an_asks_prompt_node_carries_form_client_and_choices() {
     let confirm = i::Ask {
         form: i::AskForm::Confirm as i32,
         question: "Sure?".into(),
-        ..i::Ask::default()
+        ..Default::default()
     };
     let client = "h7://you/laptop/client/c1";
     let props = prompt_props(&confirm, Some(client), 9);
@@ -478,7 +478,7 @@ fn an_asks_prompt_node_carries_form_client_and_choices() {
                 detail: Some("the second".into()),
             },
         ],
-        ..i::Ask::default()
+        ..Default::default()
     };
     let props = prompt_props(&pick, None, 9);
     assert_eq!(

@@ -136,7 +136,7 @@ async fn an_ask_with_no_thread_lives_under_the_plugin_and_goes_after_the_answer(
         answer(&prompt, Some("yes"), false),
     )
     .await;
-    let Some(reply::Result::Err(e)) = r.result else {
+    let Some(reply::Result::Error(e)) = r.result else {
         panic!("{r:?}")
     };
     assert_eq!(e.code, "h7/denied");

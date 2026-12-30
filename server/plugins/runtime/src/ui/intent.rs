@@ -289,7 +289,7 @@ pub(super) fn with_caller<R>(
     out
 }
 
-fn is_all(s: &mlua::String) -> bool {
+fn is_all(s: &mlua::LuaString) -> bool {
     s.to_str().is_ok_and(|s| &*s == "all")
 }
 
