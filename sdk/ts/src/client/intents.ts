@@ -106,6 +106,8 @@ export interface Toast {
   readonly text: string
   readonly tone: Tone
   readonly group?: string
+  /** When it came, on the queue's clock: toasts and toast mounts show in this order (see Presentation). */
+  readonly since: number
   /** When it goes, on the queue's clock. */
   readonly expiresAt: number
 }
@@ -132,12 +134,14 @@ export class ToastQueue {
 
   push(note: Note): Toast {
     const ttl = note.ttlMs === 0 ? NOTE_TTL_MS : Math.min(note.ttlMs, NOTE_MAX_TTL_MS)
+    const now = this.clock.now()
     const toast: Toast = {
       id: this.nextId++,
       text: note.text,
       tone: note.tone,
       ...(note.group ? { group: note.group } : {}),
-      expiresAt: this.clock.now() + ttl,
+      since: now,
+      expiresAt: now + ttl,
     }
     if (toast.group !== undefined) this.drop((t) => t.group === toast.group)
     const timer = this.clock.setTimer(() => this.dismiss(toast.id), ttl)
