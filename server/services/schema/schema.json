@@ -2,11 +2,19 @@
   "$defs": {
     "ActionDef": {
       "additionalProperties": false,
-      "description": "`[actions.<name>]`: a client action that keys bind to, with the id\n`<key>.<name>`. Keys stay local to each client; the ids are shared.",
+      "description": "`[actions.<name>]`: a client action that keys bind to, with the id\n`<key>.<name>`. The ids are shared; most keys stay local to each client.",
       "properties": {
         "doc": {
           "default": "",
           "type": "string"
+        },
+        "keys": {
+          "default": [],
+          "description": "Its default keys (`\"ctrl+b\"`), listed in the catalog's actions.\nEmpty leaves the keys to each client.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "label": {
           "default": "",

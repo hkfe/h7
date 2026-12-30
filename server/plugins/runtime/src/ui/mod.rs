@@ -17,6 +17,11 @@
 //! only when they changed. A panel goes out as a listed screen mount
 //! whose id starts with [`PANEL_PREFIX`].
 //!
+//! Intents ([`intent`], contract spec 5.4) ask one window to open, focus
+//! or close a view, to ask the person, or to show a reply or a note.
+//! Handlers run as tasks that carry their caller, so what they send and
+//! the mounts they make go to the window that ran them.
+//!
 //! The state lives in the VM's app data. No app data reference and no
 //! `RefCell` borrow is held while Lua runs: a Render or a handler may call
 //! `h7:GetService` (which sets app data) or `UI:Mount` (which changes
@@ -27,6 +32,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugins::{UiShow, UiSlot};
 use mlua::{AnyUserData, Function, Lua, ObjectLike, RegistryKey, Table, Value};
 
@@ -38,6 +44,7 @@ use crate::rt::reactive::{self, ReadValue};
 use crate::view::{Recompute, RecomputeLimit};
 
 mod accent;
+pub mod intent;
 mod panel;
 mod tree;
 
@@ -91,8 +98,8 @@ const MOUNT_USAGE: &str =
     "UI:Mount takes a table: UI:Mount({ Id = ..., Slot = ..., Render = function(scope) ... end })";
 
 /// The fields `UI:Mount` takes.
-const MOUNT_FIELDS: [&str; 8] = [
-    "Id", "Slot", "Title", "Order", "Show", "Target", "At", "Render",
+const MOUNT_FIELDS: [&str; 10] = [
+    "Id", "Slot", "Title", "Order", "Show", "Target", "At", "Render", "To", "OnClose",
 ];
 
 /// Where and how a mount shows, besides its tree.
@@ -104,6 +111,8 @@ struct Header {
     order: f64,
     target: String,
     at: u64,
+    /// The one window that draws it; empty for every window.
+    client: String,
 }
 
 struct Mount {
@@ -119,6 +128,8 @@ struct Mount {
     /// `Remove` or `UI:Unmount` was called: take it down at the next flush.
     removed: bool,
     limit: RecomputeLimit,
+    /// Runs when the person closes it, or when its window's session ends.
+    on_close: Option<RegistryKey>,
 }
 
 /// A command or key handler, with the serial its handle knows it by.
@@ -141,9 +152,11 @@ struct Ui {
     keys: RefCell<BTreeMap<String, Handler>>,
     /// The last panel sent for each id (the panel differ). An id with no
     /// entry has no panel.
-    panels: RefCell<BTreeMap<String, panel::PanelOut>>,
+    panels: RefCell<BTreeMap<String, panel::Panel>>,
     /// The last accent sent for each id.
     accents: RefCell<BTreeMap<String, AccentOut>>,
+    /// Callers, pending replies and asks.
+    intents: intent::State,
 }
 
 impl Ui {
@@ -198,6 +211,7 @@ fn ensure(lua: &Lua) -> mlua::Result<Rc<Ui>> {
         keys: RefCell::default(),
         panels: RefCell::default(),
         accents: RefCell::default(),
+        intents: intent::State::new(lua)?,
     });
     lua.try_set_app_data(Rc::clone(&ui))
         .map_err(|_| thrown(INTERNAL, "the UI state cannot be set up while H7 reads it"))?;
@@ -255,6 +269,31 @@ pub fn ui_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> {
             })?,
         )?;
     }
+    for (method, kind) in [
+        ("Open", i::IntentKind::Open),
+        ("Focus", i::IntentKind::Focus),
+        ("Close", i::IntentKind::Close),
+    ] {
+        table.raw_set(
+            method,
+            lua.create_function(move |lua, (this, view, to): (Value, Value, Value)| {
+                receiver(&this, handle, "UI", method)?;
+                intent::ui_view(lua, kind, method, view, to)
+            })?,
+        )?;
+    }
+    table.raw_set(
+        "Notify",
+        lua.create_function(move |lua, (this, text, opts): (Value, Value, Value)| {
+            receiver(&this, handle, "UI", "Notify")?;
+            intent::ui_notify(lua, text, opts)
+        })?,
+    )?;
+    let begin = lua.create_function(move |lua, (this, spec, to): (Value, Value, Value)| {
+        receiver(&this, handle, "UI", "Ask")?;
+        intent::ui_ask(lua, spec, to)
+    })?;
+    table.raw_set("Ask", ui.intents.waiting(begin)?)?;
     type Remove = fn(&Lua, Value) -> mlua::Result<()>;
     for (method, run) in [
         ("RemoveAccent", accent::remove as Remove),
@@ -384,6 +423,7 @@ fn header(spec: &Table) -> mlua::Result<Header> {
         order,
         target,
         at,
+        client: String::new(),
     })
 }
 
@@ -418,8 +458,10 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
             "Id {id:?} starts with {PANEL_PREFIX:?}, which is kept for UI:SetPanel's panels"
         )));
     }
-    let header = header(&spec)?;
+    let mut header = header(&spec)?;
+    header.client = intent::client_of(lua, spec.raw_get("To")?, "UI:Mount")?;
     let render: Function = field(&spec, "MountSpec", "Render")?;
+    let on_close: Option<Function> = field(&spec, "MountSpec", "OnClose")?;
     let ui = ensure(lua)?;
     {
         let mounts = ui.mounts.borrow();
@@ -430,6 +472,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
         }
     }
     let render = lua.create_registry_value(render)?;
+    let on_close = on_close.map(|f| lua.create_registry_value(f)).transpose()?;
     let serial = ui.next_serial();
     {
         let mut mounts = ui.mounts.borrow_mut();
@@ -449,6 +492,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
                 dirty: true,
                 removed: false,
                 limit,
+                on_close,
             },
         );
     }
@@ -644,6 +688,7 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         order: header.order,
         target: header.target,
         at: header.at,
+        client: header.client,
         nodes,
         problem: String::new(),
     });
@@ -722,6 +767,7 @@ fn show_problem(lua: &Lua, ui: &Ui, id: &str, serial: u64, err: &mlua::Error) {
             order: header.order,
             target: header.target,
             at: header.at,
+            client: header.client,
             nodes: Vec::new(),
             problem,
         },
@@ -801,6 +847,23 @@ pub fn act(
     value: &str,
     thread: Option<&str>,
 ) -> mlua::Result<Acted> {
+    let call = intent::Call {
+        thread,
+        ..intent::Call::default()
+    };
+    act_as(lua, mount, path, kind, value, call)
+}
+
+/// [`act`] for the window in `call`: the handler's intents and the
+/// mounts it makes go to that window (contract spec 5.3).
+pub fn act_as(
+    lua: &Lua,
+    mount: &str,
+    path: &str,
+    kind: &str,
+    value: &str,
+    call: intent::Call<'_>,
+) -> mlua::Result<Acted> {
     if !EVENTS.contains(&kind) {
         return Ok(Acted::Bad(format!(
             "the event kind is one of {}, got {kind:?}",
@@ -808,7 +871,7 @@ pub fn act(
         )));
     }
     if let Some(id) = mount.strip_prefix(PANEL_PREFIX) {
-        return panel::press(lua, id, path, kind, thread);
+        return panel::press(lua, id, path, kind, call);
     }
     let Some(ui) = state(lua) else {
         return Ok(Acted::Unknown);
@@ -826,7 +889,7 @@ pub fn act(
         st.raw_get("map")?
     };
     let event = ui.helper(lua, "event")?;
-    let got: String = event.call((map, path, kind, value))?;
+    let got: String = intent::with_caller(lua, call, || event.call((map, path, kind, value)))?;
     let acted = match got.as_str() {
         "ran" => Acted::Ran,
         "bad" => Acted::Bad(format!("{value:?} does not fit the {kind} at {path:?}")),
@@ -959,44 +1022,138 @@ fn register(lua: &Lua, method: &str, which: Which, name: Value, run: Value) -> m
     Ok(handle)
 }
 
-/// Runs command `name`'s handler with `{ Args = args, Thread = thread }`.
-/// False when the plugin registered none.
+/// Runs command `name`'s handler with `{ Args = args, Thread = thread }`
+/// and no caller. False when the plugin registered none.
 pub fn command(lua: &Lua, name: &str, args: &str, thread: Option<&str>) -> mlua::Result<bool> {
-    invoke(lua, Which::Commands, name, Some(args), thread)
+    let call = intent::Call {
+        thread,
+        ..intent::Call::default()
+    };
+    Ok(run_command(lua, name, args, call)?.is_some())
 }
 
-/// Runs key action `action`'s handler with `{ Thread = thread }`. False
-/// when the plugin registered none.
+/// Runs key action `action`'s handler with `{ Thread = thread }` and no
+/// caller. False when the plugin registered none.
 pub fn key(lua: &Lua, action: &str, thread: Option<&str>) -> mlua::Result<bool> {
-    invoke(lua, Which::Keys, action, None, thread)
+    let call = intent::Call {
+        thread,
+        ..intent::Call::default()
+    };
+    Ok(run_key(lua, action, call)?.is_some())
 }
 
+/// Runs command `name`'s handler for `call` and returns its reply
+/// (contract spec 5.4); None when the plugin registered none. The
+/// handler runs as a task: what it sends its caller before it first
+/// waits rides the reply, and a reply it gives later makes the outcome
+/// `pending`.
+pub fn run_command(
+    lua: &Lua,
+    name: &str,
+    args: &str,
+    call: intent::Call<'_>,
+) -> mlua::Result<Option<i::CommandReply>> {
+    invoke(lua, Which::Commands, name, Some(args), call, true)
+}
+
+/// Runs key action `action`'s handler for `call`, as [`run_command`].
+/// Its invocation's Args is "".
+pub fn run_key(
+    lua: &Lua,
+    action: &str,
+    call: intent::Call<'_>,
+) -> mlua::Result<Option<i::CommandReply>> {
+    invoke(lua, Which::Keys, action, None, call, true)
+}
+
+/// Runs a handler; `collect` says whether a reply carries what it sends
+/// its caller (a command or key), or nothing reads one (a button's
+/// command), so all of it goes out as intents.
 fn invoke(
     lua: &Lua,
     which: Which,
     name: &str,
     args: Option<&str>,
-    thread: Option<&str>,
-) -> mlua::Result<bool> {
+    call: intent::Call<'_>,
+    collect: bool,
+) -> mlua::Result<Option<i::CommandReply>> {
     let Some(ui) = state(lua) else {
-        return Ok(false);
+        return Ok(None);
     };
     let run: Function = {
         let handlers = which.of(&ui).borrow();
         match handlers.get(name) {
             Some(handler) => lua.registry_value(&handler.run)?,
-            None => return Ok(false),
+            None => return Ok(None),
         }
     };
-    let inv = lua.create_table()?;
-    if let Some(args) = args {
-        inv.raw_set("Args", args)?;
+    intent::run(lua, &ui, run, args, call, collect).map(Some)
+}
+
+/// The person closed mount `id` in a window (`intents.closed`): its
+/// `OnClose` runs at the next delivery. The mount stays. False when the
+/// plugin has no such mount. A panel's mount `panel.<id>` runs the
+/// panel's `OnClose`.
+pub fn closed(lua: &Lua, id: &str) -> mlua::Result<bool> {
+    let Some(ui) = state(lua) else {
+        return Ok(false);
+    };
+    if let Some(panel_id) = id.strip_prefix(PANEL_PREFIX) {
+        let Some(on_close) = panel::closed(lua, &ui, panel_id)? else {
+            return Ok(false);
+        };
+        if let Some(f) = on_close {
+            intent::queue_close(lua, f)?;
+        }
+        return Ok(true);
     }
-    if let Some(thread) = thread {
-        inv.raw_set("Thread", thread)?;
+    let on_close = {
+        let mounts = ui.mounts.borrow();
+        let Some(m) = mounts.get(id).filter(|m| !m.removed) else {
+            return Ok(false);
+        };
+        match &m.on_close {
+            Some(key) => Some(lua.registry_value::<Function>(key)?),
+            None => None,
+        }
+    };
+    if let Some(f) = on_close {
+        intent::queue_close(lua, f)?;
     }
-    run.call::<()>(inv)?;
     Ok(true)
+}
+
+/// The session of window `client` ended: every mount only it draws goes
+/// at the next flush, and its `OnClose` runs. Mounts of other windows
+/// and of every window stay. Its panels go now. Returns how many went,
+/// panels included.
+pub fn window_gone(lua: &Lua, client: &str) -> mlua::Result<usize> {
+    let Some(ui) = state(lua) else {
+        return Ok(0);
+    };
+    if client.is_empty() {
+        return Ok(0);
+    }
+    let mut closers = Vec::new();
+    let mut gone = 0;
+    {
+        let mut mounts = ui.mounts.borrow_mut();
+        for m in mounts.values_mut() {
+            if m.removed || m.header.client != client {
+                continue;
+            }
+            m.removed = true;
+            gone += 1;
+            if let Some(key) = m.on_close.take() {
+                closers.push(lua.registry_value::<Function>(&key)?);
+            }
+        }
+    }
+    let (panel_closers, panels_gone) = panel::window_gone(lua, &ui, client)?;
+    for f in closers.into_iter().chain(panel_closers) {
+        intent::queue_close(lua, f)?;
+    }
+    Ok(gone + panels_gone)
 }
 
 #[cfg(test)]

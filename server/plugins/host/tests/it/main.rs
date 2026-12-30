@@ -16,6 +16,7 @@ mod first_use;
 mod grant;
 mod host;
 mod install;
+mod intents;
 mod language;
 mod listing;
 mod manifest_behaviour;
