@@ -16,7 +16,7 @@ pub const CONFIG: &str = "config.toml";
 pub const GRANTS: &str = "allowed";
 
 /// `[plugins] dev`, the dev plugin folders (`h7_config`): not a plugin's
-/// settings, so never moved.
+/// settings, so never moved. A `[plugins.dev]` table is still a plugin's.
 pub const DEV: &str = "dev";
 
 /// A plugin's settings file under `home`.
@@ -118,8 +118,8 @@ pub fn moved_comment(plugin: &str) -> String {
 }
 
 /// Moves each `[plugins.<name>]` table of `<home>/config.toml` (not
-/// `[plugins.allowed]`) into `<home>/plugins/<name>/settings.toml`, then
-/// takes it out of `config.toml`, leaving [`moved_comment`] in its place.
+/// `[plugins.allowed]`, and not the `[plugins] dev` list) into
+/// `<home>/plugins/<name>/settings.toml`, then takes it out of `config.toml`, leaving [`moved_comment`] in its place.
 /// The rest of `config.toml`, comments included, is kept as it was. A `config.toml` that
 /// is missing or not TOML is left alone (the config loader reports the
 /// latter). When the tables cannot be taken out of the text cleanly (an
@@ -138,7 +138,7 @@ pub fn move_out_of_config(home: &Path) -> Moved {
         return out;
     };
     for (name, value) in plugins {
-        if name == GRANTS || name == DEV {
+        if name == GRANTS || (name == DEV && !value.is_table()) {
             continue;
         }
         let Some(values) = value.as_table() else {

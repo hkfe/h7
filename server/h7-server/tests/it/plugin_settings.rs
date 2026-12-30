@@ -153,6 +153,23 @@ fn the_dev_folders_stay_in_config() {
 }
 
 #[test]
+fn a_plugin_named_dev_still_moves_and_config_loads() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    std::fs::write(h.join("config.toml"), "[plugins.dev]\ncity = \"Cork\"\n").unwrap();
+    let moved = move_out_of_config(h);
+    assert_eq!(moved.moved, ["dev"]);
+    assert!(moved.left.is_empty(), "{:?}", moved.left);
+    assert_eq!(
+        read_table(&file_of(h, "dev"))["city"].as_str(),
+        Some("Cork")
+    );
+    let text = std::fs::read_to_string(h.join("config.toml")).unwrap();
+    assert!(!text.contains("Cork"), "{text}");
+    h7_config::Config::load(h).unwrap();
+}
+
+#[test]
 fn merge_refuses_a_name_that_is_not_a_plugin() {
     let home = tempfile::tempdir().unwrap();
     for bad in ["", "../x", "Weather", "con", "a/b"] {
