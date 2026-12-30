@@ -35,10 +35,11 @@ before it: H7 refuses a lower one. ``expires`` is 7 days after
 in place of the index's), by a key that may sign the index.
 
 When the entries are the same as the previous feed's and it was
-published less than 3 days ago, the previous feed is kept as it is, so
+published less than 2 days ago, the previous feed is kept as it is, so
 the branch does not change on every run. Otherwise a new one goes out.
-The job runs every day, so a current feed is never more than 4 days
-from expiring.
+The job runs every day, but not always at the same minute, so an
+unchanged feed goes out again on the second or third day: it is never
+more than 3 days old, and never less than 4 days from expiring.
 
 Standard library only (Python 3.11+, for ``tomllib``).
 """
@@ -68,7 +69,9 @@ REQUIRED = KEYS - {"floor"}
 #: How long a feed is current after it is published.
 EXPIRES = datetime.timedelta(days=7)
 #: How old a feed may get before an unchanged one is published again.
-REFRESH = datetime.timedelta(days=3)
+#: Two days, not three: the daily run reaches this step at a different
+#: time each day, so a feed kept until three days could last almost four.
+REFRESH = datetime.timedelta(days=2)
 
 
 class RevokeError(Exception):

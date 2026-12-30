@@ -192,18 +192,18 @@ class PublishTest(unittest.TestCase):
         third, _ = f.publish(previous=second, now=NOW + datetime.timedelta(hours=2))
         self.assertEqual(feed_of(third)["seq"], seq + 2)
 
-    def test_an_unchanged_feed_is_kept_then_republished_after_3_days(self):
+    def test_an_unchanged_feed_is_kept_then_republished_after_2_days(self):
         f = Feed(self)
         first, _ = f.publish()
-        kept, result = f.publish(previous=first, now=NOW + datetime.timedelta(days=2, hours=23))
+        kept, result = f.publish(previous=first, now=NOW + datetime.timedelta(days=1, hours=23))
         self.assertFalse(result["new"])
         for name in ("revoked.json", "revoked.json.sig"):
             self.assertEqual((kept / name).read_bytes(), (first / name).read_bytes())
-        again, result = f.publish(previous=kept, now=NOW + datetime.timedelta(days=3))
+        again, result = f.publish(previous=kept, now=NOW + datetime.timedelta(days=2))
         self.assertTrue(result["new"])
         feed = feed_of(again)
         self.assertEqual(feed["seq"], feed_of(first)["seq"] + 1)
-        self.assertEqual(feed["expires"], "2027-01-09T06:17:00Z")
+        self.assertEqual(feed["expires"], "2027-01-08T06:17:00Z")
 
     def test_a_previous_feed_that_does_not_verify_stops_the_run(self):
         f = Feed(self)

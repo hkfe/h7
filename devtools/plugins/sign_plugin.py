@@ -396,10 +396,12 @@ def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
         if old.read_bytes() != data or not old_sig.is_file() or old_sig.read_bytes() != sig:
             problems.append(f"{OLD_INDEX_FILE} or its signature is not the same as {INDEX_FILE}'s")
     feed = folder / FEED_FILE
+    feed_sig = folder / f"{FEED_FILE}.sig"
     if feed.is_file():
-        feed_sig = folder / f"{FEED_FILE}.sig"
         sig = feed_sig.read_bytes() if feed_sig.is_file() else b""
         problems += [p for p in [feed_problem(keys, feed.read_bytes(), sig)] if p]
+    elif feed_sig.is_file():
+        problems.append(f"{FEED_FILE}.sig is there without {FEED_FILE}")
     try:
         index = json.loads(data)
     except ValueError as e:

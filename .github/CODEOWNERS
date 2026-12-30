@@ -13,11 +13,13 @@
 # plugin's first pull request (the gates check it). For example:
 # /plugins/<name>/ @<author>
 
-# Maintainers: only they set tier, verified, default and yanks. The gates
-# (devtools/registry/gates.py) read the owners of this line as the
-# maintainers: on a first publish and on a new service or scope, one of
-# them must approve.
+# Maintainers: only they set tier, verified, default and yanks, and only
+# they revoke a version (revoked.toml). The gates
+# (devtools/registry/gates.py) read the owners of the registry.toml line
+# as the maintainers: on a first publish and on a new service or scope,
+# one of them must approve.
 /plugins/registry.toml @hkfe @Bressie10
+/plugins/revoked.toml @hkfe @Bressie10
 /.github/CODEOWNERS @hkfe
 
 # The gates and the workflows that run them: a pull request runs its own

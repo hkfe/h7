@@ -548,7 +548,8 @@ against the keys in `server/plugins/host/src/packages/keys.toml` (design spec 9.
   for H7 to read at start and every 6 hours (the server side is plugin
   API v3 task V4.6).
   Each new feed has a `seq` one higher than the last, and H7 refuses a
-  lower one; a feed with no change goes out again every 3 days, so it
+  lower one; a feed with no change goes out again after 2 days (so at
+  least every 3 days, whatever time the daily run gets there), so it
   never passes its 7-day `expires`. After a full re-sign the feed starts
   again from the run's time in Unix seconds, which is above any `seq`
   before it.

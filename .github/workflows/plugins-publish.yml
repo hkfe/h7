@@ -22,7 +22,8 @@ name: Plugins publish
 # devtools/registry/revoke.py turns plugins/revoked.toml into revoked.json,
 # signed with the same key, with a seq one higher than the last feed and
 # an expires 7 days out. An unchanged feed is published again once it is
-# 3 days old (the daily run), so a current feed never expires.
+# 2 days old, so with the daily run it is at most 3 days old and a current
+# feed never expires.
 #
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
