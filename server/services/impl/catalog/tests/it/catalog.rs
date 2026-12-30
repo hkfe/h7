@@ -857,6 +857,38 @@ async fn command_source_names_who_offers_a_command() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_counts_for_the_provider_the_thread_selected() {
+    let f = fixture(Builtins::default());
+    for (id, skills) in [
+        ("claude", ["review", "Deploy"]),
+        ("codex", ["diff", "Lint"]),
+    ] {
+        f.svc
+            .offer_provider(provider(
+                id,
+                vec![model("m", true)],
+                skills.into_iter().map(cmd).collect(),
+            ))
+            .await
+            .unwrap();
+    }
+    let t1 = Some("h7://you/laptop/thread/t1");
+    // No selection yet: any enabled provider's skill counts.
+    assert!(f.svc.is_skill(t1, "diff").await.unwrap());
+    assert!(f.svc.is_skill(None, "/review").await.unwrap());
+    let t = f.thread();
+    f.call(&t, "select", select(Some("claude"), None, &[]))
+        .await
+        .unwrap();
+    assert!(f.svc.is_skill(t1, "/review").await.unwrap());
+    assert!(!f.svc.is_skill(t1, "diff").await.unwrap(), "codex's skill");
+    assert!(!f.svc.is_skill(t1, "nobody").await.unwrap());
+    // The typed name comes lowercased; a mixed-case skill still matches.
+    assert!(f.svc.is_skill(t1, "/deploy").await.unwrap());
+    assert!(!f.svc.is_skill(t1, "lint").await.unwrap(), "codex's skill");
+}
+
 fn action(id: &str, keys: &[&str]) -> c::Action {
     c::Action {
         id: id.into(),
