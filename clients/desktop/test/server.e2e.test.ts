@@ -865,9 +865,17 @@ staged("a chat moves to another account and back, only when it is chosen and agr
   const asked: string[][] = []
   const { link } = app
   const use = link.useAccount.bind(link)
-  link.useAccount = (id, to, accepted) => {
+  link.useAccount = async (id, to, accepted) => {
     asked.push([to, ...accepted])
-    return use(id, to, accepted)
+    // The reply shows a moment before the server's turn is over: until then it moves nothing.
+    for (;;) {
+      try {
+        return await use(id, to, accepted)
+      } catch (error) {
+        if (!(error as Error).message.includes("A turn is running")) throw error
+        await Bun.sleep(50)
+      }
+    }
   }
   await enter(app, "/account")
   await until(() => app.models.list?.title === "account", "the list")
