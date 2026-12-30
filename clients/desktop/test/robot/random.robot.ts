@@ -101,8 +101,14 @@ for (const seed of seeds) {
         return !box
       })
       for (let i = 0; i < 6; i++) await app.press("Escape")
+      // It may have said yes to stopping the server.
+      if ((await app.screen()).includes("Start it now")) await app.click("Start it now")
       await app.body.evaluate(KEY_LOG)
-      await app.opens("The last chat")
+      // By the list of chats: the sidebar may be hidden, or show others.
+      await app.press("r", "Control")
+      await app.types("The last chat")
+      await until("only that chat", async () => (await app.count(".picker-row")) === 1)
+      await app.click("", ".picker-row")
       // Typed as the chat still opens: not a letter may go astray.
       await app.write("are you there")
       await until("the words in the last chat's box", async () => (await app.written()) === "are you there" && (await app.screen()).includes("The last chat\n"), 3000)

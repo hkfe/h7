@@ -144,6 +144,8 @@ scenario("Claude that crashes in a turn is said to have, and the chat goes on", 
   await app.opens("Crash")
   await app.sends("Hi")
   await app.sees("exit")
+  // The turn's end comes a moment after: what is sent between is queued, and waits after a turn that failed.
+  await Bun.sleep(1000)
   world.folder("shop", turn(says("Back again.")))
   writeFileSync(join(folder, "fake-claude.chaos.json"), "{}")
   await app.sends("Still there?")

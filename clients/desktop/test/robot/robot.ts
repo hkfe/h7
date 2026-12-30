@@ -25,6 +25,9 @@ const DRIVER = process.env.WEBKIT_DRIVER
 const CORE = process.env.H7_CORE
 export const RUNS = !!SERVER && (APP ? !!DRIVER : !!CORE && process.platform === "darwin")
 
+/** The one model that fake Codex has. */
+const CODEX_MODEL = "gpt-5"
+
 type Json = Record<string, unknown>
 export interface Box {
   id: string
@@ -77,15 +80,21 @@ export class World {
   readonly apps: Robot[] = []
   private terminal: ServerLink | undefined
 
-  constructor({ codex = false, defaultBackend = "" } = {}) {
+  constructor(private readonly agents: { codex?: boolean } = {}) {
+    const { codex = false } = agents
     const fake = join(dirname(SERVER!), "fake-claude")
     if (!existsSync(fake)) throw new Error(`no ${fake}`)
     for (const dir of ["h7", "claude", "codex", "tmp"]) mkdirSync(join(this.temp, dir))
-    const top = defaultBackend && `default_backend = "${defaultBackend}"\n`
     fakeModels(this.home)
-    writeFileSync(join(this.home, "config.toml"), `${top}[backends.claude]\nprogram = ${JSON.stringify(fake)}\n${codex ? `[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(fake)}\n` : ""}`)
+    const model = { id: CODEX_MODEL, model: CODEX_MODEL, displayName: "GPT-5", description: "For most work", isDefault: true, hidden: false, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }] }
+    if (codex) writeFileSync(join(this.home, "fake-codex.models.json"), JSON.stringify({ data: [model] }))
+    writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(fake)}\n${codex ? `[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(join(this.temp, "codex-cli"))}\n` : ""}`)
     const at = (name: string) => join(this.temp, name)
-    this.env = { ...process.env, H7_HOME: this.home, H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: at("claude"), CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal", H7_SERVER: SERVER, VIRTUAL_ENV: undefined }
+    // It tells Claude's version, as it cannot know whom it stands in for.
+    writeFileSync(at("codex-cli"), `#!/bin/sh\n[ "$1" = --version ] && exec echo "codex-cli 0.178.0"\nexec '${fake}' "$@"\n`, { mode: 0o755 })
+    this.env = { ...process.env, H7_HOME: this.home, H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: at("claude"), CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal", H7_SERVER: at("h7-server"), VIRTUAL_ENV: undefined }
+    // The app starts a server on the one port that servers share too: here only on the home's pipe.
+    writeFileSync(at("h7-server"), `#!/bin/sh\ncase "$1" in serve) exec '${SERVER}' ${serve(this.home).join(" ")} ;; esac\nexec '${SERVER}' "$@"\n`, { mode: 0o755 })
   }
 
   /** A folder where `claude` does `turns`, one for each message. */
@@ -99,16 +108,22 @@ export class World {
   /** Another client of the same server, as a terminal window is; it starts the server first. */
   private async other(): Promise<ServerLink> {
     if (this.terminal) return this.terminal
-    await pair(SERVER!, this.home, "terminal")
-    await this.startServer()
-    return (this.terminal = await linkTo(this.home, "terminal"))
+    if (!(await listens(this.home))) {
+      await pair(SERVER!, this.home, "terminal")
+      await this.startServer()
+    }
+    const link = (this.terminal = await linkTo(this.home, "terminal"))
+    // The server asks Codex for its models as it starts, and offers it after that.
+    if (this.agents.codex) await until("the server to offer Codex", () => link.catalog.models({ provider: "codex" }).length > 0, 30_000)
+    return link
   }
 
-  /** A thread in `folder`, begun in the terminal, so that the app lists it. */
-  async thread(folder: string, title: string): Promise<void> {
+  /** A thread in `folder`, begun in the terminal, so that the app lists it; with Codex if `codex`. */
+  async thread(folder: string, title: string, { codex = false } = {}): Promise<void> {
     const other = await this.other()
     const { session } = await other.request({ type: "session.open", cwd: folder })
     await other.request({ type: "command.run", cwd: folder, name: "rename", args: title, session_id: session.session_id })
+    if (codex) await other.select(session.session_id, { provider: "codex", model: CODEX_MODEL, options: {} })
   }
 
   /** What the terminal calls its threads. */
@@ -161,13 +176,21 @@ export class World {
     return robot
   }
 
-  private async startServer() {
+  /** Someone starts the server. The app may have, as it reconnects. */
+  async startServer() {
+    if (await listens(this.home)) return
     Bun.spawn([SERVER!, ...serve(this.home)], { cwd: this.temp, env: this.env, stdio: ["ignore", "ignore", "ignore"] }).unref()
     await until("the server to listen", () => listens(this.home))
   }
 
-  /** `h7 stop`: only the server of this home. Done once it has ended. */
+  /** `h7 stop`: only the server of this home, asked by the terminal, as the app has one link. Done once it has ended. */
   async stopServer() {
+    if (await listens(this.home)) {
+      await (await this.other()).stopServer(false)
+      await until("the server to stop listening", async () => !(await listens(this.home)))
+    }
+    this.terminal?.close()
+    this.terminal = undefined
     await stopServer(this.home, WAIT * PATIENCE)
   }
 
@@ -179,7 +202,6 @@ export class World {
 
   async end() {
     for (const app of this.apps) await app.quit()
-    this.terminal?.close()
     await this.stopServer()
     rmSync(this.temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
@@ -310,10 +332,12 @@ export class Robot {
     return this.body.press(key, modifiers)
   }
 
-  /** Opens the thread `title` from the sidebar. */
+  /** Opens the thread `title` from the sidebar and waits until it is there. */
   async opens(title: string): Promise<void> {
     await this.click(title, OPENS)
-    await until(`the thread "${title}"`, () => this.body.evaluate<boolean>(`[...document.querySelectorAll('[aria-current="true"], [aria-selected="true"]')].some((e) => e.innerText.includes(${JSON.stringify(title)}))`))
+    await until(`the thread "${title}"`, () => this.body.evaluate<boolean>(`[...document.querySelectorAll('.title, [aria-current="true"], [aria-selected="true"]')].some((e) => e.innerText.includes(${JSON.stringify(title)}))`))
+    // Enter before that sends nothing, and says so: a hand is too slow for it, this is not.
+    await this.seesNo(`Opening ${title}`)
   }
 
   /** Starts a thread in `folder`, picked in the system's box. */
@@ -325,9 +349,9 @@ export class Robot {
     await until("the folder to be the new thread's", async () => (await this.screen()).includes(folder.split("/").at(-1)!))
   }
 
-  /** Writes `text` in the message box. */
+  /** Writes `text` in the message box, once it takes any: not while a thread is started. */
   async write(text: string): Promise<void> {
-    await this.click("", 'textarea[aria-label="Message"]')
+    await this.click("", 'textarea[aria-label="Message"]:not([readonly])')
     await this.types(text)
   }
 
