@@ -4,7 +4,7 @@ order: 8
 description: Bronze, silver and gold: what each plugin version is checked for, and how to reach the next tier.
 ---
 
-Each version in the library has a quality tier: bronze, silver or gold. The registry works it out from checks when it builds the index. Nobody fills in a form, and no reviewer hands it out. The index records it with each version as `quality`, for the library and the trust card.
+Each version in the library has a quality tier: bronze, silver or gold. The registry works it out from checks when it builds the index. Nobody fills in a form, and no reviewer hands it out. `build_index.py` records it with each version as `quality`.
 
 A quality tier is not the same as Official, Verified or Community. Those say who stands behind a plugin ([Publishing](publishing.md)). The quality tier says what a version was checked for.
 

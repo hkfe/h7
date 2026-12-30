@@ -360,7 +360,7 @@ def build(root: Path, previous: dict | None = None, compat: dict | None = None) 
         if name not in manifests:
             continue
         plugin = entry(root / PLUGINS / name, manifests[name], entries[name])
-        add_quality(root / PLUGINS / name, manifests[name], plugin, compat)
+        add_quality(root, root / PLUGINS / name, manifests[name], plugin, compat)
         kept = published(old, name).get("versions")
         kept = kept if isinstance(kept, dict) else {}
         plugin["versions"] = {**kept, **plugin["versions"]}
@@ -380,12 +380,13 @@ def build(root: Path, previous: dict | None = None, compat: dict | None = None) 
     return {"format": FORMAT, "plugins": plugins, "signature": None}
 
 
-def add_quality(folder: Path, manifest: dict, plugin: dict, compat: dict | None) -> None:
-    """Sets ``quality`` on the version ``plugin`` builds from ``folder``."""
+def add_quality(root: Path, folder: Path, manifest: dict, plugin: dict, compat: dict | None) -> None:
+    """Sets ``quality`` on the version ``plugin`` builds from ``folder``.
+    The scope rules come from ``root``, the tree being built."""
     version = manifest.get("version")
     results = ((compat or {}).get("plugins") or {}).get(folder.name) or {}
     results = results.get(version) if isinstance(results, dict) else None
-    passed = quality.checks(folder, manifest, results if isinstance(results, dict) else None)
+    passed = quality.checks(folder, manifest, results if isinstance(results, dict) else None, root=root)
     plugin["versions"][version]["quality"] = quality.tier(passed)
 
 
