@@ -317,7 +317,7 @@ async fn swap(
     }
 }
 
-/// Writes what a session records of one exchange.
+/// Writes what a session records of one exchange: a turn that completed.
 async fn exchange(r: &Rig, t: &Address, user: &str, agent: &str) {
     use bytes::Bytes;
     use h7_kernel::store::NewEntry;
@@ -331,8 +331,20 @@ async fn exchange(r: &Rig, t: &Address, user: &str, agent: &str) {
             .encode_to_vec(),
         ),
         (
+            stored::TURN_STARTED,
+            pb::thread::TurnStartedEvent {}.encode_to_vec(),
+        ),
+        (
             stored::TEXT,
             pb::thread::TextEvent { text: agent.into() }.encode_to_vec(),
+        ),
+        (
+            stored::TURN_ENDED,
+            pb::thread::TurnEndedEvent {
+                status: pb::thread::TurnStatus::Completed as i32,
+                ..Default::default()
+            }
+            .encode_to_vec(),
         ),
     ];
     for (kind, payload) in entries {
