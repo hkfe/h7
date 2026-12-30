@@ -706,7 +706,8 @@ impl Behaviour for PluginsServiceActor {
 
 /// Asks the person through a Prompt node (spec 9.3): `tree.prompt_open` in
 /// `svc/plugins`'s log, answered by the desk's `reply` call (first answer
-/// wins) or closed as timed out after [`PROMPT_TIMEOUT`].
+/// wins), closed as timed out after [`PROMPT_TIMEOUT`], or closed as
+/// cancelled when the ask is dropped first (the plugin that asked stopped).
 pub struct PromptConsent {
     ctx: Ctx,
     asks: Asks,
@@ -743,6 +744,13 @@ impl PromptConsent {
         let id = format!("{kind}-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
         lock(&self.asks).insert(id.clone(), (choices[0], tx));
+        // Closes the prompt `cancelled` if this ask is dropped first.
+        let _cancels = Open {
+            ctx: self.ctx.clone(),
+            asks: Arc::clone(&self.asks),
+            appended: Arc::clone(&self.appended),
+            id: id.clone(),
+        };
         let open = PromptOpenEvent {
             id: id.clone(),
             question,
@@ -770,6 +778,43 @@ impl PromptConsent {
                 None
             }
         }
+    }
+}
+
+/// A prompt still open. Dropped before an answer or the timeout took it,
+/// it closes the prompt `cancelled`, so no client keeps showing it.
+struct Open {
+    ctx: Ctx,
+    asks: Asks,
+    appended: Appended,
+    id: String,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // First wins: an answer or the timeout already closed it.
+        if lock(&self.asks).remove(&self.id).is_none() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let consent = PromptConsent {
+            ctx: self.ctx.clone(),
+            asks: Arc::clone(&self.asks),
+            appended: Arc::clone(&self.appended),
+        };
+        let closed = PromptClosedEvent {
+            id: std::mem::take(&mut self.id),
+            outcome: "cancelled".into(),
+            answer: None,
+            by: None,
+        };
+        rt.spawn(async move {
+            consent
+                .append("tree.prompt_closed", closed.encode_to_vec())
+                .await;
+        });
     }
 }
 

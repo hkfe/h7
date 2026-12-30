@@ -637,6 +637,16 @@ pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
 
 /// [`start_host`] over `home`, which a test may fill first.
 pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: RestartPolicy) -> Host {
+    start_host_ui(home, dev, policy, Arc::new(h7_plugins_host::ui::NoUi)).await
+}
+
+/// [`start_host_in`] with the plugins' UI mounts going to `ui`.
+pub async fn start_host_ui(
+    home: tempfile::TempDir,
+    dev: &[&str],
+    policy: RestartPolicy,
+    ui: Arc<dyn h7_plugins_host::ui::UiSink>,
+) -> Host {
     use h7_plugins_host::host::{PluginHost, PluginHostConfig};
     use h7_plugins_host::packages::Folder;
     use h7_services_host::subscribe::Subscriptions;
@@ -710,7 +720,7 @@ pub async fn start_host_in(home: tempfile::TempDir, dev: &[&str], policy: Restar
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
         workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
-        ui: Arc::new(h7_plugins_host::ui::NoUi),
+        ui,
     };
     let host = PluginHost::start(&kernel, cfg).await.unwrap();
     Host {

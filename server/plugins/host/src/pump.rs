@@ -22,6 +22,7 @@ use h7_services_api::rt::{self, ServiceError};
 use h7_warden::Refusal;
 use prost::Message;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::actor::{Stamped, Wake};
 use crate::books::Books;
@@ -111,20 +112,34 @@ impl Drop for Pump {
     }
 }
 
+/// The calls held while the person is asked, and the asks still open.
+/// The asks go with the pump: a stopped plugin's prompt closes
+/// `cancelled` and nothing waits on it.
+struct Held {
+    tx: mpsc::UnboundedSender<(Outgoing, Answer)>,
+    asks: JoinSet<()>,
+}
+
 impl Pump {
     pub(crate) fn start(mut p: PumpParts) -> Pump {
         Pump(tokio::spawn(async move {
             // Calls held for the person's answer come back here with it.
-            let (held, mut answered) = mpsc::unbounded_channel();
+            let (tx, mut answered) = mpsc::unbounded_channel();
+            let mut held = Held {
+                tx,
+                asks: JoinSet::new(),
+            };
             loop {
                 tokio::select! {
                     out = p.rx.recv() => match out {
-                        Some(out) => p.checked(out, None, &held).await,
+                        Some(out) => p.checked(out, None, &mut held).await,
                         None => break,
                     },
                     Some((out, answer)) = answered.recv() => {
-                        p.checked(out, Some(answer), &held).await;
+                        p.checked(out, Some(answer), &mut held).await;
                     }
+                    // An ask that ended leaves the set.
+                    Some(_) = held.asks.join_next(), if !held.asks.is_empty() => {}
                 }
             }
         }))
@@ -351,12 +366,7 @@ impl PumpParts {
     /// without one is held while the person is asked (the first time), and
     /// comes back with their `answer`; any other is refused
     /// `h7/consent_needed`.
-    async fn checked(
-        &mut self,
-        out: Outgoing,
-        answer: Option<Answer>,
-        held: &mpsc::UnboundedSender<(Outgoing, Answer)>,
-    ) {
+    async fn checked(&mut self, out: Outgoing, answer: Option<Answer>, held: &mut Held) {
         let call = match &out {
             Outgoing::Call {
                 id,
@@ -387,11 +397,14 @@ impl PumpParts {
             return self.one(out).await;
         }
         if answer.is_none() && self.ask_first.may(leave) {
-            let (first_use, name, held) =
-                (Arc::clone(&self.first_use), self.name.clone(), held.clone());
-            tokio::spawn(async move {
+            let (first_use, name, tx) = (
+                Arc::clone(&self.first_use),
+                self.name.clone(),
+                held.tx.clone(),
+            );
+            held.asks.spawn(async move {
                 let answer = first_use.ask(&name, leave).await;
-                let _ = held.send((out, answer));
+                let _ = tx.send((out, answer));
             });
             return;
         }
