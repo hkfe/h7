@@ -76,6 +76,10 @@ pub fn is_pascal(s: &str) -> bool {
         && s.to_upper_camel_case() == s
 }
 
+fn is_luau_global(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 pub fn is_snake(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.chars()
@@ -92,7 +96,14 @@ fn services(ir: &Ir, d: &mut Vec<Diag>) {
     let mut names = BTreeSet::new();
     for s in &ir.services {
         let f = s.file.as_str();
-        if !is_pascal(&s.name) {
+        // A local service has no Rust trait, so its Luau name may be an
+        // acronym such as `UI`.
+        let named = if s.local {
+            is_luau_global(&s.name)
+        } else {
+            is_pascal(&s.name)
+        };
+        if !named {
             d.push(Diag::new(
                 f,
                 "service.name",
