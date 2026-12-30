@@ -20,7 +20,7 @@ Since 2.0.
 function Command(self, name: string, args: string?): boolean
 ```
 
-Run a plugin command as a person would: whether a handler ran.
+Run a plugin command as a person would, from the spec's window (with its caller and a request id): whether a handler ran.
 
 Since 2.0.
 
@@ -30,7 +30,7 @@ Since 2.0.
 function Key(self, action: string): boolean
 ```
 
-Run a key action: whether a handler ran.
+Run a key action from the spec's window: whether a handler ran.
 
 Since 2.0.
 
@@ -199,6 +199,86 @@ function Options(self): {H7TestOption}
 ```
 
 The plugin's settings as clients list them, with their saved values.
+
+Since 2.0.
+
+### `H7TestHarness:Press`
+
+```luau
+function Press(self, mount: string, path: string | number): boolean
+```
+
+Press the node at path of a mount ("1.0"; a panel "panel.<id>" takes its element's index) as the spec's window would, through plugin.ui_event: whether a handler ran. A node with no press raises h7/plugin_ui_unknown.
+
+Since 2.0.
+
+### `H7TestHarness:Change`
+
+```luau
+function Change(self, mount: string, path: string | number, value: string): boolean
+```
+
+Type value into the input at path, as Press does.
+
+Since 2.0.
+
+### `H7TestHarness:Submit`
+
+```luau
+function Submit(self, mount: string, path: string | number): boolean
+```
+
+Submit the input or form at path, as Press does.
+
+Since 2.0.
+
+### `H7TestHarness:Intents`
+
+```luau
+function Intents(self): {H7TestIntent}
+```
+
+Every intent the plugin sent, oldest first: those its replies carried and those it sent on its own. Each is an Intent (Kind, From, View, Ask, Reply, Note, Request) with To: "window" (the spec's window), "all", or "default" (no caller).
+
+Since 2.0.
+
+### `H7TestHarness:Replies`
+
+```luau
+function Replies(self): {H7TestReply}
+```
+
+The replies the person read, oldest first: Text, Tone, Code, Next, the Request a later reply answers, and To.
+
+Since 2.0.
+
+### `H7TestHarness:Answer`
+
+```luau
+function Answer(self, prompt: string | H7TestIntent, value: string): ()
+```
+
+Answer an open ask as the person: its prompt address, or the ask intent from Intents. value is "yes" or "no" for a confirm, a choice's Id for a pick, the text for a text. An ask that is not open raises an error.
+
+Since 2.0.
+
+### `H7TestHarness:Close`
+
+```luau
+function Close(self, view: string | View): ()
+```
+
+Close a view as the person does (esc): one of the plugin's mounts by id ("panel.<id>" for a panel), or a View from Intents. Its OnClose runs.
+
+Since 2.0.
+
+### `H7TestHarness:EndSession`
+
+```luau
+function EndSession(self): ()
+```
+
+End the spec's window's session: the mounts only it drew go and run OnClose, and the asks shown there end as declined. The next command, key or UI event comes from a new window.
 
 Since 2.0.
 
