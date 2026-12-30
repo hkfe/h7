@@ -54,7 +54,7 @@ test("a program that is not there is said with what to install; any other failur
     ["could not start claude: No such file or directory (os error 2)", true],
     ["could not start claude: Permission denied (os error 13)", false],
   ] as const) {
-    w.mock.refuse.set("session.send", { code: "claude_failed", message })
+    w.mock.refuse.set("session.send", { code: "internal", message })
     w.app.composer.type("hello")
     await w.app.composer.enter()
     await waitFor(() => w.app.composer.said !== undefined, "why")

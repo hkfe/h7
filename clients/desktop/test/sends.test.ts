@@ -214,7 +214,7 @@ test("a command goes by its own thread's list when the user has moved on", async
 
 test("a refused message comes back with the reason, and sent again keeps its id; an edited one gets its own", async () => {
   const w = await window()
-  w.mock.refuse.set("session.send", { code: "claude_failed", message: "the send was cut off" })
+  w.mock.refuse.set("session.send", { code: "internal", message: "the send was cut off" })
   await w.enter("try again")
   await waitFor(() => w.box() === "try again", "the words back")
   expect(w.said()).toBe("Could not send: the send was cut off")
@@ -224,7 +224,7 @@ test("a refused message comes back with the reason, and sent again keeps its id;
   await waitFor(() => w.users().includes("try again"), "the message")
   const [first, second] = w.ids()
   expect(second).toBe(first!)
-  w.mock.refuse.set("session.send", { code: "claude_failed", message: "no" })
+  w.mock.refuse.set("session.send", { code: "internal", message: "no" })
   w.mock.reply("t1")
   await w.enter("another")
   await waitFor(() => w.box() === "another", "it back")
@@ -236,7 +236,7 @@ test("a refused message comes back with the reason, and sent again keeps its id;
 
 test("two messages lost on the way each come back, and each keeps its id", async () => {
   const w = await window()
-  w.mock.refuse.set("session.send", { code: "claude_failed", message: "no" })
+  w.mock.refuse.set("session.send", { code: "internal", message: "no" })
   await w.enter("first")
   await w.enter("second")
   await waitFor(() => w.box() === "first" && w.rows().length === 0, "both back")
@@ -256,7 +256,7 @@ test("two messages lost on the way each come back, and each keeps its id", async
 
 test("a refused message goes back to its own thread, not the one shown", async () => {
   const w = await window()
-  w.mock.refuse.set("session.send", { code: "claude_failed", message: "no" })
+  w.mock.refuse.set("session.send", { code: "internal", message: "no" })
   w.mock.slow.set("session.send", 20)
   await w.enter("private to t1")
   await w.open("t2")
@@ -269,7 +269,7 @@ test("a refused message goes back to its own thread, not the one shown", async (
 test("a new thread's first message that is refused stays in its box, though no list has the thread yet", async () => {
   const w = await window([])
   w.app.folders.choose("/work/new")
-  w.mock.refuse.set("session.send", { code: "claude_failed", message: "claude is not installed" })
+  w.mock.refuse.set("session.send", { code: "internal", message: "claude is not installed" })
   await w.enter("the first message")
   await waitFor(() => w.said().includes("claude is not installed"), "the refusal")
   expect(w.app.session.info).toBeDefined()
