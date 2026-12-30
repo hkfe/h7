@@ -197,6 +197,41 @@ describe("open refusals", () => {
   })
 })
 
+describe("rename, pin, fork and the entries of a log", () => {
+  test("each goes to the thread's own address", async () => {
+    const seen: unknown[] = []
+    const ports = portsOver(
+      scripted({
+        "thread:rename": (req, to) => (seen.push([to, fromBinary(th.RenameRequestSchema, req).title]), bin(th.RenameReplySchema, {})),
+        "thread:pin": (req, to) => (seen.push([to, fromBinary(th.PinRequestSchema, req).pinned]), bin(th.PinReplySchema, {})),
+        "thread:fork": (req, to) => (seen.push([to, fromBinary(th.ForkRequestSchema, req).title]), bin(th.ForkReplySchema, { thread: "h7://you/laptop/thread/9" })),
+      }),
+    )
+    await ports.rename(T1, "A name")
+    await ports.pin(T1, true)
+    expect([await ports.fork(T1), await ports.fork(T1, "Try")]).toEqual(["h7://you/laptop/thread/9", "h7://you/laptop/thread/9"])
+    expect(seen).toEqual([[T1, "A name"], [T1, true], [T1, undefined], [T1, "Try"]])
+  })
+
+  test("a log is read page by page, up to the entry asked for", async () => {
+    const all = [1, 2, 3, 4, 5].map((n) => ({ seq: BigInt(n), hash: new Uint8Array([n]), kind: "thread.text", payload: new Uint8Array([n]) }))
+    const from: [bigint, number | undefined][] = []
+    const ports = portsOver(
+      scripted({
+        "threads.transcript": (req) => {
+          const { afterSeq, afterHash } = fromBinary(ths.TranscriptRequestSchema, req)
+          from.push([afterSeq, afterHash?.[0]])
+          return all.filter((entry) => entry.seq > afterSeq).slice(0, 2).map((entry) => bin(ths.TranscriptReplySchema, { entry }))
+        },
+      }),
+    )
+    expect((await ports.entries!(T1, 3n)).map((entry) => entry.seq)).toEqual([1n, 2n, 3n])
+    expect(from).toEqual([[0n, undefined], [2n, 2]])
+    // More than there are.
+    expect(await ports.entries!(T1, 9n)).toHaveLength(5)
+  })
+})
+
 describe("commands", () => {
   test("run, an unknown command and a usage error", async () => {
     const { gw, ports } = await world()
@@ -224,11 +259,41 @@ describe("commands", () => {
   })
 })
 
+test("each change to the queue is its thread.queue_* call at the rev the window saw", async () => {
+  const seen: string[] = []
+  const ports = portsOver(
+    scripted({
+      "thread:queue_edit": (a) => {
+        const r = fromBinary(th.QueueEditRequestSchema, a)
+        seen.push(`edit ${r.id}@${r.rev} ${r.text}`)
+        return bin(th.QueueEditReplySchema, { rev: r.rev + 1n })
+      },
+      "thread:queue_withdraw": (a) => {
+        const r = fromBinary(th.QueueWithdrawRequestSchema, a)
+        seen.push(`withdraw ${r.id}@${r.rev}`)
+        return bin(th.QueueWithdrawReplySchema, {})
+      },
+      "thread:queue_move": (a) => {
+        const r = fromBinary(th.QueueMoveRequestSchema, a)
+        seen.push(`move ${r.id}@${r.rev} to ${r.to}`)
+        return bin(th.QueueMoveReplySchema, {})
+      },
+      "thread:queue_send_now": (a) => {
+        const r = fromBinary(th.QueueSendNowRequestSchema, a)
+        seen.push(`send_now ${r.id}@${r.rev}`)
+        return bin(th.QueueSendNowReplySchema, {})
+      },
+    }),
+  )
+  for (const op of [{ kind: "edit", text: "new" }, { kind: "withdraw" }, { kind: "move", to: 0 }, { kind: "send_now" }] as const) expect(await ports.queue(T1, "q2", 3, op)).toEqual({})
+  expect(seen).toEqual(["edit q2@3 new", "withdraw q2@3", "move q2@3 to 0", "send_now q2@3"])
+})
+
 describe("ports with no 0.6 service", () => {
-  test("stop, queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("stop and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    for (const p of [ports.stop(), ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
+    for (const p of [ports.stop(), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
       const e = await p.then(
         () => undefined,
         (x) => x,

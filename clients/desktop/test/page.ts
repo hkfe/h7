@@ -285,6 +285,8 @@ function browser(narrow: boolean): () => void {
 }
 
 export function append(parent: Element, node: Node, before?: Node | null) {
+  // As in a browser: before itself is where it is.
+  if (before === node && node.parent === parent) return
   if (node.parent) remove(node.parent, node, true)
   const at = before ? parent.children.indexOf(before) : -1
   parent.children.splice(at < 0 ? parent.children.length : at, 0, node)

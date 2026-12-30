@@ -6,8 +6,8 @@
 //!
 //! Some calls are read further: `commands.run` passes only the built-in
 //! commands the page runs (never `/plugin install`, `update`, `remove` or
-//! `reload`), and `thread.close` passes only for a thread this window
-//! follows. An answer counts only to an ask or prompt the server sent on
+//! `reload`), and `thread.close` passes only for a whole chat this
+//! window follows (rename, pin and fork for any whole chat). An answer counts only to an ask or prompt the server sent on
 //! this link, and not in its first second (`asks.rs`). What outlives the
 //! moment waits for the user's yes in a system dialog (`lasting.rs`): a rule
 //! kept beyond the thread, a folder trusted, a plugin installed, an edited
@@ -54,6 +54,10 @@ pub struct Seen {
     pub said: Arc<Said>,
 }
 
+/// The calls that give a thread's agent words, or let ones that wait go: to
+/// a thread without approvals the first wait for the user's yes.
+pub const WORDS: [&str; 4] = ["send", "steer", "queue_edit", "queue_send_now"];
+
 /// What a plugin's install prompt is answered with to go ahead, and the
 /// start of its id (server/plugins/host consent.rs, service.rs).
 const INSTALL: &str = "install";
@@ -87,8 +91,18 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         // The chats Claude Code stored itself: to list and to read.
         (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
         (["svc", "catalog"], Target::Method(m)) => m == "select",
-        // Of a whole chat only, never of a subagent: its log is followed too, to be read.
-        (["thread", _], Target::Method("swap_backend" | "close")) => true,
+        // Of a whole chat only, never of a subagent. A name or a pin is
+        // changed back as easily, and a fork is a new thread that does
+        // nothing before its first message: any chat's, followed or not. A subagent's log is
+        // followed too, to be read: nothing closes it.
+        (["thread", _], Target::Method("swap_backend" | "rename" | "pin" | "fork" | "close")) => {
+            true
+        }
+        // Only a whole chat has a queue.
+        (["thread", _], Target::Method(m)) if m.starts_with("queue_") => matches!(
+            m,
+            "queue_edit" | "queue_move" | "queue_send_now" | "queue_withdraw"
+        ),
         // A thread, or a subagent's thread below it.
         (["thread", _, ..], Target::Method(m)) => matches!(
             m,
@@ -202,8 +216,18 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
                 Ok(_) => Verdict::Pass,
             })
         }
-        (["thread", ..], Target::Method("send" | "steer"))
-            if seen.asks.without_approvals(env.to) && !seen.said.may_write(env.to) =>
+        // The queue shows only on a thread this window has open.
+        (["thread", _], Target::Method(m))
+            if m.starts_with("queue_") && !seen.threads.contains(env.to) =>
+        {
+            Ok(refuse(
+                "the app changes the queue only of a thread this window has open",
+            ))
+        }
+        (["thread", ..], Target::Method(m))
+            if WORDS.contains(&m)
+                && seen.asks.without_approvals(env.to)
+                && !seen.said.may_write(env.to) =>
         {
             Ok(Verdict::Confirm(lasting::no_approvals(
                 env.to,
@@ -215,7 +239,10 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
             let from = seen.asks.backend(env.to);
             Verdict::Confirm(lasting::agent(env.to, from, to, &named(env.to)))
         }),
-        (["thread", ..], Target::Method("close")) if !seen.threads.contains(env.to) => {
+        (["thread", _, _, ..], Target::Method("close")) => {
+            Ok(refuse("the app closes only a whole chat, never a subagent"))
+        }
+        (["thread", _], Target::Method("close")) if !seen.threads.contains(env.to) => {
             Ok(refuse("the app closes only a thread this window has open"))
         }
         _ => Ok(Verdict::Pass),
@@ -526,6 +553,99 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_is_renamed_pinned_and_forked_unfollowed_but_never_a_subagent() {
+        for name in ["rename", "pin", "fork"] {
+            assert_eq!(method("thread/7", name), Verdict::Pass, "{name}");
+            for to in [
+                "thread/7/agent/a1",
+                "thread/7/thread/9",
+                "svc/threads",
+                "thread",
+            ] {
+                let verdict = method(to, name);
+                assert!(matches!(verdict, Verdict::Refuse(_)), "{to} {name}");
+            }
+            let elsewhere = call(kind::CALL, "h7://ann/other/thread/7", 1, name, &[]);
+            assert!(matches!(elsewhere, Verdict::Refuse(_)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_fork_without_approvals_asks_before_its_first_words() {
+        let fork = format!("{NODE}/thread/8");
+        let mut seen = Seen::default();
+        // As the server makes one: in the mode of the thread it came from.
+        let made = [
+            (4, "/w"),
+            (7, "h7://ann/box/thread/7"),
+            (10, "bypassPermissions"),
+        ];
+        hear(
+            &mut seen.asks,
+            &entry(&fork, "thread.created", &made),
+            Instant::now(),
+        );
+        let send = call_seen(kind::CALL, &fork, 1, "send", &[], &seen);
+        assert!(matches!(send, Verdict::Confirm(_)));
+    }
+
+    #[test]
+    fn the_queue_is_changed_only_of_a_whole_thread_this_window_follows() {
+        let mut seen = Seen::default();
+        let thread = format!("{NODE}/thread/7");
+        let calls = [
+            "queue_edit",
+            "queue_move",
+            "queue_send_now",
+            "queue_withdraw",
+        ];
+        let at = |to: &str, name: &str, seen: &Seen| {
+            call_seen(kind::CALL, to, 1, name, &strings(&[(1, "q1")]), seen)
+        };
+        let refused = |verdict: Verdict| matches!(verdict, Verdict::Refuse(_));
+        for name in calls {
+            assert!(refused(at(&thread, name, &seen)), "{name} not followed");
+        }
+        // Even followed, no subagent has a queue.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.extend([thread.clone(), agent.clone()]);
+        for name in calls {
+            assert_eq!(at(&thread, name, &seen), Verdict::Pass, "{name}");
+            for to in [
+                agent.as_str(),
+                "h7://ann/box/thread/8",
+                "h7://ann/other/thread/7",
+                "h7://ann/box/svc/threads",
+            ] {
+                assert!(refused(at(to, name, &seen)), "{name} {to}");
+            }
+        }
+        assert!(refused(at(&thread, "queue_clear", &seen)));
+    }
+
+    #[test]
+    fn queued_words_to_a_thread_without_approvals_wait_for_a_yes() {
+        let mut seen = Seen::default();
+        let thread = format!("{NODE}/thread/7");
+        seen.threads.insert(thread.clone());
+        let created = [(4, "/w"), (10, "bypassPermissions")];
+        hear(
+            &mut seen.asks,
+            &entry(&thread, "thread.created", &created),
+            Instant::now(),
+        );
+        let at = |name: &str, seen: &Seen| call_seen(kind::CALL, &thread, 1, name, &[], seen);
+        for name in ["queue_edit", "queue_send_now"] {
+            assert!(matches!(at(name, &seen), Verdict::Confirm(_)), "{name}");
+        }
+        for name in ["queue_move", "queue_withdraw"] {
+            assert_eq!(at(name, &seen), Verdict::Pass, "{name}");
+        }
+        seen.said.allow_writes(&thread);
+        assert_eq!(at("queue_edit", &seen), Verdict::Pass);
+    }
+
+    #[test]
     fn link_control_passes() {
         for k in [kind::ACK, kind::BUSY, kind::CANCEL, kind::STREAM_CLOSE] {
             assert_eq!(call(k, "h7://x/y/z/w", 1, "", &[]), Verdict::Pass);
@@ -709,6 +829,11 @@ mod tests {
             &seen,
         );
         assert!(matches!(other, Verdict::Refuse(_)));
+        // Not a subagent, followed or not.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.insert(agent.clone());
+        let sub = call_seen(kind::CALL, &agent, 1, "close", &[], &seen);
+        assert!(matches!(sub, Verdict::Refuse(_)));
     }
 
     #[test]

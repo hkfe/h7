@@ -167,7 +167,7 @@ test("on the H7 0.6 link its built-ins /help, /version and /log run here; /quit 
 
 test("on the H7 0.6 link a command only the terminal has yet is refused, never sent to the agent as words", () => {
   const here = hereOf({ catalog: {} })
-  for (const name of ["rename", "pin", "unpin", "fork", "effort"]) {
+  for (const name of ["effort"]) {
     expect(routeOf(`/${name} x`, [], false, here)).toEqual({ kind: "refused", why: `/${name} is not in the app yet: it runs in the terminal window` })
     // The user's own command of that name is Claude's to run.
     expect(routeOf(`/${name} x`, [command(name, "project")], false, here)).toEqual({ kind: "send" })

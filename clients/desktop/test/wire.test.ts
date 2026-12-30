@@ -108,7 +108,22 @@ test("the / menu lists the catalog's commands in its order; one of each name run
     { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true },
     { name: "backend", description: "Carry on in this chat with another coding agent", source: "h7", runs: true },
     { name: "mode", description: "Choose what is asked before it is done", source: "h7", runs: true },
+    { name: "rename", description: "Rename this chat", source: "h7", runs: true },
+    { name: "pin", description: "Pin this chat to the top of the lists", source: "h7", runs: true },
+    { name: "unpin", description: "Unpin this chat", source: "h7", runs: true },
+    { name: "fork", description: "Go on in a new chat with the conversation so far", source: "h7", runs: true },
   ])
+})
+
+test("the page's own commands take the place of a plugin's or the user's of that name, as in the terminal", async () => {
+  const gw = await FakeGateway.create(NODE)
+  const command = (name: string, source: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `${name} it`, source }))
+  gw.set(CATALOG, "Catalog", "commands", [command("rename", "plugin:chats"), command("fork", "plugin:fork"), command("pin", "claude"), command("ship", "plugin:ship")])
+  const { link } = await linked(gw)
+  await waitFor(() => link.catalog?.commands().length === 4, "the catalog")
+  const { commands } = await link.request({ type: "commands.list", cwd: "/work" })
+  expect(commands[0]!.name).toBe("ship")
+  for (const name of ["rename", "fork", "pin"]) expect(commands.filter((c) => c.name === name)).toMatchObject([{ source: "h7", runs: true }])
 })
 
 test("no server to link to: the core's refusal comes as an OpenError of its kind, in its words", async () => {

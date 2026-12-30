@@ -7,7 +7,7 @@
 // say so with UNBOUND, so nothing pretends to work.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, type H7Client, serviceAddress } from "@h7/client"
+import { Address, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
@@ -15,7 +15,7 @@ import type { Chat, SendResult } from "../../protocol"
 import { CLIENT_VERSION } from "../client"
 import { ServerError } from "../client"
 import { Stored } from "./stored"
-import type { Ports } from "./types"
+import type { LogRecord, Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
 export const UNBOUND = "h7/desktop_unbound"
@@ -225,15 +225,38 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     close: async (address) => {
       await thread(address).close({})
     },
-    send: async (req): Promise<SendResult | Record<string, never>> => {
+    rename: (address, title) => renameThread(t, address, title),
+    pin: (address, pinned) => pinThread(t, address, pinned),
+    fork: async (address, title) => {
+      const fork = await forkThread(t, address, title ? { title } : {})
+      made.set(fork, Date.now())
+      return fork
+    },
+    entries: async (address, last) => {
+      const records: LogRecord[] = []
+      let at: { seq: bigint; hash?: Uint8Array } = { seq: 0n }
+      // A page ends where the server says; one with nothing in it was the last.
+      for (let more = true; more; ) {
+        more = false
+        for await (const { entry } of threads.transcript({ thread: address, afterSeq: at.seq, limit: 0, ...(at.hash ? { afterHash: at.hash } : {}) })) {
+          if (!entry || entry.seq > last) return records
+          records.push({ thread: address, seq: entry.seq, kind: entry.kind, actor: entry.actor, timeMs: entry.timeMs, payload: entry.payload })
+          at = { seq: entry.seq, hash: entry.hash }
+          more = entry.seq < last
+        }
+      }
+      return records
+    },
+    send: async (req): Promise<Partial<SendResult> & { item?: string }> => {
       const th = thread(req.thread)
+      let item: string | undefined
       // thread.steer has no images: a steer with images is sent as a normal
       // (queued) message, so the images are not lost.
       if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
       // media_type has no 0.6 field: the server reads the bytes.
-      else await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
+      else ({ queued: item } = await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) }))
       // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
-      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false } : {}
+      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false, ...(item ? { item } : {}) } : {}
     },
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
@@ -257,8 +280,18 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     interrupt: async (address) => {
       await thread(address).interrupt({})
     },
-    // 0.6 queues sends on the server and has no edit or move.
-    queue: unbound("editing the send queue"),
+    // Each names the rev this window saw. A whole message is on the thread's
+    // node, so SendQueue answers `get` itself.
+    queue: async (address, item, rev, op) => {
+      const th = thread(address)
+      const at = { id: item, rev: BigInt(rev) }
+      if (op.kind === "edit") await th.queueEdit({ ...at, text: op.text })
+      else if (op.kind === "withdraw") await th.queueWithdraw(at)
+      else if (op.kind === "move") await th.queueMove({ ...at, to: op.to })
+      else if (op.kind === "send_now") await th.queueSendNow(at)
+      else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
+      return {}
+    },
     select: async (req) => {
       await catalog.select(req)
     },

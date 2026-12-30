@@ -55,7 +55,13 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
       return { thread: req.thread ?? T1 }
     },
     detach: async (t) => void calls.push(`detach ${t}`),
-    close: none,
+    close: async (t) => void calls.push(`close ${t}`),
+    rename: async (t, title) => void calls.push(`rename ${t} ${title}`),
+    pin: async (t, pinned) => void calls.push(`pin ${t} ${pinned}`),
+    fork: async (t, title) => {
+      calls.push(`fork ${t} ${title ?? ""}`)
+      return `${t}-fork`
+    },
     send: async (req) => {
       calls.push(`send ${req.text}`)
       return {}

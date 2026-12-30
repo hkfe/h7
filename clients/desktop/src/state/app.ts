@@ -71,6 +71,8 @@ export class App {
   private swarmWaits = false
   /** `/mode` alone: the list of modes at the foot opens. */
   readonly modeAsked = new Watch()
+  /** `/rename` alone, or the sidebar's menu: the title over the chat becomes a field. */
+  readonly renameAsked = new Watch()
   /** What the window says for a moment. */
   readonly tells = new Tells()
   /** The list of models and efforts, while it is open. */
@@ -121,6 +123,7 @@ export class App {
       // First: what is said from here on is about the thread that shows.
       if (!before) this.composer.leaves()
       this.sends.opened(session, transcript, before)
+      this.threads.reopened(session.session_id)
       // Also when the answer for the home screen's folder is still to come: the server may not have asked about this one then.
       if (!this.loaded) void this.meet(session.cwd)
       this.shows(session, before)
