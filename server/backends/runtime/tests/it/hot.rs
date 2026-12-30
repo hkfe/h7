@@ -932,3 +932,90 @@ async fn an_approval_goes_to_the_thread_that_asked_unless_it_was_withdrawn() {
     );
     s.stop(Duration::from_secs(1)).await.unwrap();
 }
+
+/// Stores each record with the route the recorder handed the codec.
+struct RouteCodec;
+
+impl h7_backend_runtime::codec::EntryCodec for RouteCodec {
+    fn encode(
+        &self,
+        body: &h7_backend_runtime::mirror::RecordBody,
+    ) -> Result<bytes::Bytes, h7_backend_runtime::codec::CodecError> {
+        let v = serde_json::json!({ "body": body, "route": null });
+        Ok(bytes::Bytes::from(v.to_string()))
+    }
+
+    fn encode_on(
+        &self,
+        _record_kind: &'static str,
+        body: &h7_backend_runtime::mirror::RecordBody,
+        _cwd: &std::path::Path,
+        route: &h7_backend_runtime::SessionRoute,
+    ) -> Result<bytes::Bytes, h7_backend_runtime::codec::CodecError> {
+        let v = serde_json::json!({ "body": body, "route": route });
+        Ok(bytes::Bytes::from(v.to_string()))
+    }
+}
+
+/// Each entry of `kind` in `thread`: its route's model, or "-" for none.
+fn models_of(store: &MemStore, thread: &Address, kind: &str) -> Vec<String> {
+    store
+        .entries(thread)
+        .into_iter()
+        .filter(|e| e.kind == kind)
+        .map(|e| {
+            let v: serde_json::Value = serde_json::from_slice(&e.payload).unwrap();
+            assert_eq!(v["route"]["backend"], "fake", "{v}");
+            assert_eq!(v["route"]["account"], "work", "{v}");
+            v["route"]["model"].as_str().unwrap_or("-").to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_entry_is_written_with_the_sessions_route_and_its_model_changes() {
+    let store = Arc::new(MemStore::default());
+    let mut start = SessionStart::new("fake", "/w");
+    start.model = Some("m1".into());
+    start.account = Some("work".into());
+    let text = |t: &str| BackendEvent::main(EventBody::Text { text: t.into() });
+    let first = vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        text("a"),
+        // A subagent's model is not the session's.
+        BackendEvent::sub(
+            AgentId::new("toolu_1"),
+            EventBody::ModelChanged {
+                model: "small".into(),
+            },
+        ),
+        BackendEvent::main(EventBody::ModelChanged { model: "m2".into() }),
+        text("b"),
+        BackendEvent::main(ended()),
+    ];
+    let second = vec![
+        BackendEvent::main(EventBody::TurnStarted),
+        text("c"),
+        BackendEvent::main(ended()),
+    ];
+    let (tx, rx) = mpsc::channel(64);
+    let engine = FakeEngine {
+        tx: Mutex::new(Some(tx)),
+        script: Mutex::new(vec![first, second].into()),
+    };
+    let parts = SessionParts::new(root(), store.clone(), Arc::new(RouteCodec));
+    let s = BackendSession::start(Box::new(engine), rx, start, parts);
+    s.send(user("one"), None).await.unwrap();
+    settle().await;
+    s.send(Input::SetModel { model: "m3".into() }, None)
+        .await
+        .unwrap();
+    s.send(user("two"), None).await.unwrap();
+    settle().await;
+    s.stop(Duration::from_secs(1)).await.unwrap();
+    assert_eq!(models_of(&store, &root(), kinds::TEXT), ["m1", "m2", "m3"]);
+    assert_eq!(
+        models_of(&store, &root(), kinds::TURN_STARTED),
+        ["m1", "m3"]
+    );
+}

@@ -296,7 +296,10 @@ impl Pump {
             None => Mirror::new(root.clone(), taint),
         }
         .with_support(support);
-        let mut recorder = Recorder::new(store, codec, root.clone()).with_cwd(start.cwd.clone());
+        // The codec stamps the session's route on what it writes.
+        let mut recorder = Recorder::new(store, codec, root.clone())
+            .with_cwd(start.cwd.clone())
+            .with_route(start.route());
         if let Some(live) = live {
             recorder = recorder.with_live(live);
         }
@@ -412,6 +415,12 @@ impl Pump {
         self.tap(&event, cmds).await;
         match event {
             SessionEvent::Backend(event) => {
+                // A model the backend reports is the route's from here on.
+                if event.agent.is_none()
+                    && let EventBody::ModelChanged { model } = &event.body
+                {
+                    self.recorder.set_model(model);
+                }
                 let routed = self.mirror.route(event);
                 let cause = self.turn;
                 for one in routed {
@@ -468,6 +477,11 @@ impl Pump {
 
     async fn command(&mut self, cmd: Cmd) {
         let Cmd { input, cause, done } = cmd;
+        // A live model change: what the session writes next is the new
+        // model's.
+        if let Input::SetModel { model } = &input {
+            self.recorder.set_model(model);
+        }
         let gated = matches!(input, Input::Approval { .. } | Input::Answer { .. });
         if gated
             && self.error.is_none()
