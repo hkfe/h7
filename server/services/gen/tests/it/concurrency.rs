@@ -123,6 +123,7 @@ fn writing_the_lock_and_outputs_leaves_no_temporary_files() {
     };
     assert!(matches!(generate::run(&o), Ok(Outcome::Written(19))));
     let mut expected = before;
+    expected.push("errors.lock".to_string());
     expected.push("fields.lock".to_string());
     expected.sort();
     assert_eq!(names(&schema), expected);

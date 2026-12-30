@@ -1,0 +1,28 @@
+# An area file: codes that belong to no service (error codes spec 7.1).
+# Test-only, like the rest of the sample.
+[area]
+name = "demo"
+prefix = "demo_"
+doc = "Codes for the generator's tests."
+owner = "server/services/gen"
+
+[errors.demo_busy]
+title = "The demo is busy"
+next = "nothing to do: it retries by itself"
+doc = "Another run holds the demo."
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+
+[errors.demo_gone]
+title = "The demo is gone"
+message = "{name} is gone"
+next = "start {name} again"
+doc = "A demo that stopped. It took over an older name."
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+once = ["name"]
+replaces = ["h7/demo_lost"]

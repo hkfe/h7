@@ -1,0 +1,76 @@
+#:schema ../schema.json
+[area]
+name = "gen"
+prefix = "gen_"
+doc = "The schema generator."
+owner = "server/services/gen"
+
+[errors.gen_io]
+title = "The generator cannot read or write a file"
+next = "check the path and its permissions, then run the generator again"
+doc = "h7-services-gen could not read a schema file or write an output."
+class = "setup"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::gen::io"]
+
+[errors.gen_toml]
+title = "A schema file is not valid TOML"
+next = "the format is in server/services/schema/README.md"
+doc = "A schema file does not parse as TOML, or has a key the format does not allow."
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::gen::toml"]
+
+[errors.gen_schema]
+title = "The schema has problems"
+next = "fix each listed key; the format is in server/services/schema/README.md"
+doc = "The schema parses, but some keys break its rules. Each problem names its file and key."
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::gen::schema"]
+
+[errors.gen_proto]
+title = "The generated protobuf does not compile"
+next = "report it with the schema change that caused it"
+doc = "The protos the generator wrote do not compile. It is a bug in the generator."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::gen::proto"]
+
+[errors.gen_rust]
+title = "The generated Rust does not parse"
+next = "report it with the schema change that caused it"
+doc = "The Rust the generator wrote does not parse. It is a bug in the generator."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::gen::rust"]
+
+[errors.gen_lock]
+title = "A lock file is out of date or broken"
+next = "run the generator with --write-lock and commit the lock with the schema"
+doc = "fields.lock or errors.lock does not match the schema, or breaks a rule the lock keeps."
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::gen::lock"]
+
+[errors.gen_stale]
+title = "Generated files are stale"
+next = "rerun h7-services-gen without --check and commit the result"
+doc = "The committed generated files differ from what the generator writes for today's schema."
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7::gen::stale"]
