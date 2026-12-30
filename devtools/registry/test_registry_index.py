@@ -237,6 +237,35 @@ class SchemaTest(Base):
             ["plugins/registry.toml: [plugins.a] yanked is not a table of version = reason"],
         )
 
+    def test_h7_is_an_h7_version_range_and_not_on_a_default(self):
+        for name in "abcd":
+            self.t.plugin(name, manifest_v1(name, default=name == "d"))
+        self.t.registry(
+            """\
+            [plugins.a]
+            tier = "official"
+            h7 = "<0.6.0"
+
+            [plugins.b]
+            tier = "official"
+            h7 = "soon"
+
+            [plugins.c]
+            tier = "official"
+            h7 = 6
+
+            [plugins.d]
+            tier = "official"
+            default = true
+            h7 = "<0.6.0"
+            """
+        )
+        found = self.problems()
+        self.assertEqual(len(found), 3, found)
+        self.assertTrue(found[0].startswith('plugins/registry.toml: [plugins.b] h7 "soon" is not an H7 version range'))
+        self.assertEqual(found[1], "plugins/registry.toml: [plugins.c] h7 is not an H7 version range")
+        self.assertEqual(found[2], "plugins/registry.toml: [plugins.d] a default ships with every H7, so it has no h7 range")
+
 
 class FoldersTest(Base):
     def test_every_folder_has_an_entry_and_every_entry_a_folder(self):
@@ -368,6 +397,9 @@ class IndexTest(Base):
         files = core.read_dir(self.t.plugins / "agents")
         self.assertEqual(agents["hash"], core.hash_files(files))
         self.assertIsNone(agents["signature"])
+        # Publishing records the provenance; the source index has none yet.
+        self.assertIsNone(agents["attestation"])
+        self.assertIsNone(agents["commit"])
         # A default without a changelog section points at H7's.
         self.assertEqual(agents["notes"], "See H7's changelog.")
 
@@ -557,6 +589,17 @@ class IndexTest(Base):
         self.assertFalse(lazy["default"])
         self.assertEqual(lazy["yanked"], {"1.2.0": "deletes the wrong file"})
 
+    def test_the_h7_range_is_in_the_index_only_when_set(self):
+        self.t.registry(
+            (self.t.plugins / "registry.toml").read_text(encoding="utf-8").replace(
+                '[plugins.lazy]\ntier = "community"\n', '[plugins.lazy]\ntier = "community"\nh7 = "<0.6.0"\n'
+            )
+        )
+        self.assertEqual(build_index.problems(self.t.root), [])
+        plugins = build_index.build(self.t.root)["plugins"]
+        self.assertEqual(plugins["lazy"]["h7"], "<0.6.0")
+        self.assertNotIn("h7", plugins["git"])
+
     def test_the_previous_index_keeps_older_versions(self):
         old = build_index.build(self.t.root)
         self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
@@ -600,6 +643,52 @@ class IndexTest(Base):
         self.assertIn("plugins/lazy: 1.0.0 is below the published 1.2.0", err)
         previous.write_text("not json", encoding="utf-8")
         self.assertEqual(self.run_main("build", "--previous", str(previous))[0], 1)
+
+    def test_the_compat_matrix_sets_works_with(self):
+        old = build_index.build(self.t.root)
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
+        compat = {
+            "format": 1,
+            "checked": "2026-12-30",
+            "h7": ["0.5.0", "0.6.0-dev"],
+            "plugins": {
+                "lazy": {
+                    "1.2.0": {"0.4.1": "pass"},
+                    "1.3.0": {"0.6.0-dev": "pass", "0.4.1": "pass", "0.5.0": "fail"},
+                },
+                "git": {"0.4.0": {"0.5.0": "timeout"}},
+                "gone": {"1.0.0": {"0.5.0": "pass"}},
+            },
+        }
+        index = build_index.build(self.t.root, old, compat)
+        lazy = index["plugins"]["lazy"]["versions"]
+        self.assertEqual(lazy["1.3.0"]["works_with"], ["0.4.1", "0.6.0-dev"])
+        self.assertEqual(lazy["1.2.0"]["works_with"], ["0.4.1"])
+        # Checked and passed on none: an empty list, not a missing key.
+        self.assertEqual(self.latest("git", index)["works_with"], [])
+        # Not checked: no works_with.
+        self.assertNotIn("works_with", self.latest("motion", index))
+        self.assertNotIn("gone", index["plugins"])
+        # Without the matrix, nothing is added.
+        self.assertNotIn("works_with", self.latest("lazy", build_index.build(self.t.root)))
+
+    def test_build_compat_reads_compat_json(self):
+        compat = self.t.root / "compat.json"
+        compat.write_text(
+            json.dumps({"format": 1, "checked": "", "h7": ["0.5.0"],
+                        "plugins": {"lazy": {"1.2.0": {"0.5.0": "pass"}}}}),
+            encoding="utf-8",
+        )
+        out = self.t.root / "out.json"
+        code, _, err = self.run_main("build", "--compat", str(compat), "--out", str(out))
+        self.assertEqual((code, err), (0, ""))
+        lazy = json.loads(out.read_text(encoding="utf-8"))["plugins"]["lazy"]
+        self.assertEqual(lazy["versions"]["1.2.0"]["works_with"], ["0.5.0"])
+        for text in ("not json", json.dumps({"format": 2, "plugins": {}})):
+            compat.write_text(text, encoding="utf-8")
+            code, _, err = self.run_main("build", "--compat", str(compat), "--out", str(out))
+            self.assertEqual(code, 1, text)
+            self.assertIn("compat.json", err)
 
     def test_build_writes_the_index_and_check_reads_it(self):
         out = self.t.root / "out" / "marketplace.json"
@@ -667,6 +756,10 @@ class RepoTest(unittest.TestCase):
         unported: set[str] = set()
         defaults = {name for name, entry in entries.items() if entry.get("default")}
         self.assertEqual(defaults, kept - {"discord", "groups", "thinking", "agents", "status", "models", "backend"} - unported)
+        # The six not defaults are built on H7 0.5 services and do not
+        # start on 0.6: the registry says so, so 0.6 does not install them.
+        for_05 = {name for name, entry in entries.items() if entry.get("h7") == "<0.6.0"}
+        self.assertEqual(for_05, {"groups", "thinking", "agents", "status", "models", "backend"})
         for name in unported:
             manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))
             self.assertNotEqual(manifest.get("schema"), 3, f"make {name} a default and drop it from unported")

@@ -156,6 +156,8 @@ jobs:
           # that release.py set-version bumps.
           paths=(Cargo.toml Cargo.lock CHANGELOG.md)
           if [ -d plugins ]; then paths+=(plugins); fi
+          # The README's release badge, which set-version stamps.
+          if [ -f docs/assets/readme/badge-release.svg ]; then paths+=(docs/assets/readme/badge-release.svg); fi
           # The desktop app's own workspace (not in an old master either).
           if [ -d clients/desktop/src-tauri ]; then
             paths+=(clients/desktop/src-tauri/Cargo.toml clients/desktop/src-tauri/Cargo.lock)

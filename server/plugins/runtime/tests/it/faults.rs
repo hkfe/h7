@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use h7_plugins_runtime::fault::Fault;
 use h7_plugins_runtime::faults::{
-    FaultBook, Level, Stopped, Verdict, cause_of, error_line, next_step,
+    ERROR_CHARS, FaultBook, LINE_CHARS, Level, REFUSALS_KEPT, Stopped, Verdict, cause_of,
+    error_line, next_step,
 };
 
 fn error(text: &str) -> Fault {
@@ -165,9 +166,115 @@ fn causes_and_log_lines_keep_the_place() {
     );
     assert_eq!(cause_of("no place here"), "no place here");
     assert_eq!(
-        error_line("git", "src/a.luau:12: git/no_repo: x"),
-        "error: src/a.luau:12 (git/no_repo)"
+        error_line("runtime error: src/a.luau:12: git/no_repo: x"),
+        "error: src/a.luau:12 git/no_repo: x"
     );
+    assert_eq!(error_line(""), "error");
+}
+
+#[test]
+fn log_lines_keep_the_error_text_with_secrets_redacted() {
+    let mut book = FaultBook::new("git");
+    let t = Instant::now();
+    let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    // The host redacts a fault before it takes the books' lock.
+    book.record(
+        &error(&format!(
+            "runtime error: src/a.luau:7: push failed for /home/ann/repo with token={token}"
+        ))
+        .redacted(),
+        t,
+    );
+    book.record(&Fault::Handled(format!("Bearer {token}")).redacted(), t);
+    let lines: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
+    assert!(
+        lines[0].starts_with("error: src/a.luau:7 push failed for ~/repo with token=<"),
+        "{lines:?}"
+    );
+    assert!(lines[1].starts_with("handled error: Bearer <"), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|l| !l.contains(token) && !l.contains("ann")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_stop_cause_is_redacted_too() {
+    let mut book = FaultBook::new("git");
+    let t = Instant::now();
+    let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    let fault = error(&format!("src/a.luau:3: token={token} at /home/ann/repo")).redacted();
+    for _ in 1..5 {
+        book.record(&fault, t);
+    }
+    let s = stopped(book.record(&fault, t));
+    assert!(s.cause.starts_with("src/a.luau:3 token=<"), "{}", s.cause);
+    assert!(
+        !s.cause.contains(token) && !s.cause.contains("ann"),
+        "{}",
+        s.cause
+    );
+    let panic = Fault::Panic(format!("bad {token}")).redacted();
+    let mut book = FaultBook::new("p");
+    let s = stopped(book.record(&panic, t));
+    assert!(!s.cause.contains(token), "{}", s.cause);
+}
+
+#[test]
+fn an_error_line_keeps_more_than_a_plain_line() {
+    let mut book = FaultBook::new("p");
+    let long = format!("src/a.luau:3: {}\nstack traceback: here", "x".repeat(1000));
+    book.record(&error(&long), Instant::now());
+    let line = &book.take_new()[0].text;
+    assert!(line.chars().count() > LINE_CHARS, "{line}");
+    assert!(line.ends_with("stack traceback: here"), "{line}");
+    book.record(&error(&"y".repeat(ERROR_CHARS + 50)), Instant::now());
+    assert_eq!(book.take_new()[0].text.chars().count(), ERROR_CHARS);
+}
+
+#[test]
+fn a_line_has_no_control_characters() {
+    let mut book = FaultBook::new("p");
+    book.write(Level::Info, "one\ntwo\t\x1b[2Jthree");
+    assert_eq!(book.take_new()[0].text, "one two  [2Jthree");
+}
+
+#[test]
+fn a_refusal_is_logged_once_per_tool_and_code_and_counted() {
+    let mut book = FaultBook::new("git");
+    assert!(book.refused("git:read", "h7/tool_not_granted", "declare it"));
+    assert!(!book.refused("git:read", "h7/tool_not_granted", "declare it"));
+    assert!(book.refused("git:read", "h7/read_only", "ask"));
+    let lines: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
+    assert_eq!(
+        lines,
+        [
+            "refused git:read (h7/tool_not_granted): declare it",
+            "refused git:read (h7/read_only): ask"
+        ]
+    );
+    let (kept, over) = book.refusals();
+    assert_eq!(
+        kept[1],
+        ("git:read".to_string(), "h7/tool_not_granted".to_string(), 2)
+    );
+    assert_eq!(over, 0);
+}
+
+#[test]
+fn refusals_past_the_cap_are_counted_never_logged() {
+    let mut book = FaultBook::new("p");
+    for i in 0..REFUSALS_KEPT {
+        assert!(book.refused(&format!("net:h{i}"), "h7/tool_not_granted", "x"));
+    }
+    book.take_new();
+    assert!(!book.refused("net:more", "h7/tool_not_granted", "x"));
+    assert!(!book.refused("net:more", "h7/tool_not_granted", "x"));
+    assert!(book.take_new().is_empty());
+    let (kept, over) = book.refusals();
+    assert_eq!((kept.len(), over), (REFUSALS_KEPT, 2));
 }
 
 #[test]
@@ -219,9 +326,9 @@ fn late_faults_after_a_stop_are_logged_and_totalled_but_never_stop_it_again() {
     assert_eq!(book.totals(), (6, 6));
     let lines: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
     assert_eq!(lines.len(), 13, "{lines:?}");
-    assert_eq!(lines[0], "error: src/a.luau:3");
+    assert_eq!(lines[0], "error: src/a.luau:3 boom");
     assert_eq!(lines[1], "timeout: src/init.luau (200 ms)");
-    assert_eq!(lines[12], "handled error");
+    assert_eq!(lines[12], "handled error: x");
     // Counting starts again once the plugin has started.
     book.started();
     assert_eq!(book.record(&slow, t), Verdict::Logged);

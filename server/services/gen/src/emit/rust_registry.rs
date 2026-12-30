@@ -102,6 +102,8 @@ pub mod rt {
         pub node: &'static str,
         pub path: &'static str,
         pub visibility: Visibility,
+        /// Node types that may sit below it: `Name` for this service's,
+        /// `key.Name` for another service's.
         pub children: &'static [&'static str],
         pub message: &'static str,
         /// The replicated-only message clients receive.
@@ -278,6 +280,8 @@ const LOOKUPS: &str = r#"
 "#;
 
 pub fn emit(ir: &Ir) -> String {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let mut o = String::from(RT);
     o.push_str(&registry(ir));
     o.push_str(&errors(ir));

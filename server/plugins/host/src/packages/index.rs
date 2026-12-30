@@ -343,6 +343,23 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_for_an_older_h7_is_refused_and_named() {
+        // registry.toml's `h7 = "<0.6.0"`, as the signer writes it.
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{"a": {{"versions": {{"1.0.0": {}, "1.1.0": {} }} }} }} }}"#,
+            build("<0.6.0"),
+            build(">=0.5.0, <0.6.0")
+        ));
+        let (v, _) = (i.newest("a", &VersionReq::STAR, &[], &Version::new(0, 5, 3))).unwrap();
+        assert_eq!(v, &Version::new(1, 1, 0));
+        let err = i.newest("a", &VersionReq::STAR, &[], &Version::new(0, 6, 0));
+        assert_eq!(
+            err.unwrap_err(),
+            "a 1.1.0 needs H7 >=0.5.0, <0.6.0; this is H7 0.6.0"
+        );
+    }
+
+    #[test]
     fn a_pre_release_h7_counts_as_its_release() {
         let i = index(&format!(
             r#"{{"format": 3, "plugins": {{"a": {{"versions": {{"1.0.0": {}, "1.1.0": {} }} }} }} }}"#,

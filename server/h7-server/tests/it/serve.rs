@@ -21,6 +21,7 @@ async fn a_paired_client_runs_a_command_over_the_pipe() {
         line: "/version".into(),
         thread: None,
         client: None,
+        caller: None,
     }
     .encode_to_vec();
     let answer = client.call(&commands, "run", req).await;
@@ -42,6 +43,7 @@ async fn log_reply(client: &Client, server: &h7_server::serve::Server) -> Reply 
         line: "/log".into(),
         thread: None,
         client: None,
+        caller: None,
     }
     .encode_to_vec();
     let answer = client.call(&commands, "run", req).await;

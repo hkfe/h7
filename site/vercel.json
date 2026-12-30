@@ -6,6 +6,12 @@
   "outputDirectory": "dist",
   "cleanUrls": true,
   "trailingSlash": false,
+  "rewrites": [
+    {
+      "source": "/api/plugin-reports/:name",
+      "destination": "/api/plugin-reports?name=:name"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
@@ -68,6 +74,15 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=60, s-maxage=60, stale-while-revalidate=600"
+        }
+      ]
+    },
+    {
+      "source": "/api/plugin-reports/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, s-maxage=300, stale-while-revalidate=3600"
         }
       ]
     }

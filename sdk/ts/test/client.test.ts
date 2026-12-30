@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { Address } from "../src/address"
-import { type ConnectOptions, H7Client, MAX_TIMEOUT_MS } from "../src/client/client"
+import { type ConnectOptions, H7Client, MAX_TIMEOUT_MS, SDK_VERSION } from "../src/client/client"
 import { H7Error } from "../src/errors"
 import type { Conn } from "../src/wire/conn"
 import { newSeed, signerFromSeed } from "../src/wire/keys"
@@ -62,6 +62,11 @@ async function pass(ms: number): Promise<void> {
     await settle()
   }
 }
+
+test("SDK_VERSION is the version in package.json", () => {
+  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"))
+  expect(SDK_VERSION).toBe(pkg.version)
+})
 
 test("connect attaches and keeps the AttachInfo and the grant", async () => {
   const { gw, c } = await setup()
