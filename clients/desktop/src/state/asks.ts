@@ -76,7 +76,7 @@ const askedAgain = (uiId: string, label: string) => label === "install" || (labe
 /** Those the core asks about in a system dialog. */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
 
-/** The model Option a thread's mode is (the SDK's `ui.pick_mode` target). */
+/** The model Option a thread's mode is (the SDK's `actions.pick_mode` target). */
 const MODE_OPTION = "mode"
 
 /** The one mode no window sets: without approvals. The core refuses it too. */
