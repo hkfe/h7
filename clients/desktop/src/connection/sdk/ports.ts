@@ -8,13 +8,13 @@
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
-import { Outcome } from "@h7/client/pb/h7/svc/intents_pb"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../version"
 import { ServerError } from "../errors"
 import { storedChatOf } from "../read_only"
+import { forAgent } from "./intents"
 import { Stored } from "./stored"
 import type { LogRecord, Ports } from "./types"
 
@@ -305,7 +305,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
           client: { kind: "desktop", name: info.name, version: info.version, os: platformName(), arch: "" },
         })
         // Not a command of the server's after all.
-        if (reply?.outcome === Outcome.SEND_TO_AGENT) return { handled: false }
+        if (forAgent(reply)) return { handled: false }
         return { handled: true, ...(text ? { text } : {}), ...(reply ? { reply } : {}) }
       } catch (e) {
         // Neither a built-in nor a plugin's: the App sends the line to the thread.

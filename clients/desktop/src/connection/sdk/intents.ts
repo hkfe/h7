@@ -6,7 +6,7 @@
 // is waited for up to VIEW_WAIT_MS, then the window says so. No view is
 // declined but one of a kind this window does not know.
 
-import { type Ask, AskForm, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, type Reply, Tone, type View, ViewKind } from "@h7/client"
+import { type Ask, AskForm, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, Outcome, type Reply, Tone, type View, ViewKind } from "@h7/client"
 
 import type { Level, UiPiece } from "../../model"
 import { type IntentLink, viewKey, type WindowNote, type WindowView } from "../intents"
@@ -34,6 +34,9 @@ const YES_NO = [
   { id: "yes", label: "Yes" },
   { id: "no", label: "No" },
 ]
+
+/** Whether the server leaves the line to the thread's agent: it was no command after all. */
+export const forAgent = (reply: CommandReply | undefined): boolean => reply?.outcome === Outcome.SEND_TO_AGENT
 
 export class Intents implements IntentSurface, IntentLink {
   private readonly handler: IntentHandler
