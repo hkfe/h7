@@ -45,7 +45,7 @@ fn option(id: &str, choices: Vec<Choice>) -> CatOption {
         choices,
         enabled: true,
         source: "provider:claude".into(),
-        ..CatOption::default()
+        ..Default::default()
     }
 }
 
@@ -83,7 +83,7 @@ fn provider(id: &str, label: &str, order: u32, takes_over: Option<bool>) -> Prov
             model("sonnet", "Sonnet", false),
         ],
         takes_over,
-        ..ProviderSetEvent::default()
+        ..Default::default()
     }
 }
 
