@@ -20,7 +20,7 @@ import { QUEUE_CHANGED } from "../src/connection/sdk/queue"
 import type { Used } from "../src/connection/sdk/facts"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { CatalogPick, Decoders, Delta, Ports } from "../src/connection/sdk/types"
-import type { Agent, Chat, Event, QueueOp, SessionInfo } from "../src/model"
+import type { Account, Agent, Chat, Event, QueueOp, SessionInfo } from "../src/model"
 import { type AskEvent, AskRules, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused } from "./core_rules"
 import { createdIn, decoders, fakeClient, fakePorts, NODE, say } from "./sdk_fakes"
 
@@ -77,6 +77,14 @@ export const COMMANDS: readonly MockCommand[] = [
 const choices = (all: Record<string, string>) => Object.entries(all).map(([value, help]) => ({ value, label: value, help }))
 const EFFORTS = { low: "Quick answers, little thinking", medium: "Some thinking, for everyday tasks", high: "Thinks it through", max: "Thinks as long as it needs" }
 const MODES = { default: "Ask before edits and commands", acceptEdits: "Make edits without asking; ask before commands", plan: "Read and plan only; change nothing", auto: "The agent decides what to ask", bypassPermissions: "Never ask" }
+/** The logins of the providers: Claude Code has three. */
+const ACCOUNTS: Account[] = [
+  { id: "claude", backend: "claude", name: "Main", state: "ready", billing: "plan", isDefault: false, removed: false },
+  { id: "claude.k7fm2q9x", backend: "claude", name: "Work", state: "ready", billing: "plan", isDefault: true, removed: false },
+  { id: "claude.uni0uni0", backend: "claude", name: "Uni", state: "signed_out", billing: "unknown", isDefault: false, removed: false },
+  { id: "codex", backend: "codex", name: "Main", state: "ready", billing: "plan", isDefault: true, removed: false },
+]
+
 const MODELS: Record<string, Record<string, string>> = {
   claude: { opus: "The most capable, for complex work", sonnet: "Fast and capable, for everyday tasks", haiku: "The fastest, for quick answers" },
   codex: { "gpt-5.2-codex": "For code" },
@@ -696,6 +704,11 @@ export class MockServer {
         const { mode, effort } = options
         // As the server: another model begins with its own options.
         this.update(thread, { ...(model === undefined ? {} : { model, effort: undefined }), ...(provider ? { backend: { id: provider, name: provider } } : {}), ...(mode ? { mode } : {}), ...(effort ? { effort } : {}) })
+      },
+      accounts: async () => ACCOUNTS,
+      useAccount: async ({ thread, account }) => {
+        this.update(thread, { backend: { id: account, name: account } })
+        return { moved: true, needsOk: [] }
       },
       swapBackend: async (thread, backend) => this.update(thread, { backend: { id: backend, name: backend } }),
       runCommand: async ({ name }) => ({ handled: COMMANDS.some((one) => one.name === name && one.source === "builtin") }),

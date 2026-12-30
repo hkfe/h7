@@ -27,6 +27,8 @@ export interface Known {
   effort?: string
   /** Its coding agent's name, when that is not Claude Code: that one is the usual, and rows do not name it. */
   agent?: string
+  /** The name of the added account it is on. */
+  account?: string
 }
 
 export function sessionInfo(node: ReplicaNode, rev: number, attached: number, known: Known = {}): SessionInfo {
@@ -47,7 +49,7 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
   // A thread is its own chat: the Recent list (listChats) names it by its address.
   info.chat_id = opt(p.get("chat_id")) ?? node.address
   const backend = text(p.get("backend"))
-  if (known.agent) info.backend = { id: backend, name: known.agent }
+  if (known.agent) info.backend = { id: backend, name: known.agent, ...(known.account ? { account: known.account } : {}) }
   const name = opt(p.get("name"))
   if (name) info.name = name
   const model = opt(p.get("model"))

@@ -40,6 +40,8 @@ export type PickOption = {
 export type BackendTag = {
   id: string,
   name: string,
+  /** The account's name alone, when it is not the main one; `name` has it too. */
+  account?: string,
 };
 
 export type Chat = {

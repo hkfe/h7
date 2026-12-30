@@ -142,6 +142,7 @@ test("a chat says which account it is on, and follows a new name; an id is never
   const { app, server } = await world(WORK)
   const name = () => app.threads.get(T1)?.backend?.name
   await waitFor(() => name() === "Claude Code (Work)", "the account's name")
+  expect(app.threads.get(T1)?.backend?.account).toBe("Work")
   server.accounts = [account("claude", "Main"), account(WORK, "Office")]
   server.changed()
   await waitFor(() => name() === "Claude Code (Office)", "the new name")

@@ -441,20 +441,27 @@ export class SdkServer implements ServerLink {
     const cwd = this.folders.get(thread)
     if (cwd === undefined) this.learnFolder(thread)
     const mode = this.optionOf(thread, "mode")
-    const agent = this.agentOf(thread)
+    const account = this.accountOf(thread)
+    const agent = this.agentOf(thread, account)
     const effort = this.optionOf(thread, "effort")
-    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(effort === undefined ? {} : { effort }), ...(agent === undefined ? {} : { agent }) }
+    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(effort === undefined ? {} : { effort }), ...(agent === undefined ? {} : { agent }), ...(account === undefined ? {} : { account }) }
   }
 
   /** The name of the thread's coding agent, with its account when that is not the main one; none for Claude Code on its main login. */
-  private agentOf(thread: string): string | undefined {
+  private agentOf(thread: string, account: string | undefined): string | undefined {
     const id = this.loginOf(thread)
     if (id === undefined || id === "claude") return undefined
     const provider = providerOf(id)
     const label = this.catalog.providers().find((one) => one.id === provider)?.label || provider
-    if (id === provider) return label
+    return account === undefined ? label : `${label} (${account})`
+  }
+
+  /** The name of the added account the thread is on; none on a main login. */
+  private accountOf(thread: string): string | undefined {
+    const id = this.loginOf(thread)
+    if (id === undefined || isMain(id)) return undefined
     const account = this.accountsKnown?.find((a) => a.id === id)
-    return `${label} (${account ? `${account.name}${account.removed ? ", removed" : ""}` : UNKNOWN_ACCOUNT})`
+    return account ? `${account.name}${account.removed ? ", removed" : ""}` : UNKNOWN_ACCOUNT
   }
 
   /** The thread's mode or effort, as its catalog selection has it (else the Option's default). */
