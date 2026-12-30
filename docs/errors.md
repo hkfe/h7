@@ -544,6 +544,19 @@ A request H7 sent was answered with an error, or never answered before the proce
 - Next: update the CLI; if it goes on, h7 bug --with-log reports it
 - Since: 0.6.0
 
+<a id="h7-backend_session_not_found"></a>
+
+### `h7/backend_session_not_found`
+
+backend · error · you · do not retry
+
+**The backend no longer has this chat**
+
+The CLI was asked to go on with an earlier chat and said that it does not exist. H7's own log still has the whole conversation.
+
+- Next: send a message, or move the thread to another backend: H7's own log has the conversation
+- Since: 0.6.0
+
 <a id="h7-backend_spawn_failed"></a>
 
 ### `h7/backend_spawn_failed`
@@ -658,7 +671,7 @@ No backend has this id.
 
 ## catalog
 
-What a person can pick: providers, models, their options, commands and settings.
+What a person can pick: providers, models, their options, commands, settings
 
 Prefix: `catalog_`. Owner: `server/services/schema/catalog.toml`.
 
