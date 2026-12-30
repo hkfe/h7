@@ -306,6 +306,13 @@
           "description": "Written to the thread's event log.",
           "type": "boolean"
         },
+        "summary": {
+          "description": "The one line a client shows for a logged event, with `{field}` for a\nfield's value. Unset, it is the doc's first sentence and up to two\nof the first fields.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "visibility": {
           "$ref": "#/$defs/Visibility"
         }

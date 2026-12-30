@@ -21,6 +21,8 @@ fn the_registry_lists_permissions_secrets_and_errors() {
     assert!(src.contains("pub static METHODS: &[&MethodInfo] = &[&SAMPLE_GET, &SAMPLE_RENAME, &SAMPLE_SET_KEY, &SAMPLE_WATCH];"));
     assert!(src.contains("pub static SAMPLE_EVENT_KEY_ROTATED: EventInfo = EventInfo { service: \"sample\", event: \"key_rotated\", visibility: Visibility::ServerOnly, log: false, log_kind: None, message: \"h7.svc.sample.KeyRotatedEvent\" };"));
     assert!(src.contains("pub static SAMPLE_EVENT_RENAMED: EventInfo = EventInfo { service: \"sample\", event: \"renamed\", visibility: Visibility::Replicated, log: true, log_kind: Some(\"sample.renamed\"), message: \"h7.svc.sample.RenamedEvent\" };"));
+    assert!(src.contains("    pub static KINDS: &[KindInfo] = &[\n        KindInfo { kind: \"sample.renamed\", service: \"sample\", event: \"renamed\", message: \"h7.svc.sample.RenamedEvent\", summary: \"An item was renamed: {id}, {title}\", visibility: Visibility::Replicated },\n    ];\n"));
+    assert!(src.contains("    pub fn kind(kind: &str) -> Option<&'static KindInfo> {\n"));
     assert!(src.contains("rate: Rate { count: 20, per: Per::Second }, coalesce: Some(Coalesce::Latest), args: \"h7.svc.sample.TypingRemote\", reply: None };"));
     assert!(src.contains("pub static SAMPLE_NODE_BOARD: NodeInfo = NodeInfo { service: \"sample\", node: \"Board\", path: \"sample/{id}\", visibility: Visibility::Replicated, children: &[\"Card\"], message: \"h7.svc.sample.BoardNode\", view: Some(\"h7.svc.sample.BoardView\") };"));
     assert!(src.contains("        (\"h7.svc.sample.SetKeyRequest\", \"key\"),\n"));
@@ -134,4 +136,19 @@ fn a_keyword_service_key_is_escaped_in_detail_paths() {
     assert!(src.contains("prost::Message::encode_to_vec(&pb::r#type::"));
     assert!(!src.contains("&pb::type::"));
     format_rust(&src).unwrap();
+}
+
+/// Server-only logged events are log kinds too (the gateway keeps them from
+/// clients); a `summary` in the schema is the kind's summary.
+#[test]
+fn kinds_hold_every_logged_event_and_its_summary() {
+    let body = "[events.seen]\ndoc = \"Seen.\"\nvisibility = \"server-only\"\nlog = true\nsummary = \"Saw {id}\"\nfields = { id = { n = 1, type = \"string\" } }\n[events.quiet]\ndoc = \"Not logged.\"\nvisibility = \"replicated\"\nfields = {}\n";
+    let ir = common::valid_ir(&[(
+        "tee.toml",
+        format!("{}{body}", common::service_head("Tee", "tee")),
+    )]);
+    let src = rust_registry::emit(&ir);
+    format_rust(&src).unwrap();
+    assert!(src.contains("        KindInfo { kind: \"tee.seen\", service: \"tee\", event: \"seen\", message: \"h7.svc.tee.SeenEvent\", summary: \"Saw {id}\", visibility: Visibility::ServerOnly },\n"));
+    assert!(!src.contains("kind: \"tee.quiet\""));
 }

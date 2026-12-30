@@ -65,6 +65,12 @@ fn pages_say_what_matters() {
     assert!(sample.contains("| `set_key` (vault) | `key: string` (secret) | none | `sample:secrets`, workspace read, isolation up to I1 |  |\n"));
     assert!(sample.contains("| `rename` | `id: string`, `title: string` | none | `sample:write`, workspace write | `h7/sample_missing`, `h7/conflict` |\n"));
     assert!(sample.contains("| `key_rotated` | `fingerprint: string` | server-only | no |\n"));
+    assert!(sample.contains("## Log kinds\n\nEach logged event is a `LogEntry` of this kind. The summary is the one line a client shows for it; `{field}` stands for that field's value.\n\n| Kind | Summary |\n|---|---|\n| `sample.renamed` | An item was renamed: {id}, {title} |\n"));
+    assert!(
+        sample.contains(
+            "## Enums\n\nIn TS, `sample.decode<Enum>(raw, warnings)` gives a value's name."
+        )
+    );
     assert!(sample.contains("| `typing` | Unreliable (latest) | client to server | `thread: address` | - | `sample:typing` | 20/s |\n"));
     assert!(sample.contains("| `measure` | RemoteFunction | client to server | `text: string` | `width: u32` | `sample:measure` | 100/m |\n"));
     assert!(sample.contains("| `Board` | `sample/{id}` | replicated | `title: string` (replicated), `phase: Phase` (replicated), `tokens: u64` (replicated, coalesced), `grant: bytes` (server-only) | `Card` |\n"));

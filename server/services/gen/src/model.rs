@@ -307,6 +307,10 @@ pub struct EventDef {
     /// Written to the thread's event log.
     #[serde(default)]
     pub log: bool,
+    /// The one line a client shows for a logged event, with `{field}` for a
+    /// field's value. Unset, it is the doc's first sentence and up to two
+    /// of the first fields.
+    pub summary: Option<String>,
 }
 
 /// `[errors.<name>]`: one error code. The class keys (`class`, `severity`,

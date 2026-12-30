@@ -249,6 +249,8 @@ pub struct Event {
     pub message: String,
     pub visibility: Visibility,
     pub log: bool,
+    /// Its `summary` override, as written.
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -982,6 +984,7 @@ fn lower_service(
             message,
             visibility: e.visibility,
             log: e.log,
+            summary: e.summary.clone(),
         });
     }
     for (name, r) in &f.remotes {
