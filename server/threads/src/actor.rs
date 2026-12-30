@@ -206,19 +206,23 @@ pub(crate) enum SelfMsg {
 }
 
 /// Version byte of the snapshot frame.
+const SNAPSHOT_V3: u8 = 3;
+/// The state in such a frame holds a session id and earlier chats where
+/// the state now keeps native sessions per route (routes spec 10): it is
+/// read from the log again. The warm state is as good.
 const SNAPSHOT_V2: u8 = 2;
 /// The state in such a frame lacks what later fields hold of the entries
 /// before it: it is read from the log again. The warm state is as good.
 const SNAPSHOT_V1: u8 = 1;
 
 /// The snapshot a thread keeps (Plan 2 stores the bytes in one redb value):
-/// `[2][u32 LE state length][state][warm state bytes, empty for none]`.
+/// `[3][u32 LE state length][state][warm state bytes, empty for none]`.
 /// A frame, not JSON, so a 1 MiB warm state stays 1 MiB.
 fn encode_snapshot(state: &[u8], warm: Option<&[u8]>) -> Option<Vec<u8>> {
     let len = u32::try_from(state.len()).ok()?;
     let warm = warm.unwrap_or_default();
     let mut out = Vec::with_capacity(5 + state.len() + warm.len());
-    out.push(SNAPSHOT_V2);
+    out.push(SNAPSHOT_V3);
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(state);
     out.extend_from_slice(warm);
@@ -233,7 +237,7 @@ type SnapshotParts<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
 /// version (the actor then replays from genesis).
 fn decode_snapshot(bytes: &[u8]) -> Option<SnapshotParts<'_>> {
     let (&v, rest) = bytes.split_first()?;
-    if !matches!(v, SNAPSHOT_V1 | SNAPSHOT_V2) || rest.len() < 4 {
+    if !matches!(v, SNAPSHOT_V1 | SNAPSHOT_V2 | SNAPSHOT_V3) || rest.len() < 4 {
         return None;
     }
     let (len, rest) = rest.split_at(4);
@@ -243,7 +247,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<SnapshotParts<'_>> {
     }
     let (state, warm) = rest.split_at(len);
     Some((
-        (v == SNAPSHOT_V2).then_some(state),
+        (v == SNAPSHOT_V3).then_some(state),
         (!warm.is_empty()).then_some(warm),
     ))
 }
@@ -591,7 +595,7 @@ impl ThreadActor {
             self.warm = None;
         }
         // Nor is a chat that did not get the conversation yet.
-        if self.state.handoff && resume.is_none() {
+        if self.state.handoff() && resume.is_none() {
             self.warm = None;
         }
         // A warm state of the backend the thread moved from (a snapshot
@@ -940,8 +944,8 @@ impl ThreadActor {
         // earlier chat, what it missed since): the turn of the one before
         // can fail. A command would no longer be one: it goes alone.
         let mut carries = None;
-        if self.state.handoff {
-            let since = self.state.handoff_since;
+        if self.state.handoff() {
+            let since = self.state.handoff_since();
             let Some(handoff) = self.handoff_text(since).await? else {
                 return Ok(ThreadReply::failed(&ThreadError::BadMessage {
                     addr: self.me.clone(),
@@ -1018,10 +1022,10 @@ impl ThreadActor {
 
     /// Says once that the backend's earlier chat is lost.
     async fn tell_lost(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
-        if !self.state.handoff {
+        if !self.state.handoff() {
             self.returning = false;
         }
-        if !self.returning || self.state.handoff_since.is_some() {
+        if !self.returning || self.state.handoff_since().is_some() {
             return Ok(());
         }
         self.returning = false;
@@ -1589,22 +1593,25 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::{
-        SNAPSHOT_V1, SNAPSHOT_V2, STDERR_NOTICE_CHARS, decode_snapshot, encode_snapshot,
-        is_command, last_line,
+        SNAPSHOT_V1, SNAPSHOT_V2, SNAPSHOT_V3, STDERR_NOTICE_CHARS, decode_snapshot,
+        encode_snapshot, is_command, last_line,
     };
 
     #[test]
     fn a_snapshot_frame_round_trips() {
         let bytes = encode_snapshot(b"state", Some(b"warm")).unwrap();
-        assert_eq!(bytes[0], SNAPSHOT_V2);
+        assert_eq!(bytes[0], SNAPSHOT_V3);
         assert_eq!(
             decode_snapshot(&bytes),
             Some((Some(&b"state"[..]), Some(&b"warm"[..])))
         );
-        // An old one: only its warm state is used.
-        let mut old = bytes;
-        old[0] = SNAPSHOT_V1;
-        assert_eq!(decode_snapshot(&old), Some((None, Some(&b"warm"[..]))));
+        // An old one: only its warm state is used, and the state is read
+        // from the log again.
+        for v in [SNAPSHOT_V1, SNAPSHOT_V2] {
+            let mut old = bytes.clone();
+            old[0] = v;
+            assert_eq!(decode_snapshot(&old), Some((None, Some(&b"warm"[..]))));
+        }
         let bytes = encode_snapshot(b"state", None).unwrap();
         assert_eq!(decode_snapshot(&bytes), Some((Some(&b"state"[..]), None)));
         let bytes = encode_snapshot(b"", Some(b"warm")).unwrap();
@@ -1621,7 +1628,7 @@ mod tests {
         assert_eq!(decode_snapshot(&good[..3]), None, "cut in the length");
         assert_eq!(decode_snapshot(&good[..7]), None, "cut in the state");
         let mut next = good;
-        next[0] = SNAPSHOT_V2 + 1;
+        next[0] = SNAPSHOT_V3 + 1;
         assert_eq!(decode_snapshot(&next), None, "unknown version");
     }
 

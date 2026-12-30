@@ -1,0 +1,25 @@
+{"seq": 1, "kind": "thread.created", "payload": "0a036669781206636c617564651a046f70757322022f774a06746872656164520764656661756c7458006800", "note": "created on Claude, model opus"}
+{"seq": 2, "kind": "thread.tier", "payload": "0a03686f74120474657374"}
+{"seq": 3, "kind": "thread.session_started", "payload": "0a08636c617564652d31120d636c617564652d6f7075732d341a022f77220764656661756c74"}
+{"seq": 4, "kind": "thread.user_message", "payload": "0a036f6e65"}
+{"seq": 5, "kind": "thread.turn_started", "payload": ""}
+{"seq": 6, "kind": "thread.text", "payload": "0a08646f6e65206f6e65"}
+{"seq": 7, "kind": "thread.turn_ended", "payload": "0801186420e807"}
+{"seq": 8, "kind": "thread.tier", "payload": "0a047761726d120474657374"}
+{"seq": 9, "kind": "thread.backend_swapped", "payload": "0a05636f6465781206636c617564651a056770742d35", "note": "swap to Codex"}
+{"seq": 10, "kind": "thread.tier", "payload": "0a03686f74120474657374"}
+{"seq": 11, "kind": "thread.session_started", "payload": "0a07636f6465782d3112056770742d351a022f77220764656661756c74"}
+{"seq": 12, "kind": "thread.handoff", "payload": "0a0577686f6c65"}
+{"seq": 13, "kind": "thread.user_message", "payload": "0a0374776f"}
+{"seq": 14, "kind": "thread.turn_started", "payload": ""}
+{"seq": 15, "kind": "thread.text", "payload": "0a08646f6e652074776f"}
+{"seq": 16, "kind": "thread.turn_ended", "payload": "0801186420e807"}
+{"seq": 17, "kind": "thread.tier", "payload": "0a047761726d120474657374"}
+{"seq": 18, "kind": "thread.backend_swapped", "payload": "0a06636c617564651205636f6465781a046f707573", "note": "swap back to Claude"}
+{"seq": 19, "kind": "thread.tier", "payload": "0a03686f74120474657374"}
+{"seq": 20, "kind": "thread.session_started", "payload": "0a08636c617564652d32120d636c617564652d6f7075732d341a022f77220764656661756c74", "note": "the resume of claude-1 failed: a new chat"}
+{"seq": 21, "kind": "thread.handoff", "payload": "0a0577686f6c65"}
+{"seq": 22, "kind": "thread.user_message", "payload": "0a057468726565"}
+{"seq": 23, "kind": "thread.turn_started", "payload": ""}
+{"seq": 24, "kind": "thread.text", "payload": "0a0a646f6e65207468726565"}
+{"seq": 25, "kind": "thread.turn_ended", "payload": "0801186420e807"}

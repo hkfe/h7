@@ -453,11 +453,11 @@ async fn a_swap_back_resumes_the_earlier_chat_and_hands_only_what_it_missed() {
 
     assert_eq!(swap(&mut r, &t, "launch", None).await, Ok(true));
     let s = state(&r, &t).await;
-    assert_eq!(s.session_id.as_deref(), Some("s-launch"));
+    assert_eq!(s.session_id(), Some("s-launch"));
     assert_eq!(
-        s.earlier
+        s.native
             .iter()
-            .map(|c| (c.backend.as_str(), c.session_id.as_str()))
+            .map(|(key, n)| (key.as_str(), n.session_id.as_str()))
             .collect::<Vec<_>>(),
         [("launch", "s-launch"), ("turn", "s-turn")]
     );
@@ -492,13 +492,11 @@ async fn a_swap_back_resumes_the_earlier_chat_and_hands_only_what_it_missed() {
     // Settled again: the chat it went on in is its current one.
     session_started(&r, &t, "s-launch").await;
     let s = state(&r, &t).await;
-    assert!(!s.handoff);
+    assert!(!s.handoff());
+    assert_eq!(s.seed_due, None);
     assert_eq!(
-        s.earlier
-            .iter()
-            .map(|c| c.backend.as_str())
-            .collect::<Vec<_>>(),
-        ["turn"]
+        s.native.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["launch", "turn"]
     );
 }
 

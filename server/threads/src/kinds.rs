@@ -30,7 +30,18 @@ pub mod thread {
     pub const CONTEXT_ATTACHED: &str = "thread.context_attached";
     /// A context chip was removed or sent.
     pub const CONTEXT_REMOVED: &str = "thread.context_removed";
-    pub const ALL: [&str; 14] = [
+    /// A route asked for while the thread was busy, or a waiting one
+    /// cleared (routes spec 6.2).
+    pub const ROUTE_REQUESTED: &str = "thread.route_requested";
+    /// The thread runs on another route from its next turn.
+    pub const ROUTE_CHANGED: &str = "thread.route_changed";
+    /// A summary of the history that does not fit a seed. Not in [`ALL`]:
+    /// no deriver reads it.
+    pub const CONTEXT_SUMMARY: &str = "thread.context_summary";
+    /// The history the next message carried to its route. Not in [`ALL`]:
+    /// no deriver reads it.
+    pub const SEED_SENT: &str = "thread.seed_sent";
+    pub const ALL: [&str; 16] = [
         CREATED,
         TITLED,
         TIER,
@@ -45,6 +56,8 @@ pub mod thread {
         BACKEND_SWAPPED,
         CONTEXT_ATTACHED,
         CONTEXT_REMOVED,
+        ROUTE_REQUESTED,
+        ROUTE_CHANGED,
     ];
 }
 
