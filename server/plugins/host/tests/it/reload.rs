@@ -18,6 +18,7 @@ use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
 };
+use h7_services_api::pb::plugins::RemoveRequest;
 use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
 use prost::Message;
 use support::{addr, fixture, start_host_in, start_host_ui, until};
@@ -201,4 +202,37 @@ async fn an_open_prompt_of_a_stopped_plugin_is_closed_cancelled() {
         (open.id.as_str(), "cancelled")
     );
     assert_eq!(holds(&h.host).prompts, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_lazy_plugin_leaves_no_trigger_subscription() {
+    // listen-lazy: [load] on = ["event:plugins.started"]. svc/plugins
+    // subscribes to its own started event for it.
+    let home = tempfile::tempdir().unwrap();
+    installed_default(home.path(), "listen-lazy");
+    let h = start_host_in(home, &[], RestartPolicy::plugin()).await;
+    let svc: Address = SVC.parse().unwrap();
+    until("its trigger", || {
+        (h.subs.count(&svc, "started") == 1).then_some(())
+    })
+    .await;
+
+    let remove = Call {
+        target: Some(Target::Method("remove".into())),
+        args: RemoveRequest {
+            name: "listen-lazy".into(),
+        }
+        .encode_to_vec(),
+    };
+    match support::call(&h.kernel, SVC, remove).await {
+        Reply {
+            result: Some(reply::Result::Ok(_)),
+            ..
+        } => {}
+        other => panic!("{other:?}"),
+    }
+    until("no trigger", || {
+        (h.subs.count(&svc, "started") == 0).then_some(())
+    })
+    .await;
 }

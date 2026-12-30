@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -101,14 +102,25 @@ pub(crate) struct PumpParts {
     pub first_use: Arc<dyn FirstUse>,
     /// The consents it may still be asked for.
     pub ask_first: AskFirst,
+    /// Set by the actor when the incarnation stops, before it reads
+    /// `pending` for the opens to cancel.
+    pub stopped: Arc<AtomicBool>,
 }
 
 /// Aborts its task on drop.
 pub(crate) struct Pump(tokio::task::JoinHandle<()>);
 
+impl Pump {
+    /// Aborts its task. The abort lands at the task's next await, so a
+    /// send already under way still finishes (see `PumpParts::send`).
+    pub(crate) fn stop(&self) {
+        self.0.abort();
+    }
+}
+
 impl Drop for Pump {
     fn drop(&mut self) {
-        self.0.abort();
+        self.stop();
     }
 }
 
@@ -259,14 +271,34 @@ impl PumpParts {
     /// Sends, with `waiting` recorded under the letter's id before the
     /// first try, so a fast reply always finds it (no lock is held across
     /// the send). A send that fails for good forgets it again.
-    async fn send(&self, letter: Letter, waiting: Option<Waiting>) -> Result<MsgId, SendError> {
-        let id = letter.id;
+    ///
+    /// A stream or subscription open sent while the actor stopped may be
+    /// one the actor did not see in `pending`. The actor sets `stopped`
+    /// before it reads `pending`, so such an open sees the flag here and
+    /// is cancelled after it went out. At worst it is cancelled twice.
+    async fn send(&self, l: Letter, waiting: Option<Waiting>) -> Result<MsgId, SendError> {
+        let id = l.id;
+        let open = (waiting.as_ref())
+            .filter(|w| w.is_open())
+            .map(|w| w.to().clone());
         if let Some(w) = waiting {
             lock(&self.pending).insert(id, w);
         }
-        let sent = send_waiting(&self.ctx, letter, None).await;
+        let sent = send_waiting(&self.ctx, l, None).await;
         if sent.is_err() {
             lock(&self.pending).remove(&id);
+        } else if let Some(to) = open
+            && self.stopped.load(Ordering::SeqCst)
+        {
+            lock(&self.pending).remove(&id);
+            let cancel = letter(
+                &self.ctx,
+                Kind::Cancel,
+                to,
+                Body::wire(Vec::new()),
+                Some(id),
+            );
+            let _ = self.ctx.send_letter(cancel);
         }
         sent
     }
