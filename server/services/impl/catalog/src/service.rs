@@ -567,6 +567,23 @@ impl Catalog {
             .map(|cmd| cmd.source.clone()))
     }
 
+    /// Whether `name` (a leading `/` is ignored) is an agent skill of the
+    /// provider `thread` has selected. A thread with no selection, or no
+    /// thread, takes a skill of any enabled provider.
+    pub async fn is_skill(&self, thread: Option<&str>, name: &str) -> Result<bool, ServiceError> {
+        let name = name.strip_prefix('/').unwrap_or(name);
+        let book = self.book().await?;
+        let chosen = thread
+            .and_then(|t| t.parse::<Address>().ok())
+            .and_then(|t| book.selections.get(&t.to_string()))
+            .map(|s| s.provider.clone());
+        Ok(book
+            .providers
+            .iter()
+            .filter(|p| p.enabled && chosen.as_ref().is_none_or(|c| *c == p.id))
+            .any(|p| p.commands.iter().any(|cmd| cmd.name == name)))
+    }
+
     /// The caller's plugin name; anyone else is refused.
     fn plugin_of(ctx: &CallCtx, call: &str) -> Result<String, CatalogError> {
         ctx.plugin_name().map(str::to_owned).ok_or_else(|| {

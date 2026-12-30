@@ -855,3 +855,25 @@ async fn command_source_names_who_offers_a_command() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_counts_for_the_provider_the_thread_selected() {
+    let f = fixture(Builtins::default());
+    for (id, skill) in [("claude", "review"), ("codex", "diff")] {
+        f.svc
+            .offer_provider(provider(id, vec![model("m", true)], vec![cmd(skill)]))
+            .await
+            .unwrap();
+    }
+    let t1 = Some("h7://you/laptop/thread/t1");
+    // No selection yet: any enabled provider's skill counts.
+    assert!(f.svc.is_skill(t1, "diff").await.unwrap());
+    assert!(f.svc.is_skill(None, "/review").await.unwrap());
+    let t = f.thread();
+    f.call(&t, "select", select(Some("claude"), None, &[]))
+        .await
+        .unwrap();
+    assert!(f.svc.is_skill(t1, "/review").await.unwrap());
+    assert!(!f.svc.is_skill(t1, "diff").await.unwrap(), "codex's skill");
+    assert!(!f.svc.is_skill(t1, "nobody").await.unwrap());
+}

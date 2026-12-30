@@ -10,28 +10,57 @@ use h7_commands::About;
 use h7_commands::plugin_command::{PluginCommands, split};
 use h7_commands::service::{Caller, Commands};
 use h7_services_api::pb::commands::{Action, RunRequest};
+use h7_services_api::pb::intents::{self as i, CallerKind, IntentKind, Outcome, Tone};
 use h7_services_api::pb::plugin::{CommandReply, CommandRequest};
 use h7_services_api::rt::{BoxFuture, ServiceError};
 use prost::Message;
 
-/// The catalog's plugin commands: name to plugin.
-struct FakeCatalog(BTreeMap<&'static str, &'static str>);
+/// The catalog's plugin commands (name to plugin) and agent skills
+/// (thread to the skills of its provider; `None` for no thread).
+#[derive(Default)]
+struct FakeCatalog {
+    plugins: BTreeMap<&'static str, &'static str>,
+    skills: BTreeMap<Option<&'static str>, Vec<&'static str>>,
+}
 
 impl PluginCommands for FakeCatalog {
     fn owner<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<String>> {
-        let owner = self.0.get(name).map(|p| p.to_string());
+        let owner = self.plugins.get(name).map(|p| p.to_string());
         Box::pin(async move { owner })
+    }
+
+    fn is_skill<'a>(&'a self, thread: Option<&'a str>, name: &'a str) -> BoxFuture<'a, bool> {
+        let skill = self
+            .skills
+            .iter()
+            .any(|(t, names)| *t == thread && names.contains(&name));
+        Box::pin(async move { skill })
     }
 }
 
 fn fake_catalog(entries: &[(&'static str, &'static str)]) -> Arc<FakeCatalog> {
-    Arc::new(FakeCatalog(entries.iter().copied().collect()))
+    Arc::new(FakeCatalog {
+        plugins: entries.iter().copied().collect(),
+        skills: BTreeMap::new(),
+    })
 }
+
+/// The thread's provider offers the skills `review` and `lint`; plugins
+/// offer `usage` and `lint`.
+fn with_skills() -> Arc<FakeCatalog> {
+    Arc::new(FakeCatalog {
+        plugins: BTreeMap::from([("usage", "usage"), ("lint", "lint")]),
+        skills: BTreeMap::from([(Some(THREAD), vec!["review", "lint"])]),
+    })
+}
+
+const THREAD: &str = "h7://o/n/thread/t1";
 
 /// How the fake plugin answers `plugin.command`.
 #[derive(Clone)]
 enum Answer {
     Ran(bool),
+    Replies(i::CommandReply),
     Fails(&'static str),
 }
 
@@ -69,9 +98,18 @@ impl Caller for FakePlugins {
             .lock()
             .unwrap()
             .push((plugin.into(), method.into(), req));
-        let out = match self.answer {
-            Answer::Ran(ran) => Ok(CommandReply { ran, reply: None }.encode_to_vec()),
-            Answer::Fails(code) => Err(ServiceError::new(code, "usage is stopped", "wait")),
+        let out = match &self.answer {
+            Answer::Ran(ran) => Ok(CommandReply {
+                ran: *ran,
+                reply: None,
+            }
+            .encode_to_vec()),
+            Answer::Replies(r) => Ok(CommandReply {
+                ran: true,
+                reply: Some(r.clone()),
+            }
+            .encode_to_vec()),
+            Answer::Fails(code) => Err(ServiceError::new(*code, "usage is stopped", "wait")),
         };
         Box::pin(async move { out })
     }
@@ -152,13 +190,149 @@ async fn a_built_in_name_never_reaches_a_plugin() {
 }
 
 #[tokio::test]
-async fn a_plugin_with_no_handler_for_it_is_command_failed() {
+async fn a_plugin_with_no_handler_for_it_is_unhandled() {
     let svc = commands(fake_catalog(&[("usage", "usage")]));
     let err = svc
         .run_line(run("/usage", None), &fake_plugins(Answer::Ran(false)))
         .await
         .unwrap_err();
-    assert_eq!(err.code(), "h7/command_failed");
+    assert_eq!(err.code(), "h7/plugin_command_unhandled");
+    assert_eq!(err.to_string(), "usage did not answer /usage");
+}
+
+fn window() -> i::Caller {
+    i::Caller {
+        kind: CallerKind::Window as i32,
+        client: Some("h7://o/n/client/c1".into()),
+        thread: Some(THREAD.into()),
+        token: "tok".into(),
+    }
+}
+
+fn plugin_reply(outcome: Outcome, text: &str) -> i::CommandReply {
+    i::CommandReply {
+        outcome: outcome as i32,
+        request: String::new(),
+        intents: vec![
+            i::Intent {
+                id: "usage/1-1".into(),
+                kind: IntentKind::Open as i32,
+                from: "plugin:usage".into(),
+                ..i::Intent::default()
+            },
+            i::Intent {
+                id: "usage/1-2".into(),
+                kind: IntentKind::Reply as i32,
+                from: "plugin:usage".into(),
+                reply: Some(i::Reply {
+                    text: text.into(),
+                    tone: Tone::Ok as i32,
+                    code: None,
+                    next: None,
+                }),
+                ..i::Intent::default()
+            },
+        ],
+        message: None,
+    }
+}
+
+#[tokio::test]
+async fn the_plugin_gets_the_caller_and_a_request_and_its_reply_comes_back() {
+    let svc = commands(fake_catalog(&[("usage", "usage")]));
+    let plugins = fake_plugins(Answer::Replies(plugin_reply(Outcome::Handled, "Saved")));
+    let mut req = run("/usage", Some(THREAD));
+    req.caller = Some(window());
+    let reply = svc.run_line(req, &plugins).await.unwrap();
+    let calls = plugins.calls.lock().unwrap();
+    let sent = &calls[0].2;
+    assert_eq!(sent.caller, Some(window()));
+    let request = sent.request.clone().unwrap();
+    assert!(!request.is_empty());
+    let r = reply.reply.clone().unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    assert_eq!(r.request, request, "the request the plugin was given");
+    assert_eq!(r.intents, plugin_reply(Outcome::Handled, "Saved").intents);
+    // The old fields: the reply's text, to show.
+    assert_eq!(
+        (reply.text.as_str(), reply.action()),
+        ("Saved", Action::Show)
+    );
+}
+
+#[tokio::test]
+async fn a_pending_plugin_reply_passes_through() {
+    let svc = commands(fake_catalog(&[("usage", "usage")]));
+    let mut pending = plugin_reply(Outcome::Pending, "x");
+    pending.intents.clear();
+    pending.request = "the plugin's".into();
+    let reply = svc
+        .run_line(run("/usage", None), &fake_plugins(Answer::Replies(pending)))
+        .await
+        .unwrap();
+    let r = reply.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Pending as i32);
+    assert_eq!(r.request, "the plugin's");
+    assert_eq!(reply.text, "");
+}
+
+#[tokio::test]
+async fn a_plugin_that_ran_with_no_reply_is_handled_with_nothing() {
+    let svc = commands(fake_catalog(&[("usage", "usage")]));
+    let reply = svc
+        .run_line(run("/usage", None), &fake_plugins(Answer::Ran(true)))
+        .await
+        .unwrap();
+    let r = reply.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    assert!(r.intents.is_empty());
+    assert!(!r.request.is_empty());
+}
+
+#[tokio::test]
+async fn a_skill_of_the_threads_provider_goes_to_the_agent() {
+    let svc = commands(with_skills());
+    let plugins = fake_plugins(Answer::Ran(true));
+    let reply = svc
+        .run_line(run("/review src/lib.rs", Some(THREAD)), &plugins)
+        .await
+        .unwrap();
+    let r = reply.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::SendToAgent as i32);
+    assert_eq!(r.message.as_deref(), Some("/review src/lib.rs"));
+    assert!(plugins.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_plugin_command_wins_over_a_skill_of_the_same_name() {
+    let svc = commands(with_skills());
+    let plugins = fake_plugins(Answer::Ran(true));
+    let reply = svc
+        .run_line(run("/lint", Some(THREAD)), &plugins)
+        .await
+        .unwrap();
+    assert_eq!(reply.reply.unwrap().outcome, Outcome::Handled as i32);
+    assert_eq!(plugins.calls.lock().unwrap()[0].0, "lint");
+}
+
+#[tokio::test]
+async fn a_name_that_is_no_command_and_no_skill_is_command_unknown() {
+    let svc = commands(with_skills());
+    let plugins = fake_plugins(Answer::Ran(true));
+    for (line, thread) in [
+        ("/nope", Some(THREAD)),
+        // Another thread's provider does not offer review.
+        ("/review", Some("h7://o/n/thread/t2")),
+    ] {
+        let err = svc.run_line(run(line, thread), &plugins).await.unwrap_err();
+        assert_eq!(err.code(), "h7/command_unknown", "{line} {thread:?}");
+    }
+    // Text that is no command still goes to the agent.
+    let reply = svc
+        .run_line(run("nope at all", Some(THREAD)), &plugins)
+        .await
+        .unwrap();
+    assert_eq!(reply.reply.unwrap().outcome, Outcome::SendToAgent as i32);
 }
 
 #[tokio::test]
