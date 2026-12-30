@@ -10,9 +10,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let lock = schema.join("fields.lock");
     println!("cargo:rerun-if-changed={}", schema.display());
     let ir = h7_services_gen::build::load_checked(&schema, &lock)?;
+    // Local services (`local/*.toml`) are not on the wire, so they are not
+    // in SERVICES.
     let mut services: Vec<_> = ir
         .services
         .iter()
+        .filter(|s| !s.local)
         .map(|s| (s.key.clone(), s.name.clone(), s.version.clone()))
         .collect();
     services.sort();

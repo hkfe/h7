@@ -7,8 +7,8 @@ use heck::ToUpperCamelCase;
 
 use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
 use crate::error::Diag;
-use crate::ir::{BUILTIN_ERRORS, Ir, Message, Node, Origin, Service};
-use crate::model::{RemoteKind, Visibility};
+use crate::ir::{BUILTIN_ERRORS, Ir, LEGACY_TOOLS, Message, Node, Origin, Service};
+use crate::model::{Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{Scalar, TypeRef};
 
 const MAX_FIELD: u32 = 536_870_911;
@@ -22,6 +22,8 @@ const ERROR_FIELD_BANNED: &[&str] = &["source", "backtrace"];
 const RESERVED_KEYS: &[&str] = &[
     "pb", "rt", "registry", "errors", "luau", "self", "super", "crate",
 ];
+/// The registry tiers a scope's `tiers` and a param's `token_tiers` may name.
+const TIERS: &[&str] = &["official", "verified", "community", "unverified"];
 
 pub fn validate(ir: &Ir) -> Vec<Diag> {
     let mut d = Vec::new();
@@ -36,6 +38,9 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
     luau_types_unique(ir, &mut d);
+    local_services(ir, &mut d);
+    scopes(ir, &mut d);
+    tool_scopes(ir, &mut d);
     d
 }
 
@@ -969,6 +974,286 @@ fn cycles(ir: &Ir, d: &mut Vec<Diag>) {
                         stack.push(next);
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A local service (`[service] local = true`) lives under `local/` and holds
+/// only `[service]`, `[scopes]` and `[params]`: nothing on the wire.
+fn local_services(ir: &Ir, d: &mut Vec<Diag>) {
+    for s in &ir.services {
+        let f = s.file.as_str();
+        let under_local = f.starts_with("local/");
+        if s.local && !under_local {
+            d.push(Diag::new(
+                f,
+                "service.local",
+                "a local service's file belongs under local/",
+            ));
+        }
+        if !s.local && under_local {
+            d.push(Diag::new(
+                f,
+                "service.local",
+                "a file under local/ is a local service: set local = true",
+            ));
+        }
+        if !s.local {
+            continue;
+        }
+        let has_errors = ir
+            .errors
+            .iter()
+            .any(|e| e.service.as_deref() == Some(s.key.as_str()));
+        let tables = [
+            ("types", s.messages.iter().any(|m| m.origin == Origin::Type)),
+            ("enums", !s.enums.is_empty()),
+            ("calls", !s.calls.is_empty()),
+            ("events", !s.events.is_empty()),
+            ("remotes", !s.remotes.is_empty()),
+            ("nodes", !s.nodes.is_empty()),
+            ("actions", !s.actions.is_empty()),
+            ("errors", has_errors),
+        ];
+        for (table, used) in tables {
+            if used {
+                d.push(Diag::new(
+                    f,
+                    table,
+                    "a local service is not on the wire: it holds only [service], [scopes] and [params]",
+                ));
+            }
+        }
+    }
+}
+
+/// A call or remote, as `<key>.<name>`, with the facts the scope rules read.
+struct Held {
+    id: String,
+    workspace: WorkspaceAccess,
+    isolation: Isolation,
+}
+
+/// Every call and remote of every service, by the tool it requires.
+fn held_by_tool(ir: &Ir) -> BTreeMap<&str, Vec<Held>> {
+    let mut out: BTreeMap<&str, Vec<Held>> = BTreeMap::new();
+    for s in &ir.services {
+        for c in &s.calls {
+            out.entry(c.requires.tool.as_str()).or_default().push(Held {
+                id: format!("{}.{}", s.key, c.name),
+                workspace: c.requires.workspace,
+                isolation: c.requires.isolation,
+            });
+        }
+        for r in &s.remotes {
+            out.entry(r.requires.tool.as_str()).or_default().push(Held {
+                id: format!("remote {}.{}", s.key, r.name),
+                workspace: r.requires.workspace,
+                isolation: r.requires.isolation,
+            });
+        }
+    }
+    out
+}
+
+/// `[scopes]` and `[params]`: names, implies, tiers, and what a basic or a
+/// writing scope may hold (spec 7.1, 7.4).
+fn scopes(ir: &Ir, d: &mut Vec<Diag>) {
+    let held = held_by_tool(ir);
+    for s in &ir.services {
+        let f = s.file.as_str();
+        for sc in &s.scopes {
+            let at = format!("scopes.{}", sc.name);
+            if !is_snake(&sc.name) {
+                d.push(Diag::new(f, at.clone(), "scope names are snake_case"));
+            }
+            if sc.doc.trim().is_empty() {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.doc"),
+                    "a scope needs a doc: what the person is agreeing to",
+                ));
+            }
+            for i in &sc.implies {
+                if *i == sc.name {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.implies"),
+                        "a scope does not imply itself",
+                    ));
+                } else if s.scope(i).is_none() {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.implies"),
+                        format!("`{i}` is not a scope of this service"),
+                    ));
+                }
+            }
+            for t in &sc.tiers {
+                if !TIERS.contains(&t.as_str()) {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.tiers"),
+                        format!("`{t}` is not a tier: {}", TIERS.join(", ")),
+                    ));
+                }
+            }
+            if sc.basic && !sc.grantable {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.basic"),
+                    "a basic scope is granted to every plugin that declares the service, so it must be grantable",
+                ));
+            }
+            let tool = format!("{}:{}", s.key, sc.name);
+            let own = held
+                .get(tool.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if sc.consent == Consent::None
+                && let Some(w) = own.iter().find(|h| h.workspace == WorkspaceAccess::Write)
+            {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.consent"),
+                    format!(
+                        "it holds `{}`, which writes to the workspace: set consent = \"install\" or \"first_use\"",
+                        w.id
+                    ),
+                ));
+            }
+            if sc.basic {
+                // A basic scope grants everything it implies too.
+                for name in implied(s, &sc.name) {
+                    let tool = format!("{}:{name}", s.key);
+                    for h in held
+                        .get(tool.as_str())
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                    {
+                        let why = if h.workspace == WorkspaceAccess::Write {
+                            "writes to the workspace"
+                        } else if h.isolation < Isolation::I4 {
+                            "needs an isolation below I4"
+                        } else {
+                            continue;
+                        };
+                        d.push(Diag::new(
+                            f,
+                            format!("{at}.basic"),
+                            format!(
+                                "a basic scope holds only calls that change nothing; `{}` (scope `{name}`) {why}",
+                                h.id
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        for p in &s.params {
+            let at = format!("params.{}", p.name);
+            if !is_snake(&p.name) {
+                d.push(Diag::new(f, at.clone(), "param names are snake_case"));
+            }
+            match (p.kind == ParamKind::EnumList, p.values.is_empty()) {
+                (true, true) => d.push(Diag::new(
+                    f,
+                    format!("{at}.values"),
+                    "an enum-list param lists its values",
+                )),
+                (false, false) => d.push(Diag::new(
+                    f,
+                    format!("{at}.values"),
+                    "only an enum-list param has values",
+                )),
+                _ => {}
+            }
+            if p.kind != ParamKind::Paths && !p.token_tiers.is_empty() {
+                d.push(Diag::new(
+                    f,
+                    format!("{at}.token_tiers"),
+                    "only a paths param has token_tiers",
+                ));
+            }
+            for (token, tiers) in &p.token_tiers {
+                if !token.strip_prefix('$').is_some_and(is_snake) {
+                    d.push(Diag::new(
+                        f,
+                        format!("{at}.token_tiers"),
+                        format!("`{token}` is not a token such as $home"),
+                    ));
+                }
+                for t in tiers {
+                    if !TIERS.contains(&t.as_str()) {
+                        d.push(Diag::new(
+                            f,
+                            format!("{at}.token_tiers"),
+                            format!("`{t}` is not a tier: {}", TIERS.join(", ")),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The scope and every scope it implies, directly or not, by name.
+fn implied<'a>(s: &'a Service, name: &'a str) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![name];
+    while let Some(n) = todo.pop() {
+        if !seen.insert(n) {
+            continue;
+        }
+        if let Some(sc) = s.scope(n) {
+            todo.extend(sc.implies.iter().map(String::as_str));
+        }
+    }
+    seen
+}
+
+/// Every tool is `<key>:<scope>`: `<key>` a schema service and `<scope>` a
+/// scope it declares, or one of [`LEGACY_TOOLS`] (spec 7.1). A call may
+/// require another service's scope. A service that declares no scopes yet
+/// is not checked for the scope half.
+fn tool_scopes(ir: &Ir, d: &mut Vec<Diag>) {
+    for s in &ir.services {
+        let requires = s
+            .calls
+            .iter()
+            .map(|c| (format!("calls.{}.requires.tool", c.name), &c.requires.tool))
+            .chain(s.remotes.iter().map(|r| {
+                (
+                    format!("remotes.{}.requires.tool", r.name),
+                    &r.requires.tool,
+                )
+            }));
+        for (at, tool) in requires {
+            if LEGACY_TOOLS.contains(&tool.as_str()) {
+                continue;
+            }
+            // `tool()` already reports a tool that is not area:name.
+            let Some((key, scope)) = tool.split_once(':') else {
+                continue;
+            };
+            let Some(owner) = ir.service(key) else {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("`{tool}`: `{key}` is not a schema service; a tool is <key>:<scope>"),
+                ));
+                continue;
+            };
+            if !owner.scopes.is_empty() && owner.scope(scope).is_none() {
+                d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!(
+                        "`{tool}`: `{}` declares no scope `{scope}`; add [scopes.{scope}] there",
+                        owner.file
+                    ),
+                ));
             }
         }
     }
