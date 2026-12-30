@@ -46,7 +46,7 @@ export interface Ports {
   /** `listed`: whether the window's own list has the thread, so that it is there although `threads.get` may not find it yet. */
   open(req: { thread?: string; chatId?: string; cwd: string; listed?: () => boolean }): Promise<{ thread: string }>
   /** The chats Claude Code stored outside H7, as `listChats` named them last. */
-  stored?: Pick<Stored, "has" | "open">
+  stored?: Pick<Stored, "has" | "open" | "thread">
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
   rename(thread: string, title: string): Promise<void>

@@ -104,8 +104,10 @@ chat with the conversation so far, and opens once it is made; the server
 refuses one while a turn runs. The open chat can also be closed: what it does
 is stopped, and it is under "Archived" until it is opened or written to again.
 The server does not say which chats were closed, so this app keeps that itself
-(`src/state/closed.ts`), and other clients still list them. Chats made in Claude
-Code outside H7 can only be read and have no menu.
+(`src/state/closed.ts`), and other clients still list them. A chat made in Claude
+Code outside H7 has no menu until it is opened: then it goes on as a thread of
+H7's. When the server cannot make one, as when the chat's folder is gone, the
+chat can only be read.
 
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title there. An open thread's agent stands under the message

@@ -96,8 +96,8 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         }
         (["svc", "commands"], Target::Method(m)) => matches!(m, "list" | "run" | "stop"),
         (["svc", "backends"], Target::Method(m)) => m == "list",
-        // The chats Claude Code stored itself: to list and to read.
-        (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
+        // The chats Claude Code stored itself: to list, read and go on with.
+        (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read" | "open"),
         (["svc", "catalog"], Target::Method(m)) => matches!(m, "select" | "set"),
         // Stored only, never read back.
         (["svc", "secrets"], Target::Method(m)) => m == "set_plugin",
@@ -489,6 +489,7 @@ mod tests {
             ("svc/backends", "list"),
             ("svc/history", "list"),
             ("svc/history", "read"),
+            ("svc/history", "open"),
             ("thread/7", "send"),
             ("thread/7/thread/9", "interrupt"),
         ] {

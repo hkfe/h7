@@ -1,6 +1,7 @@
 // The chats Claude Code stored itself, outside H7 (history.list and
-// history.read): they are listed beside the threads and open to be read.
-// H7 has no call yet that goes on with one, so nothing is sent there.
+// history.read): they are listed beside the threads. The server opens one as
+// a thread that goes on with it (history.open); when it cannot, the chat is
+// shown to be read, and nothing is sent there.
 
 import { history as historySvc, type Transport } from "@h7/client/gen"
 
@@ -64,6 +65,16 @@ export class Stored {
 
   has(id: string): boolean {
     return this.known.has(id)
+  }
+
+  /** The thread that goes on with a listed chat; none when the server cannot make one: it is older, or the chat's folder is gone. */
+  async thread(id: string): Promise<string | undefined> {
+    const one = this.known.get(id)
+    if (!one) return undefined
+    return this.history.open({ backend: one.backend, id }).then(
+      ({ thread }) => thread,
+      () => undefined,
+    )
   }
 
   /** A listed chat as a session that does nothing, and what was said in it. */
