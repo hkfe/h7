@@ -142,9 +142,6 @@ impl CodexDriver {
         if let Some(seed) = &manifest.seed {
             parser.set_windows(seed.windows.clone());
         }
-        if let Some(model) = start.model.as_deref().filter(|m| *m != "default") {
-            parser.set_model(model);
-        }
         Ok(CodexDriver {
             start: start.clone(),
             program,
@@ -556,7 +553,6 @@ impl CliDriver for CodexDriver {
                     model
                 };
                 self.overrides.insert("model".into(), json!(model));
-                self.lines.handler_mut().set_model(&model);
                 Ok(Reaction::events(vec![BackendEvent::main(
                     EventBody::ModelChanged { model },
                 )]))

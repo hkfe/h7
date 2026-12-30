@@ -238,24 +238,47 @@ fn node_grants(core: &Core) -> Result<NodeGrants, ServerError> {
 }
 
 /// Tells the catalog which route a thread runs or waits for
-/// (`catalog.follow_route`, routes spec 6.5). The thread does not wait:
-/// `catalog.select` holds the catalog's write lock while it waits for the
-/// thread, so the writes run on their own task. One task takes them in
-/// the order they were sent, so a newer route never loses to an older one.
-struct CatalogFollower(tokio::sync::mpsc::UnboundedSender<FollowRouteRequest>);
+/// (`catalog.follow_route`, routes spec 6.5), and the windows its turns
+/// ran with. The thread does not wait: `catalog.select` holds the
+/// catalog's write lock while it waits for the thread, so the writes run
+/// on their own task. One task takes them in the order they were sent, so
+/// a newer route never loses to an older one.
+struct CatalogFollower(tokio::sync::mpsc::UnboundedSender<Followed>);
+
+/// What a thread told the catalog.
+enum Followed {
+    Route(FollowRouteRequest),
+    /// A turn on `route` ran with a window of `window` tokens.
+    Window {
+        route: Route,
+        window: u64,
+    },
+}
 
 impl CatalogFollower {
     /// Starts the task that writes for every thread. It ends with the
     /// last thread that holds the follower.
     fn start(services: Weak<ServicesSystem>) -> CatalogFollower {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<FollowRouteRequest>();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Followed>();
         tokio::spawn(async move {
-            while let Some(req) = rx.recv().await {
+            while let Some(followed) = rx.recv().await {
                 let Some(catalog) = services.upgrade().and_then(|s| s.catalog()) else {
                     continue;
                 };
-                if let Err(e) = catalog.follow(req).await {
-                    tracing::warn!(code = %e.code, "the catalog did not follow a thread's route: {}", e.message);
+                match followed {
+                    Followed::Route(req) => {
+                        if let Err(e) = catalog.follow(req).await {
+                            tracing::warn!(code = %e.code, "the catalog did not follow a thread's route: {}", e.message);
+                        }
+                    }
+                    Followed::Window { route, window } => {
+                        let done = catalog
+                            .window_reported(&route.backend, route.model.as_deref(), window)
+                            .await;
+                        if let Err(e) = done {
+                            tracing::warn!(code = %e.code, "the catalog did not take a model's window: {}", e.message);
+                        }
+                    }
                 }
             }
         });
@@ -278,7 +301,14 @@ impl RouteFollower for CatalogFollower {
             effort,
         };
         // Closed only when the server stops.
-        let _ = self.0.send(req);
+        let _ = self.0.send(Followed::Route(req));
+    }
+
+    fn window(&self, _: &Address, route: &Route, window: u64) {
+        let _ = self.0.send(Followed::Window {
+            route: route.clone(),
+            window,
+        });
     }
 }
 

@@ -78,7 +78,8 @@ description = "Reasoning effort for each turn (one of the model's efforts)"
 reserve_tokens = 16000
 
 # Windows for models whose model/list entry gives none. A model in
-# neither keeps the last window Codex reported for it in a turn.
+# neither takes the window its last turn ran with, which the catalog
+# keeps.
 [seed.windows]
 "gpt-5" = 272000
 "gpt-5-codex" = 272000

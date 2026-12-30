@@ -298,22 +298,16 @@ fn replies_to_other_requests_are_handed_over_unchanged() {
 }
 
 /// Each model's window (routes spec 7.3): the one `model/list` gives,
-/// else `[seed.windows]`, else the last one Codex reported for that model
-/// in a turn's usage. A model with none of them has no window.
+/// else `[seed.windows]`. A model with neither has none here: the catalog
+/// fills it from the window a turn on it ran with.
 #[test]
-fn a_model_carries_the_window_its_usage_reported() {
+fn a_model_carries_the_listed_or_seeded_window() {
     let mut parser = parser();
     parser.handler_mut().set_windows(
         [("legacy".to_owned(), 64_000), ("listed".to_owned(), 1)]
             .into_iter()
             .collect(),
     );
-    parser.handler_mut().set_model("gpt-5.5-codex");
-    let usage = json!({"method": "thread/tokenUsage/updated", "params": {
-        "threadId": "t", "turnId": "a", "tokenUsage": {
-            "last": {"totalTokens": 60}, "total": {"totalTokens": 60},
-            "modelContextWindow": 258_400}}});
-    parser.feed(format!("{usage}\n").as_bytes());
     let first = parser.handler_mut().list_models();
     let mut page = pages("one_page").remove(0);
     page["data"]
@@ -329,28 +323,10 @@ fn a_model_carries_the_window_its_usage_reported() {
     assert_eq!(
         windows,
         [
-            ("gpt-5.5-codex", Some(258_400)),
+            ("gpt-5.5-codex", None),
             ("codex-mini", None),
             ("legacy", Some(64_000)),
             ("listed", Some(400_000)),
         ]
     );
-}
-
-/// The model a thread runs is the one Codex names when the thread starts,
-/// so its usage gives that model's window.
-#[test]
-fn the_started_threads_model_takes_the_reported_window() {
-    let mut parser = parser();
-    let started = json!({"id": 1, "result": {"thread": {"id": "t"}, "model": "codex-mini"}});
-    parser.feed(format!("{started}\n").as_bytes());
-    let usage = json!({"method": "thread/tokenUsage/updated", "params": {
-        "threadId": "t", "turnId": "a",
-        "tokenUsage": {"last": {"totalTokens": 9}, "modelContextWindow": 8192}}});
-    parser.feed(format!("{usage}\n").as_bytes());
-    let first = parser.handler_mut().list_models();
-    let (events, _) = run(&mut parser, &first, pages("one_page"));
-    let models = offered(&events).remove(0);
-    let mini = models.iter().find(|m| m.id == "codex-mini").unwrap();
-    assert_eq!(mini.context_window, Some(8192));
 }

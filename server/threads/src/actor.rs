@@ -37,7 +37,7 @@ use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
-use crate::route::{NoFollower, RouteFollower};
+use crate::route::{NoFollower, Route, RouteFollower};
 use crate::session::{
     GrantTools, HeatRequest, HotSession, SessionHost, TAP_CAPACITY, TAP_TICK, ToolCheck,
 };
@@ -1386,7 +1386,21 @@ impl ThreadActor {
                     busy: true,
                 });
             }
-            EventBody::TurnEnded { status, usage, .. } if agent.is_none() => {
+            EventBody::TurnEnded {
+                status,
+                usage,
+                context_window,
+                ..
+            } if agent.is_none() => {
+                // The window the backend ran this turn with: the catalog
+                // gives it to the model when nothing else names one.
+                let route = self.state.route().cloned().or_else(|| {
+                    let c = self.state.created.as_ref()?;
+                    Some(Route::new(c.backend.clone(), c.model.clone()))
+                });
+                if let Some(route) = route.filter(|_| context_window > 0) {
+                    self.deps.follower.window(&self.me, &route, context_window);
+                }
                 let tokens = usage.input_tokens.saturating_add(usage.output_tokens);
                 if let Some(g) = &self.grant {
                     self.deps

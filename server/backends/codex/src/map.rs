@@ -43,13 +43,6 @@ impl Mapper {
         }
     }
 
-    /// The context window the last usage report gave, when it gave one.
-    pub fn window(&self) -> Option<u64> {
-        self.usage.as_ref()?["modelContextWindow"]
-            .as_u64()
-            .filter(|w| *w > 0)
-    }
-
     /// A notification may start a thinking block and stream its first
     /// delta together. Most other messages yield at most one event.
     pub fn notification(&mut self, method: &str, params: &Value) -> Vec<Event> {

@@ -512,10 +512,10 @@ fn an_older_mode_list_carries_the_risk_too() {
 fn a_model_takes_its_window_from_the_preset() {
     let gemini = h7_backend_acp::AcpBackend::gemini().unwrap();
     let windows = gemini.manifest().seed.clone().unwrap().windows;
-    let mut parser = Lines::new(AcpParser::new(None).with_windows(windows));
-    parser.handler_mut().session_requested(RpcId::Num(1));
+    let mut seeded = Lines::new(AcpParser::new(None).with_windows(windows));
+    seeded.handler_mut().session_requested(RpcId::Num(1));
     let events = feed(
-        &mut parser,
+        &mut seeded,
         &answer(json!({"sessionId": "s1",
             "configOptions": [model_option("gemini-2.5-pro", &["gemini-2.5-pro", "other"])]})),
     );

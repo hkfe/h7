@@ -70,6 +70,16 @@ pub struct Catalog {
     /// What the plugin host offered last ([`Catalog::offer_plugins`]);
     /// `None` until its first offer. Changed only under `write`.
     offered: std::sync::Mutex<Option<BTreeMap<String, PluginOffer>>>,
+    /// The last window a turn ran with, by provider and model
+    /// ([`Catalog::window_reported`]).
+    reported: std::sync::Mutex<BTreeMap<(String, String), u32>>,
+    /// The route each thread last named through `follow_route`, as it
+    /// named it: an unset model stays unset.
+    named: std::sync::Mutex<BTreeMap<String, t::Route>>,
+    /// A pick that moved a thread, until the thread names a route: the
+    /// options other than mode and effort, which the thread does not
+    /// name back, come from it.
+    moving: std::sync::Mutex<BTreeMap<String, c::SelectedEvent>>,
 }
 
 /// Who a write is for: the call's cause, taint and caller, or the server.
@@ -119,6 +129,27 @@ fn route_of(s: &c::SelectedEvent) -> t::Route {
     }
 }
 
+/// The route to ask for. A pick that keeps the route sends it as the
+/// thread last named it: a thread on its backend's default model names
+/// none, and asking for that model by id would move it.
+fn route_for(next: &c::SelectedEvent, new_route: bool, named: Option<&t::Route>) -> t::Route {
+    match named {
+        Some(r)
+            if !new_route
+                && r.backend == next.provider
+                && r.account.as_deref().filter(|a| !a.is_empty()) == next.account.as_deref()
+                && r.model.as_deref().is_none_or(str::is_empty) =>
+        {
+            t::Route {
+                backend: r.backend.clone(),
+                model: None,
+                account: next.account.clone(),
+            }
+        }
+        _ => route_of(next),
+    }
+}
+
 fn same_route(a: &c::SelectedEvent, b: &c::SelectedEvent) -> bool {
     a.provider == b.provider && a.model == b.model && a.account == b.account
 }
@@ -159,6 +190,7 @@ async fn apply_pick(
     next: &c::SelectedEvent,
     options: &[CatOption],
     caller: Option<&Caller>,
+    named: Option<&t::Route>,
 ) -> Result<Applied, CatalogError> {
     if !ctx.allows(THREAD_CONTROL) {
         return Err(other(denied(format!(
@@ -171,7 +203,7 @@ async fn apply_pick(
         .any(|id| current.and_then(|s| s.options.get(*id)) != next.options.get(*id));
     if new_route || settings {
         let args = t::SetRouteRequest {
-            route: Some(route_of(next)),
+            route: Some(route_for(next, new_route, named)),
             mode: next.options.get(MODE).cloned(),
             effort: next.options.get(EFFORT).cloned(),
             caller: caller.cloned(),
@@ -217,6 +249,11 @@ async fn apply_pick(
         thread_call(ctx, thread, method, args).await?;
     }
     Ok(Applied::default())
+}
+
+/// `m`'s value, even when a thread panicked while it held it.
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A command name without its leading `/`, and not shadowed: only the
@@ -479,6 +516,9 @@ impl Catalog {
             hook,
             write: Mutex::new(()),
             offered: std::sync::Mutex::new(None),
+            reported: std::sync::Mutex::new(BTreeMap::new()),
+            named: std::sync::Mutex::new(BTreeMap::new()),
+            moving: std::sync::Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -618,6 +658,9 @@ impl Catalog {
             if m.label.trim().is_empty() {
                 m.label = m.id.clone();
             }
+            if m.context_window.is_none() {
+                m.context_window = self.reported_window(&p.id, &m.id);
+            }
             m.default = m.default && !has_default;
             has_default |= m.default;
             let source = format!("provider:{}", p.id);
@@ -657,6 +700,45 @@ impl Catalog {
             self.append("provider_set", &p, &origin).await?;
         }
         self.republish(&origin).await
+    }
+
+    /// A turn on `provider`'s `model` (unset: its default) ran with a
+    /// window of `window` tokens (routes spec 7.3). A model the provider
+    /// lists with no window takes it, now and in its later offers; a model
+    /// with its own window keeps it.
+    pub async fn window_reported(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        window: u64,
+    ) -> Result<(), ServiceError> {
+        let window = u32::try_from(window).unwrap_or(u32::MAX);
+        if window == 0 {
+            return Ok(());
+        }
+        let book = self.book().await?;
+        let Some(p) = book.provider(provider) else {
+            return Ok(());
+        };
+        let id = match model.filter(|m| !m.is_empty()) {
+            Some(m) => m.to_owned(),
+            None => match p.models.iter().find(|m| m.default).or(p.models.first()) {
+                Some(m) => m.id.clone(),
+                None => return Ok(()),
+            },
+        };
+        lock(&self.reported).insert((provider.to_owned(), id.clone()), window);
+        if !(p.models.iter()).any(|m| m.id == id && m.context_window.is_none()) {
+            return Ok(());
+        }
+        self.offer_provider(p.clone()).await
+    }
+
+    /// The last window a turn on `provider`'s `model` ran with.
+    fn reported_window(&self, provider: &str, model: &str) -> Option<u32> {
+        lock(&self.reported)
+            .get(&(provider.to_owned(), model.to_owned()))
+            .copied()
     }
 
     /// A provider is gone (its backend is no longer installed).
@@ -918,6 +1000,7 @@ impl Catalog {
         if current == Some(&next) {
             return Ok(Applied::default());
         }
+        let named = lock(&self.named).get(&next.thread).cloned();
         let applied = apply_pick(
             ctx,
             &thread,
@@ -925,9 +1008,14 @@ impl Catalog {
             &next,
             &model.options,
             req.caller.as_ref(),
+            named.as_ref(),
         )
         .await?;
-        if !applied.routed {
+        if applied.routed {
+            // The thread names the route back while this call still holds
+            // the write lock, so its follow finds the pick here.
+            lock(&self.moving).insert(next.thread.clone(), next);
+        } else {
             self.append("selected", &next, &Origin::call(ctx))
                 .await
                 .map_err(other)?;
@@ -967,6 +1055,8 @@ impl Catalog {
         };
         let key = thread.to_string();
         let _one = self.write.lock().await;
+        lock(&self.named).insert(key.clone(), route.clone());
+        let moving = lock(&self.moving).remove(&key);
         let book = self.book().await.map_err(other)?;
         let current = book.selections.get(&key);
         let provider = route.backend;
@@ -984,6 +1074,15 @@ impl Catalog {
             Some(s) if s.provider == provider && s.model == model => s.options.clone(),
             _ => BTreeMap::new(),
         };
+        let account = route.account.filter(|a| !a.is_empty());
+        // The pick that asked for this route: its other options come
+        // with it. Mode and effort are the thread's to name.
+        if let Some(pick) =
+            moving.filter(|p| p.provider == provider && p.model == model && p.account == account)
+        {
+            let others = (pick.options.into_iter()).filter(|(id, _)| id != MODE && id != EFFORT);
+            options.extend(others);
+        }
         for (id, value) in [(MODE, req.mode), (EFFORT, req.effort)] {
             if let Some(value) = value.filter(|v| !v.is_empty()) {
                 options.insert(id.to_owned(), value);
@@ -994,7 +1093,7 @@ impl Catalog {
             provider,
             model,
             options,
-            account: route.account.filter(|a| !a.is_empty()),
+            account,
         };
         if current != Some(&next) {
             self.append("selected", &next, origin)

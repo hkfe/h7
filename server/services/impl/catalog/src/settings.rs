@@ -4,8 +4,8 @@
 //! source of truth for plugin settings.
 //!
 //! Also the built-in settings the catalog itself checks: `seed_fill`
-//! (routes spec 7.3). `claude_session_file` (spec 7.8) is read from
-//! `config.toml` only and is never listed here.
+//! (routes spec 7.3). `claude_session_file` (spec 7.8) is config-only
+//! and never listed here; the session file trial (R13) reads it.
 
 use std::collections::BTreeMap;
 use std::io::Read;

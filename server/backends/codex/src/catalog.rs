@@ -4,8 +4,8 @@
 //!
 //! A model's context window, so a moved thread's seed is sized against it
 //! (routes spec 7.3): the one `model/list` gives, else `backend.toml`'s
-//! `[seed.windows]`, else the last `modelContextWindow` Codex reported for
-//! that model in a turn's usage.
+//! `[seed.windows]`. Past those, the catalog keeps the window a turn on
+//! that model last ran with.
 
 use std::collections::BTreeMap;
 
@@ -33,8 +33,6 @@ pub(crate) struct Listing {
     pending: Option<Pending>,
     /// `backend.toml`'s `[seed.windows]`, by model.
     windows: BTreeMap<String, u64>,
-    /// The last window Codex reported for each model in a turn's usage.
-    reported: BTreeMap<String, u64>,
 }
 
 #[derive(Debug)]
@@ -53,17 +51,9 @@ impl Listing {
         self.windows = windows;
     }
 
-    /// Codex reported `window` for `model` in a turn's usage: a later list
-    /// gives it to that model when nothing else does.
-    pub(crate) fn reported(&mut self, model: &str, window: u64) {
-        self.reported.insert(model.to_owned(), window);
-    }
-
     /// `model`'s window when `model/list` gave none.
     fn window(&self, model: &str) -> Option<u64> {
-        (self.windows.get(model))
-            .or_else(|| self.reported.get(model))
-            .copied()
+        self.windows.get(model).copied()
     }
 
     /// The first request line of a fresh listing. A listing under way is

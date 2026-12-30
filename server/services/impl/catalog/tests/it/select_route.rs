@@ -49,7 +49,8 @@ fn option(id: &str, values: &[&str], default: Option<&str>) -> CatOption {
     }
 }
 
-/// Claude and Codex, each with two models that take a mode and an effort.
+/// Claude and Codex, each with two models that take a mode, an effort
+/// and a style.
 async fn fixture(builtins: Builtins) -> Fixture {
     let env = TestEnv::new();
     let store = env.store();
@@ -72,6 +73,7 @@ async fn fixture(builtins: Builtins) -> Fixture {
                 options: vec![
                     option("mode", &["default", "plan"], Some("default")),
                     option("effort", &["low", "high"], None),
+                    option("style", &["short", "long"], None),
                 ],
                 ..Default::default()
             })
@@ -169,6 +171,17 @@ impl Fixture {
             .filter(|e| e.entry.kind == "catalog.selected")
             .map(|e| c::SelectedEvent::decode(e.entry.payload.as_ref()).unwrap())
             .collect()
+    }
+
+    /// The provider `id` as the catalog's last `provider_set` left it.
+    async fn provider(&self, id: &str) -> c::ProviderSetEvent {
+        let log = read_all(&self.store, self.svc.log(), 10_000).await.unwrap();
+        log.iter()
+            .rev()
+            .filter(|e| e.entry.kind == "catalog.provider_set")
+            .map(|e| c::ProviderSetEvent::decode(e.entry.payload.as_ref()).unwrap())
+            .find(|p| p.id == id)
+            .unwrap()
     }
 
     /// The thread names the route it runs or waits for, as a thread does
@@ -344,4 +357,93 @@ async fn seed_fill_outside_its_range_is_refused() {
         .unwrap();
     let fill = f.svc.seed_fill().await.unwrap();
     assert!((fill - 0.6).abs() < 1e-9, "{fill}");
+}
+
+/// A route with no model: the backend's default.
+fn on_default(backend: &str) -> t::Route {
+    t::Route {
+        backend: backend.into(),
+        model: None,
+        account: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_pick_keeps_a_thread_on_its_backends_default_model() {
+    let f = fixture(Builtins::default()).await;
+    // The thread names no model; Selection shows the default, opus.
+    f.follow(on_default("claude"), Some("default"), None).await;
+    assert_eq!(f.selected().await.pop().unwrap().model, "opus");
+    let out = answering(reply(false, false, false));
+    let got = f
+        .select(&f.ctx(out.clone()), select(None, None, &[("mode", "plan")]))
+        .await;
+    assert_eq!(got.pending, Some(false));
+    let calls = calls(&out);
+    let Some((_, Some(sent))) = calls.first() else {
+        panic!("set_route first: {calls:?}")
+    };
+    // The route goes as the thread named it, so the pick is no move.
+    assert_eq!(sent.route, Some(on_default("claude")));
+    assert_eq!(methods(&out), ["set_route", "set_mode"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_keeps_the_other_options_picked_with_it() {
+    let f = fixture(Builtins::default()).await;
+    f.follow(route("claude", "opus"), None, None).await;
+    let out = answering(reply(true, false, false));
+    f.select(
+        &f.ctx(out),
+        select(Some("codex"), Some("mini"), &[("style", "long")]),
+    )
+    .await;
+    // The thread names the route with its mode and effort only.
+    f.follow(route("codex", "mini"), Some("default"), None)
+        .await;
+    let last = f.selected().await.pop().unwrap();
+    assert_eq!(
+        (last.provider.as_str(), last.model.as_str()),
+        ("codex", "mini")
+    );
+    assert_eq!(last.options.get("style").map(String::as_str), Some("long"));
+    // A later follow for another route does not take them.
+    f.follow(route("claude", "haiku"), None, None).await;
+    let last = f.selected().await.pop().unwrap();
+    assert_eq!(last.options.get("style"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_takes_the_window_its_last_turn_ran_with() {
+    let f = fixture(Builtins::default()).await;
+    let window = |p: &c::ProviderSetEvent, model: &str| {
+        p.models
+            .iter()
+            .find(|m| m.id == model)
+            .and_then(|m| m.context_window)
+    };
+    f.svc
+        .window_reported("codex", Some("mini"), 258_400)
+        .await
+        .unwrap();
+    // No model named: the provider's default, gpt.
+    f.svc.window_reported("codex", None, 400_000).await.unwrap();
+    let codex = f.provider("codex").await;
+    assert_eq!(window(&codex, "mini"), Some(258_400));
+    assert_eq!(window(&codex, "gpt"), Some(400_000));
+    // A later offer keeps them, and a window the provider names wins.
+    let mut offer = codex.clone();
+    for m in &mut offer.models {
+        m.context_window = (m.id == "gpt").then_some(1_000);
+    }
+    f.svc.offer_provider(offer).await.unwrap();
+    let codex = f.provider("codex").await;
+    assert_eq!(window(&codex, "mini"), Some(258_400));
+    assert_eq!(window(&codex, "gpt"), Some(1_000));
+    // Another turn's window does not replace one the provider names.
+    f.svc
+        .window_reported("codex", Some("gpt"), 5)
+        .await
+        .unwrap();
+    assert_eq!(window(&f.provider("codex").await, "gpt"), Some(1_000));
 }
