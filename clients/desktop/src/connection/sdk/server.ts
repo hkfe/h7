@@ -22,6 +22,7 @@ import { Agents } from "./agents"
 import { PageCatalog } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
+import { Facts } from "./facts"
 import { saidBefore } from "./forked"
 import type { Host } from "./host"
 import { LiveAgents } from "./live_agents"
@@ -138,6 +139,7 @@ export class SdkServer implements ServerLink {
   private readonly sends: Sends
   private readonly queue: SendQueue
   private readonly agents: Agents
+  readonly facts: Facts
   private readonly live: LiveAgents
   /** Requests on their way: a loss gives each a deadline once the connection is back. */
   private readonly pending = new Set<{ fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
@@ -157,6 +159,7 @@ export class SdkServer implements ServerLink {
     this.queue = new SendQueue(host, this.sends)
     this.live = new LiveAgents(host, decoders, this.openTimeoutMs)
     this.agents = new Agents(host, decoders, (address) => this.live.idOf(address))
+    this.facts = new Facts(host)
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
@@ -206,6 +209,20 @@ export class SdkServer implements ServerLink {
   /** catalog.set: a setting's value. */
   set(id: string, value: string): Promise<void> {
     return this.ports.set(id, value)
+  }
+
+  removeContext(thread: string, id: string): Promise<void> {
+    return this.ports.chipRemove(thread, id).catch((e) => Promise.reject(toServerError(e)))
+  }
+
+  async clearNotice(id: string): Promise<boolean> {
+    const cleared = await this.ports.clearNotice(id).catch((e) => Promise.reject(toServerError(e)))
+    if (cleared) this.prompts.cleared(id)
+    return cleared
+  }
+
+  replyText(uiId: string, text: string): Promise<void> {
+    return this.prompts.replyText(uiId, text).catch((e) => Promise.reject(toServerError(e)))
   }
 
   get up(): boolean {
@@ -565,7 +582,9 @@ export class SdkServer implements ServerLink {
             answer()
           })
         }
-        const events = this.decoders.decode(toRecord(thread, e))
+        const record = toRecord(thread, e)
+        this.facts.logged(record)
+        const events = this.decoders.decode(record)
         this.live.heard(thread, e)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.sends.stamp(thread, event) })
         else {
@@ -667,6 +686,7 @@ export class SdkServer implements ServerLink {
       this.agents.removed(address)
       this.live.removed(address)
     }
+    this.facts.treeChanged(c)
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",

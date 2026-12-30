@@ -17,6 +17,7 @@ import {
   type UiMessage,
   type ViewMessage,
 } from "./client"
+import type { LinkFacts } from "./sdk/facts"
 import type { CatalogPick } from "./sdk/types"
 
 /** How long the link tries to get a connection back before it gives up. */
@@ -82,6 +83,14 @@ export interface ServerLink {
   select?(thread: string, pick: CatalogPick): Promise<void>
   /** H7 0.6: a thread goes on with another coding agent. */
   swapAgent?(thread: string, to: string): Promise<void>
+  /** H7 0.6: what a thread used, its context chips, and the limits. */
+  readonly facts?: LinkFacts
+  /** H7 0.6: takes a context chip off a thread's next message. */
+  removeContext?(thread: string, id: string): Promise<void>
+  /** H7 0.6: clears a notice for every window; false when it is not one the server clears. */
+  clearNotice?(id: string): Promise<boolean>
+  /** H7 0.6: answers a question without choices with the words typed. */
+  replyText?(uiId: string, text: string): Promise<void>
   /** H7 0.6: the catalog changed. */
   onCatalog?(handler: () => void): void
 }

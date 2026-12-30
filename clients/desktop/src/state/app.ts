@@ -12,6 +12,7 @@ import { Asks } from "./asks"
 import { isEmpty } from "./attachments"
 import { Commands, Complete } from "./complete"
 import { Composer } from "./composer"
+import { Facts } from "./facts"
 import { Folders } from "./folders"
 import type { Card } from "./cards"
 import { ModelPicker } from "./models"
@@ -75,6 +76,8 @@ export class App {
   readonly renameAsked = new Watch()
   /** What the window says for a moment. */
   readonly tells = new Tells()
+  /** What the chat shown used, the plan's limits, and the context for its next message (H7 0.6). */
+  readonly facts: Facts
   /** The list of models and efforts, while it is open. */
   readonly models: ModelPicker
   /** The bundled plugins' floats and screens. */
@@ -114,6 +117,7 @@ export class App {
     // It moves to another section.
     this.swarms.watch.on(() => this.threads.watch.changed())
     this.asks = new Asks(link, this.session, now)
+    this.facts = new Facts(link, this.session, this.tells)
     this.folders = new Folders(this.threads, native)
     this.commands = new Commands(link)
     this.complete = new Complete(this.commands, native)

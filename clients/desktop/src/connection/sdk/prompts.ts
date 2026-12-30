@@ -20,10 +20,15 @@ export class Prompts {
 
   constructor(private readonly host: Host) {}
 
-  /** A node is gone: its prompt closes, and its notice may come again. */
+  /** A node is gone: its prompt closes, and its notice goes: it was cleared, or what it was about is over. */
   removed(address: string): void {
-    if (this.prompts.delete(address)) this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
-    this.notices.delete(address)
+    if (this.prompts.delete(address) || this.notices.delete(address)) this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
+  }
+
+  /** The server cleared a notice: it goes now, and stays known, as its node may outlive it (the notices service's log reaches the tree late). */
+  cleared(address: string): void {
+    this.notices.add(address)
+    this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
   }
 
   /**
@@ -42,18 +47,30 @@ export class Prompts {
       try {
         out = await answerPrompt(this.host.client, replica, address, answer)
       } catch (e) {
-        if (!(e instanceof H7Error)) throw e
+        // The core's no leaves it open for every client: it is asked again.
+        if (!(e instanceof H7Error) || e.code === "h7/denied") throw e
         this.say(address, serverText(e), "error")
         return {}
       }
     }
     if (out.kind === "answered") return {}
-    if (out.kind === "lost") this.say(address, serverText(out), "warn")
-    // Lost or no longer open: the prompt is closed for every client.
+    this.lost(address, out)
+    return {}
+  }
+
+  /** Answers a prompt without choices with the words typed; it fails with the server's or the core's reason, and the prompt stays. */
+  async replyText(address: string, text: string): Promise<void> {
+    const replica = this.host.replicaOf(address)
+    const out: AnswerResult = replica ? await answerPrompt(this.host.client, replica, address, text) : { kind: "not_open", status: "" }
+    if (out.kind !== "answered") this.lost(address, out)
+  }
+
+  /** Lost or no longer open: the prompt is closed for every client. What the server says of it comes after, or it would go with the prompt. */
+  private lost(address: string, out: Exclude<AnswerResult, { kind: "answered" }>): void {
     this.prompts.delete(address)
     const thread = threadOf(address)
     this.host.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
-    return {}
+    if (out.kind === "lost") this.say(address, serverText(out), "warn")
   }
 
   /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
@@ -79,13 +96,16 @@ export class Prompts {
   /**
    * A prompt shows once, when it is open and has its choices: the App
    * takes a second pick with the same ui_id as a replay, so a pick shown
-   * before its choices came would stay empty.
+   * before its choices came would stay empty. One the server gave no
+   * choices is answered in words, and is a pick of none; a thread's is its
+   * card, from the thread's log.
    */
   promptChanged(node: ReplicaNode): void {
     const piece = promptPiece(node)
     const thread = threadOf(node.address)
     if (piece) {
-      if (this.prompts.has(node.address) || piece.options.length === 0) return
+      const words = !thread && node.props.get("status") === "open" && Array.isArray(node.props.get("choices")) && piece.title !== ""
+      if (this.prompts.has(node.address) || (piece.options.length === 0 && !words)) return
       this.prompts.add(node.address)
       this.host.ui({ type: "ui", ui_id: node.address, piece, ...(thread ? { session_id: thread } : {}) })
     } else if (this.prompts.delete(node.address)) {

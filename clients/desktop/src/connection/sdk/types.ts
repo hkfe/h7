@@ -58,7 +58,9 @@ export interface Ports {
   entries?(thread: string, last: bigint): Promise<LogRecord[]>
   /** `item`: its id in the thread's queue, when it waits there. */
   send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<Partial<SendResult> & { item?: string }>
-  chipRemove(thread: string, chip: number): Promise<void>
+  chipRemove(thread: string, chip: number | string): Promise<void>
+  /** notices.clear for a Notice node; false when it is not one the server clears. */
+  clearNotice(address: string): Promise<boolean>
   approve(req: { thread: string; requestId: string; decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }): Promise<void>
   seen(thread: string, requestId: string): Promise<void>
   answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
