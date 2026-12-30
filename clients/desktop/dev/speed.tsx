@@ -4,14 +4,14 @@
 
 import { render } from "solid-js/web"
 
-import type { EventMessage } from "../src/connection/client"
-import type { Event } from "../src/protocol"
+import type { EventMessage } from "../src/connection/messages"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import "../src/ui/style.css"
 import { transcriptReach } from "../src/ui/reach"
 import { Window } from "../src/ui/window"
-import { MockServer } from "../test/mock_h7"
+import { MockServer } from "../test/mock"
 import { noNative } from "../test/sdk_fakes"
 import { fill, long } from "./scenes"
 
@@ -106,7 +106,7 @@ const speed = {
   },
   /** `size` characters in pieces of `piece`, `each` of them a frame; the cost of the first and the last tenth. */
   async stream(size: number, piece = 20, each = 20, kind = "answer") {
-    play({ kind: "user", text: "Write." }, { kind: "status", model: "opus", mode: "default", busy: true })
+    play({ kind: "user", text: "Write." })
     const part = kind === "code" ? "const value = call(1, 'two') // three\n" : kind === "prose" ? "Words with *emphasis* and `code` in them, and more. " : "## Part\n\nSome **bold** text with `code` in it, and a line that is long enough to be a sentence.\n\n- one\n- two\n\n```ts\nconst a = 1\n```\n\n"
     const text = (kind === "code" ? "```ts\n" : "") + part.repeat(Math.ceil(size / part.length))
     const all: number[] = []
@@ -121,7 +121,7 @@ const speed = {
     }
     const tenth = Math.ceil(all.length / 10)
     const tenths = { first: mean(all.slice(0, tenth)), last: mean(all.slice(-tenth)), worst: Math.max(...all), total: all.reduce((a, b) => a + b, 0), offEnd: last }
-    const closing = await cost(() => play({ kind: "text", text: text.slice(0, size) }, { kind: "status", model: "opus", mode: "default", busy: false }))
+    const closing = await cost(() => play({ kind: "text", text: text.slice(0, size) }, { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 0, context_used: 0, context_window: 0 }))
     return { ...tenths, closing: closing.step + closing.frame }
   },
   /** Subagents that say what they do: `each` of them a frame. */

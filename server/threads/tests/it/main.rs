@@ -30,6 +30,7 @@ mod schema_facts;
 mod settings;
 mod spawnq;
 mod state;
+mod swap;
 mod system;
 mod tier;
 mod vocabulary;

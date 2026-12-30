@@ -1,9 +1,9 @@
-// The threads the user closed in this app. H7 0.6 keeps a closed thread in
+// The threads the user closed in this app. H7 keeps a closed thread in
 // its list as it was, and its tree does not say that it was closed, so the
 // page keeps their addresses for the next start: the sidebar has them among
 // the archived chats until they are opened, or somebody writes to them.
 
-import type { SessionInfo } from "../protocol"
+import type { SessionInfo } from "../model"
 
 const KEPT = "h7.closed"
 

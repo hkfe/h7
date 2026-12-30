@@ -31,7 +31,6 @@ function hintOf({ session, composer, sends }: App): string {
   if (composer.editing) return "Esc keeps the queued message as it was"
   if (!session.info || session.unsaid) return "Ask h7 anything, @ to add files, / for commands"
   if (session.cards.length > 0) return "Answer above, or queue a message"
-  if (composer.goesOn) return "Enter goes on with the turn that was cut"
   return "Reply, / for commands, @ for files"
 }
 
@@ -327,7 +326,7 @@ export function Composer(props: { app: App }) {
         const images = item()?.images ?? 0
         return [...(images > 0 ? [images === 1 ? "1 image" : `${images} images`] : []), ...(edited() === row.id ? ["editing"] : [])].join(" · ")
       }
-      const words = () => `${oneLine(item()?.text ?? "").replace(/\s+/g, " ").trim()}${item()?.cut ? "…" : ""}`
+      const words = () => `${oneLine(item()?.text ?? "").replace(/\s+/g, " ").trim()}`
       createEffect(() => {
         row.place
         if (current()) element.scrollIntoView({ block: "nearest" })
@@ -372,17 +371,15 @@ export function SendButton(props: { app: App }) {
   const opening = read(session.watch, () => session.switching !== undefined || session.starting !== undefined)
   const editing = read(composer.watch, () => composer.editing !== undefined)
   const empty = read(composer.watch, () => isEmpty(composer.draft))
-  const [thread, words] = [tick(session.watch), tick(composer.watch)]
-  const goesOn = createMemo(() => (thread(), words(), composer.goesOn))
   const saving = read(composer.watch, () => composer.saving)
-  const name = () => (editing() ? "Save the queued message" : goesOn() ? "Go on with the turn that was cut" : "Send")
+  const name = () => (editing() ? "Save the queued message" : "Send")
   return (
     <button
       type="button"
       class="send"
       aria-label={name()}
       title={name()}
-      disabled={!connected() || opening() || saving() || (empty() && !goesOn())}
+      disabled={!connected() || opening() || saving() || empty()}
       // The text box keeps the focus.
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => void composer.enter()}

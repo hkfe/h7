@@ -1,4 +1,4 @@
-// The plugins' UI in this window (H7 0.6, spec 9.6): which mounts show, what
+// The plugins' UI in this window (spec 9.6): which mounts show, what
 // has the thread's place, the toasts of the moment, and the palette and words
 // the user picked. The rules are the TUI's (clients/tui/src/state/app.ts,
 // "Plugin UI"). A plugin never takes the keys or the window by itself: what

@@ -1,0 +1,91 @@
+local Input = h7:GetService("Input")
+local UI = h7:GetService("UI")
+local Tasks = h7:GetService("Tasks")
+
+local Said = h7.Root:Value("")
+local Typed = h7.Root:Value("")
+local Closed = h7.Root:Value(0)
+
+local function closed()
+	Closed:Set(Closed:Get() + 1)
+end
+
+-- Its return value is its reply.
+Input:Command("hello", function(inv)
+	return "hello " .. inv.Args
+end)
+
+-- Replies later, from a task.
+Input:Command("later", function(inv)
+	Tasks:Spawn(function()
+		Tasks:Sleep(1000):Await()
+		inv:Reply({ Text = "done", Tone = "ok" })
+	end)
+end)
+
+-- Opens its panel in the window that ran it.
+Input:Command("box", function(inv)
+	UI:SetPanel("box", {
+		Title = "Box",
+		Elements = {
+			{ Id = "hello", Kind = "button", Label = "Hello", Command = "hello", Args = "button" },
+		},
+		OnClose = closed,
+	})
+	inv:Open("panel.box")
+end)
+
+-- A screen with an input and a button.
+Input:Command("form", function(inv)
+	UI:Mount({
+		Id = "form",
+		Slot = "screen",
+		Title = "Form",
+		OnClose = closed,
+		Render = function()
+			return UI.Stack({
+				Children = {
+					UI.Input({
+						Value = Typed,
+						OnSubmit = function(text)
+							Said:Set("submitted " .. text)
+						end,
+					}),
+					UI.Button({
+						Text = "Note",
+						OnPress = function()
+							UI:Notify("pressed", { Group = "form" })
+						end,
+					}),
+				},
+			})
+		end,
+	})
+	inv:Open("form")
+end)
+
+-- Asks the window that ran it; Said says how the ask ended.
+Input:Command("ask", function(inv)
+	local a = inv:Ask({
+		Form = "pick",
+		Question = "Which?",
+		Choices = { { Id = "a", Label = "A" }, { Id = "b", Label = "B" } },
+	})
+	Said:Set(a.Outcome .. " " .. tostring(a.Value))
+end)
+
+Input:Key("jump", function()
+	return "jumped"
+end)
+
+h7:GetService("Plugins"):Export({
+	Said = function()
+		return Said:Get()
+	end,
+	Typed = function()
+		return Typed:Get()
+	end,
+	Closed = function()
+		return Closed:Get()
+	end,
+})

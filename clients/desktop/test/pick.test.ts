@@ -1,10 +1,10 @@
 // The threads the keys open: by place, one on, the one that waits. The
-// windows are on H7 0.6, over the SDK's FakeGateway.
+// windows are, over the SDK's FakeGateway.
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Link } from "../src/connection/link"
-import type { Chat, SessionInfo } from "../src/protocol"
+import type { ServerLink } from "../src/connection/link"
+import type { Chat, SessionInfo } from "../src/model"
 import { besideThread, longestWaiting, nextWaiting, pickThread, stepThread } from "../src/state/pick"
 import { groupsOf, Threads } from "../src/state/threads"
 import { sessionInfo, waitFor } from "./helpers"
@@ -25,7 +25,7 @@ const SESSIONS: SessionInfo[] = [
 const at = (id: string) => ({ session_id: id, cwd: "/w", title: id })
 
 test("the next thread is the one under it in the sidebar, round at the ends, and never a stored chat", () => {
-  const threads = new Threads({} as Link)
+  const threads = new Threads({} as ServerLink)
   threads.sessionsChanged({ type: "sessions_changed", sessions: SESSIONS })
   threads.chats = [chat("stored")]
   expect(threads.side("all").archived.rows).toHaveLength(1)
@@ -51,7 +51,7 @@ test("the one that waited longest, but not the one shown, one that sleeps or one
   expect(longestWaiting([waits("shown", 1)], "shown")).toBeUndefined()
 })
 
-/** A window on H7 0.6 with these threads, every one listed. */
+/** A window with these threads, every one listed. */
 async function on(...threads: FakeThread[]) {
   const w = await sdkApp(...threads)
   closers.push(w.close)

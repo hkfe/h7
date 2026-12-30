@@ -1,7 +1,5 @@
-// What stands around the chat shown on H7 0.6 (src/connection/sdk/facts.ts):
-// what it used, the plan's limits and the context that goes with the next
-// message. On the 0.5 link `on` is false, and the session and the plugins'
-// views say what they know.
+// What stands around the chat shown (src/connection/sdk/facts.ts): what it
+// used, the plan's limits and the context that goes with the next message.
 
 import type { ContextChip, PlanLimits, ThreadFacts, Used } from "../connection/sdk/facts"
 import type { ServerLink as Link } from "../connection/link"
@@ -34,7 +32,6 @@ export class Facts {
     private readonly session: Session,
     private readonly tells: Tells,
   ) {
-    if (!link.facts) return
     link.facts.onChange(() => this.look())
     let shown: string | undefined
     session.watch.on(() => {
@@ -45,15 +42,9 @@ export class Facts {
     this.look()
   }
 
-  /** The server says these itself. */
-  get on(): boolean {
-    return this.link.facts !== undefined
-  }
-
   private look() {
     const { facts } = this.link
     const thread = this.session.info?.session_id
-    if (!facts) return
     const { used, limits, chips } = thread === undefined ? NONE : facts.of(thread)
     const waits = facts.waits
     let changed = waits !== this.waits
@@ -71,7 +62,7 @@ export class Facts {
   /** Takes a chip off the thread shown; it goes once the server says so. */
   async remove(chip: ContextChip): Promise<void> {
     const thread = this.session.info?.session_id
-    if (thread === undefined || !this.link.removeContext) return
+    if (thread === undefined) return
     const key = `${thread}\n${chip.id}`
     if (this.going.has(key)) return
     this.going.add(key)
