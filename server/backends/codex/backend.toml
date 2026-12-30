@@ -25,6 +25,8 @@ usage_limits = true
 mode_live = true
 model_live = true
 questions = true
+# It continues a thread another backend started (catalog Provider.takes_over).
+takes_over = true
 effort = "per-turn"
 # No efforts list: each model in the live catalog (model/list) carries its
 # own effort option, from supportedReasoningEfforts (client parity).

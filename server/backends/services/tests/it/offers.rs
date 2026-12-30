@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use h7_backend_contract::catalog::{
-    CommandSource, OptionChoice, ProviderCommand, ProviderModel, effort_option,
+    CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel, Risk,
+    effort_option,
 };
 use h7_backend_services::offers::{provider_down, provider_set};
 use h7_services_api::pb::catalog as c;
@@ -15,11 +16,13 @@ fn an_offer_keeps_every_model_option_and_command_the_provider_reported() {
                 value: "low".into(),
                 label: "Low".into(),
                 help: String::new(),
+                risk: None,
             },
             OptionChoice {
                 value: "high".into(),
                 label: "High".into(),
                 help: "Thinks longer".into(),
+                risk: None,
             },
         ],
         Some("high".into()),
@@ -85,4 +88,53 @@ fn a_provider_that_cannot_run_is_disabled_with_its_reason_and_no_lists() {
     assert_eq!(p.reason.as_deref(), Some("no agent is set up"));
     assert!(p.models.is_empty() && p.commands.is_empty());
     assert_eq!(p.order, 2);
+}
+
+#[test]
+fn a_choices_risk_becomes_the_catalogs_risk() {
+    let choice = |value: &str, risk: Option<Risk>| OptionChoice {
+        value: value.into(),
+        label: value.into(),
+        help: String::new(),
+        risk,
+    };
+    let mode = ModelOption {
+        id: "mode".into(),
+        label: "Mode".into(),
+        help: String::new(),
+        kind: OptionKind::Choice,
+        choices: vec![
+            choice("default", None),
+            choice("acceptEdits", Some(Risk::Elevated)),
+            choice("bypassPermissions", Some(Risk::Bypass)),
+            choice("plain", Some(Risk::Normal)),
+        ],
+        default: None,
+    };
+    let m = ProviderModel {
+        id: "m".into(),
+        label: "M".into(),
+        options: vec![mode],
+        ..Default::default()
+    };
+    let p = provider_set("claude", "Claude", 0, vec![m], Vec::new());
+    let risks: Vec<Option<i32>> = p.models[0].options[0]
+        .choices
+        .iter()
+        .map(|ch| ch.risk)
+        .collect();
+    assert_eq!(
+        risks,
+        [
+            None,
+            Some(c::Risk::Elevated as i32),
+            Some(c::Risk::Bypass as i32),
+            Some(c::Risk::Normal as i32),
+        ]
+    );
+    assert_eq!(
+        (p.takes_over, p.default),
+        (None, None),
+        "the caller fills them"
+    );
 }

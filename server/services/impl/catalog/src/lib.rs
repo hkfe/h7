@@ -20,11 +20,15 @@
 //! `thread/<id>/selection/current`. Every write is a
 //! whole list or a whole node, never a partial merge.
 //!
-//! Merge order: the client commands come first, then builtin, then plugin
-//! commands, then provider commands (`skill:<provider>`). The first command
-//! with a name keeps it, so between plugins the first by name wins. Settings merge the same way (builtin, then plugins by name),
-//! and so do actions: the schema's client actions, then each plugin's
-//! `<plugin>.<name>` actions by plugin name.
+//! Merge order (contract spec 6.5): the client commands come first, then
+//! builtin, then plugin commands, then provider commands
+//! (`skill:<provider>`). The first command with a name keeps it, so between
+//! plugins the first by name wins. A plugin command or skill that loses
+//! its name is still listed, as `<plugin>:<name>` or `<provider>:<name>`
+//! with `shadowed_by` set. Skills are listed per provider. Settings merge
+//! first-wins (builtin, then plugins by name), and so do actions: the
+//! schema's client actions, then each plugin's `<plugin>.<name>` actions by
+//! plugin name.
 
 mod book;
 mod derive;

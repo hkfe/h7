@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use h7_backend_contract::catalog::{tidy, tidy_commands};
+use h7_backend_contract::catalog::{mode_risk, tidy, tidy_commands};
 use h7_backend_contract::{
     CommandSource, EventBody, ModelOption, OptionChoice, OptionKind, ProviderCommand,
     ProviderModel, codes,
@@ -113,6 +113,7 @@ impl Catalog {
                     // which sets the agent's option (`config_id`).
                     if option["category"] == "mode" {
                         kept.0.id = "mode".into();
+                        with_risk(&mut kept.0.choices);
                     }
                     options.push(kept);
                 }
@@ -240,6 +241,7 @@ fn legacy_mode(modes: &Value) -> Option<ModelOption> {
             let value = text(&m["id"]);
             OptionChoice {
                 label: label_or(&m["name"], &value),
+                risk: mode_risk(Some(value.as_str()), false),
                 value,
                 help: text(&m["description"]),
             }
@@ -258,6 +260,15 @@ fn legacy_mode(modes: &Value) -> Option<ModelOption> {
     })
 }
 
+/// Each mode choice with the risk of the H7 mode of the same id: an agent
+/// that names a mode `acceptEdits` or `bypassPermissions` means what
+/// Claude Code means by it. Other ids say nothing.
+fn with_risk(choices: &mut [OptionChoice]) {
+    for c in choices {
+        c.risk = mode_risk(Some(c.value.as_str()), false);
+    }
+}
+
 /// A select option's values, its groups flattened in order.
 fn choices(options: &Value) -> Vec<OptionChoice> {
     let mut out = Vec::new();
@@ -270,6 +281,7 @@ fn choices(options: &Value) -> Vec<OptionChoice> {
                 label: label_or(&choice["name"], &value),
                 value,
                 help: text(&choice["description"]),
+                risk: None,
             });
         }
     }

@@ -28,6 +28,7 @@ fn opus() -> ProviderModel {
         value: v.into(),
         label: v.into(),
         help: String::new(),
+        risk: None,
     };
     ProviderModel {
         id: "opus".into(),
@@ -166,4 +167,80 @@ async fn offers_become_the_catalogs_provider_entries() {
     assert_eq!((acp.id.as_str(), acp.order), ("acp", 2));
     assert!(!acp.enabled && acp.models.is_empty());
     assert_eq!(acp.reason.as_deref(), Some("no agent is set up"));
+    // A provider that is down still says what it is.
+    assert_eq!((acp.takes_over, acp.default), (Some(false), Some(false)));
+}
+
+/// The facts clients used to hard-code come from each real backend's
+/// manifest (contract spec 6.2): Claude and Codex take a thread over in
+/// place, Claude is the default, and each mode carries its risk.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_backend_gives_takes_over_default_and_mode_risks() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let catalog = Catalog::new(
+        &env.node,
+        store.clone(),
+        Builtins::default(),
+        Arc::new(TomlSettings::new(env.home())),
+        None,
+    )
+    .unwrap();
+    let ids = ["claude", "codex", "acp", "gemini", "opencode"];
+    for (order, id) in (0u32..).zip(ids) {
+        let f = fake_engine_factory(id, Script::Says(vec![models(), commands()], true));
+        offer(&catalog, f.as_ref(), order, Path::new(".")).await;
+    }
+    let sets: Vec<c::ProviderSetEvent> = read_all(&store, catalog.log(), 1000)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.entry.kind == "catalog.provider_set")
+        .map(|e| c::ProviderSetEvent::decode(e.entry.payload.as_ref()).unwrap())
+        .collect();
+    let facts: Vec<(&str, Option<bool>, Option<bool>)> = sets
+        .iter()
+        .map(|p| (p.id.as_str(), p.takes_over, p.default))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("claude", Some(true), Some(true)),
+            ("codex", Some(true), Some(false)),
+            ("acp", Some(false), Some(false)),
+            ("gemini", Some(false), Some(false)),
+            ("opencode", Some(false), Some(false)),
+        ]
+    );
+    let risks = |id: &str| -> Vec<(String, Option<c::Risk>)> {
+        let p = sets.iter().find(|p| p.id == id).unwrap();
+        let mode = p.models[0].options.iter().find(|o| o.id == "mode").unwrap();
+        mode.choices
+            .iter()
+            .map(|ch| {
+                (
+                    ch.value.clone(),
+                    ch.risk.map(|r| c::Risk::try_from(r).unwrap()),
+                )
+            })
+            .collect()
+    };
+    let row = |v: &str, r: Option<c::Risk>| (v.to_owned(), r);
+    assert_eq!(
+        risks("claude"),
+        [
+            row("default", None),
+            row("acceptEdits", Some(c::Risk::Elevated)),
+            row("plan", None),
+            row("auto", Some(c::Risk::Elevated)),
+        ]
+    );
+    assert_eq!(
+        risks("codex"),
+        [
+            row("default", None),
+            row("acceptEdits", Some(c::Risk::Elevated)),
+            row("plan", None),
+        ]
+    );
 }

@@ -25,6 +25,14 @@ pub trait PluginCommands: Send + Sync {
     fn is_skill<'a>(&'a self, _thread: Option<&'a str>, _name: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async { false })
     }
+
+    /// The name the owner of `name` knows it by. A command another source
+    /// shadows is listed as `<plugin>:<name>` or `<provider>:<name>`
+    /// (contract spec 6.5); its plugin or agent knows it as `<name>`.
+    /// `name` itself by default.
+    fn own_name<'a>(&'a self, name: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(async move { name.to_owned() })
+    }
 }
 
 /// What a plugin command is run with besides its words.

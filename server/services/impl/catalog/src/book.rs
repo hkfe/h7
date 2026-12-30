@@ -149,13 +149,31 @@ pub(crate) fn client_commands() -> Vec<c::Command> {
             description: cmd.doc.to_owned(),
             args_hint: String::new(),
             source: "client".to_owned(),
+            usage: None,
+            needs_thread: None,
+            takes_args: None,
+            arg_option: None,
+            shadowed_by: None,
         })
         .collect()
 }
 
-/// The merged commands list: the client commands, then builtin, then
-/// plugins by name, then the enabled providers in order. The first command
-/// with a name keeps it.
+/// What a command that loses its name is listed under (contract spec 6.5):
+/// `<plugin>:<name>` for a plugin's, `<provider>:<name>` for a skill. A
+/// client or builtin command has no prefix: it is not listed again.
+fn prefix(source: &str) -> Option<&str> {
+    source
+        .strip_prefix("plugin:")
+        .or_else(|| source.strip_prefix("skill:"))
+}
+
+/// The merged commands list (contract spec 6.5): the client commands, then
+/// builtin, then plugins by name, then the skills of each enabled provider
+/// in order. The first of them with a name keeps it. A plugin command or a
+/// skill that loses its name is listed as `<plugin>:<name>` or
+/// `<provider>:<name>`, with `shadowed_by` the winner's source. Skills are
+/// listed per provider: two providers' skills never take a name from each
+/// other, as a client shows only those of the thread's provider.
 pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Command> {
     let client = client_commands();
     let plugins = book
@@ -167,15 +185,59 @@ pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Com
         .iter()
         .filter(|p| p.enabled)
         .flat_map(|p| p.commands.iter());
-    let mut seen = BTreeSet::new();
-    client
+    // Who keeps each name, by its source. A typed name comes lowercased, so
+    // names that differ only in case are one name. A skill never takes one.
+    let mut owners: BTreeMap<String, String> = BTreeMap::new();
+    // Every listed (name, source), so nothing is listed twice.
+    let mut listed = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut list = |cmd: c::Command, out: &mut Vec<c::Command>| {
+        if listed.insert((cmd.name.clone(), cmd.source.clone())) {
+            out.push(cmd);
+        }
+    };
+    let shadowed = |cmd: &c::Command, winner: &str| {
+        prefix(&cmd.source).map(|p| c::Command {
+            name: format!("{p}:{}", cmd.name),
+            shadowed_by: Some(winner.to_owned()),
+            ..cmd.clone()
+        })
+    };
+    let firm = client
         .iter()
         .chain(builtin)
         .chain(plugins)
-        .chain(skills)
-        .filter(|c| seen.insert(c.name.clone()))
-        .cloned()
-        .collect()
+        .map(|c| (c, true));
+    for (cmd, keeps) in firm.chain(skills.map(|c| (c, false))) {
+        let key = cmd.name.to_ascii_lowercase();
+        match owners.get(&key) {
+            Some(winner) => {
+                if let Some(cmd) = shadowed(cmd, winner.as_str()) {
+                    list(cmd, &mut out);
+                }
+            }
+            None => {
+                if keeps {
+                    owners.insert(key, cmd.source.clone());
+                }
+                list(cmd.clone(), &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// The name its owner knows a listed command by: a command listed with
+/// `shadowed_by` set is `<prefix>:<name>`, and its owner knows it as
+/// `<name>`; any other is its own name.
+pub(crate) fn own_name(cmd: &c::Command) -> &str {
+    if cmd.shadowed_by.is_none() {
+        return &cmd.name;
+    }
+    prefix(&cmd.source)
+        .and_then(|p| cmd.name.strip_prefix(p))
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(&cmd.name)
 }
 
 /// The merged actions list: the built-in client actions, then each

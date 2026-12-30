@@ -102,6 +102,7 @@ fn choice(value: &str) -> c::Choice {
         value: value.into(),
         label: value.into(),
         help: String::new(),
+        risk: None,
     }
 }
 
@@ -157,6 +158,8 @@ fn plugin_commands(names: &[&str]) -> c::SetPluginCommandsRequest {
     }
 }
 
+/// The losers of a name keep their place, under `<plugin>:<name>` or
+/// `<provider>:<name>`, with the winner's source in `shadowed_by`.
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_merge_builtin_then_plugins_by_name_then_providers() {
     let f = fixture(Builtins {
@@ -189,8 +192,29 @@ async fn commands_merge_builtin_then_plugins_by_name_then_providers() {
         [
             ("help", "builtin"),
             ("ship", "plugin:alpha"),
+            ("zed:ship", "plugin:zed"),
             ("zz", "plugin:zed"),
+            ("claude:help", "skill:claude"),
+            ("claude:ship", "skill:claude"),
             ("compact", "skill:claude"),
+        ]
+    );
+    let shadows: Vec<(&str, Option<&str>)> = merged
+        .commands
+        .iter()
+        .filter(|c| c.source != "client")
+        .map(|c| (c.name.as_str(), c.shadowed_by.as_deref()))
+        .collect();
+    assert_eq!(
+        shadows,
+        [
+            ("help", None),
+            ("ship", None),
+            ("zed:ship", Some("plugin:alpha")),
+            ("zz", None),
+            ("claude:help", Some("builtin")),
+            ("claude:ship", Some("plugin:alpha")),
+            ("compact", None),
         ]
     );
 }
@@ -215,6 +239,7 @@ async fn the_client_commands_come_first_and_keep_their_names() {
         .iter()
         .map(|c| (c.name.as_str(), c.source.as_str()))
         .collect();
+    // The builtin /quit has no prefix to be listed under; it still runs.
     assert_eq!(
         all,
         [
@@ -222,6 +247,7 @@ async fn the_client_commands_come_first_and_keep_their_names() {
             ("quit", "client"),
             ("resume", "client"),
             ("help", "builtin"),
+            ("clear:clear", "plugin:clear"),
             ("tidy", "plugin:clear"),
         ]
     );
@@ -1106,4 +1132,205 @@ async fn a_host_offer_lists_a_plugins_keys_before_it_starts() {
         [("lazy.jump".to_owned(), "plugin:lazy".to_owned())],
         "an action outside the plugin's name is left out"
     );
+}
+
+/// Contract spec 6.5: one name offered by several sources goes to the first
+/// of client, builtin, plugin and skill; each loser stays listed under its
+/// prefix, never the raw source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_goes_by_precedence_and_each_loser_keeps_a_prefixed_name() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help"), cmd("version")],
+        settings: Vec::new(),
+    });
+    f.svc
+        .offer_plugins(offers(vec![
+            ("usage", offer(&["usage", "help", "clear"], Vec::new())),
+            ("zed", offer(&["usage", "only"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus", true)],
+            vec![cmd("usage"), cmd("version"), cmd("review"), cmd("resume")],
+        ))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    let rows: Vec<(&str, &str, Option<&str>)> = merged
+        .commands
+        .iter()
+        .map(|c| (c.name.as_str(), c.source.as_str(), c.shadowed_by.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("clear", "client", None),
+            ("quit", "client", None),
+            ("resume", "client", None),
+            ("help", "builtin", None),
+            ("version", "builtin", None),
+            ("usage", "plugin:usage", None),
+            ("usage:help", "plugin:usage", Some("builtin")),
+            ("usage:clear", "plugin:usage", Some("client")),
+            ("zed:usage", "plugin:zed", Some("plugin:usage")),
+            ("only", "plugin:zed", None),
+            ("claude:usage", "skill:claude", Some("plugin:usage")),
+            ("claude:version", "skill:claude", Some("builtin")),
+            ("review", "skill:claude", None),
+            ("claude:resume", "skill:claude", Some("client")),
+        ]
+    );
+}
+
+/// The losers stay reachable: `/claude:review`, not `/skill:claude:review`,
+/// and `/usage:usage`, each known to its owner by its own name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shadowed_skill_and_plugin_command_are_reached_by_their_prefix() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", offer(&["usage", "review"], Vec::new())),
+            ("usage", offer(&["usage"], Vec::new())),
+        ]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus", true)],
+            vec![cmd("Review")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.svc
+            .command_source("/usage:usage")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("plugin:usage")
+    );
+    assert_eq!(f.svc.own_name("/usage:usage").await.unwrap(), "usage");
+    assert_eq!(f.svc.own_name("usage").await.unwrap(), "usage");
+    let t1 = Some("h7://you/laptop/thread/t1");
+    assert!(f.svc.is_skill(t1, "/claude:review").await.unwrap());
+    assert!(!f.svc.is_skill(t1, "/skill:claude:review").await.unwrap());
+    assert_eq!(
+        f.svc.command_source("review").await.unwrap().as_deref(),
+        Some("plugin:alpha")
+    );
+    // The agent gets the name as it listed it.
+    assert_eq!(f.svc.own_name("/claude:review").await.unwrap(), "Review");
+    assert_eq!(f.svc.own_name("nobody").await.unwrap(), "nobody");
+}
+
+/// Skills are listed per provider: two providers' skills never shadow each
+/// other, and only the thread's provider's count for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn skills_are_listed_per_provider_and_filtered_by_the_threads_provider() {
+    let f = fixture(Builtins::default());
+    for (id, skills) in [
+        ("claude", ["review", "deploy"]),
+        ("codex", ["review", "lint"]),
+    ] {
+        f.svc
+            .offer_provider(provider(
+                id,
+                vec![model("m", true)],
+                skills.into_iter().map(cmd).collect(),
+            ))
+            .await
+            .unwrap();
+    }
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    assert_eq!(
+        names_and_sources(&merged.commands),
+        [
+            ("review", "skill:claude"),
+            ("deploy", "skill:claude"),
+            ("review", "skill:codex"),
+            ("lint", "skill:codex"),
+        ]
+    );
+    assert!(merged.commands.iter().all(|c| c.shadowed_by.is_none()));
+    let t1 = Some("h7://you/laptop/thread/t1");
+    let t = f.thread();
+    f.call(&t, "select", select(Some("codex"), None, &[]))
+        .await
+        .unwrap();
+    assert!(f.svc.is_skill(t1, "review").await.unwrap());
+    assert!(f.svc.is_skill(t1, "lint").await.unwrap());
+    assert!(
+        !f.svc.is_skill(t1, "deploy").await.unwrap(),
+        "claude's skill"
+    );
+}
+
+/// A skill needs a thread, and takes words when its provider gave an args
+/// hint. A plugin's usage and needs_thread are kept; shadowed_by is the
+/// merge's alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn command_facts_are_filled_and_shadowed_by_is_the_merges() {
+    let f = fixture(Builtins::default());
+    let mut hinted = cmd("review");
+    hinted.args_hint = "<file>".into();
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("m", true)],
+            vec![hinted, cmd("compact")],
+        ))
+        .await
+        .unwrap();
+    let mut wt = cmd("wt");
+    wt.usage = Some("/wt new <name>".into());
+    wt.needs_thread = Some(true);
+    wt.takes_args = Some(true);
+    wt.shadowed_by = Some("forged".into());
+    f.svc
+        .offer_plugins(offers(vec![(
+            "wt",
+            PluginOffer {
+                commands: vec![wt],
+                ..PluginOffer::default()
+            },
+        )]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    let find = |name: &str| merged.commands.iter().find(|c| c.name == name).unwrap();
+    let review = find("review");
+    assert_eq!(
+        (review.needs_thread, review.takes_args),
+        (Some(true), Some(true))
+    );
+    let compact = find("compact");
+    assert_eq!(
+        (compact.needs_thread, compact.takes_args),
+        (Some(true), Some(false))
+    );
+    let wt = find("wt");
+    assert_eq!(wt.usage.as_deref(), Some("/wt new <name>"));
+    assert_eq!((wt.needs_thread, wt.takes_args), (Some(true), Some(true)));
+    assert_eq!(wt.shadowed_by, None, "only the merge sets it");
+}
+
+/// The provider facts clients used to hard-code are kept as the backend
+/// gave them, and written on the provider's node (derive tests).
+#[tokio::test(flavor = "multi_thread")]
+async fn takes_over_and_default_are_kept_on_the_provider() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_provider(c::ProviderSetEvent {
+            takes_over: Some(true),
+            default: Some(true),
+            ..provider("claude", vec![model("opus", true)], Vec::new())
+        })
+        .await
+        .unwrap();
+    let p: c::ProviderSetEvent = f.last("catalog.provider_set").await;
+    assert_eq!((p.takes_over, p.default), (Some(true), Some(true)));
 }

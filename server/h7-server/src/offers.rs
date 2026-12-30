@@ -9,15 +9,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use h7_backend_contract::{EventBody, ProviderCommand, ProviderModel, mode_option, with_option};
+use h7_backend_contract::{
+    BackendManifest, EventBody, ProviderCommand, ProviderModel, mode_option, with_option,
+};
 use h7_backend_runtime::{SessionEvent, SessionStart};
 use h7_backend_services::offers::{provider_down, provider_set};
+use h7_services_api::pb::catalog as c;
 use h7_svc_catalog::Catalog;
 use h7_threads::ThreadError;
 use h7_threads::host::EngineFactory;
 use tokio::task::JoinHandle;
 
 use crate::backend_switch::Switches;
+use crate::systems::helpers::DEFAULT_BACKEND;
 use tokio::time::Instant;
 
 /// How long a backend may take, from its start, to list its models.
@@ -106,6 +110,15 @@ pub async fn probe(factory: &dyn EngineFactory, cwd: &Path) -> Probed {
     }
 }
 
+/// `report` with the provider facts clients used to hard-code (contract
+/// spec 6.2): whether its agent takes over a thread in place, from the
+/// manifest, and whether a new thread starts on it.
+fn with_facts(mut report: c::ProviderSetEvent, manifest: &BackendManifest) -> c::ProviderSetEvent {
+    report.takes_over = Some(manifest.capabilities.takes_over);
+    report.default = Some(manifest.backend.id == DEFAULT_BACKEND);
+    report
+}
+
 /// Probes one backend and offers what it learned as provider `order`.
 pub async fn offer(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, cwd: &Path) {
     let manifest = factory.manifest();
@@ -124,6 +137,7 @@ pub async fn offer(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, c
             provider_down(id, label, order, why)
         }
     };
+    let report = with_facts(report, manifest);
     if let Err(e) = catalog.offer_provider(report).await {
         tracing::warn!(backend = %id, "the catalog did not take the provider: {e}");
     }
@@ -134,7 +148,10 @@ pub async fn offer(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, c
 pub async fn offer_off(catalog: &Catalog, factory: &dyn EngineFactory, order: u32) {
     let manifest = factory.manifest();
     let (id, label) = (&manifest.backend.id, &manifest.backend.name);
-    let report = provider_down(id, label, order, Switches::off_reason(id));
+    let report = with_facts(
+        provider_down(id, label, order, Switches::off_reason(id)),
+        manifest,
+    );
     if let Err(e) = catalog.offer_provider(report).await {
         tracing::warn!(backend = %id, "the catalog did not take the provider: {e}");
     }
