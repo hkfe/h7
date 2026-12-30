@@ -350,6 +350,9 @@ SKIPPED = {
         ("echo \"version=$(sed -n 's/^NODE_VERSION=v//p' scripts/node.sh)\"", "the sdk steps: see NOT_RUN"),
         ("bash scripts/check.sh", "the sdk steps: see NOT_RUN"),
     ],
+    # The lint job's release parity check: it runs on release refs only.
+    "lint": [("python devtools/qa/parity/client_parity.py check --release",
+              "it runs on release refs only (master and release/ branches); devbox ci runs feature branches")],
     # The Windows leg's h7pkg step.
     "python": [("python -m unittest discover -s packaging/h7pkg -t packaging -v", "the Windows leg only; the box is Linux")],
     "desktop": [

@@ -80,7 +80,7 @@ ledger.
 ## The release check
 
 `python devtools/qa/parity/client_parity.py check --release` (CI runs it on
-pull requests into `master`) also fails on `gap: not triaged yet`, on a gap
+pull requests into `master`, on `release/` branches and on `master`) also fails on `gap: not triaged yet`, on a gap
 with no date and on a gap past its date. Plain `check` only warns about a gap
 past its date. A client directory without `parity.toml`, an
 unmarked id, a stale id (no longer in the ledger), any other value or a file

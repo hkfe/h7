@@ -845,10 +845,12 @@ jobs:
           python devtools/qa/parity/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
-      # A release (a pull request into master, or master itself): no gap
-      # left untriaged or undated, and none past its date (clients/PARITY.md).
+      # A release: a pull request into master, a release/ branch (Prepare
+      # release starts CI there by dispatch, so base_ref is empty) or master
+      # itself. No gap left untriaged or undated, and none past its date
+      # (clients/PARITY.md).
       - name: The release parity check
-        if: ${{ !cancelled() && (github.base_ref == 'master' || github.ref == 'refs/heads/master') }}
+        if: ${{ !cancelled() && (github.base_ref == 'master' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/')) }}
         run: python devtools/qa/parity/client_parity.py check --release
       - name: No hard-coded choice lists in client code
         if: ${{ !cancelled() }}

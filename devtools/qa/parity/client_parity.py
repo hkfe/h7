@@ -469,7 +469,7 @@ def _header_and_newline(path: Path, client: str) -> tuple[list[str], str]:
         return (
             [
                 f"# Client parity marks for {client} (see clients/PARITY.md).",
-                "# Each ledger id is `supported`, `no: <reason>` or `gap: <reason>`.",
+                "# Each ledger id is `supported: <scenario id>`, `no: <reason>` or `gap until <YYYY-MM-DD>: <reason>`.",
                 f"# Check: python devtools/qa/parity/client_parity.py check. Sync: {FIX_COMMAND} --client {client}",
             ],
             "\n",

@@ -1,9 +1,9 @@
 {
   "id": "route.origins",
-  "doc": "Agent text and tools carry the route that wrote them, across a switch.",
+  "doc": "Agent text and tools carry the route that wrote them, across a switch and when a turn falls back to another model with no route row.",
   "covers": ["event:thread.text", "event:thread.tool_call", "event:thread.tool_result", "event:thread.turn_started", "event:thread.user_message", "enum:thread.TurnPurpose.person"],
   "steps": [
-    {"catalog": {"providers": [{"id": "claude", "label": "Claude", "order": 0, "default": true, "takes_over": true}, {"id": "codex", "label": "Codex", "order": 1, "takes_over": true}], "models": [{"provider": "claude", "id": "opus", "label": "Opus", "default": true, "context_window": 1000000}, {"provider": "codex", "id": "gpt-6.3", "label": "GPT-6.3", "default": true, "context_window": 272000}]}},
+    {"catalog": {"providers": [{"id": "claude", "label": "Claude", "order": 0, "default": true, "takes_over": true}, {"id": "codex", "label": "Codex", "order": 1, "takes_over": true}], "models": [{"provider": "claude", "id": "opus", "label": "Opus", "default": true, "context_window": 1000000}, {"provider": "codex", "id": "gpt-6.3", "label": "GPT-6.3", "default": true, "context_window": 272000}, {"provider": "codex", "id": "gpt-6.3-mini", "label": "GPT-6.3 Mini", "context_window": 272000}]}},
     {"log": {"kind": "thread.created", "event": {"title": "t", "backend": "claude", "model": "opus", "cwd": "/w"}}},
     {"log": {"kind": "thread.user_message", "event": {"text": "one", "images": 0}}},
     {"log": {"kind": "thread.turn_started", "event": {"route": {"backend": "claude", "model": "opus"}, "purpose": "TURN_PURPOSE_PERSON"}}},
@@ -15,7 +15,8 @@
     {"log": {"kind": "thread.user_message", "event": {"text": "two", "images": 0}}},
     {"log": {"kind": "thread.turn_started", "event": {"route": {"backend": "codex", "model": "gpt-6.3"}}}},
     {"log": {"kind": "thread.text", "event": {"text": "second", "origin": {"backend": "codex", "model": "gpt-6.3"}}}},
+    {"log": {"kind": "thread.text", "event": {"text": "third", "origin": {"backend": "codex", "model": "gpt-6.3-mini"}}}},
     {"log": {"kind": "thread.turn_ended", "event": {"status": "TURN_STATUS_COMPLETED"}}},
-    {"mark": "read", "expect": {"transcript": ["user: one", "agent: first [Claude, Opus]", "tool: Read (done) [Claude, Opus]", "route: Now on Codex, GPT-6.3", "user: two", "agent: second [Codex, GPT-6.3]"], "shows": ["Claude, Opus", "Codex, GPT-6.3"]}}
+    {"mark": "read", "expect": {"transcript": ["user: one", "agent: first [Claude, Opus]", "tool: Read (done) [Claude, Opus]", "route: Now on Codex, GPT-6.3", "user: two", "agent: second [Codex, GPT-6.3]", "agent: third [Codex, GPT-6.3 Mini]"], "shows": ["Claude, Opus", "Codex, GPT-6.3 Mini"]}}
   ]
 }
