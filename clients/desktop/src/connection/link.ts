@@ -4,9 +4,11 @@
 
 import type { Catalog } from "@h7/client"
 
+import type { ApproveScope } from "../model"
 import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./messages"
 import type { PluginUiLink } from "./plugin_ui"
 import type { LinkFacts } from "./sdk/facts"
+import type { AskOf, Keeps } from "./sdk/rules"
 import type { CatalogPick } from "./sdk/types"
 
 export interface ServerLink {
@@ -35,6 +37,10 @@ export interface ServerLink {
   select(thread: string, pick: CatalogPick): Promise<void>
   /** A thread goes on with another coding agent. */
   swapAgent(thread: string, to: string): Promise<void>
+  /** Where "don't ask again" may be kept for an ask of `thread`; it changes with the thread's prompts (`onUi`). */
+  keeps(thread: string, ask: AskOf): Keeps | undefined
+  /** Allows the ask of `prompt` (`Keeps.prompt`) and keeps its rule at `scope`. */
+  keepRule(prompt: string, scope: ApproveScope): Promise<void>
   /** Stops the server; the core asks the user first. With `ifIdle` it runs on if a chat works. Resolves once it stops. */
   stopServer(ifIdle: boolean): Promise<void>
   /** The version `h7 update` waits to switch to; undefined when none waits. */

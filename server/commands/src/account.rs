@@ -383,7 +383,7 @@ impl Book {
                 let providers = there.iter().map(|id| self.provider_name(provider_of(id)));
                 let providers: Vec<String> = providers.map(str::to_owned).collect();
                 return refusal(
-                    "h7/account_unknown",
+                    h7_errors::codes::ACCOUNT_UNKNOWN.as_str(),
                     format!(
                         "{} is an account of {}, and this thread is on {}.",
                         self.name(id),
@@ -415,7 +415,7 @@ impl Book {
             }
         }
         refusal(
-            "h7/account_unknown",
+            h7_errors::codes::ACCOUNT_UNKNOWN.as_str(),
             format!(
                 "There is no {providers} account called {:?}. You have: {}.",
                 plain(&name),
@@ -428,7 +428,7 @@ impl Book {
     fn several(&self, all: &[Meant]) -> CommandsError {
         let lines: Vec<String> = all.iter().map(|m| self.typed(m)).collect();
         refusal(
-            "h7/account_unknown",
+            h7_errors::codes::ACCOUNT_UNKNOWN.as_str(),
             "That can mean more than one thing. Nothing was changed.".to_owned(),
             format!("type {}", lines.join(" or ")),
         )
@@ -637,7 +637,7 @@ impl<C: Caller + ?Sized> Run<'_, C> {
     ) -> Result<M, CommandsError> {
         let Some(thread) = self.thread else {
             return Err(refusal(
-                "h7/bad_argument",
+                h7_errors::codes::BAD_ARGUMENT.as_str(),
                 "No thread is open.".to_owned(),
                 "open a thread, then type it again".to_owned(),
             ));
@@ -790,8 +790,8 @@ impl<C: Caller + ?Sized> Run<'_, C> {
 /// A refusal in the words of this command.
 fn own_words(e: ServiceError) -> CommandsError {
     CommandsError::Other(match e.code.as_str() {
-        "h7/tool_not_granted" => ServiceError::new(
-            "h7/tool_not_granted",
+        code if code == h7_errors::codes::TOOL_NOT_GRANTED.as_str() => ServiceError::new(
+            h7_errors::codes::TOOL_NOT_GRANTED.as_str(),
             "This device may not change accounts.",
             "the owner can pair it again with --tools '*,accounts:use'",
         ),

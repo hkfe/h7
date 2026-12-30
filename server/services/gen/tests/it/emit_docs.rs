@@ -360,7 +360,10 @@ fn page_opts(page: PathBuf, check: bool) -> Options {
         out: PathBuf::new(),
         write_lock: false,
         check,
-        rust: RustOptions { luau: true },
+        rust: RustOptions {
+            luau: true,
+            codes: false,
+        },
         errors_page: Some(page),
     }
 }

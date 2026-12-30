@@ -13,6 +13,7 @@ mod cli;
 mod concurrency;
 mod emit_dluau;
 mod emit_docs;
+mod emit_errors;
 mod emit_proto;
 mod emit_rust;
 mod emit_rust_luau;

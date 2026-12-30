@@ -8,6 +8,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
     let opts = h7_services_gen::emit::rust::RustOptions {
         luau: std::env::var_os("CARGO_FEATURE_LUAU").is_some(),
+        // The typed errors name each code by its `h7_errors::codes` constant.
+        codes: true,
     };
     h7_services_gen::build::rust(&schema, &lock, &out, &opts)?;
     Ok(())

@@ -900,6 +900,20 @@ staged("yes in the window runs the call as it was asked for", async (stage) => {
   expect(notices(app)).toEqual([])
 })
 
+staged("don't ask again in this folder is kept by the server, and the call runs", async (stage) => {
+  const { app } = await asked(stage, "approval_allow.jsonl")
+  const card = app.session.cards[0] as Approval
+  const options = () => approvalOptions(app.asks.offered(card))
+  await until(() => options().some((o) => o.scope === "folder"), "the offer")
+  await until(() => app.asks.guardLeft() === 0, "the card to take answers")
+  app.asks.choose(card, options().find((o) => o.scope === "folder")!)
+  await over(app, "I created")
+  expect(app.session.cards).toEqual([])
+  expect(stage.told()).toMatchObject([{ behavior: "allow" }])
+  expect(notices(app)).toEqual([])
+  expect(readFileSync(join(stage.home, "threads", "rules.json"), "utf8")).toContain(card.tool)
+})
+
 staged("no tells Claude the reason, or to stop when there is none", async (stage) => {
   const { app } = await asked(stage, "approval_parallel.jsonl")
   await waits(app, 2)

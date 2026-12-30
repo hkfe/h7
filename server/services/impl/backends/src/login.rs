@@ -11,7 +11,7 @@ use h7_services_host::{CallCtx, bad_argument};
 
 use crate::Helper;
 
-const NO_HELPER: &str = "h7/backends_no_helper";
+const NO_HELPER: &str = h7_errors::codes::BACKENDS_NO_HELPER.as_str();
 
 /// What the rule asks the server.
 pub trait Logins: Send + Sync + 'static {

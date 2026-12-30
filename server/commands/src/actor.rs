@@ -90,7 +90,7 @@ struct CommandsActor {
 
 fn busy() -> ServiceError {
     ServiceError::new(
-        "h7/busy",
+        h7_errors::codes::BUSY.as_str(),
         "the commands service is running too many commands",
         "run the command again in a moment",
     )
@@ -98,7 +98,7 @@ fn busy() -> ServiceError {
 
 fn internal() -> ServiceError {
     ServiceError::new(
-        "h7/internal",
+        h7_errors::codes::INTERNAL.as_str(),
         "the command stopped before it answered",
         "try again; /log shows what the server wrote",
     )

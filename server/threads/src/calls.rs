@@ -86,7 +86,11 @@ fn media_type(bytes: &[u8]) -> Option<&'static str> {
 }
 
 fn bad_argument(what: &str, next: &'static str) -> Option<Body> {
-    failed(rt::ServiceError::new("h7/bad_argument", what, next))
+    failed(rt::ServiceError::new(
+        h7_errors::codes::BAD_ARGUMENT.as_str(),
+        what,
+        next,
+    ))
 }
 
 /// A fork waiting for the new thread's answer.
@@ -648,7 +652,7 @@ impl ThreadActor {
         let title = clean_title(title);
         if title.is_empty() {
             return Ok(failed(rt::ServiceError::new(
-                "h7/bad_argument",
+                h7_errors::codes::BAD_ARGUMENT.as_str(),
                 "the new title is empty",
                 "give the thread a title with at least one letter",
             )));
@@ -792,7 +796,7 @@ impl ThreadActor {
             Ok(a) => a,
             Err(e) => {
                 return Ok(failed(rt::ServiceError::new(
-                    "h7/internal",
+                    h7_errors::codes::INTERNAL.as_str(),
                     e.to_string(),
                     "",
                 )));

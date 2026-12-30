@@ -11,6 +11,9 @@ use h7_kernel::{Address, ChainHead};
 use crate::codec::{CodecError, EntryCodec};
 use crate::mirror::RecordBody;
 
+/// The code of an injected store failure.
+const STORE_IO: &str = h7_errors::codes::STORE_IO.as_str();
+
 pub struct JsonCodec;
 
 impl EntryCodec for JsonCodec {
@@ -99,7 +102,7 @@ impl ActorStore for MemStore {
     ) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
         Box::pin(async move {
             if self.fail.lock().is_ok_and(|f| *f) {
-                return Err(StoreFault::failed("h7/store_io", Injected));
+                return Err(StoreFault::failed(STORE_IO, Injected));
             }
             if let Ok(mut busy) = self.busy.lock()
                 && *busy > 0
@@ -114,7 +117,7 @@ impl ActorStore for MemStore {
                     all.push((addr.clone(), entry.clone()));
                     all.iter().filter(|(t, _)| t == addr).count() as u64
                 }
-                Err(_) => return Err(StoreFault::failed("h7/store_io", Injected)),
+                Err(_) => return Err(StoreFault::failed(STORE_IO, Injected)),
             };
             Ok(ChainHead {
                 seq,
@@ -148,7 +151,7 @@ impl ActorStore for MemStore {
                 .lock()
                 .is_ok_and(|f| f.as_ref() == Some(addr))
             {
-                return Err(StoreFault::failed("h7/store_io", Injected));
+                return Err(StoreFault::failed(STORE_IO, Injected));
             }
             if let Ok(mut busy) = self.flush_busy.lock()
                 && *busy > 0
@@ -163,7 +166,7 @@ impl ActorStore for MemStore {
                     flushed.push(addr.clone());
                     Ok(())
                 }
-                Err(_) => Err(StoreFault::failed("h7/store_io", Injected)),
+                Err(_) => Err(StoreFault::failed(STORE_IO, Injected)),
             }
         })
     }

@@ -23,7 +23,7 @@ pub struct Selections {
 
 fn failed(e: ServiceError) -> FollowError {
     FollowError::Sink {
-        code: "h7/internal",
+        code: h7_errors::codes::INTERNAL.as_str(),
         message: format!("the thread's selection was not written: {}", e.message),
     }
 }

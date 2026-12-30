@@ -14,7 +14,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-from h7pkg import cli, core
+from h7pkg import cli, codes, core
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -296,8 +296,8 @@ class FolderLayoutTest(Case):
         self.assertIn("shiny 1.2.0  Shiny things, everywhere", self.ok("search", *here))
         self.assertIn("  for:         H7 0.5 (H7 <0.6.0)", self.ok("info", "shiny", *here))
         code, lines = self.run_cli("install", "shiny", *here, env=on_06)
-        self.assertEqual(code, 1)
-        self.assertEqual(lines, ["error: shiny 1.2.0 is for H7 0.5 (it needs H7 <0.6.0); this is H7 0.6.0"])
+        self.assertEqual(code, codes.exit_status(core.Codes.FAILED))
+        self.assertEqual(lines[0], f"error: shiny 1.2.0 is for H7 0.5 (it needs H7 <0.6.0); this is H7 0.6.0: {core.Codes.FAILED}")
         self.assertEqual(self.lock()["plugins"], {})
         lines = self.ok("install", "shiny", *here, env={"H7_VERSION": "0.5.3-rc.1"})
         self.assertEqual(lines[-1], "installed shiny 1.2.0")

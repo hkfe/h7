@@ -9,7 +9,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 
 import { type Clock, realClock, type Timer } from "../clock.js"
 import { H7Error } from "../errors.js"
-import { ERRORS } from "../gen/errors.js"
+import { CODES } from "../gen/errors.js"
 import { Action as RunAction, type RunReply } from "../gen/pb/h7/svc/commands_pb.js"
 import {
   type Ask,
@@ -79,8 +79,8 @@ function enumName(schema: typeof IntentKindSchema | typeof DeclineReasonSchema, 
 }
 
 /** The schema's message, filled. */
-function errorText(code: keyof typeof ERRORS, fields: Record<string, string>): string {
-  return ERRORS[code].message.replace(/\{(\w+)\}/g, (all, k: string) => fields[k] ?? all)
+function errorText(code: keyof typeof CODES, fields: Record<string, string>): string {
+  return CODES[code].message.replace(/\{(\w+)\}/g, (all, k: string) => fields[k] ?? all)
 }
 
 /**
@@ -242,7 +242,7 @@ export class IntentHandler {
     if (out.reply) return this.handle(out.reply)
     if (!out.ran) {
       const code = "h7/plugin_command_unhandled"
-      throw new H7Error(code, errorText(code, { name: plugin, what: name }), { next: ERRORS[code].next })
+      throw new H7Error(code, errorText(code, { name: plugin, what: name }), { next: CODES[code].next })
     }
     return create(CommandReplySchema, { outcome: Outcome.HANDLED })
   }

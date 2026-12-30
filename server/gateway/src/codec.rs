@@ -174,7 +174,7 @@ pub fn service_error(e: &GatewayError) -> rt::ServiceError {
 
 /// The wait an `h7/busy` error asks for; `None` for any other code.
 pub fn busy_of(code: &str, details: &[u8]) -> Option<Duration> {
-    if code != "h7/busy" {
+    if code != h7_errors::codes::BUSY.as_str() {
         return None;
     }
     g::Busy::decode(details)

@@ -332,7 +332,7 @@ impl Caller for LetterCaller {
             });
             let Some(to) = to else {
                 return Err(ServiceError::new(
-                    "h7/bad_argument",
+                    h7_errors::codes::BAD_ARGUMENT.as_str(),
                     format!("{thread:?} is not a thread of this server"),
                     "open a thread, then try again",
                 ));

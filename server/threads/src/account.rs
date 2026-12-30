@@ -354,7 +354,7 @@ impl ThreadActor {
         // agent or a plugin must never get here.
         if !self.may_use_accounts(&letter.grant) {
             return Ok(failed(rt::ServiceError::new(
-                "h7/tool_not_granted",
+                h7_errors::codes::TOOL_NOT_GRANTED.as_str(),
                 "This device may not change accounts.",
                 "the owner can pair it again with --tools '*,accounts:use'",
             )));

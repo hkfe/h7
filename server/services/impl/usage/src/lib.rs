@@ -67,7 +67,7 @@ const PLUGIN_CALLED: &str = "usage.plugin_called";
 /// The redb key of the folded plugin calls.
 const PLUGINS: &str = "usage/plugins";
 const UNKNOWN_MODEL: &str = "unknown";
-const USAGE_FAILED: &str = "h7/usage_failed";
+const USAGE_FAILED: &str = h7_errors::codes::USAGE_FAILED.as_str();
 
 fn thread_key(thread: &str) -> String {
     format!("usage2/thread/{thread}")

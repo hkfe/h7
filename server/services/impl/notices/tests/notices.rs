@@ -9,7 +9,7 @@ use h7_services_api::pb::notices as n;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
-use h7_svc_notices::{Notices, NoticesSink, TEXT_CHARS, open_notices, valid_code};
+use h7_svc_notices::{AppendHook, Notices, NoticesSink, TEXT_CHARS, open_notices, valid_code};
 use prost::Message;
 
 async fn call<R: Message + Default>(
@@ -459,4 +459,33 @@ async fn a_lost_fold_is_rebuilt_from_the_log() {
         refolded.iter().map(|x| x.code.as_str()).collect::<Vec<_>>(),
         ["notes/b"]
     );
+}
+
+/// Each entry is told of, so the replicator catches up: one raised or
+/// cleared by a call, and one of the kernel's. What writes nothing is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hook_hears_of_every_entry() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let hook: AppendHook = Arc::new(move |log| tx.send(log.clone()).unwrap());
+
+    let svc = Notices::new(store.clone()).with_hook(hook.clone());
+    let ctx = plugin_notes(&env);
+    let id = raise(&svc, &ctx, "notes/sync_failed").await.unwrap().id;
+    assert_eq!(heard.try_recv().unwrap(), *ctx.service());
+    for cleared in [true, false] {
+        let req = n::ClearRequest { id: id.clone() };
+        let reply: n::ClearReply = call(&svc, &ctx, "clear", req).await.unwrap();
+        assert_eq!(reply.cleared, cleared);
+        assert_eq!(heard.try_recv().is_ok(), cleared);
+    }
+
+    let handle = tokio::runtime::Handle::current();
+    let sink = NoticesSink::new(store, log.clone(), handle).with_hook(hook);
+    let thread = env.addr("thread/1");
+    sink.notice(Notice::new("h7/actor_restarted", thread, "x", "y"));
+    let told = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await;
+    assert_eq!(told.unwrap().unwrap(), log);
 }

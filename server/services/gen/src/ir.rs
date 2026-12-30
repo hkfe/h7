@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use h7_errors_model::{Class, Fixer, Link, Retry, Severity, Show, Word};
 use heck::ToUpperCamelCase;
 
+use crate::errlock::ErrorsLock;
 use crate::error::Diag;
 use crate::load::ERRORS_DIR;
 use crate::model::{
@@ -58,6 +59,9 @@ pub struct Ir {
     /// The codes of the files under `errors/`, sorted by code. They belong
     /// to no service, so the service emitters never see them.
     pub area_errors: Vec<ErrorInfo>,
+    /// The `errors.lock` applied to it, empty until one is. The names that
+    /// are no longer codes (renamed and retired) come from it.
+    pub errors_lock: ErrorsLock,
 }
 
 /// An area of error codes (error codes spec 5.2).
@@ -399,6 +403,7 @@ impl Ir {
             errors: self.errors.clone(),
             areas: self.areas.clone(),
             area_errors: self.area_errors.clone(),
+            errors_lock: self.errors_lock.clone(),
         }
     }
 
@@ -578,6 +583,7 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
             errors,
             areas,
             area_errors,
+            errors_lock: ErrorsLock::new(),
         })
     } else {
         Err(diags)

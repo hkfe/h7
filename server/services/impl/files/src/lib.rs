@@ -85,14 +85,14 @@ impl Files {
             .map_err(|e| FilesError::Other(internal(e.to_string())))?;
         if login {
             return Err(FilesError::Other(rt::ServiceError::new(
-                "h7/account_login_protected",
+                h7_errors::codes::ACCOUNT_LOGIN_PROTECTED.as_str(),
                 format!("{path:?} holds a login"),
                 "nothing to do: the login is only for the provider's own program",
             )));
         }
         if guarded {
             return Err(FilesError::Other(rt::ServiceError::new(
-                "h7/read_only",
+                h7_errors::codes::READ_ONLY.as_str(),
                 format!(
                     "{path:?} is in a folder of H7 or of a login, which callers at I1 never write"
                 ),
@@ -167,7 +167,7 @@ fn check_protected(ctx: &CallCtx, full: &Path, path: &str) -> Result<(), FilesEr
     match protected_below(full, &root) {
         None => Ok(()),
         Some(name) => Err(FilesError::Other(rt::ServiceError::new(
-            "h7/read_only",
+            h7_errors::codes::READ_ONLY.as_str(),
             format!("{path:?} is in {name}, which callers at I1 never write"),
             "write it from an I0 thread, or pick another path",
         ))),

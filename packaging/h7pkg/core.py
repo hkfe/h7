@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import semver
+from . import codes, semver
 
 #: Where the registry is: this repo at a branch or tag. The ref defaults to
 #: the branch h7-server was built from (``H7_DEFAULT_REF``, else
@@ -77,6 +77,41 @@ CREATE_NO_WINDOW = 0x08000000
 
 class Failure(Exception):
     """A clear, expected failure: shown to the user as is."""
+
+
+def named(name: str) -> str:
+    """The code ``name`` is short for in the generated table: ``pkg_usage``
+    for the ``pkg_usage`` code. A name the table lacks is a bug here, so it
+    fails on import."""
+    for code in codes.CODES:
+        if code.partition("/")[2] == name:
+            return code
+    raise KeyError(name)
+
+
+class Codes:
+    """The codes h7 plugin fails with (error codes spec 16)."""
+
+    USAGE = named("pkg_usage")
+    NOT_IN_06 = named("pkg_not_in_06")
+    FAILED = named("pkg_failed")
+    TXN_RECOVERED = named("pkg_txn_recovered")
+
+
+def coded(message: str, code: str, step: bool = True) -> list[str]:
+    """A failure as h7-server prints one: the message and its code, then
+    the code's next step when ``step``."""
+    lines = [f"{message}: {code}"]
+    next_step = codes.CODES[code]["next"]
+    if step and next_step:
+        lines.append(f"  next:   {next_step}")
+    return lines
+
+
+def fail(code: str, message: str) -> tuple[int, list[str]]:
+    """A command's result for a failure: the status of the code's class,
+    and the failure with its code (``coded``)."""
+    return codes.exit_status(code), coded(message, code)
 
 
 # ---------------------------------------------------------------- hashing
@@ -1630,7 +1665,9 @@ def recover(home: Path) -> list[str]:
         raise Failure(f"the install journal {path} is not one h7 wrote; look at it, then delete it")
     names = undo(home, data)
     what = ", ".join(names) if names else "nothing to put back"
-    return [f"h7/txn_recovered: an earlier {data.get('op', 'install')} stopped part-way; undone ({what})"]
+    # A notice before the command's own output, which goes on: no next step.
+    said = f"an earlier {data.get('op', 'install')} stopped part-way; undone ({what})"
+    return coded(said, Codes.TXN_RECOVERED, step=False)
 
 
 def rename(source: Path, target: Path, sleep=None) -> None:

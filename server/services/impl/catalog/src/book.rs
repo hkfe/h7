@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use h7_errors::codes;
 use h7_services_api::catalog_rules::{Place, check_option};
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::Option as CatOption;
@@ -43,7 +44,7 @@ fn decode<M: Message + Default>(e: &StoredEntry) -> Option<M> {
         Ok(m) => Some(m),
         Err(err) => {
             tracing::warn!(
-                code = "h7/internal",
+                code = %codes::INTERNAL,
                 kind = %e.entry.kind,
                 seq = e.entry.seq,
                 "the catalog log holds an entry it cannot read: {err}"
