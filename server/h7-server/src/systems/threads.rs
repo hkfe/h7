@@ -21,6 +21,7 @@ use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, ChainHead, Letter};
 use h7_services_api::pb::approvals::Rule;
+use h7_services_api::pb::catalog::FollowRouteRequest;
 use h7_services_host::follow::Follower;
 use h7_services_host::{ThreadEvents, service_address};
 use h7_statetree::derive::Derivers;
@@ -239,8 +240,28 @@ fn node_grants(core: &Core) -> Result<NodeGrants, ServerError> {
 /// Tells the catalog which route a thread runs or waits for
 /// (`catalog.follow_route`, routes spec 6.5). The thread does not wait:
 /// `catalog.select` holds the catalog's write lock while it waits for the
-/// thread, so the write runs on its own task.
-struct CatalogFollower(Weak<ServicesSystem>);
+/// thread, so the writes run on their own task. One task takes them in
+/// the order they were sent, so a newer route never loses to an older one.
+struct CatalogFollower(tokio::sync::mpsc::UnboundedSender<FollowRouteRequest>);
+
+impl CatalogFollower {
+    /// Starts the task that writes for every thread. It ends with the
+    /// last thread that holds the follower.
+    fn start(services: Weak<ServicesSystem>) -> CatalogFollower {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<FollowRouteRequest>();
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                let Some(catalog) = services.upgrade().and_then(|s| s.catalog()) else {
+                    continue;
+                };
+                if let Err(e) = catalog.follow(req).await {
+                    tracing::warn!(code = %e.code, "the catalog did not follow a thread's route: {}", e.message);
+                }
+            }
+        });
+        CatalogFollower(tx)
+    }
+}
 
 impl RouteFollower for CatalogFollower {
     fn follow(
@@ -250,20 +271,14 @@ impl RouteFollower for CatalogFollower {
         mode: Option<String>,
         effort: Option<String>,
     ) {
-        let Some(catalog) = self.0.upgrade().and_then(|s| s.catalog()) else {
-            return;
-        };
-        let req = h7_services_api::pb::catalog::FollowRouteRequest {
+        let req = FollowRouteRequest {
             thread: thread.to_string(),
             route: Some(route.to_pb()),
             mode,
             effort,
         };
-        tokio::spawn(async move {
-            if let Err(e) = catalog.follow(req).await {
-                tracing::warn!(code = %e.code, "the catalog did not follow a thread's route: {}", e.message);
-            }
-        });
+        // Closed only when the server stops.
+        let _ = self.0.send(req);
     }
 }
 
@@ -407,7 +422,7 @@ impl System for ThreadsSystem {
             .with_isolation(self.isolation)
             .with_tools(Arc::new(WardenTools::new(core.warden.clone())));
             let deps = match &self.services {
-                Some(s) => deps.with_follower(Arc::new(CatalogFollower(Arc::downgrade(s)))),
+                Some(s) => deps.with_follower(Arc::new(CatalogFollower::start(Arc::downgrade(s)))),
                 None => deps,
             };
             // G8: the gate applies the approvals service's deny and ask rules.

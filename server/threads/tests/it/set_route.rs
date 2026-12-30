@@ -4,8 +4,9 @@
 //! when the thread is idle or the backend takes a model live, else left
 //! waiting until the thread is not busy. The fake host's backends:
 //! `launch` and `turn` take models and modes live and `low` and `high`
-//! efforts; `fake` has no manifest; `offbackend` is off and `missing` is
-//! not here.
+//! efforts; `listed` lists the models `m1` and `m2` and takes a model
+//! only at launch; `fake` has no manifest; `offbackend` is off and
+//! `missing` is not here.
 
 use crate::settings::{call, created_on, notices, state, turn};
 use crate::support;
@@ -495,6 +496,101 @@ async fn swap_backend_on_a_busy_thread_answers_swapped_and_waits() {
         told[0].starts_with("This thread is on turn now."),
         "{told:?}"
     );
+}
+
+#[tokio::test]
+async fn a_model_the_backend_does_not_list_is_refused() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/15");
+    created_on(&mut r, &at, "launch").await;
+    let got = set_route(&mut r, &at, &route("listed", Some("m9")))
+        .await
+        .unwrap_err();
+    assert_eq!(got.code, "h7/thread_route_unknown");
+    assert!(got.message.contains("no model m9"), "{}", got.message);
+    assert!(changes(&r, &at).await.is_empty());
+    assert!(followed.all().is_empty());
+    let to = route("listed", Some("m2"));
+    assert_eq!(set_route(&mut r, &at, &to).await, Ok(reply(true, false)));
+    // A backend that lists none checks the model itself.
+    let to = route("turn", Some("any"));
+    assert_eq!(set_route(&mut r, &at, &to).await, Ok(reply(true, false)));
+}
+
+#[tokio::test]
+async fn a_mode_or_effort_refused_with_a_model_changes_nothing() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/16");
+    created_on(&mut r, &at, "turn").await;
+    let to = route("turn", Some("m2"));
+    let got = set_route_with(&mut r, &at, &to, Some("bypassPermissions"), None).await;
+    assert_eq!(got.unwrap_err().code, "h7/bad_argument");
+    // Mid-turn, the running session gets no model either.
+    say(&mut r, &at, "wait").await;
+    let got = set_route_with(&mut r, &at, &to, None, Some("huge")).await;
+    assert_eq!(got.unwrap_err().code, "h7/bad_argument");
+    assert!(r.host.seen.settings.lock().unwrap().is_empty());
+    assert!(changes(&r, &at).await.is_empty());
+    assert_eq!(state(&r, &at).await.route(), Some(&route("turn", None)));
+    assert!(followed.all().is_empty());
+}
+
+#[tokio::test]
+async fn set_model_while_a_switch_waits_changes_the_route_that_waits() {
+    let (mut r, _) = rig().await;
+    let at = a("h7://you/laptop/thread/17");
+    created_on(&mut r, &at, "launch").await;
+    say(&mut r, &at, "wait").await;
+    let to = route("turn", None);
+    let got = set_route_with(&mut r, &at, &to, Some("default"), Some("high")).await;
+    assert_eq!(got, Ok(reply(true, true)));
+    let req = t::SetModelRequest { model: "m2".into() };
+    let body = r
+        .call_body(&at, call("set_model", req.encode_to_vec()))
+        .await;
+    result(body).unwrap();
+    // The session on launch got nothing; the switch still waits, now
+    // for m2.
+    assert!(r.host.seen.settings.lock().unwrap().is_empty());
+    let s = state(&r, &at).await;
+    assert_eq!(s.route(), Some(&route("launch", None)));
+    let p = s.pending_route.unwrap();
+    assert_eq!(
+        (p.route, p.mode.as_deref(), p.effort.as_deref()),
+        (route("turn", Some("m2")), Some("default"), Some("high"))
+    );
+    assert!(changes(&r, &at).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_route_the_backend_reached_by_itself_is_cleared_and_the_catalog_told() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/18");
+    created_on(&mut r, &at, "listed").await;
+    say(&mut r, &at, "wait").await;
+    // `listed` takes a model only at launch: it waits for the turn.
+    let to = route("listed", Some("m2"));
+    assert_eq!(set_route(&mut r, &at, &to).await, Ok(reply(true, true)));
+    // The backend reports the model by itself.
+    let reported = t::ModelChangedEvent { model: "m2".into() };
+    let entry = h7_kernel::store::NewEntry::new(
+        at.clone(),
+        backend::stored::MODEL_CHANGED,
+        bytes::Bytes::from(reported.encode_to_vec()),
+    );
+    r.host.store.append(&at, &entry).await.unwrap();
+    r.call(&at, ThreadMsg::Interrupt).await;
+    for _ in 0..500 {
+        if state(&r, &at).await.pending_route.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let s = state(&r, &at).await;
+    assert!(s.pending_route.is_none());
+    assert_eq!(s.route(), Some(&to));
+    assert!(changes(&r, &at).await.is_empty());
+    assert_eq!(followed.all(), ["listed m2 - -", "listed m2 - -"]);
 }
 
 #[test]

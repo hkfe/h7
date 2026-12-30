@@ -222,8 +222,24 @@ impl SessionHost for FakeHost {
 
     /// `launch` takes its effort at launch (Claude), `turn` per turn
     /// (Codex), `noeffort` none; each switches model and mode live and
-    /// takes `low` and `high`. `fake` and others: no manifest.
+    /// takes `low` and `high`. `listed` lists the models `m1` and `m2`,
+    /// takes a model only at launch and its effort per turn. `fake` and
+    /// others: no manifest.
     fn manifest(&self, backend: &str) -> Option<h7_backend_contract::BackendManifest> {
+        if backend == "listed" {
+            let mut m = fake_manifest(
+                backend,
+                "mode_live = true\nefforts = [\"low\", \"high\"]\neffort = \"per-turn\"",
+            );
+            let model = |id: &str| -> h7_backend_contract::ModelSpec {
+                toml::from_str(&format!(
+                    "id = \"{id}\"\nname = \"{id}\"\ncontext = 1000\nmax_output = 100"
+                ))
+                .unwrap()
+            };
+            m.models = vec![model("m1"), model("m2")];
+            return Some(m);
+        }
         let live = "mode_live = true\nmodel_live = true\nefforts = [\"low\", \"high\"]";
         let effort = match backend {
             "launch" => "at-launch",

@@ -15,7 +15,8 @@
 //!
 //! - **Model and backend** (`set_model`, `swap_backend`): deprecated
 //!   aliases of `thread.set_route` (`route.rs`, routes spec 6.2). Each
-//!   builds a route from the applied one. A change of model goes live on a
+//!   builds a route from the applied one (`set_model` from the one that
+//!   waits, if one does). A change of model goes live on a
 //!   running session that takes it so; a move to another backend waits
 //!   while the thread is busy, and `swap_backend` answers `swapped` for it
 //!   too, so a caller does not go on to set a model on the old backend.
@@ -128,7 +129,8 @@ impl ThreadActor {
         })
     }
 
-    /// `thread.set_model`: the applied route with this model.
+    /// `thread.set_model`: the applied route with this model, or the one
+    /// that waits.
     pub(crate) async fn set_model(
         &mut self,
         ctx: &Ctx,
@@ -148,13 +150,19 @@ impl ThreadActor {
         let Some(applied) = self.state.route().cloned() else {
             return Ok(self.not_created());
         };
+        // A route that waits is the one the model goes with: the pick
+        // replaces it, with its mode and effort (spec 6.2).
+        let (base, mode, effort) = match self.state.pending_route.clone() {
+            Some(p) => (p.route, p.mode, p.effort),
+            None => (applied, None, None),
+        };
         let ask = Ask {
             route: Route {
                 model: Some(model.to_owned()),
-                ..applied
+                ..base
             },
-            mode: None,
-            effort: None,
+            mode,
+            effort,
             by: asked_by(&letter.from),
         };
         let done = self.route_to(ctx, letter.id, ask).await?.map(|_| ());
@@ -172,6 +180,36 @@ impl ThreadActor {
         Ok(answered(done, pb::thread::SetModeReply {}.encode_to_vec()))
     }
 
+    /// Whether the thread may switch to `mode`: the backend it runs on
+    /// has it, and it is not a bypass mode.
+    pub(crate) fn mode_check(&self, mode: &str) -> Result<(), ServiceError> {
+        let created = self.settable_now()?;
+        let mode = mode.trim();
+        if mode.is_empty() {
+            return Err(bad("the mode is empty", "name a mode the mode list shows"));
+        }
+        let Some(m) = self.deps.host.manifest(&created.backend) else {
+            return Ok(());
+        };
+        match m.modes.iter().find(|s| s.id == mode) {
+            Some(spec) if spec.bypass => Err(bad(
+                format!("{} runs every tool without asking", spec.name),
+                "pick a mode that asks first; H7 does not switch a thread into this one",
+            )),
+            Some(_) => Ok(()),
+            // A backend whose manifest lists no modes (an ACP agent
+            // reports its own) checks the mode itself.
+            None if m.modes.is_empty() => Ok(()),
+            None => {
+                let ids: Vec<&str> = m.modes.iter().map(|s| s.id.as_str()).collect();
+                Err(bad(
+                    format!("{} has no mode {mode}", m.backend.name),
+                    &format!("pick one of: {}", ids.join(", ")),
+                ))
+            }
+        }
+    }
+
     /// Switches the mode: live, at the next launch, or refused.
     pub(crate) async fn mode_now(
         &mut self,
@@ -183,35 +221,11 @@ impl ThreadActor {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         };
+        if let Err(e) = self.mode_check(mode) {
+            return Ok(Err(e));
+        }
         let mode = mode.trim();
-        if mode.is_empty() {
-            return Ok(Err(bad(
-                "the mode is empty",
-                "name a mode the mode list shows",
-            )));
-        }
         let manifest = self.deps.host.manifest(&created.backend);
-        if let Some(m) = &manifest {
-            match m.modes.iter().find(|s| s.id == mode) {
-                Some(spec) if spec.bypass => {
-                    return Ok(Err(bad(
-                        format!("{} runs every tool without asking", spec.name),
-                        "pick a mode that asks first; H7 does not switch a thread into this one",
-                    )));
-                }
-                Some(_) => {}
-                // A backend whose manifest lists no modes (an ACP agent
-                // reports its own) checks the mode itself.
-                None if m.modes.is_empty() => {}
-                None => {
-                    let ids: Vec<&str> = m.modes.iter().map(|s| s.id.as_str()).collect();
-                    return Ok(Err(bad(
-                        format!("{} has no mode {mode}", m.backend.name),
-                        &format!("pick one of: {}", ids.join(", ")),
-                    )));
-                }
-            }
-        }
         let live = manifest.as_ref().is_none_or(|m| m.capabilities.mode_live);
         if self.hot.is_some() && live {
             let input = Input::SetMode {
@@ -246,6 +260,38 @@ impl ThreadActor {
         ))
     }
 
+    /// Whether the backend the thread runs on takes `effort`. `default`
+    /// (or empty) always goes.
+    pub(crate) fn effort_check(&self, effort: &str) -> Result<(), ServiceError> {
+        let created = self.settable_now()?;
+        let effort = effort.trim();
+        if effort.is_empty() || effort == DEFAULT_EFFORT {
+            return Ok(());
+        }
+        let Some(m) = self.deps.host.manifest(&created.backend) else {
+            return Ok(());
+        };
+        if m.capabilities.effort == EffortWhen::None {
+            return Err(bad(
+                format!("{} takes no effort; only default", m.backend.name),
+                "leave the effort at default",
+            ));
+        }
+        // An empty list: the backend's live catalog has them per model
+        // (Codex), so the session checks.
+        let known = efforts(&m);
+        if !known.is_empty() && !known.iter().any(|e| e == effort) {
+            return Err(bad(
+                format!(
+                    "effort is default or one of {}, not {effort}",
+                    known.join(", ")
+                ),
+                "pick an effort the effort list shows",
+            ));
+        }
+        Ok(())
+    }
+
     /// Sets the effort: per turn, at the next launch, or refused.
     pub(crate) async fn effort_now(
         &mut self,
@@ -257,34 +303,18 @@ impl ThreadActor {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         };
+        if let Err(e) = self.effort_check(effort) {
+            return Ok(Err(e));
+        }
         let effort = match effort.trim() {
             "" => DEFAULT_EFFORT,
             e => e,
         };
-        let manifest = self.deps.host.manifest(&created.backend);
-        let when = manifest.as_ref().map(|m| m.capabilities.effort);
-        if let Some(m) = &manifest
-            && effort != DEFAULT_EFFORT
-        {
-            let known = efforts(m);
-            if when == Some(EffortWhen::None) {
-                return Ok(Err(bad(
-                    format!("{} takes no effort; only default", m.backend.name),
-                    "leave the effort at default",
-                )));
-            }
-            // An empty list: the backend's live catalog has them per model
-            // (Codex), so the session checks.
-            if !known.is_empty() && !known.iter().any(|e| e == effort) {
-                return Ok(Err(bad(
-                    format!(
-                        "effort is default or one of {}, not {effort}",
-                        known.join(", ")
-                    ),
-                    "pick an effort the effort list shows",
-                )));
-            }
-        }
+        let when = self
+            .deps
+            .host
+            .manifest(&created.backend)
+            .map(|m| m.capabilities.effort);
         let wanted = (effort != DEFAULT_EFFORT).then(|| effort.to_owned());
         if self.state.effort == wanted {
             return Ok(Ok(()));

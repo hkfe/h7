@@ -299,6 +299,11 @@ impl ThreadActor {
             return Ok(Ok(Moved::Same));
         }
         let kind = applied.change_to(&ask.route);
+        if kind == t::RouteChange::Model
+            && let Err(e) = self.settings_check(&ask)
+        {
+            return Ok(Err(e));
+        }
         let live = self
             .deps
             .host
@@ -326,8 +331,8 @@ impl ThreadActor {
     }
 
     /// Whether the thread may move to `route`: open, not a mirrored
-    /// subagent, a child only to another model, and a backend that is
-    /// here and on. The applied route when it may.
+    /// subagent, a child only to another model, a backend that is here
+    /// and on, and a model it lists. The applied route when it may.
     async fn route_check(&self, route: &Route) -> Result<Result<Route, ServiceError>, ActorFault> {
         let Some(created) = &self.state.created else {
             return Ok(Err(self.not_created_error()));
@@ -367,6 +372,21 @@ impl ThreadActor {
                 ))));
             }
         }
+        // A manifest that lists models names every one the backend runs.
+        // An empty list: the live catalog has them (Codex), so the session
+        // checks. The model the thread runs now always goes: the backend
+        // may have named it in its own words.
+        let running = applied.backend == route.backend && applied.model == route.model;
+        if let (Some(model), Some(m)) = (&route.model, self.deps.host.manifest(&route.backend))
+            && !running
+            && !m.models.is_empty()
+            && !m.models.iter().any(|x| x.id == *model)
+        {
+            return Ok(Err(unknown(format!(
+                "{} has no model {model}",
+                m.backend.name
+            ))));
+        }
         // Accounts come with the accounts config: until then, only the
         // backend's default login.
         if let Some(account) = &route.account {
@@ -400,6 +420,22 @@ impl ThreadActor {
             || subagents
             || !self.asks.is_empty()
             || !self.state.open_prompts.is_empty()
+    }
+
+    /// Whether a change of model may take the mode and effort `ask` names:
+    /// the checks of `set_mode` and `set_effort`.
+    fn settings_check(&self, ask: &Ask) -> Result<(), ServiceError> {
+        let mode = ask
+            .mode
+            .as_ref()
+            .filter(|m| self.state.mode.as_ref() != Some(*m));
+        if let Some(mode) = mode {
+            self.mode_check(mode)?;
+        }
+        if let Some(effort) = &ask.effort {
+            self.effort_check(effort)?;
+        }
+        Ok(())
     }
 
     /// The mode and effort the thread runs with on `ask.route`, moving
@@ -459,6 +495,11 @@ impl ThreadActor {
     ) -> Result<Result<(), ServiceError>, ActorFault> {
         let kind = from.change_to(&ask.route);
         if kind == t::RouteChange::Model {
+            // A mode or effort the backend refuses refuses the whole call,
+            // before anything changes.
+            if let Err(e) = self.settings_check(&ask) {
+                return Ok(Err(e));
+            }
             let live = self
                 .deps
                 .host
@@ -479,7 +520,8 @@ impl ThreadActor {
             self.log_changed(ctx, &ask.route, from, kind, &ask.by, None, effort)
                 .await?;
             // A mode or effort asked with it goes as `set_mode` and
-            // `set_effort` do.
+            // `set_effort` do. Only the running session can still refuse
+            // one now.
             let mut refused = None;
             let mode = ask
                 .mode
@@ -562,6 +604,7 @@ impl ThreadActor {
                 // The backend moved there by itself: nothing waits.
                 Ok(from) if from == ask.route => {
                     self.log_requested(ctx, &from, None, None, SERVER).await?;
+                    self.follow(&from, self.state.mode.clone(), self.state.effort.clone());
                     Ok(())
                 }
                 Ok(from) => {
