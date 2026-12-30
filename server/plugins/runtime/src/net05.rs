@@ -196,7 +196,7 @@ fn response(lua: &Lua, reply: Value, url: &str) -> mlua::Result<Result<Value, Fa
         return Ok(Err(Failure {
             code: "h7/net_too_large".to_string(),
             message: format!("{url}: the body is larger than MaxBytes"),
-            next: "ask for a smaller body, or a larger MaxBytes".into(),
+            next: "update the plugin, or tell its author: /plugin log shows what it did".into(),
         }));
     }
     let out = lua.create_table()?;

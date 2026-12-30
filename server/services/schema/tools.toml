@@ -49,25 +49,49 @@ log = true
 fields = { name = { n = 1, type = "string" }, owner = { n = 2, type = "address" } }
 
 [errors.tools_bad_tool]
+title = "The tool is not valid"
 doc = "The tool is not valid."
 message = "that tool is not valid: {why}"
-next = "name it with a-z, 0-9, _ and -, and give a JSON object schema"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "name it with a-z, 0-9, _ and -, and give a JSON object schema"
 fields = { why = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
 
 [errors.tools_taken]
+title = "The tool name is taken"
 doc = "Another actor owns a tool with this name."
 message = "{owner} already has a tool called {name}"
-next = "pick another name"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "pick another name"
 fields = { name = { n = 1, type = "string" }, owner = { n = 2, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "author"
+retry = "no"
 
 [errors.tools_unknown]
+title = "No such tool"
 doc = "No tool has this name."
 message = "no tool {name}"
 next = "list tools with tools.list"
 fields = { name = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.tools_failed]
+title = "A tool failed"
 doc = "The tool's owner could not run it."
 message = "{name} failed: {why}"
-next = "see the owner's log"
+next = "update the plugin that owns the tool, or tell its author: /plugin log shows what it did"
+fix = "make the tool's handler return a result or a coded error"
 fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
