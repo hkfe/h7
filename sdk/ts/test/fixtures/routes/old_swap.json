@@ -1,0 +1,14 @@
+[
+  { "log": { "kind": "thread.created", "event": { "title": "old", "backend": "claude", "model": "opus", "cwd": "/w" } } },
+  { "log": { "kind": "thread.user_message", "event": { "text": "one", "images": 0 } } },
+  { "log": { "kind": "thread.turn_started", "event": {} } },
+  { "log": { "kind": "thread.text", "event": { "text": "from claude" } } },
+  { "log": { "kind": "thread.turn_ended", "event": { "status": "TURN_STATUS_COMPLETED" } } },
+  { "log": { "kind": "thread.backend_swapped", "event": { "backend": "codex", "from": "claude", "model": "gpt-5" } } },
+  { "log": { "kind": "thread.user_message", "event": { "text": "two", "images": 0 } } },
+  { "log": { "kind": "thread.turn_started", "event": {} } },
+  { "log": { "kind": "thread.tool_call", "event": { "id": "t1", "name": "shell", "inputJson": "{}" } } },
+  { "log": { "kind": "thread.model_changed", "event": { "model": "gpt-5.1" } } },
+  { "log": { "kind": "thread.text", "event": { "text": "from codex" } } },
+  { "log": { "kind": "thread.turn_ended", "event": { "status": "TURN_STATUS_COMPLETED" } } }
+]

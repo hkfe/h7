@@ -9,7 +9,7 @@ import { create, fromBinary } from "@bufbuild/protobuf"
 
 import { Address } from "../address.js"
 import { NODES } from "../gen/catalog.js"
-import { type Action, ActionMode, ActionSchema, type Command } from "../gen/pb/h7/svc/catalog_pb.js"
+import { AccountSchema, type Action, ActionMode, ActionSchema, type Command } from "../gen/pb/h7/svc/catalog_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import { Signal } from "../signal.js"
 import { OptionKind } from "../gen/pb/h7/svc/catalog_pb.js"
@@ -33,6 +33,14 @@ export interface ProviderEntry {
   /** The server's reason, when the provider is disabled. */
   readonly reason?: string
   readonly order: number
+  /** The accounts the person configured; empty means only the default login. */
+  readonly accounts: readonly AccountEntry[]
+}
+
+/** One login of a provider: its id names it in a route, its label is what people see. */
+export interface AccountEntry {
+  readonly id: string
+  readonly label: string
 }
 
 export interface ModelEntry {
@@ -343,6 +351,7 @@ export class Catalog {
       enabled: bool(n.props.get("enabled")),
       ...(typeof reason === "string" ? { reason } : {}),
       order: num(n.props.get("order")),
+      accounts: list(n.props.get("accounts")).flatMap((a) => decodeAccount(a) ?? []),
     }
   }
 
@@ -368,6 +377,20 @@ export class Catalog {
       ...(p.reason === undefined ? {} : { reason: p.reason }),
     }
   }
+}
+
+/** One Account list item: encoded bytes, or a dict with the schema's field names. */
+function decodeAccount(item: Prop): AccountEntry | undefined {
+  if (item instanceof Uint8Array) {
+    try {
+      const a = fromBinary(AccountSchema, item)
+      return a.id === "" ? undefined : { id: a.id, label: a.label }
+    } catch {
+      return undefined
+    }
+  }
+  const id = field(item, "id")
+  return typeof id === "string" && id !== "" ? { id, label: str(field(item, "label")) } : undefined
 }
 
 /** Decode one Action list item: encoded bytes, or a dict with the schema's field names. */

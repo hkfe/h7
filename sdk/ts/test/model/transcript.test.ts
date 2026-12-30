@@ -14,6 +14,9 @@ const plain = (r: TranscriptRow) => {
   return rest
 }
 
+// Entries from before routes take the route thread.created names.
+const claude = { backend: "claude" }
+
 test("log entries become rows; tool results join their calls; quiet kinds give none", async () => {
   const { gw, c } = await setup()
   const t = new TranscriptReducer(T1)
@@ -21,10 +24,10 @@ test("log entries become rows; tool results join their calls; quiet kinds give n
   await replay(gw, fixture("transcript"))
   expect(t.rows().map(plain)).toEqual([
     { kind: "message", role: "user", text: "list the files", images: 0, seq: 2n },
-    { kind: "thought", text: "look first", seq: 4n },
-    { kind: "tool", id: "t1", name: "TodoWrite", input: { todos: [{ content: "read", status: "in_progress", activeForm: "Reading" }, { content: "write", status: "pending" }] }, error: false, done: false, seq: 5n },
-    { kind: "tool", id: "t2", name: "Bash", input: { command: "ls" }, view: { kind: "run", verb: "Run", target: "ls", summary: "ls" }, output: "a.txt", error: false, done: true, seq: 6n },
-    { kind: "message", role: "agent", text: "One file: a.txt", images: 0, seq: 8n },
+    { kind: "thought", text: "look first", seq: 4n, origin: claude },
+    { kind: "tool", id: "t1", name: "TodoWrite", input: { todos: [{ content: "read", status: "in_progress", activeForm: "Reading" }, { content: "write", status: "pending" }] }, error: false, done: false, seq: 5n, origin: claude },
+    { kind: "tool", id: "t2", name: "Bash", input: { command: "ls" }, view: { kind: "run", verb: "Run", target: "ls", summary: "ls" }, output: "a.txt", error: false, done: true, seq: 6n, origin: claude },
+    { kind: "message", role: "agent", text: "One file: a.txt", images: 0, seq: 8n, origin: claude },
     { kind: "notice", level: "warn", code: "h7/x", text: "careful", next: "look", seq: 9n },
     // A known kind with no row of its own: the schema's summary line.
     { kind: "fallback", logKind: "thread.model_changed", summary: "The model changed: sonnet", seq: 10n },
