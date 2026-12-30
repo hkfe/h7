@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use h7_errors::{H7Error, codes};
+use h7_errors::H7Error;
 use h7_server::error::ServerError;
 
 fn main() -> ExitCode {
@@ -26,10 +26,5 @@ fn fail(e: ServerError) -> ExitCode {
     h7_trace::report(&e);
     // A red cross and "Error" first on a terminal; plain text otherwise.
     eprintln!("{}", h7_server::term::Term::stderr().error(&e.render()));
-    // `explain` of a code nobody knows exits 2, as an input error does
-    // (error codes spec 12); every other failure still exits 1.
-    if e.code() == codes::PROBLEMS_UNKNOWN_CODE {
-        return ExitCode::from(2);
-    }
-    ExitCode::FAILURE
+    ExitCode::from(h7_server::exit_status(&e))
 }

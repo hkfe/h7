@@ -510,7 +510,7 @@ fn badges(info: &CodeInfo) -> String {
 }
 
 /// Adds `  label:  text` to `out`, the text wrapped under itself. Blank
-/// text adds nothing.
+/// text adds nothing, and no line ends in whitespace.
 fn part(out: &mut String, label: &str, text: &str) {
     if text.trim().is_empty() {
         return;
@@ -520,10 +520,10 @@ fn part(out: &mut String, label: &str, text: &str) {
     for line in wrap(text, WIDTH - LABEL) {
         out.push('\n');
         if first {
-            out.push_str(&format!("{head:LABEL$}{line}"));
+            out.push_str(format!("{head:LABEL$}{line}").trim_end());
             first = false;
         } else {
-            out.push_str(&format!("{:LABEL$}{line}", ""));
+            out.push_str(format!("{:LABEL$}{line}", "").trim_end());
         }
     }
 }
@@ -570,6 +570,16 @@ mod tests {
     fn wrap_breaks_between_words() {
         assert_eq!(wrap("aa bb cc", 5), vec!["aa bb", "cc"]);
         assert_eq!(wrap("one\ntwo", 80), vec!["one", "two"]);
+    }
+
+    #[test]
+    fn a_blank_line_in_a_text_has_no_trailing_spaces() {
+        assert_eq!(wrap("a\n\nb", 80), vec!["a", "", "b"]);
+        let mut out = String::new();
+        part(&mut out, "help", "a\n\nb");
+        assert_eq!(out.lines().count(), 4, "{out:?}");
+        assert!(out.lines().all(|l| l == l.trim_end()), "{out:?}");
+        assert!(out.lines().nth(2) == Some(""), "{out:?}");
     }
 
     #[test]

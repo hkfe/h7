@@ -116,6 +116,17 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
     }
 }
 
+/// The exit status for a failed command. `explain` of a code nobody knows
+/// exits 2, as an input error does (error codes spec 12); every other
+/// failure still exits 1.
+pub fn exit_status(e: &h7_errors::H7Error) -> u8 {
+    if e.code() == h7_errors::codes::PROBLEMS_UNKNOWN_CODE {
+        2
+    } else {
+        1
+    }
+}
+
 /// Tells the user where a 0.5 home's files went (`boot` logs it instead).
 fn said_backup(backup: Option<std::path::PathBuf>) {
     if let Some(at) = backup {
