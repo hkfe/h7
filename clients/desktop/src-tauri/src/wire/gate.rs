@@ -95,7 +95,9 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         (["svc", "backends"], Target::Method(m)) => m == "list",
         // The chats Claude Code stored itself: to list and to read.
         (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
-        (["svc", "catalog"], Target::Method(m)) => m == "select",
+        (["svc", "catalog"], Target::Method(m)) => matches!(m, "select" | "set"),
+        // Stored only, never read back.
+        (["svc", "secrets"], Target::Method(m)) => m == "set_plugin",
         // The user has read a notice.
         (["svc", "notices"], Target::Method(m)) => m == "clear",
         // Of a whole chat only, never of a subagent. A name or a pin is
@@ -178,6 +180,22 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
         lasting::thread_named(title, folder)
     };
     let verdict = match (at.as_slice(), target) {
+        // id = 1, value = 2.
+        (["svc", "catalog"], Target::Method("set")) => {
+            match (read("setting", 1), read("setting", 2)) {
+                (Ok(id), Ok(value)) => Ok(confirm(seen.asks.settings().set(id, value))),
+                (Err(bad), _) | (_, Err(bad)) => Err(bad),
+            }
+        }
+        // plugin = 1, key = 2, value = 3, which nothing here repeats.
+        (["svc", "secrets"], _) => {
+            match (read("secret", 1), read("secret", 2), read("secret", 3)) {
+                (Ok(plugin), Ok(key), Ok(value)) => Ok(Verdict::Confirm(
+                    (seen.asks.settings()).secret(plugin, key, value.is_empty()),
+                )),
+                (Err(bad), ..) | (_, Err(bad), _) | (.., Err(bad)) => Err(bad),
+            }
+        }
         (["svc", "catalog"], _) => return select(env.payload, &seen.asks),
         (["svc", "commands"], Target::Method("run")) => read("command", 1).map(command),
         (["svc", "commands"], Target::Method("stop")) => Ok(stop(env.payload, &seen.asks)),
@@ -412,7 +430,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::wire::asks::tests::{choices, entry, hear, log, tree, tree_text};
+    use crate::wire::asks::tests::{choices, entry, hear, log, tree, tree_text, tree_value};
     use crate::wire::pb::{Out, encode, envelope};
 
     const NODE: &str = "h7://ann/box";
@@ -631,6 +649,77 @@ mod tests {
             Verdict::Refuse(_)
         ));
         assert!(matches!(method("thread/7", "stop"), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn a_setting_is_asked_about_unless_the_server_lists_it_as_a_harmless_one() {
+        use crate::wire::settings::tests::{listed, option};
+        let set = |seen: &Seen, id: &str, value: &str| {
+            let args = strings(&[(1, id), (2, value)]);
+            call_seen(
+                kind::CALL,
+                &format!("{NODE}/svc/catalog"),
+                1,
+                "set",
+                &args,
+                seen,
+            )
+        };
+        let mut seen = Seen::default();
+        assert!(matches!(
+            set(&seen, "motion.reduced", "true"),
+            Verdict::Confirm(_)
+        ));
+        let of = |source: &str| {
+            let named = ["motion.reduced", "Reduced motion", "", "false", source];
+            let list = listed(&[option(named, 2, &[], [false; 2])]);
+            tree_value(&format!("{NODE}/catalog/main"), "Catalog", 2, &list)
+        };
+        hear(&mut seen.asks, &of("builtin"), Instant::now());
+        assert!(matches!(
+            set(&seen, "motion.reduced", "true"),
+            Verdict::Pass
+        ));
+        assert!(matches!(set(&seen, "other", "true"), Verdict::Confirm(_)));
+        assert!(matches!(
+            set(&seen, "other", "bypassPermissions"),
+            Verdict::Refuse(_)
+        ));
+        // The list as it is now counts.
+        hear(&mut seen.asks, &of("plugin:x"), Instant::now());
+        assert!(matches!(
+            set(&seen, "motion.reduced", "true"),
+            Verdict::Confirm(_)
+        ));
+        for name in ["set_plugin_options", "set_plugin_commands", "sets"] {
+            assert!(
+                matches!(method("svc/catalog", name), Verdict::Refuse(_)),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            method("svc/config", "save_plugin_settings"),
+            Verdict::Refuse(_)
+        ));
+    }
+
+    #[test]
+    fn a_secret_is_stored_after_a_yes_that_does_not_show_it_and_never_read() {
+        let args = strings(&[(1, "chat"), (2, "token"), (3, "s3cret")]);
+        let to = format!("{NODE}/svc/secrets");
+        match call(kind::CALL, &to, 1, "set_plugin", &args) {
+            Verdict::Confirm(asked) => {
+                assert!(asked.text.contains("token"));
+                assert!(!format!("{asked:?}").contains("s3cret"));
+            }
+            other => panic!("{other:?}"),
+        }
+        for name in ["names", "names_in", "redact", "set", "remove", "get"] {
+            assert!(
+                matches!(method("svc/secrets", name), Verdict::Refuse(_)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

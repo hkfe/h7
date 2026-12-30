@@ -87,6 +87,10 @@ export interface ServerLink {
   stopServer?(ifIdle: boolean): Promise<void>
   /** H7 0.6: the version `h7 update` waits to switch to; undefined when none waits. */
   onUpdate?(handler: (version: string | undefined) => void): void
+  /** H7 0.6: a setting's value (`catalog.set`); "" clears it, so its default holds. The core asks the user before most. */
+  set?(id: string, value: string): Promise<void>
+  /** H7 0.6: stores a plugin's secret (`secrets.set_plugin`), write-only; "" removes it. */
+  setSecret?(plugin: string, key: string, value: string): Promise<void>
   /** H7 0.6: what a thread used, its context chips, and the limits. */
   readonly facts?: LinkFacts
   /** H7 0.6: takes a context chip off a thread's next message. */

@@ -1,7 +1,7 @@
 /* What lies over the thread, and what a full day needs.
 
    tell        .tell > [data-level]
-   panel       .panel .panel-head .panel-foot .shortcuts (tasks and keys)
+   panel       .panel .panel-head .panel-foot .shortcuts (tasks, keys and settings), .settings .setting .setting-typed .setting-reset
                .tasks .task-todo[data-status] .task-sign .task-others .task-agent[data-mark] .task-name .task-end[data-state]
    model       .model (a button) .float
    copy        .copy-box > .copy-at > .copy (a button), .context-menu
@@ -598,4 +598,70 @@
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
+}
+
+/* The settings: rows as a plugin's form has them (./plugins.css) */
+
+.settings {
+  --label: 24ch;
+}
+
+.settings h3 {
+  margin: 16px 0 4px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.settings section:first-child h3 {
+  margin-top: 0;
+}
+
+.setting {
+  align-items: start;
+  padding: 6px 2px;
+}
+
+.setting > label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.setting > p {
+  font-size: var(--text-xs);
+}
+
+.setting-typed {
+  display: flex;
+  gap: 8px;
+  align-items: start;
+  min-width: 0;
+}
+
+.setting-typed > :is(input, textarea) {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-t0);
+  font: inherit;
+}
+
+.setting-typed > textarea {
+  resize: vertical;
+}
+
+.setting :disabled {
+  opacity: 0.6;
+}
+
+.setting-reset {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-t1);
+  font: inherit;
+  text-decoration: underline;
+  cursor: default;
 }

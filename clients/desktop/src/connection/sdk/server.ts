@@ -210,8 +210,17 @@ export class SdkServer implements ServerLink {
   }
 
   /** catalog.set: a setting's value. */
-  set(id: string, value: string): Promise<void> {
-    return this.ports.set(id, value)
+  async set(id: string, value: string): Promise<void> {
+    await this.ports.set(id, value).catch((e) => {
+      throw toServerError(e)
+    })
+  }
+
+  /** secrets.set_plugin: a plugin's secret, write-only. */
+  async setSecret(plugin: string, key: string, value: string): Promise<void> {
+    await this.ports.setSecret(plugin, key, value).catch((e) => {
+      throw toServerError(e)
+    })
   }
 
   removeContext(thread: string, id: string): Promise<void> {
