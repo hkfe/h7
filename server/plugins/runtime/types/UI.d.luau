@@ -314,6 +314,18 @@ export type PanelSpec = {
 	Title: string,
 	--- Shown top to bottom.
 	Elements: { PanelElement },
+	--- The window that draws it: a Caller, or "all" for every window.
+	--- Default: the caller of the handler that sets it, or every window
+	--- outside a handler.
+	--- @since 2.0
+	To: (Caller | "all")?,
+	--- Runs when the person closes it, or when the session of the only
+	--- window that draws it ends (the panel then goes).
+	--- @since 2.0
+	OnClose: (() -> ())?,
+	--- When it shows, as a screen mount's Show. Default "listed".
+	--- @since 2.0
+	Show: Show?,
 }
 
 --- @since 2.0
@@ -390,8 +402,9 @@ declare extern type UI with
 	--- Shows panel `id` (one address segment, at most 122 characters)
 	--- with this title and these elements, replacing the last one set for
 	--- `id`. Set the whole panel again on every change: only a panel that
-	--- differs from the last one goes out. Clients show it as a listed
-	--- screen mount "panel.<id>". A plugin has at most 32 panels.
+	--- differs from the last one goes out. Clients show it as a screen
+	--- mount "panel.<id>", so UI:Open("panel.<id>") opens it. A plugin
+	--- has at most 32 panels.
 	--- @since 2.0
 	function SetPanel(self, id: string, panel: PanelSpec)
 	--- Takes panel `id` down. An id with no panel does nothing.
