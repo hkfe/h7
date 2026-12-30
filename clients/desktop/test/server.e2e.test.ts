@@ -269,7 +269,7 @@ async function show(app: App, id: string) {
 }
 
 const items = (app: App): Item[] => app.session.page?.transcript.items ?? []
-const said = (app: App, kind: "user" | "assistant") => items(app).flatMap((i) => (i.kind === kind ? [i.text] : []))
+const said = (app: App, kind: "user" | "assistant" | "notice") => items(app).flatMap((i) => (i.kind === kind ? [i.text] : []))
 const busy = (app: App) => app.session.info?.busy === true
 
 /** A transcript without what only a window that watched it live knows: the times, and output while it ran. */
@@ -817,6 +817,24 @@ staged("H7's commands run in the thread, those of the terminal stay in the box, 
   await until(() => said(app, "user").includes("a new start"), "the first message of the new thread")
   expect(app.session.info).toMatchObject({ cwd })
   expect(app.session.info!.session_id).not.toBe(session_id)
+})
+
+staged("a plugin's command runs in its plugin, and what H7's own say shows; neither goes to Claude", async (stage) => {
+  stage.answers(2)
+  const app = await home(stage)
+  await enter(app, "first")
+  await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
+  await enter(app, "/version")
+  await until(() => said(app, "notice").some((text) => text.includes("This window: desktop")), "H7's version")
+  // The bundled plugins start with the server; its catalog says when one is there.
+  const { session_id, cwd } = app.session.info!
+  const listed = () => (void app.commands.load({ session_id, cwd }), app.commands.of({ session_id, cwd })?.some((c) => c.name === "usage" && c.source === "plugin") === true)
+  await until(listed, "/usage in the list")
+  await enter(app, "/usage")
+  await until(() => app.sends.all.length === 0, "the command run")
+  expect(app.composer.said).toBeUndefined()
+  expect(app.composer.draft.text).toBe("")
+  expect(stage.got()).toEqual(["first"])
 })
 
 staged("the smoke run writes one message in the folder made for it, and none without", async (stage) => {
