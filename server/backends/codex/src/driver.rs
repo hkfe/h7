@@ -138,13 +138,20 @@ impl CodexDriver {
         {
             overrides.insert("model".into(), json!(model));
         }
+        let mut parser = CodexParser::new(None, start.context_tokens);
+        if let Some(seed) = &manifest.seed {
+            parser.set_windows(seed.windows.clone());
+        }
+        if let Some(model) = start.model.as_deref().filter(|m| *m != "default") {
+            parser.set_model(model);
+        }
         Ok(CodexDriver {
             start: start.clone(),
             program,
             hint: (manifest.install.as_ref())
                 .map(|i| i.hint.clone())
                 .filter(|h| !h.is_empty()),
-            lines: Lines::new(CodexParser::new(None, start.context_tokens)),
+            lines: Lines::new(parser),
             phase: Phase::Starting,
             mode,
             thread_id: None,
@@ -549,6 +556,7 @@ impl CliDriver for CodexDriver {
                     model
                 };
                 self.overrides.insert("model".into(), json!(model));
+                self.lines.handler_mut().set_model(&model);
                 Ok(Reaction::events(vec![BackendEvent::main(
                     EventBody::ModelChanged { model },
                 )]))

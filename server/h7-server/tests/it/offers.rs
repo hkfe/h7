@@ -168,12 +168,13 @@ async fn offers_become_the_catalogs_provider_entries() {
     assert!(!acp.enabled && acp.models.is_empty());
     assert_eq!(acp.reason.as_deref(), Some("no agent is set up"));
     // A provider that is down still says what it is.
-    assert_eq!((acp.takes_over, acp.default), (Some(false), Some(false)));
+    assert_eq!((acp.takes_over, acp.default), (Some(true), Some(false)));
 }
 
 /// The facts clients used to hard-code come from each real backend's
-/// manifest (contract spec 6.2): Claude and Codex take a thread over in
-/// place, Claude is the default, and each mode carries its risk.
+/// manifest (contract spec 6.2): every backend with a `[seed]` table takes
+/// a thread over in place (routes spec 12, T3), Claude is the default, and
+/// each mode carries its risk.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_backend_gives_takes_over_default_and_mode_risks() {
     let env = TestEnv::new();
@@ -207,9 +208,9 @@ async fn each_backend_gives_takes_over_default_and_mode_risks() {
         [
             ("claude", Some(true), Some(true)),
             ("codex", Some(true), Some(false)),
-            ("acp", Some(false), Some(false)),
-            ("gemini", Some(false), Some(false)),
-            ("opencode", Some(false), Some(false)),
+            ("acp", Some(true), Some(false)),
+            ("gemini", Some(true), Some(false)),
+            ("opencode", Some(true), Some(false)),
         ]
     );
     let risks = |id: &str| -> Vec<(String, Option<c::Risk>)> {

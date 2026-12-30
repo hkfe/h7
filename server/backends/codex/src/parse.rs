@@ -1,7 +1,7 @@
 //! One Codex thread's stdout lines as events, with its collaboration
 //! agents mirrored as children (their own threads).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use h7_backend_contract::rpc::{self, RpcId, RpcMessage, RpcResponse};
 use h7_backend_contract::{
@@ -42,6 +42,9 @@ pub struct CodexParser {
     responses: Vec<RpcResponse>,
     /// The model listing the parser drives itself.
     models: Listing,
+    /// The model this thread runs, when known: its usage reports give
+    /// that model's window.
+    model: Option<String>,
 }
 
 impl CodexParser {
@@ -64,6 +67,19 @@ impl CodexParser {
 
     pub fn mapper_mut(&mut self) -> &mut Mapper {
         &mut self.mapper
+    }
+
+    /// The windows `backend.toml` gives models `model/list` gives none
+    /// (`[seed.windows]`).
+    pub fn set_windows(&mut self, windows: BTreeMap<String, u64>) {
+        self.models.set_windows(windows);
+    }
+
+    /// The thread now runs `model`, so its usage reports give that
+    /// model's window. Before this, the model is the one Codex names when
+    /// it starts or resumes the thread.
+    pub fn set_model(&mut self, model: &str) {
+        self.model = Some(model.to_owned());
     }
 
     /// The `model/list` request line that starts a fresh listing, for
@@ -129,6 +145,11 @@ impl CodexParser {
                     return Vec::new();
                 }
                 let bodies = self.mapper.notification(&method, &params);
+                if method == "thread/tokenUsage/updated"
+                    && let (Some(model), Some(window)) = (&self.model, self.mapper.window())
+                {
+                    self.models.reported(model, window);
+                }
                 self.main_events(&method, &params, bodies)
             }
             RpcMessage::Response { id, result } if Listing::owns(&id) => {
@@ -142,6 +163,14 @@ impl CodexParser {
                     && let Some(thread) = value["thread"]["id"].as_str()
                 {
                     self.thread = Some(thread.to_owned());
+                }
+                // The model Codex starts or resumes the thread on, unless
+                // H7 already named one.
+                if self.model.is_none()
+                    && let Ok(value) = &result
+                    && let Some(model) = value["model"].as_str().filter(|m| !m.is_empty())
+                {
+                    self.model = Some(model.to_owned());
                 }
                 // Never dropped: Plan 6B matches it to the request it sent.
                 self.responses.push(RpcResponse { id, result });

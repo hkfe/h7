@@ -20,3 +20,9 @@ model_live = true
 [install]
 program = "opencode"
 hint = "Install OpenCode: npm install -g @opencode/cli"
+
+# How a thread's history reaches OpenCode when a thread moves here
+# (routes spec 7.3). Its models come from many providers, so it lists no
+# windows: an unknown window counts as 200,000 tokens.
+[seed]
+reserve_tokens = 12000

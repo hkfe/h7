@@ -111,9 +111,10 @@ pub async fn probe(factory: &dyn EngineFactory, cwd: &Path) -> Probed {
 
 /// `report` with the provider facts clients used to hard-code (contract
 /// spec 6.2): whether its agent takes over a thread in place, from the
-/// manifest, and whether a new thread starts on it.
+/// manifest (every backend with a `[seed]` table does, routes spec 12,
+/// T3), and whether a new thread starts on it.
 fn with_facts(mut report: c::ProviderSetEvent, manifest: &BackendManifest) -> c::ProviderSetEvent {
-    report.takes_over = Some(manifest.capabilities.takes_over);
+    report.takes_over = Some(manifest.takes_over());
     // New threads start on the backend that is always on, not on the
     // helpers' backend, which may change on its own.
     report.default = Some(manifest.backend.id == ALWAYS_ON);
