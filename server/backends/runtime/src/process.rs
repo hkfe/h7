@@ -72,6 +72,14 @@ impl CliEngine {
     ) -> Result<(CliEngine, mpsc::Receiver<SessionEvent>), SpawnError> {
         let spec = driver.launch()?;
         let spawned = launch::spawn(&spec, vault)?;
+        // Built now: the vault is only lent for the spawn. One that cannot
+        // be built is no fallback.
+        let fallback = driver.fallback().and_then(|spec| {
+            Some(Fallback {
+                command: launch::command(&spec, vault).ok()?,
+                program: spec.program.display().to_string(),
+            })
+        });
         let pid = spawned.pid;
         let (events_tx, events_rx) = mpsc::channel(options.channel.max(1));
         let (ctl_tx, ctl_rx) = mpsc::channel(64);
@@ -91,6 +99,7 @@ impl CliEngine {
             lines: None,
             pid,
             out_split: LineSplit::default(),
+            fallback,
         };
         tokio::spawn(async move {
             let end = run.run(spawned, ctl_rx).await;
@@ -271,6 +280,20 @@ fn wait_text(wait: Duration) -> String {
     }
 }
 
+/// The driver's fallback launch, ready to start.
+struct Fallback {
+    command: tokio::process::Command,
+    program: String,
+}
+
+/// How one process ended.
+struct Ended {
+    status: Option<ExitStatus>,
+    /// It was asked to stop, or its engine was dropped.
+    expected: bool,
+    stderr_tail: String,
+}
+
 struct Run {
     driver: Box<dyn CliDriver>,
     rpc: RpcOutbox,
@@ -283,6 +306,8 @@ struct Run {
     pid: Option<u32>,
     /// Stdout's lines for the debug tap.
     out_split: LineSplit,
+    /// Started at most once, in place of the process that runs.
+    fallback: Option<Fallback>,
 }
 
 impl Run {
@@ -336,7 +361,47 @@ impl Run {
         }
     }
 
+    /// Whether the driver wants its fallback launch, and has one.
+    fn relaunch_due(&self) -> bool {
+        self.fallback.is_some() && self.driver.relaunch_due()
+    }
+
     async fn run(mut self, spawned: launch::Spawned, mut ctl: mpsc::Receiver<Ctl>) -> RunEnd {
+        let mut ended = self.run_process(spawned, &mut ctl).await;
+        // A launch the driver gave up on (a chat to resume that is gone)
+        // is replaced once by its fallback, which takes the inputs from here.
+        if !ended.expected
+            && self.relaunch_due()
+            && let Some(Fallback { command, program }) = self.fallback.take()
+        {
+            match launch::spawn_command(command, &program) {
+                Ok(next) => {
+                    self.pid = next.pid;
+                    self.program = program;
+                    // Its chat is gone: a later resume must not ask for it.
+                    self.observed.session_id = None;
+                    self.driver.relaunched();
+                    ended = self.run_process(next, &mut ctl).await;
+                }
+                Err(e) => {
+                    let text = format!("{program} could not start again: {e}");
+                    self.emit(BackendEvent::main(EventBody::error(
+                        codes::SPAWN_FAILED,
+                        text,
+                    )))
+                    .await;
+                }
+            }
+        }
+        self.end(ended, ctl).await
+    }
+
+    /// Runs one process to its end.
+    async fn run_process(
+        &mut self,
+        spawned: launch::Spawned,
+        ctl: &mut mpsc::Receiver<Ctl>,
+    ) -> Ended {
         let launch::Spawned {
             mut child,
             tree,
@@ -374,6 +439,7 @@ impl Run {
         let mut ctl_open = true;
         let mut stdout_open = true;
         let mut dropped = false;
+        let mut replacing = false;
         let status: Option<ExitStatus> = loop {
             tokio::select! {
                 read = stdout.read(&mut buf), if stdout_open => match read {
@@ -382,6 +448,12 @@ impl Run {
                         self.out_split.feed(self.pid, &self.program, IoStream::Out, &buf[..n]);
                         let events = self.driver.feed(&buf[..n]);
                         self.after_feed(events).await;
+                        // A CLI that goes on after giving up its chat is
+                        // ended for the fallback.
+                        if !replacing && self.relaunch_due() {
+                            replacing = true;
+                            tree.kill();
+                        }
                     }
                 },
                 msg = ctl.recv(), if ctl_open => match msg {
@@ -468,6 +540,20 @@ impl Run {
         for event in self.driver.exited(&tail) {
             self.emit(event).await;
         }
+        Ended {
+            status,
+            expected,
+            stderr_tail: tail,
+        }
+    }
+
+    /// Tells how the session ended and hands over what it leaves.
+    async fn end(mut self, ended: Ended, mut ctl: mpsc::Receiver<Ctl>) -> RunEnd {
+        let Ended {
+            status,
+            expected,
+            stderr_tail: tail,
+        } = ended;
         if !expected {
             let last = tail
                 .lines()

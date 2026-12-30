@@ -260,6 +260,22 @@ pub trait CliDriver: Send + 'static {
     fn on_response(&mut self, sent: Sent, response: RpcResponse, rpc: &mut RpcOutbox) -> Reaction;
     /// An input from the thread.
     fn input(&mut self, input: Input, rpc: &mut RpcOutbox) -> Result<Reaction, DriverError>;
+    /// A launch to run once in place of this one, when
+    /// [`relaunch_due`](CliDriver::relaunch_due) says so: a new session
+    /// for a chat to resume that is gone. Asked once, at spawn. Most
+    /// drivers have none.
+    fn fallback(&self) -> Option<LaunchSpec> {
+        None
+    }
+    /// Whether the process is to be replaced by the fallback launch. Asked
+    /// after each output and when the process ends; a running process is
+    /// ended first.
+    fn relaunch_due(&self) -> bool {
+        false
+    }
+    /// The fallback launch started: the driver starts over for it, and
+    /// `hello` comes next.
+    fn relaunched(&mut self) {}
 }
 
 /// A CLI backend: a driver per session. Its manifest is `Backend::manifest`
