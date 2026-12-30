@@ -385,7 +385,7 @@ fields = { carries = { n = 1, type = "string" } }
 
 [events.route_requested]
 doc = "A route was asked for while the thread was busy. A request for the applied route clears the pending one."
-summary = "A route waits for the turn to end, asked by {by}"
+summary = "A route was asked for, by {by}; it applies when the turn ends, or clears a waiting one"
 visibility = "replicated"
 log = true
 fields = { route = { n = 1, type = "Route" }, by = { n = 2, type = "string", doc = "person, plugin:<name> or server." }, mode = { n = 3, type = "string?" }, effort = { n = 4, type = "string?" } }

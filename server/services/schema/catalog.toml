@@ -122,7 +122,8 @@ errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disab
 doc = """
 The thread names the route it now runs or waits for, with its mode and
 effort, so Selection follows a change that did not come through select.
-Server-only: only a thread calls it, and no grant names catalog:follow."""
+Server-only: only a thread calls it, and no client or plugin grant names
+catalog:follow."""
 args = { thread = { n = 1, type = "address" }, route = { n = 2, type = "thread.Route" }, mode = { n = 3, type = "string?" }, effort = { n = 4, type = "string?" } }
 requires = { tool = "catalog:follow", isolation = "I0" }
 
