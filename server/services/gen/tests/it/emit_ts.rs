@@ -64,9 +64,9 @@ fn clients_cover_calls_events_remotes_and_nodes() {
     assert!(index.contains("export * as sample from \"./sample.js\";\n"));
     assert!(!index.contains("other"));
     let errors = file(&files, "ts/errors.ts");
-    assert!(errors.contains("  \"h7/sample_missing\": { message: \"no item {id}\", next: \"list items with Sample:Watch\" },\n"));
+    assert!(errors.contains("  \"h7/sample_missing\": { area: \"sample\", title: \"The item is not there\", message: \"no item {id}\", next: \"list items with Sample:Watch\", "));
     assert!(errors.contains("  \"h7/busy\": {"));
-    assert!(errors.contains("export type ErrorCode = keyof typeof ERRORS;\n"));
+    assert!(errors.contains("export type ErrorCode = keyof typeof CODES;\n"));
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn service_keys_never_clobber_sdk_files_or_index_names() {
     paths.dedup();
     assert_eq!(paths.len(), n, "duplicate output paths: {paths:?}");
     assert!(file(&files, "ts/transport.ts").contains("export interface Transport {"));
-    assert!(file(&files, "ts/errors.ts").contains("export const ERRORS = {"));
+    assert!(file(&files, "ts/errors.ts").contains("export const CODES = {"));
     assert!(
         file(&files, "ts/transport.svc.ts").contains("export const SERVICE = \"transport\";\n")
     );

@@ -7,7 +7,12 @@ use std::fmt::Write as _;
 
 use heck::{ToLowerCamelCase, ToUpperCamelCase};
 
+use h7_errors_model::{Class, Fixer, Link, Retry, Severity, Show, Word};
+
+use crate::emit::json_errors::{JSON, Row, codes, renamed, retired};
+use crate::emit::rust_errors::{classified, const_name, is_code};
 use crate::emit::{HEADER_LINE, OutFile, first_line};
+use crate::errlock::release;
 use crate::ir::{Ir, Node, Requires, Service};
 use crate::model::{Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
 
@@ -183,31 +188,137 @@ fn comment(text: &str) -> String {
         .replace("*/", "* /")
 }
 
-fn errors(ir: &Ir) -> String {
-    // The core area's codes, which any call can end in, then the declared ones.
-    let mut rows: Vec<(String, String, String)> = ir
-        .core_errors()
-        .map(|e| (e.code.clone(), e.shown().to_string(), e.next.clone()))
-        .collect();
-    rows.extend(
-        ir.errors
+/// A TS type's name, its doc comment, and its values.
+type TsType = (&'static str, &'static str, fn() -> Vec<&'static str>);
+
+/// The values of each classification key, for the TS types.
+const TS_TYPES: &[TsType] = &[
+    (
+        "ErrorClass",
+        "What kind of failure a code is (error codes spec 6.2).",
+        words::<Class>,
+    ),
+    (
+        "Severity",
+        "How bad a problem is (error codes spec 6.3).",
+        words::<Severity>,
+    ),
+    (
+        "Fixer",
+        "Who can fix a problem (error codes spec 6.4).",
+        words::<Fixer>,
+    ),
+    (
+        "Retry",
+        "Whether the same request may succeed later (error codes spec 6.5).",
+        words::<Retry>,
+    ),
+    (
+        "Show",
+        "What of a problem may reach a window (error codes spec 6.6).",
+        words::<Show>,
+    ),
+    (
+        "Link",
+        "How the SDK's link and attach loops treat a code (error codes spec 6.5).",
+        words::<Link>,
+    ),
+];
+
+fn words<W: Word>() -> Vec<&'static str> {
+    W::all().iter().map(|w| w.word()).collect()
+}
+
+const CODE_SPEC: &str = "/** A code's entry in CODES: the keys of error codes spec 6.1. */
+export interface CodeSpec {
+  readonly area: string;
+  readonly title: string;
+  readonly message: string;
+  readonly next: string;
+  readonly fix: string;
+  readonly doc: string;
+  readonly class: ErrorClass;
+  readonly severity: Severity;
+  readonly fixer: Fixer;
+  readonly retry: Retry;
+  readonly show: Show;
+  readonly caller_fault: boolean;
+  readonly link: Link | null;
+  readonly once: readonly string[];
+  readonly fields: readonly string[];
+  readonly since: string;
+  readonly deprecated: string | null;
+  readonly replaces: readonly string[];
+}
+";
+
+/// `export const NAME = { ... } as const satisfies TYPE;`, one key a line
+/// and each record on one line.
+fn ts_table(o: &mut String, doc: &str, name: &str, rows: &[Row<'_>], ty: &str) {
+    let _ = writeln!(o, "\n/** {doc} */\nexport const {name} = {{");
+    for (key, record) in rows {
+        let fields: Vec<String> = record
             .iter()
-            .map(|e| (e.code.clone(), e.message.clone(), e.next.clone())),
-    );
-    rows.sort();
-    let mut o = format!(
-        "// {HEADER_LINE}\n/** Every error code, built in and declared, with its message and next step (spec 10.2). */\nexport const ERRORS = {{\n"
-    );
-    for (code, message, next) in rows {
+            .map(|(k, v)| format!("{k}: {}", v.render(&JSON)))
+            .collect();
+        let _ = writeln!(o, "  {}: {{ {} }},", js(key), fields.join(", "));
+    }
+    let _ = writeln!(o, "}} as const satisfies {ty};");
+}
+
+fn errors(ir: &Ir) -> String {
+    let release = release();
+    let mut o = format!("// {HEADER_LINE}\n");
+    for (name, doc, values) in TS_TYPES {
+        let values: Vec<String> = values().iter().map(|v| js(v)).collect();
         let _ = writeln!(
             o,
-            "  {}: {{ message: {}, next: {} }},",
-            js(&code),
-            js(&message),
-            js(&next)
+            "/** {doc} */\nexport type {name} = {};\n",
+            values.join(" | ")
         );
     }
-    o.push_str("} as const;\n\nexport type ErrorCode = keyof typeof ERRORS;\n");
+    o.push_str(CODE_SPEC);
+    ts_table(
+        &mut o,
+        "Every live code, service codes included, sorted by code (error codes spec 7.3).",
+        "CODES",
+        &codes(ir, &release),
+        "Record<string, CodeSpec>",
+    );
+    o.push_str("\n/** Every live code. */\nexport type ErrorCode = keyof typeof CODES;\n");
+    ts_table(
+        &mut o,
+        "Every name another code took over, by the old name. It resolves to the new code until `alias_until`.",
+        "RENAMED",
+        &renamed(ir),
+        "Record<string, { readonly new: ErrorCode; readonly since: string; readonly alias_until: string }>",
+    );
+    ts_table(
+        &mut o,
+        "Every code that is gone. A name in it is never used again.",
+        "RETIRED",
+        &retired(ir),
+        "Record<string, { readonly release: string; readonly replaced_by: string | null; readonly doc: string }>",
+    );
+    o.push_str("\n/** One constant per code: `Codes.WIRE_BUSY`. An old name is an alias of the code that took it over. */\nexport const Codes = {\n");
+    for e in classified(ir) {
+        let _ = writeln!(o, "  {}: {},", const_name(&e.code), js(&e.code));
+    }
+    for (old, entry) in &ir.errors_lock {
+        let Some(new) = &entry.renamed else {
+            continue;
+        };
+        if !is_code(old) {
+            continue;
+        }
+        let _ = writeln!(
+            o,
+            "  /** @deprecated `{old}` was renamed to `{new}`. */\n  {}: {},",
+            const_name(old),
+            js(new)
+        );
+    }
+    o.push_str("} as const satisfies Record<string, ErrorCode>;\n");
     o
 }
 

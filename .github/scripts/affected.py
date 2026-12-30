@@ -82,6 +82,10 @@ EXTRA = {
     # crate, and sdk_ts_fresh checks the committed TS SDK against it.
     "server/services/schema/*": ["h7-services-gen"],
     "sdk/ts/src/gen/*": ["h7-services-gen"],
+    # code_tables_are_fresh checks the generated error code tables.
+    "packaging/h7up/codes.py": ["h7-services-gen"],
+    "packaging/h7pkg/codes.py": ["h7-services-gen"],
+    "devtools/docs/types/services/*": ["h7-services-gen"],
     # The errors page is generated too; emit_docs checks it is current.
     "docs/errors.md": ["h7-services-gen"],
     # h7-lints scans the 0.6 core folders (no plain-string errors, every
