@@ -32,7 +32,7 @@ pub fn emit(ir: &Ir, lock: &ErrorsLock) -> Vec<OutFile> {
 
 /// Every classified code, sorted by code. Validation refuses a code
 /// without its class keys, so none is left out of a valid schema.
-fn classified(ir: &Ir) -> Vec<&ErrorInfo> {
+pub fn classified(ir: &Ir) -> Vec<&ErrorInfo> {
     let mut all: Vec<&ErrorInfo> = ir.codes().filter(|e| e.class.is_some()).collect();
     all.sort_by(|a, b| a.code.cmp(&b.code));
     all
@@ -128,7 +128,7 @@ fn code_const(o: &mut String, indent: usize, code: &str) {
 
 /// The values a code's raise site passes: a service code's typed fields,
 /// in field-number order, or the holes the texts of any other code use.
-fn fields<'a>(ir: &'a Ir, e: &'a ErrorInfo) -> Vec<&'a str> {
+pub fn fields<'a>(ir: &'a Ir, e: &'a ErrorInfo) -> Vec<&'a str> {
     if let (Some(key), Some(details)) = (&e.service, &e.details) {
         return ir
             .message(key, details)
@@ -144,6 +144,16 @@ fn fields<'a>(ir: &'a Ir, e: &'a ErrorInfo) -> Vec<&'a str> {
         }
     }
     out
+}
+
+/// When a code first appeared: the release the lock first saw it in, then
+/// the schema's own `since`, then `release` for a code the lock does not
+/// have yet.
+pub fn since<'a>(lock: &'a ErrorsLock, e: &'a ErrorInfo, release: &'a str) -> &'a str {
+    lock.get(&e.code)
+        .map(|x| x.since.as_str())
+        .or(e.since.as_deref())
+        .unwrap_or(release)
 }
 
 /// The name of a code's constant: its snake_case name in upper case.
@@ -188,13 +198,7 @@ pub fn specs(ir: &Ir, lock: &ErrorsLock) -> String {
             .map_or_else(|| "None".to_string(), |d| format!("Some({})", lit(d)));
         let once: Vec<&str> = e.once.iter().map(String::as_str).collect();
         let replaces: Vec<&str> = e.replaces.iter().map(String::as_str).collect();
-        // The release the lock first saw the code in, then the schema's own
-        // `since`, then this release for a code the lock does not have yet.
-        let since = lock
-            .get(&e.code)
-            .map(|x| x.since.as_str())
-            .or(e.since.as_deref())
-            .unwrap_or(&release);
+        let since = since(lock, e, &release);
         o.push_str("    ErrorSpec {\n");
         let _ = writeln!(o, "        code: Code::new({}),", lit(&e.code));
         let _ = writeln!(o, "        area: {},", lit(e.area.as_deref().unwrap_or("")));
@@ -284,7 +288,7 @@ pub fn codes(ir: &Ir, lock: &ErrorsLock) -> String {
 }
 
 /// `h7/` then snake_case: what `h7_errors::Code` holds.
-fn is_code(text: &str) -> bool {
+pub fn is_code(text: &str) -> bool {
     text.strip_prefix("h7/").is_some_and(|name| {
         name.starts_with(|c: char| c.is_ascii_lowercase())
             && name

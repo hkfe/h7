@@ -2,7 +2,8 @@
 # Usage: check.sh <generated dir>, the --out folder of an h7-services-gen run.
 # Loads its .d.luau bundle and Global.d.luau in luau-lsp (pinned in
 # devtools/plugins/plugin-toolchain.toml, as CI's luau job does) with the real
-# server/plugins/runtime/types/Core.d.luau, and type-checks uses.luau
+# server/plugins/runtime/types/Core.d.luau and the committed code table
+# devtools/docs/types/services/Errors.d.luau, and type-checks uses.luau
 # against them. Linux only (the nightly job runs it).
 set -euo pipefail
 gen="$(cd "${1:?usage: check.sh <generated dir>}" && pwd)"
@@ -22,6 +23,7 @@ chmod +x "$work/luau-lsp"
 "$work/luau-lsp" analyze \
   --platform=standard \
   --definitions="$root/server/plugins/runtime/types/Core.d.luau" \
+  --definitions="$root/devtools/docs/types/services/Errors.d.luau" \
   --definitions="$gen/luau/h7-services.d.luau" \
   --definitions="$gen/luau/Global.d.luau" \
   "$here/uses.luau"

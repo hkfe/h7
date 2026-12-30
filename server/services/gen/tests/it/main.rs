@@ -12,6 +12,7 @@ mod build_entry;
 mod cli;
 mod concurrency;
 mod emit_dluau;
+mod emit_errors;
 mod emit_docs;
 mod emit_proto;
 mod emit_rust;

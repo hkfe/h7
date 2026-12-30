@@ -4,7 +4,9 @@ use heck::ToShoutySnakeCase;
 
 pub mod dluau;
 pub mod docs;
+pub mod json_errors;
 pub mod proto;
+pub mod py_errors;
 pub mod rust;
 pub mod rust_errors;
 pub mod rust_luau;
@@ -82,4 +84,26 @@ pub fn error_enum(name: &str) -> String {
 
 pub fn first_line(doc: &str) -> &str {
     doc.lines().next().unwrap_or("")
+}
+
+/// The committed code tables beside the TS one (error codes spec 7.3), each
+/// with its path from the repository root: `errors.json`, the two copies of
+/// `codes.py` and `Errors.d.luau`.
+pub fn code_tables(ir: &crate::ir::Ir) -> Vec<OutFile> {
+    let mut out = vec![OutFile {
+        path: json_errors::PATH.to_string(),
+        contents: json_errors::emit(ir),
+    }];
+    let py = py_errors::emit(ir);
+    for path in py_errors::PATHS {
+        out.push(OutFile {
+            path: (*path).to_string(),
+            contents: py.clone(),
+        });
+    }
+    out.push(OutFile {
+        path: dluau::ERRORS_PATH.to_string(),
+        contents: dluau::errors(ir),
+    });
+    out
 }

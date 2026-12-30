@@ -7,6 +7,9 @@ use std::fmt::Write as _;
 
 use heck::ToUpperCamelCase;
 
+use h7_errors_model::Class;
+
+use crate::emit::rust_errors::classified;
 use crate::emit::{HEADER_LINE, OutFile, first_line};
 use crate::ir::{Event, Ir, Message, Origin, Service};
 use crate::model::{Isolation, WorkspaceAccess};
@@ -55,6 +58,32 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
         contents: global,
     });
     out
+}
+
+/// Where `Errors.d.luau` goes, from the repository root, beside the
+/// service types (error codes spec 7.3).
+pub const ERRORS_PATH: &str = "devtools/docs/types/services/Errors.d.luau";
+
+/// `Errors.d.luau`: `ErrorCode`, a string union of every live `h7/` code,
+/// and `ErrorClass`, for plugin authors and `luau-analyze`.
+pub fn errors(ir: &Ir) -> String {
+    let mut o = format!(
+        "--!strict\n-- {HEADER_LINE}\n-- Every H7 error code and class (error codes spec 7.3).\n\n--- Every live H7 error code.\nexport type ErrorCode =\n"
+    );
+    for (n, e) in classified(ir).iter().enumerate() {
+        let bar = if n == 0 { "" } else { "| " };
+        let _ = writeln!(o, "\t{bar}\"{}\"", e.code);
+    }
+    let classes: Vec<String> = Class::ALL
+        .iter()
+        .map(|c| format!("\"{}\"", c.as_str()))
+        .collect();
+    let _ = writeln!(
+        o,
+        "\n--- What kind of failure a code is.\nexport type ErrorClass = {}",
+        classes.join(" | ")
+    );
+    o
 }
 
 /// Every event whose message holds no secret (validation already refuses

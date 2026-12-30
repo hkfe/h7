@@ -293,11 +293,13 @@ fn check_with(
     }
 }
 
-/// Fills each code's `since` from the lock when the schema leaves it out.
+/// Fills each code's `since` from the lock when the schema leaves it out,
+/// and keeps the lock in the IR for the emitters of the code tables.
 pub fn apply(ir: &mut Ir, lock: &ErrorsLock) {
     for e in ir.errors.iter_mut().chain(ir.area_errors.iter_mut()) {
         if e.since.is_none() {
             e.since = lock.get(&e.code).map(|l| l.since.clone());
         }
     }
+    ir.errors_lock = lock.clone();
 }
