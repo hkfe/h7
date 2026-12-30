@@ -12,7 +12,7 @@
 //! stopped after 10 idle minutes, and all of them when the server stops.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Coded, H7Error};
@@ -37,6 +37,7 @@ use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
 use h7_threads::msg::ThreadKind;
 use h7_threads::pool::{PoolConfig, ProcessPool};
+use h7_threads::route::{Route, RouteFollower};
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem};
 use h7_warden::{Action, Classify, Paths, Vault};
@@ -235,6 +236,37 @@ fn node_grants(core: &Core) -> Result<NodeGrants, ServerError> {
     Ok(NodeGrants::new(key, issuers))
 }
 
+/// Tells the catalog which route a thread runs or waits for
+/// (`catalog.follow_route`, routes spec 6.5). The thread does not wait:
+/// `catalog.select` holds the catalog's write lock while it waits for the
+/// thread, so the write runs on its own task.
+struct CatalogFollower(Weak<ServicesSystem>);
+
+impl RouteFollower for CatalogFollower {
+    fn follow(
+        &self,
+        thread: &Address,
+        route: &Route,
+        mode: Option<String>,
+        effort: Option<String>,
+    ) {
+        let Some(catalog) = self.0.upgrade().and_then(|s| s.catalog()) else {
+            return;
+        };
+        let req = h7_services_api::pb::catalog::FollowRouteRequest {
+            thread: thread.to_string(),
+            route: Some(route.to_pb()),
+            mode,
+            effort,
+        };
+        tokio::spawn(async move {
+            if let Err(e) = catalog.follow(req).await {
+                tracing::warn!(code = %e.code, "the catalog did not follow a thread's route: {}", e.message);
+            }
+        });
+    }
+}
+
 pub struct ThreadsSystem {
     limits: h7_config::Limits,
     isolation: h7_config::Isolation,
@@ -374,6 +406,10 @@ impl System for ThreadsSystem {
             .with_budgets(self.budgets.clone())
             .with_isolation(self.isolation)
             .with_tools(Arc::new(WardenTools::new(core.warden.clone())));
+            let deps = match &self.services {
+                Some(s) => deps.with_follower(Arc::new(CatalogFollower(Arc::downgrade(s)))),
+                None => deps,
+            };
             // G8: the gate applies the approvals service's deny and ask rules.
             let deps = match service_address(&core.node, "approvals") {
                 Ok(log) => deps.with_hooks(Arc::new(ApprovalRules::new(Arc::new(ServiceRules {

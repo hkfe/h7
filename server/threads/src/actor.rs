@@ -37,6 +37,7 @@ use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::kinds::thread as tk;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
+use crate::route::{NoFollower, RouteFollower};
 use crate::session::{
     GrantTools, HeatRequest, HotSession, SessionHost, TAP_CAPACITY, TAP_TICK, ToolCheck,
 };
@@ -63,6 +64,9 @@ pub struct ThreadDeps {
     /// How long an approval prompt stays open before it denies (spec 9.3
     /// "with a timeout"; `[approvals] prompt_timeout_s`).
     pub prompt_timeout: Duration,
+    /// Where a thread names its route for the catalog
+    /// (`catalog.follow_route`).
+    pub follower: Arc<dyn RouteFollower>,
 }
 
 impl ThreadDeps {
@@ -93,6 +97,7 @@ impl ThreadDeps {
             grace: Duration::from_secs(5),
             keep_rules: true,
             prompt_timeout: crate::approval::kept::ApprovalsConfig::DEFAULT_PROMPT_TIMEOUT,
+            follower: Arc::new(NoFollower),
         }
     }
     pub fn with_facts(mut self, facts: Arc<dyn RecordFacts>) -> Self {
@@ -133,6 +138,10 @@ impl ThreadDeps {
     }
     pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
         self.prompt_timeout = timeout;
+        self
+    }
+    pub fn with_follower(mut self, follower: Arc<dyn RouteFollower>) -> Self {
+        self.follower = follower;
         self
     }
 }
@@ -278,6 +287,10 @@ pub struct ThreadActor {
     pub(crate) grant: Option<IssuedGrant>,
     pub(crate) hot: Option<Box<dyn HotSession>>,
     pub(crate) warm: Option<WarmState>,
+    /// The warm states of the routes the thread moved from, by native
+    /// session key, so a quick switch back resumes one (routes spec 6.3).
+    /// Memory only: after a restart the log's session ids still resume.
+    pub(crate) parked: BTreeMap<String, WarmState>,
     pub(crate) tap: Option<mpsc::Receiver<SessionEvent>>,
     pub(crate) ticker: Option<Timer>,
     /// Open approvals and questions: prompt id to backend request (Task 14).
@@ -315,6 +328,9 @@ pub struct ThreadActor {
     relaunch_told: bool,
     /// Why the last stop could not save the end of the conversation.
     pub(crate) unsaved: Option<String>,
+    /// The queue waits for a pending route to apply: it goes on, on the
+    /// new route, once it has (routes spec 6.3 step 6).
+    pub(crate) held: bool,
     /// A message went out with only what the backend's earlier chat
     /// lacks: the person is told once if that chat is lost.
     returning: bool,
@@ -388,6 +404,7 @@ impl ThreadActor {
             grant: None,
             hot: None,
             warm: None,
+            parked: BTreeMap::new(),
             tap: None,
             ticker: None,
             asks: BTreeMap::new(),
@@ -403,6 +420,7 @@ impl ThreadActor {
             relaunch: false,
             relaunch_told: false,
             unsaved: None,
+            held: false,
             returning: false,
         }
     }
@@ -887,13 +905,17 @@ impl ThreadActor {
         if let Some(refused) = self.say_checks() {
             return Ok(Delivery::Refused(refused));
         }
-        // A turn runs, or older messages wait: this one waits behind them.
-        if self.asked || !self.state.queue.is_empty() {
+        // A turn runs, older messages wait, or a route waits to apply:
+        // this one waits behind them.
+        let route_waits = self.state.pending_route.is_some();
+        if self.asked || !self.state.queue.is_empty() || route_waits {
             let id = match self.hold(ctx, say).await? {
                 Ok(id) => id,
                 Err(refused) => return Ok(Delivery::Refused(refused)),
             };
-            if !self.asked {
+            if route_waits {
+                self.held = true;
+            } else if !self.asked {
                 // A paused queue goes on: its first message goes now. One
                 // that cannot go is put back (and told) by `send_next`;
                 // this one stays queued either way.
@@ -1505,6 +1527,8 @@ impl Behaviour for ThreadActor {
             self.drop_queued(ctx).await?;
             // A restart sends nothing by itself (`queue.rs`).
             self.pause_queue(ctx).await?;
+            // A route that waited applies now the thread is idle.
+            self.settle_route(ctx).await?;
             // An address that was never created is no thread to count
             // (`on_create` signals `Woke` when it is created).
             if self.state.created.is_some() {
@@ -1520,71 +1544,79 @@ impl Behaviour for ThreadActor {
     fn handle<'a>(
         &'a mut self,
         ctx: &'a Ctx,
-        mut letter: Letter,
+        letter: Letter,
     ) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async move {
-            let body = std::mem::replace(&mut letter.payload, Body::local(()));
-            let body = match body.take::<SelfMsg>() {
-                Ok(SelfMsg::Drain) => return self.drain(ctx).await,
-                Ok(SelfMsg::PromptTimeout(id)) => return self.on_prompt_timeout(ctx, id).await,
-                Err(body) => body,
-            };
-            // Answers to this thread's own sends (a child's `Create` and
-            // `Say`, a parent's `ChildDone`): only a child's failure acts.
-            if letter.kind == Kind::Reply {
-                if let Some(pending) = letter.cause.and_then(|c| self.forks.remove(&c)) {
-                    self.fork_answered(ctx, pending, &letter.from, body);
-                    return Ok(());
-                }
-                return self.child_reply(ctx, &letter.from, body).await;
+            self.handle_letter(ctx, letter).await?;
+            // A route that waited applies once the thread is not busy.
+            self.settle_route(ctx).await
+        })
+    }
+}
+
+impl ThreadActor {
+    async fn handle_letter(&mut self, ctx: &Ctx, mut letter: Letter) -> Result<(), ActorFault> {
+        let body = std::mem::replace(&mut letter.payload, Body::local(()));
+        let body = match body.take::<SelfMsg>() {
+            Ok(SelfMsg::Drain) => return self.drain(ctx).await,
+            Ok(SelfMsg::PromptTimeout(id)) => return self.on_prompt_timeout(ctx, id).await,
+            Err(body) => body,
+        };
+        // Answers to this thread's own sends (a child's `Create` and
+        // `Say`, a parent's `ChildDone`): only a child's failure acts.
+        if letter.kind == Kind::Reply {
+            if let Some(pending) = letter.cause.and_then(|c| self.forks.remove(&c)) {
+                self.fork_answered(ctx, pending, &letter.from, body);
+                return Ok(());
             }
-            let reply = match body.take::<ThreadMsg>() {
-                Ok(msg) => {
-                    // Use, not reads: a client polling `Status` must not
-                    // keep a thread at the head of the LRU (spec 7.3).
-                    let used = matches!(
-                        msg,
-                        ThreadMsg::Say(_)
-                            | ThreadMsg::Create(_)
-                            | ThreadMsg::Fork { .. }
-                            | ThreadMsg::Interrupt
-                    );
-                    match self.on_msg(ctx, msg, &letter).await {
-                        Ok(r) => {
-                            // Only a created thread is in the tier book.
-                            if used && self.state.created.is_some() {
-                                self.deps.tiers.tier(TierEvent::Active {
-                                    thread: self.me.clone(),
-                                });
-                            }
-                            Some(Body::local(r))
+            return self.child_reply(ctx, &letter.from, body).await;
+        }
+        let reply = match body.take::<ThreadMsg>() {
+            Ok(msg) => {
+                // Use, not reads: a client polling `Status` must not
+                // keep a thread at the head of the LRU (spec 7.3).
+                let used = matches!(
+                    msg,
+                    ThreadMsg::Say(_)
+                        | ThreadMsg::Create(_)
+                        | ThreadMsg::Fork { .. }
+                        | ThreadMsg::Interrupt
+                );
+                match self.on_msg(ctx, msg, &letter).await {
+                    Ok(r) => {
+                        // Only a created thread is in the tier book.
+                        if used && self.state.created.is_some() {
+                            self.deps.tiers.tier(TierEvent::Active {
+                                thread: self.me.clone(),
+                            });
                         }
-                        Err(fault) => {
-                            // The kernel restarts the actor, but the caller
-                            // still gets a coded answer, not a silence.
-                            if letter.kind == Kind::Call {
-                                let r = ThreadReply::Failed {
-                                    code: codes::THREAD_STATE,
-                                    message: fault.to_string(),
-                                };
-                                if let Err(e) = ctx.reply(&letter, Body::local(r)) {
-                                    tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
-                                }
+                        Some(Body::local(r))
+                    }
+                    Err(fault) => {
+                        // The kernel restarts the actor, but the caller
+                        // still gets a coded answer, not a silence.
+                        if letter.kind == Kind::Call {
+                            let r = ThreadReply::Failed {
+                                code: codes::THREAD_STATE,
+                                message: fault.to_string(),
+                            };
+                            if let Err(e) = ctx.reply(&letter, Body::local(r)) {
+                                tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
                             }
-                            return Err(fault);
                         }
+                        return Err(fault);
                     }
                 }
-                Err(body) => self.on_other(ctx, &letter, body).await?,
-            };
-            if let Some(reply) = reply
-                && letter.kind == Kind::Call
-                && let Err(e) = ctx.reply(&letter, reply)
-            {
-                tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
             }
-            Ok(())
-        })
+            Err(body) => self.on_other(ctx, &letter, body).await?,
+        };
+        if let Some(reply) = reply
+            && letter.kind == Kind::Call
+            && let Err(e) = ctx.reply(&letter, reply)
+        {
+            tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+        }
+        Ok(())
     }
 }
 

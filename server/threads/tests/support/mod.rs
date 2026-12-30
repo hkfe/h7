@@ -160,6 +160,8 @@ impl RecNotices {
 pub struct Seen {
     pub heats: AtomicUsize,
     pub starts: Mutex<Vec<SessionStart>>,
+    /// Whether each heat was given a warm state.
+    pub warms: Mutex<Vec<bool>>,
     pub inputs: Mutex<Vec<String>>,
     pub approvals: Mutex<Vec<(String, Approval)>>,
     /// The thread log's head seq when each approval reached the CLI.
@@ -251,6 +253,7 @@ impl SessionHost for FakeHost {
     ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>> {
         self.seen.heats.fetch_add(1, Ordering::SeqCst);
         self.seen.starts.lock().unwrap().push(req.start.clone());
+        self.seen.warms.lock().unwrap().push(req.warm.is_some());
         let fail = self.fail.load(Ordering::SeqCst);
         let session = FakeSession {
             store: self.store.clone(),
