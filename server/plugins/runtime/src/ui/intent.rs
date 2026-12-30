@@ -1,0 +1,1108 @@
+//! Intents (contract spec 5.4): a plugin asks one window to open, focus
+//! or close a view, to ask the person something, to show a reply or a
+//! short note.
+//!
+//! Who asked rides the Luau thread. A command, key or button handler runs
+//! with a [`Context`]: the caller the gateway stamped, and for a command
+//! or key its invocation. `Tasks:Spawn` copies the context into the task
+//! it makes. Code with no context (a timer, an event handler) has no
+//! caller, so what it sends goes to the person's most recently active
+//! window.
+//!
+//! While a command or key handler's first slice runs, what it sends its
+//! own caller is kept for its reply (`CommandReply.intents`). Anything
+//! else goes out as [`Outgoing::Emit`], and the host delivers it. A
+//! handler's return value is its reply. A reply that comes later goes
+//! out as a `reply` intent with the request it answers; one that never
+//! comes is closed by [`expire`]. `inv:Ask` and `UI:Ask` post
+//! [`Outgoing::Ask`] and wait for [`answered`].
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use h7_errors::Code;
+use h7_services_api::pb::intents as i;
+use mlua::{
+    AnyUserData, Function, Lua, MetaMethod, MultiValue, Table, Thread, UserData, UserDataMethods,
+    Value,
+};
+
+use super::{Ui, state, valid_id};
+use crate::error::{PLUGIN_ERROR, TOO_MANY, bad_argument, thrown};
+use crate::future;
+use crate::glue::{field, receiver};
+use crate::outbox::{CallId, Outbox, Outgoing};
+use crate::rt::signal::{self, OnError};
+use crate::rt::{Entry, Signal, Vm};
+
+/// A plugin named a view it does not own, or a caller it was not given.
+pub const INTENT_NOT_YOURS: Code = Code::new("h7/intent_not_yours");
+/// `"all"` without the ui scope `broadcast`.
+pub const DENIED: Code = Code::new("h7/denied");
+/// A command or key ran no handler, or its reply did not come in time.
+pub const COMMAND_UNHANDLED: Code = Code::new("h7/plugin_command_unhandled");
+
+/// How long a pending reply may take before the host closes it.
+pub const REPLY_WAIT: Duration = Duration::from_secs(60);
+/// Pending replies one VM holds; one more closes the oldest.
+pub const MAX_PENDING: usize = 256;
+/// Asks one VM waits on at once.
+pub const MAX_ASKS: usize = 64;
+/// Intents one handler keeps for its reply.
+pub const MAX_KEPT: usize = 64;
+/// The longest reply, note or question, in bytes.
+pub const MAX_TEXT: usize = 4096;
+/// How many answers a pick offers.
+pub const MAX_CHOICES: usize = 64;
+/// The longest a note shows, in ms (`Note.ttl_ms`).
+pub const MAX_TTL_MS: u32 = 60_000;
+
+/// Runs a handler as a task: its return value goes to `done`.
+const RUN: &str = r#"
+return function(f, done, inv)
+    done(f(inv))
+end
+"#;
+
+/// Makes a waiting method from one that returns a Future. Luau, since it
+/// yields.
+const WAIT: &str = r#"
+return function(begin)
+    return function(...)
+        local value, err = begin(...):Await()
+        if err ~= nil then
+            error(err, 0)
+        end
+        return value
+    end
+end
+"#;
+
+/// The window that started the work (`Caller` in UI.d.luau). Opaque:
+/// a plugin compares two with `==` and passes one to UI calls.
+#[derive(Clone)]
+pub struct Caller(Rc<i::Caller>);
+
+impl Caller {
+    /// The token to target, if a window started the work.
+    fn token(&self) -> Option<String> {
+        (!self.0.token.is_empty()).then(|| self.0.token.clone())
+    }
+
+    /// The window's address, if a window started the work.
+    fn client(&self) -> Option<String> {
+        self.0.client.clone().filter(|c| !c.is_empty())
+    }
+}
+
+impl UserData for Caller {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_function(MetaMethod::Eq, |_, (a, b): (AnyUserData, AnyUserData)| {
+            let (Ok(a), Ok(b)) = (a.borrow::<Caller>(), b.borrow::<Caller>()) else {
+                return Ok(false);
+            };
+            Ok(a.0.kind == b.0.kind && a.0.token == b.0.token && a.0.client == b.0.client)
+        });
+        methods.add_meta_method(MetaMethod::ToString, |_, _, ()| Ok("Caller"));
+    }
+}
+
+/// What started a handler, as the plugin service got it.
+#[derive(Clone, Debug, Default)]
+pub struct Call<'a> {
+    /// The thread the window showed.
+    pub thread: Option<&'a str>,
+    /// Stamped by the gateway; None when no window started it.
+    pub caller: Option<i::Caller>,
+    /// The `commands.run` request a late reply answers.
+    pub request: Option<String>,
+}
+
+/// One command or key run: its reply, while it is owed.
+struct Inv {
+    request: Option<String>,
+    caller: Option<Caller>,
+    /// A command or key: what goes to the caller rides the reply. A
+    /// button's command has no reply to ride.
+    collect: bool,
+    /// The handler's first slice runs.
+    first: Cell<bool>,
+    /// The handler returned.
+    returned: Cell<bool>,
+    /// The reply was given, or the wait for it ended.
+    closed: Cell<bool>,
+    /// The reply given in the first slice.
+    reply: RefCell<Option<i::Reply>>,
+    /// The intents to the caller from the first slice.
+    kept: RefCell<Vec<i::Intent>>,
+    /// Spawned tasks that carry this run and have not ended.
+    tasks: Cell<usize>,
+}
+
+/// Who asked, as the code that runs now sees it.
+#[derive(Clone, Default)]
+pub struct Context {
+    caller: Option<Caller>,
+    inv: Option<Rc<Inv>>,
+}
+
+impl Context {
+    /// A spawned task now carries this context.
+    pub(crate) fn spawned(&self) {
+        if let Some(inv) = &self.inv {
+            inv.tasks.set(inv.tasks.get() + 1);
+        }
+    }
+
+    /// A spawned task that carried this context ended. The last one to
+    /// end after the handler returned nothing closes the reply.
+    pub(crate) fn task_ended(&self, lua: &Lua) {
+        let Some(inv) = &self.inv else {
+            return;
+        };
+        inv.tasks.set(inv.tasks.get().saturating_sub(1));
+        if inv.tasks.get() == 0
+            && inv.returned.get()
+            && !inv.closed.get()
+            && let Err(err) = settle(lua, inv, None, false)
+        {
+            Vm::note(lua, &err);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.caller.is_none() && self.inv.is_none()
+    }
+}
+
+/// Holds a task's context in [`State::contexts`].
+struct Held(Context);
+
+impl UserData for Held {}
+
+/// The intent state of one VM, part of its UI state.
+pub(super) struct State {
+    /// Each task's context, by its thread; weak keys.
+    contexts: Table,
+    /// The contexts of code that runs now outside a task (a button's
+    /// handler), innermost last.
+    direct: RefCell<Vec<Context>>,
+    /// Pending replies by request.
+    pending: RefCell<BTreeMap<String, Rc<Inv>>>,
+    /// Asks waiting for an answer, with their form.
+    asks: RefCell<BTreeMap<CallId, i32>>,
+    run: Function,
+    wait: Function,
+}
+
+impl State {
+    pub(super) fn new(lua: &Lua) -> mlua::Result<State> {
+        Ok(State {
+            contexts: signal::weak_keys(lua)?,
+            direct: RefCell::default(),
+            pending: RefCell::default(),
+            asks: RefCell::default(),
+            run: lua.load(RUN).set_name("=h7.intent.run").call(())?,
+            wait: lua.load(WAIT).set_name("=h7.intent.wait").call(())?,
+        })
+    }
+
+    /// `begin`, a function that returns a Future, as a method that waits
+    /// for it.
+    pub(super) fn waiting(&self, begin: Function) -> mlua::Result<Function> {
+        self.wait.call(begin)
+    }
+}
+
+/// Whether this plugin may send to every window (`"all"`).
+struct Broadcast(bool);
+
+/// Lets this VM's plugin send to every window, or not (the default). Until
+/// scopes land (contract part c), the host allows it for official plugins
+/// only. Call it before the plugin loads.
+pub fn allow_broadcast(lua: &Lua, yes: bool) {
+    lua.set_app_data(Broadcast(yes));
+}
+
+fn may_broadcast(lua: &Lua) -> bool {
+    lua.app_data_ref::<Broadcast>().is_some_and(|b| b.0)
+}
+
+/// The context of the code that runs now: its task's, else the one a
+/// direct call set, else none.
+pub(crate) fn current(lua: &Lua) -> Context {
+    let Some(ui) = state(lua) else {
+        return Context::default();
+    };
+    if let Some(task) = signal::current(lua)
+        && let Ok(Some(held)) = ui.intents.contexts.raw_get::<Option<AnyUserData>>(task)
+        && let Ok(held) = held.borrow::<Held>()
+    {
+        return held.0.clone();
+    }
+    ui.intents
+        .direct
+        .borrow()
+        .last()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Gives `task` the context `ctx` (a task `Tasks:Spawn` made).
+pub(crate) fn adopt(lua: &Lua, task: &Thread, ctx: &Context) -> mlua::Result<()> {
+    if ctx.is_empty() {
+        return Ok(());
+    }
+    match state(lua) {
+        Some(ui) => ui.intents.contexts.raw_set(task.clone(), Held(ctx.clone())),
+        None => Ok(()),
+    }
+}
+
+/// Runs `f` with `call`'s caller as the context of code that is not in a
+/// task: a button's handler.
+pub(super) fn with_caller<R>(
+    lua: &Lua,
+    call: Call<'_>,
+    f: impl FnOnce() -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    let Some(ui) = state(lua) else {
+        return f();
+    };
+    let ctx = Context {
+        caller: call.caller.map(|c| Caller(Rc::new(c))),
+        inv: None,
+    };
+    ui.intents.direct.borrow_mut().push(ctx);
+    let out = f();
+    ui.intents.direct.borrow_mut().pop();
+    out
+}
+
+fn is_all(s: &mlua::String) -> bool {
+    s.to_str().is_ok_and(|s| &*s == "all")
+}
+
+/// The window a mount is drawn by (`MountSpec.To`): a caller's, none for
+/// `"all"`, and by default the caller of the code that runs now. Empty
+/// means every window.
+pub(super) fn client_of(lua: &Lua, to: Value) -> mlua::Result<String> {
+    match to {
+        Value::Nil => Ok(current(lua)
+            .caller
+            .and_then(|c| c.client())
+            .unwrap_or_default()),
+        Value::String(s) if is_all(&s) => Ok(String::new()),
+        Value::UserData(ud) => match ud.borrow::<Caller>() {
+            Ok(c) => Ok(c.client().unwrap_or_default()),
+            Err(_) => Err(bad_argument("UI:Mount: To is a Caller or \"all\"")),
+        },
+        _ => Err(bad_argument("UI:Mount: To is a Caller or \"all\"")),
+    }
+}
+
+/// Runs handler `f` of a command or key (`collect`) or of a button's
+/// command, as a task with its own context, and returns its reply. The
+/// task's first slice runs now; an error there is the call's own.
+pub(super) fn run(
+    lua: &Lua,
+    ui: &Ui,
+    f: Function,
+    args: Option<&str>,
+    call: Call<'_>,
+    collect: bool,
+) -> mlua::Result<i::CommandReply> {
+    let caller = call.caller.map(|c| Caller(Rc::new(c)));
+    let inv = Rc::new(Inv {
+        request: call.request.filter(|r| !r.is_empty()),
+        caller: caller.clone(),
+        collect,
+        first: Cell::new(true),
+        returned: Cell::new(false),
+        closed: Cell::new(false),
+        reply: RefCell::new(None),
+        kept: RefCell::new(Vec::new()),
+        tasks: Cell::new(0),
+    });
+    let ctx = Context {
+        caller,
+        inv: Some(Rc::clone(&inv)),
+    };
+    let table = invocation(lua, &ui.intents, &ctx, args, call.thread)?;
+    let done = {
+        let inv = Rc::clone(&inv);
+        lua.create_function(move |lua, out: MultiValue| {
+            returned(lua, &inv, out.into_iter().next().unwrap_or(Value::Nil))
+        })?
+    };
+    let task = lua.create_thread(ui.intents.run.clone())?;
+    ui.intents.contexts.raw_set(task.clone(), Held(ctx))?;
+    let weak = lua.weak();
+    let failed = Rc::clone(&inv);
+    let on_error: OnError = Box::new(move |err| {
+        // The first slice's error is the call's own. A later one fails
+        // the reply that is still owed.
+        if failed.first.get() {
+            return;
+        }
+        if let Some(lua) = weak.try_upgrade() {
+            let reply = i::Reply {
+                text: first_line(err),
+                tone: i::Tone::Error as i32,
+                code: Some(PLUGIN_ERROR.to_string()),
+                next: Some("/plugin log shows the error".into()),
+            };
+            if let Err(e) = settle(&lua, &failed, Some(reply), false) {
+                Vm::note(&lua, &e);
+            }
+        }
+    });
+    let args = MultiValue::from_vec(vec![
+        Value::Function(f),
+        Value::Function(done),
+        Value::Table(table),
+    ]);
+    let name: Rc<str> = "Input.Handler".into();
+    let started = signal::start(lua, task, args, Entry::Key, Some(name), on_error);
+    inv.first.set(false);
+    if let Err(err) = started {
+        inv.closed.set(true);
+        return Err(err);
+    }
+    let mut intents = std::mem::take(&mut *inv.kept.borrow_mut());
+    let reply = inv.reply.borrow_mut().take();
+    let outcome = if inv.closed.get() {
+        if let Some(reply) = reply {
+            let it = reply_intent(reply, None);
+            if collect {
+                intents.push(it);
+            } else {
+                Outbox::post(
+                    lua,
+                    Outgoing::Emit {
+                        intent: Box::new(it),
+                        target: caller_target(&inv.caller),
+                    },
+                )?;
+            }
+        }
+        i::Outcome::Handled
+    } else if let Some(request) = &inv.request {
+        let oldest = {
+            let mut pending = ui.intents.pending.borrow_mut();
+            let oldest = (pending.len() >= MAX_PENDING)
+                .then(|| pending.pop_first().map(|(_, old)| old))
+                .flatten();
+            pending.insert(request.clone(), Rc::clone(&inv));
+            oldest
+        };
+        if let Some(old) = oldest {
+            unhandled(lua, &old)?;
+        }
+        i::Outcome::Pending
+    } else {
+        // No request to answer later: a late reply goes out on its own.
+        i::Outcome::Handled
+    };
+    Ok(i::CommandReply {
+        outcome: outcome as i32,
+        request: inv.request.clone().unwrap_or_default(),
+        intents,
+        message: None,
+    })
+}
+
+/// The handler returned `value`: its reply, unless it gave one already.
+/// Nothing, while a task it spawned still runs, leaves the reply owed.
+fn returned(lua: &Lua, inv: &Rc<Inv>, value: Value) -> mlua::Result<()> {
+    inv.returned.set(true);
+    if inv.closed.get() {
+        return Ok(());
+    }
+    match value {
+        Value::Nil if inv.tasks.get() > 0 => Ok(()),
+        Value::Nil => settle(lua, inv, None, false),
+        value => {
+            let reply = reply_of("the handler's return value", value)?;
+            settle(lua, inv, Some(reply), false)
+        }
+    }
+}
+
+/// Gives `inv` its reply (None: handled with no text). An explicit
+/// second reply is an error; a return value after a reply is ignored.
+fn settle(lua: &Lua, inv: &Rc<Inv>, reply: Option<i::Reply>, explicit: bool) -> mlua::Result<()> {
+    if inv.closed.replace(true) {
+        return if explicit {
+            Err(bad_argument(
+                "inv:Reply and inv:Fail answer once, and this run has its answer",
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    if inv.first.get() {
+        *inv.reply.borrow_mut() = reply;
+        return Ok(());
+    }
+    if let (Some(ui), Some(request)) = (state(lua), &inv.request) {
+        ui.intents.pending.borrow_mut().remove(request);
+    }
+    // A pending request always hears its end; with none, only text goes.
+    let reply = match (reply, &inv.request) {
+        (Some(reply), _) => reply,
+        (None, Some(_)) => i::Reply {
+            tone: i::Tone::Normal as i32,
+            ..i::Reply::default()
+        },
+        (None, None) => return Ok(()),
+    };
+    Outbox::post(
+        lua,
+        Outgoing::Emit {
+            intent: Box::new(reply_intent(reply, inv.request.clone())),
+            target: caller_target(&inv.caller),
+        },
+    )
+}
+
+/// Closes the pending reply of `request` with
+/// `h7/plugin_command_unhandled`, if it is still owed. The host calls it
+/// [`REPLY_WAIT`] after it answered `pending`.
+pub fn expire(lua: &Lua, request: &str) -> mlua::Result<bool> {
+    let Some(ui) = state(lua) else {
+        return Ok(false);
+    };
+    let inv = ui.intents.pending.borrow_mut().remove(request);
+    match inv {
+        Some(inv) => {
+            unhandled(lua, &inv)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+fn unhandled(lua: &Lua, inv: &Rc<Inv>) -> mlua::Result<()> {
+    if inv.closed.replace(true) {
+        return Ok(());
+    }
+    let reply = i::Reply {
+        text: format!(
+            "the command did not answer within {} s",
+            REPLY_WAIT.as_secs()
+        ),
+        tone: i::Tone::Error as i32,
+        code: Some(COMMAND_UNHANDLED.to_string()),
+        next: Some("/plugin log shows what it did".into()),
+    };
+    Outbox::post(
+        lua,
+        Outgoing::Emit {
+            intent: Box::new(reply_intent(reply, inv.request.clone())),
+            target: caller_target(&inv.caller),
+        },
+    )
+}
+
+/// How many replies wait to be given.
+pub fn pending_replies(lua: &Lua) -> usize {
+    state(lua).map_or(0, |ui| ui.intents.pending.borrow().len())
+}
+
+fn first_line(err: &mlua::Error) -> String {
+    let text = err.to_string();
+    let line = text.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("runtime error: ").unwrap_or(line);
+    clip(line)
+}
+
+/// At most [`MAX_TEXT`] bytes, on a char boundary.
+fn clip(text: &str) -> String {
+    let mut end = text.len().min(MAX_TEXT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+fn caller_target(caller: &Option<Caller>) -> i::Target {
+    i::Target {
+        caller: caller.as_ref().and_then(Caller::token),
+        all: false,
+    }
+}
+
+fn intent(kind: i::IntentKind) -> i::Intent {
+    i::Intent {
+        kind: kind as i32,
+        ..i::Intent::default()
+    }
+}
+
+fn reply_intent(reply: i::Reply, request: Option<String>) -> i::Intent {
+    i::Intent {
+        reply: Some(reply),
+        request,
+        ..intent(i::IntentKind::Reply)
+    }
+}
+
+/// Where an intent goes, and whether that is the context's own caller.
+/// `all` says whether `"all"` is allowed.
+fn target_of(
+    lua: &Lua,
+    ctx: &Context,
+    to: Value,
+    what: &str,
+    all: bool,
+) -> mlua::Result<(i::Target, bool)> {
+    let usage = || {
+        bad_argument(if all {
+            format!("{what}: to is a Caller or \"all\"")
+        } else {
+            format!("{what}: to is a Caller")
+        })
+    };
+    match to {
+        Value::Nil => Ok((caller_target(&ctx.caller), true)),
+        Value::String(s) if all && is_all(&s) => {
+            if !may_broadcast(lua) {
+                return Err(thrown(
+                    DENIED,
+                    format!(
+                        "{what}: \"all\" needs the ui scope broadcast, which only official plugins have"
+                    ),
+                ));
+            }
+            Ok((
+                i::Target {
+                    caller: None,
+                    all: true,
+                },
+                false,
+            ))
+        }
+        Value::UserData(ud) => {
+            let c = ud.borrow::<Caller>().map_err(|_| usage())?;
+            let own = ctx
+                .caller
+                .as_ref()
+                .is_some_and(|o| o.0.token == c.0.token && o.0.client == c.0.client);
+            Ok((caller_target(&Some(Caller::clone(&c))), own))
+        }
+        _ => Err(usage()),
+    }
+}
+
+/// Keeps `it` for the reply when it goes to the run's own caller while
+/// its first slice runs; else posts it.
+fn send(lua: &Lua, ctx: &Context, it: i::Intent, target: i::Target, own: bool) -> mlua::Result<()> {
+    if own
+        && let Some(inv) = &ctx.inv
+        && inv.collect
+        && inv.first.get()
+    {
+        let mut kept = inv.kept.borrow_mut();
+        if kept.len() >= MAX_KEPT {
+            return Err(thrown(
+                TOO_MANY,
+                format!("a handler sends at most {MAX_KEPT} intents with its reply"),
+            ));
+        }
+        kept.push(it);
+        return Ok(());
+    }
+    Outbox::post(
+        lua,
+        Outgoing::Emit {
+            intent: Box::new(it),
+            target,
+        },
+    )
+}
+
+fn string_of(what: &str, name: &str, value: Value) -> mlua::Result<String> {
+    match value {
+        Value::String(s) => Ok(s.to_str()?.to_string()),
+        other => Err(bad_argument(format!(
+            "{what}: {name} is a string, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn text_of(what: &str, name: &str, text: String) -> mlua::Result<String> {
+    if text.len() > MAX_TEXT {
+        return Err(bad_argument(format!(
+            "{what}: {name} is at most {MAX_TEXT} bytes, got {}",
+            text.len()
+        )));
+    }
+    Ok(text)
+}
+
+fn tone_of(what: &str, tone: Option<String>) -> mlua::Result<i32> {
+    Ok(match tone.as_deref() {
+        None | Some("normal") => i::Tone::Normal,
+        Some("ok") => i::Tone::Ok,
+        Some("warn") => i::Tone::Warn,
+        Some("error") => i::Tone::Error,
+        Some(other) => {
+            return Err(bad_argument(format!(
+                "{what}: Tone is normal, ok, warn or error, got {other:?}"
+            )));
+        }
+    } as i32)
+}
+
+/// A `ReplySpec`: a string, or `{ Text = ..., Tone = ... }`.
+fn reply_of(what: &str, spec: Value) -> mlua::Result<i::Reply> {
+    match spec {
+        Value::String(s) => Ok(i::Reply {
+            text: text_of(what, "the text", s.to_str()?.to_string())?,
+            tone: i::Tone::Normal as i32,
+            code: None,
+            next: None,
+        }),
+        Value::Table(t) => {
+            let text: String = field(&t, "ReplySpec", "Text")?;
+            let tone: Option<String> = field(&t, "ReplySpec", "Tone")?;
+            Ok(i::Reply {
+                text: text_of(what, "Text", text)?,
+                tone: tone_of(what, tone)?,
+                code: None,
+                next: None,
+            })
+        }
+        other => Err(bad_argument(format!(
+            "{what}: a reply is a string or {{ Text = ..., Tone = ... }}, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// A `ViewRef`: one of the plugin's own mounts by id, `"settings"`,
+/// `"plugins"`, `"help"`, `{ Thread = address }` or `{ Picker = id }`.
+fn view_of(what: &str, view: Value) -> mlua::Result<i::View> {
+    let mut v = i::View::default();
+    match view {
+        Value::String(s) => {
+            let s = s.to_str()?.to_string();
+            match s.as_str() {
+                "settings" => v.kind = i::ViewKind::Settings as i32,
+                "plugins" => v.kind = i::ViewKind::Plugins as i32,
+                "help" => v.kind = i::ViewKind::Help as i32,
+                id if id.contains('/') => {
+                    return Err(thrown(
+                        INTENT_NOT_YOURS,
+                        format!(
+                            "{what}: {id:?} names another plugin's mount; a plugin opens only its own"
+                        ),
+                    ));
+                }
+                id if valid_id(id) && id != "." && id != ".." => {
+                    v.kind = i::ViewKind::Mount as i32;
+                    v.mount = Some(id.to_string());
+                }
+                id => {
+                    return Err(bad_argument(format!(
+                        "{what}: a view is a mount id of this plugin, \"settings\", \"plugins\", \"help\", {{ Thread = ... }} or {{ Picker = ... }}, got {id:?}"
+                    )));
+                }
+            }
+        }
+        Value::Table(t) => {
+            let thread: Option<String> = field(&t, "ViewRef", "Thread")?;
+            let picker: Option<String> = field(&t, "ViewRef", "Picker")?;
+            match (thread, picker) {
+                (Some(thread), None) if thread.starts_with("h7://") => {
+                    v.kind = i::ViewKind::Thread as i32;
+                    v.thread = Some(thread);
+                }
+                (None, Some(option)) if !option.is_empty() => {
+                    v.kind = i::ViewKind::Picker as i32;
+                    v.option = Some(option);
+                }
+                _ => {
+                    return Err(bad_argument(format!(
+                        "{what}: a view table is {{ Thread = \"h7://...\" }} or {{ Picker = \"model\" }}"
+                    )));
+                }
+            }
+        }
+        other => {
+            return Err(bad_argument(format!(
+                "{what}: a view is a string or a table, got {}",
+                other.type_name()
+            )));
+        }
+    }
+    Ok(v)
+}
+
+/// `open`, `focus` or `close` a view.
+fn view_intent(
+    lua: &Lua,
+    ctx: &Context,
+    kind: i::IntentKind,
+    what: &str,
+    view: Value,
+    to: Value,
+) -> mlua::Result<()> {
+    let view = view_of(what, view)?;
+    let (target, own) = target_of(lua, ctx, to, what, true)?;
+    let it = i::Intent {
+        view: Some(view),
+        ..intent(kind)
+    };
+    send(lua, ctx, it, target, own)
+}
+
+/// A note: `text`, a tone, how long it shows, its group.
+fn note_intent(
+    lua: &Lua,
+    ctx: &Context,
+    what: &str,
+    text: Value,
+    opts: NoteOpts,
+) -> mlua::Result<()> {
+    let text = text_of(what, "the text", string_of(what, "the text", text)?)?;
+    let ttl_ms = match opts.ttl_ms {
+        None => 0,
+        Some(ms) if ms.is_finite() && ms >= 0.0 => {
+            (ms.round() as u64).min(u64::from(MAX_TTL_MS)) as u32
+        }
+        Some(ms) => {
+            return Err(bad_argument(format!(
+                "{what}: TtlMs is a number from 0, got {ms}"
+            )));
+        }
+    };
+    let (target, own) = target_of(lua, ctx, opts.to, what, true)?;
+    let it = i::Intent {
+        note: Some(i::Note {
+            text,
+            tone: tone_of(what, opts.tone)?,
+            ttl_ms,
+            group: opts.group.filter(|g| !g.is_empty()),
+        }),
+        ..intent(i::IntentKind::Notify)
+    };
+    send(lua, ctx, it, target, own)
+}
+
+struct NoteOpts {
+    tone: Option<String>,
+    ttl_ms: Option<f64>,
+    group: Option<String>,
+    to: Value,
+}
+
+impl NoteOpts {
+    fn of(opts: Value) -> mlua::Result<NoteOpts> {
+        match opts {
+            Value::Nil => Ok(NoteOpts {
+                tone: None,
+                ttl_ms: None,
+                group: None,
+                to: Value::Nil,
+            }),
+            Value::Table(t) => Ok(NoteOpts {
+                tone: field(&t, "NotifyOpts", "Tone")?,
+                ttl_ms: field(&t, "NotifyOpts", "TtlMs")?,
+                group: field(&t, "NotifyOpts", "Group")?,
+                to: t.raw_get("To")?,
+            }),
+            other => Err(bad_argument(format!(
+                "UI:Notify: opts is a table, got {}",
+                other.type_name()
+            ))),
+        }
+    }
+}
+
+/// Opens an ask and returns the Future its answer settles.
+fn begin_ask(
+    lua: &Lua,
+    ctx: &Context,
+    what: &str,
+    spec: Value,
+    to: Value,
+) -> mlua::Result<AnyUserData> {
+    let Value::Table(spec) = spec else {
+        return Err(bad_argument(format!(
+            "{what}: takes an AskSpec table: {{ Form = \"confirm\", Question = \"...\" }}"
+        )));
+    };
+    let form_name: String = field(&spec, "AskSpec", "Form")?;
+    let form = match form_name.as_str() {
+        "confirm" => i::AskForm::Confirm,
+        "pick" => i::AskForm::Pick,
+        "text" => i::AskForm::Text,
+        other => {
+            return Err(bad_argument(format!(
+                "{what}: Form is confirm, pick or text, got {other:?}"
+            )));
+        }
+    };
+    let question: String = field(&spec, "AskSpec", "Question")?;
+    let question = text_of(what, "Question", question)?;
+    let listed: Option<Table> = field(&spec, "AskSpec", "Choices")?;
+    let mut choices = Vec::new();
+    if let Some(listed) = listed {
+        for item in listed.sequence_values::<Table>() {
+            let item = item.map_err(|_| {
+                bad_argument(format!(
+                    "{what}: Choices holds {{ Id, Label, Detail? }} tables"
+                ))
+            })?;
+            choices.push(i::AskChoice {
+                id: field(&item, "AskChoice", "Id")?,
+                label: field(&item, "AskChoice", "Label")?,
+                detail: field(&item, "AskChoice", "Detail")?,
+            });
+        }
+    }
+    match form {
+        i::AskForm::Pick if choices.is_empty() => {
+            return Err(bad_argument(format!("{what}: a pick needs Choices")));
+        }
+        i::AskForm::Pick => {}
+        _ if !choices.is_empty() => {
+            return Err(bad_argument(format!("{what}: only a pick has Choices")));
+        }
+        _ => {}
+    }
+    if choices.len() > MAX_CHOICES {
+        return Err(bad_argument(format!(
+            "{what}: a pick offers at most {MAX_CHOICES} choices"
+        )));
+    }
+    let timeout_ms = match field::<Option<f64>>(&spec, "AskSpec", "TimeoutMs")? {
+        None => None,
+        Some(ms) if ms.is_finite() && ms > 0.0 => Some(ms.round() as u64),
+        Some(ms) => {
+            return Err(bad_argument(format!(
+                "{what}: TimeoutMs is a number above 0, got {ms}"
+            )));
+        }
+    };
+    let client = match &to {
+        Value::UserData(ud) => ud.borrow::<Caller>().ok().and_then(|c| c.client()),
+        _ => ctx.caller.as_ref().and_then(Caller::client),
+    };
+    let (target, _) = target_of(lua, ctx, to, what, false)?;
+    let ui = state(lua).ok_or_else(|| thrown(PLUGIN_ERROR, "the UI state is gone"))?;
+    if ui.intents.asks.borrow().len() >= MAX_ASKS {
+        return Err(thrown(
+            TOO_MANY,
+            format!("{what}: a plugin waits on at most {MAX_ASKS} asks; let some end first"),
+        ));
+    }
+    let id = Outbox::of(lua)?.next_id();
+    let fut = future::pending(lua, id)?;
+    let it = i::Intent {
+        ask: Some(i::Ask {
+            prompt: String::new(),
+            form: form as i32,
+            question,
+            choices,
+            default: field(&spec, "AskSpec", "Default")?,
+            placeholder: field(&spec, "AskSpec", "Placeholder")?,
+            timeout_ms,
+        }),
+        ..intent(i::IntentKind::Ask)
+    };
+    let posted = Outbox::post(
+        lua,
+        Outgoing::Ask {
+            id,
+            intent: Box::new(it),
+            target,
+            client,
+        },
+    );
+    if let Err(err) = posted {
+        future::forget(lua, id);
+        return Err(err);
+    }
+    ui.intents.asks.borrow_mut().insert(id, form as i32);
+    lua.create_userdata(fut)
+}
+
+/// How an ask ended (`Answer.Outcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskOutcome {
+    Answered,
+    Timeout,
+    Cancelled,
+    Declined,
+}
+
+impl AskOutcome {
+    pub fn word(self) -> &'static str {
+        match self {
+            AskOutcome::Answered => "answered",
+            AskOutcome::Timeout => "timeout",
+            AskOutcome::Cancelled => "cancelled",
+            AskOutcome::Declined => "declined",
+        }
+    }
+}
+
+/// Ask `id` ended: its waiting code gets `{ Ok, Value, Outcome }`. A
+/// confirm is Ok only for "yes". An id no ask waits on does nothing.
+pub fn answered(
+    lua: &Lua,
+    id: CallId,
+    outcome: AskOutcome,
+    value: Option<String>,
+) -> mlua::Result<()> {
+    let form = state(lua).and_then(|ui| ui.intents.asks.borrow_mut().remove(&id));
+    let Some(form) = form else {
+        return Ok(());
+    };
+    let ok = outcome == AskOutcome::Answered
+        && (form != i::AskForm::Confirm as i32 || value.as_deref() == Some("yes"));
+    let answer = lua.create_table()?;
+    answer.raw_set("Ok", ok)?;
+    if let Some(value) = value {
+        answer.raw_set("Value", value)?;
+    }
+    answer.raw_set("Outcome", outcome.word())?;
+    future::settle(lua, id, Ok(Value::Table(answer)))
+}
+
+/// The invocation a handler gets: `Args`, `Thread`, `Caller` and the
+/// intent methods, which act for `ctx`.
+fn invocation(
+    lua: &Lua,
+    st: &State,
+    ctx: &Context,
+    args: Option<&str>,
+    thread: Option<&str>,
+) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.raw_set("Args", args.unwrap_or_default())?;
+    if let Some(thread) = thread {
+        t.raw_set("Thread", thread)?;
+    }
+    if let Some(caller) = &ctx.caller {
+        t.raw_set("Caller", caller.clone())?;
+    }
+    let at = t.to_pointer() as usize;
+    {
+        let ctx = ctx.clone();
+        t.raw_set(
+            "Reply",
+            lua.create_function(move |lua, (this, spec): (Value, Value)| {
+                receiver(&this, at, "Invocation", "Reply")?;
+                let reply = reply_of("inv:Reply", spec)?;
+                match &ctx.inv {
+                    Some(inv) => settle(lua, inv, Some(reply), true),
+                    None => Ok(()),
+                }
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        t.raw_set(
+            "Fail",
+            lua.create_function(move |lua, (this, text): (Value, Value)| {
+                receiver(&this, at, "Invocation", "Fail")?;
+                let text = text_of(
+                    "inv:Fail",
+                    "the text",
+                    string_of("inv:Fail", "the text", text)?,
+                )?;
+                let reply = i::Reply {
+                    text,
+                    tone: i::Tone::Error as i32,
+                    code: None,
+                    next: None,
+                };
+                match &ctx.inv {
+                    Some(inv) => settle(lua, inv, Some(reply), true),
+                    None => Ok(()),
+                }
+            })?,
+        )?;
+    }
+    for (method, kind) in [
+        ("Open", i::IntentKind::Open),
+        ("Focus", i::IntentKind::Focus),
+        ("Close", i::IntentKind::Close),
+    ] {
+        let ctx = ctx.clone();
+        t.raw_set(
+            method,
+            lua.create_function(move |lua, (this, view): (Value, Value)| {
+                receiver(&this, at, "Invocation", method)?;
+                view_intent(lua, &ctx, kind, &format!("inv:{method}"), view, Value::Nil)
+            })?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        t.raw_set(
+            "Notify",
+            lua.create_function(
+                move |lua, (this, text, tone): (Value, Value, Option<String>)| {
+                    receiver(&this, at, "Invocation", "Notify")?;
+                    let opts = NoteOpts {
+                        tone,
+                        ttl_ms: None,
+                        group: None,
+                        to: Value::Nil,
+                    };
+                    note_intent(lua, &ctx, "inv:Notify", text, opts)
+                },
+            )?,
+        )?;
+    }
+    {
+        let ctx = ctx.clone();
+        let begin = lua.create_function(move |lua, (this, spec): (Value, Value)| {
+            receiver(&this, at, "Invocation", "Ask")?;
+            begin_ask(lua, &ctx, "inv:Ask", spec, Value::Nil)
+        })?;
+        t.raw_set("Ask", st.waiting(begin)?)?;
+    }
+    Ok(t)
+}
+
+/// `UI:Open`, `UI:Focus` and `UI:Close`: for the code that runs now.
+pub(super) fn ui_view(
+    lua: &Lua,
+    kind: i::IntentKind,
+    method: &str,
+    view: Value,
+    to: Value,
+) -> mlua::Result<()> {
+    let ctx = current(lua);
+    view_intent(lua, &ctx, kind, &format!("UI:{method}"), view, to)
+}
+
+/// `UI:Notify(text, opts)`.
+pub(super) fn ui_notify(lua: &Lua, text: Value, opts: Value) -> mlua::Result<()> {
+    let ctx = current(lua);
+    note_intent(lua, &ctx, "UI:Notify", text, NoteOpts::of(opts)?)
+}
+
+/// `UI:Ask(spec, to)`, up to its Future.
+pub(super) fn ui_ask(lua: &Lua, spec: Value, to: Value) -> mlua::Result<AnyUserData> {
+    let ctx = current(lua);
+    begin_ask(lua, &ctx, "UI:Ask", spec, to)
+}
+
+/// Runs `f` (a mount's `OnClose`) as a task at the next delivery, so an
+/// error there is the plugin's fault and it may wait.
+pub(super) fn queue_close(lua: &Lua, f: Function) -> mlua::Result<()> {
+    let signal = Signal::named(lua, "UI.OnClose")?;
+    signal.connect(lua, f, true)?;
+    signal.fire(lua, ())
+}
