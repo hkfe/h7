@@ -238,7 +238,7 @@ fn class_keys_are_words_it_knows_and_go_together() {
     has(
         &demo("next = \"n\""),
         "errors.demo_x",
-        "a code in an area file needs `class`, `severity`, `fixer` and `retry`",
+        "a code needs `class`, `severity`, `fixer` and `retry`",
     );
     let untitled = "[errors.demo_x]\ndoc = \"d\"\nnext = \"n\"\nclass = \"state\"\nseverity = \"error\"\nfixer = \"person\"\nretry = \"no\"\n";
     has(
@@ -249,15 +249,19 @@ fn class_keys_are_words_it_knows_and_go_together() {
 }
 
 #[test]
-fn a_service_code_without_class_keys_is_still_accepted() {
-    let ir = lowered(&[(
+fn a_service_code_without_class_keys_is_refused() {
+    let p = problems(&[(
         "t.toml",
         &service("[errors.t_gone]\nmessage = \"m\"\nnext = \"n\"\n"),
     )]);
-    let e = ir.code("h7/t_gone").unwrap();
-    assert_eq!(e.class, None);
-    assert_eq!(e.area.as_deref(), Some("t"));
-    assert_eq!(ir.unclassified(), 1);
+    has(
+        &p,
+        "errors.t_gone",
+        "a code needs `class`, `severity`, `fixer` and `retry`",
+    );
+    let ir = t_ir("[errors.t_gone]\nmessage = \"m\"\nnext = \"n\"\n");
+    assert_eq!(ir.code("h7/t_gone").unwrap().area.as_deref(), Some("t"));
+    assert_eq!(ir.unclassified(), 0);
 }
 
 #[test]
@@ -391,7 +395,9 @@ fn an_entry_names_only_areas_that_exist() {
     let ir = lowered(&[
         (
             "t.toml",
-            &service("[errors.demo_y]\nmessage = \"m\"\nnext = \"n\"\narea = \"demo\"\n"),
+            &service(&classified(
+                "[errors.demo_y]\nmessage = \"m\"\nnext = \"n\"\narea = \"demo\"\n",
+            )),
         ),
         ("errors/demo.toml", AREA),
     ]);
@@ -429,14 +435,72 @@ fn replaces_names_only_names_that_are_gone() {
     has(&p, "errors.t_d.since", "`soon` is not semver");
 }
 
+/// The codes of the second namespace (error codes spec 5.1) are taken over
+/// by `h7/` codes.
+#[test]
+fn replaces_takes_over_a_name_of_the_second_namespace() {
+    let ir = t_ir("[errors.t_io]\nmessage = \"m\"\nnext = \"n\"\nreplaces = [\"h7::gen::io\"]\n");
+    let lock = errlock::check(&ir, &ErrorsLock::new(), RELEASE).unwrap();
+    assert_eq!(lock["h7::gen::io"].renamed.as_deref(), Some("h7/t_io"));
+    for bad in ["h7::Gen::io", "h7::gen", "h7::gen::io::x"] {
+        let p = problems(&[(
+            "t.toml",
+            &service(&classified(&format!(
+                "[errors.t_io]\nmessage = \"m\"\nnext = \"n\"\nreplaces = [\"{bad}\"]\n"
+            ))),
+        )]);
+        has(&p, "errors.t_io.replaces", "is not h7/snake_case");
+    }
+}
+
+/// A call names any code of the `core` area without declaring it; a
+/// service may not declare one again.
+#[test]
+fn a_call_names_core_codes_its_service_does_not_declare() {
+    let core = std::fs::read_to_string(common::fixtures().join("sample/errors/core.toml")).unwrap();
+    let call = service("[calls.c]\nerrors = [\"h7/busy\", \"h7/unavailable\"]\n");
+    assert_eq!(
+        problems(&[("t.toml", &call), ("errors/core.toml", &core)]),
+        Vec::<String>::new()
+    );
+    has(
+        &problems(&[("t.toml", &call)]),
+        "calls.c.errors",
+        "`h7/busy` is not declared in any schema file",
+    );
+    let again = service(&classified(
+        "[errors.busy]\nmessage = \"m\"\nnext = \"n\"\n",
+    ));
+    has(
+        &problems(&[("t.toml", &again), ("errors/core.toml", &core)]),
+        "errors.busy.code",
+        "`h7/busy` is declared twice",
+    );
+}
+
 #[test]
 fn the_sample_keeps_its_service_errors_apart_from_its_area_codes() {
     let ir = common::sample_ir();
     let service: Vec<&str> = ir.errors.iter().map(|e| e.code.as_str()).collect();
     assert_eq!(service, ["h7/conflict", "h7/sample_missing"]);
     let area: Vec<&str> = ir.area_errors.iter().map(|e| e.code.as_str()).collect();
-    assert_eq!(area, ["h7/demo_busy", "h7/demo_gone"]);
-    assert_eq!(ir.unclassified(), 2);
+    assert_eq!(
+        area,
+        [
+            "h7/bad_argument",
+            "h7/bad_request",
+            "h7/busy",
+            "h7/cancelled",
+            "h7/demo_busy",
+            "h7/demo_gone",
+            "h7/denied",
+            "h7/internal",
+            "h7/unavailable",
+            "h7/unknown_method",
+        ]
+    );
+    assert_eq!(ir.core_errors().count(), 8);
+    assert_eq!(ir.unclassified(), 0);
 }
 
 // errors.lock
@@ -457,8 +521,17 @@ fn lock_of(entries: &[(&str, Entry)]) -> ErrorsLock {
         .collect()
 }
 
+/// The class keys, title and doc every code needs, for tests about
+/// something else.
+const KEYS: &str = "title = \"t\"\ndoc = \"d\"\nclass = \"state\"\nseverity = \"error\"\nfixer = \"person\"\nretry = \"no\"\n";
+
+/// `errors` with [`KEYS`] after each `next = "n"` line.
+fn classified(errors: &str) -> String {
+    errors.replace("next = \"n\"\n", &format!("next = \"n\"\n{KEYS}"))
+}
+
 fn t_ir(errors: &str) -> Ir {
-    lowered(&[("t.toml", &service(errors))])
+    lowered(&[("t.toml", &service(&classified(errors)))])
 }
 
 #[test]
@@ -603,7 +676,7 @@ fn write_lock_writes_the_errors_lock_and_a_stale_one_fails_the_build() {
     let schema = dir.path().to_path_buf();
     std::fs::write(
         schema.join("t.toml"),
-        service("[errors.t_x]\nmessage = \"m\"\nnext = \"n\"\n"),
+        service(&classified("[errors.t_x]\nmessage = \"m\"\nnext = \"n\"\n")),
     )
     .unwrap();
     let o = Options {
@@ -620,7 +693,7 @@ fn write_lock_writes_the_errors_lock_and_a_stale_one_fails_the_build() {
     // A code the lock has not seen fails the build until --write-lock.
     std::fs::write(
         schema.join("t.toml"),
-        service("[errors.t_x]\nmessage = \"m\"\nnext = \"n\"\n[errors.t_y]\nmessage = \"m\"\nnext = \"n\"\n"),
+        service(&classified("[errors.t_x]\nmessage = \"m\"\nnext = \"n\"\n[errors.t_y]\nmessage = \"m\"\nnext = \"n\"\n")),
     )
     .unwrap();
     let err = build::load_checked(&schema, &o.lock).unwrap_err();
@@ -638,8 +711,8 @@ fn write_lock_writes_the_errors_lock_and_a_stale_one_fails_the_build() {
     );
 }
 
-/// The real schema has service codes without their service's prefix and no
-/// errors.lock yet. Its first `--write-lock` grandfathers them, and still
+/// A schema with no errors.lock yet, and service codes without their
+/// service's prefix: its first `--write-lock` grandfathers them, and still
 /// writes fields.lock.
 #[test]
 fn the_first_write_lock_grandfathers_every_code() {
@@ -647,7 +720,9 @@ fn the_first_write_lock_grandfathers_every_code() {
     let schema = dir.path().to_path_buf();
     std::fs::write(
         schema.join("t.toml"),
-        service("[errors.odd_name]\nmessage = \"m\"\nnext = \"n\"\n"),
+        service(&classified(
+            "[errors.odd_name]\nmessage = \"m\"\nnext = \"n\"\n",
+        )),
     )
     .unwrap();
     let o = Options {
@@ -666,7 +741,7 @@ fn the_first_write_lock_grandfathers_every_code() {
     // Against the lock on disk, a new code follows the prefix rule again.
     std::fs::write(
         schema.join("t.toml"),
-        service("[errors.odd_name]\nmessage = \"m\"\nnext = \"n\"\n[errors.odder]\nmessage = \"m\"\nnext = \"n\"\n"),
+        service(&classified("[errors.odd_name]\nmessage = \"m\"\nnext = \"n\"\n[errors.odder]\nmessage = \"m\"\nnext = \"n\"\n")),
     )
     .unwrap();
     let err = generate::run(&o).unwrap_err();
@@ -677,6 +752,8 @@ fn the_first_write_lock_grandfathers_every_code() {
 fn raise_site_holes_are_listed_per_area() {
     // An area the table does not list gets the default holes.
     assert_eq!(ir::raise_site_fields("demo"), ir::DEFAULT_RAISE_SITE_FIELDS);
+    // A backend's raise site passes the CLI's hint.
+    assert_eq!(ir::raise_site_fields("backend"), ["hint"]);
     let mut areas: Vec<&str> = ir::RAISE_SITE_FIELDS.iter().map(|(a, _)| *a).collect();
     let n = areas.len();
     areas.sort_unstable();

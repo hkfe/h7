@@ -1,0 +1,272 @@
+#:schema ../schema.json
+[area]
+name = "wire"
+prefix = "wire_"
+doc = "ProtoWire links between nodes and to clients."
+owner = "server/wire"
+
+[errors.wire_bad_envelope]
+title = "An envelope has a bad field"
+next = "the peer speaks another protocol or version; check `h7 wire dump`"
+doc = "A frame decoded, but a field of its envelope has a value H7 refuses."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.wire_bad_frame]
+title = "A frame is not valid ProtoWire"
+next = "the peer speaks another protocol or version; check `h7 wire dump`"
+doc = "A frame's length prefix or protobuf body does not decode."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.wire_bad_key]
+title = "A node key is not valid"
+next = "the peer is not who it claims to be; check its node key"
+doc = "A node key is not a valid ed25519 public key."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.wire_bad_proof]
+title = "The peer's handshake proof does not verify"
+next = "the peer is not who it claims to be; check its node key"
+doc = "The peer could not prove it holds the key it claims."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.wire_busy]
+title = "The link is busy"
+next = "wait retry_after, then send again"
+doc = "The peer's lane is full; the sender waits and sends again."
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+
+[errors.wire_closed]
+title = "The connection is closed"
+next = "the link reconnects by itself; nothing is lost"
+doc = "The connection ended; queued envelopes go out once it is back."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_credit_exceeded]
+title = "The peer ignored busy"
+next = "the peer is buggy or hostile; update it or revoke its key"
+doc = "The peer kept sending on lanes it was told are busy."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.wire_duplicate_link]
+title = "A link to this peer already exists"
+next = "nothing to do; the other connection carries the link"
+doc = "Two connections to the same peer raced; the preferred one keeps the link."
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+
+[errors.wire_endpoint]
+title = "An endpoint is not valid"
+next = "use scheme:address, e.g. quic:127.0.0.1:4433"
+doc = "An endpoint must be a scheme and an address."
+class = "config"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.wire_entropy]
+title = "The OS random source failed"
+next = "the OS random source is broken; restart the machine"
+doc = "H7 could not get random bytes for keys or nonces."
+class = "setup"
+severity = "fatal"
+fixer = "person"
+retry = "no"
+
+[errors.wire_feature_missing]
+title = "A required feature is missing on one side"
+next = "update the side that lacks the feature"
+doc = "The link needs a feature one side does not have."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.wire_frame_too_large]
+title = "A frame is over the size limit"
+next = "send large data as a blob or a stream of chunks"
+doc = "Frames have a size limit; large data goes as a blob or a stream."
+class = "limit"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.wire_handshake]
+title = "The peer broke the handshake"
+next = "the peer broke the handshake; update it"
+doc = "The peer sent a handshake message out of order."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_io]
+title = "Network I/O failed"
+next = "check the address and that the peer is listening"
+doc = "The operating system refused a network read, write or connect."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_no_route]
+title = "No link to that node"
+next = "connect to that node first"
+doc = "An envelope is addressed to a node this node has no link to."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_not_admitted]
+title = "The node is not admitted"
+next = "grant that node access, then reconnect"
+doc = "A node connected that this node has not admitted."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "unpaired"
+
+[errors.wire_peer_down]
+title = "The link to that node is down and its queue is full"
+next = "wait for the link to come back; the node keeps redialing"
+doc = "The link is down and its outgoing queue is full."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_peer_key]
+title = "The TLS key and the handshake key differ"
+next = "the peer is not who it claims to be; check its node key"
+doc = "The key the TLS session proved is not the key the handshake named."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.wire_protocol]
+title = "The peer broke the link protocol"
+next = "the peer is buggy or hostile; update it or revoke its key"
+doc = "The peer sent something the link protocol does not allow."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.wire_public_listen]
+title = "A listen address is not loopback"
+next = "listen on 127.0.0.1 or ::1 and put the gateway's TLS in front"
+doc = "This listener only binds loopback addresses; the gateway serves the outside."
+class = "config"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.wire_quic]
+title = "QUIC failed"
+next = "check both node keys and that UDP is allowed"
+doc = "A QUIC connect or connection failed, or the TLS provider has no QUIC cipher suite."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_refused]
+title = "The peer refused the link"
+next = "read the code; the peer said why"
+doc = "The peer refused the link and sent a code and a reason."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.wire_spoofed]
+title = "The peer sent for someone it does not speak for"
+next = "the peer is buggy or hostile; update it or revoke its key"
+doc = "An envelope's sender is not an actor the peer's node may speak for."
+class = "grant"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "log"
+
+[errors.wire_text_frame]
+title = "A WebSocket text message arrived"
+next = "update the program that connected, or tell its author"
+fix = "send binary WebSocket messages only; check `h7 wire dump`"
+doc = "ProtoWire uses binary WebSocket messages only."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.wire_timeout]
+title = "A link step timed out"
+next = "check that the peer is running and reachable"
+doc = "A handshake or a reply did not arrive in time."
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_tls]
+title = "TLS failed"
+next = "check both node keys and that UDP is allowed"
+doc = "The TLS session could not be set up or broke."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"
+
+[errors.wire_version]
+title = "No common ProtoWire version"
+next = "update the older side so both share a ProtoWire version"
+doc = "The two sides share no protocol version."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+link = "fatal"
+
+[errors.wire_ws]
+title = "WebSocket failed"
+next = "check the WebSocket URL and that the gateway is listening"
+doc = "A WebSocket connect, read or write failed."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "yes"

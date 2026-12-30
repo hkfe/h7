@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::emit::{HEADER_LINE, OutFile, first_line};
-use crate::ir::{BUILTIN_ERRORS, Ir, Message, Origin, Requires, Service};
+use crate::ir::{Ir, Message, Origin, Requires, Service};
 use crate::model::{Coalesce, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
@@ -346,14 +346,15 @@ fn service(ir: &Ir, s: &Service) -> String {
 fn errors(ir: &Ir) -> String {
     let mut o = head("Errors");
     o.push_str("Every error has a code, a message, a cause and a next step (spec 10.2). The cause column is the schema's description of the error; built-in errors have none. At run time an error also carries the chain of causes that led to it.\n\n| Code | Message | Cause | Next step | Declared in |\n|---|---|---|---|---|\n");
-    let mut rows: Vec<(String, String, String, String, String)> = BUILTIN_ERRORS
-        .iter()
-        .map(|(c, m, n)| {
+    // The core area's codes, which any call can end in, have no cause.
+    let mut rows: Vec<(String, String, String, String, String)> = ir
+        .core_errors()
+        .map(|e| {
             (
-                c.to_string(),
-                m.to_string(),
+                e.code.clone(),
+                e.shown().to_string(),
                 String::new(),
-                n.to_string(),
+                e.next.clone(),
                 "built in".to_string(),
             )
         })

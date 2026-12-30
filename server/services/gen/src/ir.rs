@@ -17,44 +17,15 @@ use crate::types::{FieldType, Per, Rate, TypeRef, parse_rate, parse_type};
 
 pub const COMMON_PACKAGE: &str = "h7.svc.common";
 
-/// Codes the generated runtime owns: (code, message, next). A schema may not declare them.
-pub const BUILTIN_ERRORS: &[(&str, &str, &str)] = &[
-    (
-        "h7/bad_argument",
-        "a Luau argument has the wrong type",
-        "check the argument against the service's .d.luau types",
-    ),
-    (
-        "h7/bad_request",
-        "the call's arguments do not decode",
-        "check the call's arguments against the service docs",
-    ),
-    (
-        "h7/busy",
-        "the actor is busy",
-        "it retries by itself after the wait it was given",
-    ),
-    (
-        "h7/denied",
-        "the grant does not allow this call",
-        "ask for a grant with the facts the docs list for it",
-    ),
-    (
-        "h7/internal",
-        "the server failed",
-        "see /log; the failure also shows as a coded notice",
-    ),
-    (
-        "h7/unknown_method",
-        "the service has no such method",
-        "update the client, or check the method name",
-    ),
-];
+/// The area of the codes any call can end in (error codes spec 5.2). The
+/// generated runtime raises them itself; they are declared in
+/// `errors/core.toml`.
+pub const CORE_AREA: &str = "core";
 
 /// The holes a code in an area file may use, by area: the raise site fills
 /// them (error codes spec 6.7, rule 6). A service's codes use their typed
 /// fields. An area not listed here gets `DEFAULT_RAISE_SITE_FIELDS`.
-pub const RAISE_SITE_FIELDS: &[(&str, &[&str])] = &[];
+pub const RAISE_SITE_FIELDS: &[(&str, &[&str])] = &[("backend", &["hint"])];
 
 /// The holes of an area that `RAISE_SITE_FIELDS` does not list.
 pub const DEFAULT_RAISE_SITE_FIELDS: &[&str] = &["plugin", "tool", "name"];
@@ -334,6 +305,16 @@ impl ErrorInfo {
     pub fn in_area_file(&self) -> bool {
         area_file(&self.file).is_some()
     }
+
+    /// Its text for a table of messages: the message, or the title when
+    /// the raise site writes the message.
+    pub fn shown(&self) -> &str {
+        if self.message.trim().is_empty() {
+            &self.title
+        } else {
+            &self.message
+        }
+    }
 }
 
 impl Ir {
@@ -360,7 +341,20 @@ impl Ir {
         self.areas.iter().find(|a| a.name == name)
     }
 
-    /// How many codes have no class keys yet.
+    /// The codes of the `core` area, sorted by code: what any call can
+    /// end in, so every call may name them.
+    pub fn core_errors(&self) -> impl Iterator<Item = &ErrorInfo> {
+        self.area_errors
+            .iter()
+            .filter(|e| e.area.as_deref() == Some(CORE_AREA))
+    }
+
+    /// Whether `code` is a code of the `core` area.
+    pub fn is_core(&self, code: &str) -> bool {
+        self.core_errors().any(|e| e.code == code)
+    }
+
+    /// How many codes have no class keys. Validation refuses each.
     pub fn unclassified(&self) -> usize {
         self.codes().filter(|e| e.class.is_none()).count()
     }

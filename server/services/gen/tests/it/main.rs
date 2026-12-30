@@ -20,6 +20,7 @@ mod emit_rust_registry;
 mod emit_rust_traits;
 mod emit_ts;
 mod errors;
+mod errors_gen_fresh;
 mod format;
 mod gen_props;
 mod generate;

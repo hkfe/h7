@@ -112,6 +112,11 @@ A file without `[service]` holds only `[errors]`, which any call may name:
 doc = "Someone else changed it first."
 message = "it changed while you edited it"
 next = "reload it and try again"
+title = "It changed while you edited it"
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 ```
 
 ## `[service]`
@@ -165,7 +170,7 @@ Types are messages: `doc` and `fields`. Enums are `values = { name = number }`, 
 
 ## `[errors.<name>]`
 
-`code` (default `h7/<name>`), `message` (`{field}` fills in a details field: required, not bytes), `next` (the next step for the person), `doc`, and in service files `fields` (scalars only; not `source`, `backtrace` or a Rust keyword). The generator turns them into a `thiserror` + `miette` enum per service, the `ERRORS` registry, the TS `ERRORS` table and `docs/errors.md`.
+`code` (default `h7/<name>`), `message` (`{field}` fills in a details field: required, not bytes), `next` (the next step for the person), `doc`, and in service files `fields` (scalars only; not `source`, `backtrace` or a Rust keyword). The generator turns them into a `thiserror` + `miette` enum per service, the `ERRORS` registry, the TS `ERRORS` table and `docs/errors.md`. Every code, service codes included, is also written into `h7-errors` (`server/errors/src/gen/`): `specs.rs` holds `BUILTIN` with each code's keys, and `RENAMED` and `RETIRED` from `errors.lock`; `codes.rs` holds one constant per code. The `regen` label rewrites them.
 
 Every code is also classified (error codes spec 6), with these keys:
 
@@ -183,10 +188,10 @@ Every code is also classified (error codes spec 6), with these keys:
 | `link` | `fatal`, `unpaired` or `attach`: how the SDK's link loops treat it. Only for the `wire`, `sdk` and `core` areas. |
 | `since` | The version it first appeared in. Default: when it entered `errors.lock`. |
 | `deprecated` | The release that removes it. |
-| `replaces` | Old codes it takes over; `errors.lock` keeps each as renamed. |
+| `replaces` | Old codes it takes over, `h7/<name>` or a name of the old `h7::<area>::<name>` namespace; `errors.lock` keeps each as renamed. |
 | `area` | Its area when not its service's own (service files only). |
 
-`class`, `severity`, `fixer` and `retry` go together: an entry sets all four or none. An entry without them is still accepted for now, and the generator counts them in its summary; an entry with them also needs a `title` and a `doc`. `next` is required unless `fixer` is `none` or `author`. Every `{hole}` in `message`, `next` and `fix`, and every name in `once`, is a field of the code.
+Every entry sets `class`, `severity`, `fixer` and `retry`, and a `title` and a `doc`. `next` is required unless `fixer` is `none` or `author`. Every `{hole}` in `message`, `next` and `fix`, and every name in `once`, is a field of the code.
 
 The generator refuses a classified code that breaks a rule of error codes spec 6.7, shared with the plugin host through `h7-errors-model` (`server/errors/model`):
 
@@ -205,7 +210,7 @@ The generator refuses a classified code that breaks a rule of error codes spec 6
 
 Every code belongs to an area (error codes spec 5.2), with a name, a prefix, a doc and the folder that owns it. A service is an area of its own: its key, with the prefix `<key>_`. A service file's codes are in its area unless an entry sets `area`.
 
-Codes that belong to no service are declared in `errors/<area>.toml`. Such a file holds only `[area]` and `[errors]`, and its codes have no typed `fields`: their holes are the ones the raise site fills, listed per area in the generator (`{plugin}`, `{tool}` and `{name}` for an area that lists none yet), and an empty `message` means the raise site's text. Every one of them sets the class keys. The service emitters never see them.
+Codes that belong to no service are declared in `errors/<area>.toml`. Such a file holds only `[area]` and `[errors]`, and its codes have no typed `fields`: their holes are the ones the raise site fills, listed per area in the generator (`{hint}` for `backend`; `{plugin}`, `{tool}` and `{name}` for an area that lists none), and an empty `message` means the raise site's text. Every one of them sets the class keys. Of these, only the `core` area's codes reach the service emitters: they go into the services registry `ERRORS`, the TypeScript `ERRORS` table and the docs table.
 
 ```toml
 #:schema ../schema.json
@@ -228,7 +233,7 @@ retry = "auto"
 | `[area]` key | Meaning |
 |---|---|
 | `name` | snake_case, and the file's name: `errors/wire.toml` declares `wire`. Not a service key. |
-| `prefix` | Every new code's name starts with it. Empty only for a closed list (`core`). |
+| `prefix` | Every new code's name starts with it. Empty only for a closed list (`core`, the codes any call can end in: a call names them without its service declaring them). |
 | `doc` | What its codes are about. |
 | `owner` | The folder that owns its codes. |
 

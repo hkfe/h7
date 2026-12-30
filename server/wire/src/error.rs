@@ -200,12 +200,10 @@ impl WireError {
     pub fn next_step(&self) -> &'static str {
         match self {
             WireError::FrameTooLarge { .. } => "send large data as a blob or a stream of chunks",
-            WireError::BadVarint
-            | WireError::Decode(_)
-            | WireError::Envelope(_)
-            | WireError::TextFrame => {
+            WireError::BadVarint | WireError::Decode(_) | WireError::Envelope(_) => {
                 "the peer speaks another protocol or version; check `h7 wire dump`"
             }
+            WireError::TextFrame => "update the program that connected, or tell its author",
             WireError::Version {
                 ours,
                 theirs,
