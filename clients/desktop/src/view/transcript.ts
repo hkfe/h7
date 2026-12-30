@@ -103,6 +103,9 @@ const draws = (item: Item) => item.kind !== "thinking" || item.done
 /** False for an item a replay may lack (see `OwnItems`). */
 const kept = (item: Item) => !item.key.startsWith("cut:")
 
+/** The entry of the thread's log an event came in; none for a word that streams, and for what the window says (as the TUI's). */
+export const entrySeqs = new WeakMap<Event, number>()
+
 /** Counted over all transcripts: an item put back into another (`putOwn`) never meets its own key there. */
 let owned = 0
 
@@ -146,8 +149,27 @@ export class Transcript {
     private readonly pace: Pace = atOnce,
   ) {}
 
+  /** The log entry each item is of, where it is known. */
+  private readonly seqs = new WeakMap<Item, number>()
+
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
+    const seq = entrySeqs.get(event)
+    // An answer or a thought that streamed is that of the entry with the whole of it.
+    const streamed = event.kind === "text" ? this.writing : event.kind === "thinking" ? this.thought : undefined
+    const before = this.items.length
+    this.take(event, now)
+    if (seq === undefined) return
+    if (streamed) this.seqs.set(streamed, seq)
+    for (let i = before; i < this.items.length; i++) this.seqs.set(this.items[i]!, seq)
+  }
+
+  /** The item of log entry `seq`: the last one that an entry up to it made. */
+  itemAtSeq(seq: number): Item | undefined {
+    return this.items.findLast((item) => (this.seqs.get(item) ?? Number.POSITIVE_INFINITY) <= seq)
+  }
+
+  private take(event: Event, now?: number) {
     switch (event.kind) {
       case "user":
         this.settle(now)

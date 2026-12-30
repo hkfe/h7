@@ -17,6 +17,7 @@ import {
   type UiMessage,
   type ViewMessage,
 } from "./client"
+import type { PluginUiLink } from "./plugin_ui"
 import type { CatalogPick } from "./sdk/types"
 
 /** How long the link tries to get a connection back before it gives up. */
@@ -84,6 +85,8 @@ export interface ServerLink {
   swapAgent?(thread: string, to: string): Promise<void>
   /** H7 0.6: the catalog changed. */
   onCatalog?(handler: () => void): void
+  /** H7 0.6: what the plugins show, and the palettes and words they offer. */
+  readonly pluginUi?: PluginUiLink
 }
 
 /** An error no retry fixes: another version of the server answers. */
