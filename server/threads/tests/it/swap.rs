@@ -696,7 +696,8 @@ impl Shop {
     /// conversation.
     async fn on(&self) -> (String, bool) {
         let state = self.state().await;
-        (state.created.unwrap().backend, state.handoff)
+        let due = state.handoff();
+        (state.created.unwrap().backend, due)
     }
 
     async fn pending(&self) -> bool {
@@ -713,7 +714,7 @@ impl Shop {
 
     /// The chat the thread's log names.
     async fn current_chat(&self) -> String {
-        self.chat(&self.state().await.session_id.unwrap())
+        self.chat(self.state().await.session_id().unwrap())
     }
 
     fn last_sent(&self) -> (String, bool) {
@@ -754,7 +755,7 @@ impl Shop {
 
     async fn knows_all_but(&self, lost: &BTreeSet<String>) -> Result<(), String> {
         let state = self.state().await;
-        let id = state.session_id.ok_or("no session")?;
+        let id = state.session_id().ok_or("no session")?.to_owned();
         let chat = self.chat(&id);
         for said in self.spoken().await {
             if !lost.contains(&said) && !chat.contains(&said) {
@@ -1464,6 +1465,21 @@ async fn a_fork_before_the_conversation_moved_does_not_lose_it() {
 }
 
 #[tokio::test]
+async fn a_fork_waits_for_the_seed_and_forks_the_applied_routes_session() {
+    let mut s = shop().await;
+    s.say("one").await;
+    s.swap("codex").await.unwrap();
+    let e = s.fork().await.expect_err("a refusal");
+    assert_eq!(e.code, "h7/thread_cannot_fork");
+    assert!(e.message.contains("send a message first"), "{}", e.message);
+    s.say("two").await;
+    let codex = s.state().await.session_id().map(str::to_owned);
+    assert!(codex.is_some());
+    s.at = s.fork().await.unwrap();
+    assert_eq!(s.state().await.created.unwrap().fork_session, codex);
+}
+
+#[tokio::test]
 async fn a_fork_of_a_chat_that_lacks_a_message_gets_it_on_the_way_back() {
     let mut s = shop().await;
     s.say("one").await;
@@ -1480,7 +1496,7 @@ async fn a_fork_of_a_chat_that_lacks_a_message_gets_it_on_the_way_back() {
     s.say("four").await;
     s.knows_all().await.unwrap();
     // That chat has everything: the next way back goes on in it.
-    let chat = s.state().await.session_id;
+    let chat = s.state().await.session_id().map(str::to_owned);
     s.swap("codex").await.unwrap();
     s.say("five").await;
     s.swap("claude").await.unwrap();
@@ -1855,6 +1871,66 @@ async fn a_snapshot_of_the_older_version_loses_nothing() {
 }
 
 #[tokio::test]
+async fn a_snapshot_from_before_routes_rebuilds_from_the_log() {
+    let mut s = shop().await;
+    s.say("one").await;
+    s.swap("codex").await.unwrap();
+    s.say("two").await;
+    s.swap("claude").await.unwrap();
+    let at = s.at.clone();
+    s.rig.call(&at, ThreadMsg::Cool).await;
+    s.restart().await;
+    let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
+    // As version 2 wrote it: one session id, earlier chats and a handoff
+    // where the state now keeps native sessions. All of it is wrong here.
+    let bytes = snap.state.to_vec();
+    let len = u32::from_le_bytes(bytes[1..5].try_into().unwrap()) as usize;
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes[5..5 + len]).unwrap();
+    let old = json.as_object_mut().unwrap();
+    for field in ["native", "seed_due", "routes", "pending_route"] {
+        old.remove(field);
+    }
+    old.insert("session_id".into(), serde_json::json!("stale-1"));
+    old.insert(
+        "earlier".into(),
+        serde_json::json!({"codex": {"session_id": "stale-2", "synced_to": 1}}),
+    );
+    old.insert(
+        "handoff".into(),
+        serde_json::json!({"from": "codex", "since": null}),
+    );
+    let json = serde_json::to_vec(&json).unwrap();
+    let mut frame = vec![2];
+    frame.extend(u32::try_from(json.len()).unwrap().to_le_bytes());
+    frame.extend(json);
+    frame.extend(&bytes[5 + len..]);
+    let head = h7_store::log::Appended {
+        seq: snap.seq,
+        hash: snap.hash,
+    };
+    s.rig.store.put_snapshot(&at, head, frame).await.unwrap();
+
+    // The log says Claude's session goes on and owes what it missed.
+    let want = s.state().await;
+    assert_eq!(want.resume(), Some("claude-1"));
+    assert!(want.seed_due.is_some());
+    s.say("three").await;
+    assert_eq!(s.last_start().resume.as_deref(), Some("claude-1"));
+    assert_eq!(s.last_sent(), ("three".into(), true));
+    // What the woken actor keeps is the log's fold.
+    s.rig.call(&at, ThreadMsg::Cool).await;
+    let snap = s.rig.store.latest_snapshot(&at).unwrap().unwrap();
+    assert_eq!(snap.state[0], 3);
+    let len = u32::from_le_bytes(snap.state[1..5].try_into().unwrap()) as usize;
+    let kept = ThreadState::decode(&at, &snap.state[5..5 + len], snap.seq, snap.hash).unwrap();
+    let want = s.state().await;
+    assert_eq!(kept.session_id(), want.session_id());
+    assert_eq!(kept.native, want.native);
+    assert_eq!(kept.seed_due, want.seed_due);
+    s.knows_all().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_fork_whose_parent_cannot_be_read_does_not_move() {
     let mut s = shop().await;
     let (_, created) = s.entries().await.remove(0);
@@ -1925,13 +2001,13 @@ async fn check(s: &Shop) -> Result<bool, String> {
     if state.bad_entries != 0 {
         return Err(format!("{} bad entries", state.bad_entries));
     }
-    let Some(id) = state.session_id.filter(|_| !state.handoff) else {
+    let Some(id) = state.session_id().filter(|_| !state.handoff()) else {
         return Ok(true);
     };
-    if s.chats.lock().unwrap().gone.contains(&id) {
+    if s.chats.lock().unwrap().gone.contains(id) {
         return Ok(false);
     }
-    s.knows_all_but(&s.excused(&id)).await.map(|()| true)
+    s.knows_all_but(&s.excused(id)).await.map(|()| true)
 }
 
 async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), String> {
@@ -1984,10 +2060,14 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
                 s.rig.call(&at, ThreadMsg::Cool).await;
             }
             Step::Lose(backend) => {
+                // The session of a backend it left, or the earlier one it
+                // goes back to.
                 let state = s.state().await;
-                if let Some(e) = state.earlier.iter().find(|e| e.backend == *backend) {
+                let on = state.created.as_ref().map(|c| c.backend.as_str());
+                let left = on != Some(*backend) || state.handoff_since().is_some();
+                if let Some(n) = state.native.get(*backend).filter(|_| left) {
                     let mut chats = s.chats.lock().unwrap();
-                    chats.gone.insert(e.session_id.clone());
+                    chats.gone.insert(n.session_id.clone());
                 }
             }
         }
@@ -2006,7 +2086,7 @@ async fn run(steps: Vec<Step>, gone_exits: bool, early: bool) -> Result<(), Stri
             return Ok(());
         }
         let state = s.state().await;
-        if n > 0 && !state.handoff && state.queue.is_empty() {
+        if n > 0 && !state.handoff() && state.queue.is_empty() {
             let spoken = s.spoken().await;
             return match taken.iter().find(|text| !spoken.contains(text)) {
                 Some(text) => Err(format!("{text:?} is lost")),
