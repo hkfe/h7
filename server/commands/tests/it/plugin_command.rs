@@ -70,7 +70,7 @@ impl Caller for FakePlugins {
             .unwrap()
             .push((plugin.into(), method.into(), req));
         let out = match self.answer {
-            Answer::Ran(ran) => Ok(CommandReply { ran }.encode_to_vec()),
+            Answer::Ran(ran) => Ok(CommandReply { ran, reply: None }.encode_to_vec()),
             Answer::Fails(code) => Err(ServiceError::new(code, "usage is stopped", "wait")),
         };
         Box::pin(async move { out })
@@ -90,6 +90,7 @@ fn run(line: &str, thread: Option<&str>) -> RunRequest {
         line: line.into(),
         thread: thread.map(str::to_owned),
         client: None,
+        caller: None,
     }
 }
 

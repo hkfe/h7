@@ -281,6 +281,18 @@ impl Ir {
         self.service(key)?.enum_(name)
     }
 
+    /// The node a child entry of `s` names, with its service: `Name` is a
+    /// node of `s`, `key.Name` a node of the service `key`. None when no
+    /// such node exists.
+    pub fn child<'a>(&'a self, s: &'a Service, child: &str) -> Option<(&'a Service, &'a Node)> {
+        let (owner, name) = match child.split_once('.') {
+            Some((key, name)) => (self.service(key)?, name),
+            None => (s, child),
+        };
+        let node = owner.nodes.iter().find(|n| n.name == name)?;
+        Some((owner, node))
+    }
+
     /// Every action of every service, as (service, action), sorted by id.
     pub fn actions(&self) -> Vec<(&Service, &Action)> {
         let mut out: Vec<(&Service, &Action)> = self

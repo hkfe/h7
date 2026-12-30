@@ -197,6 +197,7 @@ fn ui_event(mount: &str, path: &str, kind: &str) -> Call {
             kind: kind.into(),
             value: String::new(),
             thread: None,
+            caller: None,
         }
         .encode_to_vec(),
     }

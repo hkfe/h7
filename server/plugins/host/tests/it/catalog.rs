@@ -134,6 +134,19 @@ fn tools_for_never_grants_debug_tap() {
 }
 
 #[test]
+fn tools_for_never_grants_gateway_deliver() {
+    // Delivery sends intents to any window: the host and the commands
+    // service call it with their own grants, never a plugin's.
+    let got = catalog::tools_for(
+        "gateway",
+        &declared(&[]),
+        &[],
+        ["gateway:deliver", "gateway:read"],
+    );
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), ["gateway:read"]);
+}
+
+#[test]
 fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
     // `clipboard` is a 0.5 service with no 0.6 schema service.
     let err = catalog::uses(&manifest("clipboard = { version = \"^1\" }\n")).unwrap_err();

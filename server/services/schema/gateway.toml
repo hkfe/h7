@@ -5,7 +5,7 @@
 [service]
 name = "Gateway"
 key = "gateway"
-version = "1.0.0"
+version = "1.1.0"
 doc = "Client sessions: attach, subscriptions, log streams, remotes, prompts, presence."
 
 [types.Mark]
@@ -58,7 +58,7 @@ fields = { retry_after_ms = { n = 1, type = "u64" } }
 
 [types.ServerEvent]
 doc = "One item of a gateway stream (the `ok` of a common.Reply chunk). Exactly one field is set."
-fields = { attach = { n = 1, type = "AttachInfo?" }, tree = { n = 2, type = "TreeBatch?" }, summary = { n = 3, type = "SummaryUpdate?" }, log = { n = 4, type = "LogBatch?" }, failure = { n = 5, type = "Failure?" } }
+fields = { attach = { n = 1, type = "AttachInfo?" }, tree = { n = 2, type = "TreeBatch?" }, summary = { n = 3, type = "SummaryUpdate?" }, log = { n = 4, type = "LogBatch?" }, failure = { n = 5, type = "Failure?" }, intent = { n = 6, type = "intents.Intent?", doc = "An intent for this window (attach stream only). A window acts on each intent id once." } }
 
 [calls.attach]
 doc = "Opens the session's control stream. Send it first; its first item is AttachInfo."
@@ -93,6 +93,13 @@ doc = "A fresh client grant before the old one expires (review I17e)."
 args = {}
 returns = { grant = { n = 1, type = "bytes" }, expires_ms = { n = 2, type = "time" } }
 requires = { tool = "gateway:attach" }
+
+[calls.deliver]
+doc = "Sends an intent to the windows its target names: a caller token's window, every window of the owner, or the most recently active one. Server-only: the plugin host and the commands service call it; no client or plugin grant names `gateway:deliver`."
+args = { intent = { n = 1, type = "intents.Intent" }, target = { n = 2, type = "intents.Target" } }
+returns = {}
+requires = { tool = "gateway:deliver", isolation = "I0" }
+errors = ["h7/intent_caller_gone"]
 
 [errors.gateway_too_many_subs]
 doc = "A connection holds a bounded number of subscriptions."

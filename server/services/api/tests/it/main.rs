@@ -6,6 +6,7 @@
 
 mod api;
 mod catalog_rules;
+mod intents_schema;
 mod json;
 mod plugins_schema;
 mod schema_capabilities;
