@@ -1,0 +1,173 @@
+// `/account` (state/accounts.ts): the list of a coding agent's accounts, and
+// a chat's move to one. Only the user starts a move, and the words the server
+// wants agreed go back to it only in a call of their own, which the core asks
+// about. An App over the page's link over the SDK's FakeGateway.
+
+import { afterEach, expect, test } from "bun:test"
+import { FakeGateway } from "@h7/client/testing"
+
+import { SdkServer } from "../src/connection/sdk/server"
+import type { Account } from "../src/model"
+import { App } from "../src/state/app"
+import { waitFor } from "./helpers"
+import { decoders, fakeClient, fakePorts, NODE, noNative, T1 } from "./sdk_fakes"
+
+const WORK = "claude.k7fm2q9x"
+const UNI = "claude.uni0uni0"
+
+const account = (id: string, name: string, more: Partial<Account> = {}): Account => ({ id, backend: id.split(".")[0]!, name, state: "ready", billing: "", isDefault: false, removed: false, ...more })
+const THREE = [account("claude", "Main"), account(WORK, "Work", { isDefault: true }), account(UNI, "Uni", { state: "signed_out" }), account("claude.gone0000", "Gone", { removed: true }), account("codex", "Main")]
+
+const closers: (() => unknown)[] = []
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close()
+})
+
+/** A chat on `login`, and the accounts the server lists. */
+async function world(login = "claude", accounts: Account[] = THREE) {
+  const gw = await FakeGateway.create(NODE)
+  gw.set(T1, "Thread", "title", "one", T1)
+  gw.set(T1, "Thread", "backend", login, T1)
+  gw.set(`${NODE}/catalog/main/provider/claude`, "Provider", "label", "Claude Code")
+  gw.set(`${NODE}/catalog/main/provider/claude`, "Provider", "enabled", true)
+  const calls: string[] = []
+  const server = { accounts, changed: () => {}, needs: [] as string[][], fails: undefined as Error | undefined }
+  const ports = fakePorts(calls)
+  ports.accounts = async () => {
+    if (server.fails) throw server.fails
+    return server.accounts
+  }
+  ports.onAccounts = (fn) => {
+    server.changed = fn
+    return () => {}
+  }
+  const move = ports.useAccount
+  ports.useAccount = async (req) => {
+    const said = await move(req)
+    const needsOk = server.needs.shift() ?? []
+    return needsOk.length > 0 ? { moved: false, needsOk } : said
+  }
+  const link = new SdkServer(await fakeClient(gw), ports, decoders)
+  closers.push(() => link.close())
+  const app = new App(link, noNative)
+  await app.enter()
+  await waitFor(() => app.threads.get(T1) !== undefined, "the thread listed")
+  await app.session.open({ session_id: T1, cwd: "/work", title: "one" })
+  await waitFor(() => link.catalog.providers().length === 1, "the catalog")
+  const type = async (text: string) => {
+    app.composer.type(text)
+    await app.composer.enter()
+  }
+  const moves = () => calls.filter((call) => call.startsWith("account "))
+  return { gw, app, server, calls, type, moves }
+}
+
+test("/account lists this agent's accounts, and moves nothing by itself", async () => {
+  const { app, type, moves } = await world()
+  await type("/account")
+  await waitFor(() => app.models.list !== undefined, "the list")
+  const { title, rows, current, at } = app.models.list!
+  expect({ title, current, at }).toEqual({ title: "account", current: "claude", at: 0 })
+  expect(rows).toEqual([
+    { id: "claude", label: "Main", help: "" },
+    { id: WORK, label: "Work", help: "takes over this chat from your next message · new chats start on it" },
+    { id: UNI, label: "Uni", help: "signed out" },
+  ])
+  expect(moves()).toEqual([])
+})
+
+test("one chosen is one call; what the server wants agreed goes back in a second", async () => {
+  const { app, server, type, moves } = await world()
+  await type("/account")
+  await waitFor(() => app.models.list !== undefined, "the list")
+  await app.models.choose(WORK)
+  expect(moves()).toEqual([`account ${T1} ${WORK} []`])
+  expect(app.models.list).toBeUndefined()
+  server.needs = [["claude"]]
+  await type("/account wORK")
+  await waitFor(() => moves().length === 3, "the second call")
+  expect(moves().slice(1)).toEqual([`account ${T1} ${WORK} []`, `account ${T1} ${WORK} ["claude"]`])
+})
+
+test("a no in the dialog moves nothing, is told, and is not asked again", async () => {
+  const { app, server, type, moves } = await world()
+  await type("/account")
+  await waitFor(() => app.models.list !== undefined, "the list")
+  const { link } = app
+  const asked = link.useAccount.bind(link)
+  link.useAccount = async (thread, to, accepted) => {
+    if (accepted.length > 0) throw new Error("refused by the desktop app: you said no")
+    return asked(thread, to, accepted)
+  }
+  server.needs = [["claude"]]
+  await app.models.choose(WORK)
+  expect(moves()).toEqual([`account ${T1} ${WORK} []`])
+  expect(app.tells.now?.text).toBe("Could not set the account: refused by the desktop app: you said no")
+})
+
+test("a list to agree to that keeps growing ends", async () => {
+  const { app, server, type, moves } = await world()
+  server.needs = [["a"], ["a", "b"], ["a", "b", "c"], ["d"]]
+  await type("/account work")
+  await waitFor(() => app.tells.now !== undefined, "the word on it")
+  expect(moves()).toHaveLength(3)
+  expect(app.tells.now?.text).toContain("keeps changing")
+})
+
+test("a name nobody has, and the terminal's own words, are told and move nothing", async () => {
+  const { app, type, moves } = await world()
+  await type("/account wrok")
+  await waitFor(() => app.tells.now !== undefined, "the word on it")
+  expect(app.tells.now?.text).toBe('Could not choose the account: no Claude Code account is called "wrok": /account lists them')
+  await type("/account default work")
+  await waitFor(() => app.tells.now?.text.includes("terminal window only") === true, "the other word")
+  await type("/account gone")
+  await waitFor(() => app.tells.now?.text.includes('"gone"') === true, "a removed one")
+  expect(moves()).toEqual([])
+  expect(app.models.list).toBeUndefined()
+})
+
+test("with one login it says how to add another; a server that cannot list them says so", async () => {
+  const { app, server, type } = await world("claude", [account("claude", "Main")])
+  await type("/account")
+  await waitFor(() => app.tells.now !== undefined, "the word on it")
+  expect(app.tells.now?.text).toBe("Claude Code has one login here. Add another in a terminal on the computer H7 runs on: h7 account add claude <name>")
+  server.fails = new Error("no such service")
+  await type("/account")
+  await waitFor(() => app.tells.now?.text === "Could not choose the account: no such service", "the failure")
+  expect(app.models.list).toBeUndefined()
+})
+
+test("a chat says which account it is on, and follows a new name; an id is never shown", async () => {
+  const { app, server } = await world(WORK)
+  const name = () => app.threads.get(T1)?.backend?.name
+  await waitFor(() => name() === "Claude Code (Work)", "the account's name")
+  server.accounts = [account("claude", "Main"), account(WORK, "Office")]
+  server.changed()
+  await waitFor(() => name() === "Claude Code (Office)", "the new name")
+  server.accounts = [account("claude", "Main")]
+  server.changed()
+  await waitFor(() => name() === "Claude Code (unknown account)", "no id")
+})
+
+test("the open list follows the server's, and a row that went away leaves none selected", async () => {
+  const { app, server, type, moves } = await world()
+  await type("/account")
+  await waitFor(() => app.models.list !== undefined, "the list")
+  const key = (key: string) => app.models.key({ key, code: key, ctrlKey: false, metaKey: false, altKey: false, repeat: false, isComposing: false })
+  key("ArrowDown")
+  expect(app.models.list!.rows[app.models.list!.at]?.id).toBe(WORK)
+  server.accounts = THREE.filter(({ id }) => id !== WORK)
+  server.changed()
+  await waitFor(() => app.models.list?.rows.length === 2, "the shorter list")
+  key("Enter")
+  expect(moves()).toEqual([])
+})
+
+test("a notice of a limit opens no list and names no account", async () => {
+  const { gw, app, moves } = await world()
+  gw.set(`${NODE}/limits/main/notice/n1`, "Notice", "message", "Claude Code is at its limit")
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(app.models.list).toBeUndefined()
+  expect(moves()).toEqual([])
+})

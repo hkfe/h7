@@ -136,7 +136,7 @@ function List(props: { app: App; list: () => PickList }) {
   }
   return (
     <div class="float-room model-room" ref={room}>
-      <div class="float" role="dialog" aria-label={title() === "agent" ? "Choose the coding agent" : title() === "effort" ? "Choose the effort" : "Choose the model"} onKeyDown={onKey}>
+      <div class="float" role="dialog" aria-label={title() === "agent" ? "Choose the coding agent" : title() === "account" ? "Choose the account" : title() === "effort" ? "Choose the effort" : "Choose the model"} onKeyDown={onKey}>
         <div class="float-view" ref={rows}>
           <div class="pick" role="listbox" tabindex="0" aria-label={title()} aria-activedescendant={`${ids}-${at()}`}>
             <Index each={props.list().rows}>

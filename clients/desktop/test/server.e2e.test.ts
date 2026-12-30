@@ -92,6 +92,19 @@ class Stage {
     writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(fake)}\n`)
   }
 
+  /** A second login of Claude Code called Work, and a `claude` that says it is signed in, as fake-claude alone does not (a shell script: not on Windows); before the server starts. Returns its folder. */
+  work(id: string): string {
+    const claude = join(this.temp, "claude.sh")
+    writeFileSync(claude, `#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'; exit 0; fi\nexec '${join(dirname(SERVER!), "fake-claude")}' "$@"\n`, { mode: 0o755 })
+    writeFileSync(join(this.home, "config.toml"), `[backends.claude]\nprogram = ${JSON.stringify(claude)}\n`)
+    const folder = join(this.home, "accounts", id)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, ".h7-account"), id)
+    const q = JSON.stringify
+    writeFileSync(join(this.home, "accounts.toml"), `version = 1\nhome = ${q(realpathSync.native(this.home))}\n[main]\nclaude = ${q(this.claude)}\n[[account]]\nid = ${q(id)}\nname = "Work"\nfolder = ${q(realpathSync.native(folder))}\nmade_by_h7 = true\nready = true\nlogin = 1\n`)
+    return folder
+  }
+
   /** Starts the server and waits until it listens. */
   start(): Promise<void> {
     this.starting ??= (async () => {
@@ -208,8 +221,8 @@ class Stage {
 }
 
 /** A test on a stage of its own; skipped without a server. */
-function staged(name: string, body: (stage: Stage) => Promise<void>) {
-  test.skipIf(!SERVER)(
+function staged(name: string, body: (stage: Stage) => Promise<void>, here = true) {
+  test.skipIf(!SERVER || !here)(
     name,
     async () => {
       const stage = new Stage()
@@ -830,6 +843,43 @@ staged("a plugin's command runs in its plugin, and what H7's own say shows; neit
   expect(app.composer.draft.text).toBe("")
   expect(stage.got()).toEqual(["first"])
 })
+
+staged("a chat moves to another account and back, only when it is chosen and agreed to", async (stage) => {
+  const work = "claude.k7fm2q9x"
+  const folder = stage.work(work)
+  stage.answers(6)
+  const app = await home(stage)
+  const turn = async (text: string, replies: number) => {
+    await enter(app, text)
+    await until(() => settled(app) && said(app, "assistant").length === replies, `the reply to ${text}`)
+  }
+  await turn("the first", 1)
+  const thread = app.session.info!.session_id
+  const asked: string[][] = []
+  const { link } = app
+  const use = link.useAccount.bind(link)
+  link.useAccount = (id, to, accepted) => {
+    asked.push([to, ...accepted])
+    return use(id, to, accepted)
+  }
+  await enter(app, "/account")
+  await until(() => app.models.list?.title === "account", "the list")
+  expect(app.models.list!.rows.map(({ id, label }) => [id, label])).toEqual([["claude", "Main"], [work, "Work"]])
+  expect(link.loginOf(thread)).toBe("claude")
+  await app.models.choose(work)
+  expect(app.tells.now).toBeUndefined()
+  await until(() => link.loginOf(thread) === work, "the move")
+  // Main's words go to Work only with a call that says so.
+  expect(asked).toEqual([[work], [work, "claude"]])
+  await until(() => app.threads.get(thread)?.backend?.name.endsWith("(Work)") === true, "the account's name")
+  expect(existsSync(join(folder, "projects"))).toBe(false)
+  await turn("the second", 2)
+  expect(existsSync(join(folder, "projects"))).toBe(true)
+  await enter(app, "/account MAIN")
+  await until(() => link.loginOf(thread) === "claude", "the move back")
+  await turn("the third", 3)
+  expect(stage.got().filter((text) => text.includes("the third"))).toHaveLength(1)
+}, process.platform !== "win32")
 
 staged("the smoke run writes one message in the folder made for it, and none without", async (stage) => {
   const run = async () => {

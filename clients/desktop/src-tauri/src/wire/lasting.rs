@@ -92,18 +92,22 @@ pub fn mode(thread: &str, mode: &str, named: &str) -> Option<Question> {
     })
 }
 
-/// Another coding agent for `thread`: it gets the conversation, and only
-/// the user ever changes it. `from` is empty when it is not known.
-pub fn agent(thread: &str, from: &str, to: &str, named: &str) -> Question {
-    let name = |id: &str| match id {
+/// What a dialog calls the coding agent `id`.
+pub fn provider_name(id: &str) -> String {
+    match id {
         "claude" => "Claude Code".to_owned(),
         "codex" => "Codex".to_owned(),
         id => quoted(id, NAME).text,
-    };
-    let to_name = name(to);
+    }
+}
+
+/// Another coding agent for `thread`: it gets the conversation, and only
+/// the user ever changes it. `from` is empty when it is not known.
+pub fn agent(thread: &str, from: &str, to: &str, named: &str) -> Question {
+    let to_name = provider_name(to);
     let left = match from {
         "" => String::new(),
-        from => format!(" {} no longer answers here.", name(from)),
+        from => format!(" {} no longer answers here.", provider_name(from)),
     };
     Question {
         title: format!("Go on with {to_name} in this chat?"),

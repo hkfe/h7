@@ -136,7 +136,7 @@ Claude Code's own guide has a section on [several accounts](https://code.claude.
 - `h7 --resume` lists the chats that Claude Code itself made only for Main. Threads made in H7 are listed for all accounts.
 - H7 refuses Claude Code's `--console` login for an added account: it is kept in a place that all accounts share, and could sign you out of Main.
 - Other agents, such as Gemini and OpenCode, have one login in H7.
-- The desktop app cannot show or change accounts yet.
+- The desktop app moves a chat with `/account` or `/account work`, and asks in a system dialog each time. Adding accounts, `/account default`, `/account fresh` and `/account agree` are for the terminal.
 
 ## When something is wrong
 

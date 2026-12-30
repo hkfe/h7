@@ -77,6 +77,7 @@ const HERE: Readonly<Record<string, "none" | "some">> = {
   model: "none",
   // What it does to the thread is said, and asked, in its list only.
   backend: "none",
+  account: "some",
   mode: "some",
   plugin: "some",
   plugins: "some",

@@ -107,6 +107,7 @@ test("the / menu lists the catalog's commands in its order; one of each name run
     { name: "resume", description: "Open another chat", source: "h7", runs: true },
     { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true },
     { name: "backend", description: "Carry on in this chat with another coding agent", source: "h7", runs: true },
+    { name: "account", description: "Carry on in this chat with another account of the same agent", source: "h7", runs: true },
     { name: "mode", description: "Choose what is asked before it is done", source: "h7", runs: true },
     { name: "rename", description: "Rename this chat", source: "h7", runs: true },
     { name: "pin", description: "Pin this chat to the top of the lists", source: "h7", runs: true },

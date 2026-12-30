@@ -8,6 +8,12 @@ import type { CatalogPick } from "./types"
 
 type Thread = Parameters<Catalog["selection"]>[0]
 
+/** What a login is called when the server's list does not have it. An id is never shown. */
+export const UNKNOWN_ACCOUNT = "unknown account"
+
+/** Whether `login` is its provider's main one. */
+export const isMain = (login: string): boolean => !login.includes(".")
+
 /** The provider of a thread's backend: `claude.k7fm2q9x`, another account, is one of `claude`'s, whose lists it has. */
 export const providerOf = (backend: string): string => backend.split(".", 1)[0]!
 

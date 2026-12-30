@@ -176,3 +176,14 @@ export type AgentResult = {
   /** The number of the first event that comes live. */
   next: number,
 };
+
+/** One login of a provider (`accounts.list`). `id` is the backend's own for its main login; `state` and `billing` are the server's words. */
+export interface Account {
+  id: string
+  backend: string
+  name: string
+  state: string
+  billing: string
+  isDefault: boolean
+  removed: boolean
+}

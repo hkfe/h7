@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::dialogs::GUARD;
+use crate::wire::accounts::Accounts;
 use crate::wire::commands::PluginCommands;
 use crate::wire::pb::{self, Value, kind};
 use crate::wire::settings::Settings;
@@ -25,6 +26,9 @@ const MOST: usize = 1024;
 /// Where the server's streams come from (gateway.toml): their items are
 /// `ServerEvent`s, in the `ok` of a `Reply` (`ok` = 1).
 const GATEWAY: &str = "/gateway/main";
+
+/// Where the lists of accounts come from (accounts.toml).
+const ACCOUNTS: &str = "/svc/accounts";
 
 /// The log entries that open, and that close, an ask (thread.toml).
 const ASKS: [&str; 2] = ["thread.approval_needed", "thread.question"];
@@ -77,6 +81,8 @@ pub struct Asks {
     settings: Settings,
     /// The commands of plugins it lists.
     commands: PluginCommands,
+    /// The accounts the server listed last.
+    accounts: Accounts,
 }
 
 #[derive(Debug, Default)]
@@ -177,6 +183,10 @@ impl Asks {
     /// left the mode without approvals.
     pub fn heard(&mut self, env: &pb::Envelope<'_>, now: Instant) -> Vec<String> {
         let mut left = Vec::new();
+        if env.kind == kind::REPLY && env.from.ends_with(ACCOUNTS) {
+            self.accounts.hear(env.payload);
+            return left;
+        }
         if env.kind != kind::STREAM_CHUNK || !env.from.ends_with(GATEWAY) {
             return left;
         }
@@ -371,11 +381,20 @@ impl Asks {
         all
     }
 
+    pub fn accounts(&self) -> &Accounts {
+        &self.accounts
+    }
+
+    /// The login `thread` is on, as its log says; empty when it did not.
+    pub fn login(&self, thread: &str) -> &str {
+        self.threads.get(thread).map_or("", |t| t.backend.as_str())
+    }
+
     /// The coding agent `thread` runs on; empty when its log did not say.
     /// An account's id (`claude.k7fm2q9x`) is its agent's: the catalog lists
     /// no accounts, and no pick there changes one.
     pub fn backend(&self, thread: &str) -> &str {
-        let id = self.threads.get(thread).map_or("", |t| t.backend.as_str());
+        let id = self.login(thread);
         id.split_once('.').map_or(id, |(agent, _)| agent)
     }
 

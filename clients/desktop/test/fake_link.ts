@@ -105,6 +105,7 @@ export class FakeLink {
   onGone = (handler: (error: Error) => void) => void this.handlers.gone.push(handler)
   onCatalog = (handler: () => void) => void this.handlers.catalog.push(handler)
   onUpdate = () => {}
+  onAccounts = () => {}
   close = () => {}
 
   event(session_id: string, event: Event) {

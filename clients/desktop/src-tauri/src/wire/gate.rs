@@ -101,15 +101,19 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         (["svc", "catalog"], Target::Method(m)) => matches!(m, "select" | "set"),
         // Stored only, never read back.
         (["svc", "secrets"], Target::Method(m)) => m == "set_plugin",
+        // The lists the picker shows, and that they changed. Nothing here
+        // changes an account.
+        (["svc", "accounts"], Target::Method(m)) => matches!(m, "list" | "check" | "subscribe"),
         // The user has read a notice.
         (["svc", "notices"], Target::Method(m)) => m == "clear",
         // Of a whole chat only, never of a subagent. A name or a pin is
         // changed back as easily, and a fork is a new thread that does
         // nothing before its first message: any chat's, followed or not. A subagent's log is
         // followed too, to be read: nothing closes it.
-        (["thread", _], Target::Method("swap_backend" | "rename" | "pin" | "fork" | "close")) => {
-            true
-        }
+        (
+            ["thread", _],
+            Target::Method("swap_backend" | "use_account" | "rename" | "pin" | "fork" | "close"),
+        ) => true,
         // Only a whole chat has context chips and a queue.
         (["thread", _], Target::Method("remove_context")) => true,
         (["thread", _], Target::Method(m)) if m.starts_with("queue_") => matches!(
@@ -283,6 +287,13 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
         (["thread", _], Target::Method("swap_backend")) => read("agent", 1).map(|to| {
             let from = seen.asks.backend(env.to);
             Verdict::Confirm(lasting::agent(env.to, from, to, &named(env.to)))
+        }),
+        (["thread", _], Target::Method("use_account")) => Ok(match pb::args(env.payload) {
+            Err(pb::Bad(why)) => refuse(format!("an unreadable account: {why}")),
+            Ok(args) => {
+                let from = seen.asks.login(env.to);
+                (seen.asks.accounts()).check(args, env.to, from, &named(env.to))
+            }
         }),
         (["thread", _, _, ..], Target::Method("close")) => {
             Ok(refuse("the app closes only a whole chat, never a subagent"))
@@ -769,6 +780,52 @@ mod tests {
         };
         assert!(matches!(swap("thread/7"), Verdict::Confirm(q) if q.title.contains("Codex")));
         assert!(matches!(swap("thread/7/agent/a1"), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn a_chat_goes_to_another_account_only_after_the_user_s_yes() {
+        use crate::wire::accounts::tests::{WORK, args, listed};
+        let list = listed(&[
+            ("claude", "claude", "Main", false),
+            (WORK, "claude", "Work", false),
+        ]);
+        let hears = |from: &str| {
+            let mut seen = Seen::default();
+            let id = [7; 16];
+            let reply = pb::encode(&pb::Out {
+                ver: 1,
+                kind: kind::REPLY,
+                id: &id,
+                from,
+                to: "h7://ann/box/client/desktop",
+                cause: &id,
+                payload: &list,
+            });
+            hear(&mut seen.asks, &reply, Instant::now());
+            seen
+        };
+        let seen = hears(&format!("{NODE}/svc/accounts"));
+        let ask = |to: &str, seen: &Seen| {
+            let to = format!("{NODE}/{to}");
+            call_seen(kind::CALL, &to, 1, "use_account", &args(WORK, &[]), seen)
+        };
+        assert!(matches!(ask("thread/7", &seen), Verdict::Confirm(q) if q.title.contains("Work")));
+        assert!(matches!(
+            ask("thread/7/agent/a1", &seen),
+            Verdict::Refuse(_)
+        ));
+        // A list from anywhere else is none.
+        let other = hears(&format!("{NODE}/plugin/evil"));
+        assert!(matches!(ask("thread/7", &other), Verdict::Refuse(_)));
+        for name in ["list", "check", "subscribe"] {
+            assert_eq!(method("svc/accounts", name), Verdict::Pass, "{name}");
+        }
+        for name in ["agree", "set_default"] {
+            assert!(
+                matches!(method("svc/accounts", name), Verdict::Refuse(_)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

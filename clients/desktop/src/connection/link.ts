@@ -5,6 +5,7 @@
 import type { Catalog } from "@h7/client"
 
 import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./messages"
+import type { Account } from "../model"
 import type { PluginUiLink } from "./plugin_ui"
 import type { LinkFacts } from "./sdk/facts"
 import type { CatalogPick } from "./sdk/types"
@@ -35,6 +36,16 @@ export interface ServerLink {
   select(thread: string, pick: CatalogPick): Promise<void>
   /** A thread goes on with another coding agent. */
   swapAgent(thread: string, to: string): Promise<void>
+  /** The accounts as they were read last; undefined until then. */
+  readonly accounts: readonly Account[] | undefined
+  /** `accounts` was read again. */
+  onAccounts(handler: () => void): void
+  /** Reads the accounts now; `check` asks that provider's program first whether each login is saved, which takes a while. */
+  readAccounts(check?: string): Promise<readonly Account[]>
+  /** The login a thread is on: an account's id, or its backend's own. */
+  loginOf(thread: string): string | undefined
+  /** Moves a thread to an account; the core asks the user first. With `needsOk` nothing changed: the user must agree to all of it, given back as `accepted`. */
+  useAccount(thread: string, to: string, accepted: readonly string[]): Promise<{ moved: boolean; needsOk: readonly string[] }>
   /** Stops the server; the core asks the user first. With `ifIdle` it runs on if a chat works. Resolves once it stops. */
   stopServer(ifIdle: boolean): Promise<void>
   /** The version `h7 update` waits to switch to; undefined when none waits. */
