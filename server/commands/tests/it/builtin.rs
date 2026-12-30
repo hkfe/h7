@@ -128,7 +128,7 @@ async fn text_that_is_no_command_goes_to_the_agent() {
         "  what is /help?",
     ] {
         let reply = commands().run_line(run(line), &NoCaller).await.unwrap();
-        let r = reply.reply.unwrap();
+        let r = reply.reply.as_ref().unwrap();
         assert_eq!(r.outcome, Outcome::SendToAgent as i32, "{line}");
         assert_eq!(r.message.as_deref(), Some(line));
         assert!(r.intents.is_empty());
