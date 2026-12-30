@@ -52,6 +52,31 @@ fn every_harness_feature_works_on_a_real_plugin() {
 }
 
 #[test]
+fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
+    let report = run(&fixture("intents"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "intents > replies > keeps a handler's return value as its reply to the window",
+            "intents > replies > keeps a later reply with the request it answers",
+            "intents > replies > runs a key for the window",
+            "intents > intents > lists the view a command opens, for its window",
+            "intents > UI events > presses a panel button as the window that shows it",
+            "intents > UI events > types into an input and submits it",
+            "intents > UI events > runs a button's handler for the pressing window",
+            "intents > UI events > fails an event no node answers",
+            "intents > asks > answers an ask as the person",
+            "intents > asks > ends an ask as declined when its window's session ends",
+            "intents > views > runs OnClose when the person closes a panel",
+            "intents > views > closes a view as Intents gives it",
+            "intents > views > drops the window's mounts when its session ends",
+            "intents > views > runs the next command in a new window",
+        ]
+    );
+}
+
+#[test]
 fn a_failing_case_is_reported_with_why() {
     let report = run(&fixture("failing"), None).unwrap();
     assert_eq!((report.passed, report.failed), (1, 2), "{}", report.text());

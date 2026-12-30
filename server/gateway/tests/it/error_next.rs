@@ -34,6 +34,7 @@ fn every_next_step_matches_the_registry() {
             message: s(),
         },
         GatewayError::SessionFailed(s()),
+        GatewayError::CallerGone(s()),
     ];
     assert_eq!(all.len(), GatewayError::CODES.len());
     for e in all {

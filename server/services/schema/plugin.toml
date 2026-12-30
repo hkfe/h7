@@ -42,6 +42,12 @@ returns = { handled = { n = 1, type = "bool" } }
 requires = { tool = "plugin:ui" }
 errors = ["h7/plugin_stopped", "h7/plugin_ui_unknown"]
 
+[calls.reply]
+doc = "The prompt desk's answer to one of the plugin's asks (prompt.reply, contract spec 5.4): the first answer settles it, and its live Prompt node goes."
+args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
+returns = {}
+requires = { tool = "prompt:reply", isolation = "I0" }
+
 [errors.plugin_stopped]
 title = "The plugin is stopped"
 doc = "The plugin is stopped and waits for its restart."

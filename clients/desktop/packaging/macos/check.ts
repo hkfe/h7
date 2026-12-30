@@ -7,7 +7,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { hostTarget, type Packaged, type Target } from "../../scripts/installers"
-import { answers, tryApp } from "../../scripts/try_app"
+import { answers } from "../../scripts/server"
+import { tryApp } from "../../scripts/try_app"
 import { checkServer, must, mustAnswer, output, type Run } from "../shared"
 import { APP, appProblems, cpuOf, SERVER, signature } from "./inspect"
 

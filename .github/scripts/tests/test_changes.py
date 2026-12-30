@@ -62,7 +62,6 @@ PATHS = [
     ("devtools/lints/tests/it/imports.rs", {"rust"}),
     ("devtools/test-support/src/lib.rs", {"rust"}),
     ("devtools/wire-chaos/src/lib.rs", {"rust"}),
-    ("clients/desktop/protocol/rust/src/message.rs", {"desktop", "rust", "tui"}),
     ("devtools/fake-claude/src/main.rs", {"rust"}),
     ("devtools/h7-fuzz-targets/src/lib.rs", {"rust"}),
     ("devtools/fuzz/regressions/rules/case", {"rust"}),
@@ -192,14 +191,9 @@ class PlanTest(unittest.TestCase):
         # .github/scripts/tests/test_release.py reads the lock file.
         self.assertEqual(runs(["clients/desktop/src-tauri/Cargo.lock"]), {"desktop", "python"})
 
-    def test_the_desktops_generated_files_are_checked_where_the_tuis_are(self):
-        self.assertEqual(runs(["clients/desktop/src/protocol.ts"]), {"desktop", "rust"})
-        self.assertEqual(runs(["clients/desktop/src/view/components.ts"]), {"desktop"})
-
     def test_what_the_desktop_builds_with_runs_it(self):
-        # Its Rust core uses clients/desktop/protocol/'s crates, which inherit from the root
-        # Cargo.toml; cargo's settings apply to every folder below the root.
-        for path in ("clients/desktop/protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
+        # Cargo's settings apply to every folder below the root.
+        for path in ("Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
             self.assertIn("desktop", runs([path]), path)
         for path in ("server/threads/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
             self.assertNotIn("desktop", runs([path], defaults=["status"]), path)

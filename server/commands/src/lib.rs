@@ -10,6 +10,13 @@
 //!
 //! A name that is not built in but that the catalog lists for a plugin
 //! runs as that plugin's `plugin.command`, with the caller's grant too.
+//!
+//! Every line settles as a `CommandReply` (contract spec 5.2): `handled`
+//! with the intents the calling window does, `pending` from a plugin that
+//! replies later, or `send_to_agent` for text and for an agent skill of
+//! the thread's provider. `h7/command_unknown` is left only for a `/name`
+//! that is none of these. The old `text` and `action` are filled beside
+//! the reply through 0.6.x.
 
 pub mod actor;
 pub mod builtin;

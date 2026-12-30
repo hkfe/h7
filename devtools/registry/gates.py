@@ -86,7 +86,13 @@ CODEOWNERS = ".github/CODEOWNERS"
 # A plugin that passes every gate: plugins.yml checks it when the gates
 # change but no plugin does, so a change to them runs them.
 FIXTURE = "devtools/registry/fixture"
-GATES_ITSELF = ("devtools/registry/gates.py", ".github/workflows/plugins.yml", f"{FIXTURE}/")
+GATES_ITSELF = (
+    "devtools/registry/gates.py",
+    "devtools/registry/scan.py",
+    "devtools/registry/analytics_hosts.txt",
+    ".github/workflows/plugins.yml",
+    f"{FIXTURE}/",
+)
 # `/approve <sha>` at the start of a line of a maintainer's comment.
 APPROVE = re.compile(r"^/approve[ \t]+([0-9a-f]{7,40})\b", re.MULTILINE)
 MIB = 1024 * 1024

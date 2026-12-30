@@ -360,6 +360,32 @@ model = 2
 backend = "string"
 model = "string"
 
+[messages."h7.svc.catalog.Action".live]
+doc = 3
+id = 1
+keys = 4
+label = 2
+mode = 5
+source = 6
+
+[messages."h7.svc.catalog.Action".retired]
+
+[messages."h7.svc.catalog.Action".types]
+doc = "string"
+id = "string"
+keys = "list<string>"
+label = "string"
+mode = "ActionMode"
+source = "string"
+
+[messages."h7.svc.catalog.ActionsSetEvent".live]
+actions = 1
+
+[messages."h7.svc.catalog.ActionsSetEvent".retired]
+
+[messages."h7.svc.catalog.ActionsSetEvent".types]
+actions = "list<Action>"
+
 [messages."h7.svc.catalog.CatalogBadValueDetails".live]
 id = 1
 value = 2
@@ -381,12 +407,14 @@ id = "string"
 reason = "string"
 
 [messages."h7.svc.catalog.CatalogNode".live]
+actions = 3
 commands = 1
 settings = 2
 
 [messages."h7.svc.catalog.CatalogNode".retired]
 
 [messages."h7.svc.catalog.CatalogNode".types]
+actions = "list<Action>"
 commands = "list<Command>"
 settings = "list<Option>"
 
@@ -399,12 +427,14 @@ id = 1
 id = "string"
 
 [messages."h7.svc.catalog.CatalogView".live]
+actions = 3
 commands = 1
 settings = 2
 
 [messages."h7.svc.catalog.CatalogView".retired]
 
 [messages."h7.svc.catalog.CatalogView".types]
+actions = "list<Action>"
 commands = "list<Command>"
 settings = "list<Option>"
 
@@ -542,6 +572,16 @@ secret = "bool?"
 source = "string"
 value = "string?"
 
+[messages."h7.svc.catalog.PluginActionsSetEvent".live]
+actions = 2
+plugin = 1
+
+[messages."h7.svc.catalog.PluginActionsSetEvent".retired]
+
+[messages."h7.svc.catalog.PluginActionsSetEvent".types]
+actions = "list<Action>"
+plugin = "string"
+
 [messages."h7.svc.catalog.PluginCommandsSetEvent".live]
 commands = 2
 plugin = 1
@@ -673,6 +713,18 @@ provider = 1
 model = "string"
 options = "map<string, string>"
 provider = "string"
+
+[messages."h7.svc.catalog.SetPluginActionsReply".live]
+
+[messages."h7.svc.catalog.SetPluginActionsReply".retired]
+
+[messages."h7.svc.catalog.SetPluginActionsRequest".live]
+actions = 1
+
+[messages."h7.svc.catalog.SetPluginActionsRequest".retired]
+
+[messages."h7.svc.catalog.SetPluginActionsRequest".types]
+actions = "list<Action>"
 
 [messages."h7.svc.catalog.SetPluginCommandsReply".live]
 
@@ -2648,6 +2700,24 @@ mount = "string"
 name = "string"
 path = "string"
 
+[messages."h7.svc.plugin.ReplyReply".live]
+
+[messages."h7.svc.plugin.ReplyReply".retired]
+
+[messages."h7.svc.plugin.ReplyRequest".live]
+answer = 2
+by = 3
+prompt = 1
+timed_out = 4
+
+[messages."h7.svc.plugin.ReplyRequest".retired]
+
+[messages."h7.svc.plugin.ReplyRequest".types]
+answer = "string?"
+by = "address?"
+prompt = "address"
+timed_out = "bool"
+
 [messages."h7.svc.plugin.UiEventReply".live]
 handled = 1
 
@@ -3803,6 +3873,7 @@ backend = 2
 background = 11
 chain = 12
 cwd = 4
+fork_behind = 15
 fork_session = 14
 forked_from = 7
 from_seq = 8
@@ -3821,6 +3892,7 @@ backend = "string"
 background = "bool?"
 chain = "list<bytes>"
 cwd = "string"
+fork_behind = "bool?"
 fork_session = "string?"
 forked_from = "address?"
 from_seq = "u64?"
@@ -3881,6 +3953,14 @@ state = 2
 condition = "string"
 reason = "string?"
 state = "string"
+
+[messages."h7.svc.thread.HandoffEvent".live]
+carries = 1
+
+[messages."h7.svc.thread.HandoffEvent".retired]
+
+[messages."h7.svc.thread.HandoffEvent".types]
+carries = "string"
 
 [messages."h7.svc.thread.HookEvent".live]
 event = 1
@@ -5597,6 +5677,14 @@ path = 1
 
 [messages."h7.svc.workspace.WorkspaceNotAFolderDetails".types]
 path = "string"
+
+[enums."h7.svc.catalog.ActionMode".live]
+composer = 2
+global = 1
+surface = 4
+transcript = 3
+
+[enums."h7.svc.catalog.ActionMode".retired]
 
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1

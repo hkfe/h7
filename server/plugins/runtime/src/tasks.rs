@@ -5,6 +5,10 @@
 //! `Vm::deliver`, under the event budget, so an error there is a fault the
 //! fault book counts.
 //!
+//! A spawned task keeps the caller of the code that spawned it (contract
+//! spec 5.4): what it sends goes to the same window, and a command's
+//! reply it gives is still that command's.
+//!
 //! The limits stop a runaway (a loop that arms timers and never lets them
 //! fire), not load: one more is `h7/too_many`. A timer the outbox cannot
 //! take now waits in its backlog like any other item.
@@ -22,6 +26,7 @@ use crate::future::{self, Failure, Future};
 use crate::outbox::{CallId, Outbox, Outgoing};
 use crate::rt::signal::{self, OnError};
 use crate::rt::{Entry, Signal};
+use crate::ui::intent::{self, Context};
 
 /// The shortest `Every`: a shorter one is raised to it.
 pub const MIN_EVERY: Duration = Duration::from_millis(250);
@@ -97,6 +102,8 @@ struct Running {
     fut: Future,
     /// Its task, once it started.
     thread: Option<*const c_void>,
+    /// The caller of the code that spawned it.
+    context: Context,
 }
 
 /// What `Tasks` keeps in a VM's app data, set once by [`tasks_table`].
@@ -286,23 +293,36 @@ fn timer(
 /// Runs `f(args...)` as its own task after the current entry; its Future
 /// settles when the task ends. A Future cancelled before then never runs.
 fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<mlua::AnyUserData> {
-    let run = {
+    let (run, dropped, full) = {
         let t = tasks(lua)?;
         let mut running = t.running.borrow_mut();
+        let mut dropped = Vec::new();
         if running.len() >= MAX_TASKS {
             // A cancelled task that has not started never will.
-            running.retain(|_, r| r.thread.is_some() || r.fut.is_pending());
+            let never: Vec<CallId> = running
+                .iter()
+                .filter(|(_, r)| r.thread.is_none() && !r.fut.is_pending())
+                .map(|(id, _)| *id)
+                .collect();
+            for id in never {
+                if let Some(r) = running.remove(&id) {
+                    dropped.push(r.context);
+                }
+            }
         }
-        if running.len() >= MAX_TASKS {
-            return Err(too_many(
-                "Spawn",
-                "spawned tasks",
-                MAX_TASKS,
-                "let some finish first",
-            ));
-        }
-        t.run.clone()
+        (t.run.clone(), dropped, running.len() >= MAX_TASKS)
     };
+    for context in dropped {
+        context.task_ended(lua);
+    }
+    if full {
+        return Err(too_many(
+            "Spawn",
+            "spawned tasks",
+            MAX_TASKS,
+            "let some finish first",
+        ));
+    }
     let id = Outbox::of(lua)?.next_id();
     let n = args.len();
     let packed = lua.create_sequence_from(args)?;
@@ -315,11 +335,14 @@ fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<mlua::AnyUser
         return Err(err);
     }
     let handle = fut.handle();
+    let context = intent::current(lua);
+    context.spawned();
     tasks(lua)?.running.borrow_mut().insert(
         id,
         Running {
             fut: handle,
             thread: None,
+            context,
         },
     );
     lua.create_userdata(fut)
@@ -344,8 +367,16 @@ fn begin(lua: &Lua, id: CallId, body: Function) -> mlua::Result<()> {
         Some(true) => {}
     }
     let thread = lua.create_thread(body)?;
-    if let Some(r) = tasks(lua)?.running.borrow_mut().get_mut(&id) {
-        r.thread = Some(thread.to_pointer());
+    let context = {
+        let t = tasks(lua)?;
+        let mut running = t.running.borrow_mut();
+        running.get_mut(&id).map(|r| {
+            r.thread = Some(thread.to_pointer());
+            r.context.clone()
+        })
+    };
+    if let Some(context) = context {
+        intent::adopt(lua, &thread, &context)?;
     }
     let weak = lua.weak();
     let on_error: OnError = Box::new(move |err| {
@@ -365,11 +396,18 @@ fn begin(lua: &Lua, id: CallId, body: Function) -> mlua::Result<()> {
     )
 }
 
-/// Takes spawn `id` off the books, if it is still on them.
+/// Takes spawn `id` off the books, if it is still on them. Its caller's
+/// run learns that the task ended.
 fn finish(lua: &Lua, id: CallId) -> Option<Running> {
-    let t = lua.app_data_ref::<Tasks>()?;
-    let mut running = t.running.borrow_mut();
-    running.remove(&id)
+    let run = {
+        let t = lua.app_data_ref::<Tasks>()?;
+        let mut running = t.running.borrow_mut();
+        running.remove(&id)
+    };
+    if let Some(run) = &run {
+        run.context.task_ended(lua);
+    }
+    run
 }
 
 /// Spawn `id` ended with `answer`: frees its place and settles its

@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { Agent } from "../src/protocol"
+import type { Agent } from "../src/model"
 import { daysOf, RANGES, type Timeline, timelineOf, timeOf } from "../src/state/timeline"
 
 const [SECOND, MINUTE, HOUR, DAY] = [1000, 60_000, 3_600_000, 86_400_000]
