@@ -1,6 +1,6 @@
 //! The Rust `rt` module (what generated code needs at run time), the
-//! `registry` (the only permission list, every event, remote, node, action,
-//! capability, error and secret field) and `errors` (one thiserror + miette enum per service).
+//! `registry` (the only permission list, every event, log kind, remote,
+//! node, action, capability, error and secret field) and `errors` (one thiserror + miette enum per service).
 
 use std::fmt::Write as _;
 
@@ -8,9 +8,10 @@ use heck::ToUpperCamelCase;
 
 use crate::emit::rust_errors::const_name;
 use crate::emit::{
-    error_enum, event_static, method_static, node_static, remote_static, rust_ident,
+    error_enum, event_static, log_kind, method_static, node_static, remote_static, rust_ident,
+    summary,
 };
-use crate::ir::{ErrorInfo, Ir, IrField, Requires, Service, package};
+use crate::ir::{ErrorInfo, Event, Ir, IrField, Requires, Service, package};
 use crate::model::{Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{FieldType, Per, Scalar, TypeRef};
 
@@ -82,6 +83,21 @@ pub mod rt {
         /// `LogEntry.kind` when it is logged: `"<key>.<event>"`.
         pub log_kind: Option<&'static str>,
         pub message: &'static str,
+    }
+
+    /// A log kind (contract spec 6.4): a logged event as a `LogEntry` holds it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct KindInfo {
+        /// `<key>.<event>`, the `LogEntry.kind`.
+        pub kind: &'static str,
+        pub service: &'static str,
+        pub event: &'static str,
+        /// The event message, which the entry's payload holds.
+        pub message: &'static str,
+        /// The one line a client shows for it; `{field}` stands for that field's value.
+        pub summary: &'static str,
+        /// Server-only kinds never reach a client.
+        pub visibility: Visibility,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +314,11 @@ const LOOKUPS: &str = r#"
     pub fn event_by_log_kind(kind: &str) -> Option<&'static EventInfo> {
         EVENTS.iter().copied().find(|e| e.log_kind == Some(kind))
     }
+
+    /// The log kind with this name (`<key>.<event>`), if the schema has it.
+    pub fn kind(kind: &str) -> Option<&'static KindInfo> {
+        KINDS.iter().find(|k| k.kind == kind)
+    }
 "#;
 
 pub fn emit(ir: &Ir) -> String {
@@ -366,7 +387,7 @@ fn list(o: &mut String, name: &str, ty: &str, items: &[String]) {
 
 fn registry(ir: &Ir) -> String {
     let mut o = String::from(
-        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, node, action, capability, error and secret field.\n    use super::rt::*;\n\n",
+        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, log kind, node, action, capability, error and secret field.\n    use super::rt::*;\n\n",
     );
     let (mut methods, mut events, mut remotes, mut nodes) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -401,7 +422,7 @@ fn registry(ir: &Ir) -> String {
                 e.name,
                 visibility(e.visibility),
                 e.log,
-                some_str(e.log.then(|| format!("{}.{}", s.key, e.name)).as_deref()),
+                some_str(e.log.then(|| log_kind(s, e)).as_deref()),
                 full(s, &e.message)
             );
             events.push(name);
@@ -479,6 +500,29 @@ fn registry(ir: &Ir) -> String {
             a.label.trim(),
             a.doc.trim(),
             a.keys
+        );
+    }
+    o.push_str("    ];\n\n    /// Every log kind (contract spec 6.4): each logged event, sorted by kind.\n    pub static KINDS: &[KindInfo] = &[\n");
+    let mut kinds: Vec<(String, &Service, &Event)> = ir
+        .services
+        .iter()
+        .flat_map(|s| {
+            s.events
+                .iter()
+                .filter(|e| e.log)
+                .map(move |e| (log_kind(s, e), s, e))
+        })
+        .collect();
+    kinds.sort_by(|a, b| a.0.cmp(&b.0));
+    for (kind, s, e) in kinds {
+        let _ = writeln!(
+            o,
+            "        KindInfo {{ kind: {kind:?}, service: {:?}, event: {:?}, message: {:?}, summary: {:?}, visibility: {} }},",
+            s.key,
+            e.name,
+            full(s, &e.message),
+            summary(ir, s, e),
+            visibility(e.visibility)
         );
     }
     o.push_str(

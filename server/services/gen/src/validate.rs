@@ -6,9 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use h7_errors_model::{ErrorDecl, Fixer, rules};
 use heck::ToUpperCamelCase;
 
-use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
+use crate::emit::{
+    event_static, method_static, node_static, remote_static, rust_ident, shows_as_one, ts,
+};
 use crate::error::Diag;
-use crate::ir::{ErrorInfo, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields};
+use crate::ir::{
+    ErrorInfo, Event, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields,
+};
 use crate::model::{Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{Scalar, TypeRef};
 
@@ -625,6 +629,9 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
             }
         }
     }
+    for e in &s.events {
+        summary_rule(ir, s, e, d);
+    }
     // Calls and events are members of one Luau service table (and one
     // `.d.luau` type), keyed by PascalCase name.
     pascal_unique(
@@ -728,6 +735,50 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                         format!("nodes.{}.props.{}", n.name, p.name),
                         "a server-only node has only server-only properties",
                     ));
+                }
+            }
+        }
+    }
+}
+
+/// An event's `summary`: one line, on a logged event, whose placeholders
+/// each name a field that shows as one value.
+fn summary_rule(ir: &Ir, s: &Service, e: &Event, d: &mut Vec<Diag>) {
+    let Some(t) = &e.summary else {
+        return;
+    };
+    let f = s.file.as_str();
+    let at = format!("events.{}.summary", e.name);
+    if !e.log {
+        d.push(Diag::new(
+            f,
+            at.clone(),
+            "only a logged event has a summary: set log = true or leave summary out",
+        ));
+    }
+    if t.trim().is_empty() || t.contains(['\n', '\r']) {
+        d.push(Diag::new(f, at.clone(), "a summary is one line of text"));
+    }
+    let fields = s
+        .message(&e.message)
+        .map(|m| m.fields.as_slice())
+        .unwrap_or_default();
+    match placeholders(t) {
+        Err(why) => d.push(Diag::new(f, at, why.to_string())),
+        Ok(names) => {
+            for p in names {
+                match fields.iter().find(|fl| fl.name == p) {
+                    None => d.push(Diag::new(
+                        f,
+                        at.clone(),
+                        format!("`{{{p}}}` names no field of this event"),
+                    )),
+                    Some(fl) if !shows_as_one(ir, &fl.ty) => d.push(Diag::new(
+                        f,
+                        at.clone(),
+                        format!("`{{{p}}}` must name a scalar field that is not bytes, or an enum"),
+                    )),
+                    Some(_) => {}
                 }
             }
         }

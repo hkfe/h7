@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use h7_errors_model::{Class, Fixer, Retry, Severity, Show, Word};
 
-use crate::emit::{HEADER_LINE, OutFile, first_line};
+use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::{ErrorsLock, release};
 use crate::ir::{Area, CORE_AREA, ErrorInfo, Ir, Message, Origin, Requires, Service};
 use crate::model::{Coalesce, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
@@ -194,6 +194,14 @@ fn service(ir: &Ir, s: &Service) -> String {
         for e in &s.events {
             doc_section(&mut o, &e.name, &e.doc);
         }
+        let logged: Vec<_> = s.events.iter().filter(|e| e.log).collect();
+        if !logged.is_empty() {
+            o.push_str("## Log kinds\n\nEach logged event is a `LogEntry` of this kind. The summary is the one line a client shows for it; `{field}` stands for that field's value.\n\n| Kind | Summary |\n|---|---|\n");
+            for e in logged {
+                let _ = writeln!(o, "| `{}` | {} |", log_kind(s, e), cell(&summary(ir, s, e)));
+            }
+            o.push('\n');
+        }
     }
     if !s.remotes.is_empty() {
         o.push_str("## Remotes\n\n| Remote | Kind | Direction | Arguments | Returns | Needs | Rate |\n|---|---|---|---|---|---|---|\n");
@@ -325,6 +333,10 @@ fn service(ir: &Ir, s: &Service) -> String {
     }
     if !s.enums.is_empty() {
         o.push_str("## Enums\n\n");
+        // Local services are not on the wire, so they have no TS.
+        if !s.local {
+            o.push_str("In TS, this service's `decode<Enum>(raw, warnings)` gives a value's name. A value the client does not know is `unknown` and raises a warning.\n\n");
+        }
         for e in &s.enums {
             doc_section(&mut o, &e.name, &e.doc);
             o.push_str("| Value | # |\n|---|---|\n");

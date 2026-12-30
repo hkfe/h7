@@ -5,15 +5,15 @@
 
 use std::fmt::Write as _;
 
-use heck::{ToLowerCamelCase, ToUpperCamelCase};
+use heck::{ToLowerCamelCase, ToShoutySnakeCase, ToUpperCamelCase};
 
 use h7_errors_model::{Class, Fixer, Link, Retry, Severity, Show, Word};
 
 use crate::emit::json_errors::{JSON, Row, codes, renamed, retired};
 use crate::emit::rust_errors::{classified, const_name, is_code};
-use crate::emit::{HEADER_LINE, OutFile, first_line};
+use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::release;
-use crate::ir::{Ir, Node, Requires, Service};
+use crate::ir::{Event, Ir, Node, Requires, Service};
 use crate::model::{Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
 
 pub const TRANSPORT: &str = r#"/**
@@ -39,6 +39,43 @@ export interface Transport {
 }
 "#;
 
+/// What every enum decoder shares (contract spec 6.1): clients never see a
+/// raw number.
+pub const ENUMS: &str = r#"/**
+ * Where the enum decoders report a value this client does not know. The
+ * SDK's `Warnings` is one.
+ */
+export interface EnumWarnings {
+  warn(w: { readonly kind: "unknown_enum"; readonly address?: string; readonly detail: string }): void;
+}
+
+/**
+ * An enum value as its name. A number or a name this client does not know
+ * is "unknown" and raises an `unknown_enum` warning, whose detail is
+ * `<Enum>:<value>`. Unset (undefined, 0 or "") is "unknown" with no warning.
+ * A string is read as a name, the way the older string props hold it.
+ */
+export function decodeEnum<N extends string>(
+  enumName: string,
+  names: Readonly<Record<number, N>>,
+  raw: number | string | undefined,
+  warnings: EnumWarnings,
+  address?: string,
+): N | "unknown" {
+  if (raw === undefined || raw === 0 || raw === "") return "unknown";
+  if (typeof raw === "number") {
+    const name = names[raw];
+    if (name !== undefined) return name;
+  } else {
+    const name = Object.values(names).find((n) => n === raw);
+    if (name !== undefined) return name;
+  }
+  const detail = `${enumName}:${raw}`;
+  warnings.warn(address === undefined ? { kind: "unknown_enum", detail } : { kind: "unknown_enum", address, detail });
+  return "unknown";
+}
+"#;
+
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
     // Local services are not on the wire.
     let ir = &ir.wire();
@@ -60,9 +97,17 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
             path: "ts/capabilities.ts".to_string(),
             contents: capabilities(ir),
         },
+        OutFile {
+            path: "ts/enums.ts".to_string(),
+            contents: format!("{head}{ENUMS}"),
+        },
+        OutFile {
+            path: "ts/kinds.ts".to_string(),
+            contents: kinds(ir),
+        },
     ];
     let mut index = format!(
-        "{head}export * from \"./transport.js\";\nexport * from \"./errors.js\";\nexport * from \"./actions.js\";\nexport * from \"./capabilities.js\";\n"
+        "{head}export * from \"./transport.js\";\nexport * from \"./errors.js\";\nexport * from \"./actions.js\";\nexport * from \"./capabilities.js\";\nexport * from \"./enums.js\";\nexport * from \"./kinds.js\";\n"
     );
     let mut aliases: Vec<String> = Vec::new();
     for s in ir.services.iter().filter(|s| has_client(s)) {
@@ -83,7 +128,15 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
 }
 
 /// The fixed SDK files next to the service files (without `.ts`).
-pub const FIXED_FILES: &[&str] = &["transport", "errors", "actions", "capabilities", "index"];
+pub const FIXED_FILES: &[&str] = &[
+    "transport",
+    "errors",
+    "actions",
+    "capabilities",
+    "enums",
+    "kinds",
+    "index",
+];
 
 /// The file stem for a service: its key, or `<key>.svc` when the key names
 /// a fixed SDK file. Keys are snake_case and never hold a dot, so the two
@@ -172,6 +225,7 @@ pub fn members(s: &Service) -> Vec<(String, String)> {
 
 fn has_client(s: &Service) -> bool {
     !s.calls.is_empty()
+        || !s.enums.is_empty()
         || !s.remotes.is_empty()
         || s.events
             .iter()
@@ -364,6 +418,101 @@ fn capabilities(ir: &Ir) -> String {
     o
 }
 
+fn kinds(ir: &Ir) -> String {
+    let mut o =
+        format!("// {HEADER_LINE}\nimport type {{ DescMessage }} from \"@bufbuild/protobuf\";\n");
+    // Server-only kinds never reach a client.
+    let mut rows: Vec<(String, &Service, &Event)> = ir
+        .services
+        .iter()
+        .flat_map(|s| {
+            s.events
+                .iter()
+                .filter(|e| e.log && e.visibility == Visibility::Replicated)
+                .map(move |e| (log_kind(s, e), s, e))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut keys: Vec<&str> = rows.iter().map(|(_, s, _)| s.key.as_str()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    for k in &keys {
+        let _ = writeln!(o, "import * as pb_{k} from \"./pb/h7/svc/{k}_pb.js\";");
+    }
+    o.push_str(KIND_SPEC);
+    o.push_str("\n/** Every log kind a client can see, by `LogEntry.kind` (`<key>.<event>`). */\nexport const KINDS = {\n");
+    for (kind, s, e) in &rows {
+        let _ = writeln!(
+            o,
+            "  {}: {{ service: {}, event: {}, schema: pb_{}.{}Schema, summary: {} }},",
+            js(kind),
+            js(&s.key),
+            js(&e.name),
+            s.key,
+            e.message,
+            js(&summary(ir, s, e))
+        );
+    }
+    o.push_str("} as const satisfies Record<string, KindSpec>;\n\nexport type LogKind = keyof typeof KINDS;\n");
+    o
+}
+
+const KIND_SPEC: &str = "
+/** A log kind (contract spec 6.4): the logged event a `LogEntry` of this kind holds. */
+export interface KindSpec {
+  /** The service key. */
+  readonly service: string;
+  readonly event: string;
+  /** The event message: `fromBinary(schema, entry.payload)`. */
+  readonly schema: DescMessage;
+  /** The one line a client shows for it. `{field}` stands for that field's value. */
+  readonly summary: string;
+}
+";
+
+/// Each enum's name type and decoder (contract spec 6.1).
+fn decoders(o: &mut String, s: &Service) {
+    for e in &s.enums {
+        let names: Vec<String> = e.values.iter().map(|v| js(&v.name)).collect();
+        let table = format!("{}_NAMES", e.name.to_shouty_snake_case());
+        let _ = writeln!(
+            o,
+            "/** {} */\nexport type {}Name = {};",
+            comment(&format!("{}: the names of its values.", e.name)),
+            e.name,
+            if names.is_empty() {
+                "never".to_string()
+            } else {
+                names.join(" | ")
+            }
+        );
+        let entries: Vec<String> = e
+            .values
+            .iter()
+            .map(|v| format!("{}: {}", v.n, js(&v.name)))
+            .collect();
+        let _ = writeln!(
+            o,
+            "const {table}: Readonly<Record<number, {}Name>> = {{ {} }};",
+            e.name,
+            entries.join(", ")
+        );
+        let about = comment(&e.doc);
+        let _ = writeln!(
+            o,
+            "/** {}{}A number or name this client does not know is \"unknown\" and warns. */",
+            about,
+            if about.is_empty() { "" } else { " " }
+        );
+        let _ = writeln!(
+            o,
+            "export function decode{n}(raw: number | string | undefined, warnings: EnumWarnings, address?: string): {n}Name | \"unknown\" {{\n  return decodeEnum({}, {table}, raw, warnings, address);\n}}\n",
+            js(&e.name),
+            n = e.name
+        );
+    }
+}
+
 fn service(ir: &Ir, s: &Service) -> String {
     let mut o = format!(
         "// {HEADER_LINE}\n// {} {}: {}\n",
@@ -373,8 +522,12 @@ fn service(ir: &Ir, s: &Service) -> String {
     );
     o.push_str("import { create, fromBinary, toBinary, type MessageInitShape } from \"@bufbuild/protobuf\";\n");
     o.push_str("import type { Transport } from \"./transport.js\";\n");
+    if !s.enums.is_empty() {
+        o.push_str("import { decodeEnum, type EnumWarnings } from \"./enums.js\";\n");
+    }
     let _ = writeln!(o, "import * as pb from \"./pb/h7/svc/{}_pb.js\";\n", s.key);
     let _ = writeln!(o, "export const SERVICE = {};\n", js(&s.key));
+    decoders(&mut o, s);
     let nodes: Vec<&Node> = s.nodes.iter().filter(|n| n.view.is_some()).collect();
     if !nodes.is_empty() {
         // Clients never see server-only nodes, not even as a child type. A

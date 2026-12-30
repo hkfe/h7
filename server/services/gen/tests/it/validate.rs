@@ -880,3 +880,28 @@ fn a_schema_error_lists_every_problem() {
         );
     }
 }
+
+#[test]
+fn a_summary_is_one_line_on_a_logged_event_naming_shown_fields() {
+    let event = |log: bool, summary: &str| {
+        one(&format!(
+            "[enums.Phase]\nvalues = {{ idle = 1 }}\n[events.e]\nvisibility = \"replicated\"\nlog = {log}\nsummary = {summary:?}\nfields = {{ id = {{ n = 1, type = \"string\" }}, phase = {{ n = 2, type = \"Phase?\" }}, data = {{ n = 3, type = \"bytes\" }}, tags = {{ n = 4, type = \"list<string>\" }} }}\n"
+        ))
+    };
+    assert_eq!(event(true, "Item {id} is {phase}"), Vec::<String>::new());
+    has(
+        &event(false, "Item {id}"),
+        "events.e.summary",
+        "only a logged event",
+    );
+    has(&event(true, "Item\n{id}"), "events.e.summary", "one line");
+    has(&event(true, " "), "events.e.summary", "one line");
+    has(
+        &event(true, "Item {nope}"),
+        "events.e.summary",
+        "names no field",
+    );
+    has(&event(true, "Item {data}"), "events.e.summary", "not bytes");
+    has(&event(true, "Item {tags}"), "events.e.summary", "not bytes");
+    has(&event(true, "Item {id"), "events.e.summary", "without");
+}

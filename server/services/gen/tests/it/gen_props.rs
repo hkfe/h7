@@ -539,6 +539,7 @@ fn events(keys: Vec<String>) -> impl Strategy<Value = BTreeMap<String, EventDef>
                 fields,
                 visibility,
                 log,
+                summary: None,
             },
         ),
         0..3,

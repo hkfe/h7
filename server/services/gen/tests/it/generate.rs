@@ -61,8 +61,10 @@ fn every_output_is_listed_in_path_order_with_its_generated_header() {
             "rust/services.rs",
             "ts/actions.ts",
             "ts/capabilities.ts",
+            "ts/enums.ts",
             "ts/errors.ts",
             "ts/index.ts",
+            "ts/kinds.ts",
             "ts/sample.ts",
             "ts/transport.ts",
         ]
@@ -88,7 +90,7 @@ fn check_mode_passes_on_a_fresh_run() {
     let dir = tempfile::tempdir().unwrap();
     common::generate_sample(dir.path());
     match generate::run(&sample_opts(dir.path().to_path_buf(), true)) {
-        Ok(Outcome::Current(n)) => assert_eq!(n, 18),
+        Ok(Outcome::Current(n)) => assert_eq!(n, 20),
         other => panic!("{other:?}"),
     }
 }
@@ -340,7 +342,7 @@ fn rerunning_leaves_unchanged_files_alone() {
     );
     assert!(matches!(
         generate::run(&sample_opts(dir.path().to_path_buf(), true)),
-        Ok(Outcome::Current(18))
+        Ok(Outcome::Current(20))
     ));
 }
 
