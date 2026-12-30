@@ -28,7 +28,7 @@ fn fault(e: StoreError) -> StoreFault {
     match e {
         StoreError::Busy { retry_after } => StoreFault::Busy { retry_after },
         e => {
-            let code = e.code();
+            let code = e.code().as_str();
             StoreFault::failed(code, e)
         }
     }

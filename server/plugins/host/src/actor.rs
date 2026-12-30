@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, codes};
 use h7_identity::Keypair;
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{
@@ -54,11 +54,11 @@ use crate::workspaces::{AskFirst, Consents, WorkspaceFinder, WorkspaceGrants};
 /// How long a turn that left work behind waits before it runs again.
 pub const FRAME: Duration = Duration::from_millis(33);
 /// `h7/needs_migrate` (Task 5's `BUILTIN` entry).
-pub const NEEDS_MIGRATE: Code = Code::new("h7/needs_migrate");
+pub const NEEDS_MIGRATE: Code = codes::legacy::NEEDS_MIGRATE;
 /// `h7/plugin_unknown` (Task 9's schema).
-pub const PLUGIN_UNKNOWN: Code = Code::new("h7/plugin_unknown");
+pub const PLUGIN_UNKNOWN: Code = codes::PLUGIN_UNKNOWN;
 /// `h7/plugin_ui_unknown` (`plugin.ui_event`, spec 9.6).
-pub const PLUGIN_UI_UNKNOWN: Code = Code::new("h7/plugin_ui_unknown");
+pub const PLUGIN_UI_UNKNOWN: Code = codes::PLUGIN_UI_UNKNOWN;
 /// The tries a reply owed at stop gets while the caller is busy.
 const STOP_REPLY_TRIES: u32 = 3;
 
@@ -744,7 +744,7 @@ impl PluginActor {
             (Kind::Reply, Some(Waiting::Invoke { id, .. })) => {
                 let b = bytes_of::<Reply>(&letter.payload).unwrap_or_default();
                 let bad = |why: String| future::Failure {
-                    code: "h7/bad_request".into(),
+                    code: codes::BAD_REQUEST.to_string(),
                     message: why,
                     next: String::new(),
                 };
@@ -1082,7 +1082,7 @@ impl PluginActor {
                 .is_some_and(|(kind, _)| kind == "gateway");
         if !desk {
             return Err(ServiceError::new(
-                "h7/denied",
+                codes::DENIED.as_str(),
                 "only the prompt desk answers a plugin's ask",
                 "answer it in an H7 client",
             ));

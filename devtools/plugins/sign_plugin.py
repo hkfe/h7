@@ -98,7 +98,9 @@ to ``plugins/signatures.toml``, which goes to ``staging`` in a pull request.
 
 ``verify`` checks a published folder the way H7 does (server/h7-server/src/
 pkg/index.rs and engine.rs): the index signature, then each build's hash,
-signature and tier. ``keygen`` makes a key and prints its ``keys.toml``
+signature and tier, and the revocation feed's signature when the folder
+has one (``revoked.json``, which devtools/registry/revoke.py writes after
+``publish``). ``keygen`` makes a key and prints its ``keys.toml``
 entry.
 
 A key file holds the 32-byte ed25519 seed as hex. Ed25519 is RFC 8032's
@@ -141,6 +143,12 @@ INDEX_FILE = "marketplace.json"
 OLD_INDEX_FILE = "index.json"
 #: What a whole-index signature covers: this, then the file's bytes.
 INDEX_CONTEXT = b"h7-index\n"
+#: The revocation feed (plugin API v3 spec 17.4), published beside the
+#: index by devtools/registry/revoke.py; its signature is ``<name>.sig``.
+FEED_FILE = "revoked.json"
+#: What the feed's signature covers: this, then the file's bytes. Not the
+#: index's, so an index signature never passes for a feed.
+FEED_CONTEXT = b"h7-revoked\n"
 TIERS = ("official", "verified", "community")
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -354,18 +362,28 @@ def build_problem(keys: dict[str, Key], name: str, version: str, build: dict, da
 
 def index_problem(keys: dict[str, Key], data: bytes, sig: bytes) -> str | None:
     """Why H7 would refuse this index, or None (pkg/index.rs verified)."""
+    return _detached_problem(keys, INDEX_FILE, INDEX_CONTEXT, data, sig)
+
+
+def feed_problem(keys: dict[str, Key], data: bytes, sig: bytes) -> str | None:
+    """Why H7 would refuse this revocation feed's signature, or None. The
+    feed is signed like the index, by a key that may sign the index."""
+    return _detached_problem(keys, FEED_FILE, FEED_CONTEXT, data, sig)
+
+
+def _detached_problem(keys: dict[str, Key], file: str, context: bytes, data: bytes, sig: bytes) -> str | None:
     try:
         detached = json.loads(sig)
         key_id, signature = detached["key"], detached["signature"]
     except (ValueError, KeyError, TypeError):
-        return f"{INDEX_FILE}.sig is malformed"
+        return f"{file}.sig is malformed"
     key = usable(keys, key_id)
     if key is None:
-        return f"{INDEX_FILE}: key {key_id} is not trusted"
+        return f"{file}: key {key_id} is not trusted"
     if not key.index:
-        return f"{INDEX_FILE}: key {key_id} may not sign the index"
-    if not signed(keys, key_id, INDEX_CONTEXT + data, signature):
-        return f"{INDEX_FILE}: the signature does not match"
+        return f"{file}: key {key_id} may not sign the index"
+    if not signed(keys, key_id, context + data, signature):
+        return f"{file}: the signature does not match"
     return None
 
 
@@ -382,6 +400,13 @@ def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
         old_sig = folder / f"{OLD_INDEX_FILE}.sig"
         if old.read_bytes() != data or not old_sig.is_file() or old_sig.read_bytes() != sig:
             problems.append(f"{OLD_INDEX_FILE} or its signature is not the same as {INDEX_FILE}'s")
+    feed = folder / FEED_FILE
+    feed_sig = folder / f"{FEED_FILE}.sig"
+    if feed.is_file():
+        sig = feed_sig.read_bytes() if feed_sig.is_file() else b""
+        problems += [p for p in [feed_problem(keys, feed.read_bytes(), sig)] if p]
+    elif feed_sig.is_file():
+        problems.append(f"{FEED_FILE}.sig is there without {FEED_FILE}")
     try:
         index = json.loads(data)
     except ValueError as e:

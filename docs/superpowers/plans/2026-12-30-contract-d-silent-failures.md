@@ -44,6 +44,7 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 
 ### D4. `h7 explain` and a generated code reference
 
+- **Replaced:** by the error codes plan (`2026-12-30-error-codes.md`): E-3 generates the code tables, E-4 the reference page `docs/errors.md` and E-5 `h7 explain`. Do not build D4; what follows is kept for its history.
 - **Files:** `server/services/gen/src/emit/docs.rs`, `server/errors/src/registry.rs`, `server/h7-server/src/explain.rs` (new), `server/h7-server/src/main.rs`, `docs/errors.md` (generated).
 - **Changes:** Generate `docs/errors.md` covering both `h7/<name>` and the miette `h7::services::...` codes, each with message, next step and doc. `h7 explain <code>` prints the same from `ErrorSpec`, offline.
 - **Tests:** `h7 explain h7/plugin_stopped` output; unknown code gives a coded error; golden doc.
@@ -110,6 +111,6 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 ### D13. Debugging docs final pass
 
 - **Files:** `docs/guide/debugging.md`, `docs/plugins/guide/first-plugin.md`.
-- **Changes:** Remove the "needs version" marks from D2 now that `--since`, `--cause`, refusal rows and `h7 explain` exist; add a recipe for "my plugin's command does nothing" (refusal rows, `/plugin log`, `h7 debug --kind plugin --since 5m`).
+- **Changes:** Remove the "needs version" marks from D2 now that `--since`, `--cause`, refusal rows and `h7 explain` (error codes plan E-5) exist; add a recipe for "my plugin's command does nothing" (refusal rows, `/plugin log`, `h7 debug --kind plugin --since 5m`).
 - **Tests:** the docs link checker.
 - **Parallel:** with D12.

@@ -26,9 +26,9 @@ pub const STORE_TROUBLE: &str = c::STORE_TROUBLE.as_str();
 pub const THREAD_NO_REPLY: &str = c::THREAD_NO_REPLY.as_str();
 pub const GRANT_WIDER: &str = c::GRANT_WIDER.as_str();
 pub const APPROVAL_TIMED_OUT: &str = c::APPROVAL_TIMED_OUT.as_str();
-/// A thread asked for I2 and runs as I1 (`h7_config::isolation`, which
-/// owns the code and its next step).
-pub const ISOLATION_FELL_BACK: &str = h7_config::isolation::ISOLATION_FELL_BACK.as_str();
+/// A thread asked for I2 and runs as I1 (`h7_config::isolation` owns its
+/// next step).
+pub const ISOLATION_FELL_BACK: &str = c::ISOLATION_FELL_BACK.as_str();
 
 pub const ALL: [&str; 20] = [
     THREAD_NOT_CREATED,

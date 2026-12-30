@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
+use h7_errors::codes;
 use h7_kernel::budget::{MIN_HOLD, RestartPolicy};
-use h7_kernel::notice::codes;
 use h7_kernel::{Presence, SendError};
 
 // Holds are never shorter than `MIN_HOLD` (1 s), so the hold test uses it.

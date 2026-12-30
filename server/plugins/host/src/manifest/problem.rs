@@ -53,9 +53,9 @@ impl Code {
         (owner_ok && valid_local_code(code)).then(|| Code(text.to_string()))
     }
 
-    /// One of H7's own codes, `h7/<code>`.
-    pub fn core(code: &str) -> Code {
-        Code(format!("h7/{code}"))
+    /// One of H7's own codes, from its constant.
+    pub fn core(code: h7_errors::Code) -> Code {
+        Code(code.as_str().to_string())
     }
 
     pub fn as_str(&self) -> &str {
@@ -105,9 +105,11 @@ pub struct Problem {
 }
 
 impl Problem {
-    /// A problem with H7's code `h7/<code>`, at the catalog's level.
-    pub fn core(plugin: &str, code: &str, message: impl Into<String>) -> Problem {
-        let level = core_error(code).map_or(Level::Error, |e| e.level);
+    /// A problem with one of H7's codes, at the catalog's level.
+    pub fn core(plugin: &str, code: h7_errors::Code, message: impl Into<String>) -> Problem {
+        // The catalog is keyed by the name after `h7/`.
+        let local = code.as_str().split_once('/').map_or("", |(_, name)| name);
+        let level = core_error(local).map_or(Level::Error, |e| e.level);
         Problem {
             plugin: plugin.to_string(),
             code: Code::core(code),

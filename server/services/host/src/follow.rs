@@ -27,7 +27,7 @@ pub enum FollowError {
 impl FollowError {
     pub fn code(&self) -> &'static str {
         match self {
-            FollowError::Store(e) => e.code(),
+            FollowError::Store(e) => e.code().as_str(),
             FollowError::Sink { code, .. } => code,
             FollowError::Task(_) => h7_errors::codes::INTERNAL.as_str(),
         }

@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_errors::codes;
 use h7_kernel::Address;
 use h7_store::index::Index;
 use h7_store::store::Store;
@@ -83,7 +84,7 @@ impl StateStore for Index {
             .collect();
         if bad > 0 {
             tracing::warn!(
-                code = "h7/tree_source",
+                code = codes::TREE_SOURCE.as_str(),
                 "{bad} index rows have an address that does not parse; they were skipped"
             );
         }
@@ -239,7 +240,7 @@ fn reset_refused(
         tree.clear_position(t);
     }
     tracing::warn!(
-        code = "h7/tree_bad_checkpoint",
+        code = codes::TREE_BAD_CHECKPOINT.as_str(),
         "{} checkpoint properties no longer fit the node types; {} threads are replayed",
         restored.skipped,
         threads.len()
@@ -292,7 +293,7 @@ pub fn spawn_checkpointer(
     let (s2, r2) = (store.clone(), rep.clone());
     let task = supervise(
         "state tree checkpointer",
-        "h7/tree_stopped",
+        codes::TREE_STOPPED.as_str(),
         rep.notices(),
         move || run_checkpointer(s2.clone(), r2.clone(), every, stopped.clone()),
     );
@@ -335,7 +336,7 @@ async fn run_checkpointer(
                 Ok(_) => saved = Some(now),
                 // Keep going: the next tick tries again (review I7).
                 Err(e) => rep.notices().notice(
-                    "h7/tree_bad_checkpoint",
+                    codes::TREE_BAD_CHECKPOINT.as_str(),
                     format!("the state tree checkpoint save failed: {e}"),
                 ),
             }

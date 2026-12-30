@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use common::*;
 use futures::stream::{self, StreamExt};
+use h7_errors::codes;
 use h7_kernel::budget::RestartPolicy;
-use h7_kernel::notice::codes;
 use h7_kernel::park::Parked;
 use h7_kernel::{ChainHead, Kernel, KernelError, Presence, SendError, verify_chain};
 
@@ -204,7 +204,7 @@ async fn a_failed_flush_keeps_the_log_and_says_so() {
     );
     assert_eq!(fx.kernel.stats().park_flush_failures, 1);
     assert_eq!(
-        fx.notices.count("h7/internal"),
+        fx.notices.count(codes::INTERNAL),
         1,
         "the store's own code, with the address"
     );
