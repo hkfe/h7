@@ -93,7 +93,10 @@ class CodedFailureTest(unittest.TestCase):
         literal = re.compile(r"[\"']h7/")
         found = []
         for path in sorted(HERE.parent.rglob("*.py")):
-            if path.name == "codes.py" or "tests" in path.parts:
+            # Only the parts inside packaging/ count: a checkout under a
+            # folder named tests must not skip every file.
+            parts = path.relative_to(HERE.parent).parts
+            if path.name == "codes.py" or "tests" in parts[:-1]:
                 continue
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if literal.search(line):

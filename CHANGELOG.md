@@ -62,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still throws `h7/scope_denied` without the `manage` scope or for a
   plugin that is not official. `KeysOf` checks `win` but does not apply
   the folder's unbinds yet.
+- **`h7 update` and `h7 plugin` failures carry an error code and exit
+  with its class's status.** A failure line ends with its code, such as
+  `h7/update_failed`, then the code's next step. Scripts that check for
+  exit status 1 after a failure see other numbers now: a failed
+  `h7 update` or `h7 plugin` run exits 5 instead of 1, `h7 update` on a
+  managed install exits 5 instead of 0 or 2, and `h7 plugin migrate` and
+  `h7 plugin reset-defaults` exit 2 instead of 1. Wrong usage still exits
+  2, and Ctrl+C exits 130.
 
 ### Fixed
 

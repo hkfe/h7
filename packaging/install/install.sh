@@ -754,7 +754,10 @@ Nothing was installed. Try again later; if it happens again, report it at https:
         --home "$dir" --channel "$channel" --no-path >"$tmp/h7up.log" 2>&1; then
         done_step fail "$(shown "$dir")"
         while IFS= read -r l; do note "$l" "$c_err"; done <"$tmp/h7up.log"
-        why=$(sed -n 's/^error: *//p' "$tmp/h7up.log" | head -n 1)
+        # The updater ends its error line with the code (: h7/update_failed).
+        # The sentence here reads better without it; the code is shown above.
+        why=$(sed -n 's/^error: *//p' "$tmp/h7up.log" | head -n 1 | sed 's/: h7\/[a-z0-9_]*$//')
+        case $why in '' | *.) ;; *) why="$why." ;; esac
         die "${why:-the updater failed (its output is above).} Nothing else was changed."
     fi
     plugins=$(grep -c '^default plugins: installed' "$tmp/h7up.log" || true)
