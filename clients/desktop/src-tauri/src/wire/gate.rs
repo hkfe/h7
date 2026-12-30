@@ -87,18 +87,12 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         // The chats Claude Code stored itself: to list and to read.
         (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
         (["svc", "catalog"], Target::Method(m)) => m == "select",
-        // Of a whole chat only, never of a subagent.
-        (["thread", _], Target::Method("swap_backend")) => true,
+        // Of a whole chat only, never of a subagent: its log is followed too, to be read.
+        (["thread", _], Target::Method("swap_backend" | "close")) => true,
         // A thread, or a subagent's thread below it.
         (["thread", _, ..], Target::Method(m)) => matches!(
             m,
-            "send"
-                | "steer"
-                | "approve"
-                | "answer_question"
-                | "interrupt"
-                | "remove_context"
-                | "close"
+            "send" | "steer" | "approve" | "answer_question" | "interrupt" | "remove_context"
         ),
         _ => false,
     }
@@ -701,6 +695,11 @@ mod tests {
         seen.threads.insert(thread.clone());
         let close = call_seen(kind::CALL, &thread, 1, "close", &[], &seen);
         assert_eq!(close, Verdict::Pass);
+        // A subagent's log is followed to be read: nothing closes it from here.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.insert(agent.clone());
+        let close = call_seen(kind::CALL, &agent, 1, "close", &[], &seen);
+        assert!(matches!(close, Verdict::Refuse(_)));
         let other = call_seen(
             kind::CALL,
             &format!("{NODE}/thread/8"),
@@ -781,6 +780,13 @@ mod tests {
             Verdict::Refuse(why) if why.contains("less than a second")
         ));
         assert_eq!(at(&thread, &seen, later), Verdict::Pass);
+        // One in a workflow asks there too.
+        let within = format!("{thread}/workflow/w1/agent/a1");
+        let asks = [("thread.approval_needed", "r2")];
+        hear(&mut seen.asks, &log(&within, &asks, false), t0);
+        let args = strings(&[(1, "r2"), (2, "allow")]);
+        let answer = call_at(kind::CALL, &thread, 1, "approve", &args, &seen, later);
+        assert_eq!(answer, Verdict::Pass);
         // Another thread, one whose id only starts the same, and a subagent beside it.
         for other in ["thread/8", "thread/77", "thread/7/agent/a2"] {
             let verdict = at(&format!("{NODE}/{other}"), &seen, later);
