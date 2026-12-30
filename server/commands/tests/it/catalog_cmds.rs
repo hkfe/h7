@@ -550,15 +550,16 @@ async fn backend_on_a_started_thread_selects_instead_of_swapping() {
     // A pick of the agent: the catalog moves the thread with set_route.
     assert_eq!(done, ["catalog.select"]);
     assert!(f.routes.lock().unwrap().is_empty());
-    let selects = f.selects.lock().unwrap();
-    assert_eq!(selects[0].provider.as_deref(), Some("codex"));
-    assert_eq!(selects[0].model, None);
+    {
+        let selects = f.selects.lock().unwrap();
+        assert_eq!(selects[0].provider.as_deref(), Some("codex"));
+        assert_eq!(selects[0].model, None);
+    }
     assert_eq!(
         text,
         "Now on Codex. Your next message also sends this thread's history, about 182k tokens."
     );
     assert_eq!(r.outcome, Outcome::Handled as i32);
-    drop(selects);
     // With the history's size not known yet, the reply says less.
     let f = fake(true);
     f.thread.lock().unwrap().history_tokens = None;
@@ -580,9 +581,8 @@ async fn backend_on_a_busy_thread_waits_for_the_turn() {
     // The agent it runs on drops the waiting move.
     let (_, text, done) = ran(&f, "/backend claude").await;
     assert_eq!(done, ["catalog.select", "thread.set_route"]);
-    let routes = f.routes.lock().unwrap();
     assert_eq!(
-        routes[0].route,
+        f.routes.lock().unwrap()[0].route,
         Some(Route {
             backend: "claude".into(),
             model: None,
@@ -590,7 +590,6 @@ async fn backend_on_a_busy_thread_waits_for_the_turn() {
         })
     );
     assert_eq!(text, "Staying on Claude Code");
-    drop(routes);
     let f = moving(false, true);
     let (_, text, _) = ran(&f, "/backend codex").await;
     assert_eq!(text, "Moving to Codex, once you confirm.");
