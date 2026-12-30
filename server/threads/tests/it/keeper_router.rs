@@ -13,8 +13,13 @@ use h7_kernel::{
     KernelConfig, Letter,
 };
 use h7_placement::{NodeAdvert, PlacementMsg, placement_pattern};
-use h7_threads::keeper::{KeeperActions, KernelActions};
+use h7_services_api::pb;
+use h7_store::StoreConfig;
+use h7_store::store::Store;
+use h7_threads::keeper::{KeeperActions, KernelActions, OpenNotice};
+use h7_threads::kinds::tree;
 use h7_threads::msg::ThreadMsg;
+use prost::Message;
 use tokio::sync::{Semaphore, mpsc};
 
 struct NullStore;
@@ -165,4 +170,46 @@ async fn a_busy_advert_is_dropped_and_a_busy_cool_is_sent_again() {
     }
     assert_eq!(cools, 3, "every busy Cool is sent again");
     assert_eq!(adverts, vec![0], "busy adverts are dropped, not resent");
+}
+
+#[tokio::test]
+async fn the_open_notices_are_read_from_the_whole_log() {
+    let cfg = KernelConfig::new(Arc::new(NullStore), Arc::new(AllowAll));
+    let kernel = Arc::new(Kernel::start(cfg).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(StoreConfig::new(dir.path())).unwrap();
+    let logs = Arc::new(store.logs().clone());
+    let act = KernelActions::new(kernel, logs, home(), Arc::new(Grant::None));
+    let raise = |id: String, who: &str| {
+        let ev = pb::tree::NoticeEvent {
+            id,
+            message: format!("h7://you/laptop/{who}: it broke: badly"),
+            ..Default::default()
+        };
+        act.record(tree::NOTICE, ev.encode_to_vec())
+    };
+    // More than one page.
+    for i in 0..700 {
+        raise(format!("n{i}"), "plugin/a").await.unwrap();
+        if i != 3 {
+            let ev = pb::tree::NoticeClearedEvent {
+                id: format!("n{i}"),
+            };
+            act.record(tree::NOTICE_CLEARED, ev.encode_to_vec())
+                .await
+                .unwrap();
+        }
+    }
+    raise("last".into(), "plugin/b").await.unwrap();
+    let open = |id: &str, about: &str| OpenNotice {
+        id: id.into(),
+        about: about.into(),
+    };
+    assert_eq!(
+        act.open_notices().await.unwrap(),
+        [
+            open("n3", "h7://you/laptop/plugin/a"),
+            open("last", "h7://you/laptop/plugin/b")
+        ]
+    );
 }

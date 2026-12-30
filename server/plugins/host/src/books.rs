@@ -178,6 +178,10 @@ impl NoticeSink for PluginNotices {
             render(inner.as_ref(), &books, n, hold);
         });
     }
+
+    fn recovered(&self, addr: &Address) {
+        self.inner.recovered(addr);
+    }
 }
 
 #[cfg(test)]

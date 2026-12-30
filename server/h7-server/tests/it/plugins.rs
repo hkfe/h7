@@ -11,7 +11,11 @@ use h7_server::systems::plugins::{PLUGINS_CLASSIFY, PluginsSystem};
 use h7_server::systems::{System, all};
 use h7_services_api::pb::commands::{RunReply, RunRequest};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply::Result as ReplyResult};
+use h7_services_api::pb::tree::{NoticeClearedEvent, NoticeEvent};
+use h7_services_host::own_log::read_all;
 use h7_statetree::derive::Derivers;
+use h7_store::StoreConfig;
+use h7_store::store::Store;
 use h7_warden::{Action, Classify};
 use prost::Message;
 use support::{paired_server, paired_server_in};
@@ -136,4 +140,60 @@ async fn config_dev_folders_load_at_start() {
     assert!(text.starts_with("hi  1.0.0"), "{text}");
     assert!(!text.contains("broken"), "{text}");
     server.stop().await;
+}
+
+/// The codes of the notices `log` has open in the home of a stopped server.
+async fn open_notices(home: &std::path::Path, log: &Address) -> Vec<String> {
+    let store = Store::open(StoreConfig::new(home)).unwrap();
+    let entries = read_all(&store, log, 10_000).await.unwrap();
+    let mut open: Vec<(String, String)> = Vec::new();
+    for entry in entries {
+        let payload = entry.entry.payload.as_ref();
+        match entry.entry.kind.as_str() {
+            "tree.notice" => {
+                let n = NoticeEvent::decode(payload).unwrap();
+                if n.code.starts_with("h7/plugin") {
+                    open.push((n.id, n.code));
+                }
+            }
+            "tree.notice_cleared" => {
+                let cleared = NoticeClearedEvent::decode(payload).unwrap();
+                open.retain(|(id, _)| *id != cleared.id);
+            }
+            _ => {}
+        }
+    }
+    open.into_iter().map(|(_, code)| code).collect()
+}
+
+/// Both logs that keep the kernel's notices drop a plugin's once it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_that_runs_again_has_no_notice_left_from_the_run_before() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("dev").join("hi");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let manifest = "schema = 3\nname = \"hi\"\nversion = \"1.0.0\"\ndescription = \"test\"\n[load]\neager = true\n";
+    std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    std::fs::write(dir.join("src").join("init.luau"), "error(\"no\")").unwrap();
+    let config = "[plugins]\ndev = [\"dev/hi\"]\n";
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    // The keeper writes once a second.
+    let written = std::time::Duration::from_millis(2_500);
+
+    let (home, server, _client) = paired_server_in(home, 15, None, &[]).await;
+    let logs = [("svc", "notices"), ("limits", "main")].map(|(k, i)| server.node.child(k, i));
+    let logs = logs.map(Result::unwrap);
+    tokio::time::sleep(written).await;
+    server.stop().await;
+    for log in &logs {
+        assert_eq!(open_notices(home.path(), log).await, ["h7/plugin_error"]);
+    }
+
+    std::fs::write(dir.join("src").join("init.luau"), "").unwrap();
+    let (home, server, _client) = paired_server_in(home, 15, None, &[]).await;
+    tokio::time::sleep(written).await;
+    server.stop().await;
+    for log in &logs {
+        assert!(open_notices(home.path(), log).await.is_empty(), "{log}");
+    }
 }

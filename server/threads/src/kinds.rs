@@ -56,6 +56,7 @@ pub mod tree {
     pub const PROMPT_OPEN: &str = "tree.prompt_open";
     pub const PROMPT_CLOSED: &str = "tree.prompt_closed";
     pub const NOTICE: &str = "tree.notice";
+    pub const NOTICE_CLEARED: &str = "tree.notice_cleared";
 }
 
 pub mod backend {
