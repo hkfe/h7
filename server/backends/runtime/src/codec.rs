@@ -7,6 +7,7 @@ use std::path::Path;
 use bytes::Bytes;
 
 use crate::mirror::RecordBody;
+use crate::session::SessionRoute;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CodecError {
@@ -42,5 +43,19 @@ pub trait EntryCodec: Send + Sync {
     ) -> Result<Bytes, CodecError> {
         let _ = cwd;
         self.encode_as(record_kind, body)
+    }
+
+    /// Encodes a record that a session on `route` wrote, in folder `cwd`
+    /// (default: `encode_in`). Plan (b)'s schema codec stamps the route on
+    /// agent entries, turn starts and the session's start.
+    fn encode_on(
+        &self,
+        record_kind: &'static str,
+        body: &RecordBody,
+        cwd: &Path,
+        route: &SessionRoute,
+    ) -> Result<Bytes, CodecError> {
+        let _ = route;
+        self.encode_in(record_kind, body, cwd)
     }
 }

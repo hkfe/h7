@@ -231,6 +231,7 @@ impl AcpDriver {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
+            resumed: None,
         };
         let mut reaction = Reaction::events(vec![BackendEvent::main(started)]);
         reaction.events.append(&mut self.held);
