@@ -111,6 +111,9 @@ export class SdkServer implements ServerLink {
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
+  private readonly updateFns = new Set<(version: string | undefined) => void>()
+  /** The version last said to wait. */
+  private update: string | undefined
   private readonly open = new Map<string, Open>()
   /** The thread whose open answered last: the one this window shows. */
   private shown: string | undefined
@@ -251,6 +254,28 @@ export class SdkServer implements ServerLink {
   /** A plugin does not describe UI in 0.6.0 (spec 9.3): no views come. */
   onView(_handler: (message: ViewMessage) => void): void {}
 
+  /** Stops the server, and resolves once it says so or the link ends: one that stops may not get to answer. */
+  async stopServer(ifIdle: boolean): Promise<void> {
+    this.stopping = true
+    let ended = () => {}
+    const lost = new Promise<void>((resolve) => (ended = resolve))
+    this.lostFns.add(ended)
+    try {
+      await Promise.race([this.ports.stop(ifIdle), lost])
+    } catch (e) {
+      // Not stopped: the next loss is not one this window asked for.
+      this.stopping = false
+      throw toServerError(e)
+    } finally {
+      this.lostFns.delete(ended)
+    }
+  }
+
+  onUpdate(handler: (version: string | undefined) => void): void {
+    this.updateFns.add(handler)
+    if (this.update !== undefined) handler(this.update)
+  }
+
   onLost(handler: (stopped: boolean) => void): void {
     this.lostFns.add(handler)
   }
@@ -354,14 +379,7 @@ export class SdkServer implements ServerLink {
         return this.prompts.reply(r.ui_id, r.value)
       }
       case "server.stop":
-        this.stopping = true
-        try {
-          await p.stop()
-        } catch (e) {
-          // Not stopped: the next loss is not one this window asked for.
-          this.stopping = false
-          throw e
-        }
+        await this.stopServer(false)
         return {}
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
@@ -663,7 +681,18 @@ export class SdkServer implements ServerLink {
     return this.ofType("Thread").map((n) => sessionInfo(n, this.revs.get(n.address) ?? 0, this.attachedTo(n.address), this.known(n.address)))
   }
 
+  /** The Server node's `update_ready` (tree.toml). */
+  private updateChanged(): void {
+    const ready = this.ofType("Server")
+      .map((n) => n.props.get("update_ready"))
+      .find((v): v is string => typeof v === "string" && v !== "")
+    if (ready === this.update) return
+    this.update = ready
+    for (const fn of this.updateFns) fn(ready)
+  }
+
   private treeChanged(c: Changes): void {
+    this.updateChanged()
     const changedSessions: SessionInfo[] = []
     const removed: string[] = []
     for (const address of c.changed) {
@@ -704,7 +733,8 @@ export class SdkServer implements ServerLink {
     this.status = s
     if (was === "up" && (s === "down" || s === "connecting")) {
       this.wasDown = true
-      for (const fn of this.lostFns) fn(this.stopping)
+      // A server that waits to be updated goes for that.
+      for (const fn of this.lostFns) fn(this.stopping || this.update !== undefined)
     } else if (s === "up" && this.wasDown) {
       this.wasDown = false
       this.epoch++

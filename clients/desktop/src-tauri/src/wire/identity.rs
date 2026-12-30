@@ -23,6 +23,10 @@ pub const NAME: &str = "desktop";
 /// server's own default is I1, where `threads.create` has no folder.
 const ISOLATION: &str = "I0";
 
+/// Every tool, and those that `*` leaves out: `/log`, and the server's stop,
+/// which the gate asks the user about first (the TUI's LOCAL_TOOLS).
+const TOOLS: &str = "*,logs:read,server:stop";
+
 /// How long `pair` may take before the app gives up on it.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -102,8 +106,9 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Whether `<home>/clients.toml` has a `[[client]]` with this name and
 /// this key: the server admits a key at its own name only. Read as TOML,
 /// so an entry the user edited by hand (and narrowed) is found, and never
-/// paired again with the defaults. One with every tool at I1 is an older
-/// version's own pairing: it counts as none, and is paired again.
+/// paired again with the defaults. One with every tool at I1, or without a
+/// tool that `*` leaves out, is an older version's own pairing: it counts
+/// as none, and is paired again.
 pub fn is_paired(home: &Path, key_hex: &str) -> bool {
     let text = fs::read_to_string(home.join("clients.toml")).unwrap_or_default();
     let Some(table) = crate::wire::home::parse(&text) else {
@@ -123,16 +128,22 @@ pub fn is_paired(home: &Path, key_hex: &str) -> bool {
         .is_some_and(|client| !from_an_older_version(client))
 }
 
-/// Whether a pairing is what `pair` wrote before it asked for I0: every
-/// tool, at the server's default level.
+/// Whether a pairing is what `pair` wrote before it asked for I0 (every
+/// tool, at the server's default level) or for all of [`TOOLS`].
 fn from_an_older_version(client: &toml::Table) -> bool {
-    let every_tool = match client.get("tools") {
-        Some(toml::Value::String(one)) => one == "*",
-        Some(toml::Value::Array(names)) => names.iter().any(|n| n.as_str() == Some("*")),
-        _ => false,
+    let tools: Vec<&str> = match client.get("tools") {
+        Some(toml::Value::String(one)) => vec![one],
+        Some(toml::Value::Array(names)) => names.iter().filter_map(toml::Value::as_str).collect(),
+        _ => vec![],
     };
     let level = crate::wire::home::text_of(Some(client), "isolation");
-    every_tool && level.is_none_or(|l| l.eq_ignore_ascii_case("I1"))
+    let at = |wanted: &str| {
+        level
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case(wanted))
+    };
+    let lacks = TOOLS.split(',').any(|tool| !tools.contains(&tool));
+    tools.contains(&"*") && (level.is_none() || at("I1") || (at(ISOLATION) && lacks))
 }
 
 /// The node's own public key, as `<home>/identity/known.toml` lists it
@@ -176,11 +187,12 @@ fn unhex32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// `<server> pair desktop <key> --isolation I0 --home <home>`, hidden, at most 30 s.
+/// `<server> pair desktop <key> --tools <TOOLS> --isolation I0 --home <home>`, hidden, at most 30 s.
 pub fn pair(server: &Path, home: &Path, key_hex: &str) -> Result<(), OpenError> {
     let mut command = Command::new(server);
     command
-        .args(["pair", NAME, key_hex, "--isolation", ISOLATION, "--home"])
+        .args(["pair", NAME, key_hex, "--tools", TOOLS])
+        .args(["--isolation", ISOLATION, "--home"])
         .arg(home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -318,8 +330,13 @@ mod tests {
             ("tools = \"*\"\nisolation = \"I1\"", false),
             ("tools = [\"*\", \"logs:read\"]\nisolation = \"i1\"", false),
             ("tools = \"*\"", false),
+            // Before it asked for the tools that `*` leaves out.
+            ("tools = \"*\"\nisolation = \"I0\"", false),
             // What it writes now.
-            ("tools = \"*\"\nisolation = \"I0\"", true),
+            (
+                "tools = [\"*\", \"logs:read\", \"server:stop\"]\nisolation = \"I0\"",
+                true,
+            ),
             // Narrowed by hand: the user's choice.
             ("tools = \"*\"\nisolation = \"I2\"", true),
             ("tools = [\"threads:read\"]\nisolation = \"I1\"", true),

@@ -17,7 +17,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use crate::dialogs::{self, Answer, Asker, Nobody, Question};
 use crate::wire::gate::{self, HANDSHAKE, Seen, Verdict};
 use crate::wire::identity::Key;
-use crate::wire::lasting::Said;
+use crate::wire::lasting::{self, Said};
 use crate::wire::launch::Pipe;
 use crate::wire::pb::{self, Target, kind};
 
@@ -208,7 +208,7 @@ impl Wire {
             said.and_then(
                 |yes| match gate::check(&self.node, &env, &state.seen, Instant::now()) {
                     Verdict::Pass => Ok(()),
-                    Verdict::Confirm(asked) if asked.about == yes.about => Ok(()),
+                    Verdict::Confirm(asked) if lasting::holds(&yes.about, &asked.about) => Ok(()),
                     Verdict::Confirm(_) => Err("what the user said yes to has changed".into()),
                     Verdict::Refuse(why) | Verdict::Fail(_, why) => Err(why),
                 },

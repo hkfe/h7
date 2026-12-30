@@ -17,6 +17,7 @@ import { Folders } from "./folders"
 import type { Card } from "./cards"
 import { ModelPicker } from "./models"
 import { Presence } from "./presence"
+import { ServerControl } from "./server_control"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
 import { Surfaces } from "./surfaces"
@@ -84,6 +85,8 @@ export class App {
   readonly surfaces: Surfaces
   /** Whether someone looks at this window, as the server is told. */
   readonly presence: Presence
+  /** Stops the server, and says that an update waits. */
+  readonly control: ServerControl
   /** The asks the server was told are on the screen. */
   private readonly seen = new Set<string>()
   status: LinkStatus = "connected"
@@ -140,6 +143,7 @@ export class App {
     this.models = new ModelPicker(this)
     this.surfaces = new Surfaces(this)
     this.presence = new Presence(link, { now })
+    this.control = new ServerControl(this)
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
     link.onChats((message) => this.threads.chatChanged(message))
@@ -379,6 +383,7 @@ export class App {
   /** The connection is back: the same server, or a new one after a restart. */
   private async reconnected() {
     this.status = "connected"
+    this.control.back()
     this.connected()
     this.watch.changed()
     await this.enter()
@@ -403,8 +408,12 @@ export class App {
 
   /** No connection came back: the window says why, and the user may try again. */
   private givenUp(error: Error) {
-    this.status = "gone"
-    this.reason = error.message
+    // A server stopped on purpose stays so: nothing went wrong.
+    if (this.status === "stopped") this.reason = "none was started since"
+    else {
+      this.status = "gone"
+      this.reason = error.message
+    }
     this.watch.changed()
   }
 

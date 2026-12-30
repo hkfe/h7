@@ -414,7 +414,7 @@ handshake passes. After it only these pass, on the link's own node:
 | --- | --- |
 | `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence` |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
-| `svc/commands` | `list`; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
+| `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select`, never with the mode without approvals |
 | a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `rename`, `pin` and `fork` for any whole chat, never a subagent; `close` for a whole chat whose log this window follows; of a thread this window follows, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
@@ -428,6 +428,14 @@ log of a thread the window follows (`thread.approval_needed`,
 their way to the page (`src-tauri/src/wire/asks.rs`), and takes no answer
 in the first second, as on 0.5; an ask behind another comes up when that one
 goes.
+
+`stop` always waits for the user's yes in a system dialog, which names the
+chats that the tree says run a turn or wait for an answer. A yes does not hold
+for a chat that started to work since: it is asked again. While `h7 update`
+waits (`update_ready` on the tree's `Server` node) the sidebar says so, and the
+same menu switches at once: it stops the server, which `h7 update` waits for.
+The app pairs with `logs:read` and `server:stop` for this, which `*` leaves
+out, as the terminal's window does; one paired before is paired again.
 
 What outlives the moment waits for the user's yes in a system dialog, which
 the page cannot draw or press (`src-tauri/src/wire/lasting.rs`), as on 0.5:
@@ -648,11 +656,11 @@ program that installs plugins does not come with the app.
 
 ### Update and remove
 
-`h7-server` runs on when the window closes, so that threads go on. The app
-cannot stop it yet. Close all H7 windows first, as an open one starts a new
-server at once. Then use `h7 stop`, or end `h7-server` in the Task Manager
-(Windows), Activity Monitor (macOS) or System Monitor (Linux). Threads that are
-working stop then; what they did so far is kept.
+`h7-server` runs on when the window closes, so that threads go on. To stop it,
+choose "Stop the server" in the menu at the bottom of the sidebar (or run
+`h7 stop`). The app first says in a system dialog which chats are working and
+would stop; what they did so far is kept. It starts no server again by itself:
+"Start it now" does.
 
 - **Windows**: a new installer goes over the old one. It asks how to install:
   leave *Do not uninstall* chosen. *Uninstall before installing* opens the

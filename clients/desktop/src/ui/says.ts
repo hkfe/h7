@@ -20,15 +20,15 @@ export interface Say {
   button?: string
 }
 
-/** The link while it is down, over a chat that can still be read; none while it is up. `reason`: why it is, or why the user's last try failed. */
-export function linkSays(status: LinkStatus, reason: string | undefined, trying = false): Say | undefined {
+/** The link while it is down, over a chat that can still be read; none while it is up. `reason`: why it is, or why the user's last try failed; `update`: the version a stopped server waited for. */
+export function linkSays(status: LinkStatus, reason: string | undefined, trying = false, update?: string): Say | undefined {
   if (status === "connected") return undefined
   if (trying) return { mark: "working", text: "Connecting to h7-server" }
   switch (status) {
     case "reconnecting":
       return { mark: "working", text: "Reconnecting to h7-server" }
     case "stopped":
-      return { mark: "idle", text: "h7-server stopped", hint: reason ?? "waiting for it to start again", button: "Start it now" }
+      return { mark: "idle", text: "h7-server stopped", hint: reason ?? (update ? `for the update to H7 ${update}: start it once h7 update is done` : "waiting for it to start again"), button: "Start it now" }
     case "gone":
       return { mark: "failed", text: "No connection to h7-server", hint: reason, button: "Try again" }
   }

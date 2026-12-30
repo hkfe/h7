@@ -171,7 +171,8 @@ export function Foot(props: { app: App; start: Start }) {
   /** Why the last try to connect again failed, and whether one runs. */
   const failed = read(start.watch, () => start.failed)
   const trying = read(start.watch, () => start.trying)
-  const link = createMemo(() => linkSays(status(), failed() ?? reason(), trying()))
+  const update = read(app.control.watch, () => app.control.update)
+  const link = createMemo(() => linkSays(status(), failed() ?? reason(), trying(), update()))
   const info = read(session.watch, () => session.info)
   const viewing = read(session.watch, () => session.viewing)
   const agents = read(session.watch, () => session.agents)

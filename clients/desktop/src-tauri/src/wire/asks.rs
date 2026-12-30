@@ -35,13 +35,14 @@ const CLOSED: &str = "thread.closed";
 
 /// The state tree's node types read here (tree.toml), and the number of
 /// the property each is read for: a prompt's `question` and `choices`, a
-/// thread's `title` and `mode`. `Value.text` is 5, `Value.items` 9 (a
+/// thread's `title`, `status` and `mode`. `Value.text` is 5, `Value.items` 9 (a
 /// `ValueList`: items = 1).
 const PROMPT: &str = "Prompt";
 const THREAD: &str = "Thread";
 const QUESTION: u64 = 1;
 const CHOICES: u64 = 2;
 const TITLE: u64 = 1;
+const STATUS: u64 = 2;
 const MODE: u64 = 18;
 
 /// The mode that asks for nothing.
@@ -64,6 +65,8 @@ pub struct Asks {
     /// one whose log this window does not follow, or that another client
     /// moved to another backend.
     unasked: HashSet<String>,
+    /// The threads the tree says run a turn or wait for an answer.
+    working: HashSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -253,6 +256,13 @@ impl Asks {
                         }
                         self.titles.insert(address.to_owned(), text());
                     }
+                    (1, THREAD) if prop == STATUS => {
+                        if matches!(text().as_str(), "running" | "waiting") {
+                            self.working.insert(address.to_owned());
+                        } else {
+                            self.working.remove(address);
+                        }
+                    }
                     (1, THREAD) if prop == MODE => {
                         if text().eq_ignore_ascii_case(NO_APPROVALS) {
                             self.unasked.insert(address.to_owned());
@@ -266,6 +276,7 @@ impl Asks {
                     (2, THREAD) => {
                         self.titles.remove(address);
                         self.unasked.remove(address);
+                        self.working.remove(address);
                     }
                     _ => {}
                 }
@@ -323,6 +334,13 @@ impl Asks {
     pub fn without_approvals(&self, thread: &str) -> bool {
         self.unasked.contains(thread)
             || (self.threads.get(thread)).is_some_and(Thread::without_approvals)
+    }
+
+    /// The threads that run a turn or wait for an answer, by address.
+    pub fn working(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self.working.iter().map(String::as_str).collect();
+        all.sort_unstable();
+        all
     }
 
     /// The coding agent `thread` runs on; empty when its log did not say.
