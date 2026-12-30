@@ -289,6 +289,9 @@
 .library .cats a { color: var(--t1); text-decoration: none; }
 .library .cats a[aria-current="page"] { color: var(--accent); }
 .library .cats span { color: var(--t3); }
+.library .tabs { display: flex; gap: 14px; margin: 0 0 16px; font-size: 14px; }
+.library .tabs a { color: var(--t1); text-decoration: none; }
+.library .tabs a[aria-current="page"] { color: var(--accent); }
 .library .plugins { list-style: none; padding: 0; max-width: none; }
 .library .plugins li { margin: 6px 0; }
 .library .plugins li::marker { content: none; }
