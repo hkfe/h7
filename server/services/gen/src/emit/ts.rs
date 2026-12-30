@@ -188,8 +188,11 @@ fn comment(text: &str) -> String {
         .replace("*/", "* /")
 }
 
+/// A TS type's name, its doc comment, and its values.
+type TsType = (&'static str, &'static str, fn() -> Vec<&'static str>);
+
 /// The values of each classification key, for the TS types.
-const TS_TYPES: &[(&str, &str, fn() -> Vec<&'static str>)] = &[
+const TS_TYPES: &[TsType] = &[
     (
         "ErrorClass",
         "What kind of failure a code is (error codes spec 6.2).",
