@@ -232,6 +232,7 @@ class ExtraTest(unittest.TestCase):
             ("server/config/src/lib.rs", ["h7-lints"]),
             ("server/threads/Cargo.toml", ["h7-lints"]),
             ("server/h7-server/src/main.rs", ["h7-lints"]),
+            ("sdk/ts/src/errors.ts", ["h7-lints"]),
             ("sdk/ts/src/address.ts", []),
             ("clients/tui/src/main.tsx", []),
         ]:

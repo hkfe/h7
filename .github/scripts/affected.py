@@ -88,8 +88,8 @@ EXTRA = {
     "devtools/docs/types/services/*": ["h7-services-gen"],
     # The errors page is generated too; emit_docs checks it is current.
     "docs/errors.md": ["h7-services-gen"],
-    # h7-lints scans the 0.6 core folders (no plain-string errors, every
-    # error code registered); nothing depends on it, so map them to it.
+    # h7-lints scans the 0.6 core folders (no plain-string errors, no error
+    # code literals); nothing depends on it, so map them to it.
     "server/kernel/*": ["h7-lints"],
     "server/wire/*": ["h7-lints"],
     "server/identity/*": ["h7-lints"],
@@ -108,6 +108,9 @@ EXTRA = {
     # Plan 11b: the import-rules lint (imports.rs) also covers these.
     "server/threads/*": ["h7-lints"],
     "server/h7-server/*": ["h7-lints"],
+    # h7-lints checks SDK_ERRORS stays deleted (spec 7.5). It lives here
+    # until error codes plan E-9 removes it.
+    "sdk/ts/src/errors.ts": ["h7-lints"],
 }
 
 # Release-layer packages: never in a package list (devtools/e2e).

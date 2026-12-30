@@ -1730,7 +1730,6 @@ name = "h7-lints"
 version = "0.6.0-dev"
 dependencies = [
  "h7-errors",
- "h7-services-gen",
  "regex",
  "serde_json",
  "walkdir",
