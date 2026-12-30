@@ -39,7 +39,7 @@ fn h7_dependencies(manifest: &str) -> Vec<String> {
             let path = spec.get("path").and_then(Value::as_str);
             let is_self =
                 table == "dev-dependencies" && package == "h7-kernel" && path == Some(".");
-            if is_self || FOUNDATION.iter().any(|f| *f == package) {
+            if is_self || FOUNDATION.contains(&package) {
                 continue;
             }
             if package.starts_with("h7-") || name.starts_with("h7-") || path.is_some() {

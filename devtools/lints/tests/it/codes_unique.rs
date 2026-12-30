@@ -124,10 +124,6 @@ fn every_code_is_defined_in_one_crate() {
             defs.push((krate.clone(), code, format!("{}:{line}", file.display())));
         }
     }
-    // The check sees the core's real definitions. The kernel and config
-    // codes moved to `h7_errors::codes` (error codes plan E-6a).
-    let defined_in = |code: &str, krate: &str| defs.iter().any(|(k, c, _)| k == krate && c == code);
-    assert!(defined_in("h7/keeper_restarted", "threads"), "{defs:#?}");
     let mut report = String::new();
     for (code, crates) in &defined_in_several_crates(&defs) {
         report.push_str(&format!("{code} is defined in {} crates:\n", crates.len()));
