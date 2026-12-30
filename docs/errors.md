@@ -1779,6 +1779,20 @@ Reading the CLI's files failed.
 - Next: check the CLI's data folder can be read
 - Since: 0.6.0
 
+<a id="h7-history_no_folder"></a>
+
+### `h7/history_no_folder`
+
+state · error · you · do not retry
+
+**The stored chat's folder is gone**
+
+The folder a stored chat ran in is not there any more, so nothing can run in it.
+
+- Message: `the folder of chat {id} is gone: {cwd}`
+- Next: put the folder back, or read the chat with history.read
+- Since: 0.6.0
+
 <a id="h7-history_not_found"></a>
 
 ### `h7/history_not_found`
