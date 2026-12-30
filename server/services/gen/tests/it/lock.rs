@@ -390,3 +390,75 @@ fn the_contract_adds_only_optional_fields() {
         "{d:#?}"
     );
 }
+
+/// The routes fields on messages that were already locked (routes spec
+/// 6.1), as `(message, field)`.
+const ROUTE_FIELDS: &[(&str, &str)] = &[
+    ("h7.svc.thread.TextEvent", "origin"),
+    ("h7.svc.thread.ThinkingEvent", "origin"),
+    ("h7.svc.thread.ToolCallEvent", "origin"),
+    ("h7.svc.thread.ToolResultEvent", "origin"),
+    ("h7.svc.thread.TurnStartedEvent", "route"),
+    ("h7.svc.thread.TurnStartedEvent", "purpose"),
+    ("h7.svc.thread.SessionStartedEvent", "backend"),
+    ("h7.svc.thread.SessionStartedEvent", "account"),
+    ("h7.svc.thread.SessionStartedEvent", "resumed"),
+    ("h7.svc.tree.ThreadNode", "route"),
+    ("h7.svc.tree.ThreadNode", "pending_route"),
+    ("h7.svc.tree.ThreadNode", "history_tokens"),
+    ("h7.svc.tree.ThreadView", "route"),
+    ("h7.svc.tree.ThreadView", "pending_route"),
+    ("h7.svc.tree.ThreadView", "history_tokens"),
+    ("h7.svc.catalog.ProviderNode", "accounts"),
+    ("h7.svc.catalog.ProviderView", "accounts"),
+    ("h7.svc.catalog.ProviderSetEvent", "accounts"),
+    ("h7.svc.catalog.SelectionNode", "account"),
+    ("h7.svc.catalog.SelectionView", "account"),
+    ("h7.svc.catalog.SelectedEvent", "account"),
+    ("h7.svc.catalog.SelectRequest", "account"),
+    ("h7.svc.catalog.SelectRequest", "caller"),
+    ("h7.svc.catalog.SelectReply", "pending"),
+    ("h7.svc.catalog.SelectReply", "asked"),
+];
+
+/// The messages and enums the routes add.
+const ROUTE_NEW: &[&str] = &[
+    "h7.svc.thread.Route",
+    "h7.svc.thread.SetRouteRequest",
+    "h7.svc.thread.SetRouteReply",
+    "h7.svc.thread.RouteRequestedEvent",
+    "h7.svc.thread.RouteChangedEvent",
+    "h7.svc.thread.ContextSummaryEvent",
+    "h7.svc.thread.SeedSentEvent",
+    "h7.svc.thread.ThreadRouteUnknownDetails",
+    "h7.svc.thread.ThreadRouteDeniedDetails",
+    "h7.svc.thread.ThreadRouteDeclinedDetails",
+    "h7.svc.thread.RouteChange",
+    "h7.svc.thread.TurnPurpose",
+    "h7.svc.thread.SeedKind",
+    "h7.svc.thread.SummaryMaker",
+    "h7.svc.catalog.Account",
+    "h7.svc.catalog.FollowRouteRequest",
+    "h7.svc.catalog.FollowRouteReply",
+];
+
+#[test]
+fn the_routes_add_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let mut before = lock::read(&schema.join("fields.lock")).unwrap();
+    for (message, field) in ROUTE_FIELDS {
+        let m = before.messages.get_mut(*message).unwrap();
+        assert!(m.live.remove(*field).is_some(), "{message}.{field}");
+        m.types.remove(*field);
+    }
+    for name in ROUTE_NEW {
+        let gone = before
+            .messages
+            .remove(*name)
+            .or_else(|| before.enums.remove(*name));
+        assert!(gone.is_some(), "{name}");
+    }
+    let ir = real_schema_ir(&schema, |t| t);
+    let after = lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
+}

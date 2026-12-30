@@ -243,6 +243,7 @@ fn a_selection_goes_to_the_threads_selection_node() {
         provider: "claude".into(),
         model: "opus".into(),
         options: BTreeMap::from([("effort".to_owned(), "high".to_owned())]),
+        account: None,
     };
     let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
     let node = "h7://you/laptop/thread/t1/selection/current";
@@ -260,6 +261,83 @@ fn a_selection_goes_to_the_threads_selection_node() {
                 )]))
             ),
         ]
+    );
+}
+
+#[test]
+fn a_selection_names_its_account() {
+    let s = c::SelectedEvent {
+        thread: "h7://you/laptop/thread/t1".into(),
+        provider: "claude".into(),
+        model: "opus".into(),
+        account: Some("work".into()),
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
+    let node = "h7://you/laptop/thread/t1/selection/current";
+    assert!(ops.contains(&set(node, "account", "work")), "{ops:?}");
+
+    // A later pick without one goes back to the default login.
+    let later = c::SelectedEvent { account: None, ..s };
+    let tree = WithAccount(Value::Str("work".into()));
+    let mut tx = Tx::new(&tree);
+    CatalogDeriver
+        .derive(
+            &catalog(),
+            &entry("catalog.selected", later.encode_to_vec()),
+            &mut tx,
+        )
+        .unwrap();
+    assert!(
+        tx.into_ops().contains(&set(node, "account", Value::Null)),
+        "the old account is cleared"
+    );
+}
+
+/// A tree where every node holds an account.
+struct WithAccount(Value);
+
+impl TreeRead for WithAccount {
+    fn get(&self, _addr: &Address, prop: &str) -> Option<&Value> {
+        (prop == "account").then_some(&self.0)
+    }
+
+    fn exists(&self, _addr: &Address) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_provider_lists_its_accounts_and_none_leaves_the_prop_unset() {
+    let work = c::Account {
+        id: "work".into(),
+        label: "Work".into(),
+    };
+    let p = c::ProviderSetEvent {
+        id: "claude".into(),
+        label: "Claude".into(),
+        enabled: true,
+        accounts: vec![work.clone()],
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/claude";
+    let accounts = set(
+        node,
+        "accounts",
+        Value::List(vec![Value::Bytes(work.encode_to_vec().into())]),
+    );
+    assert!(ops.contains(&accounts), "{ops:?}");
+
+    let none = c::ProviderSetEvent {
+        accounts: Vec::new(),
+        ..p
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &none).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { prop, .. } if prop == "accounts")),
+        "{ops:?}"
     );
 }
 
@@ -282,6 +360,7 @@ fn a_thread_lists_its_selection_and_a_selection_subscription_sees_it() {
             ("effort".to_owned(), "high".to_owned()),
             ("mode".to_owned(), "plan".to_owned()),
         ]),
+        account: None,
     };
     let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
     assert!(!ops.is_empty());

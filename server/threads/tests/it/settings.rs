@@ -332,11 +332,15 @@ async fn exchange(r: &Rig, t: &Address, user: &str, agent: &str) {
         ),
         (
             stored::TURN_STARTED,
-            pb::thread::TurnStartedEvent {}.encode_to_vec(),
+            pb::thread::TurnStartedEvent::default().encode_to_vec(),
         ),
         (
             stored::TEXT,
-            pb::thread::TextEvent { text: agent.into() }.encode_to_vec(),
+            pb::thread::TextEvent {
+                text: agent.into(),
+                origin: None,
+            }
+            .encode_to_vec(),
         ),
         (
             stored::TURN_ENDED,
@@ -415,12 +419,14 @@ async fn tool(r: &Rig, t: &Address, command: &str, output: &str) {
         name: "Bash".into(),
         input_json: serde_json::json!({ "command": command }).to_string(),
         view: None,
+        origin: None,
     };
     record(r, t, stored::TOOL_CALL, call.encode_to_vec()).await;
     let result = pb::thread::ToolResultEvent {
         id: "c1".into(),
         output: output.into(),
         is_error: true,
+        origin: None,
     };
     record(r, t, stored::TOOL_RESULT, result.encode_to_vec()).await;
 }

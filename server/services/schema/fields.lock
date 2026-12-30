@@ -360,6 +360,16 @@ model = 2
 backend = "string"
 model = "string"
 
+[messages."h7.svc.catalog.Account".live]
+id = 1
+label = 2
+
+[messages."h7.svc.catalog.Account".retired]
+
+[messages."h7.svc.catalog.Account".types]
+id = "string"
+label = "string"
+
 [messages."h7.svc.catalog.Action".live]
 doc = 3
 id = 1
@@ -483,6 +493,24 @@ commands = 1
 
 [messages."h7.svc.catalog.CommandsSetEvent".types]
 commands = "list<Command>"
+
+[messages."h7.svc.catalog.FollowRouteReply".live]
+
+[messages."h7.svc.catalog.FollowRouteReply".retired]
+
+[messages."h7.svc.catalog.FollowRouteRequest".live]
+effort = 4
+mode = 3
+route = 2
+thread = 1
+
+[messages."h7.svc.catalog.FollowRouteRequest".retired]
+
+[messages."h7.svc.catalog.FollowRouteRequest".types]
+effort = "string?"
+mode = "string?"
+route = "thread.Route"
+thread = "address"
 
 [messages."h7.svc.catalog.ModelEntry".live]
 context_window = 8
@@ -615,6 +643,7 @@ options = "list<Option>"
 plugin = "string"
 
 [messages."h7.svc.catalog.ProviderNode".live]
+accounts = 7
 default = 6
 enabled = 2
 label = 1
@@ -625,6 +654,7 @@ takes_over = 5
 [messages."h7.svc.catalog.ProviderNode".retired]
 
 [messages."h7.svc.catalog.ProviderNode".types]
+accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
 label = "string"
@@ -641,6 +671,7 @@ id = 1
 id = "string"
 
 [messages."h7.svc.catalog.ProviderSetEvent".live]
+accounts = 10
 commands = 7
 default = 9
 enabled = 3
@@ -654,6 +685,7 @@ takes_over = 8
 [messages."h7.svc.catalog.ProviderSetEvent".retired]
 
 [messages."h7.svc.catalog.ProviderSetEvent".types]
+accounts = "list<Account>"
 commands = "list<Command>"
 default = "bool?"
 enabled = "bool"
@@ -665,6 +697,7 @@ reason = "string?"
 takes_over = "bool?"
 
 [messages."h7.svc.catalog.ProviderView".live]
+accounts = 7
 default = 6
 enabled = 2
 label = 1
@@ -675,6 +708,7 @@ takes_over = 5
 [messages."h7.svc.catalog.ProviderView".retired]
 
 [messages."h7.svc.catalog.ProviderView".types]
+accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
 label = "string"
@@ -683,10 +717,18 @@ reason = "string?"
 takes_over = "bool?"
 
 [messages."h7.svc.catalog.SelectReply".live]
+asked = 2
+pending = 1
 
 [messages."h7.svc.catalog.SelectReply".retired]
 
+[messages."h7.svc.catalog.SelectReply".types]
+asked = "bool?"
+pending = "bool?"
+
 [messages."h7.svc.catalog.SelectRequest".live]
+account = 5
+caller = 6
 model = 3
 options = 4
 provider = 2
@@ -695,12 +737,15 @@ thread = 1
 [messages."h7.svc.catalog.SelectRequest".retired]
 
 [messages."h7.svc.catalog.SelectRequest".types]
+account = "string?"
+caller = "intents.Caller?"
 model = "string?"
 options = "map<string, string>"
 provider = "string?"
 thread = "address"
 
 [messages."h7.svc.catalog.SelectedEvent".live]
+account = 5
 model = 3
 options = 4
 provider = 2
@@ -709,12 +754,14 @@ thread = 1
 [messages."h7.svc.catalog.SelectedEvent".retired]
 
 [messages."h7.svc.catalog.SelectedEvent".types]
+account = "string?"
 model = "string"
 options = "map<string, string>"
 provider = "string"
 thread = "address"
 
 [messages."h7.svc.catalog.SelectionNode".live]
+account = 4
 model = 2
 options = 3
 provider = 1
@@ -722,11 +769,13 @@ provider = 1
 [messages."h7.svc.catalog.SelectionNode".retired]
 
 [messages."h7.svc.catalog.SelectionNode".types]
+account = "string?"
 model = "string"
 options = "map<string, string>"
 provider = "string"
 
 [messages."h7.svc.catalog.SelectionView".live]
+account = 4
 model = 2
 options = 3
 provider = 1
@@ -734,6 +783,7 @@ provider = 1
 [messages."h7.svc.catalog.SelectionView".retired]
 
 [messages."h7.svc.catalog.SelectionView".types]
+account = "string?"
 model = "string"
 options = "map<string, string>"
 provider = "string"
@@ -3940,6 +3990,24 @@ id = 1
 [messages."h7.svc.thread.ContextRemovedEvent".types]
 id = "string"
 
+[messages."h7.svc.thread.ContextSummaryEvent".live]
+covers_to_seq = 2
+for_route = 6
+made_by = 4
+maker = 3
+prior_seq = 5
+text = 1
+
+[messages."h7.svc.thread.ContextSummaryEvent".retired]
+
+[messages."h7.svc.thread.ContextSummaryEvent".types]
+covers_to_seq = "u64"
+for_route = "Route"
+made_by = "Route?"
+maker = "SummaryMaker"
+prior_seq = "u64?"
+text = "string"
+
 [messages."h7.svc.thread.CreatedEvent".live]
 backend = 2
 background = 11
@@ -4326,6 +4394,50 @@ title = 1
 [messages."h7.svc.thread.RenamedEvent".types]
 title = "string"
 
+[messages."h7.svc.thread.Route".live]
+account = 3
+backend = 1
+model = 2
+
+[messages."h7.svc.thread.Route".retired]
+
+[messages."h7.svc.thread.Route".types]
+account = "string?"
+backend = "string"
+model = "string?"
+
+[messages."h7.svc.thread.RouteChangedEvent".live]
+by = 4
+effort = 6
+from = 2
+kind = 3
+mode = 5
+route = 1
+
+[messages."h7.svc.thread.RouteChangedEvent".retired]
+
+[messages."h7.svc.thread.RouteChangedEvent".types]
+by = "string"
+effort = "string?"
+from = "Route"
+kind = "RouteChange"
+mode = "string?"
+route = "Route"
+
+[messages."h7.svc.thread.RouteRequestedEvent".live]
+by = 2
+effort = 4
+mode = 3
+route = 1
+
+[messages."h7.svc.thread.RouteRequestedEvent".retired]
+
+[messages."h7.svc.thread.RouteRequestedEvent".types]
+by = "string"
+effort = "string?"
+mode = "string?"
+route = "Route"
+
 [messages."h7.svc.thread.RuleAddedEvent".live]
 rule = 2
 scope = 1
@@ -4335,6 +4447,30 @@ scope = 1
 [messages."h7.svc.thread.RuleAddedEvent".types]
 rule = "string"
 scope = "string"
+
+[messages."h7.svc.thread.SeedSentEvent".live]
+from_seq = 3
+images_sent = 9
+kind = 1
+route = 2
+summary_seq = 5
+to_seq = 4
+tokens = 6
+turns_left_out = 8
+turns_sent = 7
+
+[messages."h7.svc.thread.SeedSentEvent".retired]
+
+[messages."h7.svc.thread.SeedSentEvent".types]
+from_seq = "u64"
+images_sent = "u32"
+kind = "SeedKind"
+route = "Route"
+summary_seq = "u64?"
+to_seq = "u64"
+tokens = "u64"
+turns_left_out = "u32"
+turns_sent = "u32"
 
 [messages."h7.svc.thread.SendReply".live]
 queued = 2
@@ -4357,10 +4493,13 @@ images = "list<bytes>"
 text = "string"
 
 [messages."h7.svc.thread.SessionStartedEvent".live]
+account = 9
+backend = 8
 cwd = 3
 mcp_servers = 6
 mode = 4
 model = 2
+resumed = 10
 session_id = 1
 slash_commands = 7
 tools = 5
@@ -4368,10 +4507,13 @@ tools = 5
 [messages."h7.svc.thread.SessionStartedEvent".retired]
 
 [messages."h7.svc.thread.SessionStartedEvent".types]
+account = "string?"
+backend = "string?"
 cwd = "string"
 mcp_servers = "list<string>"
 mode = "string"
 model = "string"
+resumed = "bool?"
 session_id = "string"
 slash_commands = "list<string>"
 tools = "list<string>"
@@ -4411,6 +4553,32 @@ model = 1
 
 [messages."h7.svc.thread.SetModelRequest".types]
 model = "string"
+
+[messages."h7.svc.thread.SetRouteReply".live]
+asked = 3
+changed = 1
+pending = 2
+
+[messages."h7.svc.thread.SetRouteReply".retired]
+
+[messages."h7.svc.thread.SetRouteReply".types]
+asked = "bool"
+changed = "bool"
+pending = "bool"
+
+[messages."h7.svc.thread.SetRouteRequest".live]
+caller = 4
+effort = 3
+mode = 2
+route = 1
+
+[messages."h7.svc.thread.SetRouteRequest".retired]
+
+[messages."h7.svc.thread.SetRouteRequest".types]
+caller = "intents.Caller?"
+effort = "string?"
+mode = "string?"
+route = "Route"
 
 [messages."h7.svc.thread.SpawnAgentReply".live]
 agent = 1
@@ -4479,19 +4647,23 @@ task_id = "string"
 tool_use_id = "string?"
 
 [messages."h7.svc.thread.TextEvent".live]
+origin = 2
 text = 1
 
 [messages."h7.svc.thread.TextEvent".retired]
 
 [messages."h7.svc.thread.TextEvent".types]
+origin = "Route?"
 text = "string"
 
 [messages."h7.svc.thread.ThinkingEvent".live]
+origin = 2
 text = 1
 
 [messages."h7.svc.thread.ThinkingEvent".retired]
 
 [messages."h7.svc.thread.ThinkingEvent".types]
+origin = "Route?"
 text = "string"
 
 [messages."h7.svc.thread.ThreadCannotForkDetails".live]
@@ -4548,6 +4720,36 @@ thread = 1
 max = "u32"
 thread = "string"
 
+[messages."h7.svc.thread.ThreadRouteDeclinedDetails".live]
+to = 1
+
+[messages."h7.svc.thread.ThreadRouteDeclinedDetails".retired]
+
+[messages."h7.svc.thread.ThreadRouteDeclinedDetails".types]
+to = "string"
+
+[messages."h7.svc.thread.ThreadRouteDeniedDetails".live]
+plugin = 1
+reason = 3
+to = 2
+
+[messages."h7.svc.thread.ThreadRouteDeniedDetails".retired]
+
+[messages."h7.svc.thread.ThreadRouteDeniedDetails".types]
+plugin = "string"
+reason = "string"
+to = "string"
+
+[messages."h7.svc.thread.ThreadRouteUnknownDetails".live]
+what = 1
+why = 2
+
+[messages."h7.svc.thread.ThreadRouteUnknownDetails".retired]
+
+[messages."h7.svc.thread.ThreadRouteUnknownDetails".types]
+what = "string"
+why = "string"
+
 [messages."h7.svc.thread.TierEvent".live]
 reason = 2
 tier = 1
@@ -4570,6 +4772,7 @@ title = "string"
 id = 1
 input_json = 3
 name = 2
+origin = 5
 view = 4
 
 [messages."h7.svc.thread.ToolCallEvent".retired]
@@ -4578,11 +4781,13 @@ view = 4
 id = "string"
 input_json = "string"
 name = "string"
+origin = "Route?"
 view = "ToolView?"
 
 [messages."h7.svc.thread.ToolResultEvent".live]
 id = 1
 is_error = 3
+origin = 4
 output = 2
 
 [messages."h7.svc.thread.ToolResultEvent".retired]
@@ -4590,6 +4795,7 @@ output = 2
 [messages."h7.svc.thread.ToolResultEvent".types]
 id = "string"
 is_error = "bool"
+origin = "Route?"
 output = "string"
 
 [messages."h7.svc.thread.ToolView".live]
@@ -4625,8 +4831,14 @@ status = "TurnStatus"
 usage = "Usage"
 
 [messages."h7.svc.thread.TurnStartedEvent".live]
+purpose = 2
+route = 1
 
 [messages."h7.svc.thread.TurnStartedEvent".retired]
+
+[messages."h7.svc.thread.TurnStartedEvent".types]
+purpose = "TurnPurpose?"
+route = "Route?"
 
 [messages."h7.svc.thread.Usage".live]
 cache_read_tokens = 3
@@ -5318,14 +5530,17 @@ cwd = 15
 effort = 19
 ended_reason = 24
 heat = 21
+history_tokens = 27
 mode = 18
 model = 10
 needs_you = 23
+pending_route = 26
 phases_done = 4
 phases_total = 5
 pinned = 11
 queue_paused = 17
 queued = 16
+route = 25
 session_id = 8
 state = 20
 status = 2
@@ -5346,14 +5561,17 @@ cwd = "string?"
 effort = "string?"
 ended_reason = "thread.TurnStatus?"
 heat = "Tier?"
+history_tokens = "u64?"
 mode = "string?"
 model = "string?"
 needs_you = "bool?"
+pending_route = "thread.Route?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
 queue_paused = "bool?"
 queued = "list<QueuedMessage>"
+route = "thread.Route?"
 session_id = "string"
 state = "ThreadState?"
 status = "string"
@@ -5372,14 +5590,17 @@ cwd = 15
 effort = 19
 ended_reason = 24
 heat = 21
+history_tokens = 27
 mode = 18
 model = 10
 needs_you = 23
+pending_route = 26
 phases_done = 4
 phases_total = 5
 pinned = 11
 queue_paused = 17
 queued = 16
+route = 25
 state = 20
 status = 2
 tier = 9
@@ -5399,14 +5620,17 @@ cwd = "string?"
 effort = "string?"
 ended_reason = "thread.TurnStatus?"
 heat = "Tier?"
+history_tokens = "u64?"
 mode = "string?"
 model = "string?"
 needs_you = "bool?"
+pending_route = "thread.Route?"
 phases_done = "u64"
 phases_total = "u64"
 pinned = "bool?"
 queue_paused = "bool?"
 queued = "list<QueuedMessage>"
+route = "thread.Route?"
 state = "ThreadState?"
 status = "string"
 tier = "string?"
@@ -6008,6 +6232,26 @@ warn = 2
 
 [enums."h7.svc.thread.Level".retired]
 
+[enums."h7.svc.thread.RouteChange".live]
+model = 1
+session = 2
+
+[enums."h7.svc.thread.RouteChange".retired]
+
+[enums."h7.svc.thread.SeedKind".live]
+delta = 1
+full = 2
+session_file = 3
+
+[enums."h7.svc.thread.SeedKind".retired]
+
+[enums."h7.svc.thread.SummaryMaker".live]
+cut = 3
+outgoing_helper = 2
+outgoing_session = 1
+
+[enums."h7.svc.thread.SummaryMaker".retired]
+
 [enums."h7.svc.thread.ToolKind".live]
 agent = 6
 create = 4
@@ -6020,6 +6264,12 @@ run = 1
 web = 5
 
 [enums."h7.svc.thread.ToolKind".retired]
+
+[enums."h7.svc.thread.TurnPurpose".live]
+person = 1
+summary = 2
+
+[enums."h7.svc.thread.TurnPurpose".retired]
 
 [enums."h7.svc.thread.TurnStatus".live]
 completed = 1
