@@ -677,6 +677,10 @@ impl Session {
                     mailbox: u32::try_from(cfg.mailbox).unwrap_or(u32::MAX),
                     server_version: env!("CARGO_PKG_VERSION").into(),
                     limits: crate::remotes::limits(),
+                    // Empty until the gateway fills them (contract 6.4).
+                    features: Vec::new(),
+                    server_commit: None,
+                    server_channel: None,
                 };
                 self.push_event(
                     id,
