@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use h7_errors::codes;
 use h7_kernel::{Address, Body, Ctx};
 use h7_plugins_runtime::outbox::{AccentOut, CallId, MountOut};
 use h7_plugins_runtime::ui::intent::{COMMAND_UNHANDLED, INTENT_NOT_YOURS, REPLY_WAIT};
@@ -235,7 +236,7 @@ pub trait IntentSink: Send + Sync {
 pub struct NoWindows;
 
 /// `h7/intent_caller_gone`.
-pub const CALLER_GONE: &str = "h7/intent_caller_gone";
+pub const CALLER_GONE: &str = codes::INTENT_CALLER_GONE.as_str();
 
 impl IntentSink for NoWindows {
     fn deliver(&self, _: i::Intent, _: i::Target) -> Result<(), ServiceError> {
@@ -353,7 +354,7 @@ pub fn check_target(
     }
     if target.all && !broadcast {
         return Err(ServiceError::new(
-            "h7/denied",
+            codes::DENIED.as_str(),
             format!("{plugin} cannot send to every window"),
             "it needs the ui scope broadcast, which only official plugins have",
         ));

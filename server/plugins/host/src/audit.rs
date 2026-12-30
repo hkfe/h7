@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use h7_errors::codes;
 use h7_kernel::Address;
 use h7_warden::{AuditEntry, AuditSink, Decision};
 
@@ -59,7 +60,7 @@ fn plugin_of(from: &str) -> Option<String> {
 /// tools gives the code's own next step.
 pub fn fix_for(tool: &str, code: &str) -> String {
     // The Warden's refusal of a tool the grant lacks.
-    if code != "h7/tool_not_granted" {
+    if codes::TOOL_NOT_GRANTED != code {
         return (h7_errors::global().by_text(code))
             .map(|s| s.next.to_string())
             .filter(|next| !next.is_empty())

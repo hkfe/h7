@@ -11,10 +11,16 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use h7_errors::codes;
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::bridge::LocalFn;
 use crate::error::{SERVICE_UNDECLARED, bad_argument, thrown};
+
+// 0.5's code for a Secret sent to a host its setting does not list; it
+// goes in 0.7.0 with the 0.5 net calls.
+#[allow(deprecated)]
+const PERM_DENIED: &str = codes::PERM_DENIED.as_str();
 
 /// `key` is not one of `plugin`'s `secret = true` settings.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -179,7 +185,7 @@ pub fn net_local(settings: SecretSettings) -> LocalFn {
                     ));
                 }
                 let (call, url) = crate::net05::positional(lua, spec)?;
-                let call = positional(lua, call, "h7/perm_denied")?;
+                let call = positional(lua, call, PERM_DENIED)?;
                 return crate::net05::respond(lua, call, url);
             }
             // self, method, url, headers, body, timeout_ms, max_bytes: a
@@ -190,7 +196,7 @@ pub fn net_local(settings: SecretSettings) -> LocalFn {
                     "Net:Request takes at most 6 arguments; send a secret as a Secret header value",
                 ));
             }
-            positional(lua, args, "h7/denied")
+            positional(lua, args, codes::DENIED.as_str())
         })?;
         // 0.5's Net:Get(url, headers) and Net:Post(url, body, headers).
         let get_send = Rc::clone(&send);
@@ -201,7 +207,7 @@ pub fn net_local(settings: SecretSettings) -> LocalFn {
                 }
                 let spec = crate::net05::spec(lua, "GET", url, Value::Nil, headers)?;
                 let (call, url) = crate::net05::positional(lua, &spec)?;
-                let call = get_send(lua, call, "h7/perm_denied")?;
+                let call = get_send(lua, call, PERM_DENIED)?;
                 crate::net05::respond(lua, call, url)
             })?;
         let post_send = Rc::clone(&send);
@@ -217,7 +223,7 @@ pub fn net_local(settings: SecretSettings) -> LocalFn {
                 }
                 let spec = crate::net05::spec(lua, "POST", url, body, headers)?;
                 let (call, url) = crate::net05::positional(lua, &spec)?;
-                let call = post_send(lua, call, "h7/perm_denied")?;
+                let call = post_send(lua, call, PERM_DENIED)?;
                 crate::net05::respond(lua, call, url)
             },
         )?;

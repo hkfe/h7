@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use h7_errors::Coded;
+use h7_errors::{Coded, codes};
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{ActorFault, Address, Behaviour, Body, Ctx, Kind, Letter, MsgId};
 use h7_plugins_runtime::faults::{Level, LogLine};
@@ -200,7 +200,7 @@ async fn answer(ctx: &Ctx, to: Address, cause: MsgId, result: Result<Vec<u8>, Se
 /// The answer to a manage call while [`MANAGE_SLOTS`] are in flight.
 fn busy() -> ServiceError {
     ServiceError::new(
-        "h7/busy",
+        codes::BUSY.as_str(),
         format!("{MANAGE_SLOTS} plugin changes are already running"),
         "try again in a few seconds",
     )
@@ -473,7 +473,7 @@ impl PluginsServiceActor {
     ) -> Result<Vec<u8>, ServiceError> {
         if is_plugin(from) {
             return Err(ServiceError::new(
-                "h7/denied",
+                codes::DENIED.as_str(),
                 "a plugin cannot answer an install prompt",
                 "answer the prompt in an H7 client",
             ));
@@ -652,7 +652,7 @@ async fn install(
     let wanted = r.version.as_deref().unwrap_or("*");
     let req = VersionReq::parse(wanted).map_err(|e| {
         ServiceError::new(
-            "h7/bad_argument",
+            codes::BAD_ARGUMENT.as_str(),
             format!("{wanted} is not a version range: {e}"),
             "give a range such as 1.2 or ^1, or leave the version out",
         )
