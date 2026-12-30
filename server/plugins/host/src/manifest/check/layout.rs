@@ -12,6 +12,8 @@
 
 use std::path::Path;
 
+use h7_errors::codes;
+
 use crate::manifest::Manifest;
 use crate::manifest::problem::Problem;
 
@@ -70,7 +72,7 @@ struct Layout<'a> {
 impl Layout<'_> {
     fn bad(&mut self, message: String) {
         self.out
-            .push(Problem::core(&self.m.name, "layout", message));
+            .push(Problem::core(&self.m.name, codes::legacy::LAYOUT, message));
     }
 
     fn extra(&mut self, path: &str, e: &Entry) {

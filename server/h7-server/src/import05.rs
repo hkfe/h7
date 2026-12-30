@@ -81,23 +81,23 @@ pub const ID_PREFIX: &str = "v05-";
 /// The import's codes, each in `h7_errors::BUILTIN`.
 pub mod codes {
     /// A run carried everything it found.
-    pub const DONE: &str = "h7/import05_done";
+    pub const DONE: &str = h7_errors::codes::IMPORT05_DONE.as_str();
     pub const DONE_NEXT: &str =
         "nothing to do: the 0.5 threads are listed with the others; the backup folder stays";
     /// A run could not carry some items; the notice names them.
-    pub const PARTIAL: &str = "h7/import05_partial";
+    pub const PARTIAL: &str = h7_errors::codes::IMPORT05_PARTIAL.as_str();
     pub const PARTIAL_NEXT: &str = "the items named stay in the backup folder; run h7-server import-0.5 <backup folder> to try them again";
     /// A thread's 0.5 transcript could not be read.
-    pub const TRANSCRIPT: &str = "h7/import05_transcript";
+    pub const TRANSCRIPT: &str = h7_errors::codes::IMPORT05_TRANSCRIPT.as_str();
     pub const TRANSCRIPT_NEXT: &str = "the thread works and its agent still has the chat; the backup folder keeps what H7 0.5 wrote";
     /// Messages queued in 0.5 were not sent.
-    pub const QUEUED: &str = "h7/import05_queued";
+    pub const QUEUED: &str = h7_errors::codes::IMPORT05_QUEUED.as_str();
     pub const QUEUED_NEXT: &str = "send them again if they are still needed";
     /// The last 0.5 turn was cut short.
-    pub const INTERRUPTED: &str = "h7/import05_interrupted";
+    pub const INTERRUPTED: &str = h7_errors::codes::IMPORT05_INTERRUPTED.as_str();
     pub const INTERRUPTED_NEXT: &str = "ask the agent to go on, or check what it changed";
     /// A 0.5 warning or notice carried into the thread.
-    pub const NOTICE: &str = "h7/import05_notice";
+    pub const NOTICE: &str = h7_errors::codes::IMPORT05_NOTICE.as_str();
     pub const NOTICE_NEXT: &str = "read it; it is what H7 0.5 last said about this thread";
 }
 

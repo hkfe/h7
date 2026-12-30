@@ -544,7 +544,7 @@ fn a_hostile_file_name_prints_escaped() {
 
 #[test]
 fn a_problem_prints_its_file_escaped() {
-    let mut p = Problem::core("demo", "raw_colour", "m");
+    let mut p = Problem::core("demo", h7_errors::codes::legacy::RAW_COLOUR, "m");
     p.at = Some(("src/a\u{1b}[2J\nb.luau".into(), 1, 2));
     let shown = p.to_string();
     assert!(
