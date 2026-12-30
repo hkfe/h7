@@ -304,7 +304,14 @@ impl Process {
                 let chat = chats.texts.get_mut(&self.id).unwrap();
                 chat.push_str(&format!("{whole}\n{answer}"));
             }
-            self.log("thread.text", t::TextEvent { text: answer }).await;
+            self.log(
+                "thread.text",
+                t::TextEvent {
+                    text: answer,
+                    origin: None,
+                },
+            )
+            .await;
         }
         let ev = t::TurnEndedEvent {
             status: pb_status as i32,
@@ -362,7 +369,7 @@ impl Process {
             if script == "late" {
                 return self.exit().await;
             }
-            self.log("thread.turn_started", t::TurnStartedEvent {})
+            self.log("thread.turn_started", t::TurnStartedEvent::default())
                 .await;
             self.event(EventBody::TurnStarted).await;
             match script.as_str() {
@@ -841,10 +848,14 @@ impl EntryCodec for SwapCodec {
                 ..Default::default()
             }
             .encode_to_vec(),
-            RecordBody::Event(EventBody::TurnStarted) => t::TurnStartedEvent {}.encode_to_vec(),
-            RecordBody::Event(EventBody::Text { text }) => {
-                t::TextEvent { text: text.clone() }.encode_to_vec()
+            RecordBody::Event(EventBody::TurnStarted) => {
+                t::TurnStartedEvent::default().encode_to_vec()
             }
+            RecordBody::Event(EventBody::Text { text }) => t::TextEvent {
+                text: text.clone(),
+                origin: None,
+            }
+            .encode_to_vec(),
             RecordBody::Event(EventBody::TurnEnded { status, .. }) => t::TurnEndedEvent {
                 status: match status {
                     TurnStatus::Completed => t::TurnStatus::Completed,

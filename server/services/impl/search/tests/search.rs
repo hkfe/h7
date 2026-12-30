@@ -28,7 +28,11 @@ async fn said(store: &Store, thread: &Address, text: &str) {
         store,
         thread,
         "thread.text",
-        t::TextEvent { text: text.into() }.encode_to_vec(),
+        t::TextEvent {
+            text: text.into(),
+            origin: None,
+        }
+        .encode_to_vec(),
     )
     .await;
 }
@@ -65,7 +69,8 @@ fn only_readable_kinds_have_text() {
         text_of(
             "thread.text",
             &t::TextEvent {
-                text: "hello".into()
+                text: "hello".into(),
+                origin: None
             }
             .encode_to_vec()
         )
@@ -76,6 +81,7 @@ fn only_readable_kinds_have_text() {
         id: "1".into(),
         output: "é".repeat(MAX_TEXT),
         is_error: false,
+        origin: None,
     }
     .encode_to_vec();
     assert!(text_of("thread.tool_result", &long).unwrap().len() <= MAX_TEXT);
@@ -84,6 +90,7 @@ fn only_readable_kinds_have_text() {
         id: "1".into(),
         output: "€".repeat(MAX_TEXT),
         is_error: false,
+        origin: None,
     }
     .encode_to_vec();
     assert_eq!(
@@ -96,7 +103,8 @@ fn only_readable_kinds_have_text() {
         text_of(
             "thread.text",
             &t::TextEvent {
-                text: " \n\t".into()
+                text: " \n\t".into(),
+                origin: None
             }
             .encode_to_vec()
         )
@@ -340,6 +348,7 @@ async fn created_and_renamed_titles_are_found() {
             id: "7".into(),
             output: "tokenizer.rs: 3 matches".into(),
             is_error: false,
+            origin: None,
         }
         .encode_to_vec(),
     )

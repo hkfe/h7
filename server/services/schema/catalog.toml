@@ -2,7 +2,7 @@
 [service]
 name = "Catalog"
 key = "catalog"
-version = "1.4.0"
+version = "1.5.0"
 doc = """
 What a person can pick: providers, models, their options, commands, settings
 and the actions keys bind to.
@@ -92,6 +92,10 @@ keys = { n = 4, type = "list<string>", doc = "Its default keys (ctrl+b, or a cho
 mode = { n = 5, type = "ActionMode", doc = "Where its keys act. Built-in actions are global; each client places its own keys." }
 source = { n = 6, type = "string", doc = "Who offers it: builtin or plugin:<name>." }
 
+[types.Account]
+doc = "One login of a provider, made with the backend's own tool and named in the server's config."
+fields = { id = { n = 1, type = "string", doc = "What a route and select name it by." }, label = { n = 2, type = "string", doc = "What the person sees." } }
+
 [types.ModelEntry]
 doc = """
 One model in a provider_set event: the Model node's properties and the id
@@ -108,10 +112,19 @@ images = { n = 7, type = "bool?", doc = "Whether it accepts images, when the pro
 context_window = { n = 8, type = "u32?", doc = "Its context window in tokens, when the provider says." }
 
 [calls.select]
-doc = "Picks a thread's provider, model and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again."
-args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" } }
+doc = "Picks a thread's provider, model, account and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again. A change of provider, model or account moves the thread with thread.set_route."
+args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" }, account = { n = 5, type = "string?", doc = "The provider's account; unset keeps the current one." }, caller = { n = 6, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." } }
+returns = { pending = { n = 1, type = "bool?", doc = "True when the route waits for the thread's turn to end. Unset reads as false." }, asked = { n = 2, type = "bool?", doc = "True when a hook asked the person to confirm; the answer decides later. Unset reads as false." } }
 requires = { tool = "catalog:select" }
 errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]
+
+[calls.follow_route]
+doc = """
+The thread names the route it now runs or waits for, with its mode and
+effort, so Selection follows a change that did not come through select.
+Server-only: only a thread calls it, and no grant names catalog:follow."""
+args = { thread = { n = 1, type = "address" }, route = { n = 2, type = "thread.Route" }, mode = { n = 3, type = "string?" }, effort = { n = 4, type = "string?" } }
+requires = { tool = "catalog:follow", isolation = "I0" }
 
 [calls.set]
 doc = "Sets one setting from the catalog's settings list."
@@ -197,7 +210,7 @@ Written to the catalog service's own log; the catalog deriver replaces the
 provider's node and all its Model nodes with it."""
 visibility = "server-only"
 log = true
-fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." } }
+fields = { id = { n = 1, type = "string" }, label = { n = 2, type = "string" }, enabled = { n = 3, type = "bool" }, reason = { n = 4, type = "string?" }, order = { n = 5, type = "u32" }, models = { n = 6, type = "list<ModelEntry>" }, commands = { n = 7, type = "list<Command>" }, takes_over = { n = 8, type = "bool?", doc = "The Provider node's takes_over." }, default = { n = 9, type = "bool?", doc = "The Provider node's default." }, accounts = { n = 10, type = "list<Account>", doc = "The Provider node's accounts." } }
 
 [events.provider_removed]
 doc = "A provider is gone; the catalog deriver removes its node and its models."
@@ -235,7 +248,7 @@ A thread's whole selection changed (select). The catalog deriver writes it
 to the thread's Selection node."""
 visibility = "server-only"
 log = true
-fields = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string" }, model = { n = 3, type = "string" }, options = { n = 4, type = "map<string, string>" } }
+fields = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string" }, model = { n = 3, type = "string" }, options = { n = 4, type = "map<string, string>" }, account = { n = 5, type = "string?", doc = "The picked account; unset is the provider's default login." } }
 
 [errors.catalog_unknown_option]
 title = "No such option"
@@ -298,6 +311,7 @@ reason = { n = 3, type = "string?", visibility = "replicated", doc = "Why it is 
 order = { n = 4, type = "u32", visibility = "replicated", doc = "Display position among providers, lowest first." }
 takes_over = { n = 5, type = "bool?", visibility = "replicated", doc = "True when its agent can continue a thread in place, so /backend moves the thread instead of starting a new one. Unset (and before 1.4) reads as false." }
 default = { n = 6, type = "bool?", visibility = "replicated", doc = "True for the provider a new thread starts on. Unset (and before 1.4) reads as false." }
+accounts = { n = 7, type = "list<Account>", visibility = "replicated", doc = "The accounts the person configured. Empty means only the default login, and pickers show no account choice." }
 
 [nodes.Model]
 doc = """
@@ -331,7 +345,9 @@ id = { n = 9, type = "string?", visibility = "replicated", doc = "The provider's
 doc = """
 A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
 The server always writes a whole list (no partial merges). Its parent is a
-tree.Thread, which lists it as a child. Only select changes it."""
+tree.Thread, which lists it as a child. Only select changes it, and
+follow_route when the route changed another way. It holds the latest route
+asked for, so it differs from the Thread's route while one waits."""
 path = "selection/{id}"
 visibility = "replicated"
 
@@ -339,3 +355,4 @@ visibility = "replicated"
 provider = { n = 1, type = "string", visibility = "replicated", doc = "The provider id." }
 model = { n = 2, type = "string", visibility = "replicated", doc = "The model id: the Model node's id prop, not its address segment." }
 options = { n = 3, type = "map<string, string>", visibility = "replicated", doc = "Option id to value, such as effort and mode." }
+account = { n = 4, type = "string?", visibility = "replicated", doc = "The picked account; unset is the provider's default login." }

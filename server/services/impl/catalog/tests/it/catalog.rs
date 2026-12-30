@@ -408,6 +408,8 @@ fn select(
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
+        account: None,
+        caller: None,
     }
 }
 
@@ -430,6 +432,7 @@ async fn select_picks_and_keeps_what_it_is_not_given() {
         options: effort
             .map(|e| BTreeMap::from([("effort".to_owned(), e.to_owned())]))
             .unwrap_or_default(),
+        account: None,
     };
 
     f.call(&t, "select", select(Some("claude"), None, &[]))

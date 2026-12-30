@@ -202,9 +202,16 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             tools: tools.clone(),
             mcp_servers: mcp_servers.clone(),
             slash_commands: slash_commands.clone(),
+            backend: None,
+            account: None,
+            resumed: None,
         }
         .encode_to_vec(),
-        EventBody::TurnStarted => t::TurnStartedEvent {}.encode_to_vec(),
+        EventBody::TurnStarted => t::TurnStartedEvent {
+            route: None,
+            purpose: None,
+        }
+        .encode_to_vec(),
         EventBody::TurnEnded {
             status: s,
             usage: u,
@@ -221,13 +228,22 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             duration_ms: *duration_ms,
         }
         .encode_to_vec(),
-        EventBody::Text { text } => t::TextEvent { text: text.clone() }.encode_to_vec(),
-        EventBody::Thinking { text } => t::ThinkingEvent { text: text.clone() }.encode_to_vec(),
+        EventBody::Text { text } => t::TextEvent {
+            text: text.clone(),
+            origin: None,
+        }
+        .encode_to_vec(),
+        EventBody::Thinking { text } => t::ThinkingEvent {
+            text: text.clone(),
+            origin: None,
+        }
+        .encode_to_vec(),
         EventBody::ToolCall { id, name, input } => t::ToolCallEvent {
             id: id.clone(),
             name: name.clone(),
             input_json: json(input),
             view: Some(tool_view(name, input, cwd)),
+            origin: None,
         }
         .encode_to_vec(),
         EventBody::ToolResult {
@@ -238,6 +254,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             id: id.clone(),
             output: output.clone(),
             is_error: *is_error,
+            origin: None,
         }
         .encode_to_vec(),
         EventBody::ApprovalNeeded {

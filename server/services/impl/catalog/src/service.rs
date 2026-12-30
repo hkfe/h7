@@ -858,6 +858,7 @@ impl Catalog {
             provider: provider.id.clone(),
             model: model.id.clone(),
             options,
+            account: None,
         };
         if current != Some(&next) {
             apply_pick(ctx, &thread, current, &next, &model.options).await?;
@@ -1007,7 +1008,24 @@ impl CatalogService<CallCtx> for Catalog {
     ) -> rt::BoxFuture<'a, Result<c::SelectReply, CatalogError>> {
         Box::pin(async move {
             self.select_now(ctx, req).await?;
-            Ok(c::SelectReply {})
+            Ok(c::SelectReply {
+                pending: None,
+                asked: None,
+            })
+        })
+    }
+
+    /// Not served yet: no thread sends it until `thread.set_route` lands.
+    fn follow_route<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        _req: c::FollowRouteRequest,
+    ) -> rt::BoxFuture<'a, Result<c::FollowRouteReply, CatalogError>> {
+        Box::pin(async move {
+            Err(other(ServiceError::unknown_method(
+                "catalog",
+                "follow_route",
+            )))
         })
     }
 

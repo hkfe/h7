@@ -40,7 +40,7 @@ fn twins() -> Vec<(&'static str, Vec<u8>, &'static str, serde_json::Value)> {
         ),
         (
             stored::TURN_STARTED,
-            t::TurnStartedEvent {}.encode_to_vec(),
+            t::TurnStartedEvent::default().encode_to_vec(),
             backend::TURN_STARTED,
             json!({}),
         ),
@@ -297,7 +297,10 @@ fn a_thread_folded_from_stored_records_knows_its_session_and_turns() {
     let log = [
         (thread::CREATED, created(&me)),
         (stored::SESSION_STARTED, started.encode_to_vec()),
-        (stored::TURN_STARTED, t::TurnStartedEvent {}.encode_to_vec()),
+        (
+            stored::TURN_STARTED,
+            t::TurnStartedEvent::default().encode_to_vec(),
+        ),
         (stored::TURN_ENDED, ended.encode_to_vec()),
         (
             stored::USER_MESSAGE,

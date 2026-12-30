@@ -286,6 +286,8 @@ fn pick(
             .iter()
             .map(|(id, value)| ((*id).to_string(), value.clone()))
             .collect(),
+        account: None,
+        caller: None,
     }
 }
 
@@ -493,6 +495,8 @@ async fn backend<C: Caller + ?Sized>(
             provider: Some(to.id.clone()),
             model: None,
             options: Default::default(),
+            account: None,
+            caller: None,
         };
         select(caller, req).await?;
         return Ok(builtin::show(format!("Now on {}", to.label)));
@@ -522,6 +526,8 @@ async fn backend<C: Caller + ?Sized>(
                 provider: Some(to.id.clone()),
                 model: None,
                 options: Default::default(),
+                account: None,
+                caller: None,
             };
             select(caller, req).await?;
         }

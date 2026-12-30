@@ -64,6 +64,9 @@ fn provider(tx: &mut Tx<'_>, owner: &Address, p: &c::ProviderSetEvent) -> Result
     if let Some(default) = p.default {
         tx.set(&node, "default", default);
     }
+    if !p.accounts.is_empty() {
+        tx.set(&node, "accounts", list(&p.accounts));
+    }
     for (order, m) in (0u64..).zip(&p.models) {
         let model = child(&node, "model", &model_segment(&m.id))?;
         tx.set(&model, "id", m.id.clone());
@@ -142,6 +145,14 @@ impl Deriver for CatalogDeriver {
                     .map(|(k, v)| (k, Value::Str(v)))
                     .collect();
                 tx.set(&node, "options", Value::Map(options));
+                match s.account {
+                    Some(account) => tx.set(&node, "account", account),
+                    // Unset is the provider's default login: clear the one before.
+                    None if tx.get(&node, "account").is_some() => {
+                        tx.set(&node, "account", Value::Null);
+                    }
+                    None => {}
+                }
             }
             other => {
                 return Err(DeriveError::Payload {

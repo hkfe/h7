@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.5.0"
+version = "1.6.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -30,6 +30,26 @@ values = { info = 1, warn = 2, error = 3 }
 [enums.ToolKind]
 doc = "What a tool does, the same for every backend; clients pick its colour by it."
 values = { run = 1, look = 2, edit = 3, create = 4, web = 5, agent = 6, plan = 7, mcp = 8, other = 9 }
+
+[enums.RouteChange]
+doc = "What a route change does to the native session."
+values = { model = 1, session = 2 }
+
+[enums.TurnPurpose]
+doc = "Why a turn ran. Unset in older entries: person."
+values = { person = 1, summary = 2 }
+
+[enums.SeedKind]
+doc = "What history a first message on a route carried."
+values = { delta = 1, full = 2, session_file = 3 }
+
+[enums.SummaryMaker]
+doc = "Who wrote a context summary."
+values = { outgoing_session = 1, outgoing_helper = 2, cut = 3 }
+
+[types.Route]
+doc = "What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login."
+fields = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" }, account = { n = 3, type = "string?" } }
 
 [types.QueueItem]
 doc = "One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash."
@@ -97,7 +117,7 @@ returns = {}
 requires = { tool = "thread:control" }
 
 [calls.set_model]
-doc = "Uses another model from the next turn (or now, where the backend can)."
+doc = "Deprecated: use catalog.select. Removed in 0.7."
 args = { model = { n = 1, type = "string" } }
 returns = {}
 requires = { tool = "thread:control" }
@@ -115,10 +135,17 @@ returns = {}
 requires = { tool = "thread:control" }
 
 [calls.swap_backend]
-doc = "Moves the thread to another backend."
+doc = "Deprecated: use catalog.select. Removed in 0.7."
 args = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" } }
 returns = { swapped = { n = 1, type = "bool" } }
 requires = { tool = "thread:control" }
+
+[calls.set_route]
+doc = "Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select."
+args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." } }
+returns = { changed = { n = 1, type = "bool" }, pending = { n = 2, type = "bool" }, asked = { n = 3, type = "bool", doc = "A hook asked the person to confirm; the answer decides later." } }
+requires = { tool = "thread:control" }
+errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_closed"]
 
 [calls.rename]
 doc = "Renames the thread. The title is one line; an empty one is h7/bad_argument."
@@ -215,13 +242,14 @@ requires = { tool = "thread:close" }
 doc = "The backend started or switched a session."
 visibility = "replicated"
 log = true
-fields = { session_id = { n = 1, type = "string" }, model = { n = 2, type = "string" }, cwd = { n = 3, type = "string" }, mode = { n = 4, type = "string" }, tools = { n = 5, type = "list<string>" }, mcp_servers = { n = 6, type = "list<string>" }, slash_commands = { n = 7, type = "list<string>" } }
+fields = { session_id = { n = 1, type = "string" }, model = { n = 2, type = "string" }, cwd = { n = 3, type = "string" }, mode = { n = 4, type = "string" }, tools = { n = 5, type = "list<string>" }, mcp_servers = { n = 6, type = "list<string>" }, slash_commands = { n = 7, type = "list<string>" }, backend = { n = 8, type = "string?", doc = "The backend whose native session started. Unset in older entries: the applied route's." }, account = { n = 9, type = "string?", doc = "Its account; unset is the backend's default login." }, resumed = { n = 10, type = "bool?", doc = "Whether it resumed the session asked for. Unset when no resume was asked or the backend does not say." } }
 
 [events.turn_started]
 doc = "A turn began."
+summary = "A turn began"
 visibility = "replicated"
 log = true
-fields = {}
+fields = { route = { n = 1, type = "Route?", doc = "The route of the turn. Unset in older entries." }, purpose = { n = 2, type = "TurnPurpose?", doc = "Why it ran. Unset reads as person." } }
 
 [events.turn_ended]
 doc = "A turn finished. cost_usd is unset when the backend reports none."
@@ -233,25 +261,25 @@ fields = { status = { n = 1, type = "TurnStatus" }, usage = { n = 2, type = "Usa
 doc = "A finished block of agent text."
 visibility = "replicated"
 log = true
-fields = { text = { n = 1, type = "string" } }
+fields = { text = { n = 1, type = "string" }, origin = { n = 2, type = "Route?", doc = "The route that wrote it. Unset in older entries." } }
 
 [events.thinking]
 doc = "A finished thinking block; empty when redacted."
 visibility = "replicated"
 log = true
-fields = { text = { n = 1, type = "string" } }
+fields = { text = { n = 1, type = "string" }, origin = { n = 2, type = "Route?", doc = "The route that wrote it. Unset in older entries." } }
 
 [events.tool_call]
 doc = "The agent called a tool. view says what it does; unset in entries written before thread 1.1."
 visibility = "replicated"
 log = true
-fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, view = { n = 4, type = "ToolView?" } }
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, view = { n = 4, type = "ToolView?" }, origin = { n = 5, type = "Route?", doc = "The route that wrote it. Unset in older entries." } }
 
 [events.tool_result]
 doc = "A tool finished."
 visibility = "replicated"
 log = true
-fields = { id = { n = 1, type = "string" }, output = { n = 2, type = "string" }, is_error = { n = 3, type = "bool" } }
+fields = { id = { n = 1, type = "string" }, output = { n = 2, type = "string" }, is_error = { n = 3, type = "bool" }, origin = { n = 4, type = "Route?", doc = "The route that wrote it. Unset in older entries." } }
 
 [events.approval_needed]
 doc = "The backend asks whether it may run a tool."
@@ -326,7 +354,7 @@ log = true
 fields = { pre_tokens = { n = 1, type = "u64" }, post_tokens = { n = 2, type = "u64" } }
 
 [events.model_changed]
-doc = "The model changed."
+doc = "The model changed. Written only when a backend reports a model change; H7's own changes write route_changed."
 visibility = "replicated"
 log = true
 fields = { model = { n = 1, type = "string" } }
@@ -344,7 +372,7 @@ log = true
 fields = { effort = { n = 1, type = "string" } }
 
 [events.backend_swapped]
-doc = "The thread moved to another backend (swap_backend). Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far."
+doc = "The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far."
 visibility = "replicated"
 log = true
 fields = { backend = { n = 1, type = "string" }, from = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, mode = { n = 4, type = "string?" } }
@@ -354,6 +382,34 @@ doc = "How the conversation reaches the backend a thread moved to (backend_swapp
 visibility = "server-only"
 log = true
 fields = { carries = { n = 1, type = "string" } }
+
+[events.route_requested]
+doc = "A route was asked for while the thread was busy. A request for the applied route clears the pending one."
+summary = "A route waits for the turn to end, asked by {by}"
+visibility = "replicated"
+log = true
+fields = { route = { n = 1, type = "Route" }, by = { n = 2, type = "string", doc = "person, plugin:<name> or server." }, mode = { n = 3, type = "string?" }, effort = { n = 4, type = "string?" } }
+
+[events.route_changed]
+doc = "The thread runs on this route from its next turn. kind = session: the next message carries a seed. The one switch fact H7 writes; model_changed stays as the fact a backend reports."
+summary = "The thread moved to another route ({kind}), by {by}"
+visibility = "replicated"
+log = true
+fields = { route = { n = 1, type = "Route" }, from = { n = 2, type = "Route" }, kind = { n = 3, type = "RouteChange" }, by = { n = 4, type = "string" }, mode = { n = 5, type = "string?", doc = "The mode the thread runs with on the new route." }, effort = { n = 6, type = "string?", doc = "The effort on the new route; unset is the target's default." } }
+
+[events.context_summary]
+doc = "Plain text that stands for every entry up to covers_to_seq when a seed does not fit. Rolls in the summary at prior_seq, if any."
+summary = "A summary of the history up to entry {covers_to_seq}, by {maker}"
+visibility = "replicated"
+log = true
+fields = { text = { n = 1, type = "string" }, covers_to_seq = { n = 2, type = "u64" }, maker = { n = 3, type = "SummaryMaker" }, made_by = { n = 4, type = "Route?", doc = "Unset for a cut." }, prior_seq = { n = 5, type = "u64?" }, for_route = { n = 6, type = "Route" } }
+
+[events.seed_sent]
+doc = "The history the next user message carried to its route. Logged just before that user_message."
+summary = "The history went to the new route: {kind}, about {tokens} tokens"
+visibility = "replicated"
+log = true
+fields = { kind = { n = 1, type = "SeedKind" }, route = { n = 2, type = "Route" }, from_seq = { n = 3, type = "u64" }, to_seq = { n = 4, type = "u64" }, summary_seq = { n = 5, type = "u64?" }, tokens = { n = 6, type = "u64", doc = "H7's estimate." }, turns_sent = { n = 7, type = "u32" }, turns_left_out = { n = 8, type = "u32" }, images_sent = { n = 9, type = "u32" } }
 
 [events.goal]
 doc = "A goal condition's state."
@@ -538,5 +594,58 @@ next = "it was answered or withdrawn already; nothing to do"
 fields = { request_id = { n = 1, type = "string" } }
 class = "state"
 severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.thread_route_unknown]
+title = "No such route"
+doc = "The route names a backend, model or account this server does not have, or one that is off."
+message = "cannot run this thread on {what}: {why}"
+next = "pick a route the model list shows"
+fields = { what = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.thread_route_mirrored]
+title = "A mirrored agent follows its parent's route"
+doc = "A mirrored subagent runs inside its parent's agent and follows the parent's route."
+message = "this agent runs inside its parent and cannot change its route"
+next = "change the route of the parent thread"
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.thread_route_child]
+title = "A child thread keeps its parent's backend"
+doc = "A child thread keeps its parent's backend and account. It may change its model."
+message = "only a top-level thread can move to another backend or account"
+next = "start a new thread on that backend"
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.thread_route_denied]
+title = "A plugin held back the move"
+doc = "A plugin's route.before_change hook held the change back."
+message = "{plugin} held back the move to {to}: {reason}"
+next = "ask the plugin's author, or turn the plugin off in /plugin"
+fields = { plugin = { n = 1, type = "string" }, to = { n = 2, type = "string" }, reason = { n = 3, type = "string" } }
+class = "grant"
+severity = "info"
+fixer = "person"
+retry = "no"
+
+[errors.thread_route_declined]
+title = "The move was cancelled"
+doc = "The person said no, or did not answer, when a route.before_change hook asked to confirm. set_route has already answered by then, so this code reaches the caller in a notify intent."
+message = "the move to {to} was cancelled"
+next = "pick the route again to retry"
+fields = { to = { n = 1, type = "string" } }
+class = "info"
+severity = "info"
 fixer = "person"
 retry = "no"
