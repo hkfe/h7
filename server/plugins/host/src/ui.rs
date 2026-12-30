@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use h7_kernel::{Address, Body, Ctx};
 use h7_plugins_runtime::outbox::{AccentOut, CallId, MountOut};
-use h7_plugins_runtime::ui::intent::{COMMAND_UNHANDLED, DENIED, INTENT_NOT_YOURS, REPLY_WAIT};
+use h7_plugins_runtime::ui::intent::{COMMAND_UNHANDLED, INTENT_NOT_YOURS, REPLY_WAIT};
 use h7_services_api::pb::intents as i;
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value;
@@ -353,7 +353,7 @@ pub fn check_target(
     }
     if target.all && !broadcast {
         return Err(ServiceError::new(
-            DENIED.as_str(),
+            "h7/denied",
             format!("{plugin} cannot send to every window"),
             "it needs the ui scope broadcast, which only official plugins have",
         ));

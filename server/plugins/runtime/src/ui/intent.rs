@@ -39,8 +39,6 @@ use crate::rt::{Entry, Signal, Vm};
 
 /// A plugin named a view it does not own, or a caller it was not given.
 pub const INTENT_NOT_YOURS: Code = Code::new("h7/intent_not_yours");
-/// `"all"` without the ui scope `broadcast`.
-pub const DENIED: Code = Code::new("h7/denied");
 /// A command or key ran no handler, or its reply did not come in time.
 pub const COMMAND_UNHANDLED: Code = Code::new("h7/plugin_command_unhandled");
 
@@ -609,8 +607,9 @@ fn target_of(
         Value::Nil => Ok((caller_target(&ctx.caller), true)),
         Value::String(s) if all && is_all(&s) => {
             if !may_broadcast(lua) {
+                // `"all"` without the ui scope `broadcast`.
                 return Err(thrown(
-                    DENIED,
+                    Code::new("h7/denied"),
                     format!(
                         "{what}: \"all\" needs the ui scope broadcast, which only official plugins have"
                     ),
