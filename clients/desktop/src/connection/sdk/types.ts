@@ -2,7 +2,8 @@
 // requests of the page's model as service calls (Ports), and log entries
 // as the page's events (Decoders). ports.ts and decode.ts (Plan 12 Task 12)
 // are the only files that name the thread, commands, node and plugin
-// services; tests give fakes.
+// services, but for agent_facts.ts, which reads what the logs say of
+// subagents; tests give fakes.
 
 import type { Stored } from "./stored"
 import type {

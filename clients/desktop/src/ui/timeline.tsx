@@ -11,7 +11,8 @@ import { amount, span } from "./agent_words"
 import { Chevron, nameOf, stateOf } from "./swarm"
 
 /** For words that a screen reader may say again whenever they change: of one at work, in minutes. */
-function lastedWords({ running, ms }: TimeRow["bar"]): string {
+function lastedWords({ running, ms, endless }: TimeRow["bar"]): string {
+  if (endless) return "its end is not known"
   if (!running || ms >= 3_600_000) return span(ms)
   return ms < 60_000 ? "under a minute" : count(Math.floor(ms / 60_000), "minute")
 }
@@ -27,9 +28,10 @@ function hiddenWords({ open, under, agent }: TimeRow): string[] {
 }
 
 /** `14:02 to 14:31`, with the days where it is not one; `since 14:02` while it runs. */
-function whenOf({ from, to, running }: TimeRow["bar"]): string {
+function whenOf({ from, to, running, endless }: TimeRow["bar"]): string {
   const day = daysOf(from, from)
   const at = (time: number) => (day === daysOf(to, to) ? "" : `${daysOf(time, time)} `) + timeOf(time)
+  if (endless) return `began ${at(from)}`
   return running ? `since ${at(from)}` : `${at(from)} to ${at(to)}`
 }
 
@@ -61,7 +63,7 @@ export function TimeCells(props: { row: TimeRow; note: string }) {
         </Show>
       </span>
       <span role="gridcell" class="agents-time" data-long={props.row.longest || props.row.under ? "" : undefined} title={title()}>
-        {span(props.row.bar.ms)}
+        {props.row.bar.endless ? "" : span(props.row.bar.ms)}
       </span>
     </>
   )

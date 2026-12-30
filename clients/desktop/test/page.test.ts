@@ -660,7 +660,7 @@ test("in the agents' sidebar the keys stay in the list when the row they are on 
 
 /** A window with `count` agents at work, their sidebar in it, and what makes one of them another. */
 async function swarmed(count: number) {
-  const agent = (n: number, more: object = {}) => ({ kind: "agent", agent: { id: `a${n}`, n, name: `agent ${n}`, kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [], ...more } }) as Event
+  const agent = (n: number, more: object = {}) => ({ kind: "agent", agent: { id: `a${n}`, n, name: `agent ${n}`, kind: "", state: "running", started_at: 1, tools: 0, tokens: 0, todos: [], ...more } }) as Event
   const w = await onMock(Array.from({ length: count }, (_, i) => agent(i + 1)))
   /** Their sidebar goes with each press in it: here it lies over the chat. */
   const shown = () => w.has(".swarm") || w.get(".swarm-button").click()

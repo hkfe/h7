@@ -18,6 +18,7 @@ import type { Card } from "./cards"
 import { keepModel, keptModel } from "./new_model"
 import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
+import { isOver } from "./tasks"
 import { label, sameFolder, type Threads } from "./threads"
 import { Watch } from "./watch"
 
@@ -43,9 +44,6 @@ export interface Notice {
   text: string
   level: Level
 }
-
-/** Whether it works no more. */
-const over = (agent: Agent) => agent.state === "done" || agent.state === "failed"
 
 /** Events that come many times a second, or a frame with many subagents. */
 const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
@@ -622,12 +620,12 @@ export class Session {
         return true
       case "user":
         // A replay has each agent where it last changed: those before this one had ended.
-        this.past = new Set(this.agents.filter(over).map((agent) => agent.id))
+        this.past = new Set(this.agents.filter(isOver).map((agent) => agent.id))
         return true
       case "agent":
         this.keepAgent(event.agent)
         // It works again.
-        if (!over(event.agent) && this.past.has(event.agent.id)) this.past = new Set([...this.past].filter((id) => id !== event.agent.id))
+        if (!isOver(event.agent) && this.past.has(event.agent.id)) this.past = new Set([...this.past].filter((id) => id !== event.agent.id))
         return true
       case "todos":
         this.todos = event.todos
