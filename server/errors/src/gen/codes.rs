@@ -421,6 +421,9 @@ pub const GRANT_WIDER: Code = Code::new("h7/grant_wider");
 /// `h7/history_failed`
 pub const HISTORY_FAILED: Code = Code::new("h7/history_failed");
 
+/// `h7/history_no_folder`
+pub const HISTORY_NO_FOLDER: Code = Code::new("h7/history_no_folder");
+
 /// `h7/history_not_found`
 pub const HISTORY_NOT_FOUND: Code = Code::new("h7/history_not_found");
 
