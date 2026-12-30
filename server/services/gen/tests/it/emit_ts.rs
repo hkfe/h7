@@ -81,6 +81,44 @@ fn server_only_children_never_reach_the_client() {
 }
 
 #[test]
+fn a_child_of_another_service_keeps_its_key() {
+    let node = |name: &str, path: &str, vis: &str, children: &str| {
+        format!(
+            "[nodes.{name}]\ndoc = \"N.\"\npath = \"{path}\"\nvisibility = \"{vis}\"\nchildren = {children}\n[nodes.{name}.props]\nx = {{ n = 1, type = \"string\", visibility = \"{vis}\" }}\n"
+        )
+    };
+    let ir = common::valid_ir(&[
+        (
+            "a.toml",
+            format!(
+                "{}{}",
+                common::service_head("A", "a"),
+                node(
+                    "Board",
+                    "board/{id}",
+                    "replicated",
+                    "[\"b.Pin\", \"b.Secret\"]"
+                )
+            ),
+        ),
+        (
+            "b.toml",
+            format!(
+                "{}{}{}",
+                common::service_head("B", "b"),
+                node("Pin", "pin/{id}", "replicated", "[]"),
+                node("Secret", "secret/{id}", "server-only", "[]")
+            ),
+        ),
+    ]);
+    let s = file(&ts::emit(&ir), "ts/a.ts");
+    assert!(
+        s.contains("  Board: { path: \"board/{id}\", children: [\"b.Pin\"] },\n"),
+        "{s}"
+    );
+}
+
+#[test]
 fn service_keys_never_clobber_sdk_files_or_index_names() {
     let mut ir = common::sample_ir();
     let sample = ir

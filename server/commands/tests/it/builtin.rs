@@ -27,6 +27,7 @@ fn run(line: &str) -> RunRequest {
         line: line.into(),
         thread: None,
         client: None,
+        caller: None,
     }
 }
 

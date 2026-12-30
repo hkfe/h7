@@ -196,3 +196,158 @@ async fn the_server_link_is_the_router() {
         Err(LinkError::Down)
     );
 }
+
+/// Takes every envelope the gateway sends a client.
+struct Sink;
+impl ClientLink for Sink {
+    fn send(&self, _env: Envelope) -> Result<(), LinkError> {
+        Ok(())
+    }
+}
+
+/// Contract spec 5.3: a window's `commands.run` reaches the router with
+/// the caller the gateway built, never the one the client sent.
+#[tokio::test]
+async fn a_call_to_the_router_carries_the_gateways_caller() {
+    use h7_gateway::GatewayConfig;
+    use h7_gateway::codec::encode;
+    use h7_gateway::gateway::{Gateway, GatewayDeps};
+    use h7_gateway::grants::{ClientGrants, client_limits, gateway_limits};
+    use h7_gateway::kinds::{TreeKinds, node_types};
+    use h7_gateway::remotes::RemoteServices;
+    use h7_identity::{KeyKind, Keypair, Keyring, Tools, TrustedIssuers};
+    use h7_server::clients::{ToGateway, system_clock};
+    use h7_services_api::pb;
+    use h7_statetree::derive::Derivers;
+    use h7_statetree::replicator::{Replicator, ReplicatorConfig, TracingNotices};
+    use h7_statetree::source::MemSource;
+    use h7_statetree::traits::TreeRead;
+    use h7_warden::{MemoryBudgets, NullAudit, StaticWorkspaces, Warden, WardenConfig};
+    use h7_wire::inbox::Deliver;
+
+    const CLIENT: &str = "h7://you/laptop/client/tui-1";
+    const COMMANDS: &str = "h7://you/laptop/svc/commands";
+
+    let (home, keys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let node_key = Arc::new(Keypair::from_seed(KeyKind::Node, &[7; 32]));
+    let mut issuers = TrustedIssuers::new();
+    issuers.trust(node_key.public());
+    let warden = Arc::new(Warden::new(
+        issuers,
+        Keyring::open(keys.path()).unwrap(),
+        Arc::new(StaticWorkspaces::new()),
+        Arc::new(MemoryBudgets::new()),
+        Arc::new(NullAudit),
+        WardenConfig::default(),
+    ));
+    let ttl = Duration::from_secs(3600);
+    let grants = Arc::new(ClientGrants::new(
+        node_key.clone(),
+        client_limits("you", Tools::All),
+        ttl,
+    ));
+
+    // The router stub: a kernel whose only actor is the commands service.
+    let store = h7_store::store::Store::open(h7_store::StoreConfig::new(home.path())).unwrap();
+    let kernel = Kernel::start(KernelConfig::new(
+        Arc::new(store.logs().clone()),
+        Arc::new(AllowAll),
+    ))
+    .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    kernel.register(
+        AddrPattern::exact(&a(COMMANDS)),
+        Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }),
+    );
+
+    let src = MemSource::new();
+    let mut d = Derivers::new();
+    d.add(Arc::new(TreeKinds));
+    let rep = Replicator::new(
+        node_types().unwrap(),
+        d,
+        src.clone(),
+        ReplicatorConfig::default(),
+    );
+    rep.spawn();
+    let config = GatewayConfig::new(&a("h7://you/laptop")).unwrap();
+    let address = config.address.clone();
+    let gw = Gateway::new(GatewayDeps {
+        config,
+        replicator: rep.clone(),
+        source: src,
+        warden: warden.clone(),
+        clients: Arc::new(Sink),
+        server: Arc::new(RouterLink::new(kernel.router())),
+        grants: grants.clone(),
+        own_grant: Arc::new(ClientGrants::new(
+            node_key.clone(),
+            gateway_limits("you"),
+            ttl,
+        )),
+        services: RemoteServices::new(),
+        notices: Arc::new(TracingNotices),
+        clock: system_clock(),
+    })
+    .unwrap();
+    gw.spawn();
+    let to_gw = ToGateway::new(
+        warden,
+        grants,
+        kernel.router(),
+        Arc::new(ToClients::new()),
+        system_clock(),
+    );
+    assert!(to_gw.set_gateway(gw.clone(), address.clone()));
+
+    // The window attaches, so it has a live session.
+    let attach = pb::common::Call {
+        target: Some(pb::common::call::Target::Method("attach".into())),
+        args: pb::gateway::AttachRequest {
+            name: "tui".into(),
+            client_version: "0.6.0".into(),
+        }
+        .encode_to_vec(),
+    };
+    let open = Envelope::new(Kind::StreamOpen, a(CLIENT), address, encode(&attach));
+    assert!(to_gw.try_deliver(open).is_ok());
+    for _ in 0..500 {
+        if rep.read().exists(&a(CLIENT)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(rep.read().exists(&a(CLIENT)), "the window attached");
+
+    // Its commands.run names another window's caller and a guessed token.
+    let run = pb::commands::RunRequest {
+        line: "/help".into(),
+        caller: Some(pb::intents::Caller {
+            kind: pb::intents::CallerKind::Window as i32,
+            client: Some("h7://you/laptop/client/desk-1".into()),
+            thread: None,
+            token: "guessed".into(),
+        }),
+        ..Default::default()
+    };
+    let call = pb::common::Call {
+        target: Some(pb::common::call::Target::Method("run".into())),
+        args: run.encode_to_vec(),
+    };
+    let env = Envelope::new(Kind::Call, a(CLIENT), a(COMMANDS), encode(&call));
+    assert!(to_gw.try_deliver(env).is_ok());
+
+    let got = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let call = pb::common::Call::decode(got.payload.as_wire().unwrap().clone()).unwrap();
+    let caller = pb::commands::RunRequest::decode(call.args.as_slice())
+        .unwrap()
+        .caller
+        .unwrap();
+    assert_eq!(caller.client.as_deref(), Some(CLIENT));
+    assert_ne!(caller.token, "guessed");
+    assert_eq!(gw.resolve_caller(&caller.token).unwrap().client, a(CLIENT));
+    to_gw.detach();
+}

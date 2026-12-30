@@ -659,6 +659,8 @@ impl UserData for TestRef {
                     name,
                     args: args.unwrap_or_default(),
                     thread,
+                    caller: None,
+                    request: None,
                 }
                 .encode_to_vec();
                 this.drive(lua, async |lua, test, parts| {
@@ -678,7 +680,13 @@ impl UserData for TestRef {
         m.add_method(
             "Key",
             |lua, this, (action, thread): (String, Option<String>)| {
-                let req = KeyRequest { action, thread }.encode_to_vec();
+                let req = KeyRequest {
+                    action,
+                    thread,
+                    caller: None,
+                    request: None,
+                }
+                .encode_to_vec();
                 this.drive(lua, async |lua, test, parts| {
                     match call_plugin(lua, test, parts, "key", req).await? {
                         Ok(b) => {
