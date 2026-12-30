@@ -11,7 +11,7 @@ import { parseArgs } from "node:util"
 import { debVersion, withDebVersion } from "../packaging/linux/deb"
 import { ENDS, hostTarget, type Installer, installer, installerName, type Kind, kindsNamed, type Packaged, ROOT, type Target, targetNamed, TARGETS } from "./installers"
 import { license, notices } from "./notices"
-import { workspaceVersion } from "./version"
+import { isServer, workspaceVersion } from "./version"
 
 const USAGE = `npm run package -- [--target T] [--bundles KIND,KIND] [--out FOLDER]
   --target   ${Object.keys(TARGETS).join(", ")}; this machine's by default
@@ -197,7 +197,7 @@ export function packageApp(options: PackageOptions, machine: Machine = thisMachi
   if (runsHere(target, machine, root)) {
     // Not only the number: a testkit build says "+testkit" here and must not go out.
     const said = machine.ask(server, ["--version"], root)
-    if (said !== `h7-server ${version}`) throw new Error(`${server} --version says "${said ?? "nothing: it does not start"}", not "h7-server ${version}"`)
+    if (!isServer(said, version)) throw new Error(`${server} --version says "${said ?? "nothing: it does not start"}", not "h7-server ${version}"`)
   }
 
   rmSync(stage, { recursive: true, force: true })

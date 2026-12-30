@@ -87,6 +87,8 @@ async fn command(h: &support::Host, name: &str, which: &str, args: &str) -> bool
         name: which.into(),
         args: args.into(),
         thread: None,
+        caller: None,
+        request: None,
     };
     let ok = call(h, name, "command", req.encode_to_vec()).await;
     CommandReply::decode(ok.as_slice()).unwrap().ran
@@ -96,6 +98,8 @@ async fn key(h: &support::Host, name: &str, action: &str) -> bool {
     let req = KeyRequest {
         action: action.into(),
         thread: None,
+        caller: None,
+        request: None,
     };
     let ok = call(h, name, "key", req.encode_to_vec()).await;
     KeyReply::decode(ok.as_slice()).unwrap().ran
