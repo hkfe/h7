@@ -4,6 +4,10 @@ order: 9
 description: When H7 does not start, a window waits, a plugin fails, or you want to report a bug.
 ---
 
+## Error codes
+
+Every error H7 reports has a code, such as `h7/backend_limited`. `h7 explain h7/backend_limited` says what a code means, who can fix it and what to do next; a bare name, as in `h7 explain busy`, works too. [Error codes](../errors.md) lists every code H7 has.
+
 ## The server
 
 - `h7 stop` stops the server. Open windows then wait for a new one (an upgraded server, say) and reconnect once one runs.
