@@ -696,6 +696,8 @@ export class Transcript {
     const focus = options.focus
     const ids = options.decor ? this.entryIds() : undefined
     const after = this.customAfter(options.custom ?? [])
+    // Counted once a draw, not once an answer: rows() runs on every change.
+    const routes = this.routeCount()
     // The cursor's mark, else the gutter: in place of the row's first cell.
     const push = (rows: Line[], owner: number | string, indent = TEXT_COLUMN, mark?: Span) => {
       rows.forEach((row, n) => {
@@ -713,7 +715,7 @@ export class Transcript {
       // A row that waits on the user's approval or answer is never replaced: the server may not know yet.
       const row = this.items[i]!
       if (decor?.replace && row.kind === "tool" && (options.asked ?? options.waiting)?.(row.tool) === true) decor = { below: decor.below, label: decor.label, ...(decor.gutter ? { gutter: decor.gutter } : {}) }
-      let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options)
+      let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options, routes)
       if (decor) rows = decorated(rows, decor, columns)
       // Your message draws its own band from column 0; a replace has none, so it sits at the chat's column.
       const at = decor?.replace && row.kind === "user" ? TEXT_COLUMN : indent
@@ -772,14 +774,11 @@ export class Transcript {
   /**
    * The route an agent answer names above it: once the thread has run on
    * more than one route, the first answer of each turn, and any answer
-   * whose route is not the one before it.
+   * whose route is not the one before it. `routes` is `routeCount()`.
    */
-  private originOf(i: number): string | undefined {
+  private originOf(i: number, routes: number): string | undefined {
     const item = this.items[i]!
-    if (item.kind !== "assistant" || item.origin === undefined) return undefined
-    const origins = new Set<string>()
-    for (const it of this.items) if (it.kind === "assistant" && it.origin !== undefined) origins.add(it.origin)
-    if (origins.size < 2) return undefined
+    if (item.kind !== "assistant" || item.origin === undefined || routes < 2) return undefined
     for (let j = i - 1; j >= 0; j--) {
       const before = this.items[j]!
       if (before.kind === "user" || before.kind === "route") return item.origin
@@ -788,12 +787,19 @@ export class Transcript {
     return item.origin
   }
 
-  /** Item `i`'s rows, from the cache when it is finished. */
-  private itemRows(i: number, columns: number, open: boolean, options: RowOptions): Line[] {
+  /** How many routes wrote the agent's answers. */
+  private routeCount(): number {
+    const origins = new Set<string>()
+    for (const it of this.items) if (it.kind === "assistant" && it.origin !== undefined) origins.add(it.origin)
+    return origins.size
+  }
+
+  /** Item `i`'s rows, from the cache when it is finished; `routes` is `routeCount()`. */
+  private itemRows(i: number, columns: number, open: boolean, options: RowOptions, routes: number): Line[] {
     const item = this.items[i]!
     const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
     const label = item.kind === "thinking" && item.id ? (this.labels.get(item.id) ?? this.ownLabel(item)) : undefined
-    const origin = this.originOf(i)
+    const origin = this.originOf(i, routes)
     const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}:${origin ?? ""}`
     let cached = this.cache.get(item)
     const keep = finished(item) && shown === undefined
