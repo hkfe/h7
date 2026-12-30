@@ -205,7 +205,7 @@ The generator refuses a classified code that breaks a rule of error codes spec 6
 
 Every code belongs to an area (error codes spec 5.2), with a name, a prefix, a doc and the folder that owns it. A service is an area of its own: its key, with the prefix `<key>_`. A service file's codes are in its area unless an entry sets `area`.
 
-Codes that belong to no service are declared in `errors/<area>.toml`. Such a file holds only `[area]` and `[errors]`, and its codes have no typed `fields`: their holes are the ones the raise site fills, listed per area in the generator (`{hint}` for `backend`; `{plugin}`, `{tool}` and `{name}` for an area that lists none), and an empty `message` means the raise site's text. Every one of them sets the class keys. The service emitters never see them.
+Codes that belong to no service are declared in `errors/<area>.toml`. Such a file holds only `[area]` and `[errors]`, and its codes have no typed `fields`: their holes are the ones the raise site fills, listed per area in the generator (`{hint}` for `backend`; `{plugin}`, `{tool}` and `{name}` for an area that lists none), and an empty `message` means the raise site's text. Every one of them sets the class keys. Of these, only the `core` area's codes reach the service emitters: they go into the services registry `ERRORS`, the TypeScript `ERRORS` table and the docs table.
 
 ```toml
 #:schema ../schema.json

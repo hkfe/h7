@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use heck::ToUpperCamelCase;
 
 use crate::emit::{
-    HEADER_LINE, error_enum, event_static, method_static, node_static, remote_static, rust_ident,
+    error_enum, event_static, method_static, node_static, remote_static, rust_ident,
 };
 use crate::ir::{ErrorInfo, Ir, IrField, Requires, Service, package};
 use crate::model::{Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};

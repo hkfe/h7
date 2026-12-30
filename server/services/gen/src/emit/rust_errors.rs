@@ -60,10 +60,70 @@ pub fn lit(text: &str) -> String {
     out
 }
 
-/// `&[...]` of string literals.
-fn list(items: &[&str]) -> String {
+/// The widest line `rustfmt` keeps.
+const WIDTH: usize = 100;
+
+/// The widest list, or call arguments, `rustfmt` keeps on one line, and the
+/// widest item it packs several to a line once a list is broken.
+const ONE_LINE_LIST: usize = 60;
+const SHORT_ITEM: usize = 10;
+
+/// A `name: &[...],` field line of string literals, in the form `rustfmt`
+/// keeps: one line when it fits, else short items packed to the width,
+/// else one item a line.
+fn list_field(o: &mut String, indent: usize, name: &str, items: &[&str]) {
+    let pad = " ".repeat(indent);
     let items: Vec<String> = items.iter().map(|i| lit(i)).collect();
-    format!("&[{}]", items.join(", "))
+    let joined = items.join(", ");
+    let one = format!("{pad}{name}: &[{joined}],");
+    if one.len() <= WIDTH && (items.len() <= 1 || joined.len() <= ONE_LINE_LIST) {
+        o.push_str(&one);
+        o.push('\n');
+        return;
+    }
+    let inner = " ".repeat(indent + 4);
+    let _ = writeln!(o, "{pad}{name}: &[");
+    if items.iter().all(|i| i.len() <= SHORT_ITEM) {
+        let mut line = String::new();
+        for (n, item) in items.iter().enumerate() {
+            // A packed item leaves room for the space after it, unless it ends the list.
+            let room = if n + 1 == items.len() {
+                WIDTH
+            } else {
+                WIDTH - 1
+            };
+            if !line.is_empty() && line.len() + 1 + item.len() + 1 > room {
+                let _ = writeln!(o, "{line}");
+                line.clear();
+            }
+            if line.is_empty() {
+                line.push_str(&inner);
+            } else {
+                line.push(' ');
+            }
+            line.push_str(item);
+            line.push(',');
+        }
+        let _ = writeln!(o, "{line}");
+    } else {
+        for item in &items {
+            let _ = writeln!(o, "{inner}{item},");
+        }
+    }
+    let _ = writeln!(o, "{pad}],");
+}
+
+/// `pub const NAME: Code = Code::new("...");` at `indent`, broken after the
+/// `=` when it is too wide, as `rustfmt` does.
+fn code_const(o: &mut String, indent: usize, code: &str) {
+    let pad = " ".repeat(indent);
+    let head = format!("{pad}pub const {}: Code =", const_name(code));
+    let value = format!("Code::new({});", lit(code));
+    if head.len() + 1 + value.len() <= WIDTH {
+        let _ = writeln!(o, "{head} {value}");
+    } else {
+        let _ = writeln!(o, "{head}\n{pad}    {value}");
+    }
 }
 
 /// The values a code's raise site passes: a service code's typed fields,
@@ -93,6 +153,25 @@ pub fn const_name(code: &str) -> String {
         .to_ascii_uppercase()
 }
 
+/// A retired code's `replaced_by:` field line, broken inside the call when
+/// `Some`'s argument is too wide, as `rustfmt` does.
+fn replaced_by(o: &mut String, code: Option<&str>) {
+    let Some(code) = code else {
+        o.push_str("        replaced_by: None,\n");
+        return;
+    };
+    let arg = format!("Code::new({})", lit(code));
+    if arg.len() <= ONE_LINE_LIST {
+        let _ = writeln!(o, "        replaced_by: Some({arg}),");
+    } else {
+        let _ = writeln!(
+            o,
+            "        replaced_by: Some(Code::new(\n            {},\n        )),",
+            lit(code)
+        );
+    }
+}
+
 pub fn specs(ir: &Ir, lock: &ErrorsLock) -> String {
     let release = release();
     let mut o = format!(
@@ -109,7 +188,13 @@ pub fn specs(ir: &Ir, lock: &ErrorsLock) -> String {
             .map_or_else(|| "None".to_string(), |d| format!("Some({})", lit(d)));
         let once: Vec<&str> = e.once.iter().map(String::as_str).collect();
         let replaces: Vec<&str> = e.replaces.iter().map(String::as_str).collect();
-        let since = e.since.as_deref().unwrap_or(&release);
+        // The release the lock first saw the code in, then the schema's own
+        // `since`, then this release for a code the lock does not have yet.
+        let since = lock
+            .get(&e.code)
+            .map(|x| x.since.as_str())
+            .or(e.since.as_deref())
+            .unwrap_or(&release);
         o.push_str("    ErrorSpec {\n");
         let _ = writeln!(o, "        code: Code::new({}),", lit(&e.code));
         let _ = writeln!(o, "        area: {},", lit(e.area.as_deref().unwrap_or("")));
@@ -125,11 +210,11 @@ pub fn specs(ir: &Ir, lock: &ErrorsLock) -> String {
         let _ = writeln!(o, "        show: Show::{:?},", e.show);
         let _ = writeln!(o, "        caller_fault: {},", e.caller_fault);
         let _ = writeln!(o, "        link: {link},");
-        let _ = writeln!(o, "        once: {},", list(&once));
-        let _ = writeln!(o, "        fields: {},", list(&fields(ir, e)));
+        list_field(&mut o, 8, "once", &once);
+        list_field(&mut o, 8, "fields", &fields(ir, e));
         let _ = writeln!(o, "        since: {},", lit(since));
         let _ = writeln!(o, "        deprecated: {deprecated},");
-        let _ = writeln!(o, "        replaces: {},", list(&replaces));
+        list_field(&mut o, 8, "replaces", &replaces);
         o.push_str("    },\n");
     }
     o.push_str("];\n\n/// Every name another code took over, sorted by the old name.\npub static RENAMED: &[Renamed] = &[\n");
@@ -149,14 +234,10 @@ pub fn specs(ir: &Ir, lock: &ErrorsLock) -> String {
         let Some(when) = &entry.retired else {
             continue;
         };
-        let replaced_by = entry.replaced_by.as_deref().map_or_else(
-            || "None".to_string(),
-            |r| format!("Some(Code::new({}))", lit(r)),
-        );
         o.push_str("    Retired {\n");
         let _ = writeln!(o, "        code: {},", lit(code));
         let _ = writeln!(o, "        release: {},", lit(when));
-        let _ = writeln!(o, "        replaced_by: {replaced_by},");
+        replaced_by(&mut o, entry.replaced_by.as_deref());
         let _ = writeln!(
             o,
             "        doc: {},",
@@ -176,18 +257,15 @@ pub fn codes(ir: &Ir, lock: &ErrorsLock) -> String {
         o.push('\n');
         let _ = writeln!(o, "/// `{}`", e.code);
         if let Some(d) = &e.deprecated {
-            let _ = writeln!(
-                o,
-                "#[deprecated(note = {})]",
-                lit(&format!("{} goes in {d}", e.code))
-            );
+            let note = lit(&format!("{} goes in {d}", e.code));
+            let line = format!("#[deprecated(note = {note})]");
+            if line.len() <= WIDTH {
+                let _ = writeln!(o, "{line}");
+            } else {
+                let _ = writeln!(o, "#[deprecated(\n    note = {note}\n)]");
+            }
         }
-        let _ = writeln!(
-            o,
-            "pub const {}: Code = Code::new({});",
-            const_name(&e.code),
-            lit(&e.code)
-        );
+        code_const(&mut o, 0, &e.code);
     }
     o.push_str("\n/// The old names of renamed codes, each holding its old text. A raise site\n/// uses them until the wire sends the new name with the old one beside it\n/// (error codes spec 9.2). A name that was never `h7/<name>` has none.\npub mod legacy {\n    use crate::Code;\n");
     for (old, entry) in lock {
@@ -199,12 +277,7 @@ pub fn codes(ir: &Ir, lock: &ErrorsLock) -> String {
         }
         o.push('\n');
         let _ = writeln!(o, "    /// `{old}`, renamed to `{new}`.");
-        let _ = writeln!(
-            o,
-            "    pub const {}: Code = Code::new({});",
-            const_name(old),
-            lit(old)
-        );
+        code_const(&mut o, 4, old);
     }
     o.push_str("}\n");
     o
@@ -220,4 +293,51 @@ fn is_code(text: &str) -> bool {
             && !name.contains("__")
             && !name.ends_with('_')
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 60 characters: within a code's 64, too wide for one line.
+    const LONG: &str = "h7/a_code_name_long_enough_to_push_its_constant_past_an_edge";
+
+    #[test]
+    fn a_long_code_is_written_as_rustfmt_keeps_it() {
+        assert_eq!(LONG.len(), 60);
+        let mut o = String::new();
+        code_const(&mut o, 0, "h7/wire_busy");
+        code_const(&mut o, 0, LONG);
+        code_const(&mut o, 4, LONG);
+        replaced_by(&mut o, Some(LONG));
+        assert_eq!(
+            o,
+            "pub const WIRE_BUSY: Code = Code::new(\"h7/wire_busy\");\n\
+             pub const A_CODE_NAME_LONG_ENOUGH_TO_PUSH_ITS_CONSTANT_PAST_AN_EDGE: Code =\n    \
+             Code::new(\"h7/a_code_name_long_enough_to_push_its_constant_past_an_edge\");\n    \
+             pub const A_CODE_NAME_LONG_ENOUGH_TO_PUSH_ITS_CONSTANT_PAST_AN_EDGE: Code =\n        \
+             Code::new(\"h7/a_code_name_long_enough_to_push_its_constant_past_an_edge\");\n\
+             \x20       replaced_by: Some(Code::new(\n            \
+             \"h7/a_code_name_long_enough_to_push_its_constant_past_an_edge\",\n        )),\n"
+        );
+    }
+
+    #[test]
+    fn a_long_list_is_written_as_rustfmt_keeps_it() {
+        let mut o = String::new();
+        list_field(&mut o, 8, "once", &["thread", "turn"]);
+        list_field(&mut o, 8, "replaces", &[LONG, "h7/wire_busy"]);
+        let short = ["thread", "turn", "tool", "path", "name", "key", "id", "app"];
+        list_field(&mut o, 8, "fields", &[&short[..], &short[..]].concat());
+        assert_eq!(
+            o,
+            "        once: &[\"thread\", \"turn\"],\n\
+             \x20       replaces: &[\n            \
+             \"h7/a_code_name_long_enough_to_push_its_constant_past_an_edge\",\n            \
+             \"h7/wire_busy\",\n        ],\n\
+             \x20       fields: &[\n            \
+             \"thread\", \"turn\", \"tool\", \"path\", \"name\", \"key\", \"id\", \"app\", \"thread\", \"turn\", \"tool\",\n            \
+             \"path\", \"name\", \"key\", \"id\", \"app\",\n        ],\n"
+        );
+    }
 }
