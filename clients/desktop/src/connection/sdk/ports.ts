@@ -247,15 +247,16 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       }
       return records
     },
-    send: async (req): Promise<SendResult | Record<string, never>> => {
+    send: async (req): Promise<Partial<SendResult> & { item?: string }> => {
       const th = thread(req.thread)
+      let item: string | undefined
       // thread.steer has no images: a steer with images is sent as a normal
       // (queued) message, so the images are not lost.
       if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
       // media_type has no 0.6 field: the server reads the bytes.
-      else await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
+      else ({ queued: item } = await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) }))
       // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
-      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false } : {}
+      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false, ...(item ? { item } : {}) } : {}
     },
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
@@ -279,8 +280,18 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     interrupt: async (address) => {
       await thread(address).interrupt({})
     },
-    // 0.6 queues sends on the server and has no edit or move.
-    queue: unbound("editing the send queue"),
+    // Each names the rev this window saw. A whole message is on the thread's
+    // node, so SendQueue answers `get` itself.
+    queue: async (address, item, rev, op) => {
+      const th = thread(address)
+      const at = { id: item, rev: BigInt(rev) }
+      if (op.kind === "edit") await th.queueEdit({ ...at, text: op.text })
+      else if (op.kind === "withdraw") await th.queueWithdraw(at)
+      else if (op.kind === "move") await th.queueMove({ ...at, to: op.to })
+      else if (op.kind === "send_now") await th.queueSendNow(at)
+      else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
+      return {}
+    },
     select: async (req) => {
       await catalog.select(req)
     },

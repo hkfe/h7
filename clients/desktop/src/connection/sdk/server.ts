@@ -24,8 +24,9 @@ import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
 import { saidBefore } from "./forked"
 import type { Host } from "./host"
-import { agentInfo, type Known, sessionInfo, threadOf, toRecord } from "./model"
+import { agentInfo, type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
 import { Prompts } from "./prompts"
+import { SendQueue } from "./queue"
 import { Sends } from "./sends"
 import { READ_ONLY } from "../read_only"
 import { isThreadCommand, runThreadCommand } from "./thread_commands"
@@ -134,6 +135,7 @@ export class SdkServer implements ServerLink {
   private readonly asked = new Set<string>()
   private readonly prompts: Prompts
   private readonly sends: Sends
+  private readonly queue: SendQueue
   private readonly agents: Agents
   /** Requests on their way: a loss gives each a deadline once the connection is back. */
   private readonly pending = new Set<{ fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
@@ -150,6 +152,7 @@ export class SdkServer implements ServerLink {
     const host = this.host()
     this.prompts = new Prompts(host)
     this.sends = new Sends(host)
+    this.queue = new SendQueue(host, this.sends)
     this.agents = new Agents(host, decoders)
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
@@ -315,7 +318,7 @@ export class SdkServer implements ServerLink {
       case "session.interrupt":
         return p.interrupt(r.session_id).then(() => ({}))
       case "session.queue":
-        return p.queue(r.session_id, r.item, r.rev, r.op)
+        return this.queue.change(r)
       case "session.agent": {
         const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
         if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
@@ -630,6 +633,7 @@ export class SdkServer implements ServerLink {
       if (node.type === "Thread") {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
+        this.sends.listed(address, queuedOf(node))
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address), this.known(address)))
       } else if (node.type === "Agent") this.agents.changed(node)
       else if (node.type === "Prompt") this.prompts.promptChanged(node)
