@@ -2,12 +2,17 @@
 //! a file the user owns. The catalog reads the values into the settings
 //! list and writes the one a `set` changes, so the file stays the one
 //! source of truth for plugin settings.
+//!
+//! Also the built-in settings the catalog itself checks: `seed_fill`
+//! (routes spec 7.3). `claude_session_file` (spec 7.8) is read from
+//! `config.toml` only and is never listed here.
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use h7_services_api::pb::catalog::OptionKind;
+use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
 use h7_services_api::rt::ServiceError;
 use h7_services_host::{bad_argument, internal};
 
@@ -29,6 +34,64 @@ pub trait PluginSettings: Send + Sync + 'static {
         kind: OptionKind,
         list: bool,
     ) -> Result<(), ServiceError>;
+}
+
+/// The built-in setting that sizes a moved thread's history: the share of
+/// the target model's window it may fill (routes spec 7.3).
+pub const SEED_FILL: &str = "seed_fill";
+/// `seed_fill` when none is set.
+pub const SEED_FILL_DEFAULT: f64 = 0.8;
+/// The values `seed_fill` takes. The new model needs room to work, and
+/// CLIs compact on their own near the top of the window.
+pub const SEED_FILL_RANGE: RangeInclusive<f64> = 0.5..=0.9;
+
+/// The `seed_fill` setting as H7 offers it.
+pub fn seed_fill() -> CatOption {
+    CatOption {
+        id: SEED_FILL.to_owned(),
+        label: "History sent on a move".to_owned(),
+        help: "How much of the new model's window a moved thread's history may fill, \
+               from 0.5 to 0.9."
+            .to_owned(),
+        kind: OptionKind::Number as i32,
+        choices: Vec::new(),
+        value: None,
+        default: Some(SEED_FILL_DEFAULT.to_string()),
+        enabled: true,
+        reason: None,
+        source: "builtin".to_owned(),
+        list: None,
+        secret: None,
+    }
+}
+
+/// Why `value` does not fit the built-in setting `id`'s range; `None`
+/// when it fits, when it is empty (the default applies), or when `id`
+/// has no range.
+pub fn out_of_range(id: &str, value: &str) -> Option<String> {
+    if id != SEED_FILL || value.is_empty() {
+        return None;
+    }
+    let fits = value
+        .trim()
+        .parse::<f64>()
+        .is_ok_and(|v| SEED_FILL_RANGE.contains(&v));
+    (!fits).then(|| {
+        format!(
+            "{SEED_FILL} is from {} to {}",
+            SEED_FILL_RANGE.start(),
+            SEED_FILL_RANGE.end()
+        )
+    })
+}
+
+/// The `seed_fill` a stored value gives: the default when it is unset or
+/// out of range.
+pub fn seed_fill_of(value: Option<&str>) -> f64 {
+    value
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| SEED_FILL_RANGE.contains(v))
+        .unwrap_or(SEED_FILL_DEFAULT)
 }
 
 /// A plugin name as H7 accepts it: a-z first, then a-z, 0-9 and `-`, at

@@ -12,6 +12,7 @@ use h7_services_api::catalog_rules::{
 use h7_services_api::errors::CatalogError;
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::{ActionMode, Option as CatOption, OptionKind};
+use h7_services_api::pb::intents::Caller;
 use h7_services_api::pb::thread as t;
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
@@ -22,7 +23,7 @@ use prost::Message;
 use tokio::sync::Mutex;
 
 use crate::book::{Book, apply, merged_actions, merged_commands, merged_settings, own_name};
-use crate::settings::{PluginSettings, valid_plugin};
+use crate::settings::{PluginSettings, out_of_range, valid_plugin};
 
 /// The catalog's id: its log and node are at `<node>/catalog/main`.
 pub const LOG_ID: &str = "main";
@@ -109,10 +110,44 @@ async fn thread_call(
     ctx.call(thread.clone(), method, args).await.map_err(other)
 }
 
-/// Makes `next` the thread's settings (spec 9.5: a pick changes what the
-/// thread runs on, not only what clients show): a new provider moves the
-/// thread to that backend (`swap_backend`, which also takes the model),
-/// a new model is `set_model`, and the `effort` and `mode` options are
+/// The route a pick names: its provider, model and account.
+fn route_of(s: &c::SelectedEvent) -> t::Route {
+    t::Route {
+        backend: s.provider.clone(),
+        model: Some(s.model.clone()),
+        account: s.account.clone(),
+    }
+}
+
+fn same_route(a: &c::SelectedEvent, b: &c::SelectedEvent) -> bool {
+    a.provider == b.provider && a.model == b.model && a.account == b.account
+}
+
+/// What the thread did with a pick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Applied {
+    /// The route waits for the thread's turn to end.
+    pending: bool,
+    /// A hook asked the person; the answer decides later.
+    asked: bool,
+    /// The thread took the route itself, so it names it through
+    /// `follow_route` and the catalog writes no `selected`.
+    routed: bool,
+}
+
+/// Makes `next` the thread's settings (routes spec 6.2: a pick changes
+/// what the thread runs on, not only what clients show).
+///
+/// A new provider, model or account is one `set_route` with the whole
+/// route, the picked mode and effort, and the caller. The thread applies
+/// them, or keeps them waiting while it is busy, and names the route back
+/// through `follow_route`, so the catalog neither calls `set_mode` or
+/// `set_effort` nor writes `selected` for it.
+///
+/// A new mode or effort on the same route also asks `set_route` first:
+/// while a route waits, the pick replaces the waiting request, so it
+/// reaches the new backend and never the old one. When the thread answers
+/// that it runs this route and none waits, `effort` and `mode` go as
 /// `set_effort` and `set_mode`. A cleared effort is `default`; a cleared
 /// mode goes back to the model's default mode, if it names one. Other
 /// options are only recorded. The first call the thread refuses stops the
@@ -123,33 +158,42 @@ async fn apply_pick(
     current: Option<&c::SelectedEvent>,
     next: &c::SelectedEvent,
     options: &[CatOption],
-) -> Result<(), CatalogError> {
+    caller: Option<&Caller>,
+) -> Result<Applied, CatalogError> {
     if !ctx.allows(THREAD_CONTROL) {
         return Err(other(denied(format!(
             "a pick changes {thread}'s settings, which needs {THREAD_CONTROL}"
         ))));
     }
-    // With no earlier pick the thread's backend is not known here: the
-    // thread answers `swapped: false` when it is already on it.
-    let mut swapped = false;
-    if current.is_none_or(|s| s.provider != next.provider) {
-        let args = t::SwapBackendRequest {
-            backend: next.provider.clone(),
-            model: Some(next.model.clone()),
+    let new_route = current.is_none_or(|s| !same_route(s, next));
+    let settings = [EFFORT, MODE]
+        .iter()
+        .any(|id| current.and_then(|s| s.options.get(*id)) != next.options.get(*id));
+    if new_route || settings {
+        let args = t::SetRouteRequest {
+            route: Some(route_of(next)),
+            mode: next.options.get(MODE).cloned(),
+            effort: next.options.get(EFFORT).cloned(),
+            caller: caller.cloned(),
         };
-        let reply = thread_call(ctx, thread, "swap_backend", args.encode_to_vec()).await?;
-        swapped = t::SwapBackendReply::decode(reply.as_slice()).is_ok_and(|r| r.swapped);
+        let reply = thread_call(ctx, thread, "set_route", args.encode_to_vec()).await?;
+        let reply = t::SetRouteReply::decode(reply.as_slice()).map_err(|e| {
+            other(internal(format!(
+                "{thread} answered set_route unreadably: {e}"
+            )))
+        })?;
+        if reply.changed || reply.pending || reply.asked {
+            return Ok(Applied {
+                pending: reply.pending,
+                asked: reply.asked,
+                routed: true,
+            });
+        }
     }
-    let same_model = current.is_some_and(|s| s.provider == next.provider && s.model == next.model);
-    if !swapped && !same_model {
-        let args = t::SetModelRequest {
-            model: next.model.clone(),
-        };
-        thread_call(ctx, thread, "set_model", args.encode_to_vec()).await?;
-    }
+    // The thread runs this route and none waits: as before routes.
     let empty = BTreeMap::new();
     let before = match current {
-        Some(s) if !swapped => &s.options,
+        Some(s) if !new_route => &s.options,
         _ => &empty,
     };
     for id in [EFFORT, MODE] {
@@ -172,7 +216,7 @@ async fn apply_pick(
         };
         thread_call(ctx, thread, method, args).await?;
     }
-    Ok(())
+    Ok(Applied::default())
 }
 
 /// A command name without its leading `/`, and not shadowed: only the
@@ -801,7 +845,11 @@ impl Catalog {
         })
     }
 
-    async fn select_now(&self, ctx: &CallCtx, req: c::SelectRequest) -> Result<(), CatalogError> {
+    async fn select_now(
+        &self,
+        ctx: &CallCtx,
+        req: c::SelectRequest,
+    ) -> Result<Applied, CatalogError> {
         let thread: Address = req.thread.parse().map_err(|e| {
             other(bad_argument(format!(
                 "{:?} is not a thread address: {e}",
@@ -853,20 +901,44 @@ impl Catalog {
         let empty = BTreeMap::new();
         let kept = current.map_or(&empty, |s| &s.options);
         let options = resolve_selection(&model.options, kept, &req.options)?;
+        // An empty account is the default login; none named keeps the
+        // current one while the provider stays.
+        let account = match req.account {
+            Some(a) => Some(a).filter(|a| !a.is_empty()),
+            None if same_provider => current.and_then(|s| s.account.clone()),
+            None => None,
+        };
         let next = c::SelectedEvent {
             thread: key,
             provider: provider.id.clone(),
             model: model.id.clone(),
             options,
-            account: None,
+            account,
         };
-        if current != Some(&next) {
-            apply_pick(ctx, &thread, current, &next, &model.options).await?;
+        if current == Some(&next) {
+            return Ok(Applied::default());
+        }
+        let applied = apply_pick(
+            ctx,
+            &thread,
+            current,
+            &next,
+            &model.options,
+            req.caller.as_ref(),
+        )
+        .await?;
+        if !applied.routed {
             self.append("selected", &next, &Origin::call(ctx))
                 .await
                 .map_err(other)?;
         }
-        Ok(())
+        Ok(applied)
+    }
+
+    /// The `seed_fill` setting (routes spec 7.3): the share of a target
+    /// model's window a moved thread's history may fill.
+    pub async fn seed_fill(&self) -> Result<f64, ServiceError> {
+        Ok(self.book().await?.seed_fill())
     }
 
     /// The thread names the route it runs or waits for (routes spec 6.5):
@@ -951,6 +1023,15 @@ impl Catalog {
         }
         let asked = BTreeMap::from([(req.id.clone(), req.value.clone())]);
         resolve_selection(std::slice::from_ref(option), &BTreeMap::new(), &asked)?;
+        if option.source == "builtin"
+            && let Some(why) = out_of_range(&req.id, &req.value)
+        {
+            return Err(CatalogError::CatalogBadValue {
+                id: req.id,
+                value: req.value,
+            }
+            .with_cause(why));
+        }
         let origin = Origin::call(ctx);
         match option.source.strip_prefix("plugin:") {
             Some(plugin) => {
@@ -1070,10 +1151,10 @@ impl CatalogService<CallCtx> for Catalog {
         req: c::SelectRequest,
     ) -> rt::BoxFuture<'a, Result<c::SelectReply, CatalogError>> {
         Box::pin(async move {
-            self.select_now(ctx, req).await?;
+            let applied = self.select_now(ctx, req).await?;
             Ok(c::SelectReply {
-                pending: None,
-                asked: None,
+                pending: Some(applied.pending),
+                asked: Some(applied.asked),
             })
         })
     }

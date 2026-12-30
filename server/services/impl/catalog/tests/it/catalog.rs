@@ -525,11 +525,17 @@ fn thread_calls(f: &Fixture) -> Vec<String> {
         .map(|(to, method, args)| {
             assert_eq!(to.to_string(), "h7://you/laptop/thread/t1");
             let arg = match method.as_str() {
-                "swap_backend" => {
-                    let r = t::SwapBackendRequest::decode(args.as_slice()).unwrap();
-                    format!("{},{}", r.backend, r.model.unwrap_or_default())
+                "set_route" => {
+                    let r = t::SetRouteRequest::decode(args.as_slice()).unwrap();
+                    let route = r.route.unwrap();
+                    format!(
+                        "{},{},{},{}",
+                        route.backend,
+                        route.model.unwrap_or_default(),
+                        r.mode.unwrap_or_default(),
+                        r.effort.unwrap_or_default()
+                    )
                 }
-                "set_model" => t::SetModelRequest::decode(args.as_slice()).unwrap().model,
                 "set_effort" => t::SetEffortRequest::decode(args.as_slice()).unwrap().effort,
                 "set_mode" => t::SetModeRequest::decode(args.as_slice()).unwrap().mode,
                 other => panic!("an unexpected call {other}"),
@@ -551,19 +557,20 @@ async fn a_pick_is_applied_through_the_threads_own_calls() {
         .await
         .unwrap();
     let t = f.thread();
-    let steps: [(c::SelectRequest, &[&str]); 5] = [
+    // The thread answers each `set_route` that it runs that route and none
+    // waits (routes spec 6.2), so mode and effort go as before routes.
+    let steps: [(c::SelectRequest, &[&str]); 4] = [
         (
             select(Some("claude"), None, &[]),
-            &["swap_backend(claude,haiku)", "set_model(haiku)"],
+            &["set_route(claude,haiku,,)"],
         ),
         (
             select(None, None, &[("effort", "high")]),
-            &["set_effort(high)"],
+            &["set_route(claude,haiku,,high)", "set_effort(high)"],
         ),
-        (select(None, Some("opus"), &[]), &["set_model(opus)"]),
         (
             select(None, None, &[("effort", "")]),
-            &["set_effort(default)"],
+            &["set_route(claude,haiku,,)", "set_effort(default)"],
         ),
         // The same pick again changes nothing.
         (select(None, None, &[]), &[]),

@@ -229,7 +229,7 @@ async fn every_schema_service_answers_a_paired_client_on_a_running_server() {
 }
 
 /// H7's own settings follow the catalog's rules, so none is left out, and
-/// the thinking summary and reduced motion clients read are among them.
+/// the thinking summary, reduced motion and seed fill are among them.
 #[test]
 fn the_builtin_settings_are_published_whole() {
     use h7_server::systems::services::{MOTION_REDUCED, THINKING_SUMMARY, builtins};
@@ -246,6 +246,12 @@ fn the_builtin_settings_are_published_whole() {
     let reduced = kept.iter().find(|o| o.id == MOTION_REDUCED).unwrap();
     assert_eq!(reduced.kind, OptionKind::Toggle as i32);
     assert_eq!(reduced.default.as_deref(), Some("false"));
+    // Routes spec 7.3 and 7.8: seed_fill is listed, claude_session_file
+    // is config-only.
+    let fill = kept.iter().find(|o| o.id == "seed_fill").unwrap();
+    assert_eq!(fill.kind, OptionKind::Number as i32);
+    assert_eq!(fill.default.as_deref(), Some("0.8"));
+    assert!(!kept.iter().any(|o| o.id == "claude_session_file"));
 }
 
 /// A window that follows the tree sees a notice when it is raised, and sees
