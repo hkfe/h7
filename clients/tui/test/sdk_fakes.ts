@@ -16,7 +16,7 @@ import { nodeFile } from "../src/connection/sdk/identity"
 import { tuiAddressOf } from "../src/connection/sdk/ports"
 import type { LimitsEvent } from "../src/connection/port"
 import { SdkServer } from "../src/connection/sdk/server"
-import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
+import type { Decoders, Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/model"
 import { App, type AppOptions } from "../src/state/app"
 
@@ -55,8 +55,7 @@ export function handled(reply: Partial<Pick<CommandReply, "intents">> = {}) {
   return create(RunReplySchema, { reply: { outcome: Outcome.HANDLED, ...reply } })
 }
 
-export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void } {
-  let deltaFn: ((d: Delta) => void) | undefined
+export function fakePorts(calls: string[]): Ports {
   const none = async () => {}
   return {
     listChats: async () => [],
@@ -86,11 +85,6 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
     stop: async () => void calls.push("stop"),
     updateReady: async (version) => void calls.push(`update_ready ${version}`),
     viewEvent: async () => ({}),
-    onDelta: (fn) => {
-      deltaFn = fn
-      return () => (deltaFn = undefined)
-    },
-    delta: (d) => deltaFn?.(d),
   }
 }
 

@@ -91,8 +91,8 @@ const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
 
 /**
  * What the App may use: presence reports (`window.state`, `view`), tool
- * output as appended text (`output.delta`, what ports.onDelta gives) and
- * `session.seen` (`approvals.seen`).
+ * output as appended text (`output.delta`) and `session.seen`
+ * (`approvals.seen`).
  */
 const CAPS = ["window.state", "view", "output.delta", "approvals.seen"]
 
@@ -261,13 +261,6 @@ export class SdkServer implements LinkedServer {
     this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
     this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
     this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
-    this.stops.push(
-      ports.onDelta((d) => {
-        const event: Event =
-          d.kind === "tool_output" ? { kind: "tool_output", id: d.id ?? "", text: d.text } : { kind: d.kind === "text" ? "text_delta" : "thinking_delta", text: d.text }
-        this.emit({ type: "event", session_id: d.thread, seq: this.open.get(d.thread)?.seq ?? 0, event })
-      }),
-    )
     this.stops.push(client.status.connect((s) => this.statusChanged(s)))
     this.stops.push(
       client.gone.connect((e) => {

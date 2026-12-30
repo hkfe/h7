@@ -242,8 +242,6 @@ export function portsOver(t: Transport): Ports {
     },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
-    // No thread.delta remote: text arrives as finished thread.text blocks.
-    onDelta: () => () => {},
   }
   return ports
 }

@@ -107,15 +107,13 @@ test("a prompt is a pick; ui.reply answers it with the chosen choice; then it is
   await waitFor(() => ui.some((m) => m.piece.kind === "answered"), "the answered piece")
 })
 
-test("notices and live deltas", async () => {
-  const { gw, ports, ui, events } = await setup()
+test("notices", async () => {
+  const { gw, ui } = await setup()
   gw.set(`${T1}/notice/n1`, "Notice", "level", "warn", T1)
   gw.set(`${T1}/notice/n1`, "Notice", "message", "disk almost full", T1)
   await waitFor(() => ui.some((m) => m.piece.kind === "notice"), "the notice")
   const notice = ui.find((m) => m.piece.kind === "notice")!.piece
   expect(notice).toMatchObject({ kind: "notice", level: "warn" })
-  ports.delta({ thread: T1, kind: "text", text: "par" })
-  expect(events.at(-1)).toEqual({ type: "event", session_id: T1, seq: 0, event: { kind: "text_delta", text: "par" } })
 })
 
 test("nodes outside thread/** reach the window: other clients and node notices", async () => {

@@ -324,7 +324,7 @@ describe("the send queue", () => {
 })
 
 describe("ports with no 0.6 service", () => {
-  test("viewEvent says unbound; seen and detach resolve; onDelta never fires", async () => {
+  test("viewEvent says unbound; seen and detach resolve", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
     for (const p of [ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
@@ -338,11 +338,6 @@ describe("ports with no 0.6 service", () => {
     }
     await ports.seen(T1, "r1")
     await ports.detach(T1)
-    let fired = 0
-    const stop = ports.onDelta(() => fired++)
-    expect(typeof stop).toBe("function")
-    stop()
-    expect(fired).toBe(0)
     expect(calls).toEqual([])
   })
 })

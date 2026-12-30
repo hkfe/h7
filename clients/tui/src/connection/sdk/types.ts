@@ -22,9 +22,6 @@ import type {
 } from "../../model"
 import type { BackendState } from "../port"
 
-/** Live output that is not logged (the thread service's unreliable `delta` remote). */
-export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }
-
 /** One log entry, decoded from its envelope bytes by the SDK. */
 export interface LogRecord {
   thread: string
@@ -67,8 +64,6 @@ export interface Ports {
   /** commands.update_ready: the server shows the version as ready (h7 update) until it stops. */
   updateReady(version: string): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
-  /** Live deltas for every thread; returns the stop function. */
-  onDelta(fn: (delta: Delta) => void): () => void
 }
 
 export interface Decoders {
