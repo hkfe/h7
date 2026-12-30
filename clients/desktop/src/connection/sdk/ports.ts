@@ -309,14 +309,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     runCommand: async (req) => {
       try {
-        await commands.run({
+        const { text } = await commands.run({
           line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
           ...(req.thread ? { thread: req.thread } : {}),
           client: { kind: "desktop", name: info.name, version: info.version, os: platformName(), arch: "" },
         })
-        return { handled: true }
+        return { handled: true, ...(text ? { text } : {}) }
       } catch (e) {
-        // Not a built-in: the App sends the line to the thread.
+        // Neither a built-in nor a plugin's: the App sends the line to the thread.
         if (codeOf(e) === "h7/command_unknown") return { handled: false }
         throw e
       }

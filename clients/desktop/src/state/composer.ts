@@ -470,11 +470,24 @@ export class Composer {
     if (route.kind === "send") return false
     if (route.kind === "refused") this.say(route.why, "warn")
     else {
+      if (route.own === undefined) app.pickChat?.()
+      else if (!(await this.runs(route.name, route.args, cwd))) return true
       this.remember({ draft, kept: false })
-      this.put(EMPTY)
-      app.pickChat?.()
+      if (this.draft === draft) this.put(EMPTY)
     }
     return true
+  }
+
+  /** Runs a plugin's command without a thread. False if it did not: the words stay. */
+  private async runs(name: string, args: string, cwd: string): Promise<boolean> {
+    try {
+      const { handled } = await this.app.link.request({ type: "command.run", cwd, name, args })
+      if (!handled) this.say(`No plugin has /${name} any more`, "error")
+      return handled
+    } catch (error) {
+      this.say(`/${name} failed: ${(error as Error).message}`, "error")
+      return false
+    }
   }
 
   /** Puts `entry` among what Up brings back. */

@@ -177,6 +177,13 @@ test("on the H7 0.6 link a command only the terminal has yet is refused, never s
   expect(routeOf("/usr/bin is full", [], false, here)).toEqual({ kind: "send" })
 })
 
+test("on the H7 0.6 link a plugin's command runs on the server, in a thread and on the home screen", () => {
+  const here = hereOf({ catalog: {} })
+  const all = [command("usage", "plugin"), command("review", "skill"), command("wt", "plugin", { runs: false }), command("wt", "skill")]
+  for (const home of [false, true]) expect(routeOf("/usage 7d", all, home, here)).toEqual({ kind: "run", name: "usage", args: "7d", own: "its plugin" })
+  for (const text of ["/review", "/wt new"]) expect(routeOf(text, all, false, here)).toEqual({ kind: "send" })
+})
+
 test("H7's other commands stay here with why, and never go to Claude as words", () => {
   for (const name of ["info", "help", "quit", "constructor", "toString"]) {
     expect(routeOf(`/${name} x`, [command(name, "script")])).toEqual({ kind: "refused", why: `/${name} runs in the terminal window only` })

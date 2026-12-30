@@ -138,6 +138,7 @@ export class SdkServer implements ServerLink {
   private wasDown = false
   /** This window asked `server.stop`: the next loss is a stop. */
   private stopping = false
+  private commandsRun = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
   /** Each thread's folder, which its Thread node does not carry: from threads this window made, else read once from the thread's first entry. */
@@ -398,7 +399,7 @@ export class SdkServer implements ServerLink {
         return { commands: commandsOf(this.catalog, r.session_id) }
       case "command.run":
         if (isThreadCommand(r.name)) return runThreadCommand(this.host(), r.name, r.args, r.session_id, this.shown)
-        return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
+        return this.runCommand(r)
       case "ui.reply": {
         if (r.value === null) return {}
         return this.prompts.reply(r.ui_id, r.value)
@@ -662,6 +663,13 @@ export class SdkServer implements ServerLink {
       event: (thread, event) => this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event }),
       ui: (message) => this.ui(message),
     }
+  }
+
+  /** Runs a command of the server's or of a plugin, and shows what it says where it was asked, as the TUI does. */
+  private async runCommand({ session_id, cwd, name, args }: Extract<Request, { type: "command.run" }>): Promise<{ handled: boolean }> {
+    const { handled, text } = await this.ports.runCommand({ cwd, name, args, ...(session_id ? { thread: session_id } : {}) })
+    if (text) this.ui({ type: "ui", ui_id: `h7:command:${++this.commandsRun}`, ...(session_id ? { session_id } : {}), piece: { kind: "notice", text, level: "info" } })
+    return { handled }
   }
 
   private get threadTree(): TreeSub {
