@@ -646,7 +646,7 @@ export const SHOWS: Record<string, Show> = {
   refused: {
     thread: "tools",
     async act(app, mock) {
-      mock.refuse.set("session.send", { code: "claude_failed", message: "claude was not found: is it installed?" })
+      mock.refuse.set("session.send", { code: "internal", message: "claude was not found: is it installed?" })
       app.composer.put(withChips("Nothing of this is lost:"))
       await app.composer.enter()
     },

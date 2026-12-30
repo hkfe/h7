@@ -1,11 +1,10 @@
 // Why a connection did not open, and why a request failed.
 
 /**
- * `protocol_mismatch` is a server of another version, `not_ours` one that
- * does not know the home's key, `denied` a pipe or socket this user may not
- * open.
+ * `denied` is a pipe or socket this user may not open. A server that is not
+ * this home's fails later, as the core signs nothing for it.
  */
-export type OpenErrorKind = "nothing_listens" | "protocol_mismatch" | "not_ours" | "denied" | "failed"
+export type OpenErrorKind = "nothing_listens" | "denied" | "failed"
 
 /** A connection that did not open. */
 export class OpenError extends Error {
@@ -17,7 +16,7 @@ export class OpenError extends Error {
   }
 }
 
-const KINDS: ReadonlySet<unknown> = new Set<OpenErrorKind>(["nothing_listens", "protocol_mismatch", "not_ours", "denied", "failed"])
+const KINDS: ReadonlySet<unknown> = new Set<OpenErrorKind>(["nothing_listens", "denied", "failed"])
 
 /** Why the core's `wire_open` refused; a failure of Tauri's own is `failed`. */
 export function openError(error: unknown): OpenError {
@@ -25,15 +24,13 @@ export function openError(error: unknown): OpenError {
   return new OpenError(KINDS.has(kind) ? (kind as OpenErrorKind) : "failed", typeof message === "string" ? message : String(error))
 }
 
-export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
+export type ErrorCode = "bad_request" | "not_found" | "busy" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 
 /** The codes this build knows; a newer server's other code is `internal`. */
 const CODES: ReadonlySet<string> = new Set<ErrorCode>([
-  "protocol_mismatch",
   "bad_request",
   "not_found",
   "busy",
-  "claude_failed",
   "internal",
   "unauthorized",
   "forbidden",

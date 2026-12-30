@@ -5,7 +5,7 @@ import { expect } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { asksToRun, says, turn, until } from "./robot"
+import { says, turn, until } from "./robot"
 import { scenario } from "./scenario"
 
 scenario("what was typed and not sent is there again when the app is opened again", async (world) => {
@@ -60,40 +60,39 @@ scenario("the turn goes on without the window, and its answer is there when the 
   expect(world.messages(folder)).toEqual(["Go"])
 })
 
-scenario("the server is stopped: a message sent then goes once the user has it started again, and only once", async (world) => {
+scenario("the server is stopped: a message sent then goes once one runs again, and only once", async (world) => {
   const folder = world.folder("shop", turn(says("I am back.")))
   await world.thread(folder, "Stopped")
   const app = await world.open()
   await app.opens("Stopped")
   await world.stopServer()
-  await app.sees("waiting for it to start again")
+  await app.sees("Reconnecting to h7-server")
   await app.write("written while it was gone")
   await app.press("Enter")
   await app.sees("this goes once it is back")
   expect(await app.written()).toBe("written while it was gone")
-  await app.click("Start it now")
-  await app.seesNo("h7-server stopped")
+  await world.startServer()
   await app.sees("I am back.")
   expect(await app.written()).toBe("")
   await Bun.sleep(1500)
   expect(world.messages(folder)).toEqual(["written while it was gone"])
 })
 
-scenario("a command answered in one window is no longer asked in the other", async (world) => {
-  const folder = world.folder("shop", turn(asksToRun("r1", "npm test"), says("All tests pass.")))
-  await world.thread(folder, "Run the tests")
-  const [one, two] = [await world.open(), await world.open()]
-  for (const app of [one, two]) {
-    await app.opens("Run the tests")
-  }
-  await one.sends("Go on")
-  for (const app of [one, two]) await app.sees("npm test")
-  await Bun.sleep(1200)
-  await two.press("2")
-  if ((await two.body.boxes()).length > 0) await two.answers(true)
-  for (const app of [one, two]) await app.sees("All tests pass.")
-  expect(await one.count("button.answer")).toBe(0)
-  expect(world.sent(folder).filter((l) => l.type === "control_response")).toHaveLength(1)
+scenario("the server is stopped from the app after a yes, and started from it again", async (world) => {
+  const folder = world.folder("shop", turn(says("I am back.")))
+  await world.thread(folder, "Stopped here")
+  const app = await world.open()
+  await app.opens("Stopped here")
+  await app.click("You")
+  await app.click("Stop the server")
+  expect((await app.answers(true)).title).toBe("Stop h7-server?")
+  await app.sees("waiting for it to start again")
+  await app.write("written while it was gone")
+  await app.press("Enter")
+  await app.click("Start it now")
+  await app.seesNo("h7-server stopped")
+  await app.sees("I am back.")
+  expect(world.messages(folder)).toEqual(["written while it was gone"])
 })
 
 scenario("the chat's name is changed, and the terminal has it too", async (world) => {
@@ -130,16 +129,13 @@ scenario("the model is chosen before the first message, then the folder: the mes
   await app.newThread(shop)
   await app.write("add a post")
   await app.click("Model")
-  await app.click("sonnet")
-  // Then the efforts: the one that is set stays.
-  await app.sees("effort")
-  await app.press("Escape")
-  await until("the model on its button", async () => (await app.count('button.model[aria-label^="Model: sonnet"]')) === 1)
+  await app.click("Sonnet")
+  await until("the model on its button", async () => (await app.count('button.model[aria-label^="Model: sonnet" i]')) === 1)
   await app.click("", ".folder-name")
   await app.click("Another folder…")
   await app.answers(blog)
   await until("the other folder", async () => (await app.count(`.folder-name[title$="blog"]`)) === 1)
-  await until("the model kept", async () => (await app.count('button.model[aria-label^="Model: sonnet"]')) === 1)
+  await until("the model kept", async () => (await app.count('button.model[aria-label^="Model: sonnet" i]')) === 1)
   expect(await app.written()).toBe("add a post")
   await app.click("", ".send")
   await app.sees("From the blog.")

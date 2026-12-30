@@ -304,7 +304,7 @@ test("an answer refused after the turn ended brings no card back, and says why i
   const card = w.approval()
   w.asks.choose(card, approvalOptions(card)[0]!)
   await w.play("s1", { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 1, context_used: 1, context_window: 2 } as Event)
-  await w.refuse("could not keep the rule", "claude_failed")
+  await w.refuse("could not keep the rule", "internal")
   expect(w.ids()).toEqual([])
   expect(w.notices()).toEqual(["Not taken: could not keep the rule"])
 })

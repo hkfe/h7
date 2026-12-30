@@ -1,5 +1,4 @@
-// A question of the server's that is not a thread's ask (`tree.Prompt`), such as a plugin's install, in the place of the cards
-// and drawn as the question whether to trust a folder (./trust.tsx); one
+// A question of the server's that is not a thread's ask (`tree.Prompt`), such as a plugin's install, in the place of the cards; one
 // without choices has a box for the answer. Its caller is `keyed` by the
 // question's id.
 

@@ -21,8 +21,8 @@ scenario("a chat with Claude goes over to Codex and back, and each hears what wa
     await app.click(name, '[role="dialog"] [role="option"]')
     return app.answers(true)
   }
-  expect((await to("Codex")).title).toBe("Change the coding agent?")
-  await until("Codex to have it", async () => (await app.count('[aria-label*="Codex"]')) > 0)
+  expect((await to("Codex")).title).toBe("Go on with Codex in this chat?")
+  await until("Codex to have it", async () => (await app.count(".side-list .backend")) === 1)
   await app.sends("second question")
   await app.sees("Codex echo: second question")
   expect(codexGot(world, folder)[0]).toContain("first question")
@@ -35,7 +35,7 @@ scenario("a chat with Claude goes over to Codex and back, and each hears what wa
 
 scenario("a Codex thread says so in the sidebar and is once in the list of chats, also after the server started again", async (world) => {
   const folder = world.folder("shop")
-  await world.thread(folder, "A chat with Codex")
+  await world.thread(folder, "A chat with Codex", { codex: true })
   const app = await world.open()
   await app.opens("A chat with Codex")
   await app.sends("hello codex")
@@ -55,4 +55,4 @@ scenario("a Codex thread says so in the sidebar and is once in the list of chats
   await app.sends("are you there")
   await app.sees("Codex echo: are you there")
   await labelled()
-}, { codex: true, defaultBackend: "codex" })
+}, { codex: true })

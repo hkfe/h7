@@ -8,7 +8,6 @@ import { PATIENCE, RUNS, World } from "./robot"
 
 interface Options {
   codex?: boolean
-  defaultBackend?: string
 }
 
 export function scenario(name: string, act: (world: World) => Promise<void>, options: Options = {}) {
