@@ -84,7 +84,7 @@ fixer = "person"
 retry = "no"
 
 [errors.history_no_folder]
-title = "The stored chat's folder is gone"
+title = "The folder of a stored chat is gone"
 doc = "The folder a stored chat ran in is not there any more, so nothing can run in it."
 message = "the folder of chat {id} is gone: {cwd}"
 next = "put the folder back, or read the chat with history.read"

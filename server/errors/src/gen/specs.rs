@@ -2928,7 +2928,7 @@ pub static BUILTIN: &[ErrorSpec] = &[
     ErrorSpec {
         code: Code::new("h7/history_no_folder"),
         area: "history",
-        title: "The stored chat's folder is gone",
+        title: "The folder of a stored chat is gone",
         message: "the folder of chat {id} is gone: {cwd}",
         next: "put the folder back, or read the chat with history.read",
         fix: "",
