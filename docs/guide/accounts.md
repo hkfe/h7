@@ -10,6 +10,8 @@ Only you move a thread to another account. H7 never does it by itself, also not 
 
 This works for Claude Code and Codex.
 
+**Experimental:** so far this was tested with made-up logins only, not with two real accounts. If something looks wrong, please [report it](https://github.com/hkfe/h7/issues).
+
 ## Add an account
 
 In a terminal on the computer that runs H7 (over ssh if that is another one):
