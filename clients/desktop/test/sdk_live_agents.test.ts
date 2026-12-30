@@ -10,7 +10,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import { MOST_LOGS } from "../src/connection/sdk/agent_logs"
 import { SdkServer } from "../src/connection/sdk/server"
-import type { Agent, Event } from "../src/protocol"
+import type { Agent, Event } from "../src/model"
 import { App } from "../src/state/app"
 import { swarmOf } from "../src/state/swarm"
 import { timelineOf } from "../src/state/timeline"

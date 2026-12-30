@@ -3,7 +3,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { waitFor } from "./helpers"
 import { say, sdkApp } from "./sdk_fakes"
 

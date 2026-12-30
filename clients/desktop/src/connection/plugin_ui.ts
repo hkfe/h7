@@ -1,4 +1,4 @@
-// What the page asks of its link for the plugins' UI (H7 0.6, spec 9.6);
+// What the page asks of its link for the plugins' UI (spec 9.6);
 // ./sdk/plugin_ui.ts answers it.
 
 import type { AccentView, DecodedOption, MountView, UiEvent } from "@h7/client"

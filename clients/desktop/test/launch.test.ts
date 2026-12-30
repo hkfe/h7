@@ -6,7 +6,7 @@ import { expect, test } from "bun:test"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 test("what a server lacks shows until it is read, or until another one lacks nothing", () => {

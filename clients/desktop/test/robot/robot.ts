@@ -1,5 +1,5 @@
-// A user's hands and eyes on the app, with a real h7-server that the app
-// starts itself, and fake-claude as `claude` and as `codex`. Clicks and keys
+// A user's hands and eyes on the app, with a real h7-server of its own, and
+// fake-claude as `claude` and as `codex`. Clicks and keys
 // are the system's own, never events a script makes; what is on the screen
 // is found by its words.
 //
@@ -10,8 +10,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { Client } from "../../src/connection/client"
-import { socketTransport } from "../socket"
+import { linkTo, listens, pair, serve, stopServer } from "../../scripts/server"
+import { fakeModels } from "../../scripts/smoke_chat"
+import type { ServerLink } from "../../src/connection/link"
 
 /** How much longer than here everything may take: a machine with many jobs needs it. */
 export const PATIENCE = Number(process.env.ROBOT_PATIENCE ?? 1)
@@ -74,13 +75,15 @@ export class World {
   readonly home = join(this.temp, "h7")
   readonly env: Record<string, string | undefined>
   readonly apps: Robot[] = []
+  private terminal: ServerLink | undefined
 
   constructor({ codex = false, defaultBackend = "" } = {}) {
     const fake = join(dirname(SERVER!), "fake-claude")
     if (!existsSync(fake)) throw new Error(`no ${fake}`)
     for (const dir of ["h7", "claude", "codex", "tmp"]) mkdirSync(join(this.temp, dir))
     const top = defaultBackend && `default_backend = "${defaultBackend}"\n`
-    writeFileSync(join(this.home, "config.toml"), `${top}claude = ${JSON.stringify(fake)}\n${codex ? `[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(fake)}\n` : ""}`)
+    fakeModels(this.home)
+    writeFileSync(join(this.home, "config.toml"), `${top}[backends.claude]\nprogram = ${JSON.stringify(fake)}\n${codex ? `[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(fake)}\n` : ""}`)
     const at = (name: string) => join(this.temp, name)
     this.env = { ...process.env, H7_HOME: this.home, H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: at("claude"), CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal", H7_SERVER: SERVER, VIRTUAL_ENV: undefined }
   }
@@ -93,25 +96,24 @@ export class World {
     return folder
   }
 
-  /** A chat Claude stored in `folder` earlier, so that the app lists it. */
-  chat(folder: string, title: string, id = crypto.randomUUID(), said: [user: string, claude: string][] = [[title, "Hello."]]): string {
-    const project = join(this.temp, "claude", "projects", folder.replace(/[^A-Za-z0-9]/g, "-"))
-    mkdirSync(project, { recursive: true })
-    const at = new Date().toISOString()
-    // Each names the one before it: a chat is read back along these.
-    let parentUuid: string | null = null
-    const next = (of: Json): Json => {
-      const uuid = crypto.randomUUID()
-      const whole = { parentUuid, isSidechain: false, cwd: folder, sessionId: id, timestamp: at, uuid, ...of }
-      parentUuid = uuid
-      return whole
-    }
-    const lines = said.flatMap(([user, claude]) => [
-      next({ type: "user", message: { role: "user", content: user } }),
-      next({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: claude }] } }),
-    ])
-    writeFileSync(join(project, `${id}.jsonl`), lines.map(line).join(""))
-    return id
+  /** Another client of the same server, as a terminal window is; it starts the server first. */
+  private async other(): Promise<ServerLink> {
+    if (this.terminal) return this.terminal
+    await pair(SERVER!, this.home, "terminal")
+    await this.startServer()
+    return (this.terminal = await linkTo(this.home, "terminal"))
+  }
+
+  /** A thread in `folder`, begun in the terminal, so that the app lists it. */
+  async thread(folder: string, title: string): Promise<void> {
+    const other = await this.other()
+    const { session } = await other.request({ type: "session.open", cwd: folder })
+    await other.request({ type: "command.run", cwd: folder, name: "rename", args: title, session_id: session.session_id })
+  }
+
+  /** What the terminal calls its threads. */
+  async titles(): Promise<string[]> {
+    return (await (await this.other()).request({ type: "sessions.list" })).sessions.map((one) => one.title)
   }
 
   /** What `claude` in `folder` was sent, a JSON line each. */
@@ -153,37 +155,31 @@ export class World {
 
   /** The app, opened. */
   async open(size?: { width: number; height: number }): Promise<Robot> {
+    await this.other()
     const robot = await Robot.start(this, size)
     this.apps.push(robot)
     return robot
   }
 
-  /** Another client of the same server, as a terminal window is. */
-  async terminal(): Promise<Client> {
-    return Client.connect(socketTransport(this.home))
+  private async startServer() {
+    Bun.spawn([SERVER!, ...serve(this.home)], { cwd: this.temp, env: this.env, stdio: ["ignore", "ignore", "ignore"] }).unref()
+    await until("the server to listen", () => listens(this.home))
   }
 
-  /** `h7 stop`: only the server of this home. Done once nothing answers there. */
+  /** `h7 stop`: only the server of this home. Done once it has ended. */
   async stopServer() {
-    const client = await this.terminal().catch(() => undefined)
-    if (!client) return
-    // It may be gone before its answer is.
-    await client.request({ type: "server.stop" }).catch((error) => {
-      if (/unknown|bad_request/i.test(String(error))) throw error
-    })
-    client.close()
-    await until("the server to stop", () => this.terminal().then((still) => (still.close(), false), () => true))
+    await stopServer(this.home, WAIT * PATIENCE)
   }
 
   /** Stops the server and starts it again, as an update does: the app waits for one, and starts none itself. */
   async restartServer() {
     await this.stopServer()
-    Bun.spawn([SERVER!], { cwd: this.temp, env: this.env, stdio: ["ignore", "ignore", "ignore"] }).unref()
-    await until("the server to be back", () => this.terminal().then((client) => (client.close(), true), () => false))
+    await this.startServer()
   }
 
   async end() {
     for (const app of this.apps) await app.quit()
+    this.terminal?.close()
     await this.stopServer()
     rmSync(this.temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
@@ -239,6 +235,9 @@ export interface Body {
 }
 
 export type Modifier = "Control" | "Shift" | "Alt" | "Meta"
+
+/** What opens a thread. */
+const OPENS = ".sidebar button, .sidebar [role=treeitem]"
 
 export class Robot {
   closed = false
@@ -309,6 +308,12 @@ export class Robot {
   /** Presses a key: a character, or one by its name (`KEYS` in ./view.ts and ./window.ts). */
   press(key: string, ...modifiers: Modifier[]): Promise<void> {
     return this.body.press(key, modifiers)
+  }
+
+  /** Opens the thread `title` from the sidebar. */
+  async opens(title: string): Promise<void> {
+    await this.click(title, OPENS)
+    await until(`the thread "${title}"`, () => this.body.evaluate<boolean>(`[...document.querySelectorAll('[aria-current="true"], [aria-selected="true"]')].some((e) => e.innerText.includes(${JSON.stringify(title)}))`))
   }
 
   /** Starts a thread in `folder`, picked in the system's box. */

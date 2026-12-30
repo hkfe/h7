@@ -3,12 +3,12 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { OpenError } from "../src/connection/client"
+import { OpenError } from "../src/connection/errors"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 const native: Native = noNative

@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { answers, cleaned, stopServer, trialHome, tryApp, type TryOptions } from "../scripts/try_app"
-import { serverAddress } from "./socket"
+import { answers, listens, serve, serversOf, stopServer } from "../scripts/server"
+import { cleaned, trialHome, tryApp, type TryOptions } from "../scripts/try_app"
 
 const folder = mkdtempSync(join(tmpdir(), "h7-try-"))
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
@@ -30,25 +30,23 @@ const APP = join(folder, "app.ts")
 writeFileSync(
   APP,
   `import { spawn } from "node:child_process"
-import { existsSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { listens, pair, serve } from ${JSON.stringify(join(import.meta.dir, "../scripts/server.ts"))}
 const { TRY_OUT, TRY_SAYS, TRY_CODE, TRY_SERVER, TRY_LISTENS, H7_HOME } = process.env
+const home = H7_HOME!
 writeFileSync(TRY_OUT!, JSON.stringify({ args: process.argv.slice(2), env: process.env }))
-writeFileSync(join(H7_HOME!, "server.log"), "the log's end")
-const start = (command: string, args: string[]) => {
-  const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true })
-  child.unref()
-  return child.pid
+mkdirSync(join(home, "logs"), { recursive: true })
+writeFileSync(join(home, "logs", "server.log"), "the log's end")
+const start = async (command: string, ...args: string[]) => {
+  spawn(command, [...args, ...serve(home)], { detached: true, stdio: "ignore", windowsHide: true }).unref()
+  while (!(await listens(home))) await Bun.sleep(20)
 }
 if (TRY_SERVER) {
-  start(TRY_SERVER, [])
-  while (!existsSync(join(H7_HOME!, "run.state"))) await Bun.sleep(20)
+  await pair(TRY_SERVER, home)
+  await start(TRY_SERVER)
 }
-if (TRY_LISTENS) {
-  const pid = start(process.execPath, [TRY_LISTENS])
-  while (!existsSync(join(H7_HOME!, "ready"))) await Bun.sleep(20)
-  writeFileSync(join(H7_HOME!, "run.state"), \`running \${pid} 1\n\`)
-}
+if (TRY_LISTENS) await start(process.execPath, TRY_LISTENS)
 console.log(TRY_SAYS)
 process.exit(Number(TRY_CODE ?? 0))
 `,
@@ -63,7 +61,7 @@ async function tried(env: Record<string, string>, more: Partial<TryOptions> = {}
   const said = await tryApp(APP, { version: "1.2.3", before: [process.execPath], env: { TRY_OUT: out, ...env }, ...more }).catch((e: Error) => void (error = e))
   return { said, error, ...given() }
 }
-const GOOD = "smoke: ok, h7-server 1.2.3, protocol 8"
+const GOOD = "smoke: ok, h7-server 1.2.3, protocol 1"
 
 test("the app gets --smoke and a home of its own, and no other server", async () => {
   let seen: string | undefined
@@ -81,7 +79,7 @@ test("the app gets --smoke and a home of its own, and no other server", async ()
   expect(temp).toMatch(/h7p-[^\\/]+$/)
   for (const name of ["H7_LOCK_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) expect(dirname(env[name]!), name).toBe(temp)
   // It ran while the home was there, which is gone now.
-  expect(seen).toBe(`claude = ${JSON.stringify(process.execPath)}\n`)
+  expect(seen).toBe(`[backends.claude]\nprogram = ${JSON.stringify(process.execPath)}\n`)
   expect(existsSync(temp)).toBe(false)
 })
 
@@ -89,7 +87,7 @@ test("an app that fails, or speaks to another server, does not pass", async () =
   const failed = await tried({ TRY_SAYS: GOOD, TRY_CODE: "1" })
   expect(failed.error?.message).toMatch(/--smoke failed \(1\):\nsmoke: ok[^]*server\.log ends:\nthe log's end/)
   expect(existsSync(dirname(failed.env.H7_HOME!))).toBe(false)
-  const other = await tried({ TRY_SAYS: "smoke: ok, h7-server 1.2.30, protocol 8" })
+  const other = await tried({ TRY_SAYS: "smoke: ok, h7-server 1.2.30, protocol 1" })
   expect(other.error?.message).toContain("did not speak to h7-server 1.2.3:")
   expect((await tried({ TRY_SAYS: GOOD }, { meanwhile: () => Promise.reject(new Error("meanwhile")) })).error?.message).toBe("meanwhile")
 })
@@ -127,13 +125,21 @@ const lives = (pid: number) => {
   }
 }
 
+/** A stand-in for a server of `home`: `script`, with the server's arguments. */
+const serving = (script: string, home: string) => Bun.spawn([process.execPath, script, ...serve(home)])
+
 test("a server that no longer listens is waited for until it has ended", async () => {
   const home = join(folder, "ending")
   mkdirSync(home)
-  const server = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 700)"])
-  writeFileSync(join(home, "run.state"), `running ${server.pid} 1\n`)
+  const script = join(folder, "ends.ts")
+  writeFileSync(script, "setTimeout(() => {}, 700)")
+  const server = serving(script, home)
+  expect(serversOf(home)).toEqual([server.pid])
+  // Another home's is another's, also one whose path begins the same.
+  expect(serversOf(join(folder, "end"))).toEqual([])
   await stopServer(home)
-  expect(lives(server.pid)).toBe(false)
+  // Ended already: only this process has still to hear of it.
+  expect(await Promise.race([server.exited, Bun.sleep(500)])).toBe(0)
 })
 
 test("a server that refuses to stop is ended, and does not hide what went wrong", async () => {
@@ -141,23 +147,24 @@ test("a server that refuses to stop is ended, and does not hide what went wrong"
   const script = join(folder, "refuses.ts")
   writeFileSync(
     script,
-    `import { createServer } from "node:net"
-import { writeFileSync } from "node:fs"
+    `import { mkdirSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { join } from "node:path"
-import { serverAddress } from ${JSON.stringify(join(import.meta.dir, "socket.ts"))}
-const home = process.env.H7_HOME!
+import { defaultEndpoint, ensureClientKey, pipePath } from ${JSON.stringify(join(import.meta.dir, "../node_modules/@h7/client/src/node/index.ts"))}
+const home = process.argv[process.argv.indexOf("--home") + 1]!
+mkdirSync(join(home, "run"), { recursive: true })
+writeFileSync(join(home, "node.toml"), 'owner = "o"\\nnode = "n"\\n')
+await ensureClientKey(home, "desktop")
 createServer((socket) => {
   socket.on("error", () => {})
-  socket.on("data", () => socket.write('{"type":"pong"}\\n'))
-}).listen(serverAddress(home), () => writeFileSync(join(home, "ready"), ""))
+  socket.on("data", () => socket.write("pong"))
+}).listen(pipePath(defaultEndpoint(home).slice(5)))
 `,
   )
   const home = join(folder, "refuses")
   mkdirSync(home)
-  expect(serverAddress(home)).toBeTruthy()
-  const server = Bun.spawn([process.execPath, script], { env: { ...process.env, H7_HOME: home } })
-  while (!existsSync(join(home, "ready"))) await Bun.sleep(20)
-  writeFileSync(join(home, "run.state"), `running ${server.pid} 1\n`)
+  const server = serving(script, home)
+  while (!(await listens(home))) await Bun.sleep(20)
   await expect(stopServer(home, 300)).rejects.toThrow("did not stop: ")
   await server.exited
   expect(lives(server.pid)).toBe(false)
@@ -176,7 +183,7 @@ test.skipIf(!SERVER)("the server the app started is stopped again", async () => 
   const { error, env } = await tried({ TRY_SAYS: GOOD, TRY_SERVER: SERVER! }, {
     meanwhile: async (home) => {
       expect(await answers(home)).toBe(true)
-      pid = Number(readFileSync(join(home, "run.state"), "utf8").split(" ")[1])
+      pid = serversOf(home)[0]!
     },
   })
   expect(error).toBeUndefined()

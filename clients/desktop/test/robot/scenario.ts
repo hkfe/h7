@@ -21,7 +21,7 @@ export function scenario(name: string, act: (world: World) => Promise<void>, opt
     } catch (error) {
       const to = process.env.ROBOT_PICTURES
       if (to) for (const [i, app] of world.apps.entries()) if (!app.closed) await app.picture(join(to, `${name.replace(/\W+/g, "-").slice(0, 80)}-${i}.png`)).catch(() => undefined)
-      const log = world.read("server.log").trimEnd().split("\n").slice(-12).join("\n")
+      const log = world.read("logs/server.log").trimEnd().split("\n").slice(-12).join("\n")
       throw new Error(`${error instanceof Error ? error.message : String(error)}\nserver.log ends:\n${log}`, { cause: error })
     } finally {
       await world.end()

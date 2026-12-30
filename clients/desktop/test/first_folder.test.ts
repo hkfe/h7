@@ -2,9 +2,9 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { Clock, openWindow } from "./page"
 
 let end: (() => void) | undefined

@@ -13,7 +13,7 @@ import { App } from "../src/state/app"
 import { DraftsOnDisk, nameOf } from "../src/state/drafts"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { decoders, fakeClient, fakePorts, noNative, sdkGateway } from "./sdk_fakes"
 
 const links: ServerLink[] = []

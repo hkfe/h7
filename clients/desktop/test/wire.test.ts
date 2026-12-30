@@ -8,7 +8,7 @@ import { Address, type Conn, decodeEnvelope, encodeEnvelope, type Envelope, newS
 import { CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { FakeGateway } from "@h7/client/testing"
 
-import { OpenError } from "../src/connection/client"
+import { OpenError } from "../src/connection/errors"
 import type { ServerLink } from "../src/connection/link"
 import { connectWire, type Core, type FromCore, fromBase64, openConn, toBase64 } from "../src/connection/wire"
 import { waitFor } from "./helpers"

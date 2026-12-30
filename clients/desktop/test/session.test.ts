@@ -4,8 +4,8 @@
 
 import { expect, test } from "bun:test"
 
-import { ServerError } from "../src/connection/client"
-import type { Agent, Chat, Event, SessionInfo, UiPiece } from "../src/protocol"
+import { ServerError } from "../src/connection/errors"
+import type { Agent, Chat, Event, SessionInfo, UiPiece } from "../src/model"
 import { App } from "../src/state/app"
 import type { Target } from "../src/state/session"
 import { FakeLink, type Sent } from "./fake_link"
@@ -75,7 +75,7 @@ async function held(sessions = [info("s1"), info("s2"), info("s3")]) {
     listed: (...changed: SessionInfo[]) => fake.sessions(changed),
     advance: (ms: number) => (time += ms),
     /** The opens sent so far, without id and folder. */
-    asked: () => sent.flatMap((m) => (m.type === "session.open" ? [{ session_id: m.session_id, chat_id: m.chat_id, full: m.full }] : [])),
+    asked: () => sent.flatMap((m) => (m.type === "session.open" ? [{ session_id: m.session_id, chat_id: m.chat_id }] : [])),
     /** The folder of each. */
     folders: () => sent.flatMap((m) => (m.type === "session.open" ? [m.cwd] : [])),
     detached: () => sent.flatMap((m) => (m.type === "session.detach" ? [m.session_id] : [])),
@@ -132,7 +132,7 @@ test("an opened thread shows its whole transcript, then its live events, each on
   h.event("s2", user("another thread's"))
   expect(h.texts()).toEqual(["one", "right after", "later"])
   expect(h.session.opening).toBeUndefined()
-  expect(h.asked()).toEqual([{ session_id: "s1", chat_id: "c-s1", full: true }])
+  expect(h.asked()).toEqual([{ session_id: "s1", chat_id: "c-s1" }])
 })
 
 test("asking again for the thread being opened, or the one shown, sends nothing", async () => {
@@ -229,7 +229,7 @@ test("a failed open after an overtaken one goes back to the shown thread, and st
   const moves = [h.session.open(thread("s2")), h.session.open(thread("s3"))]
   await h.reply("s2", [user("two")])
   await h.refuse("it broke")
-  expect(h.asked().at(-1)).toEqual({ session_id: "s1", chat_id: "c-s1", full: true })
+  expect(h.asked().at(-1)).toEqual({ session_id: "s1", chat_id: "c-s1" })
   await h.reply("s1", [user("one"), user("missed")])
   await Promise.all(moves)
   expect(h.texts()).toEqual(["one", "missed"])
@@ -315,7 +315,7 @@ test("a thread that went as it was asked for opens nothing in its place", async 
   const h = await held([info("s1"), info("s2", { chat_id: undefined })])
   await h.show("s1", [user("one")])
   const move = h.session.open({ session_id: "s2", cwd: "/w", title: "s2" })
-  expect(h.asked().at(-1)).toEqual({ session_id: "s2", chat_id: undefined, full: true })
+  expect(h.asked().at(-1)).toEqual({ session_id: "s2", chat_id: undefined })
   await h.reply("s7", [], { chat_id: undefined })
   await h.reply("s1", [user("one")])
   await move
@@ -408,7 +408,8 @@ test("the turn's clock and tokens, the context and the cost follow the thread", 
   expect(h.session.cost).toBe(0.5)
   h.event("s2", { kind: "usage", output_tokens: 20 })
   h.advance(5000)
-  h.event("s2", { kind: "status", mode: "plan", model: "opus", busy: false })
+  h.event("s2", ended)
+  h.listed(info("s2", { rev: 2, mode: "plan", model: "opus", busy: false }))
   expect(h.session.turn).toEqual({ tokens: 20, worked: 5000 })
   expect(h.session.info).toMatchObject({ mode: "plan", model: "opus", busy: false })
   // How long a turn that ended out of sight took is not said.
@@ -421,13 +422,14 @@ test("a turn over within a second has no time to say", async () => {
   const h = await held()
   await h.show("s1", [user("one")])
   h.advance(900)
-  h.event("s1", { kind: "status", mode: "default", model: "opus", busy: false })
+  h.event("s1", ended)
+  h.listed(info("s1", { rev: 2, busy: false }))
   expect(h.session.turn).toEqual({ tokens: 0 })
 })
 
 test("the newest record of the thread wins", async () => {
   const h = await held()
-  await h.show("s1", [{ kind: "status", mode: "old", model: "old", busy: false }], { rev: 3, model: "opus" })
+  await h.show("s1", [], { rev: 3, model: "opus" })
   expect(h.session.info).toMatchObject({ model: "opus", mode: "default", busy: true })
   h.listed(info("s1", { rev: 5, title: "five" }))
   h.listed(info("s1", { rev: 4, title: "four" }))
@@ -596,8 +598,8 @@ test("after a drop the thread opens again, shown until then, with what it missed
   expect(h.session.cards).toEqual([card!])
   expect(h.session.cards[0]).toBe(card!)
   expect(h.asked()).toEqual([
-    { session_id: "s1", chat_id: "c-s1", full: true },
-    { session_id: "s1", chat_id: "c-s1", full: true },
+    { session_id: "s1", chat_id: "c-s1" },
+    { session_id: "s1", chat_id: "c-s1" },
   ])
 })
 
@@ -659,7 +661,7 @@ test("a thread the next server does not hold is opened by its chat, named first"
   h.drop({ sessions: [] })
   await h.reply("s8", [user("one")], { chat_id: "c-s1", busy: false })
   expect(h.shown()).toBe("s8")
-  expect(h.asked().at(-1)).toEqual({ session_id: undefined, chat_id: "c-s1", full: true })
+  expect(h.asked().at(-1)).toEqual({ session_id: undefined, chat_id: "c-s1" })
   const types = h.sent.map((m) => m.type)
   expect(types.lastIndexOf("chats.list")).toBeLessThan(types.lastIndexOf("session.open"))
   h.event("s8", user("next"))

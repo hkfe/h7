@@ -1,4 +1,4 @@
-// In the line under the message box on H7 0.6: how much of the plan's
+// In the line under the message box: how much of the plan's
 // limits is used, or that no turn is taken until one resets, and what waits
 // on the server's own limits.
 

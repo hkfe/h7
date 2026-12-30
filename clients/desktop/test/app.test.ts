@@ -7,7 +7,7 @@ import { App } from "../src/state/app"
 import { label } from "../src/state/threads"
 import { FakeLink } from "./fake_link"
 import { sessionInfo as info, waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 /** Lets everything already under way finish. */
