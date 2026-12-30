@@ -11,9 +11,10 @@
 Every thread in one list, every command shown before it runs.</p>
 
 <p>
-  <a href="https://github.com/hkfe/h7/releases/latest"><img src="https://img.shields.io/github/v/release/hkfe/h7?style=for-the-badge&label=release&labelColor=1a1a1a&color=f7883a" alt="Latest release"></a>
-  <a href="https://h7.adam.lol/docs"><img src="https://img.shields.io/badge/docs-h7.adam.lol-f7883a?style=for-the-badge&labelColor=1a1a1a" alt="Docs"></a>
-  <a href="docs/guide/install.md"><img src="https://img.shields.io/badge/linux%20%C2%B7%20macos%20%C2%B7%20windows-333?style=for-the-badge&labelColor=1a1a1a" alt="Runs on Linux, macOS and Windows"></a>
+  <a href="https://github.com/hkfe/h7/releases/latest"><img src="docs/assets/readme/badge-release.svg" alt="Latest release"></a>
+  <a href="https://h7.adam.lol/docs"><img src="docs/assets/readme/badge-docs.svg" alt="Docs at h7.adam.lol"></a>
+  <a href="docs/guide/install.md"><img src="docs/assets/readme/badge-platforms.svg" alt="Runs on Linux, macOS and Windows"></a>
+  <a href="docs/guide/plugins.md"><img src="docs/assets/readme/badge-plugins.svg" alt="Plugins in Luau"></a>
 </p>
 
 ```sh
@@ -26,51 +27,42 @@ curl -fsSL https://h7.adam.lol/install.sh | sh
 
 </div>
 
-<table><tr>
-<td width="60%"><img src="docs/assets/readme/threads.png" width="100%" alt="The threads list: two folders, a chat that is working with a subagent under it, a chat waiting on you, and a Codex chat that is idle."></td>
-<td>
+<img align="right" hspace="12" width="56%" src="docs/assets/readme/threads.png" alt="The threads list: two folders, a chat that is working with a subagent under it, a chat waiting on you, and a Codex chat that is idle.">
 
-### Every thread in one list
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-threads-light.png"><img src="docs/assets/readme/head-threads-dark.png" width="216" alt="Threads. Every thread. One list."></picture>
 
 Chats from every folder, the agents they started, and the one waiting on you. <kbd>Ctrl+B</kbd> opens the list. Close the window mid-turn and the turn keeps going.
 
-</td>
-</tr></table>
+<br clear="both">
+<br>
 
-<table><tr>
-<td>
+<img align="left" hspace="12" width="56%" src="docs/assets/readme/approval.png" alt="Waiting for you: an edit to src/auth/token.ts with its one-line diff, and the question Do you want to make this edit, Yes or No.">
 
-### See it before it runs
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-approval-light.png"><img src="docs/assets/readme/head-approval-dark.png" width="222" alt="Approvals. See it first. Then say yes."></picture>
 
 Before an agent edits a file or runs a command, H7 shows you exactly what and asks. Say yes once, stop it asking about a command for the session, the folder or everywhere, or say no and tell it what to do instead.
 
-</td>
-<td width="60%"><img src="docs/assets/readme/approval.png" width="100%" alt="Waiting for you: an edit to src/auth/token.ts with its one-line diff, and the question Do you want to make this edit, Yes or No."></td>
-</tr></table>
+<br clear="both">
+<br>
 
-<table><tr>
-<td width="60%"><img src="docs/assets/readme/plan.png" width="100%" alt="The plan: one step done, one in progress with its subagent running under it, one to do."></td>
-<td>
+<img align="right" hspace="12" width="56%" src="docs/assets/readme/plan.png" alt="The plan: one step done, one in progress with its subagent running under it, one to do.">
 
-### A plan, and the agents on it
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-plan-light.png"><img src="docs/assets/readme/head-plan-dark.png" width="209" alt="Subagents. One plan. Agents on it."></picture>
 
 <kbd>Ctrl+T</kbd> shows the plan. Each subagent sits under its step, live, and gets its own row in the threads list.
 
-</td>
-</tr></table>
+<br clear="both">
+<br>
 
-<table><tr>
-<td>
+<img align="left" hspace="12" width="56%" src="docs/assets/readme/plugin.png" alt="A panel drawn by a plugin: status badges, a progress bar at 72 percent and a list of build steps.">
 
-### Plugins for the rest
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/head-plugins-light.png"><img src="docs/assets/readme/head-plugins-dark.png" width="229" alt="Extend. Plugins make it yours."></picture>
 
 Plugins are Luau files the server runs. They add commands, keys, status segments, whole screens and panels like this one.
 
 [Write your first plugin →](docs/plugins/guide/first-plugin.md)
 
-</td>
-<td width="60%"><img src="docs/assets/readme/plugin.png" width="100%" alt="A panel drawn by a plugin: status badges, a progress bar at 72 percent and a list of build steps."></td>
-</tr></table>
+<br clear="both">
 
 Claude Code works as it is, with your settings, MCP servers and skills. Codex, Gemini CLI and OpenCode are [experimental backends](docs/reference/backends.md).
 
@@ -127,3 +119,5 @@ More in [keys](docs/guide/keys.md).
 H7 is early, so expect changes, the plugin API included. Pull requests branch from `staging`.
 
 <sub>Free to use, change and share under the terms in [LICENSE](LICENSE).</sub>
+
+<img src="docs/assets/readme/strip.svg" width="100%" alt="">

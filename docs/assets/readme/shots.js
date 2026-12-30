@@ -1,16 +1,28 @@
-// Draws the README pictures from the TUI's snapshot baselines
-// (clients/tui/snap/baselines/*.snap): the real frames, in the theme's real
-// colours, each in the same window frame, with one font (JetBrains Mono from
-// devtools/h7-snap/fonts) at one size. Headless Chromium through
+// Draws the README pictures. The H7 views come from the TUI's snapshot
+// baselines (clients/tui/snap/baselines/*.snap): the real frames in the
+// theme's real colours, drawn in JetBrains Mono (devtools/h7-snap/fonts) at
+// one size. Around them goes the site's look (PR #1841): ink #0c0c0c, paper
+// #ececec, one orange #ff6a1f with its darker strip #bf5017, Departure Mono
+// for tags and labels, Geist Pixel for headlines, the 8px orange square that
+// starts a label. No gradients, glow or blur. Headless Chromium through
 // playwright-core; nothing opens on screen.
 //
 // To regenerate, from the repo root:
 //   npm i --no-save playwright-core && npx playwright-core install chromium-headless-shell
-//   node .github/readme/shots.js
+//   node docs/assets/readme/shots.js
 //
-// shots.json: [{ "snap", "out", "width"?, "rows"?: n, "cols"?: [from, to], "pick"?: [[from, to], ...] }]
-// pick chooses the frame rows (0-based, inclusive) and cols the columns. width
-// (in cells) and rows fix the picture's size; the crop is centred inside it.
+// shots.json is a list of jobs. Every picture is written at 2x.
+//   {"kind": "frame", "snap", "out", "tag", "pick"?, "cols"?, "width"?, "rows"?}
+//       A snapshot in the window frame. pick chooses frame rows (0-based,
+//       inclusive), cols the columns; width (cells) and rows fix the size and
+//       the crop is centred inside it. tag is the label on the frame's tab.
+//   {"kind": "hero", ...the same}
+//       A frame on the site's orange plate, which steps up in pixels.
+//   {"kind": "head", "out", "label", "lines": [first, second]}
+//       A section head: the label, then a two line headline with the second
+//       line in orange. Written as out-dark.png and out-light.png.
+//   {"kind": "strip", "out", "width"}
+//       The orange pixel strip that closes the page, as SVG.
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright-core');
@@ -61,46 +73,68 @@ function parseSnap(text) {
   return snap;
 }
 
-const FONTS = path.join(__dirname, '..', '..', 'devtools', 'h7-snap', 'fonts');
-const face = (file, weight) => `@font-face{font-family:"JetBrains Mono";font-weight:${weight};src:url(data:font/ttf;base64,${fs.readFileSync(path.join(FONTS, file)).toString('base64')})}`;
-const PAGE = () => `<!doctype html><html><head><style>${face('JetBrainsMono-Regular.ttf', 400)}${face('JetBrainsMono-Bold.ttf', 700)}</style></head><body style="margin:0;background:transparent">
+const ROOT = path.join(__dirname, '..', '..', '..');
+const font = (dir, file) => fs.readFileSync(path.join(dir, file)).toString('base64');
+const MONO = path.join(ROOT, 'devtools', 'h7-snap', 'fonts');
+const OWN = path.join(__dirname, 'fonts');
+const PAGE = () => `<!doctype html><html><head><style>
+@font-face{font-family:"JetBrains Mono";font-weight:400;src:url(data:font/ttf;base64,${font(MONO, 'JetBrainsMono-Regular.ttf')})}
+@font-face{font-family:"JetBrains Mono";font-weight:700;src:url(data:font/ttf;base64,${font(MONO, 'JetBrainsMono-Bold.ttf')})}
+@font-face{font-family:"Departure Mono";src:url(data:font/woff2;base64,${font(OWN, 'departure-mono-400.woff2')})}
+@font-face{font-family:"Geist Pixel";src:url(data:font/woff2;base64,${font(OWN, 'geist-pixel-Square.woff2')})}
+</style></head><body style="margin:0;background:transparent">
 <canvas id="c"></canvas>
 <script>
-window.draw = (job) => {
-  const { snap, opts } = job;
-  const DPR = 2;
-  const FS = 14, FONT = '"JetBrains Mono", monospace';
-  const c = document.getElementById('c');
-  const x = c.getContext('2d');
-  x.font = FS + 'px ' + FONT;
-  const CW = x.measureText('M').width;
-  const CH = Math.round(FS * 1.42);
-  const r0 = 0, r1 = snap.h - 1;
-  const [c0, c1] = opts.cols || [0, snap.w - 1];
-  const rows = r1 - r0 + 1, cols = c1 - c0 + 1;
-  const PAD = 20, BAR = 30;
+const DPR = 2;
+const INK = '#0c0c0c', PAPER = '#ececec', EMBER = '#ff6a1f', UNDER = '#bf5017', LINE = '#383838', GREY = '#868686', NIGHT2 = '#b0b0b0';
+const FS = 14, FONT = '"JetBrains Mono", monospace', PIXEL = '"Departure Mono", monospace';
+// The window frame: a tab with its tag, a 1px edge, the ink body and the
+// darker strip under it, offset down and right.
+const PAD = 20, TAB = 22, DROP = 8;
+const c = document.getElementById('c');
+const x = c.getContext('2d');
+const size = (W, H) => { c.width = W * DPR; c.height = H * DPR; x.setTransform(DPR, 0, 0, DPR, 0, 0); x.clearRect(0, 0, W, H); };
+const metrics = () => { x.font = FS + 'px ' + FONT; return { CW: x.measureText('M').width, CH: Math.round(FS * 1.42) }; };
+
+// The frame's outer size for a grid of cells.
+window.frameSize = (opts, rows, cols) => {
+  const { CW, CH } = metrics();
+  const w = Math.ceil((opts.width || cols) * CW + PAD * 2), h = Math.ceil((opts.rows || rows) * CH + PAD * 2);
+  return { w, h, W: w + DROP, H: TAB + h + DROP };
+};
+
+// Draws a frame with its top-left corner (the tab's) at X, Y.
+function frame(snap, opts, X, Y) {
+  const { CW, CH } = metrics();
+  const rows = snap.h, [c0, c1] = opts.cols || [0, snap.w - 1], cols = c1 - c0 + 1;
+  const { w, h } = window.frameSize(opts, rows, cols);
+  const top = Y + TAB;
+  x.fillStyle = UNDER; x.fillRect(X + DROP, top + DROP, w, h);
+  x.fillStyle = LINE; x.fillRect(X, top, w, h);
+  x.fillStyle = INK; x.fillRect(X + 1, top + 1, w - 2, h - 2);
+  // The tab: ink, edged like the frame, open into it.
+  x.font = '11px ' + PIXEL;
+  const [mark, ...rest] = opts.tag.split(' ');
+  const word = ' ' + rest.join(' ');
+  const tw = Math.ceil(x.measureText(mark + word).width) + 20;
+  x.fillStyle = LINE; x.fillRect(X, Y, tw, TAB + 1);
+  x.fillStyle = INK; x.fillRect(X + 1, Y + 1, tw - 2, TAB + 1);
+  x.textBaseline = 'middle'; x.textAlign = 'left';
+  x.fillStyle = EMBER; x.fillText(mark, X + 10, Y + TAB / 2 + 1);
+  x.fillStyle = NIGHT2; x.fillText(word, X + 10 + x.measureText(mark).width, Y + TAB / 2 + 1);
   const gridW = cols * CW, gridH = rows * CH;
-  const innerW = (opts.width || cols) * CW, innerH = (opts.rows || rows) * CH;
-  const W = Math.ceil(innerW + PAD * 2);
-  const offX = Math.round((innerW - gridW) / 2), offY = Math.round((innerH - gridH) / 2);
-  const H = Math.ceil(BAR + innerH + PAD * 2);
-  c.width = W * DPR; c.height = H * DPR; c.style.width = W + 'px'; c.style.height = H + 'px';
-  x.scale(DPR, DPR);
-  const BG = '#0d0d0d';
-  // window
-  const rr = (X, Y, w, h, r) => { x.beginPath(); x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r); x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath(); };
-  rr(0.5, 0.5, W - 1, H - 1, 10); x.fillStyle = BG; x.fill(); x.strokeStyle = '#3d3d3d'; x.lineWidth = 1; x.stroke();
-  x.beginPath(); x.moveTo(1, BAR - 0.5); x.lineTo(W - 1, BAR - 0.5); x.strokeStyle = '#262626'; x.stroke();
-  x.font = '600 12px "JetBrains Mono", monospace'; x.fillStyle = '#7a7a7a'; x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.fillText('h7', W / 2, BAR / 2 + 0.5);
-  x.textAlign = 'left';
+  const offX = Math.round(((opts.width || cols) * CW - gridW) / 2), offY = Math.round(((opts.rows || rows) * CH - gridH) / 2);
   x.save();
-  x.translate(PAD + offX, BAR + PAD + offY);
+  x.translate(X + PAD + offX, top + PAD + offY);
+  grid(snap, c0, rows, cols, CW, CH);
+  x.restore();
+}
+
+function grid(snap, c0, rows, cols, CW, CH) {
   const pal = snap.palette;
-  const fgOf = (p) => { const s = pal[p]; let fg = s.fg, bg = s.bg || BG; if (s.a.includes('r')) [fg, bg] = [bg, fg]; return { fg, bg: s.a.includes('r') || s.bg ? bg : null, a: s.a }; };
-  // backgrounds
+  const fgOf = (p) => { const s = pal[p]; let fg = s.fg, bg = s.bg || INK; if (s.a.includes('r')) [fg, bg] = [bg, fg]; return { fg, bg: s.a.includes('r') || s.bg ? bg : null, a: s.a }; };
   for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
-    const cell = snap.cells[r0 + r][c0 + k]; if (!cell) continue;
+    const cell = snap.cells[r][c0 + k]; if (!cell) continue;
     const st = fgOf(cell.st); if (st.bg) { x.fillStyle = st.bg; x.fillRect(k * CW - 0.3, r * CH - 0.3, CW + 0.6, CH + 0.6); }
   }
   const box = (ch, X, Y, color) => {
@@ -138,7 +172,7 @@ window.draw = (job) => {
   };
   x.textBaseline = 'middle';
   for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
-    const cell = snap.cells[r0 + r][c0 + k]; if (!cell || cell.cont || cell.ch === ' ' || cell.ch === '') continue;
+    const cell = snap.cells[r][c0 + k]; if (!cell || cell.cont || cell.ch === ' ' || cell.ch === '') continue;
     const st = fgOf(cell.st);
     const X = k * CW, Y = r * CH;
     x.globalAlpha = st.a.includes('d') ? 0.55 : 1;
@@ -154,25 +188,85 @@ window.draw = (job) => {
     if (st.a.includes('s')) x.fillRect(X, Y + CH / 2, w, 1);
     x.globalAlpha = 1;
   }
-  x.restore();
+}
+
+const cellsOf = (snap, opts) => { const [c0, c1] = opts.cols || [0, snap.w - 1]; return [snap.h, c1 - c0 + 1]; };
+
+window.drawFrame = ({ snap, opts }) => {
+  const f = window.frameSize(opts, ...cellsOf(snap, opts));
+  size(f.W, f.H);
+  frame(snap, opts, 0, 0);
+  return { W: f.W, H: f.H };
+};
+
+// The plate: orange that steps up into the page in 12px pixels, as the
+// site's bands do, with the frame standing on it.
+window.drawHero = ({ snap, opts }) => {
+  const f = window.frameSize(opts, ...cellsOf(snap, opts));
+  const W = opts.canvas, P = 12, SKY = 3 * P, FOOT = 4 * P;
+  const H = SKY + P + f.H + FOOT;
+  size(W, H);
+  const base = SKY + P;
+  x.fillStyle = EMBER; x.fillRect(0, base, W, H - base);
+  // Steps along the edge (x, width in pixels), and lone pixels above them.
+  const steps = [[2, 9], [17, 6], [31, 12], [52, 4], [63, 10], [82, 7]];
+  const lone = [[9, 2], [44, 1], [74, 2]];
+  const unit = W / 90;
+  for (const [s, n] of steps) x.fillRect(Math.round(s * unit), base - P, Math.round(n * unit), P);
+  for (const [s, up] of lone) x.fillRect(Math.round(s * unit), base - P - up * P, P, P);
+  frame(snap, opts, Math.round((W - f.W) / 2), base + P);
+  return { W, H };
+};
+
+window.drawHead = ({ label, lines, mode }) => {
+  const HS = 34, LH = Math.round(HS * 0.98), LABEL = 24;
+  x.font = HS + 'px "Geist Pixel"';
+  const W = Math.ceil(Math.max(...lines.map((l) => x.measureText(l).width))) + 4;
+  const H = LABEL + LH * lines.length + 6;
+  size(W, H);
+  x.fillStyle = EMBER; x.fillRect(0, 4, 8, 8);
+  x.font = '11px ' + PIXEL; x.fillStyle = GREY; x.textBaseline = 'middle'; x.textAlign = 'left';
+  x.fillText(label, 16, 8.5);
+  x.font = HS + 'px "Geist Pixel"'; x.textBaseline = 'alphabetic';
+  lines.forEach((l, i) => { x.fillStyle = i === lines.length - 1 ? EMBER : mode === 'dark' ? PAPER : INK; x.fillText(l, 0, LABEL + LH * (i + 1) - 6); });
   return { W, H };
 };
 </script></body></html>`;
 
+// The closing strip, in 12px pixels like the site's footer.
+function strip(width) {
+  const P = 12, H = 3 * P, unit = width / 90;
+  const steps = [[0, 7], [12, 3], [20, 11], [38, 5], [49, 9], [64, 4], [72, 13], [88, 2]];
+  const lone = [[16, 1], [45, 1], [69, 1], [86, 1]];
+  const r = (X, Y, w, h) => `<rect x="${Math.round(X)}" y="${Y}" width="${Math.round(w)}" height="${h}"/>`;
+  const body = [r(0, 2 * P, width, P), ...steps.map(([s, n]) => r(s * unit, P, n * unit, P)), ...lone.map(([s]) => r(s * unit, 0, P, P))];
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${H}" viewBox="0 0 ${width} ${H}" shape-rendering="crispEdges" role="img" aria-label=""><g fill="#ff6a1f">${body.join('')}</g></svg>\n`;
+}
+
 (async () => {
-  const root = path.join(__dirname, '..', '..');
   const spec = JSON.parse(fs.readFileSync(path.join(__dirname, 'shots.json'), 'utf8'));
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.H7_CHROMIUM || undefined });
   const page = await browser.newPage({ deviceScaleFactor: 1 });
   await page.setContent(PAGE());
-  await page.evaluate(() => Promise.all([document.fonts.load('400 14px "JetBrains Mono"'), document.fonts.load('700 14px "JetBrains Mono"')]));
-  for (const job of spec) {
-    const snap = parseSnap(fs.readFileSync(path.join(root, 'clients', 'tui', 'snap', 'baselines', job.snap + '.snap'), 'utf8'));
-    if (job.pick) { snap.cells = job.pick.flatMap(([a, b]) => snap.cells.slice(a, b + 1)); snap.h = snap.cells.length; }
-    const { W, H } = await page.evaluate((j) => window.draw(j), { snap, opts: job });
+  await page.evaluate(() => Promise.all(['400 14px "JetBrains Mono"', '700 14px "JetBrains Mono"', '11px "Departure Mono"', '34px "Geist Pixel"'].map((f) => document.fonts.load(f))));
+  const save = async (name) => {
     const data = await page.evaluate(() => document.getElementById('c').toDataURL('image/png'));
-    fs.writeFileSync(path.join(__dirname, job.out + '.png'), Buffer.from(data.split(',')[1], 'base64'));
-    console.log(job.out, W * 2, H * 2);
+    fs.writeFileSync(path.join(__dirname, name), Buffer.from(data.split(',')[1], 'base64'));
+  };
+  for (const job of spec) {
+    if (job.kind === 'strip') { fs.writeFileSync(path.join(__dirname, job.out + '.svg'), strip(job.width)); console.log(job.out + '.svg'); continue; }
+    if (job.kind === 'head') {
+      for (const mode of ['dark', 'light']) {
+        const { W, H } = await page.evaluate((j) => window.drawHead(j), { ...job, mode });
+        await save(`${job.out}-${mode}.png`); console.log(`${job.out}-${mode}`, W * 2, H * 2);
+      }
+      continue;
+    }
+    const snap = parseSnap(fs.readFileSync(path.join(ROOT, 'clients', 'tui', 'snap', 'baselines', job.snap + '.snap'), 'utf8'));
+    if (job.pick) { snap.cells = job.pick.flatMap(([a, b]) => snap.cells.slice(a, b + 1)); snap.h = snap.cells.length; }
+    const fn = job.kind === 'hero' ? 'drawHero' : 'drawFrame';
+    const { W, H } = await page.evaluate(([f, j]) => window[f](j), [fn, { snap, opts: job }]);
+    await save(job.out + '.png'); console.log(job.out, W * 2, H * 2);
   }
   await browser.close();
 })();
