@@ -125,6 +125,8 @@ PATHS = [
     ("sdk/ts/scripts/gen.sh", {"sdk", "tui"}),
     ("sdk/ts/test/conn.test.ts", {"sdk", "tui"}),
     ("sdk/ts/src/gen/index.ts", {"rust", "sdk", "tui"}),
+    # The generated errors page: h7-services-gen checks it is current.
+    ("docs/errors.md", {"rust"}),
     # What the SDK generates from (and the generator), and the golden vectors
     # golden_contract.test.ts reads (a Rust re-bless runs it too).
     ("server/kernel/proto/envelope.proto", {"rust", "sdk"}),

@@ -689,6 +689,7 @@ fn write_lock_writes_the_errors_lock_and_a_stale_one_fails_the_build() {
             luau: false,
             codes: false,
         },
+        errors_page: None,
     };
     generate::run(&o).unwrap();
     let written = errlock::read(&schema.join("errors.lock")).unwrap().unwrap();
@@ -738,6 +739,7 @@ fn the_first_write_lock_grandfathers_every_code() {
             luau: false,
             codes: false,
         },
+        errors_page: None,
     };
     generate::run(&o).unwrap();
     assert!(schema.join("fields.lock").exists());

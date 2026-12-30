@@ -53,8 +53,9 @@ pub fn generate_sample(out: &Path) {
             luau: true,
             codes: false,
         },
+        errors_page: None,
     };
-    assert!(matches!(generate::run(&opts), Ok(Outcome::Written(19))));
+    assert!(matches!(generate::run(&opts), Ok(Outcome::Written(18))));
 }
 
 /// Drift check for a committed product artifact (the format's JSON Schema,
