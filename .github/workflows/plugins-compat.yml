@@ -6,7 +6,8 @@ name: Plugins compat
 # H7 each plugin version works with in compat.json on the plugin-compat
 # branch (devtools/registry/compat.py says its format).
 # `build_index.py build --compat compat.json` turns it into each
-# version's `works_with` in the index.
+# version's `works_with` in the index. devtools/scripts/site-build.sh
+# reads it for the library at h7.adam.lol/plugins.
 #
 # An H7 from 0.6 runs the specs with `h7-server plugin test <dir>`, an
 # older one with `h7-server plugin-test <dir>`, 120 s per plugin. A
