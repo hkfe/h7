@@ -648,6 +648,7 @@ export class MockServer {
       },
       stored: {
         has: (id) => this.stored.has(id),
+        thread: async () => undefined,
         open: async (id) => {
           const { chat, log } = this.stored.get(id)!
           return { session: { session_id: id, chat_id: id, rev: 0, title: chat.title, cwd: chat.cwd, pinned: false, mode: "default", busy: false, waiting: false, dormant: true, attached_clients: 1, since_ms: chat.updated_at }, transcript: [...log] }

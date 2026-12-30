@@ -4,6 +4,7 @@
 
 import type { SessionsChangedMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
+import { storedChatOf } from "../connection/read_only"
 import type { BackendTag, Chat, SessionInfo } from "../model"
 import { oneLine, revealed } from "../view/unseen"
 import { Closed } from "./closed"
@@ -142,7 +143,8 @@ const chatRow = (chat: Chat): ThreadRow => ({
 /** What opens a chat no thread has: its own folder as it was listed, also when it has none: the Rust core knows it by that. */
 const chatTarget = (chat: Chat): Target => ({ chat_id: chat.id, cwd: chat.cwd, title: chatTitle(chat) })
 
-const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id
+/** Whether `info` is `chat`, or was made of it: the stored chat has no row of its own then. */
+const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id || storedChatOf(info.session_id) === chat.id
 
 /** By when each last changed, then by id, so that the order never depends on the server's. */
 const bySince = (oldest: boolean) => (a: ThreadRow, b: ThreadRow) =>
