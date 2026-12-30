@@ -2,7 +2,7 @@
 // under `plugin/**`, read by the SDK (sdk/ts/src/client/ui.ts). A plugin may
 // draw ten times a second, so only the mounts that changed are read again.
 
-import { type AccentView, accents, type Changes, type DecodedOption, mountOf, mounts, type MountView, type Replica, type TreeSub, type UiEvent } from "@h7/client"
+import { type AccentView, accents, type Action, type Changes, type DecodedOption, mountOf, mounts, type MountView, type Replica, type TreeSub, type UiEvent } from "@h7/client"
 
 import type { PluginUiLink } from "../plugin_ui"
 
@@ -13,14 +13,16 @@ export class PluginNodes implements PluginUiLink {
   private mounted: readonly MountView[]
   private offered: readonly AccentView[]
   private listed: readonly DecodedOption[] | undefined
+  private acts: readonly Action[] | undefined
   private readonly handlers = new Set<() => void>()
   private readonly stops: (() => void)[]
 
   constructor(
     private readonly tree: Pick<TreeSub, "replica" | "warnings">,
     catalog: Replica,
-    private readonly readSettings: () => readonly DecodedOption[],
+    private readonly read: { settings(): readonly DecodedOption[]; actions(): readonly Action[] },
     readonly send: (mount: MountView, event: UiEvent) => Promise<boolean>,
+    readonly press: (action: Action) => Promise<void>,
   ) {
     this.mounted = mounts(tree.replica, tree.warnings)
     this.offered = accents(tree.replica)
@@ -28,7 +30,7 @@ export class PluginNodes implements PluginUiLink {
       tree.replica.changed.connect((c) => this.changed(c)),
       catalog.changed.connect((c) => {
         if (!c.full && ![...c.changed, ...c.removed].some((address) => SETTING.test(address))) return
-        this.listed = undefined
+        this.listed = this.acts = undefined
         this.tell()
       }),
     ]
@@ -43,7 +45,11 @@ export class PluginNodes implements PluginUiLink {
   }
 
   settings(): readonly DecodedOption[] {
-    return (this.listed ??= this.readSettings())
+    return (this.listed ??= this.read.settings())
+  }
+
+  actions(): readonly Action[] {
+    return (this.acts ??= this.read.actions().filter((action) => action.source.startsWith("plugin:")))
   }
 
   onChange(handler: () => void): void {

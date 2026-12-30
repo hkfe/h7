@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::dialogs::GUARD;
-use crate::wire::commands::PluginCommands;
+use crate::wire::commands::{PluginActions, PluginCommands};
 use crate::wire::pb::{self, Value, kind};
 use crate::wire::settings::Settings;
 
@@ -50,6 +50,7 @@ const STATUS: u64 = 2;
 const MODE: u64 = 18;
 const COMMANDS: u64 = 1;
 const SETTINGS: u64 = 2;
+const ACTIONS: u64 = 3;
 
 /// The mode that asks for nothing.
 const NO_APPROVALS: &str = "bypasspermissions";
@@ -77,6 +78,8 @@ pub struct Asks {
     settings: Settings,
     /// The commands of plugins it lists.
     commands: PluginCommands,
+    /// The key actions of plugins it lists.
+    actions: PluginActions,
 }
 
 #[derive(Debug, Default)]
@@ -286,9 +289,13 @@ impl Asks {
                     (1, CATALOG) if prop == SETTINGS => {
                         (self.settings).hear(pb::bytes_at(node, 4).unwrap_or_default());
                     }
+                    (1, CATALOG) if prop == ACTIONS => {
+                        (self.actions).hear(pb::bytes_at(node, 4).unwrap_or_default());
+                    }
                     (2, CATALOG) => {
                         self.settings.clear();
                         self.commands.clear();
+                        self.actions.clear();
                     }
                     (2, PROMPT) => {
                         self.prompts.remove(address);
@@ -358,6 +365,10 @@ impl Asks {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn actions(&self) -> &PluginActions {
+        &self.actions
     }
 
     pub fn commands(&self) -> &PluginCommands {

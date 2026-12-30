@@ -5,6 +5,7 @@
 import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
+import { PluginKeys } from "../state/plugin_keys"
 import { LIST } from "../state/plugin_ui"
 import { nextWaiting, pickThread, stepThread } from "../state/pick"
 import type { Start } from "../state/start"
@@ -17,7 +18,7 @@ import { ChatPicker } from "./chats"
 import { ContextMenu } from "./context"
 import { Foot } from "./foot"
 import { Home } from "./home"
-import { beside, closesPicker, isScroll, placeOf, reloads, resizeOf, typesIn, type WindowKey, windowKey } from "./keys"
+import { beside, closesPicker, isScroll, OWN_KEYS, placeOf, pluginKey, reloads, resizeOf, typesIn, type WindowKey, windowKey } from "./keys"
 import { Lacks } from "./lacks"
 import { ModelFloat } from "./model"
 import { giveBack } from "./panel"
@@ -356,6 +357,38 @@ function Connected(props: { app: App; start: Start }) {
     }
   }
 
+  // The plugins' keys: what neither the window nor what has the keys took. Under a panel nothing runs.
+  const pluginKeys = new PluginKeys(app.pluginUi, app.tells, OWN_KEYS)
+  const pluginRows = read(app.pluginUi.watch, () => pluginKeys.rows())
+  onCleanup(() => pluginKeys.stop())
+  /** The key they took last, while it is held down: it does nothing again, and is no text. */
+  let held: string | undefined
+  const pluginPress = (e: KeyboardEvent): boolean => {
+    if (e.repeat || panel() || app.models.list || covers()) return false
+    const key = pluginKey(e, e.getModifierState("AltGraph"))
+    if (key === undefined) return false
+    const target = e.target instanceof Element ? e.target : undefined
+    const box = !plugin() && !allAgents() && (target === document.body || target?.closest(".composer") != null)
+    if (!pluginKeys.press(key, box)) return false
+    held = e.code
+    e.preventDefault()
+    return true
+  }
+  /** The next key of a chord, before a text box writes it. */
+  const chord = (e: KeyboardEvent) => {
+    if (e.repeat && held !== undefined && e.code === held) {
+      e.preventDefault()
+      return e.stopImmediatePropagation()
+    }
+    if (!e.repeat) held = undefined
+    if (!pluginKeys.waits || e.isComposing) return
+    if (picking() || panel()) return pluginKeys.stop()
+    if (e.key === "Escape") pluginKeys.stop()
+    else if (!pluginPress(e)) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+  }
+
   const keydown = (e: KeyboardEvent) => {
     const pressed = windowKey(e, viewing() !== undefined && !allAgents(), typesIn(e.target))
     const by = resizeOf(pressed)
@@ -391,6 +424,7 @@ function Connected(props: { app: App; start: Start }) {
       return closeAllAgents()
     }
     if (pressed === undefined) {
+      if (pluginPress(e)) return
       // What had the keys went away: the arrows and the space bar scroll the chat all the same,
       // but with a card there they are the card's.
       if (e.target === document.body && !panel() && !document.querySelector(".card .answer") && ["ArrowUp", "ArrowDown", " "].includes(e.key)) transcriptReach()?.focus()
@@ -419,9 +453,11 @@ function Connected(props: { app: App; start: Start }) {
   // Before anything else hears it: a reload would lose the thread, whoever has the keys.
   const stay = (e: KeyboardEvent) => reloads(e) && e.preventDefault()
   window.addEventListener("keydown", stay, { capture: true })
+  window.addEventListener("keydown", chord, { capture: true })
   onCleanup(() => {
     window.removeEventListener("keydown", keydown)
     window.removeEventListener("keydown", stay, { capture: true })
+    window.removeEventListener("keydown", chord, { capture: true })
   })
 
   return (
@@ -489,7 +525,7 @@ function Connected(props: { app: App; start: Start }) {
             <TaskPanel app={app} at={taskAt()} opens={(id) => (fromTasks = id)} close={() => setPanel(undefined)} />
           </Match>
           <Match when={panel() === "keys"}>
-            <Shortcuts close={() => setPanel(undefined)} />
+            <Shortcuts plugins={pluginRows()} close={() => setPanel(undefined)} />
           </Match>
           <Match when={panel() === "settings"}>
             <SettingsPanel app={app} close={() => setPanel(undefined)} />

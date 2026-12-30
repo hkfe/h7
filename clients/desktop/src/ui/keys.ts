@@ -221,6 +221,19 @@ export function typesIn(target: EventTarget | null): boolean {
   return target instanceof HTMLTextAreaElement || target.isContentEditable
 }
 
+const NAMES: Record<string, string> = { Escape: "esc", " ": "space", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }
+
+/** `e` as plugins name a key (`ctrl+g`, `alt+shift+k`, `f6`; ../state/plugin_keys.ts); none for one no plugin has. `altGraph`: AltGr is held, which types. */
+export function pluginKey(e: Pressed, altGraph: boolean, mac = MAC): string | undefined {
+  if (e.isComposing || e.metaKey || altGraph || ["Shift", "Control", "Alt", "CapsLock", "Unidentified"].includes(e.key)) return undefined
+  // On a Mac option types another character, or a dead key: the key's place says which it is.
+  const placed = mac && e.altKey ? /^(?:Key|Digit)([A-Z0-9])$/.exec(e.code ?? "")?.[1]?.toLowerCase() : undefined
+  if (e.key === "Dead" && !placed) return undefined
+  const name = placed ?? NAMES[e.key] ?? character(e).toLowerCase()
+  const shift = e.shiftKey && (name.length > 1 || /^\p{L}$/u.test(name))
+  return `${e.ctrlKey ? "ctrl+" : ""}${e.altKey ? "alt+" : ""}${shift ? "shift+" : ""}${name}`
+}
+
 /** What the list of keys says, in its order. */
 export interface Shortcut {
   /** Each a key's name as the user reads it (`ctrl+1-9`: each of the nine); any one of them does it. */
@@ -264,6 +277,12 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+plus", "ctrl+minus", "ctrl+0"], what: "larger text, smaller, the usual size", cmd: true },
   { keys: ["?", "F1", "ctrl+/"], what: "this list", cmd: true },
 ]
+
+/** The app's own keys, on every system: no plugin has one of them. */
+export const OWN_KEYS: readonly string[] = SHORTCUTS.flatMap(({ keys }) => keys).flatMap((key) => {
+  const range = /^(.*\+)(\d)-(\d)$/.exec(key)
+  return range ? Array.from({ length: Number(range[3]) - Number(range[2]) + 1 }, (_, i) => `${range[1]}${Number(range[2]) + i}`) : [key]
+})
 
 /** The names of `row`'s keys as this system has them; none when it has no such keys. */
 export const keyNames = (row: Shortcut, mac: boolean): string[] => ((mac && row.mac) || row.keys).map((key) => (mac && row.cmd ? key.replace(/^ctrl\+/, "cmd+") : key))
