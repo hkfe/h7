@@ -727,6 +727,7 @@ async fn backend_on_its_own_agent_or_an_unknown_one_does_nothing() {
     // --new still opens a new thread on it.
     let (_, _, done) = ran(&f, "/backend gemini --new").await;
     assert_eq!(done, ["threads.create"]);
+    let f = fake(true);
     let err = commands(&f)
         .run_line(run("/backend nope"), &Calls(f.clone()))
         .await
