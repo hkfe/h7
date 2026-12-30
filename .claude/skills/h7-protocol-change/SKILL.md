@@ -36,7 +36,7 @@ the schema, never from its own copy.
 - **Something a client asks for** is a `[calls.<name>]` with `requires`
   (the grant facts the Warden checks) and its `errors`.
 - **A user setting** is a catalog Option: a builtin one in
-  `server/server-06/src/systems/services.rs` `builtins()`, or a plugin's.
+  `server/h7-server/src/systems/services.rs` `builtins()`, or a plugin's.
 - **Wording** (labels, help, reasons, `why`) comes from the server.
 
 ## Compatibility
@@ -73,9 +73,9 @@ the schema, never from its own copy.
    `sdk/model.ts` and `SdkServer`, new client types in
    `src/connection/port.ts`). Locally, `clients/tui/node_modules/@h7/client`
    is a copy: copy `sdk/ts` over it after regen to typecheck.
-6. Parity: `python tools/client_parity.py check` (CI's `client-parity` job).
+6. Parity: `python devtools/qa/parity/client_parity.py check` (CI's `client-parity` job).
    A new call, event, node, remote, option kind, ui component or slot is a
-   new ledger item: `python tools/client_parity.py fix --client tui` (and
+   new ledger item: `python devtools/qa/parity/client_parity.py fix --client tui` (and
    `desktop`) adds the rows; mark each `supported`, `no: <reason>` or
    `gap: <reason>` in `clients/<client>/parity.toml`. New fields and props
    add no item; when a client does not show them yet, say so in that item's

@@ -2,7 +2,7 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.5.0"
+version = "1.6.0"
 doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
 
 [types.PluginInfo]
@@ -217,10 +217,10 @@ next = "run it again and accept the prompt"
 fields = { name = { n = 1, type = "string" } }
 
 [nodes.Plugin]
-doc = "One plugin, as clients see it."
+doc = "One plugin, as clients see it. A plugin's ask with no thread opens its Prompt below it: live state, removed when answered, timed out or when the plugin stops."
 path = "plugin/{name}"
 visibility = "replicated"
-children = ["Panel", "Mount", "Accent"]
+children = ["Panel", "Mount", "Accent", "tree.Prompt"]
 
 [nodes.Plugin.props]
 version = { n = 1, type = "string", visibility = "replicated" }
@@ -254,6 +254,7 @@ target = { n = 5, type = "string", visibility = "replicated", doc = "decoration,
 at = { n = 6, type = "u64", visibility = "replicated", doc = "decoration: the entry seq it goes under; card: the entry it follows, 0 for the end." }
 nodes = { n = 7, type = "list<UiNode>", visibility = "replicated", coalesce = true }
 problem = { n = 8, type = "string?", visibility = "replicated", doc = "Why the plugin's latest draw of this mount failed (a refused tree, h7/bad_argument, or an error in its Render), in the error's words; nodes still hold the last good tree, if any. Empty when the tree shown is the latest." }
+client = { n = 9, type = "address?", visibility = "replicated", doc = "The window that draws it, h7://<owner>/<node>/client/<id>. Unset: every window, as before." }
 
 [nodes.Accent]
 doc = "One of a plugin's accents (spec 9.6), at plugin/<name>/accent/<id>: a named palette or working-line words the person can pick in a client. Live state like Mount."

@@ -4,10 +4,10 @@ library only; reads files, never runs cargo and never touches the network.
 
     python3 devtools/test-rules/check.py [ROOT] [--all]
 
-Scope: every crate (a folder holding a Cargo.toml) under server/, except the
-0.5 server/h7-* crates, plus devtools/h7-fuzz-targets. New crates are found
-by walking, so the script needs no edit when one is added. tests/e2e-06 is
-the release layer and is skipped.
+Scope: every crate (a folder holding a Cargo.toml) under server/, plus
+devtools/h7-fuzz-targets. New crates are found
+by walking, so the script needs no edit when one is added. devtools/e2e,
+the release layer, is outside it.
 
 Test code: <crate>/tests/**/*.rs (minus tests/fixtures/ and tests/golden/),
 src/**/tests.rs, src/**/tests/*.rs, files a test-gated `mod x;` pulls in,
@@ -82,7 +82,7 @@ TEST_ATTRS = {
     "proptest",
     "test_strategy::proptest",
 }
-PRUNE_DIRS = {"target", ".git", "node_modules", "e2e-06"}
+PRUNE_DIRS = {"target", ".git", "node_modules"}
 ENFORCED_FILE = "devtools/test-rules/enforced.txt"
 
 FIX = {
@@ -449,7 +449,7 @@ def resolve_mod(file: Path, name: str, path_attr: Optional[str]) -> List[Path]:
 def find_crates(root: Path) -> List[Path]:
     crates: List[Path] = []
     bases = [(root / "server", True), (root / "devtools" / "h7-fuzz-targets", False)]
-    for base, is_server in bases:
+    for base, _ in bases:
         if not base.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
@@ -457,8 +457,6 @@ def find_crates(root: Path) -> List[Path]:
             keep = []
             for d in sorted(dirnames):
                 if d in PRUNE_DIRS or d in ("src", "tests", "benches", "examples"):
-                    continue
-                if is_server and here == base and d.startswith("h7-"):
                     continue
                 keep.append(d)
             dirnames[:] = keep

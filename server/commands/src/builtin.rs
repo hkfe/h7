@@ -1,7 +1,15 @@
 //! The command table and the commands that need no other system:
-//! `/help`, `/quit`, `/version`.
+//! `/help`, `/quit`, `/version`. Every command answers a `CommandReply`
+//! (contract spec 5.2), and the old `text` and `action` are filled beside
+//! it through 0.6.x.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use h7_services_api::pb::commands::{Action, Client, Command, ListReply, RunReply};
+use h7_services_api::pb::intents::{
+    CommandReply, Intent, IntentKind, Outcome, Reply, Tone, View, ViewKind,
+};
 
 /// One row of the command table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,30 +85,146 @@ pub fn list() -> ListReply {
     }
 }
 
-fn reply(text: String, action: Action) -> RunReply {
-    let mut r = RunReply { text, action: 0 };
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A fresh id: `<prefix>/<ms>-<n>`.
+fn fresh(prefix: &str) -> String {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}/{}-{n}", now_ms())
+}
+
+/// A fresh request id for one `commands.run`.
+pub fn request_id() -> String {
+    fresh("commands")
+}
+
+/// An intent the server sends. Its id starts with `server/`, so a decline
+/// of it never wakes a plugin.
+pub fn intent(kind: IntentKind) -> Intent {
+    Intent {
+        id: fresh("server"),
+        kind: kind as i32,
+        from: "server".to_string(),
+        sent_ms: now_ms(),
+        ..Intent::default()
+    }
+}
+
+/// `open` for `view`.
+pub fn open(view: View) -> Intent {
+    Intent {
+        view: Some(view),
+        ..intent(IntentKind::Open)
+    }
+}
+
+/// A `reply` with plain text.
+pub fn reply_intent(text: String) -> Intent {
+    Intent {
+        reply: Some(Reply {
+            text,
+            tone: Tone::Normal as i32,
+            code: None,
+            next: None,
+        }),
+        ..intent(IntentKind::Reply)
+    }
+}
+
+/// A view of `kind` with nothing else set.
+pub fn view(kind: ViewKind) -> View {
+    View {
+        kind: kind as i32,
+        ..View::default()
+    }
+}
+
+/// A handled line: `intents` for the window, and the old fields.
+pub fn handled(text: String, action: Action, intents: Vec<Intent>) -> RunReply {
+    let mut r = RunReply {
+        text,
+        action: 0,
+        reply: Some(CommandReply {
+            outcome: Outcome::Handled as i32,
+            request: String::new(),
+            intents,
+            message: None,
+        }),
+    };
     r.set_action(action);
     r
 }
 
-/// `/help`: the command table; the client adds its own keys.
+/// `/help`: the command table; the client adds its own keys. The window
+/// opens its help view; the old text is the table.
 pub fn help() -> RunReply {
     let width = COMMANDS.iter().map(|c| c.usage.len()).max().unwrap_or(0);
     let lines: Vec<String> = COMMANDS
         .iter()
         .map(|c| format!("{:width$}  {}", c.usage, c.summary))
         .collect();
-    reply(lines.join("\n"), Action::Help)
+    handled(
+        lines.join("\n"),
+        Action::Help,
+        vec![open(view(ViewKind::Help))],
+    )
 }
 
-/// Plain text to show.
+/// Plain text to show, as a `reply`. Empty text sends nothing.
 pub fn show(text: String) -> RunReply {
-    reply(text, Action::Show)
+    let intents = if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![reply_intent(text.clone())]
+    };
+    handled(text, Action::Show, intents)
 }
 
-/// `/quit`: the client leaves; nothing stops on the server.
+/// `/quit`: the client leaves; nothing stops on the server. It stays a
+/// server command through 0.6.x for clients that send it; removed at 0.7.
 pub fn quit() -> RunReply {
-    reply(String::new(), Action::Quit)
+    handled(String::new(), Action::Quit, Vec::new())
+}
+
+/// A line that names no command: the client sends `line` to the thread.
+pub fn send_to_agent(line: &str) -> RunReply {
+    let mut r = RunReply {
+        text: String::new(),
+        action: 0,
+        reply: Some(CommandReply {
+            outcome: Outcome::SendToAgent as i32,
+            request: String::new(),
+            intents: Vec::new(),
+            message: Some(line.to_string()),
+        }),
+    };
+    r.set_action(Action::Show);
+    r
+}
+
+/// A plugin's reply, with the old fields filled from it: the text of its
+/// `reply` intents, one per line, to show.
+pub fn from_plugin(reply: CommandReply) -> RunReply {
+    let text = reply
+        .intents
+        .iter()
+        .filter_map(|i| i.reply.as_ref())
+        .map(|r| r.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut r = RunReply {
+        text,
+        action: 0,
+        reply: Some(reply),
+    };
+    r.set_action(Action::Show);
+    r
 }
 
 /// `/version`: what to quote in a bug report (0.5's `builtin.luau` port).
@@ -135,5 +259,5 @@ pub fn version(about: &About, client: Option<&Client>, thread: Option<&str>) -> 
         Some(t) => format!("Thread: {t}"),
         None => "Thread: none open".to_string(),
     });
-    reply(lines.join("\n"), Action::Show)
+    show(lines.join("\n"))
 }

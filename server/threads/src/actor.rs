@@ -11,7 +11,7 @@ use h7_backend_contract::{BackendEvent, EventBody, TurnStatus};
 use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{Input, SessionEvent, SessionStart};
-use h7_config::Isolation;
+use h7_config::{Effective, Enforce, Isolation, Level};
 use h7_kernel::notice::{Notice, NoticeSink, TracingNotices};
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{
@@ -822,6 +822,12 @@ impl ThreadActor {
         };
         self.append(ctx, tk::CREATED, payload).await?;
         self.grant_up(ctx);
+        // A mirrored subagent has its parent's level: the parent told.
+        if !c.mirrored
+            && let Some(own) = c.chain.last()
+        {
+            self.tell_fell_back(ctx, own.isolation, None).await?;
+        }
         self.deps.tiers.tier(TierEvent::Woke {
             thread: self.me.clone(),
             user_facing: !c.background,
@@ -1074,6 +1080,48 @@ impl ThreadActor {
             .map(|c| c.backend.clone())
             .unwrap_or_default();
         self.deps.host.manifest(&id).map_or(id, |m| m.backend.name)
+    }
+
+    /// Says so when `level` runs looser than asked (I2 as I1 in 0.6.0), so
+    /// it never does silently: a warning in this thread's conversation
+    /// (`thread.notice`, code `h7/isolation_fell_back`). About this thread
+    /// itself (`child` is `None`) it also raises the coded notice, which
+    /// the keeper records as a node notice and writes to server.log. The
+    /// Warden's audit entries show the level each envelope ran at.
+    pub(crate) async fn tell_fell_back(
+        &mut self,
+        ctx: &Ctx,
+        level: Level,
+        child: Option<&Address>,
+    ) -> Result<(), ActorFault> {
+        let Some(e) = level.enforce(Enforce::V0_6).filter(Effective::fell_back) else {
+            return Ok(());
+        };
+        let who = match child {
+            None => "this thread".to_owned(),
+            Some(c) => format!("child {c}"),
+        };
+        let Some(text) = e.fell_back_text(&who) else {
+            return Ok(());
+        };
+        let code = codes::ISOLATION_FELL_BACK;
+        let ev = pb::thread::NoticeEvent {
+            level: pb::thread::Level::Warn as i32,
+            code: Some(code.into()),
+            text: text.clone(),
+            cause: None,
+            next: Some(codes::next_step(code).into()),
+        };
+        self.append(
+            ctx,
+            crate::kinds::backend::stored::NOTICE,
+            ev.encode_to_vec(),
+        )
+        .await?;
+        if child.is_none() {
+            self.notice(code, text);
+        }
+        Ok(())
     }
 
     /// An info notice in the thread's conversation (`thread.notice`).

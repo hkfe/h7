@@ -328,6 +328,34 @@
   line-height: 18px;
 }
 
+/* Around a row: its menu's button is over the time, with the pointer or once it is open. */
+.thread-row {
+  position: relative;
+}
+
+.thread-row > .side-menu-root {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+}
+
+.thread-more {
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+}
+
+.thread-row:hover .thread-more,
+.thread-more:focus-visible,
+.thread-more[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.thread-row[data-menu]:hover .thread-time,
+.thread-row:has(.thread-more[aria-expanded="true"]) .thread-time {
+  visibility: hidden;
+}
+
 .thread[data-current],
 .thread[data-current]:hover {
   background: var(--color-selected);
@@ -365,6 +393,12 @@
   color: var(--color-t2);
   font-size: var(--text-xs);
   line-height: 16px;
+}
+
+.thread-pin {
+  flex: none;
+  color: var(--color-look);
+  font-size: var(--text-xs);
 }
 
 .thread-agents,

@@ -101,7 +101,7 @@ const HERE: Here = {
  * that the page does not have yet. The server lists none of them, so typed
  * they would go to the agent as words.
  */
-const NOT_YET: ReadonlySet<string> = new Set(["rename", "pin", "unpin", "fork", "backend", "effort"])
+const NOT_YET: ReadonlySet<string> = new Set(["effort"])
 
 /** On the H7 0.6 link, its built-ins run here too (`src-tauri/src/wire/gate.rs`); `/plugin` is above. */
 const HERE_06: Here = { ...HERE, help: "none", version: "none", log: "some", model: "none" }
@@ -201,6 +201,8 @@ export function routeOf(text: string, commands: readonly Command[], home = false
   const parsed = parseCommand(text)
   const runs = parsed && commands.find((command) => command.runs && command.name === parsed.name)
   if (here === HERE_06 && parsed && !runs && NOT_YET.has(parsed.name)) return { kind: "refused", why: `/${parsed.name} is not in the app yet: it runs in the terminal window` }
+  // On 0.6 the server runs a plugin's command, with or without a thread.
+  if (here === HERE_06 && parsed && runs?.source === "plugin") return { kind: "run", ...parsed, own: "its plugin" }
   if (!parsed || !runs || !ours(runs)) return { kind: "send" }
   const { name, args } = parsed
   const own = ownOf(runs)

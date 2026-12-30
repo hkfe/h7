@@ -589,13 +589,10 @@ class Lexer(RuleCase):
         hits, _, _ = scan_files({"server/demo/src/lib.rs": "#[cfg(not(test))]\nmod real {\n    fn f() { std::thread::sleep(d); }\n}\n"})
         self.assertEqual(hits, [])
 
-    def test_fixtures_golden_and_e2e_are_out_of_scope(self):
+    def test_fixtures_are_out_of_scope(self):
         hits, _, crates = scan_files(
             {
                 "server/demo/tests/fixtures/f.rs": "fn f() { std::thread::sleep(d); }\n",
-                "server/h7-core/Cargo.toml": "[package]\n",
-                "server/h7-core/tests/t.rs": "fn f() { std::thread::sleep(d); }\n",
-                "server/demo/e2e-06/x/Cargo.toml": "[package]\n",
             }
         )
         self.assertEqual(hits, [])

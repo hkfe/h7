@@ -1,66 +1,21 @@
+# Moved to infra/devboxes/devbox-us-1/nixos (0.6.1). The box's
+# system.autoUpgrade still fetches github:hkfe/h7?dir=infra/devbox/nixos
+# until it has switched once: this flake evaluates the new one, whose
+# configuration.nix points autoUpgrade at the new folder. Deleted in 0.6.2.
+#
+# The inputs are the new flake's, word for word, and flake.lock is a copy of
+# its lock, so both build the same system. Paths outside this folder resolve
+# inside the same source tree, as toolchains.nix's rust-toolchain.toml does.
 {
-  description = "H7 devbox: the build box's whole OS";
+  description = "H7 devbox (moved): forwards to infra/devboxes/devbox-us-1/nixos";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
     sops-nix = {
-      # Pinned to the last commit that builds with Go 1.25 (nixos-25.11's
-      # Go); later commits need Go 1.26. Move with the nixpkgs release.
       url = "github:Mic92/sops-nix/13616fff713a9f94055c66f15687ebdc17a335df";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs =
-    {
-      self,
-      nixpkgs,
-      sops-nix,
-    }:
-    let
-      system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
-    in
-    {
-      # The scheduler daemon and devbox-job, from infra/devbox/scheduler.
-      packages.${system} = rec {
-        devbox-scheduler = pkgs.callPackage ./scheduler-package.nix { };
-        default = devbox-scheduler;
-      };
-
-      # Every devbox module, without the Azure guest settings, so the VM
-      # test can run the same modules under QEMU.
-      nixosModules.devbox = {
-        imports = [
-          sops-nix.nixosModules.sops
-          ./modules/storage.nix
-          ./modules/identity.nix
-          ./modules/users.nix
-          ./modules/toolchains.nix
-          ./modules/scheduler.nix
-          ./modules/tailscale.nix
-          ./modules/idle-stop.nix
-        ];
-      };
-
-      # The box itself: `nixos-rebuild switch --flake .#devbox`.
-      nixosConfigurations.devbox = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          self.nixosModules.devbox
-          ./configuration.nix
-        ];
-      };
-
-      checks.${system} = {
-        vm-test = import ./tests/vm-test.nix {
-          inherit pkgs;
-          devboxModule = self.nixosModules.devbox;
-        };
-        # Evaluates and builds the real box's system closure.
-        toplevel = self.nixosConfigurations.devbox.config.system.build.toplevel;
-      };
-
-      formatter.${system} = pkgs.nixfmt-rfc-style;
-    };
+  outputs = inputs: (import ../../devboxes/devbox-us-1/nixos/flake.nix).outputs inputs;
 }

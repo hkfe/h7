@@ -55,7 +55,7 @@ export function browserScreen(input: BrowserInput, columns: number, rows: number
     ]),
   ]
   const room = Math.max(0, rows - hint.length)
-  const title = cutTo(actionInfo("ui.open_panels").label, Math.max(1, columns - 2))
+  const title = cutTo(actionInfo("actions.open_panels").label, Math.max(1, columns - 2))
   const top: Line[] = [[span(` ${title}`, TITLE)], [span("─".repeat(columns), { fg: "hair" })], []]
   const list = listLines(input, columns)
   const shown = Math.max(0, room - top.length)

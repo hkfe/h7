@@ -1,6 +1,6 @@
 name: Nightly tests
 
-# Layer 2 of the tests (RELEASING.md, "Nightly (layer 2)"): what is too
+# Layer 2 of the tests (docs/contributing/releasing.md, "Nightly (layer 2)"): what is too
 # slow for the pull request gate. Each suite has a fixed time slice, its
 # job's timeout-minutes (fuzz: libFuzzer's -max_total_time per target),
 # and a suite that runs out of time is red. .github/scripts/nightly_plan.py
@@ -442,7 +442,7 @@ jobs:
           fi
           python .github/scripts/nightly_issue.py --repo "$REPO" --branch "$BRANCH" \
             --default-branch "$default_branch" --run-url "$RUN" "${results[@]}"
-      # The fake gh of tools/test_nightly_issue.py passes the same check.
+      # The fake gh of .github/scripts/tests/test_nightly_issue.py passes the same check.
       - name: gh still takes what nightly_issue.py passes
         if: ${{ !cancelled() }}
         env:

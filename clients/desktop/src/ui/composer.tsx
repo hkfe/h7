@@ -12,6 +12,7 @@ import type { Composer as Writing } from "../state/composer"
 import { oneLine } from "../view/unseen"
 import { change, Chips, takePaste } from "./attachments"
 import { CompleteMenu } from "./complete"
+import { ContextChips } from "./context_chips"
 import { boxKey, composes, menuKey, outsideKey, repeats, typesIn } from "./keys"
 import { Icon, Key } from "./marks"
 import { read, tick } from "./watch"
@@ -157,6 +158,11 @@ export function Composer(props: { app: App }) {
         newLine()
         return true
       case "leave":
+        // What a plugin shows in the thread's place goes first.
+        if (app.pluginUi.page !== undefined) {
+          app.pluginUi.back()
+          return true
+        }
         // The card's next: it takes no key while a field has the focus.
         if (!composer.escape() && app.cardWaits) box.blur()
         return true
@@ -221,6 +227,7 @@ export function Composer(props: { app: App }) {
           if (chosen) take(chosen)
         }}
       />
+      <ContextChips app={app} />
       <Chips app={app} />
       <textarea
         ref={box}

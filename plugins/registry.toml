@@ -1,12 +1,16 @@
 # Registry data for each plugin in plugins/: what its author does not set.
-# devtools/registry/build_index.py checks this file and builds index.json
+# devtools/registry/build_index.py checks this file and builds marketplace.json
 # from it and the folders.
 #
 #   tier      "official" (hkfe, in hkfe/h7) or "community". Required.
-#   default   H7 ships it (server/server-06/build.rs) and installs it on start
+#   default   H7 ships it (server/h7-server/build.rs) and installs it on start
 #             when that H7 can run it (`h7-server plugin defaults`). Official only.
 #   verified  a maintainer checked the publisher. Community only.
 #   yanked    a table of "version" = "reason".
+#   h7        the H7 versions its builds run on, when not every H7 its
+#             manifest allows: "<0.6.0" marks a plugin built on H7 0.5's
+#             services, which does not start on 0.6. Search says so, and
+#             install refuses it on an H7 outside the range. Not on a default.
 #
 # A new plugin's pull request adds its entry with only tier = "community"
 # (check fails for a folder without one). Only a maintainer sets or changes
@@ -14,6 +18,7 @@
 
 [plugins.agents]
 tier = "official"
+h7 = "<0.6.0"
 
 [plugins.approvals]
 tier = "official"
@@ -25,6 +30,7 @@ default = true
 
 [plugins.backend]
 tier = "official"
+h7 = "<0.6.0"
 
 [plugins.chats]
 tier = "official"
@@ -47,6 +53,7 @@ default = true
 
 [plugins.groups]
 tier = "official"
+h7 = "<0.6.0"
 
 [plugins.manager]
 tier = "official"
@@ -54,6 +61,7 @@ default = true
 
 [plugins.models]
 tier = "official"
+h7 = "<0.6.0"
 
 [plugins.motion]
 tier = "official"
@@ -69,6 +77,7 @@ default = true
 
 [plugins.status]
 tier = "official"
+h7 = "<0.6.0"
 
 [plugins.telemetry]
 tier = "official"
@@ -80,6 +89,7 @@ default = true
 
 [plugins.thinking]
 tier = "official"
+h7 = "<0.6.0"
 
 [plugins.usage]
 tier = "official"

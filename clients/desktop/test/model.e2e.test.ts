@@ -18,7 +18,7 @@ import { type Drawn, draw } from "../src/view/node"
 import { socketTransport } from "./socket"
 
 const SERVER = process.env.H7_SERVER
-const TURN = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures", "resume.jsonl")
+const TURN = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures", "resume.jsonl")
 const exe = process.platform === "win32" ? ".exe" : ""
 
 /** Waits longer than the unit tests do: a real process answers. */

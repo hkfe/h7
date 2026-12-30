@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
+use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use thiserror::Error;
 
 use super::budget::{Budgets, Entry, Gate, HeapError, check_heap};
@@ -18,6 +18,8 @@ use super::profile::{Profile, Report};
 use super::reactive;
 use super::signal::{self, MAX_DELIVERIES, Slice};
 pub use crate::fault::Fault;
+use crate::faults::Level;
+use crate::scrub::{REDACT_BYTES, redact};
 
 /// Globals a plugin must not have: they read or replace another
 /// function's environment, load code outside the plugin loader, or (`debug`)
@@ -123,6 +125,10 @@ pub type Language = Arc<dyn Fn(&Lua, &Table) -> mlua::Result<()> + Send + Sync>;
 /// Makes `h7.GetService` for one VM (the host's bridge, Task 6).
 pub type GetService = Arc<dyn Fn(&Lua) -> mlua::Result<Function> + Send + Sync>;
 
+/// Where the plugin's `print` (info) and `warn` lines go, redacted: the
+/// host puts them in the plugin's log.
+pub type Print = Arc<dyn Fn(Level, &str) + Send + Sync>;
+
 /// How to build a plugin's VM.
 #[derive(Clone, Default)]
 pub struct VmConfig {
@@ -133,6 +139,7 @@ pub struct VmConfig {
     /// same numbers each run. `None`: Luau's own.
     seed: Option<i32>,
     language: Option<Language>,
+    print: Option<Print>,
 }
 
 /// What `h7:About()` answers: H7's build and the system it runs on.
@@ -156,6 +163,7 @@ impl VmConfig {
             about: None,
             seed: None,
             language: None,
+            print: None,
         }
     }
 
@@ -184,6 +192,13 @@ impl VmConfig {
     /// `h7.GetService` is nil.
     pub fn with_get_service(mut self, get: GetService) -> Self {
         self.get_service = Some(get);
+        self
+    }
+
+    /// `print` and `warn` in the VM hand their line, redacted, to
+    /// `print`. Without it `print` is Luau's own and `warn` is nil.
+    pub fn with_print(mut self, print: Print) -> Self {
+        self.print = Some(print);
         self
     }
 }
@@ -620,8 +635,38 @@ fn base(lua: &Lua, gate: &Rc<Gate>, oom: &Rc<Cell<bool>>, config: &VmConfig) -> 
         globals.raw_set(name, Value::Nil)?;
     }
     guard_catches(lua, gate, oom, &globals)?;
+    if let Some(print) = &config.print {
+        print_fns(lua, &globals, print)?;
+    }
     crate::stdlib::harden(lua)?;
     lua.sandbox(true)
+}
+
+/// `print` and `warn`: their arguments as `tostring` gives them, tab
+/// apart, as Luau's `print` joins them, redacted, to `print` at info and
+/// warn. Text past [`REDACT_BYTES`] is dropped.
+fn print_fns(lua: &Lua, globals: &Table, print: &Print) -> mlua::Result<()> {
+    let tostring: Function = globals.raw_get("tostring")?;
+    for (name, level) in [("print", Level::Info), ("warn", Level::Warn)] {
+        let (print, tostring) = (Arc::clone(print), tostring.clone());
+        let f = lua.create_function(move |_, args: MultiValue| {
+            let mut text = String::new();
+            for (i, arg) in args.into_iter().enumerate() {
+                if text.len() >= REDACT_BYTES {
+                    break;
+                }
+                if i > 0 {
+                    text.push('\t');
+                }
+                let arg: mlua::LuaString = tostring.call(arg)?;
+                text.push_str(&arg.to_string_lossy());
+            }
+            print(level, &redact(&text));
+            Ok(())
+        })?;
+        globals.raw_set(name, f)?;
+    }
+    Ok(())
 }
 
 /// `h7:About()`: a new table each call, so a plugin may keep or change it.

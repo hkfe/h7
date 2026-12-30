@@ -11,8 +11,7 @@ import type { Agent } from "../src/protocol"
 import { App } from "../src/state/app"
 import { Swarms } from "../src/state/swarms"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, say, sdkGateway } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, noNative, say, sdkGateway } from "./sdk_fakes"
 
 const KEPT = "h7.swarms"
 let kept: Map<string, string>

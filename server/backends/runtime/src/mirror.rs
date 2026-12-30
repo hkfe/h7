@@ -190,6 +190,18 @@ fn log(thread: Address, kind: &'static str, body: RecordBody, taint: u32) -> Rou
     })
 }
 
+/// A report about a subagent rather than its own work: it may arrive after
+/// the subagent ended (a CLI sends usage with or after the end), so it
+/// never reopens one.
+fn is_report(body: &EventBody) -> bool {
+    matches!(
+        body,
+        EventBody::SubagentProgress { .. }
+            | EventBody::SubagentFinished { .. }
+            | EventBody::SubagentUsage { .. }
+    )
+}
+
 fn is_subagent(body: &EventBody) -> bool {
     matches!(
         body,
@@ -275,6 +287,7 @@ impl Mirror {
         }
         let target = match &agent {
             None => self.root.clone(),
+            Some(a) if is_report(&body) => self.known(a, &mut out),
             Some(a) => self.ensure(a, &mut out),
         };
         let inner = if agent.is_some() {
@@ -301,7 +314,7 @@ impl Mirror {
                 self.spawn(&target, inner, id, start, &mut out);
             }
             EventBody::SubagentProgress { id, summary } => {
-                let child = self.ensure(&id, &mut out);
+                let child = self.known(&id, &mut out);
                 let body = RecordBody::Event(EventBody::SubagentProgress { id, summary });
                 out.push(log(child, kinds::AGENT_PROGRESS, body, taint::OTHER_AGENT));
             }
@@ -310,7 +323,7 @@ impl Mirror {
                 total_tokens,
                 duration_ms,
             } => {
-                let child = self.ensure(&id, &mut out);
+                let child = self.known(&id, &mut out);
                 let body = RecordBody::Event(EventBody::SubagentUsage {
                     id,
                     total_tokens,
@@ -348,7 +361,12 @@ impl Mirror {
 
     /// `None` support: every subagent event goes to one opaque child.
     fn fold(&mut self, body: EventBody, out: &mut Vec<Routed>) {
-        let child = self.ensure(&AgentId::new(OPAQUE_ID), out);
+        let opaque = AgentId::new(OPAQUE_ID);
+        let child = if is_report(&body) {
+            self.known(&opaque, out)
+        } else {
+            self.ensure(&opaque, out)
+        };
         let kind = if is_subagent(&body) {
             Some(kinds::AGENT_PROGRESS)
         } else {
@@ -368,7 +386,14 @@ impl Mirror {
         }
     }
 
-    /// Ends every open child with the parent's turn.
+    /// Ends every child still open, as the engine that ran them is gone.
+    pub fn end_all(&mut self, status: SubagentStatus) -> Vec<Routed> {
+        let mut out = Vec::new();
+        self.end_open(status, &mut out);
+        out
+    }
+
+    /// Ends every open child, each with no result of its own.
     fn end_open(&mut self, status: SubagentStatus, out: &mut Vec<Routed>) {
         let open: Vec<AgentId> = self
             .agents
@@ -398,6 +423,15 @@ impl Mirror {
                 };
                 self.spawn(&root, taint::CLEAN, agent.clone(), start, out)
             }
+        }
+    }
+
+    /// The thread of `agent` for a report about it: started implicitly
+    /// when unknown, but left ended when finished.
+    fn known(&mut self, agent: &AgentId, out: &mut Vec<Routed>) -> Address {
+        match self.agents.get(agent) {
+            Some(a) => a.address.clone(),
+            None => self.ensure(agent, out),
         }
     }
 

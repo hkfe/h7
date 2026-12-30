@@ -11,7 +11,6 @@ h7-backend-acp = { path = "../../server/backends/acp" }
 h7-backend-claude = { path = "../../server/backends/claude" }
 h7-backend-codex = { path = "../../server/backends/codex" }
 h7-backend-contract = { path = "../../server/backends/contract" }
-h7-claude = { path = "../../server/h7-claude" }
 serde_json.workspace = true
 
 [dev-dependencies]

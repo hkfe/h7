@@ -47,7 +47,8 @@ export type Item = Base &
         ms?: number
       }
     | { kind: "tool"; tool: Tool }
-    | { kind: "notice"; text: string; level: Level }
+    /** `id`: the server's, for one that goes when the server takes it back. */
+    | { kind: "notice"; text: string; level: Level; id?: string }
   )
 
 export type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>
@@ -103,6 +104,9 @@ const draws = (item: Item) => item.kind !== "thinking" || item.done
 /** False for an item a replay may lack (see `OwnItems`). */
 const kept = (item: Item) => !item.key.startsWith("cut:")
 
+/** The entry of the thread's log an event came in; none for a word that streams, and for what the window says (as the TUI's). */
+export const entrySeqs = new WeakMap<Event, number>()
+
 /** Counted over all transcripts: an item put back into another (`putOwn`) never meets its own key there. */
 let owned = 0
 
@@ -146,8 +150,27 @@ export class Transcript {
     private readonly pace: Pace = atOnce,
   ) {}
 
+  /** The log entry each item is of, where it is known. */
+  private readonly seqs = new WeakMap<Item, number>()
+
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
+    const seq = entrySeqs.get(event)
+    // An answer or a thought that streamed is that of the entry with the whole of it.
+    const streamed = event.kind === "text" ? this.writing : event.kind === "thinking" ? this.thought : undefined
+    const before = this.items.length
+    this.take(event, now)
+    if (seq === undefined) return
+    if (streamed) this.seqs.set(streamed, seq)
+    for (let i = before; i < this.items.length; i++) this.seqs.set(this.items[i]!, seq)
+  }
+
+  /** The item of log entry `seq`: the last one that an entry up to it made. */
+  itemAtSeq(seq: number): Item | undefined {
+    return this.items.findLast((item) => (this.seqs.get(item) ?? Number.POSITIVE_INFINITY) <= seq)
+  }
+
+  private take(event: Event, now?: number) {
     switch (event.kind) {
       case "user":
         this.settle(now)
@@ -273,12 +296,33 @@ export class Transcript {
     return Array.from(this.runs, (item) => item.tool)
   }
 
-  /** The window says something in the chat. */
-  notice(text: string, level: Level = "info") {
-    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level) }
+  /** The window says something in the chat; `id`: the server's notice it is, which shows once, with its latest words. */
+  notice(text: string, level: Level = "info", id?: string) {
+    const known = id === undefined ? undefined : this.noticeOf(id)
+    if (known) {
+      Object.assign(known, { text, level: levelOf(text, level) })
+      this.touched.add(known)
+      return this.tell()
+    }
+    const item: Item = { key: `own:${++owned}`, watch: new Watch(), kind: "notice", text, level: levelOf(text, level), ...(id === undefined ? {} : { id }) }
     this.own.add(item)
     this.items.push(item)
     this.group(item)
+    this.tell()
+  }
+
+  private noticeOf(id: string): ItemOf<"notice"> | undefined {
+    for (const item of this.own) if (item.kind === "notice" && item.id === id) return item
+    return undefined
+  }
+
+  /** The server took notice `id` back. */
+  dropNotice(id: string) {
+    const item = this.noticeOf(id)
+    if (!item) return
+    this.own.delete(item)
+    this.items = this.items.filter((each) => each !== item)
+    this.regroup()
     this.tell()
   }
 
@@ -307,11 +351,15 @@ export class Transcript {
     while (k < back.length) out.push(back[k++]!.item)
     for (const { item } of back) this.own.add(item)
     this.items = out
+    this.regroup()
+    this.tell()
+  }
+
+  private regroup() {
     this.groups = []
     this.groupOf.clear()
-    for (const item of out) this.group(item)
+    for (const item of this.items) this.group(item)
     this.move()
-    this.tell()
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */

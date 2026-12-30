@@ -16,8 +16,8 @@ const draw = (tree: ViewNode, columns: number, more: { color?: "none"; now?: num
   renderView(tree, columns, { now: NOW, ...more }).lines.map((l) => plain(l))
 const styleOf = (lines: Line[], text: string) => lines.flat().find((s) => s.text.includes(text))?.style
 
-test("the TUI's schemas are the server's (protocol/rust/src/view/components.json)", () => {
-  const json = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", "protocol", "rust", "src", "view", "components.json"), "utf8"))
+test("the TUI's schemas are the 0.5 protocol's (clients/desktop/protocol/rust/src/view/components.json)", () => {
+  const json = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "desktop", "protocol", "rust", "src", "view", "components.json"), "utf8"))
   expect(SCHEMA).toEqual(json)
 })
 

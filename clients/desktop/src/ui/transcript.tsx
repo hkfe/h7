@@ -25,6 +25,7 @@ import { SendingRows } from "./attachments"
 import { copied, copySelection, selectedText, textOf, textUnseen } from "./copy"
 import { apart, Heights, type Range } from "./heights"
 import { withCommand } from "./keys"
+import { PlacedLast } from "./plugin_places"
 import { showReach } from "./reach"
 import { BlockView } from "./rows"
 import { NEAR, scrollMeans, stepOf } from "./scroll"
@@ -495,6 +496,7 @@ export function TranscriptView(props: TranscriptProps) {
         {/* Watched as the blocks are: a message that comes or goes here moves the end. */}
         <Show when={props.agent === undefined}>
           <div class="on-the-way" ref={(element) => sizes.observe(element)}>
+            <PlacedLast app={app} of={transcript} />
             {/* Once Solid's effects are over (see above). */}
             <SendingRows app={app} sent={() => queueMicrotask(() => !gone && toEnd())} />
           </div>

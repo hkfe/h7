@@ -24,7 +24,7 @@ Only runs on the default branch or on core-0.6 touch issues; any other
 run (a pull request's) only writes the summary. An empty
 --default-branch is an error, not "no issue changes": a release gate
 that does nothing without a word is the worst way for it to fail. An
-open `nightly` issue blocks the next release (RELEASING.md, "Nightly
+open `nightly` issue blocks the next release (docs/contributing/releasing.md, "Nightly
 (layer 2)").
 
 --check-gh runs the contract this script needs from `gh` (the flags it

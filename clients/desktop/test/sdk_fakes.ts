@@ -6,15 +6,25 @@
 // thread.created, as the server writes it, and the fake ports read it there.
 
 import { create, toBinary } from "@bufbuild/protobuf"
-import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
+import { Address, type DialFn, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import { FakeGateway } from "@h7/client/testing"
 
+import type { Native } from "../src/connection/native"
+import { appAddressOf } from "../src/connection/sdk/ports"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/protocol"
 import { App } from "../src/state/app"
-import { noNative } from "./mock"
+
+/** What the page asks of the system, answered as by a user who picks no folder. */
+export const noNative: Native = {
+  openLink: async () => {},
+  pickFolder: async () => null,
+  listFiles: async () => ({ files: [], more: false }),
+  loadDrafts: async () => [],
+  keepDraft: async () => {},
+}
 
 export const NODE = Address.parse("h7://you/laptop")
 export const T1 = "h7://you/laptop/thread/1"
@@ -55,19 +65,31 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
       return { thread: req.thread ?? T1 }
     },
     detach: async (t) => void calls.push(`detach ${t}`),
-    close: none,
+    close: async (t) => void calls.push(`close ${t}`),
+    rename: async (t, title) => void calls.push(`rename ${t} ${title}`),
+    pin: async (t, pinned) => void calls.push(`pin ${t} ${pinned}`),
+    fork: async (t, title) => {
+      calls.push(`fork ${t} ${title ?? ""}`)
+      return `${t}-fork`
+    },
     send: async (req) => {
       calls.push(`send ${req.text}`)
       return {}
     },
-    chipRemove: none,
+    chipRemove: async (t, id) => void calls.push(`chip ${t} ${id}`),
+    clearNotice: async (address) => {
+      calls.push(`clear ${address}`)
+      return true
+    },
     approve: async (req) => void calls.push(`approve ${req.requestId} ${req.decision}`),
     seen: none,
     answer: none,
     interrupt: async () => void calls.push("interrupt"),
     queue: async () => ({}),
+    swapBackend: async (thread, backend) => void calls.push(`swap ${thread} ${backend}`),
     select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
+    setSecret: async (plugin, key, value) => void calls.push(`secret ${plugin} ${key} ${value}`),
     runCommand: async () => ({ handled: true }),
     stop: async () => void calls.push("stop"),
     viewEvent: async () => ({}),
@@ -80,13 +102,16 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
 }
 
 /** An H7Client on a FakeGateway, redialing fast; another window is another `name`. */
-export async function fakeClient(gw: FakeGateway, name = "desktop"): Promise<H7Client> {
+export async function fakeClient(gw: FakeGateway, name = "desktop", more: { dial?: DialFn; maxRedials?: number } = {}): Promise<H7Client> {
   return H7Client.connect({
     endpoint: "mem:",
     client: NODE.child("client", name),
     signer: await signerFromSeed(newSeed()),
     dial: gw.dial,
+    // As the app's own connection (src/connection/wire.ts).
+    addressOf: appAddressOf(NODE),
     wire: { redialInitialMs: 5, redialMaxMs: 20 },
+    ...more,
   })
 }
 

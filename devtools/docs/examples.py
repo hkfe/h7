@@ -22,13 +22,13 @@ The blocks in docs/plugins/guide/*.md (not the apigen reference pages):
 that does not parse, then luau-lsp against a stand-in definitions file,
 where a good example must pass and a bad one must fail. Then it
 parses every example with luau-compile 0.748, the Luau the server runs
-(luau-lsp has its own, newer Luau). Once the author bundle exists
-(server/h7-api/types/h7.d.luau and h7-test.d.luau, which apigen writes) it
-also type-checks the whole files with luau-lsp against it: luau-analyze
+(luau-lsp has its own, newer Luau). With the author bundle
+(devtools/docs/types/h7.d.luau and h7-test.d.luau, the plugin API the
+guides document, frozen when its generator went in 0.6.1) it also type-checks the whole files with luau-lsp against it: luau-analyze
 cannot load definitions files. A relative `require` in an example gets an
 untyped stand-in module, since the module it names is not on the page.
 `fetch` downloads both tools for this machine (or `--platform`) at the
-versions pinned in tools/plugin-toolchain.toml and checks their SHA-256s.
+versions pinned in devtools/plugins/plugin-toolchain.toml and checks their SHA-256s.
 
 Standard library only; `extract`, `selftest` and `check` run on Python 3.9.
 """
@@ -50,11 +50,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
-# Only the guides: the reference pages (docs/plugins/api, apigen's) show
+# Only the guides: the reference pages (docs/plugins/api) show
 # declarations such as `Id: string` in ```luau blocks, which do not parse
-# as code. The author bundle apigen writes is type-checked instead.
+# as code.
 FOLDERS = ("docs/plugins/guide",)
-BUNDLE = "server/h7-api/types"
+BUNDLE = "devtools/docs/types"
 # The first word after ``` is the language; the rest of the line is ignored.
 _FENCE = re.compile(r"^```\s*(\S*)")
 _SPEC = re.compile(r"^--\s*tests/[\w./-]+\.spec\.luau\s*$")
@@ -206,8 +206,8 @@ def run(cmd: List[str], cwd: Path) -> Tuple[bool, str]:
     return passed(result.returncode, output), output
 
 
-# A stand-in for the author bundle, so the luau-lsp path runs before
-# apigen writes the real one.
+# A stand-in for the author bundle, so the luau-lsp path is checked on its
+# own.
 STAND_IN = 'declare h7: {\n\tAnswer: (self: any) -> number,\n}\n'
 STAND_IN_TEST = "declare function expect(value: any): any\n"
 # (file, code, passes) for luau-compile, which only parses.
@@ -298,7 +298,7 @@ def check(root: Path, tools: Path) -> int:
 
 
 def host_platform() -> str:
-    """This machine's key in tools/plugin-toolchain.toml, such as
+    """This machine's key in devtools/plugins/plugin-toolchain.toml, such as
     `windows-x86_64` or `macos-aarch64`."""
     system = {"Windows": "windows", "Darwin": "macos"}.get(host.system(), "linux")
     machine = host.machine().lower()
@@ -311,12 +311,12 @@ def pins(root: Path, platform: str) -> Dict[str, Tuple[str, str]]:
     and luau-lsp."""
     import tomllib
 
-    data = tomllib.loads((root / "tools" / "plugin-toolchain.toml").read_text(encoding="utf-8"))
+    data = tomllib.loads((root / "devtools" / "plugins" / "plugin-toolchain.toml").read_text(encoding="utf-8"))
     out = {}
     for tool in ("luau-analyze", "luau-lsp"):
         builds = data[tool]["builds"]
         if platform not in builds:
-            raise ExamplesError(f"tools/plugin-toolchain.toml has no {tool} build for {platform}")
+            raise ExamplesError(f"devtools/plugins/plugin-toolchain.toml has no {tool} build for {platform}")
         build = builds[platform]
         out[tool] = (build["url"], build["sha256"])
     return out
@@ -352,7 +352,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p = sub.add_parser("fetch", help="download the pinned luau-compile and luau-lsp")
     p.add_argument("--dest", required=True)
-    p.add_argument("--platform", default=host_platform(), help="a key in tools/plugin-toolchain.toml (default: this machine's)")
+    p.add_argument("--platform", default=host_platform(), help="a key in devtools/plugins/plugin-toolchain.toml (default: this machine's)")
     p = sub.add_parser("selftest", help="run luau-compile and luau-lsp on good and bad stand-in files")
     p.add_argument("--tools", required=True, help="the folder holding luau-compile and luau-lsp")
     p = sub.add_parser("check", help="the self-test, then parse and type-check every example")

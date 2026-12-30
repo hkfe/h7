@@ -14,8 +14,9 @@ import type { Ports } from "../src/connection/sdk/types"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
-import { decoders, type FakeThread, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
+import type { MockServer } from "./mock"
+import { MockServer as MockH7 } from "./mock_h7"
+import { decoders, type FakeThread, fakeClient, fakePorts, noNative, sdkGateway } from "./sdk_fakes"
 
 type Handler = (event: Happened) => void
 type Listener = { type: string; handler: Handler; capture: boolean }
@@ -49,6 +50,11 @@ export class Happened {
   stopPropagation() {
     this.stopped = true
   }
+  /** Also not to what else listens at the same place. */
+  halted = false
+  stopImmediatePropagation() {
+    this.stopped = this.halted = true
+  }
 }
 
 class Target {
@@ -61,7 +67,7 @@ class Target {
     if (at >= 0) this.listeners.splice(at, 1)
   }
   hear(event: Happened, capture: boolean) {
-    for (const l of [...this.listeners]) if (l.type === event.type && l.capture === capture) l.handler(event)
+    for (const l of [...this.listeners]) if (!event.halted && l.type === event.type && l.capture === capture) l.handler(event)
   }
 }
 
@@ -285,6 +291,8 @@ function browser(narrow: boolean): () => void {
 }
 
 export function append(parent: Element, node: Node, before?: Node | null) {
+  // As in a browser: before itself is where it is.
+  if (before === node && node.parent === parent) return
   if (node.parent) remove(node.parent, node, true)
   const at = before ? parent.children.indexOf(before) : -1
   parent.children.splice(at < 0 ? parent.children.length : at, 0, node)
@@ -298,7 +306,11 @@ export function remove(parent: Element, node: Node, moves = false) {
 }
 
 /** The window on `mock`, on thread `id` if one is given, with the keys and the clock in the test's hands. */
-export function openWindow(mock: MockServer, clock: Clock, id?: string, { narrow = false } = {}) {
+export function openWindow(mock: MockServer | MockH7, clock: Clock, id?: string, { narrow = false } = {}) {
+  if (mock instanceof MockH7) {
+    // A thread is named as the mock's own calls name it.
+    return mount(mock.connect, clock, id === undefined ? undefined : mock.address(id), narrow).then((w) => ({ ...w, open: (thread: string) => w.open(mock.address(thread)) }))
+  }
   const connect = () => Client.connect(mock.open)
   return mount(async () => new Link(await connect(), { connect, sleep: () => Bun.sleep(1) }), clock, id, narrow)
 }

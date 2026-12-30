@@ -23,12 +23,12 @@ import type { Target } from "../src/state/session"
 import { taskList } from "../src/state/tasks"
 import { type Drawn, draw } from "../src/view/node"
 import type { Item, Transcript } from "../src/view/transcript"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 import { AskGate } from "./mock_gate"
 import { socketTransport } from "./socket"
 
 const SERVER = process.env.H7_SERVER
-const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures")
+const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "backends", "claude", "tests", "fixtures")
 /** The chat id resume.jsonl reports. */
 const CHAT = "00000000-0000-0000-0000-000000000000"
 const exe = process.platform === "win32" ? ".exe" : ""

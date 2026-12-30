@@ -28,15 +28,15 @@ schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a
 store.
 
-The same checker is `h7-manifest` (`server/h7-manifest`), for the registry
-scripts:
+The same checker is `h7-manifest` (`devtools/manifest`, over the plugin
+host's `server/plugins/host/src/manifest`), for the registry scripts:
 
 ```commands
 h7-manifest check <folder>  the same problems
 h7-manifest json <folder>  the manifest as canonical JSON
 ```
 
-The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).
+The shared cases are in [`devtools/qa/fixtures/manifest/`](../../devtools/qa/fixtures/manifest/README.md).
 The names shared with the plugin API and approvals are decided in
 [`contract.md`](contract.md).
 
@@ -249,7 +249,7 @@ request with `h7/net_too_large`.
 
 A plugin declares its error codes under `[errors.<code>]` (`<code>`:
 lowercase letters, digits and `_`), shown as `<plugin>/<code>`. H7's own
-codes are `h7/<code>`, listed in `server/h7-manifest/src/core_errors.toml`.
+codes are `h7/<code>`, listed in `server/plugins/host/src/manifest/core_errors.toml`.
 
 Each has a `level` (`info`, `warn` or `error`), a `message` and a `help`.
 `{name}` in the message or help is filled from the call's `vars`.

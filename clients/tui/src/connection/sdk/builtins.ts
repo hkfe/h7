@@ -6,7 +6,7 @@
 // plugin's command, else the line goes to the thread as text).
 //
 // - /model, /effort, /mode alone open the catalog's pickers (the shared
-//   actions ui.pick_model, ui.pick_effort, ui.pick_mode). With a value they
+//   actions actions.pick_model, actions.pick_effort, actions.pick_mode). With a value they
 //   set it at once: through catalog.select when the catalog lists it, as
 //   the pickers do, so the thread's Selection stays in step; else with the
 //   thread calls set_model, set_effort, set_mode. An effort or mode is
@@ -50,8 +50,8 @@ export const TUI_COMMANDS: readonly Command[] = [
   row("backend", "Carry on in this thread with another coding agent: /backend [id] [--new]", "[id] [--new]"),
 ]
 
-/** A shared action id (`ui.pick_model`) as an action piece: the window opens that picker. */
-const shared = (name: "ui.pick_model" | "ui.pick_effort" | "ui.pick_mode"): UiPiece => ({ kind: "action", name }) as unknown as UiPiece
+/** A shared action id (`actions.pick_model`) as an action piece: the window opens that picker. */
+const shared = (name: "actions.pick_model" | "actions.pick_effort" | "actions.pick_mode"): UiPiece => ({ kind: "action", name }) as unknown as UiPiece
 
 const NAMES = new Set(TUI_COMMANDS.map((c) => c.name))
 
@@ -156,10 +156,10 @@ export class BuiltinCommands {
         await this.model(thread, args)
         break
       case "effort":
-        await this.option(thread, "effort", "ui.pick_effort", args)
+        await this.option(thread, "effort", "actions.pick_effort", args)
         break
       case "mode":
-        await this.option(thread, "mode", "ui.pick_mode", args)
+        await this.option(thread, "mode", "actions.pick_mode", args)
         break
       case "backend":
         await this.backend(thread, args, cwd)
@@ -183,7 +183,7 @@ export class BuiltinCommands {
 
   // ------------------------------------------------------------- the model
 
-  private async option(thread: string, id: "effort" | "mode", action: "ui.pick_effort" | "ui.pick_mode", args: string): Promise<void> {
+  private async option(thread: string, id: "effort" | "mode", action: "actions.pick_effort" | "actions.pick_mode", args: string): Promise<void> {
     if (args === "") {
       this.act(shared(action), thread)
       return
@@ -202,7 +202,7 @@ export class BuiltinCommands {
 
   private async model(thread: string, args: string): Promise<void> {
     if (args === "") {
-      this.act(shared("ui.pick_model"), thread)
+      this.act(shared("actions.pick_model"), thread)
       return
     }
     const words = args.split(/\s+/)

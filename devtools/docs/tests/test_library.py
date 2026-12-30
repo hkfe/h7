@@ -177,6 +177,18 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("Yanked: broke the panel", page)
         self.assertIn("<strong>panel</strong>", page)
 
+    def test_each_plugin_has_a_health_tab(self):
+        self.build()
+        page = self.f.page("ghpr.html")
+        self.assertIn('<a href="/plugins/ghpr" aria-current="page">about</a>', page)
+        self.assertIn('<a href="/plugins/ghpr/health">health</a>', page)
+        health = self.f.page("ghpr/health.html")
+        self.assertIn('<a href="/plugins/ghpr/health" aria-current="page">health</a>', health)
+        self.assertIn('<div id="health" data-plugin="ghpr">', health)
+        self.assertIn('href="https://h7.adam.lol/api/plugin-reports/ghpr"', health)
+        self.assertIn('<script src="/plugins.js" defer></script>', health)
+        self.assertFalse((self.f.out / "old" / "health.html").exists())
+
     def test_a_default_plugin_says_it_ships_with_h7(self):
         self.build()
         page = self.f.page("git.html")
@@ -184,6 +196,17 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("h7 plugin reset-defaults git", page)
         self.assertNotIn("h7 plugin install git", page)
         self.assertIn("asks for no services", page)
+
+    def test_a_plugin_for_an_older_h7_says_so(self):
+        idx = sample()
+        idx["plugins"]["presence"]["h7"] = "<0.6.0"
+        self.build(idx)
+        page = self.f.page("presence.html")
+        self.assertIn('<span class="tag old" title="Runs on H7 &lt;0.6.0 only">for H7 0.5</span>', page)
+        self.assertIn("<b>For H7 0.5.</b> Built on that H7's services, it does not start on other H7s", page)
+        self.assertIn("for H7 0.5</span>", self.f.page("index.html"))
+        self.assertNotIn("tag old", self.f.page("git.html"))
+        self.assertEqual(library.built_for("<1.0.0"), "H7 <1.0.0")
 
     def test_a_v1_plugin_shows_its_permissions(self):
         self.build()
@@ -351,7 +374,7 @@ class LibraryTest(unittest.TestCase):
         self.build()
         # Through stdin, so a checkout with CRLF line ends runs it too.
         # Bytes, so Windows does not turn the line ends back into CRLF.
-        script = (ROOT / "scripts" / "check-site-links.sh").read_bytes().replace(b"\r", b"")
+        script = (ROOT / "devtools" / "scripts" / "check-site-links.sh").read_bytes().replace(b"\r", b"")
         run = subprocess.run(["bash", "-s", "."], input=script, cwd=site, capture_output=True)
         self.assertEqual(run.returncode, 0, (run.stderr + run.stdout).decode("utf-8", "replace"))
         self.assertIn(b"0 broken", run.stdout)
@@ -370,6 +393,9 @@ class RepoTest(unittest.TestCase):
         library.write_site(out, idx, ROOT)
         self.assertIn('href="/plugins/git"', (out / "index.html").read_text(encoding="utf-8"))
         self.assertTrue((out / "git.html").is_file())
+        # Built on H7 0.5 services, they say so (registry.toml h7).
+        for name in ("agents", "backend", "groups", "models", "status", "thinking"):
+            self.assertIn("for H7 0.5</span>", (out / f"{name}.html").read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":

@@ -1069,13 +1069,11 @@ dependencies = [
 
 [[package]]
 name = "fake-claude"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
- "h7-backend",
+ "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
- "h7-claude",
- "h7-codex",
  "serde",
  "serde_json",
  "tempfile",
@@ -1448,54 +1446,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-acp"
-version = "0.5.0"
-dependencies = [
- "h7-backend",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "h7-api"
-version = "0.5.0"
-dependencies = [
- "libc",
- "memchr",
- "mlua",
- "proptest",
- "semver",
- "serde_json",
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "h7-backend"
-version = "0.5.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "h7-backend-acp"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
- "h7-acp",
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-test-support",
- "proptest",
  "serde_json",
 ]
 
 [[package]]
 name = "h7-backend-api"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "anthropic",
  "futures-util",
@@ -1513,12 +1474,10 @@ dependencies = [
 
 [[package]]
 name = "h7-backend-claude"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-claude",
  "h7-test-support",
  "h7-warden",
  "loom",
@@ -1532,15 +1491,11 @@ dependencies = [
 
 [[package]]
 name = "h7-backend-codex"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-codex",
- "h7-test-support",
  "h7-warden",
- "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -1549,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "h7-backend-contract"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-backend-contract",
  "h7-errors",
@@ -1563,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "h7-backend-runtime"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "blake3",
  "bytes",
@@ -1585,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "h7-backend-services"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "h7-backend-claude",
@@ -1602,20 +1557,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-claude"
-version = "0.5.0"
-dependencies = [
- "h7-backend",
- "h7-history",
- "proptest",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "h7-client"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-protocol",
  "serde",
@@ -1624,17 +1567,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-codex"
-version = "0.5.0"
-dependencies = [
- "h7-backend",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "h7-commands"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "h7-kernel",
@@ -1648,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "h7-config"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-errors",
  "h7-test-support",
@@ -1663,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "h7-discord"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "libc",
  "serde",
@@ -1674,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "h7-e2e"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "futures",
@@ -1696,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "h7-errors"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "miette",
  "thiserror",
@@ -1704,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "h7-fuzz-targets"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "arbitrary",
  "bytes",
@@ -1712,7 +1646,6 @@ dependencies = [
  "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
- "h7-claude",
  "h7-kernel",
  "h7-services-gen",
  "h7-wire",
@@ -1723,9 +1656,10 @@ dependencies = [
 
 [[package]]
 name = "h7-gateway"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
+ "getrandom 0.4.4",
  "governor",
  "h7-errors",
  "h7-gateway",
@@ -1749,18 +1683,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-history"
-version = "0.5.0"
-dependencies = [
- "memchr",
- "serde_json",
- "tempfile",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "h7-identity"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "biscuit-auth",
  "blake3",
@@ -1781,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "h7-kernel"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "blake3",
  "bytes",
@@ -1806,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "h7-lints"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-errors",
  "h7-services-api",
@@ -1818,18 +1742,15 @@ dependencies = [
 
 [[package]]
 name = "h7-manifest"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
- "regex-lite",
- "semver",
+ "h7-plugins-host",
  "serde_json",
- "tempfile",
- "toml",
 ]
 
 [[package]]
 name = "h7-notify"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "notify-rust",
  "serde",
@@ -1839,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "h7-placement"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-errors",
  "h7-kernel",
@@ -1850,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "h7-plugins-host"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "flate2",
@@ -1885,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "h7-plugins-runtime"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-errors",
  "h7-services-api",
@@ -1904,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "h7-protocol"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "getrandom 0.4.4",
  "serde",
@@ -1916,7 +1837,7 @@ dependencies = [
 
 [[package]]
 name = "h7-server"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "blake3",
  "bytes",
@@ -1985,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "h7-services-api"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "futures-core",
  "h7-errors",
@@ -2002,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "h7-services-e2e"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-kernel",
@@ -2018,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "h7-services-gen"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-test-support",
  "heck",
@@ -2041,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "h7-services-gen-sample"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "criterion",
  "futures-core",
@@ -2055,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "h7-services-host"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "futures",
@@ -2076,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "h7-snap"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "fontdue",
  "png",
@@ -2088,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "h7-statetree"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "h7-kernel",
@@ -2105,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "h7-store"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "blake3",
  "bytes",
@@ -2123,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-activity"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-discord",
  "h7-services-api",
@@ -2134,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-approvals"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "futures-util",
  "h7-identity",
@@ -2148,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-backends"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-kernel",
  "h7-services-api",
@@ -2159,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-catalog"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "h7-identity",
@@ -2176,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-config"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-config",
  "h7-identity",
@@ -2191,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-exec"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-services-api",
@@ -2207,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-files"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-services-api",
@@ -2220,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-git"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "futures-util",
  "h7-identity",
@@ -2233,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-history"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-services-api",
@@ -2247,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-net"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-services-api",
@@ -2263,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-notices"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-kernel",
@@ -2277,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-notify"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-notify",
@@ -2290,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-search"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-kernel",
@@ -2304,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-secrets"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-services-api",
  "h7-services-host",
@@ -2318,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-storage"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-kernel",
@@ -2331,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-threads"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "futures-util",
  "h7-identity",
@@ -2347,7 +2268,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-tools"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-kernel",
@@ -2361,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-usage"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-kernel",
@@ -2374,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-workspace"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
  "h7-kernel",
@@ -2391,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "h7-test-support"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "proptest",
  "tempfile",
@@ -2400,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "h7-threads"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2431,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "h7-trace"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "blake3",
  "file-rotate",
@@ -2456,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "h7-warden"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "criterion",
@@ -2475,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "h7-wire"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "arbitrary",
  "bytes",
@@ -2508,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "h7-wire-chaos"
-version = "0.5.0"
+version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "futures-util",

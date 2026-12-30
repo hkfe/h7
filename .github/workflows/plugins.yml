@@ -7,7 +7,9 @@ name: Plugins
 # jobs.
 #
 # gates: devtools/registry/gates.py (tests exist, docs, screenshots,
-#   semver, changelog, CODEOWNERS), then `h7-server plugin check` (the
+#   semver, changelog, CODEOWNERS), then devtools/registry/scan.py
+#   (secrets, obfuscation, analytics hosts: the scan plugins-publish.yml
+#   runs before signing), then `h7-server plugin check` (the
 #   0.6 plugin host's manifest, layout, lint and docs check; a plugin this
 #   H7 cannot start is a warning, since the registry also serves 0.5 H7s).
 #   Then `h7-server plugin test` runs each plugin's tests/*.spec.luau on
@@ -59,21 +61,18 @@ jobs:
           python devtools/registry/gates.py changed --files "$RUNNER_TEMP/files" \
             --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/names"
           echo "Plugins to gate: $(tr '\n' ' ' < "$RUNNER_TEMP/names")"
-      # The base branch's plugins/ and apis/: what the semver and review
-      # gates compare against. Its plugin-registry/ too: a 0.4 plugin
-      # moving to plugins/ is not a first publish.
-      - name: The base's plugins and apis
+      # The base branch's plugins/: what the semver and review gates
+      # compare against.
+      - name: The base's plugins
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE"
           mkdir -p "$RUNNER_TEMP/base"
-          for dir in plugins plugin-registry apis; do
-            if git cat-file -e "$BASE:$dir" 2>/dev/null; then
-              git archive "$BASE" "$dir" | tar -x -C "$RUNNER_TEMP/base"
-            fi
-          done
+          if git cat-file -e "$BASE:plugins" 2>/dev/null; then
+            git archive "$BASE" plugins | tar -x -C "$RUNNER_TEMP/base"
+          fi
       - name: Tests, docs, screenshots, semver, changelog, CODEOWNERS
         id: gates
         env:
@@ -98,6 +97,14 @@ jobs:
             if [ -d "$ROOT/plugins/$name" ]; then dirs="$dirs $ROOT/plugins/$name"; fi
           done
           echo "dirs=${dirs# }" >> "$GITHUB_OUTPUT"
+      - name: Scan (secrets, obfuscation, analytics hosts)
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        env:
+          DIRS: ${{ steps.present.outputs.dirs }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # one word per folder
+          python devtools/registry/scan.py check --summary "$GITHUB_STEP_SUMMARY" $DIRS
       # ci.yml's `rust` cache, as its jobs restore it.
       - uses: ./.github/actions/rust
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
@@ -146,7 +153,7 @@ jobs:
           sparse-checkout: |
             .github
             devtools/registry
-            tools/h7pkg
+            packaging/h7pkg
       # A fork's token cannot label: the check below still blocks.
       - name: Label needs-review
         continue-on-error: true

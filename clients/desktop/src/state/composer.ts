@@ -3,6 +3,7 @@
 // It is the TUI's composer (clients/tui/src/input/composer.ts, and the queue
 // in state/app.ts) without the text editing, which the page's text box does.
 
+import { READ_ONLY } from "../connection/read_only"
 import type { SessionsChangedMessage } from "../connection/client"
 import type { Level, Queued, SessionInfo } from "../protocol"
 import { oneLine } from "../view/unseen"
@@ -342,6 +343,8 @@ export class Composer {
     const why = sends.blocked()
     // Too large, or meant for the thread that opens: `sends` said it.
     if (why === undefined || session.switching) return
+    // It never can go there.
+    if (why === READ_ONLY) return this.say(why, "warn")
     const goes = session.info !== undefined && status !== "gone" && this.draft.sent === undefined
     this.held = { draft: this.draft, goes }
     if (goes) this.say(why.replace(": send once", ": this goes once"), "warn")
@@ -436,10 +439,11 @@ export class Composer {
     // The thread that stays is still in its own folder.
     if (!begun && info && now === info) app.folders.choose(info.cwd)
     if (!begun || !now) return false
-    if (info && (info.model !== now.model || info.effort !== now.effort)) {
-      const args = [info.model || "default", info.effort].filter(Boolean).join(" ")
+    const chosen = info && app.link.catalog?.selection(info.session_id)
+    if (chosen && app.link.select && (info.model !== now.model || info.effort !== now.effort)) {
+      const { provider, model, options } = chosen
       try {
-        await app.link.request({ type: "command.run", session_id: now.session_id, cwd: now.cwd, name: "model", args })
+        await app.link.select(now.session_id, { provider, model, options: options.effort ? { effort: options.effort } : {} })
       } catch (error) {
         app.tells.tell(`Could not keep the model: ${(error as Error).message}`, "warn")
       }
@@ -467,11 +471,24 @@ export class Composer {
     if (route.kind === "send") return false
     if (route.kind === "refused") this.say(route.why, "warn")
     else {
+      if (route.own === undefined) app.pickChat?.()
+      else if (!(await this.runs(route.name, route.args, cwd))) return true
       this.remember({ draft, kept: false })
-      this.put(EMPTY)
-      app.pickChat?.()
+      if (this.draft === draft) this.put(EMPTY)
     }
     return true
+  }
+
+  /** Runs a plugin's command without a thread. False if it did not: the words stay. */
+  private async runs(name: string, args: string, cwd: string): Promise<boolean> {
+    try {
+      const { handled } = await this.app.link.request({ type: "command.run", cwd, name, args })
+      if (!handled) this.say(`No plugin has /${name} any more`, "error")
+      return handled
+    } catch (error) {
+      this.say(`/${name} failed: ${(error as Error).message}`, "error")
+      return false
+    }
   }
 
   /** Puts `entry` among what Up brings back. */

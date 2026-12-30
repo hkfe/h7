@@ -14,8 +14,8 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | `chats.json` | chat names and pins |
 | `threads.json` | the threads to hold again after a restart |
 | `server.lock` | held by the running server |
-| `server.log` | the server's log |
-| `scripts/` | your scripts and plugins |
+| `logs/server.log` | the server's log ([Debugging](debugging.md)) |
+| `plugins/` | your installed plugins and their `lock.json` |
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
@@ -172,7 +172,7 @@ To try Codex without changing the default, enable it and type
 the previous one in the threads list. `/backend codex` without `--new` lets
 Codex take over the thread you are in: your next message then sends the
 conversation so far to OpenAI. See
-[Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md#switch-backends).
+[Backends](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#switch-backends).
 
 Open a new thread after saving the configuration. Existing threads keep
 their backend, including after H7 restarts, until you change it with `/backend`. Set `default_backend = "claude"`
@@ -195,7 +195,7 @@ permissions escalation is never remembered. Forking Codex threads is not
 supported. Plugin-created background agents still use Claude. Plugin model calls
 made from an event or command of a Codex thread are refused, so it gets no
 automatic title. Claude history search does not index Codex transcripts.
-The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations).
+The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/reference/backends.md#codex-limitations).
 
 `default_backend` also accepts enabled Gemini, OpenCode, and custom ACP
 backend IDs from the backend registry. Existing sessions retain the executable

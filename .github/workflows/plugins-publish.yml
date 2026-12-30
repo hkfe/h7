@@ -8,13 +8,15 @@ name: Plugins publish
 # Every plugins/<name>/ is packed with `h7-server plugin publish --dry-run`
 # (the 0.6 server's port of 0.5's packer: the same bytes)
 # (packing is reproducible, so an unchanged plugin packs to its published
-# build). tools/sign_plugin.py adds each version not published yet to the
+# build). devtools/plugins/sign_plugin.py adds each version not published yet to the
 # last published index: community and verified builds are signed with the
 # CI key, official ones take their offline counter-signature from
 # plugins/signatures.toml or wait for one, and a build whose [services]
 # the latest stable H7 cannot satisfy waits for that H7. The index is
 # signed as a whole, checked as H7 checks it, and pushed to the
-# plugin-index branch, which scripts/site-build.sh serves at h7.adam.lol/plugins/.
+# plugin-index branch as marketplace.json (and, the same bytes, as
+# index.json for H7 0.6.0 and older, until 0.6.2), which
+# devtools/scripts/site-build.sh serves at h7.adam.lol/plugins/.
 #
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
@@ -24,21 +26,33 @@ name: Plugins publish
 # server/h7-server/src/pkg/keys.toml), or the publish stops.
 # Without them the run says so and publishes nothing.
 #
-# Three jobs, so the key never shares a job with third-party code: `key`
+# Four jobs, so the key never shares a job with third-party code: `key`
 # only checks the key is set; `pack` builds h7-server and packs (cargo
 # runs every crate's build script) with no key, no environment and a
-# read-only token kept out of .git/config; `sign` gets the key and runs
+# read-only token kept out of .git/config; `attest` makes one GitHub
+# build attestation of the packed builds; `sign` gets the key and runs
 # only this repo's Python and actions pinned by commit. `sign` trusts
 # nothing `pack` hands it: each build must hold exactly the files of
 # plugins/<name>/ in its own checkout, and the index entry comes from
-# that plugin.toml.
+# that plugin.toml. Each build `sign` publishes records the attestation's
+# id and this commit (design spec 17.8), so the trust card can say
+# "built by H7 CI from <commit>".
+#
+# Every version is scanned before it is signed (design spec 17.8):
+# devtools/registry/scan.py looks for secrets, obfuscation (`loadstring`,
+# long encoded strings) and `net` hosts on its analytics list, and `pack`
+# runs `h7-server plugin check` (`--strict` once contract C7 lands). A
+# version that fails is held, with `scan = "failed: <reason>"` in the
+# index; the other plugins still publish.
 on:
   push:
     branches: [staging]
     paths:
       - "plugins/**"
       - "server/plugins/host/src/packages/keys.toml"
-      - "tools/sign_plugin.py"
+      - "devtools/plugins/sign_plugin.py"
+      - "devtools/registry/scan.py"
+      - "devtools/registry/analytics_hosts.txt"
       - ".github/workflows/plugins-publish.yml"
   # Runs on the default branch (staging). A tag pushed with GITHUB_TOKEN
   # starts no workflows, so this follows Tag release instead.
@@ -105,7 +119,12 @@ jobs:
           save-if: false
       - name: Build h7-server
         run: cargo build --locked -p h7-server
-      - name: Pack every plugin
+      # A plugin whose check fails gets check-failed.txt beside its build.
+      # `sign` trusts nothing from here, so the file can only hold a build
+      # (scan.py), never pass one.
+      - name: Pack and check every plugin
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/packed"
@@ -115,6 +134,10 @@ jobs:
             name="$(basename "$dir")"
             [ -f "$dir/plugin.toml" ] || continue
             target/debug/h7-server plugin publish "$dir" --dry-run --out "$RUNNER_TEMP/packed/$name" > /dev/null
+            if ! target/debug/h7-server plugin check "$dir" > "$RUNNER_TEMP/check.txt" 2>&1; then
+              cat "$RUNNER_TEMP/check.txt"
+              cp "$RUNNER_TEMP/check.txt" "$RUNNER_TEMP/packed/$name/check-failed.txt"
+            fi
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -123,8 +146,38 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  sign:
+  # Not in `pack`: the OIDC token an attestation needs would let cargo's
+  # build scripts attest anything as this workflow. This job runs only
+  # a pinned GitHub action and never sees the key. What it attests is
+  # what `sign` then checks against the checkout.
+  attest:
     needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    outputs:
+      id: ${{ steps.attest.outputs.attestation-id }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packed
+          path: ${{ runner.temp }}/packed
+      - name: Any builds
+        id: builds
+        run: |
+          if compgen -G "$RUNNER_TEMP/packed/*/builds/*.tar.gz" > /dev/null; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
+        if: ${{ steps.builds.outputs.any == 'true' }}
+        with:
+          subject-path: ${{ runner.temp }}/packed/*/builds/*.tar.gz
+
+  sign:
+    needs: [pack, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: plugins-publish
@@ -203,29 +256,36 @@ jobs:
           else
             echo "No $INDEX_BRANCH branch yet: the first publish."
           fi
+      # Only this repo's Python reads the plugins' files here, as text.
+      - name: Scan every plugin
+        run: |
+          python devtools/registry/scan.py run --plugins plugins --checks "$RUNNER_TEMP/packed" \
+            --out "$RUNNER_TEMP/scan.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Sign
         env:
           PLUGINS_CI_KEY: ${{ secrets.PLUGINS_CI_KEY }}
           PLUGINS_CI_KEY_ID: ${{ vars.PLUGINS_CI_KEY_ID }}
           STABLE: ${{ steps.h7.outputs.stable }}
           NEXT: ${{ steps.h7.outputs.next }}
+          ATTESTATION: ${{ needs.attest.outputs.id }}
         run: |
           set -euo pipefail
           args=()
+          [ -n "$ATTESTATION" ] && args+=(--attestation "$ATTESTATION" --commit "$GITHUB_SHA")
           [ -d "$RUNNER_TEMP/previous" ] && args+=(--previous "$RUNNER_TEMP/previous")
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
           [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
           [ -d "$RUNNER_TEMP/stable/schema" ] && args+=(--stable-schema "$RUNNER_TEMP/stable/schema")
-          python tools/sign_plugin.py publish \
+          python devtools/plugins/sign_plugin.py publish \
             --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \
             --keys server/plugins/host/src/packages/keys.toml \
             --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \
             --stable-apis "$RUNNER_TEMP/stable/apis" \
-            --next-version "$NEXT" --next-apis apis --next-schema server/services/schema \
-            --released "$RUNNER_TEMP/released" \
+            --next-version "$NEXT" --next-schema server/services/schema \
+            --released "$RUNNER_TEMP/released" --scan "$RUNNER_TEMP/scan.json" \
             --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
-          python tools/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
+          python devtools/plugins/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
             --keys server/plugins/host/src/packages/keys.toml
       # The official builds waiting for counter-signing, for the maintainer.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -236,7 +296,9 @@ jobs:
       # The last published index's worktree becomes the new one, so the
       # branch keeps a history of what was published. Its own vercel.json
       # stops Vercel deploying the branch (Vercel reads the deployed
-      # commit's file; site-build.sh copies only the index and builds).
+      # commit's file, at the project's Root Directory: site/vercel.json
+      # once that is site/, vercel.json before; site-build.sh copies only
+      # the index and builds).
       - name: Push to the plugin-index branch
         id: push
         env:
@@ -250,7 +312,9 @@ jobs:
           cd "$RUNNER_TEMP/previous"
           git rm -rqf --ignore-unmatch . > /dev/null
           cp -R "$RUNNER_TEMP/index/." .
+          mkdir -p site
           printf '{\n  "git": { "deploymentEnabled": false }\n}\n' > vercel.json
+          cp vercel.json site/vercel.json
           git add -A
           if git diff --cached --quiet; then
             echo "The published index is unchanged."

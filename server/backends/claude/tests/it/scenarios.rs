@@ -91,13 +91,13 @@ fn every_fake_claude_scenario_parses_cleanly() {
     }
 }
 
-/// The drift watch reads only h7-claude's fixtures README; the manifest's
+/// The drift watch reads only this crate's fixtures README; the manifest's
 /// `checked_version` must name the same version, or `check_version` calls
 /// an already checked CLI `Newer`.
 #[test]
 fn checked_version_matches_the_last_drift_check() {
     let readme = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../h7-claude/tests/fixtures/README.md"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/README.md"),
     )
     .unwrap();
     let line = readme

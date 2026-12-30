@@ -8,7 +8,7 @@ name: Nightly
 #   D8): h7 update --channel nightly-v2. Skipped while there is no v2 branch.
 #
 # One branch's red night never stops the other's. Not part of the `ci`
-# check. See RELEASING.md, "Nightly builds".
+# check. See docs/contributing/releasing.md, "Nightly builds".
 #
 # It also starts a full CI run (ci.yml, workflow_dispatch: every job on
 # Linux, Windows and macOS) on staging and core-0.6, whose pull requests

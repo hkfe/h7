@@ -4,7 +4,7 @@
 //! smallest message, a nested one and the one with repeated and map
 //! fields, plus one unary call through the generated dispatch. Ids are
 //! `gen.<area>/<op>/<message>`; baselines live in
-//! `bench/baselines/h7-services-gen-sample.json`.
+//! `devtools/bench/baselines/h7-services-gen-sample.json`.
 
 use std::collections::BTreeMap;
 use std::future::Future;

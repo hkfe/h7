@@ -1,5 +1,5 @@
 // `h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]`: runs the Python
-// updater (`tools/h7up`), found and started the way `h7 plugin` runs h7pkg.
+// updater (`packaging/h7up`), found and started the way `h7 plugin` runs h7pkg.
 // An H7 that `python install.py` installed is rebuilt from its clone; one
 // unpacked from a release archive gets the latest GitHub release (checked
 // against SHA256SUMS). Either way the new version goes into
@@ -34,7 +34,7 @@ export const NO_PYTHON_UPDATE =
   "h7 update needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
   "Install it from https://www.python.org/downloads/ and try again."
 
-/** `H7_UP`, else `h7up` next to this executable, else (from the sources) the repo's `tools/h7up`. */
+/** `H7_UP`, else `h7up` next to this executable, else (from the sources) the repo's `packaging/h7up`. */
 export function updaterPath(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string | undefined {
   const options = [env.H7_UP, join(dirname(exe), "h7up"), repoTool("h7up")]
   return options.find((dir) => dir && existsSync(join(dir, "__main__.py")))

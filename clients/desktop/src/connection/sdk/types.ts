@@ -2,8 +2,10 @@
 // requests of the page's model as service calls (Ports), and log entries
 // as the page's events (Decoders). ports.ts and decode.ts (Plan 12 Task 12)
 // are the only files that name the thread, commands, node and plugin
-// services; tests give fakes.
+// services, but for agent_facts.ts, which reads what the logs say of
+// subagents; tests give fakes.
 
+import type { Stored } from "./stored"
 import type {
   ApproveScope,
   Attachment,
@@ -43,11 +45,23 @@ export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
   /** A thread's folder, from its first entry (thread.created); none when it cannot be read, or for a subagent's thread. */
   folder?(thread: string): Promise<string | undefined>
-  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  /** `listed`: whether the window's own list has the thread, so that it is there although `threads.get` may not find it yet. */
+  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string>; listed?: () => boolean }): Promise<{ thread: string }>
+  /** The chats Claude Code stored outside H7, as `listChats` named them last. */
+  stored?: Pick<Stored, "has" | "open">
   detach(thread: string): Promise<void>
   close(thread: string): Promise<void>
-  send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<SendResult | Record<string, never>>
-  chipRemove(thread: string, chip: number): Promise<void>
+  rename(thread: string, title: string): Promise<void>
+  pin(thread: string, pinned: boolean): Promise<void>
+  /** thread.fork: a new thread that goes on with this one's whole conversation; without a title the server gives one. */
+  fork(thread: string, title?: string): Promise<string>
+  /** A thread's log from its first entry to entry `last`. */
+  entries?(thread: string, last: bigint): Promise<LogRecord[]>
+  /** `item`: its id in the thread's queue, when it waits there. */
+  send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<Partial<SendResult> & { item?: string }>
+  chipRemove(thread: string, chip: number | string): Promise<void>
+  /** notices.clear for a Notice node; false when it is not one the server clears. */
+  clearNotice(address: string): Promise<boolean>
   approve(req: { thread: string; requestId: string; decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }): Promise<void>
   seen(thread: string, requestId: string): Promise<void>
   answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
@@ -55,10 +69,15 @@ export interface Ports {
   queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
   /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
+  /** thread.swap_backend: the thread goes on with another coding agent, on its own default model. */
+  swapBackend(thread: string, backend: string): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
-  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
-  stop(): Promise<void>
+  /** secrets.set_plugin: a plugin's secret setting, write-only; "" removes it. */
+  setSecret(plugin: string, key: string, value: string): Promise<void>
+  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult & { /** What it says, to show. */ text?: string }>
+  /** commands.stop; with `ifIdle` only when no thread runs a turn or waits, else it fails h7/command_threads_busy. */
+  stop(ifIdle?: boolean): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void

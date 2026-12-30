@@ -5,7 +5,7 @@
                     [--base BRANCH] [--head BRANCH] [--diffed] [--draft]
                     [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, sdk, desktop, python, index, luau, plugins, apis,
+        (rust, tui, sdk, desktop, python, index, luau, plugins,
         actionlint, build, upload, coverage), the legs (windows, macos,
         python_windows), `sync` and `full`. FILE holds the changed paths
         (or the labels), one per line. --diffed says FILE is a push's own
@@ -53,10 +53,9 @@ server/ names (`plugins/<name>`) also runs `rust`.
 
 The desktop app (clients/desktop/) is a Cargo workspace of its own with a
 job of its own: a change to it alone runs `desktop`, not the Rust and TUI
-jobs. The two files generated into it are checked by `rust`
-(protocol.ts) and by `python` and `apis` (components.ts).
+jobs. The file generated into it is checked by `rust` (protocol.ts).
 
-Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no pull request
+Release-layer paths (RELEASE_LAYER: devtools/e2e) plan no pull request
 job: they run on release pull requests.
 
 The legs. On a pull request `rust` runs on Linux, and on Windows too
@@ -74,7 +73,7 @@ master and v2 run every leg of the jobs they run, so each merge is
 checked on every system right after it lands, and the nightly runs
 everything. The desktop job's macOS leg follows `macos` too. The python
 job's Windows leg runs when Python code changes (`python_windows`), not
-when only what its tests read does (apis/, docs, server files).
+when only what its tests read does (docs, server files).
 
 A draft pull request (--draft) plans only the lint jobs (DRAFT_KEYS); the
 `ci` gate passes with a note. Marking it ready for review starts the full
@@ -88,7 +87,7 @@ push run of core-0.6 itself already does. The plan says `sync=true`, and
 the gate then fails with a note to add the label, so the sync is never
 merged on an empty run.
 
-The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
+The rules are below (GROUPS); .github/CONTRIBUTING.md ("CI") has the same table
 for people.
 """
 
@@ -105,17 +104,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # `*` matches across `/`: "server/*" is everything under server/.
 RUST_INPUTS = [
-    "protocol/*",
+    "clients/desktop/protocol/*",
     "server/*",
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
-    # Cross-crate test crates. The e2e tests themselves are release layer
-    # (RELEASE_LAYER below), never in the PR gate.
-    "tests/*",
+    "devtools/manifest/*",
+    # The core's dev-only crates: the lints, the test helpers, wire chaos.
+    "devtools/lints/*",
+    "devtools/test-support/*",
+    "devtools/wire-chaos/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
     "devtools/fuzz/regressions/*",
-    # h7-claude's reads test checks the parser against it.
+    # h7-backend-claude's reads test checks the parser against it.
     "devtools/drift/reads.toml",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
@@ -132,28 +133,26 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # h7-manifest's tests read tools/h7pkg (scaffold.py), qa/fixtures and
-    # apis/ (design spec 12.4), and h7-protocol checks the desktop's
+    # The plugin host's manifest tests read devtools/qa/fixtures (and scaffold.py's
+    # reserved names follow the host's), and h7-protocol checks the desktop's
     # generated protocol.ts. Plugins are not here: their gates
     # are `plugins`, and plan() adds the ones Rust tests read.
     "rust": RUST_INPUTS
     + [
-        "tools/h7pkg/*",
+        "packaging/h7pkg/*",
         ".gitattributes",
         "clients/desktop/src/protocol.ts",
-        "qa/fixtures/*",
-        "apis/*",
+        "devtools/qa/fixtures/*",
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
         "sdk/ts/src/gen/*",
     ],
-    # The TUI, and the protocol it is generated from (ts-rs).
+    # The TUI, and the 0.5 protocol whose view components its test compares.
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    # The shared row id cases: the TUI's tests read them too; apis/ui: the
-    # generated components.ts (design spec 12.4).
+    # The shared row id cases: the TUI's tests read them too.
     # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
     # change must typecheck and test the TUI too.
     "tui": [
-        "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
+        "clients/tui/*", "clients/desktop/protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "devtools/qa/fixtures/row-ids.json",
         "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
@@ -165,7 +164,8 @@ GROUPS = {
         "server/services/gen/*", "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
     ],
     # The desktop app: the page, its Rust core (a workspace of its own, so
-    # no Rust job builds it) and the crates that core uses (protocol/). The
+    # no Rust job builds it) and the crates that core uses (protocol/, under
+    # clients/desktop/ too). The
     # root Cargo.toml has the version and the dependencies those crates
     # inherit, and the toolchain, lint and cargo settings apply to every
     # folder below. The installers name the licence of every crate the server
@@ -173,8 +173,7 @@ GROUPS = {
     # 0.5 event streams: clients/desktop/test/transcript.test.ts reads them.
     "desktop": [
         "clients/desktop/*",
-        "qa/golden/*",
-        "protocol/*",
+        "clients/desktop/test/fixtures/golden/*",
         "Cargo.toml",
         "Cargo.lock",
         "server/*/Cargo.toml",
@@ -185,12 +184,26 @@ GROUPS = {
         "rustfmt.toml",
         ".rustfmt.toml",
     ],
-    # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
-    # those tests read.
+    # install.py, packaging/h7up and h7pkg, the devbox CLI, .github/scripts
+    # and its tests, and what those tests read.
     "python": [
         "install.py",
+        # h7 update and the plugin install handler, which every release ships.
+        "packaging/h7up/*",
+        "packaging/h7pkg/*",
+        # The devbox CLI and its tests, and tools/devbox's forwarder to it
+        # (until 0.6.2).
+        "infra/devboxes/cli/*",
         "tools/*",
-        # tools/test_release.py checks the release bumps every H7 crate in it.
+        # The plugin authoring tools: signing, key setup, the toolchain pins.
+        "devtools/plugins/*",
+        # The tests of scripts/ (check-deps.py itself is CI_ITSELF).
+        "devtools/scripts/tests/*",
+        # The client parity tools and their tests (the ledger is NO_JOB).
+        "devtools/qa/parity/*.py",
+        # The code size count.
+        "devtools/tokens/*",
+        # .github/scripts/tests/test_release.py checks the release bumps every H7 crate in it.
         "clients/desktop/src-tauri/Cargo.lock",
         # The snapshot comment's checks (snap-comment.yml runs them).
         "devtools/h7-snap/*.py",
@@ -199,110 +212,66 @@ GROUPS = {
         # check itself on every change).
         "devtools/test-rules/*",
         # Drift checks the recorded lines against their fingerprint.
-        "server/h7-claude/tests/fixtures/*.jsonl",
-        "server/h7-claude/tests/fixtures/shape.json",
+        "server/backends/claude/tests/fixtures/*.jsonl",
+        "server/backends/claude/tests/fixtures/shape.json",
         ".github/scripts/*",
-        "scripts/registry.py",
-        # The choice lint's baseline (tools/choice_lint.py).
+        "devtools/scripts/registry.py",
+        # The choice lint's baseline (devtools/qa/parity/choice_lint.py).
         "clients/choice-lint.toml",
-        # plugins/registry.toml and the index (tools/test_registry_index.py),
-        # and the publish gates (tools/test_plugin_gates.py, which reads the
+        # plugins/registry.toml and the index (devtools/registry/test_registry_index.py),
+        # and the publish gates (devtools/registry/test_plugin_gates.py, which reads the
         # maintainers from CODEOWNERS).
         "devtools/registry/*",
         ".github/CODEOWNERS",
         # registry.py reads the schema-1 permissions from it.
-        "server/h7-manifest/src/services.rs",
+        "server/plugins/host/src/manifest/services.rs",
         ".github/workflows/dispatch-bot.yml",
-        # The v2 branch's workflows (tools/test_v2_branch.py reads them).
+        # The nightly branch builds (.github/scripts/tests/test_nightly_branch.py reads them).
         ".github/workflows/nightly.yml",
         ".github/workflows/nightly-branch.yml",
-        ".github/workflows/v2-sync.yml",
         ".github/dispatch-app.json",
-        # Shared fixtures (tools/test_contract_fixtures.py checks them).
-        "qa/fixtures/*",
+        # Shared fixtures (devtools/qa/fixtures/test_contract_fixtures.py checks them).
+        "devtools/qa/fixtures/*",
         "docs/plugins/api.md",
         # The docs generator (h7.adam.lol/docs) and its tests, which build the
         # plugin guides and the components gallery from the repo.
         "devtools/docs/*",
         "docs/plugins/guide/*",
         "clients/tui/test/snapshots/view_gallery.txt",
-        # `h7 dev` and its shims (tools/test_dev.py).
+        # `h7 dev` and its shims (devtools/dev/test_dev.py).
         "devtools/dev/*",
-        # apigen, the generator over apis/, its tests, and what it writes
-        # (its tests check those are up to date).
-        "devtools/apigen/*",
-        "server/h7-api/*",
-        "server/h7-manifest/src/gen/*",
-        "server/plugins/host/src/manifest/gen/*",
-        "protocol/rust/src/view/components.json",
-        "clients/tui/src/view/components.ts",
-        "clients/desktop/src/view/components.ts",
+        # The plugin API reference pages (devtools/docs builds them).
         "docs/plugins/api/*",
-        "scripts/dev",
-        "scripts/dev.cmd",
-        # The co-author check's tests read these (tools/test_coauthor_check.py).
+        "devtools/scripts/dev",
+        "devtools/scripts/dev.cmd",
+        # The co-author check's tests read these (.github/scripts/tests/test_coauthor_check.py).
         "AGENTS.md",
-        "CLAUDE.md",
-        "CONTRIBUTING.md",
+        ".claude/CLAUDE.md",
+        ".github/CONTRIBUTING.md",
         ".github/pull_request_template.md",
         ".github/workflows/pr-hygiene.yml",
-        # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout),
-        # and the other files that test reads: the TUI palette its Tokens must
-        # cover, the plugins, settings form, HTTP limits, plugin name rule and
-        # v1 rules (api.rs, store.rs, run.rs, net/tests.rs, complete.rs,
-        # notify.rs, h7-notify) the API must match, and CONTRIBUTING's CI
-        # table (listed above). tools/test_changes.py checks this list
-        # against the test's reads.
-        "apis/*",
-        "clients/tui/src/view/palette.ts",
-        "plugins/approvals/src/match.luau",
-        "plugins/discord/plugin.toml",
-        "plugins/dispatch/src/agent.luau",
-        "plugins/working/plugin.toml",
-        "plugins/worktrees/plugin.toml",
-        "plugins/worktrees/src/init.luau",
-        "server/h7-claude/src/complete.rs",
-        "server/h7-notify/src/lib.rs",
-        "server/h7-manifest/src/parse/names.rs",
-        # The nextest config's lint (tools/test_nextest_config.py).
+        # The nextest config's lint (.github/scripts/tests/test_nextest_config.py).
         ".config/nextest.toml",
-        # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
-        # tools/devbox/, above.
-        "infra/devbox/bench/*",
+        # The devbox benchmark (infra/devboxes/cli/tests/test_devbox_bench.py).
+        "infra/devboxes/shared/bench/*",
     ],
-    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
-    # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
-    # apis/: the manifest's service list is generated from it (design spec 12.4).
+    # registry.py checks schema-2 manifests with h7-manifest (devtools/manifest, over the
+    # plugin host's manifest code) and reads the plugin API version;
+    # build_index.py checks plugins/registry.toml.
     "index": [
-        "plugins/*", "plugin-registry/*", "scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
-        "server/h7-manifest/*", "apis/*",
+        "plugins/*", "devtools/scripts/registry.py", "devtools/registry/*", "packaging/h7pkg/*",
+        "devtools/manifest/*", "server/plugins/host/src/manifest/*",
     ],
-    # apigen's gates (design spec 12.4): `gen.py --check` (every output is
-    # up to date) and `gen.py semver --base <the PR's base>` (each service's
-    # version and CHANGELOG match its change). apis/ feeds the rust, tui,
-    # luau and index groups too, and the docs it writes are checked here.
-    "apis": [
-        "apis/*",
-        "devtools/apigen/*",
-        # What apigen writes (gen.py --list): a hand edit fails --check.
-        "server/h7-api/src/gen/*",
-        "server/h7-api/types/*",
-        "server/h7-manifest/src/gen/*",
-        "server/plugins/host/src/manifest/gen/*",
-        "protocol/rust/src/view/components.json",
-        "clients/tui/src/view/components.ts",
-        "clients/desktop/src/view/components.ts",
-        "docs/plugins/api/*",
-    ],
-    # The plugin API v2 type bundle (apis/) and the manifest checker's
-    # generated type fixtures, checked by luau-lsp.
+    # The manifest checker's generated type fixtures, checked by luau-lsp.
     "luau": [
-        "apis/*", ".github/scripts/apis_bundle.py", "server/h7-manifest/*", "tools/plugin-toolchain.toml",
+        "server/plugins/host/src/manifest/*", "server/plugins/host/tests/manifest/*",
+        "devtools/plugins/plugin-toolchain.toml",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves (they then check their fixture plugin).
     "plugins": [
-        "plugins/*", "devtools/registry/gates.py", "devtools/registry/fixture/*", ".github/workflows/plugins.yml",
+        "plugins/*", "devtools/registry/gates.py", "devtools/registry/scan.py",
+        "devtools/registry/analytics_hosts.txt", "devtools/registry/fixture/*", ".github/workflows/plugins.yml",
     ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
@@ -311,10 +280,12 @@ GROUPS = {
         "build.rs",
         # Not clients/desktop's: the archives do not hold the desktop app.
         "server/*/build.rs",
-        "protocol/*/build.rs",
+        "devtools/scripts/build",
+        "devtools/scripts/build.*",
+        # The one-release forwarders for h7 update from 0.6.0 and older.
         "scripts/build",
         "scripts/build.*",
-        "scripts/pe-imports.py",
+        ".github/scripts/pe-imports.py",
         ".cargo/*",
         "rust-toolchain.toml",
         "clients/tui/package.json",
@@ -333,55 +304,47 @@ GROUPS = {
 # Paths that need no job: docs, the site, packaging and repo meta. Only the
 # tests read this list (every tracked path either plans a job or is here),
 # so a new top-level path is placed by a person, deliberately.
-# The 0.6.0 spike: its own Cargo workspace, excluded from the root one, so
-# no CI job builds it (its devbox run is the gate). plan() drops its paths
-# before matching, so its build.rs plans no release build either.
-SPIKE = ["spike/*"]
-
-# The release layer: the 0.6 end-to-end scenarios (tests/e2e-06, package
+# The release layer: the 0.6 end-to-end scenarios (devtools/e2e, package
 # h7-e2e) run on release pull requests with real binaries, never in the
-# PR gate. plan() drops these paths like SPIKE's.
-RELEASE_LAYER = ["tests/e2e-06/*"]
+# PR gate. plan() drops these paths before matching.
+RELEASE_LAYER = ["devtools/e2e/*"]
 
 NO_JOB = [
     # The 0.5 plugin behaviour ledger, kept as a record: its gate went with
     # the 0.5 server, which ran the plugins its rows were tested on.
-    "qa/parity/*",
+    "devtools/qa/parity/*",
     # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
     "devtools/fuzz/*",
     "docs/*",
     "*.md",
+    # With the site's Vercel settings (site/vercel.json) and its Vercel
+    # Functions (site/api/, /api/tokens), deployed with the site.
     "site/*",
-    "vercel.json",
-    # The site's Vercel Functions (/api/tokens): Vercel deploys them with the site.
-    "api/*",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
-    ".oss-scanner/*",
+    ".github/oss-scanner/*",
     # The Homebrew formula: hkfe/h7 is its own tap, and brew reads it there.
     "HomebrewFormula/*",
     "LICENSE",
     ".gitignore",
-    "scripts/check-site-links.sh",
-    "scripts/site-build.sh",
-    "scripts/pr-label.sh",
+    "devtools/scripts/check-site-links.sh",
+    "devtools/scripts/site-build.sh",
     # Line coverage of the 0.6 crates: run by hand on the devbox, no CI job.
-    "scripts/coverage-06.sh",
+    "devtools/scripts/coverage-06.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
     # Who reviews what: read by GitHub, not by any build or test.
     ".github/CODEOWNERS",
     # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
+    "infra/devboxes/*",
+    # The old flake path's forwarder, until 0.6.2 (devbox.yml checks it).
     "infra/devbox/*",
     # Criterion benches: a standalone workspace the nightly job runs.
     "devtools/bench/*",
     # The sanitizer runs: nightly-deep.yml runs them, never a pull request.
     "devtools/sanitizers/*",
-    # Bench baselines: the nightly benches compare against them (layer 2).
-    "bench/*",
     # ASan/TSan suppressions and runner: nightly-deep.yml runs them.
     "devtools/sanitizers/*",
-    *SPIKE,
     *RELEASE_LAYER,
 ]
 
@@ -396,11 +359,11 @@ CI_ITSELF = [
     ".github/scripts/junit_report.py",
     ".github/scripts/bun-test.sh",
     ".github/scripts/ci_summary.py",
-    "scripts/check-deps.py",
-    "tools/test_changes.py",
-    "tools/test_affected.py",
-    "tools/test_junit_report.py",
-    "tools/test_ci_summary.py",
+    "devtools/scripts/check-deps.py",
+    ".github/scripts/tests/test_changes.py",
+    ".github/scripts/tests/test_affected.py",
+    ".github/scripts/tests/test_junit_report.py",
+    ".github/scripts/tests/test_ci_summary.py",
 ]
 
 # A pull request that may behave differently on Windows or macOS (a
@@ -414,12 +377,14 @@ MACOS_PATHS = [
     ".cargo/*",
     "build.rs",
     "*/build.rs",
+    "devtools/scripts/build",
+    "devtools/scripts/build.*",
     "scripts/build",
     "scripts/build.*",
     "packaging/*",
     "HomebrewFormula/*",
     "install.py",
-    "tools/h7up/*",
+    "packaging/h7up/*",
 ]
 
 # A line that branches on the platform or reaches into its APIs, in the
@@ -447,7 +412,7 @@ PLATFORM_NAMES = re.compile(
 )
 
 # The python job's Windows leg: Python code, and the Windows shims.
-PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "scripts/dev", "tools/h7up/*", "tools/h7pkg/*", "devtools/dev/*"]
+PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "devtools/scripts/dev", "packaging/h7up/*", "packaging/h7pkg/*", "devtools/dev/*"]
 
 # Branches whose pull requests into another branch are syncs (see above).
 SYNC_HEADS = ("core-0.6",)
@@ -467,7 +432,7 @@ MAX_FILES = 3000
 MAX_COMPARE_FILES = 300
 
 KEYS = [
-    "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
+    "rust", "tui", "sdk", "desktop", "python", "index", "luau", "plugins", "actionlint", "build",
     "upload", "coverage", "windows", "macos", "python_windows", "sync", "draft", "build_all",
 ]
 
@@ -478,7 +443,7 @@ LEGS = ["windows", "macos", "python_windows"]
 FLAGS = ["sync", "draft", "build_all"]
 
 # What a draft pull request runs: the lints (seconds, no build).
-DRAFT_KEYS = ["actionlint", "apis"]
+DRAFT_KEYS = ["actionlint"]
 
 # The jobs whose windows-latest leg follows `windows` (check-workflow). The
 # other jobs' Windows legs take a minute or two and always run.
@@ -491,7 +456,7 @@ PYTHON_WINDOWS_JOBS = ["python"]
 # Gate: which plan keys say each job must run (any of them). Jobs not
 # listed here (changes) must always succeed or be skipped. Some plan keys
 # are steps of a job rather than jobs: `tui` and `sdk` of `ts`, and
-# `actionlint`, `apis` and `luau` of `lint`, which runs on every run but
+# `actionlint` and `luau` of `lint`, which runs on every run but
 # the unlabelled sync (ALWAYS_JOBS).
 JOB_KEYS = {
     "rust": ("rust",),
@@ -508,7 +473,7 @@ JOB_KEYS = {
 ALWAYS_JOBS = ["lint"]
 
 # Plan keys that are steps of a job: each must be read in that job.
-STEP_KEYS = {"lint": ["actionlint", "apis", "luau"], "ts": ["tui", "sdk"]}
+STEP_KEYS = {"lint": ["actionlint", "luau"], "ts": ["tui", "sdk"]}
 
 
 def matches(path, patterns):
@@ -593,7 +558,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
                 result[key] = False
         result["draft"] = True
         return result
-    files = [f for f in files if not matches(f, SPIKE) and not matches(f, RELEASE_LAYER)]
+    files = [f for f in files if not matches(f, RELEASE_LAYER)]
     push = event == "push"
     if push:
         full = not (diffed and ref in DIFF_REFS) or len(files) >= MAX_COMPARE_FILES
@@ -603,7 +568,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
-    for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "apis", "actionlint"]:
+    for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "actionlint"]:
         paths = GROUPS[key] + (read if key == "rust" else [])
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.

@@ -1,6 +1,7 @@
-//! The registry index, `index.json` (spec §14.1): every version of every
-//! plugin, each with its tarball's SHA-256 and an ed25519 signature, and
-//! the whole file signed in `index.json.sig`.
+//! The registry index, `marketplace.json` (spec §14.1, `index.json`
+//! before 0.6.1): every version of every plugin, each with its tarball's
+//! SHA-256 and an ed25519 signature, and the whole file signed in
+//! `marketplace.json.sig`.
 //!
 //! The format (CI writes it from `plugins/`, plan M9.1 and M9.3):
 //!
@@ -28,7 +29,7 @@
 //! ```
 //!
 //! The tarball is `builds/<sha256>.tar.gz` beside the index.
-//! `index.json.sig` is `{ "key": "<id>", "signature": "<hex>" }`.
+//! `marketplace.json.sig` is `{ "key": "<id>", "signature": "<hex>" }`.
 
 use std::collections::BTreeMap;
 
@@ -42,6 +43,14 @@ use crate::manifest::printable;
 /// The index format this H7 reads. 1 and 2 were the 0.4 registry's
 /// `index.json` and `index.v2.json`.
 pub const FORMAT: u32 = 3;
+
+/// The index's file name under the registry's root; its signature is
+/// `<FILE>.sig`.
+pub const FILE: &str = "marketplace.json";
+
+/// The same index under the name H7 0.6.0 and older read. The registry
+/// publishes both until 0.6.2; a registry with only this one still works.
+pub const OLD_FILE: &str = "index.json";
 
 /// What a whole-index signature covers: this, then the file's bytes.
 pub const INDEX_CONTEXT: &[u8] = b"h7-index\n";
@@ -330,6 +339,23 @@ mod tests {
         assert_eq!(
             err.unwrap_err(),
             "a 1.1.0 needs H7 >=0.6.0; this is H7 0.5.0"
+        );
+    }
+
+    #[test]
+    fn a_plugin_for_an_older_h7_is_refused_and_named() {
+        // registry.toml's `h7 = "<0.6.0"`, as the signer writes it.
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{"a": {{"versions": {{"1.0.0": {}, "1.1.0": {} }} }} }} }}"#,
+            build("<0.6.0"),
+            build(">=0.5.0, <0.6.0")
+        ));
+        let (v, _) = (i.newest("a", &VersionReq::STAR, &[], &Version::new(0, 5, 3))).unwrap();
+        assert_eq!(v, &Version::new(1, 1, 0));
+        let err = i.newest("a", &VersionReq::STAR, &[], &Version::new(0, 6, 0));
+        assert_eq!(
+            err.unwrap_err(),
+            "a 1.1.0 needs H7 >=0.5.0, <0.6.0; this is H7 0.6.0"
         );
     }
 

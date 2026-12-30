@@ -7,14 +7,15 @@
 // say so with UNBOUND, so nothing pretends to work.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, type H7Client, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
-import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../protocol"
 import { CLIENT_VERSION } from "../client"
 import { ServerError } from "../client"
-import type { Ports } from "./types"
+import { Stored } from "./stored"
+import type { LogRecord, Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
 export const UNBOUND = "h7/desktop_unbound"
@@ -126,8 +127,11 @@ function platformName(): string {
   return ""
 }
 
-/** How long the server may take to list a thread this window made. */
-const NEW_MS = 2000
+/** How many of a thread's first entries are read for the id of its chat: it comes with the first message. */
+const FIRST_ENTRIES = 12
+
+/** How long the server may take to find a new thread: its index is written after the thread, and waits for the disk. */
+const NEW_MS = 10_000
 
 /** @internal The ports over any Transport (servicePorts gives the client's). */
 export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}): Ports {
@@ -135,6 +139,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
+  const secrets = new secretsSvc.SecretsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "desktop", version: CLIENT_VERSION }
   let firstBackend: Promise<string> | undefined
@@ -151,29 +156,44 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     return firstBackend
   }
 
+  /** The agent's own id of each thread's chat, once read from its log: Claude Code stores that chat too. */
+  const agentChats = new Map<string, string>()
+  const stored = new Stored(t)
+
   /** One thread as a Chat from its first entry (thread.created); undefined when it cannot be read. */
   const chatOf = async (address: string, updatedMs: bigint): Promise<Chat | undefined> => {
+    let chat: Chat | undefined
+    // The import from 0.5 writes the chat's id last. Looked for once: such a log only grows after it.
+    const imported = /\/thread\/v05-[^/]*$/.test(address)
+    const limit = agentChats.has(address) ? 1 : imported ? 0 : FIRST_ENTRIES
     try {
-      for await (const r of threads.transcript({ thread: address, afterSeq: 0n, limit: 1 })) {
+      for await (const r of threads.transcript({ thread: address, afterSeq: 0n, limit })) {
         const e = r.entry
-        if (e?.kind !== "thread.created") return undefined
-        const c = fromBinary(CreatedEventSchema, e.payload)
-        // A subagent is a thread with a parent, not a chat.
-        if (c.parent) return undefined
-        return { id: address, title: c.title ?? "", cwd: c.cwd, updated_at: Number(updatedMs), pinned: false }
+        if (!chat) {
+          if (e?.kind !== "thread.created") return undefined
+          const c = fromBinary(CreatedEventSchema, e.payload)
+          // A subagent is a thread with a parent, not a chat.
+          if (c.parent) return undefined
+          chat = { id: address, title: c.title ?? "", cwd: c.cwd, updated_at: Number(updatedMs), pinned: false }
+          if (limit === 1) break
+        } else if (e?.kind === "thread.session_started") {
+          agentChats.set(address, fromBinary(SessionStartedEventSchema, e.payload).sessionId)
+          break
+        }
       }
     } catch {
       // One unreadable thread does not hide the others.
     }
-    return undefined
+    return chat
   }
 
-  /** When this window made each thread: the server's list has a new one some 50 ms later, so `get` may not find it yet. */
+  /** When this window made each thread: `get` may not find it yet. */
   const made = new Map<string, number>()
-  const openThread = async (address: string): Promise<{ thread: string }> => {
+  const openThread = async (address: string, listed = () => false): Promise<{ thread: string }> => {
+    const asked = Date.now()
     let r = await threads.get({ thread: address })
-    while (!r.info && Date.now() - (made.get(address) ?? 0) < NEW_MS) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+    for (let wait = 20; !r.info && Date.now() - (listed() ? asked : (made.get(address) ?? 0)) < NEW_MS; wait = Math.min(wait * 2, 200)) {
+      await new Promise((resolve) => setTimeout(resolve, wait))
       r = await threads.get({ thread: address })
     }
     if (!r.info) throw new ServerError("not_found", `no thread ${address}`)
@@ -186,13 +206,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       // limit 0 (the server default), not LIST_MAX: subagent threads are in
       // the list too, and they must not push chats out of the first LIST_MAX.
       const list = (await threads.list({ limit: 0 })).threads.filter((i) => isTopThread(i.address)).slice(0, LIST_MAX)
-      const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
+      const own = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
+      const chats = [...own, ...(await stored.list(new Set(agentChats.values())))]
       return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
     open: async (req) => {
-      if (req.thread) return openThread(req.thread)
+      if (req.thread) return openThread(req.thread, req.listed)
       if (req.chatId) {
-        if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId)
+        if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId, req.listed)
         throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
       }
       // env has no 0.6 field: a thread's environment is its workspace's.
@@ -200,24 +221,49 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       made.set(r.thread, Date.now())
       return { thread: r.thread }
     },
+    stored,
     // SdkServer stops following the log; 0.6 keeps no attach count.
     detach: async () => {},
     close: async (address) => {
       await thread(address).close({})
     },
-    send: async (req): Promise<SendResult | Record<string, never>> => {
+    rename: (address, title) => renameThread(t, address, title),
+    pin: (address, pinned) => pinThread(t, address, pinned),
+    fork: async (address, title) => {
+      const fork = await forkThread(t, address, title ? { title } : {})
+      made.set(fork, Date.now())
+      return fork
+    },
+    entries: async (address, last) => {
+      const records: LogRecord[] = []
+      let at: { seq: bigint; hash?: Uint8Array } = { seq: 0n }
+      // A page ends where the server says; one with nothing in it was the last.
+      for (let more = true; more; ) {
+        more = false
+        for await (const { entry } of threads.transcript({ thread: address, afterSeq: at.seq, limit: 0, ...(at.hash ? { afterHash: at.hash } : {}) })) {
+          if (!entry || entry.seq > last) return records
+          records.push({ thread: address, seq: entry.seq, kind: entry.kind, actor: entry.actor, timeMs: entry.timeMs, payload: entry.payload })
+          at = { seq: entry.seq, hash: entry.hash }
+          more = entry.seq < last
+        }
+      }
+      return records
+    },
+    send: async (req): Promise<Partial<SendResult> & { item?: string }> => {
       const th = thread(req.thread)
+      let item: string | undefined
       // thread.steer has no images: a steer with images is sent as a normal
       // (queued) message, so the images are not lost.
       if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
       // media_type has no 0.6 field: the server reads the bytes.
-      else await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
+      else ({ queued: item } = await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) }))
       // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
-      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false } : {}
+      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false, ...(item ? { item } : {}) } : {}
     },
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
     },
+    clearNotice: (address) => clearNotice(t, address),
     approve: async (req) => {
       // 0.6 has no "don't ask again" scope: `mode` switches the session's
       // permission mode, so the App's scope is not sent, and "always" is a
@@ -237,30 +283,48 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     interrupt: async (address) => {
       await thread(address).interrupt({})
     },
-    // 0.6 queues sends on the server and has no edit or move.
-    queue: unbound("editing the send queue"),
+    // Each names the rev this window saw. A whole message is on the thread's
+    // node, so SendQueue answers `get` itself.
+    queue: async (address, item, rev, op) => {
+      const th = thread(address)
+      const at = { id: item, rev: BigInt(rev) }
+      if (op.kind === "edit") await th.queueEdit({ ...at, text: op.text })
+      else if (op.kind === "withdraw") await th.queueWithdraw(at)
+      else if (op.kind === "move") await th.queueMove({ ...at, to: op.to })
+      else if (op.kind === "send_now") await th.queueSendNow(at)
+      else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
+      return {}
+    },
     select: async (req) => {
       await catalog.select(req)
+    },
+    swapBackend: async (address, backend) => {
+      const { swapped } = await thread(address).swapBackend({ backend })
+      if (!swapped) throw new ServerError("unavailable", "the agent was not changed")
     },
     set: async (id, value) => {
       await catalog.set({ id, value })
     },
+    setSecret: async (plugin, key, value) => {
+      await secrets.setPlugin({ plugin, key, value })
+    },
     runCommand: async (req) => {
       try {
-        await commands.run({
+        const { text } = await commands.run({
           line: `/${req.name}${req.args ? ` ${req.args}` : ""}`,
           ...(req.thread ? { thread: req.thread } : {}),
           client: { kind: "desktop", name: info.name, version: info.version, os: platformName(), arch: "" },
         })
-        return { handled: true }
+        return { handled: true, ...(text ? { text } : {}) }
       } catch (e) {
-        // Not a built-in: the App sends the line to the thread.
+        // Neither a built-in nor a plugin's: the App sends the line to the thread.
         if (codeOf(e) === "h7/command_unknown") return { handled: false }
         throw e
       }
     },
-    // No 0.6 service stops the node yet.
-    stop: unbound("stopping the server"),
+    stop: async (ifIdle = false) => {
+      await commands.stop({ ifIdle })
+    },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.

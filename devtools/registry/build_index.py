@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Check ``plugins/registry.toml`` and build ``plugins/index.json`` from it.
+"""Check ``plugins/registry.toml`` and build ``plugins/marketplace.json`` from it.
 
     python devtools/registry/build_index.py check
-    python devtools/registry/build_index.py build [--out PATH]
+    python devtools/registry/build_index.py build [--out PATH] [--previous PATH] [--compat PATH]
 
 Every plugin lives in ``plugins/<name>/``; its ``plugin.toml`` is the
 author's. ``plugins/registry.toml`` holds what the author does not set, one
@@ -12,6 +12,7 @@ table per plugin::
     tier = "official"        # or "community" (required)
     default = true           # H7 ships and seeds it; official only
     verified = false         # a maintainer checked the publisher; community only
+    h7 = "<0.6.0"            # the H7 versions every build runs on, when not all
     [plugins.git.yanked]
     "0.3.0" = "the reason"
 
@@ -25,15 +26,18 @@ disagrees with the registry's (manifests still carry it), when a default
 requires a plugin that is not a default, or when a default's own version is
 yanked.
 
-``build`` checks, then writes the index (``plugins/index.json`` unless
+``build`` checks, then writes the index (``plugins/marketplace.json`` unless
 ``--out`` names another path). Each plugin has its tier (``verified`` for
-a verified community plugin), default, yanked versions, ``latest`` (the
+a verified community plugin), default, yanked versions, ``h7`` when
+registry.toml sets one, ``latest`` (the
 folder's version) and ``versions``: one entry per version with every key
 its author's ``plugin.toml`` sets (schema 1's keys in their schema-2
 form), the release notes from its changelog, its files and content hash
 (the hash ``h7-server`` seeds with). The signature fields stay null until
-publishing signs them (M9.3). The index is generated, never edited by
-hand.
+publishing signs them (M9.3), and the provenance fields (``attestation``,
+the id of the build's GitHub build attestation, and ``commit``, the commit
+it was packed from) until publishing records them (design spec 17.8). The
+index is generated, never edited by hand.
 
 ``build --previous PATH`` keeps the versions of the last published index
 that the folders no longer hold, so older builds stay listed and a yank
@@ -44,8 +48,18 @@ without a ``removed`` entry. A removed plugin stays in the index as
 ``{removed, latest, versions}``, so a later build still checks a plugin
 that comes back under its name against what was published.
 
-The frozen v1 indexes (``plugin-registry/index.json`` and
-``index.v2.json``) are left alone: 0.4 clients read them until 0.6.0.
+``build --compat PATH`` reads ``compat.json``, the weekly compat matrix
+(``devtools/registry/compat.py``), and gives each version it lists
+``works_with``: the H7 versions its specs passed on, oldest first. A
+version the matrix has not checked has no ``works_with``.
+
+Each version ``build`` makes from a folder gets ``quality``: ``bronze``,
+``silver``, ``gold`` or null, from checks only
+(``devtools/registry/quality.py``). The compat check reads the
+``--compat`` matrix, so without it no version is gold. A version kept from
+``--previous`` keeps the ``quality`` it was published with. It is not
+``tier``: a build's ``tier`` is who signed it (official, verified or
+community).
 
 Standard library only (Python 3.11+, for ``tomllib``).
 """
@@ -58,16 +72,21 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "packaging"))
 
 from h7pkg import core, semver  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import compat as compat_matrix  # noqa: E402
+import quality  # noqa: E402
+
 PLUGINS = "plugins"
 REGISTRY = f"{PLUGINS}/registry.toml"
-#: index.json's format: 1 and 2 are the frozen v1 indexes.
+#: The index's format: 1 and 2 were 0.4's v1 indexes.
 FORMAT = 3
 TIERS = ("official", "community")
-KEYS = {"tier", "default", "verified", "yanked", "removed"}
+KEYS = {"tier", "default", "verified", "yanked", "removed", "h7"}
 #: Names h7.adam.lol/plugins uses for its own pages (devtools/docs/h7docs/library.py).
 RESERVED = {"index", "category"}
 #: Manifest keys the index does not copy: the name is the index's key and
@@ -116,6 +135,8 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
             if key in entry and not isinstance(entry[key], bool):
                 found.append(f"{where} {key} is not true or false")
         found += [f"{where} unknown key {key}" for key in sorted(set(entry) - KEYS)]
+        if "h7" in entry:
+            found += h7_problems(where, entry["h7"], entry.get("default") is True)
         if entry.get("default") is True and tier == "community":
             found.append(f"{where} a default must be official")
         if entry.get("verified") is True and tier == "official":
@@ -133,6 +154,18 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
         if not found:
             entries[name] = entry
     return entries, set(plugins), problems
+
+
+def h7_problems(where: str, h7, default: bool) -> list[str]:
+    """What is wrong with an entry's ``h7``: an H7 version range, and not
+    on a default, which ships with every H7."""
+    if not isinstance(h7, str) or not h7.strip():
+        return [f"{where} h7 is not an H7 version range"]
+    try:
+        semver.Req.parse(h7)
+    except semver.SemverError as e:
+        return [f'{where} h7 "{h7}" is not an H7 version range: {e}']
+    return [f"{where} a default ships with every H7, so it has no h7 range"] if default else []
 
 
 def removed(root: Path) -> dict[str, str]:
@@ -279,6 +312,8 @@ def version_entry(folder: Path, manifest: dict, default: bool = False) -> dict:
             "files": sorted(files),
             "hash": core.hash_files(files),
             "signature": None,
+            "attestation": None,
+            "commit": None,
         }
     )
     return found
@@ -290,13 +325,16 @@ def entry(folder: Path, manifest: dict, registry: dict) -> dict:
         tier = "verified"
     version = manifest.get("version")
     default = registry.get("default", False)
-    return {
+    found = {
         "tier": tier,
         "default": default,
         "yanked": dict(registry.get("yanked", {})),
         "latest": version,
         "versions": {version: version_entry(folder, manifest, default)},
     }
+    if "h7" in registry:
+        found["h7"] = registry["h7"]
+    return found
 
 
 def published(old: dict, name: str) -> dict:
@@ -306,12 +344,13 @@ def published(old: dict, name: str) -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def build(root: Path, previous: dict | None = None) -> dict:
+def build(root: Path, previous: dict | None = None, compat: dict | None = None) -> dict:
     """The index, with the older versions of ``previous`` (the last
     published index) kept; call :func:`problems` and
     :func:`previous_problems` first. A removed plugin the previous index
     lists keeps its latest and versions there, so it cannot come back
-    lower or with other files."""
+    lower or with other files. ``compat`` (compat.json) sets each
+    version's ``works_with`` and feeds the quality ladder."""
     entries, _, _ = read_registry(root)
     manifests, _ = read_manifests(root)
     old = (previous or {}).get("plugins", {})
@@ -321,10 +360,13 @@ def build(root: Path, previous: dict | None = None) -> dict:
         if name not in manifests:
             continue
         plugin = entry(root / PLUGINS / name, manifests[name], entries[name])
+        add_quality(root, root / PLUGINS / name, manifests[name], plugin, compat)
         kept = published(old, name).get("versions")
         kept = kept if isinstance(kept, dict) else {}
         plugin["versions"] = {**kept, **plugin["versions"]}
         plugins[name] = plugin
+    if compat is not None:
+        add_works_with(plugins, compat)
     for name, reason in sorted(removed(root).items()):
         was = published(old, name)
         if name in plugins or not was:
@@ -336,6 +378,27 @@ def build(root: Path, previous: dict | None = None) -> dict:
             "versions": versions if isinstance(versions, dict) else {},
         }
     return {"format": FORMAT, "plugins": plugins, "signature": None}
+
+
+def add_quality(root: Path, folder: Path, manifest: dict, plugin: dict, compat: dict | None) -> None:
+    """Sets ``quality`` on the version ``plugin`` builds from ``folder``.
+    The scope rules come from ``root``, the tree being built."""
+    version = manifest.get("version")
+    results = ((compat or {}).get("plugins") or {}).get(folder.name) or {}
+    results = results.get(version) if isinstance(results, dict) else None
+    passed = quality.checks(folder, manifest, results if isinstance(results, dict) else None, root=root)
+    plugin["versions"][version]["quality"] = quality.tier(passed)
+
+
+def add_works_with(plugins: dict, compat: dict) -> None:
+    """Sets ``works_with`` on each version of ``plugins`` that ``compat``
+    (compat.json) lists. The versions it does not list keep what they had."""
+    found = compat_matrix.works_with(compat)
+    for name, plugin in plugins.items():
+        for version, entry in plugin.get("versions", {}).items():
+            passed = found.get(name, {}).get(version)
+            if passed is not None and isinstance(entry, dict):
+                entry["works_with"] = passed
 
 
 def below(version: str, latest) -> bool:
@@ -386,20 +449,21 @@ def render(index: dict) -> str:
     return json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n"
 
 
-USAGE = "usage: python devtools/registry/build_index.py check | build [--out PATH] [--previous PATH]"
+USAGE = "usage: python devtools/registry/build_index.py check | build [--out PATH] [--previous PATH] [--compat PATH]"
 
 
-def parse(argv: list[str], root: Path) -> tuple[str, Path | None, Path | None] | None:
+def parse(argv: list[str], root: Path) -> tuple[str, Path | None, Path | None, Path | None] | None:
     if argv == ["check"]:
-        return "check", None, None
+        return "check", None, None, None
     if not argv or argv[0] != "build" or len(argv) % 2 == 0:
         return None
     options = dict(zip(argv[1::2], argv[2::2]))
-    if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous"}:
+    if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous", "--compat"}:
         return None
-    out = Path(options["--out"]) if "--out" in options else root / PLUGINS / "index.json"
+    out = Path(options["--out"]) if "--out" in options else root / PLUGINS / "marketplace.json"
     previous = Path(options["--previous"]) if "--previous" in options else None
-    return "build", out, previous
+    compat = Path(options["--compat"]) if "--compat" in options else None
+    return "build", out, previous, compat
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:
@@ -407,7 +471,7 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     if parsed is None:
         print(USAGE, file=sys.stderr)
         return 2
-    command, out, previous_path = parsed
+    command, out, previous_path, compat_path = parsed
     found = problems(root)
     previous = None
     if not found and previous_path is not None:
@@ -420,10 +484,17 @@ def main(argv: list[str], root: Path = ROOT) -> int:
                 found = [f"{previous_path}: not a JSON object"]
             else:
                 found = previous_problems(root, previous)
+    compat = None
+    if not found and compat_path is not None:
+        try:
+            compat = json.loads(compat_path.read_text(encoding="utf-8"))
+            compat_matrix.works_with(compat)
+        except (OSError, ValueError, compat_matrix.CompatError) as e:
+            found = [f"{compat_path}: {e}"]
     if found:
         print("\n".join(found), file=sys.stderr)
         return 1
-    index = build(root, previous)
+    index = build(root, previous, compat)
     if command == "build":
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(render(index), encoding="utf-8", newline="\n")

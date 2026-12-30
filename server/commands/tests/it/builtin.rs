@@ -4,6 +4,7 @@ use h7_commands::builtin::{self, About, COMMANDS};
 use h7_commands::service::{Caller, Commands, NoCaller};
 use h7_services_api::commands::{CommandsService, dispatch};
 use h7_services_api::pb::commands::{Action, Client, ListRequest, RunRequest};
+use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::rt::Dispatched;
 use prost::Message;
 
@@ -27,6 +28,7 @@ fn run(line: &str) -> RunRequest {
         line: line.into(),
         thread: None,
         client: None,
+        caller: None,
     }
 }
 
@@ -52,6 +54,16 @@ async fn help_lists_the_commands_and_asks_for_the_help_view() {
         assert!(reply.text.contains(c.usage), "{}", c.usage);
         assert!(reply.text.contains(c.summary), "{}", c.summary);
     }
+    let r = reply.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    assert!(r.request.starts_with("commands/"), "{}", r.request);
+    let [it] = r.intents.as_slice() else {
+        panic!("one intent: {:?}", r.intents)
+    };
+    assert_eq!(it.kind, IntentKind::Open as i32);
+    assert_eq!(it.from, "server");
+    assert!(it.sent_ms > 0);
+    assert_eq!(it.view.as_ref().unwrap().kind, ViewKind::Help as i32);
 }
 
 #[tokio::test]
@@ -59,6 +71,10 @@ async fn quit_asks_the_client_to_leave() {
     let reply = commands().run_line(run("/quit"), &NoCaller).await.unwrap();
     assert_eq!(reply.action(), Action::Quit);
     assert_eq!(reply.text, "");
+    // A server command through 0.6.x: handled, nothing for the window.
+    let r = reply.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    assert!(r.intents.is_empty());
 }
 
 #[tokio::test]
@@ -87,6 +103,39 @@ async fn version_names_the_build_the_system_the_client_and_the_thread() {
         bare.text,
         "H7 0.6.0 (built from core-0.6)\nSystem: linux x86_64\nThread: none open"
     );
+    let r = bare.reply.unwrap();
+    let [it] = r.intents.as_slice() else {
+        panic!("one intent: {:?}", r.intents)
+    };
+    assert_eq!(it.kind, IntentKind::Reply as i32);
+    assert_eq!(it.reply.as_ref().unwrap().text, bare.text);
+}
+
+#[tokio::test]
+async fn each_run_gets_its_own_request_and_intent_ids() {
+    let a = commands().run_line(run("/help"), &NoCaller).await.unwrap();
+    let b = commands().run_line(run("/help"), &NoCaller).await.unwrap();
+    let (a, b) = (a.reply.unwrap(), b.reply.unwrap());
+    assert_ne!(a.request, b.request);
+    assert_ne!(a.intents[0].id, b.intents[0].id);
+}
+
+#[tokio::test]
+async fn text_that_is_no_command_goes_to_the_agent() {
+    for line in [
+        "fix the failing test",
+        "help me with this",
+        "  what is /help?",
+    ] {
+        let reply = commands().run_line(run(line), &NoCaller).await.unwrap();
+        let r = reply.reply.as_ref().unwrap();
+        assert_eq!(r.outcome, Outcome::SendToAgent as i32, "{line}");
+        assert_eq!(r.message.as_deref(), Some(line));
+        assert!(r.intents.is_empty());
+        assert!(!r.request.is_empty());
+        // The old fields show nothing.
+        assert_eq!((reply.text.as_str(), reply.action()), ("", Action::Show));
+    }
 }
 
 #[tokio::test]
@@ -96,6 +145,10 @@ async fn unknown_lines_fail_with_the_schema_error() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "h7/command_unknown");
+    for line in ["", "   ", "/"] {
+        let err = commands().run_line(run(line), &NoCaller).await.unwrap_err();
+        assert_eq!(err.code(), "h7/command_usage", "{line:?}");
+    }
 }
 
 #[tokio::test]

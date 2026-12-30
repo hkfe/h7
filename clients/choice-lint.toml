@@ -1,4 +1,4 @@
-# Known hits of tools/choice_lint.py (client parity: no hard-coded choice lists).
+# Known hits of devtools/qa/parity/choice_lint.py (client parity: no hard-coded choice lists).
 #
 # Each [[allow]] entry suppresses hits of one category in one file. With
 # `values`, it covers only the group with exactly those values, so a new

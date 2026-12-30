@@ -16,7 +16,12 @@ const OWN: readonly Command[] = [
   own("clear", "Start a new chat in this thread's folder"),
   own("resume", "Open another chat"),
   own("model", "Choose the thread's model and effort"),
+  own("backend", "Carry on in this chat with another coding agent"),
   own("mode", "Choose what is asked before it is done"),
+  own("rename", "Rename this chat"),
+  own("pin", "Pin this chat to the top of the lists"),
+  own("unpin", "Unpin this chat"),
+  own("fork", "Go on in a new chat with the conversation so far"),
 ]
 
 /** A catalog command's source as the page's `/` menu tells them apart: H7's own run on the server. */
@@ -31,7 +36,9 @@ function sourceOf(source: string): Source {
  * The catalog's commands, in its order, as the `/` menu lists them. One
  * entry of each name runs (the others are shadowed): a built-in, which
  * the server runs (commands.run takes it first), else the first listed.
- * The page's own come last, where the server lists none of the name.
+ * The page's own come last and, but for the server's built-ins, take the
+ * place of any listed one of the name, as in the TUI: bundled plugins have
+ * `/rename` and `/backend` too.
  */
 export function commandsOf(catalog: Catalog, thread: string | undefined): Command[] {
   const listed = catalog.commands(thread ? { where: thread } : {})
@@ -40,13 +47,14 @@ export function commandsOf(catalog: Catalog, thread: string | undefined): Comman
     const had = winner.get(c.name)
     if (!had || (c.source === "builtin" && had.source !== "builtin")) winner.set(c.name, c)
   }
-  const out: Command[] = listed.map((c) => ({
+  const mine = OWN.filter((own) => winner.get(own.name)?.source !== "builtin")
+  const names = new Set(mine.map((own) => own.name))
+  const out: Command[] = listed.filter((c) => !names.has(c.name)).map((c) => ({
     name: c.name,
     description: c.description,
     source: sourceOf(c.source),
     ...(c.argsHint ? { detail: c.argsHint } : {}),
     runs: winner.get(c.name) === c,
   }))
-  for (const own of OWN) if (!winner.has(own.name)) out.push({ ...own })
-  return out
+  return [...out, ...mine.map((own) => ({ ...own }))]
 }

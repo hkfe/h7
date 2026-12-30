@@ -12,6 +12,7 @@ use h7_commands::{About, COMMANDS};
 use h7_services_api::commands::{CommandsService, dispatch};
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::commands::{Action, LogRequest, RunRequest};
+use h7_services_api::pb::intents::{IntentKind, Outcome};
 use h7_services_api::rt::{BoxFuture, Dispatched, ServiceError};
 
 /// Sends `commands.*` calls back into `svc`, as the router does, after the
@@ -176,6 +177,7 @@ async fn the_service_runs_log() {
         line: "/log 1".into(),
         thread: None,
         client: None,
+        caller: None,
     };
     let caller = Loopback {
         svc: &svc,
@@ -184,6 +186,14 @@ async fn the_service_runs_log() {
     let reply = svc.run_line(req, &caller).await.unwrap();
     assert_eq!(reply.action(), Action::Show);
     assert!(reply.text.ends_with("client attached"));
+    // The server log is a reply, not a view: it names no plugin.
+    let r = reply.reply.unwrap();
+    assert_eq!(r.outcome, Outcome::Handled as i32);
+    let [it] = r.intents.as_slice() else {
+        panic!("one intent: {:?}", r.intents)
+    };
+    assert_eq!(it.kind, IntentKind::Reply as i32);
+    assert_eq!(it.reply.as_ref().unwrap().text, reply.text);
 }
 
 /// `/log` needs `logs:read`, not only `commands:run`: without it the
@@ -197,6 +207,7 @@ async fn log_without_logs_read_is_refused_with_how_to_get_it() {
         line: "/log".into(),
         thread: None,
         client: None,
+        caller: None,
     };
     let caller = Loopback {
         svc: &svc,

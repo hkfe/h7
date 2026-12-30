@@ -61,15 +61,18 @@ export interface Answering extends Sent {
   questions?: Questions
 }
 
-/** A question with choices of the server's that is not a thread's ask (H7 0.6 `tree.Prompt`): a plugin's install, for one. */
+/** A question of the server's that is not a thread's ask (H7 0.6 `tree.Prompt`): a plugin's install, for one. */
 export interface PromptPick extends Sent {
   uiId: string
   title: string
+  /** None: it is answered in the user's own words. */
   options: readonly { label: string }[]
+  /** What is written so far. */
+  text: string
 }
 
-/** An answer the core asks about again in a system dialog: a plugin installed, a rule kept beyond the thread. */
-const askedAgain = (label: string) => label === "install" || label.startsWith("always:")
+/** An answer the core asks about again in a system dialog: a plugin installed or given leave, a rule kept beyond the thread. */
+const askedAgain = (uiId: string, label: string) => label === "install" || (label === "allow" && /\/prompt\/consent-[^/]*$/.test(uiId)) || label.startsWith("always:")
 
 /** The server's question whether to trust a folder. */
 export interface TrustPick extends Sent {
@@ -86,7 +89,7 @@ export type Mode = (typeof MODES)[number]
 /** Those the core asks about in a system dialog. */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
 
-/** The model Option a thread's mode is on H7 0.6 (the SDK's `ui.pick_mode` target). */
+/** The model Option a thread's mode is on H7 0.6 (the SDK's `actions.pick_mode` target). */
 const MODE_OPTION = "mode"
 
 /** The one mode no window sets: without approvals. The core refuses it too. */
@@ -367,7 +370,7 @@ export class Asks {
     if (folder === undefined) {
       this.unpick(ui_id)
       // A thread's prompts are its cards; any other is shown as it is, where the link answers it.
-      if (this.link.serverPrompts && message.session_id === undefined && piece.options.length > 0) this.prompt(ui_id, piece.title, piece.options)
+      if (this.link.serverPrompts && message.session_id === undefined) this.prompt(ui_id, piece.title, piece.options)
       return
     }
     const { title, options } = piece
@@ -413,7 +416,7 @@ export class Asks {
     if (now?.stage !== "open") return
     if (!this.link.up) return this.putPrompt(uiId, { stage: "open", said: NO_LINK })
     const label = value === null ? undefined : now.options[value]?.label
-    const asked = label !== undefined && askedAgain(label) && this.link.dialogs !== false
+    const asked = label !== undefined && askedAgain(uiId, label) && this.link.dialogs !== false
     this.putPrompt(uiId, { stage: asked ? "dialog" : "sending", said: undefined })
     this.link.request({ type: "ui.reply", ui_id: uiId, value }).then(
       () => this.unprompt(uiId),
@@ -425,9 +428,30 @@ export class Asks {
     )
   }
 
+  /** The user writes in `prompt`, which has no choices. */
+  writePrompt({ uiId }: PromptPick, text: string) {
+    if (this.prompts.find((p) => p.uiId === uiId)?.stage === "open") this.putPrompt(uiId, { text })
+  }
+
+  /** Answers `prompt` with what is written in it; what does not count stays in the box. */
+  sendPrompt({ uiId }: PromptPick) {
+    const now = this.prompts.find((p) => p.uiId === uiId)
+    if (now?.stage !== "open" || now.text.trim() === "" || !this.link.replyText) return
+    if (!this.link.up) return this.putPrompt(uiId, { said: NO_LINK })
+    this.putPrompt(uiId, { stage: "sending", said: undefined })
+    this.link.replyText(uiId, now.text).then(
+      () => this.unprompt(uiId),
+      (error: Error) => {
+        const said = refusal(error)
+        if (said.kind === "gone") this.unprompt(uiId)
+        else this.putPrompt(uiId, { stage: "open", said })
+      },
+    )
+  }
+
   private prompt(uiId: string, title: string, options: readonly { label: string }[]) {
     if (this.prompts.some((p) => p.uiId === uiId && p.title === title)) return
-    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options: options.map(({ label }) => ({ label })), stage: "open" }]
+    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options: options.map(({ label }) => ({ label })), text: "", stage: "open" }]
     this.look()
     this.watch.changed()
   }
@@ -439,7 +463,7 @@ export class Asks {
     this.watch.changed()
   }
 
-  private putPrompt(uiId: string, sent: Sent) {
+  private putPrompt(uiId: string, sent: Partial<Pick<PromptPick, "stage" | "said" | "text">>) {
     this.prompts = this.prompts.map((p) => (p.uiId === uiId ? { ...p, ...sent } : p))
     this.watch.changed()
   }
@@ -563,7 +587,8 @@ const LOST_SIGHT: Refusal = { kind: "refused", text: "This did not count, as the
 
 /** What a refusal of the core or the server means. Its words: `src-tauri/src/bridge.rs` and `src-tauri/src/gate/asks.rs`. */
 export function refusal(error: Error): Refusal {
-  if (!(error instanceof ServerError)) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
+  // The link's own words for a request that a drop took the answer of (./connection/sdk/server.ts).
+  if (!(error instanceof ServerError) || error.message.startsWith("the server did not answer")) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
   const { code } = error
   // On H7 0.6 the core's words come after its name (src-tauri/src/wire/relay.rs).
   const message = error.message.startsWith(CORE_SAYS) ? error.message.slice(CORE_SAYS.length) : error.message

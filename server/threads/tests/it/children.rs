@@ -7,6 +7,7 @@ use h7_kernel::Address;
 use h7_services_api::pb;
 use h7_store::catchup::CatchUp;
 use h7_threads::codes;
+use h7_threads::kinds::backend::stored;
 use h7_threads::kinds::thread as tk;
 use h7_threads::msg::{ChildAsk, ChildDone, Say, SpawnChild, ThreadKind, ThreadMsg, ThreadReply};
 use h7_threads::signals::TierEvent;
@@ -402,4 +403,88 @@ async fn a_child_that_cannot_start_frees_its_slot() {
     wait_kind(&r, &p, tk::CHILD_DONE).await;
     assert_eq!(done_for(&r, &p, &c1).await, ["failed"]);
     assert!(r.notices.codes().contains(&"h7/backend_spawn_failed"));
+}
+
+/// The `h7/isolation_fell_back` warnings in `thread`'s conversation.
+async fn fell_back_notices(r: &Rig, thread: &Address) -> Vec<pb::thread::NoticeEvent> {
+    let CatchUp::Entries { entries, .. } = r
+        .store
+        .logs()
+        .catch_up(thread, 0, h7_kernel::genesis_hash(thread), 10_000)
+        .await
+        .unwrap()
+    else {
+        panic!("entries")
+    };
+    entries
+        .iter()
+        .filter(|e| e.entry.kind == stored::NOTICE)
+        .map(|e| pb::thread::NoticeEvent::decode(e.entry.payload.as_ref()).unwrap())
+        .filter(|n| n.code.as_deref() == Some(codes::ISOLATION_FELL_BACK))
+        .collect()
+}
+
+fn fell_back_count(r: &Rig) -> usize {
+    r.notices
+        .codes()
+        .iter()
+        .filter(|c| **c == codes::ISOLATION_FELL_BACK)
+        .count()
+}
+
+#[tokio::test]
+async fn a_thread_that_asks_for_i2_is_told_it_runs_as_i1() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/40");
+    r.call(&t, create_with("strict", None, Level::I2)).await;
+    let told = fell_back_notices(&r, &t).await;
+    assert_eq!(told.len(), 1, "told once, when it is created");
+    assert_eq!(told[0].level, pb::thread::Level::Warn as i32);
+    let text = &told[0].text;
+    let want = "this thread asked for isolation I2 (its own worktree) but runs as I1";
+    assert!(text.starts_with(want), "{text}");
+    assert_eq!(
+        told[0].next.as_deref(),
+        Some(codes::next_step(codes::ISOLATION_FELL_BACK))
+    );
+    assert_eq!(fell_back_count(&r), 1, "and raised as a coded notice");
+    // A thread that runs as asked hears nothing.
+    let plain = a("h7://you/laptop/thread/41");
+    r.call(&plain, create("plain")).await;
+    let one = a("h7://you/laptop/thread/42");
+    r.call(&one, create_with("scoped", None, Level::I1)).await;
+    assert!(fell_back_notices(&r, &plain).await.is_empty());
+    assert!(fell_back_notices(&r, &one).await.is_empty());
+    assert_eq!(fell_back_count(&r), 1);
+}
+
+#[tokio::test]
+async fn a_swarm_worker_running_as_i1_is_told_and_so_is_its_parent() {
+    let mut r = rig().await;
+    let p = a("h7://you/laptop/thread/43");
+    let w = a("h7://you/laptop/thread/43/workflow/w");
+    let c = a("h7://you/laptop/thread/43/workflow/w/agent/a1");
+    r.call(&p, create("parent")).await;
+    let mut wf = spawn("w", "");
+    if let ThreadMsg::Spawn(s) = &mut wf {
+        s.kind = ThreadKind::Workflow;
+    }
+    r.call(&p, wf).await;
+    wait_kind(&r, &w, tk::CREATED).await;
+    r.call(&w, spawn("a1", "")).await;
+    let asked = fell_back_notices(&r, &w).await;
+    assert_eq!(asked.len(), 1, "the workflow that asked is told");
+    let text = &asked[0].text;
+    let want = format!("child {c} asked for isolation I2");
+    assert!(text.starts_with(&want), "{text}");
+    wait_kind(&r, &c, stored::NOTICE).await;
+    let own = fell_back_notices(&r, &c).await;
+    assert_eq!(own.len(), 1, "the worker is told in its own conversation");
+    let text = &own[0].text;
+    assert!(text.starts_with("this thread asked"), "{text}");
+    assert!(
+        fell_back_notices(&r, &p).await.is_empty(),
+        "the root runs as asked"
+    );
+    assert_eq!(fell_back_count(&r), 1, "one coded notice, from the worker");
 }

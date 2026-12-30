@@ -106,14 +106,30 @@ test("the / menu lists the catalog's commands in its order; one of each name run
     // The page's own (state/sends.ts runs them), but for one the server has.
     { name: "resume", description: "Open another chat", source: "h7", runs: true },
     { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true },
+    { name: "backend", description: "Carry on in this chat with another coding agent", source: "h7", runs: true },
     { name: "mode", description: "Choose what is asked before it is done", source: "h7", runs: true },
+    { name: "rename", description: "Rename this chat", source: "h7", runs: true },
+    { name: "pin", description: "Pin this chat to the top of the lists", source: "h7", runs: true },
+    { name: "unpin", description: "Unpin this chat", source: "h7", runs: true },
+    { name: "fork", description: "Go on in a new chat with the conversation so far", source: "h7", runs: true },
   ])
 })
 
-test("no 0.6 server to link to: the core's refusal comes as the 0.5 link's OpenError, so the window takes the 0.5 link", async () => {
+test("the page's own commands take the place of a plugin's or the user's of that name, as in the terminal", async () => {
+  const gw = await FakeGateway.create(NODE)
+  const command = (name: string, source: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `${name} it`, source }))
+  gw.set(CATALOG, "Catalog", "commands", [command("rename", "plugin:chats"), command("fork", "plugin:fork"), command("pin", "claude"), command("ship", "plugin:ship")])
+  const { link } = await linked(gw)
+  await waitFor(() => link.catalog?.commands().length === 4, "the catalog")
+  const { commands } = await link.request({ type: "commands.list", cwd: "/work" })
+  expect(commands[0]!.name).toBe("ship")
+  for (const name of ["rename", "fork", "pin"]) expect(commands.filter((c) => c.name === name)).toMatchObject([{ source: "h7", runs: true }])
+})
+
+test("no server to link to: the core's refusal comes as an OpenError of its kind, in its words", async () => {
   const core: Core = {
     open: async () => {
-      throw new OpenError("nothing_listens", "no H7 0.6 server runs, and none is installed")
+      throw new OpenError("nothing_listens", "no h7-server runs, and none was found to start")
     },
     send: async () => {},
     sign: async () => "",
@@ -122,6 +138,7 @@ test("no 0.6 server to link to: the core's refusal comes as the 0.5 link's OpenE
   const error = await connectWire(core).catch((e: unknown) => e)
   expect(error).toBeInstanceOf(OpenError)
   expect((error as OpenError).kind).toBe("nothing_listens")
+  expect((error as OpenError).message).toBe("no h7-server runs, and none was found to start")
 })
 
 test("a frame that is no envelope ends the link, and says why", async () => {
@@ -167,6 +184,19 @@ test("envelopes reach the core in the order they were sent, whichever call answe
   answers[1]!()
   await second
   expect(order.map((data) => decodeEnvelope(fromBase64(data)).id[0])).toEqual([1, 2])
+})
+
+test("what a server the core started will not find is heard; nothing is when it started none", async () => {
+  const { core, conns } = await fake_core(await FakeGateway.create(NODE))
+  const heard: string[][] = []
+  let lacks: string[] | undefined = ["claude"]
+  const link = await connectWire({ ...core, open: async (...args) => ({ ...(await core.open(...args)), ...(lacks && { lacks }) }) }, (programs) => heard.push(programs))
+  closers.push(() => link.close())
+  expect(heard).toEqual([["claude"]])
+  lacks = undefined
+  await conns.get(1)!.close()
+  await waitFor(() => conns.has(2) && link.up, "the next link")
+  expect(heard).toEqual([["claude"]])
 })
 
 test("the core's link dropped: the window hears it lost, then back on a new link", async () => {

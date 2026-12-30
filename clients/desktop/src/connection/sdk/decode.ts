@@ -6,7 +6,7 @@
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Event } from "../../protocol"
+import type { Event, Todo } from "../../protocol"
 import type { Decoders, LogRecord } from "./types"
 
 type Model = Record<string, unknown>
@@ -119,6 +119,17 @@ const ADAPT: Record<string, (m: Model, e: LogRecord) => Model> = {
   },
 }
 
+/** The todos a TodoWrite call sets, as Claude Code writes them; none for any other call. */
+function todosOf(call: Model): Todo[] | undefined {
+  if (call.name !== "TodoWrite") return undefined
+  const list = (call.input as { todos?: unknown } | null | undefined)?.todos
+  if (!Array.isArray(list)) return undefined
+  return list.flatMap((one: { content?: unknown; status?: unknown; activeForm?: unknown } | null): Todo[] => {
+    if (typeof one?.content !== "string") return []
+    return [{ content: one.content, status: typeof one.status === "string" ? one.status : "pending", ...(typeof one.activeForm === "string" ? { active_form: one.activeForm } : {}) }]
+  })
+}
+
 export function logDecoders(): Decoders {
   return {
     decode: (entry) => {
@@ -130,7 +141,9 @@ export function logDecoders(): Decoders {
       try {
         const model = { ...messageToModel(fromBinary(desc, entry.payload), desc), kind: KIND_NAMES[k] ?? k }
         const adapt = ADAPT[k]
-        return [(adapt ? adapt(model, entry) : model) as Event]
+        const event = (adapt ? adapt(model, entry) : model) as Event
+        const todos = k === "tool_call" ? todosOf(model) : undefined
+        return todos ? [event, { kind: "todos", todos }] : [event]
       } catch {
         return []
       }

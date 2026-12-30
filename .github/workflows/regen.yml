@@ -160,7 +160,7 @@ jobs:
           APP_KEY: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
         run: |
           if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
-            echo "::error::DISPATCH_APP_ID or DISPATCH_APP_PRIVATE_KEY is not set (docs/dispatch.md); nothing pushed"
+            echo "::error::DISPATCH_APP_ID or DISPATCH_APP_PRIVATE_KEY is not set (docs/reference/dispatch.md); nothing pushed"
             exit 1
           fi
 

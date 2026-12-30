@@ -15,6 +15,7 @@ export * as files from "./files.js";
 export * as gateway from "./gateway.js";
 export * as git from "./git.js";
 export * as history from "./history.js";
+export * as intents from "./intents.js";
 export * as limits from "./limits.js";
 export * as net from "./net.js";
 export * as notices from "./notices.js";

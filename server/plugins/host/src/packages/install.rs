@@ -22,7 +22,7 @@ use std::time::Duration;
 use h7_errors::{Code, Coded};
 use semver::{Version, VersionReq};
 
-use super::index::Index;
+use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
@@ -403,6 +403,20 @@ fn own_folder(home: &Path, lock: &lockfile::Lock, name: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// The verified index: `marketplace.json`, or `index.json` (the name
+/// before 0.6.1) when the registry has no `marketplace.json`.
+// h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer codes it
+fn read_index(source: &dyn Source, keys: &Keys) -> Result<Index, String> {
+    let (bytes, name) = match source.get(index::FILE) {
+        Ok(bytes) => (bytes, index::FILE),
+        Err(first) => match source.get(index::OLD_FILE) {
+            Ok(bytes) => (bytes, index::OLD_FILE),
+            Err(_) => return Err(first),
+        },
+    };
+    Index::verified(&bytes, &source.get(&format!("{name}.sig"))?, keys)
+}
+
 /// The read-only half, under the plugins lock: the verified index, the
 /// plan, and every build fetched, verified, unpacked and checked.
 fn prepare(
@@ -414,9 +428,7 @@ fn prepare(
     wants: &[Want],
     mark_explicit: bool,
 ) -> Result<Prepared, InstallError> {
-    let index = (source.get("index.json"))
-        .and_then(|bytes| Index::verified(&bytes, &source.get("index.json.sig")?, keys))
-        .map_err(|e| failed(label, e))?;
+    let index = read_index(source, keys).map_err(|e| failed(label, e))?;
     let mut lock = lockfile::read(home).map_err(|e| failed(label, e))?;
     // Checked again under the plugins lock: a remove may have run since
     // `update` looked.
@@ -684,7 +696,10 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
             "{what}: needs plugin API v2 (plugin.toml schema 3)"
         ));
     }
-    if let Some(min) = m.h7.min.as_ref().filter(|min| *min > h7) {
+    // As the host decides: 0.6.0-dev meets a floor of 0.6.0.
+    if let Some(min) =
+        (m.h7.min.as_ref()).filter(|min| crate::manifest::cmp_release(h7, min).is_lt())
+    {
         // h7-lint: allow(plain-error) the text is the reason; check_manifest's caller codes it
         return Err(format!("{what} needs H7 {min} or newer; this is {h7}"));
     }
@@ -697,4 +712,41 @@ fn check_manifest(p: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result
         return Err(format!("{what}: its dependencies differ from the index's"));
     }
     Ok(m)
+}
+
+#[cfg(test)]
+mod check_manifest_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    use super::*;
+
+    fn pick() -> Pick {
+        let build = r#"{"tier": "community", "sha256": "", "key": "k", "signature": "00"}"#;
+        Pick {
+            name: "p".into(),
+            version: Version::new(1, 0, 0),
+            build: serde_json::from_str(build).unwrap(),
+            explicit: true,
+        }
+    }
+
+    fn check(min: &str, h7: &str) -> Result<Manifest, String> {
+        let text = format!(
+            "schema = 3\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"t\"\n\n[h7]\nmin = \"{min}\"\n"
+        );
+        let files = vec![("plugin.toml".to_string(), text.into_bytes())];
+        check_manifest(&pick(), &files, &Version::parse(h7).unwrap())
+    }
+
+    #[test]
+    fn a_dev_build_meets_its_own_release_as_a_floor() {
+        assert!(check("0.6.0", "0.6.0-dev").is_ok());
+        assert!(check("0.6.0", "0.6.0").is_ok());
+        assert!(check("0.5.0", "0.6.0-dev").is_ok());
+    }
+
+    #[test]
+    fn a_floor_above_the_release_still_refuses() {
+        let e = check("0.6.1", "0.6.0-dev").unwrap_err();
+        assert!(e.contains("needs H7 0.6.1 or newer"), "{e}");
+    }
 }

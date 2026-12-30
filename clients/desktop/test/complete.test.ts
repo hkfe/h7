@@ -9,7 +9,7 @@ import type { Link } from "../src/connection/link"
 import type { Command } from "../src/protocol"
 import { Commands, Complete, countOf, exactAt, exactOnly, filter, fuzzy, grouped, hereOf, listHeight, mentionAt, menuAria, parseCommand, type Place, query, routeOf, tag } from "../src/state/complete"
 import { ownView } from "../src/state/plugins"
-import { noNative } from "./mock"
+import { noNative } from "./sdk_fakes"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({ name, description: "does things", source, runs: true, ...extra })
 
@@ -167,7 +167,7 @@ test("on the H7 0.6 link its built-ins /help, /version and /log run here; /quit 
 
 test("on the H7 0.6 link a command only the terminal has yet is refused, never sent to the agent as words", () => {
   const here = hereOf({ catalog: {} })
-  for (const name of ["rename", "pin", "unpin", "fork", "backend", "effort"]) {
+  for (const name of ["effort"]) {
     expect(routeOf(`/${name} x`, [], false, here)).toEqual({ kind: "refused", why: `/${name} is not in the app yet: it runs in the terminal window` })
     // The user's own command of that name is Claude's to run.
     expect(routeOf(`/${name} x`, [command(name, "project")], false, here)).toEqual({ kind: "send" })
@@ -175,6 +175,13 @@ test("on the H7 0.6 link a command only the terminal has yet is refused, never s
     expect(routeOf(`/${name} x`, [])).toEqual({ kind: "send" })
   }
   expect(routeOf("/usr/bin is full", [], false, here)).toEqual({ kind: "send" })
+})
+
+test("on the H7 0.6 link a plugin's command runs on the server, in a thread and on the home screen", () => {
+  const here = hereOf({ catalog: {} })
+  const all = [command("usage", "plugin"), command("review", "skill"), command("wt", "plugin", { runs: false }), command("wt", "skill")]
+  for (const home of [false, true]) expect(routeOf("/usage 7d", all, home, here)).toEqual({ kind: "run", name: "usage", args: "7d", own: "its plugin" })
+  for (const text of ["/review", "/wt new"]) expect(routeOf(text, all, false, here)).toEqual({ kind: "send" })
 })
 
 test("H7's other commands stay here with why, and never go to Claude as words", () => {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use h7_backend_contract::{Approval, BackendEvent, EventBody, SubagentSupport};
+use h7_backend_contract::{Approval, BackendEvent, EventBody, SubagentStatus, SubagentSupport};
 use h7_kernel::store::ActorStore;
 use h7_kernel::{Address, MsgId, taint};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -355,13 +355,15 @@ impl Pump {
                 }
             }
         }
+        // The engine closed its channel without an exit event, or said more
+        // after it.
+        let expected = self.stopping();
+        self.end_agents(expected).await;
         if self.error.is_none()
             && let Err(e) = self.recorder.flush_dirty().await
         {
             self.fail(e);
         }
-        // The engine closed its channel without an exit event.
-        let expected = self.stopping();
         self.exited(Exit {
             code: None,
             expected,
@@ -417,6 +419,7 @@ impl Pump {
                 }
             }
             SessionEvent::Exited { code, expected, .. } => {
+                self.end_agents(expected).await;
                 if self.error.is_none()
                     && let Err(e) = self.recorder.flush_dirty().await
                 {
@@ -424,6 +427,21 @@ impl Pump {
                 }
                 self.exited(Exit { code, expected });
             }
+        }
+    }
+
+    /// Records the end of every subagent still open. They ran in the engine's
+    /// process tree, which is gone, and nothing else will say that they
+    /// ended: their threads would show as running for good.
+    async fn end_agents(&mut self, expected: bool) {
+        let status = if expected {
+            SubagentStatus::Stopped
+        } else {
+            SubagentStatus::Interrupted
+        };
+        let cause = self.turn;
+        for one in self.mirror.end_all(status) {
+            self.record(one, cause).await;
         }
     }
 

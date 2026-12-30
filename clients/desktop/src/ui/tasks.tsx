@@ -42,6 +42,7 @@ const STATES: Record<Agent["state"], string> = { running: "working", waiting: "n
 function endOf(agent: Agent, now: number): string {
   if (wasStopped(agent)) return "stopped"
   if (agent.state === "done" || agent.state === "failed") return agent.state
+  if (agent.started_at === 0) return agent.state === "waiting" ? "asks" : ""
   const since = ago(agent.started_at, now).replace(/^\d.*/, "$& ago")
   return agent.state === "waiting" ? `asks, ${since}` : since
 }

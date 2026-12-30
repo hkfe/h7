@@ -81,7 +81,7 @@ $h7Failed = $false
     if ($env:COLUMNS -match '^\d+$') { $ui.Width = [int]$env:COLUMNS }
     $ui.Width = [Math]::Max(40, [Math]::Min($ui.Width, 96))
 
-    # The palette of h7 update (tools/h7up/ui.py): H7's orange #FF6A1F and
+    # The palette of h7 update (packaging/h7up/ui.py): H7's orange #FF6A1F and
     # greys as 24-bit colour, the console's own green, red and yellow for
     # results.
     $e = [char]27

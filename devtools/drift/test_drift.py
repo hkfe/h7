@@ -13,7 +13,7 @@ from unittest import mock
 
 import drift
 
-FIXTURES = Path(__file__).resolve().parents[2] / "server/h7-claude/tests/fixtures"
+FIXTURES = Path(__file__).resolve().parents[2] / "server/backends/claude/tests/fixtures"
 
 
 def run_drift(*args):
@@ -599,18 +599,18 @@ if rest.is_alive():
             status, report = self.steer_record(2)
             self.assertNotIn("breaking: steer", report)
 
-    def test_steer_since_reads_steer_rs(self):
-        text = drift.STEER_RS.read_text(encoding="utf-8")
-        self.assertIn("pub const STEER_SINCE", text)
-        if "STEER_SINCE: Option<&str> = None;" in text:
+    def test_steer_since_reads_the_backend_manifest(self):
+        text = drift.MANIFEST.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^steer = (true|false)$")
+        if "\nsteer = false" in text:
             self.assertIsNone(drift.steer_since())
         else:
             self.assertIsNotNone(drift.steer_since())
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "steer.rs"
-            path.write_text('pub const STEER_SINCE: Option<&str> = Some("2.1.353");\n', encoding="utf-8")
-            with mock.patch.object(drift, "STEER_RS", path):
-                self.assertEqual(drift.steer_since(), "2.1.353")
+            path = Path(tmp) / "backend.toml"
+            path.write_text("[caps]\nsteer = true\n", encoding="utf-8")
+            with mock.patch.object(drift, "MANIFEST", path):
+                self.assertEqual(drift.steer_since(), "every version")
 
     def test_a_steer_scenario_needs_the_marker_word(self):
         with tempfile.TemporaryDirectory() as tmp:

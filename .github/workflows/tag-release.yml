@@ -4,12 +4,12 @@ name: Tag release
 # yet, tag the pushed commit `vX.Y.Z`, build and publish the GitHub Release,
 # then open the back-merge pull request into staging, and the packages pull
 # request that copies the release's Homebrew, Scoop and winget recipes into
-# staging (docs/packages.md), and start *v2 sync*. Pushes that do not change
+# staging (docs/reference/packages.md). Pushes that do not change
 # the version (the version is already tagged) do nothing.
 #
 # The release runs here, as a reusable workflow (`uses: ./release.yml`), and not
 # from a `push: tags` trigger: a tag pushed with GITHUB_TOKEN starts no
-# workflows. See RELEASING.md.
+# workflows. See docs/contributing/releasing.md.
 
 on:
   push:
@@ -61,7 +61,7 @@ jobs:
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # A red nightly blocks the release (RELEASING.md, "Release checks
+          # A red nightly blocks the release (docs/contributing/releasing.md, "Release checks
           # (layer 3)"). Re-run this workflow once the nightly issues are
           # closed: it tags the same commit if master has not moved.
           open="$(gh issue list --repo "$GH_REPO" --label nightly --state open --limit 200 \
@@ -71,7 +71,7 @@ jobs:
             echo "$open"
             exit 1
           fi
-          # Layer 3 must be green on the release PR (RELEASING.md, "Release
+          # Layer 3 must be green on the release PR (docs/contributing/releasing.md, "Release
           # checks (layer 3)"): a green `release-checks` check on the head of
           # the pull request this push merged. Any green run on that commit
           # counts; it is the same code. Re-run this workflow once it is green.
@@ -117,7 +117,7 @@ jobs:
       packages: write
 
   # The Homebrew formula, Scoop manifest and winget manifests that this
-  # repository serves (docs/packages.md), copied from the release's assets
+  # repository serves (docs/reference/packages.md), copied from the release's assets
   # (packages.py made them) into staging, through a pull request that merges
   # itself once `ci` is green, as the back-merge does. Pre-releases are not
   # published.
@@ -160,7 +160,7 @@ jobs:
             git push --force origin "HEAD:refs/heads/$branch"
             gh pr create --base staging --head "$branch" --label area:install \
               --title "Packages: ${TAG#v} formula and manifests" \
-              --body "Copies the $TAG release's Homebrew formula (\`HomebrewFormula/h7.rb\`), Scoop manifest (\`packaging/scoop/h7.json\`) and winget manifests (\`packaging/winget/\`) into staging, where \`brew\` and \`scoop\` read them. It merges itself once \`ci\` is green. See docs/packages.md."
+              --body "Copies the $TAG release's Homebrew formula (\`HomebrewFormula/h7.rb\`), Scoop manifest (\`packaging/scoop/h7.json\`) and winget manifests (\`packaging/winget/\`) into staging, where \`brew\` and \`scoop\` read them. It merges itself once \`ci\` is green. See docs/reference/packages.md."
             # Pushed with GITHUB_TOKEN, so no workflow started: start CI and Parity.
             gh workflow run ci.yml --ref "$branch"
             # A branch cut before parity.yml existed (a hotfix from an old
@@ -175,7 +175,7 @@ jobs:
 
   # The winget manifests submitted to microsoft/winget-pkgs, only when the
   # WINGET_TOKEN secret (a classic token with public_repo, owner of the
-  # winget-pkgs fork) exists. Without it, docs/packages.md has the steps.
+  # winget-pkgs fork) exists. Without it, docs/reference/packages.md has the steps.
   winget:
     needs: [tag, release]
     # WINGET_TOKEN lives in the release environment, which needs the owner's
@@ -194,7 +194,7 @@ jobs:
     steps:
       - name: No WINGET_TOKEN
         if: env.WINGET_CREATE_GITHUB_TOKEN == ''
-        run: echo "::notice::No WINGET_TOKEN secret, so $env:TAG was not submitted to winget-pkgs. docs/packages.md says how to submit it by hand."
+        run: echo "::notice::No WINGET_TOKEN secret, so $env:TAG was not submitted to winget-pkgs. docs/reference/packages.md says how to submit it by hand."
 
       - name: Submit to microsoft/winget-pkgs
         if: env.WINGET_CREATE_GITHUB_TOKEN != ''
@@ -241,7 +241,7 @@ jobs:
             git push origin "$GITHUB_SHA:refs/heads/$branch"
             gh pr create --base staging --head "$branch" \
               --title "Back-merge $TAG into staging" \
-              --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. It merges itself once \`ci\` is green, unless it conflicts. See RELEASING.md."
+              --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. It merges itself once \`ci\` is green, unless it conflicts. See docs/contributing/releasing.md."
             # The push above was made with GITHUB_TOKEN, so it started no
             # workflows: start CI (it builds the archives too) and Parity, whose
             # `ci` and `parity` checks staging and master require, on this
@@ -259,12 +259,3 @@ jobs:
           if ! gh pr merge "$branch" --auto --merge; then
             echo "::warning::Could not turn on auto-merge for the back-merge (is Allow auto-merge on in the repository settings?): merge it by hand."
           fi
-
-      # Decision D8: staging is merged into v2 after every 0.4.x point
-      # release. The back-merge above is usually still waiting on `ci` now.
-      # If v2 is level with staging, the sync does nothing and the release
-      # commit waits for the weekly run; if staging is ahead, the sync pull
-      # request's head is staging, so it picks up the back-merge later.
-      - name: Start the v2 sync
-        run: |
-          gh workflow run v2-sync.yml || echo "::warning::Could not start v2 sync: run it by hand."

@@ -17,7 +17,6 @@ import build  # noqa: E402
 from h7docs import authoring, model, render  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-APIGEN_GOLDEN = ROOT / "devtools/apigen/tests/golden/apis-ui/docs/plugins/api"
 
 GUIDES = ["first-plugin", "reactive-ui", "testing", "publishing", "editors", "migrating"]
 
@@ -105,9 +104,8 @@ class AuthoringTest(unittest.TestCase):
         f = self.fixture()
         self.assertIsNone(authoring.load_reference(f.root))
 
-    def test_reference_pages_follow_the_apis_order(self):
+    def test_reference_pages_follow_the_service_order(self):
         f = self.fixture()
-        f.write("apis/apis.toml", 'epoch = 2\n[sets]\ncore = ["UI", "Sessions"]\nextra = ["Git"]\n[sensitivity]\nbasic = "x"\n')
         f.write("docs/plugins/api/git.md", "# Git\n\nReads git.\n\n## Methods\n")
         f.write("docs/plugins/api/ui.md", "# UI\n\nDraws.\n")
         f.write("docs/plugins/api/sessions.md", "---\ntitle: Sessions\ndescription: Threads.\n---\nbody\n")
@@ -153,13 +151,9 @@ class AuthoringTest(unittest.TestCase):
         self.assertNotIn("&lt;!--", written["plugins/api/ui.html"].read_text(encoding="utf-8"))
 
     def test_apigen_pages_build(self):
-        # A copy of apigen's golden docs/plugins/api (PR #738,
-        # devtools/apigen/tests/golden/apis-ui).
+        # A copy of apigen's golden docs/plugins/api (PR #738), from before
+        # 0.6.1 removed apigen: a page may still carry its header.
         self.check_apigen_pages(self.apigen_root(FIXTURES / "apigen-api"))
-
-    @unittest.skipUnless(APIGEN_GOLDEN.is_dir(), "apigen is not on this branch yet")
-    def test_apigen_golden_pages_build(self):
-        self.check_apigen_pages(self.apigen_root(APIGEN_GOLDEN))
 
     def test_the_overview_links_every_page(self):
         f = self.fixture()
