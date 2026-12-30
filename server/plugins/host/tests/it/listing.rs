@@ -178,3 +178,32 @@ fn a_schema_2_key_is_its_own_default_key() {
     );
     assert_eq!(a.mode, ActionMode::Global as i32);
 }
+
+#[test]
+fn a_commands_usage_and_needs_thread_are_listed() {
+    let l = of(
+        "[commands.wt]\ndescription = \"Worktrees\"\nusage = \"/wt new <name>\"\nneeds_thread = true\n\
+         [commands.usage]\ndescription = \"Tokens\"\nusage = \"/usage\"\n\
+         [commands.plain]\ndescription = \"Plain\"\n",
+    );
+    let got: Vec<(&str, Option<&str>, Option<bool>, Option<bool>)> = l
+        .commands
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.usage.as_deref(),
+                c.needs_thread,
+                c.takes_args,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("plain", None, None, None),
+            ("usage", Some("/usage"), None, Some(false)),
+            ("wt", Some("/wt new <name>"), Some(true), Some(true)),
+        ]
+    );
+}

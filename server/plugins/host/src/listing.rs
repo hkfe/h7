@@ -16,7 +16,8 @@ use crate::manifest::{KeyDecl, Kind, Manifest, Setting};
 /// One plugin's offer to the catalog.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listing {
-    /// `[commands]`, by name; the manifest has no args hint, so it is empty.
+    /// `[commands]`, by name, with the `usage` and `needs_thread` a schema
+    /// 3 manifest gives. The manifest has no args hint, so it is empty.
     pub commands: Vec<Command>,
     /// `[settings]`, in file order (the order of the settings form).
     pub options: Vec<CatOption>,
@@ -36,6 +37,15 @@ pub fn listing(m: &Manifest) -> Listing {
             description: decl.description.clone(),
             args_hint: String::new(),
             source: String::new(),
+            usage: decl.usage.clone(),
+            needs_thread: decl.needs_thread,
+            // Words after `/<name>` in its usage are its arguments.
+            takes_args: decl
+                .usage
+                .as_ref()
+                .map(|u| u.trim().contains(char::is_whitespace)),
+            arg_option: None,
+            shadowed_by: None,
         })
         .collect();
     let mut options = Vec::new();
@@ -168,6 +178,7 @@ fn one(k: &Kind) -> Option<(OptionKind, Vec<Choice>)> {
                         .unwrap_or(v)
                         .clone(),
                     help: String::new(),
+                    risk: None,
                 })
                 .collect();
             (OptionKind::Choice, choices)

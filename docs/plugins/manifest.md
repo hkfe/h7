@@ -23,6 +23,16 @@ setting; the CHANGELOG has a heading for the version), then runs the Luau tools 
 (StyLua) and lint (selene). A tool that is not installed is skipped with
 a warning. `--fix` formats the code with StyLua first.
 
+In schema 3 a `[commands.<name>]` table may also say how the command is
+typed and whether it runs only in a thread. The catalog lists both:
+
+```toml
+[commands.wt]
+description = "Work in a new worktree"
+usage = "/wt new <name>"   # starts with /<name>; words after it are arguments
+needs_thread = true
+```
+
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a
