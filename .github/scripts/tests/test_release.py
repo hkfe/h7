@@ -77,20 +77,15 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(manifest["package"]["version"], "9.8.7-rc.1")
         lock = tomllib.loads((desktop / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8"))
         moved = {p["name"] for p in lock["package"] if p["version"] == "9.8.7-rc.1"}
-        self.assertEqual(moved, {"h7-desktop", "h7-client", "h7-protocol"})
+        ours = {p["name"] for p in lock["package"] if "source" not in p}
+        self.assertIn("h7-desktop", ours)
+        self.assertEqual(moved, ours)
         # Nothing else changes: the layout and every dependency stay.
-        for name, count in zip(DESKTOP_FILES, (1, 2, 1, 3)):
+        for name, count in zip(DESKTOP_FILES, (1, 2, 1, len(ours))):
             changed = self.changed_lines(name)
             self.assertEqual(len(changed), count, name)
             for before, _ in changed:
                 self.assertRegex(before, r'^\s*"?version"?\s*[:=]', name)
-
-    def test_the_desktops_lock_lists_every_path_crate(self):
-        # A new path dependency of the desktop needs its version bumped too.
-        import tomllib
-
-        lock = tomllib.loads((ROOT / "clients/desktop/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
-        self.assertEqual({p["name"] for p in lock["package"] if "source" not in p}, set(release.DESKTOP_CRATES))
 
     def test_a_registry_crate_of_the_same_name_is_not_ours(self):
         import contextlib

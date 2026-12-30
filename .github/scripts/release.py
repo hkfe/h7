@@ -76,9 +76,6 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 TUI_PACKAGE = ROOT / "clients" / "tui" / "package.json"
 TUI_LOCK = ROOT / "clients" / "tui" / "package-lock.json"
 DESKTOP = ROOT / "clients" / "desktop"
-# The crates in the desktop's Cargo.lock that carry H7's version: its own,
-# and the ones it uses by path.
-DESKTOP_CRATES = ("h7-desktop", "h7-client", "h7-protocol")
 
 
 def _load_coauthor_check():
@@ -177,7 +174,14 @@ def set_desktop_version(version: str) -> None:
         set_toml_versions(manifest, "[package]", ["h7-desktop"], version)
     lock = DESKTOP / "src-tauri" / "Cargo.lock"
     if lock.exists():
-        set_toml_versions(lock, "[[package]]", DESKTOP_CRATES, version)
+        set_toml_versions(lock, "[[package]]", path_crates(lock), version)
+
+
+def path_crates(lock: Path) -> list[str]:
+    """The crates in a lock file that have no `source`: H7's own, which carry
+    its version."""
+    packages = lock.read_text(encoding="utf-8").split("[[package]]")[1:]
+    return [re.search(r'^name = "(.+)"$', p, re.M)[1] for p in packages if not re.search(r"^source = ", p, re.M)]
 
 
 def set_toml_versions(path: Path, header: str, names, version: str) -> None:
