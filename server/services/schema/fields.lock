@@ -5473,6 +5473,7 @@ body = "Value"
 title = "string"
 
 [messages."h7.svc.tree.WorkflowNode".live]
+mirrored = 9
 name = 1
 phase = 3
 phases_done = 4
@@ -5485,6 +5486,7 @@ tokens = 7
 [messages."h7.svc.tree.WorkflowNode".retired]
 
 [messages."h7.svc.tree.WorkflowNode".types]
+mirrored = "bool?"
 name = "string"
 phase = "string"
 phases_done = "u64"
