@@ -23,13 +23,16 @@ use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
 };
 use h7_plugins_runtime::scrub::redact;
+use h7_plugins_runtime::ui::intent::{self, AskOutcome, REPLY_WAIT};
 use h7_plugins_runtime::{bridge, exports, future, loader, tasks, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
     CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
     UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::plugins::{StartedEvent, StoppedEvent};
+use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::rt::{self, ServiceError};
 use prost::Message;
 
@@ -42,7 +45,9 @@ use crate::pump::{
     Answers, Pending, Pump, PumpParts, Waiting, call_body, letter, lock, send_waiting,
 };
 use crate::settings::{self, SettingsBook};
-use crate::ui::{UiChange, UiSink, UiWriter};
+use crate::ui::{
+    Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, UiChange, UiSink, UiWriter, stamp,
+};
 use crate::workspaces::{AskFirst, Consents, WorkspaceFinder, WorkspaceGrants};
 
 /// How long a turn that left work behind waits before it runs again.
@@ -114,6 +119,9 @@ pub struct Shared {
     /// Asks the person for a default plugin's consent the first time it
     /// needs it (`first_use`).
     pub first_use: Arc<dyn crate::first_use::FirstUse>,
+    /// Where intents go, and the plugins that hear what windows say back
+    /// (contract spec 5.5).
+    pub intents: Arc<Intents>,
 }
 
 /// The incarnation's own wake letters (Plan 1B decision 12).
@@ -134,6 +142,20 @@ pub enum Wake {
     Ui { seq: u64, change: UiChange },
     /// Writes that waited for the plugin's UI write limit may go now.
     UiFlush,
+    /// The 60 s a pending reply may take are up (contract spec 5.4).
+    ReplyDue(String),
+    /// An ask ended without an answer from the prompt desk.
+    AskEnded { call: CallId, outcome: AskOutcome },
+    /// A window declined an intent of this plugin.
+    Declined {
+        intent: String,
+        reason: String,
+        detail: String,
+    },
+    /// The person closed this plugin's mount in a window.
+    ViewClosed(String),
+    /// A window's session ended (its client address).
+    WindowGone(String),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -195,6 +217,10 @@ struct Live {
     ui: UiWriter,
     /// A `UiFlush` wake is set.
     ui_armed: bool,
+    /// The caller tokens its calls carried: the only ones it may address.
+    callers: Callers,
+    /// Its asks whose Prompt nodes are open.
+    asks: Asks,
 }
 
 pub struct PluginActor {
@@ -209,6 +235,12 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// A VM job's answer; a dropped answer means the pool lost the VM.
@@ -429,8 +461,11 @@ impl PluginActor {
             .unwrap_or_default();
         // A test harness's clock (`crate::clock`), read before the code runs.
         let clock = crate::clock::of(ctx.addr());
+        // "all" until scopes land (contract part c): official plugins only.
+        let broadcast = spec.origin == Origin::Registry && BROADCAST_TIERS.contains(&spec.tier);
         let load = ask(vm.run(Entry::Load, move |lua| {
             outbox.install(lua);
+            intent::allow_broadcast(lua, broadcast);
             future::install(lua)?;
             if let Some(clock) = clock {
                 tasks::set_clock(lua, std::rc::Rc::new(move || clock.now_ms()));
@@ -448,6 +483,8 @@ impl PluginActor {
 
         let pending: Pending = Arc::default();
         let answers: Answers = Arc::default();
+        let callers = Callers::default();
+        let asks: Asks = Arc::default();
         let s = &self.shared;
         let grants = WorkspaceGrants::new(
             Arc::clone(&s.key),
@@ -471,6 +508,11 @@ impl PluginActor {
             ui: 0,
             first_use: Arc::clone(&self.shared.first_use),
             ask_first: spec.ask_first,
+            intents: Arc::clone(&self.shared.intents),
+            ui_sink: Arc::clone(&self.shared.ui),
+            callers: callers.clone(),
+            asks: Arc::clone(&asks),
+            broadcast,
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
@@ -482,7 +524,12 @@ impl PluginActor {
             frame_armed: false,
             ui: UiWriter::new(ctx.addr().clone(), Arc::clone(&self.shared.ui)),
             ui_armed: false,
+            callers,
+            asks,
         });
+        self.shared
+            .intents
+            .started(&self.name, self.inc, ctx.clone());
         self.shared
             .settings
             .started(&self.name, self.inc, ctx.clone(), values);
@@ -576,6 +623,47 @@ impl PluginActor {
                         l.ui_armed = false;
                     }
                     self.write_ui(ctx);
+                }
+                Wake::ReplyDue(request) => {
+                    self.job(faults, Entry::Event, move |lua| {
+                        intent::expire(lua, &request).map(|_| ())
+                    })
+                    .await;
+                }
+                Wake::AskEnded { call, outcome } => {
+                    self.job(faults, Entry::Event, move |lua| {
+                        intent::answered(lua, call, outcome, None)
+                    })
+                    .await;
+                }
+                Wake::Declined {
+                    intent: id,
+                    reason,
+                    detail,
+                } => {
+                    self.shared.books.with(&self.name, |b| {
+                        b.write(
+                            Level::Warn,
+                            &format!("a window declined intent {id}: {reason}: {detail}"),
+                        )
+                    });
+                    let asks = self.take_asks(|a| a.intent == id);
+                    self.end_asks(asks, AskOutcome::Declined, faults).await;
+                }
+                Wake::ViewClosed(mount) => {
+                    self.job(faults, Entry::Event, move |lua| {
+                        ui::closed(lua, &mount).map(|_| ())
+                    })
+                    .await;
+                }
+                Wake::WindowGone(client) => {
+                    // An ask shown only there can no longer be answered.
+                    let asks = self.take_asks(|a| a.client.as_deref() == Some(client.as_str()));
+                    self.end_asks(asks, AskOutcome::Declined, faults).await;
+                    self.job(faults, Entry::Event, move |lua| {
+                        ui::window_gone(lua, &client).map(|_| ())
+                    })
+                    .await;
                 }
                 Wake::Renew => {
                     // A failing mint will fail again: stop now (design D8).
@@ -765,15 +853,22 @@ impl PluginActor {
         let result: Result<Vec<u8>, ServiceError> = match method.as_str() {
             "command" => match CommandRequest::decode(args.as_slice()) {
                 Ok(r) => {
-                    let ran = self
+                    self.remember(r.caller.as_ref());
+                    let out = self
                         .job(faults, Entry::Key, move |lua| {
-                            ui::command(lua, &r.name, &r.args, r.thread.as_deref())
+                            let call = intent::Call {
+                                thread: r.thread.as_deref(),
+                                caller: r.caller,
+                                request: r.request,
+                            };
+                            ui::run_command(lua, &r.name, &r.args, call)
                         })
                         .await;
+                    let reply = out.flatten().map(|cr| self.finish_reply(ctx, cr));
                     handler_failed(faults).map_or(
                         Ok(CommandReply {
-                            ran: ran.unwrap_or(false),
-                            reply: None,
+                            ran: reply.is_some(),
+                            reply,
                         }
                         .encode_to_vec()),
                         Err,
@@ -783,15 +878,22 @@ impl PluginActor {
             },
             "key" => match KeyRequest::decode(args.as_slice()) {
                 Ok(r) => {
-                    let ran = self
+                    self.remember(r.caller.as_ref());
+                    let out = self
                         .job(faults, Entry::Key, move |lua| {
-                            ui::key(lua, &r.action, r.thread.as_deref())
+                            let call = intent::Call {
+                                thread: r.thread.as_deref(),
+                                caller: r.caller,
+                                request: r.request,
+                            };
+                            ui::run_key(lua, &r.action, call)
                         })
                         .await;
+                    let reply = out.flatten().map(|cr| self.finish_reply(ctx, cr));
                     handler_failed(faults).map_or(
                         Ok(KeyReply {
-                            ran: ran.unwrap_or(false),
-                            reply: None,
+                            ran: reply.is_some(),
+                            reply,
                         }
                         .encode_to_vec()),
                         Err,
@@ -799,19 +901,22 @@ impl PluginActor {
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),
             },
+            // The prompt desk's answer to one of this plugin's asks.
+            "reply" => self.prompt_reply(ctx, &letter.from, &args, faults).await,
             "ui_event" => match UiEventRequest::decode(args.as_slice()) {
                 Ok(r) => {
+                    self.remember(r.caller.as_ref());
                     let (mount, path, kind) = (r.mount.clone(), r.path.clone(), r.kind.clone());
                     let acted = self
                         .job(faults, Entry::Key, move |lua| {
-                            ui::act(
-                                lua,
-                                &r.mount,
-                                &r.path,
-                                &r.kind,
-                                &r.value,
-                                r.thread.as_deref(),
-                            )
+                            // A button's handler acts for the window that
+                            // pressed it (contract spec 5.3).
+                            let call = intent::Call {
+                                thread: r.thread.as_deref(),
+                                caller: r.caller,
+                                request: None,
+                            };
+                            ui::act_as(lua, &r.mount, &r.path, &r.kind, &r.value, call)
                         })
                         .await;
                     match (handler_failed(faults), acted) {
@@ -869,6 +974,117 @@ impl PluginActor {
             m => Err(ServiceError::unknown_method("plugin", m)),
         };
         let _ = ctx.reply(&letter, Body::wire(rt::reply(result).encode_to_vec()));
+    }
+
+    /// Remembers the caller token a call carried: the plugin may address
+    /// it.
+    fn remember(&self, caller: Option<&i::Caller>) {
+        if let (Some(l), Some(c)) = (self.live.as_ref(), caller) {
+            l.callers.remember(&c.token);
+        }
+    }
+
+    /// Stamps the intents of a handler's reply (contract spec 5.5): an
+    /// intent that names another plugin's mount is dropped and logged. A
+    /// pending reply gets its [`REPLY_WAIT`].
+    fn finish_reply(&self, ctx: &Ctx, mut reply: i::CommandReply) -> i::CommandReply {
+        let now = now_ms();
+        reply
+            .intents
+            .retain_mut(|it| match stamp(&self.name, it, now) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.shared.books.with(&self.name, |b| {
+                        b.write(
+                            Level::Warn,
+                            &format!("an intent was not sent: {}: {}", e.code, e.message),
+                        )
+                    });
+                    false
+                }
+            });
+        if reply.outcome == i::Outcome::Pending as i32 && !reply.request.is_empty() {
+            let wake = Wake::ReplyDue(reply.request.clone());
+            let _ = ctx.timer_after(REPLY_WAIT, self.stamped(wake));
+        }
+        reply
+    }
+
+    /// Takes the open asks `f` picks off the books.
+    fn take_asks(&self, f: impl Fn(&OpenAsk) -> bool) -> Vec<OpenAsk> {
+        let Some(l) = self.live.as_ref() else {
+            return Vec::new();
+        };
+        let mut asks = lock(&l.asks);
+        let ids: Vec<String> = asks
+            .iter()
+            .filter(|(_, a)| f(a))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter().filter_map(|id| asks.remove(&id)).collect()
+    }
+
+    /// Removes the asks' Prompt nodes and ends them with `outcome`.
+    async fn end_asks(&self, asks: Vec<OpenAsk>, outcome: AskOutcome, faults: &mut Vec<Fault>) {
+        for a in asks {
+            self.shared.ui.remove(&a.addr);
+            let call = a.call;
+            self.job(faults, Entry::Event, move |lua| {
+                intent::answered(lua, call, outcome, None)
+            })
+            .await;
+        }
+    }
+
+    /// `prompt.reply` from the prompt desk: the first answer to one of
+    /// this plugin's asks, or that it timed out. Its live Prompt node goes,
+    /// and the code that waits gets the answer.
+    async fn prompt_reply(
+        &self,
+        ctx: &Ctx,
+        from: &Address,
+        args: &[u8],
+        faults: &mut Vec<Fault>,
+    ) -> Result<Vec<u8>, ServiceError> {
+        let desk = from.node_address() == ctx.addr().node_address()
+            && from
+                .pairs()
+                .next()
+                .is_some_and(|(kind, _)| kind == "gateway");
+        if !desk {
+            return Err(ServiceError::new(
+                "h7/denied",
+                "only the prompt desk answers a plugin's ask",
+                "answer it in an H7 client",
+            ));
+        }
+        let req = match ReplyRequest::decode(args) {
+            Ok(r) => r,
+            Err(e) => return Err(ServiceError::bad_request(e)),
+        };
+        let id = req
+            .prompt
+            .parse::<Address>()
+            .ok()
+            .and_then(|a| a.id().map(String::from))
+            .unwrap_or_else(|| req.prompt.clone());
+        let open = self.live.as_ref().and_then(|l| lock(&l.asks).remove(&id));
+        let Some(open) = open else {
+            // Answered already, or not ours: first answer wins.
+            return Ok(Vec::new());
+        };
+        self.shared.ui.remove(&open.addr);
+        let (outcome, value) = if req.timed_out {
+            (AskOutcome::Timeout, None)
+        } else {
+            (AskOutcome::Answered, req.answer)
+        };
+        let call = open.call;
+        self.job(faults, Entry::Event, move |lua| {
+            intent::answered(lua, call, outcome, value)
+        })
+        .await;
+        Ok(Vec::new())
     }
 
     fn not_running(&self) -> ServiceError {
@@ -939,8 +1155,13 @@ impl PluginActor {
     /// replies owed to the invokes it served and did not answer come back
     /// for the caller to send (design D9).
     fn release(&self, mut live: Live) -> (Ctx, Vec<Letter>) {
-        // Its mounts and accents go with it (spec 9.6).
+        // Its mounts and accents go with it (spec 9.6), and its open asks'
+        // Prompt nodes (contract spec 5.4).
         live.ui.clear();
+        for a in std::mem::take(&mut *lock(&live.asks)).into_values() {
+            self.shared.ui.remove(&a.addr);
+        }
+        self.shared.intents.stopped(&self.name, self.inc);
         self.shared.pool.remove(&live.vm);
         self.shared.settings.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();

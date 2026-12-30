@@ -407,6 +407,7 @@ impl PluginHost {
             secrets_file: Some(cfg.home.join("secrets.toml")),
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
+            intents: Arc::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -464,6 +465,31 @@ impl PluginHost {
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
         Ok(host)
+    }
+
+    /// Sends the plugins' intents through `sink` from now on: the
+    /// gateway's `deliver` (contract spec 5.5). Until it is set, every
+    /// intent that is not part of a reply fails `h7/intent_caller_gone`.
+    pub fn set_intent_sink(&self, sink: Arc<dyn crate::ui::IntentSink>) {
+        self.0.shared.intents.set_sink(sink);
+    }
+
+    /// A window declined intent `intent` (`intents.decline`): its plugin
+    /// logs it, and an ask it carried ends as declined.
+    pub fn intent_declined(&self, intent: &str, reason: &str, detail: &str) {
+        self.0.shared.intents.declined(intent, reason, detail);
+    }
+
+    /// The person closed `view` in a window (`intents.closed`): a plugin
+    /// mount's `OnClose` runs.
+    pub fn view_closed(&self, view: &h7_services_api::pb::intents::View) {
+        self.0.shared.intents.closed(view);
+    }
+
+    /// The session of window `client` ended: each plugin removes the
+    /// mounts only that window drew and runs their `OnClose`.
+    pub fn window_ended(&self, client: &Address) {
+        self.0.shared.intents.ended(client);
     }
 
     /// The catalog listings of every plugin the host can start, now and on

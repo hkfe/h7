@@ -354,6 +354,7 @@ pub fn start_asking(
         secrets_file: None,
         settings: Arc::default(),
         first_use,
+        intents: Arc::default(),
     });
     kernel.register_with(
         AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
