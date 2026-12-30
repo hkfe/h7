@@ -52,6 +52,10 @@ impl Notice {
 /// A notice's `detail` is shown as is (see `Notice::detail`).
 pub trait NoticeSink: Send + Sync + 'static {
     fn notice(&self, notice: Notice);
+
+    /// `addr` works again: what notices said of it is over. A sink that
+    /// keeps notices takes them back; one that wraps another passes it on.
+    fn recovered(&self, _addr: &Address) {}
 }
 
 /// The default sink: a `tracing` warning per notice.

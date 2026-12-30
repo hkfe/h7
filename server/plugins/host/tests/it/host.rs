@@ -96,6 +96,22 @@ async fn a_stopped_plugin_lists_its_hold_and_next_step() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_has_recovered_once_it_started_and_not_when_it_fails() {
+    let h = start_host(&["hello", "crash"], RestartPolicy::plugin()).await;
+    until("both", || {
+        h.store.last(&addr("crash"), "plugins.stopped")?;
+        h.store.last(&addr("hello"), "plugins.started")
+    })
+    .await;
+    let recovered = until("the start told", || {
+        let all = h.notices.1.lock().unwrap().clone();
+        (!all.is_empty()).then_some(all)
+    })
+    .await;
+    assert_eq!(recovered, [addr("hello")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reload_revives_a_stopped_plugin_and_its_hold_starts_over() {
     let h = start_host(&["crash"], RestartPolicy::plugin()).await;
     until("stopped", || {
