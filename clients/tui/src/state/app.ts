@@ -2799,12 +2799,10 @@ export class App {
     if (mine && ((this.picker && ownsPicker(mine, this.picker)) || this.picks.some((p) => ownsPicker(mine, p)))) return
     const thread = this.thread()
     if (option === "backend") {
-      if (thread === undefined) return
+      if (thread === undefined || !this.server.openBackends) return
+      // The list comes as a pick with a backend list's ui id, which the picker takes.
       this.intentPicker = { key }
-      this.server.request({ type: "command.run", session_id: thread, cwd: this.cwd, name: "backend", args: "" }).catch((error) => {
-        if (this.intentPicker?.key === key && this.intentPicker.uiId === undefined) this.intentPicker = undefined
-        this.fail("could not list the backends", error)
-      })
+      this.server.openBackends(thread)
       return
     }
     const before = this.picker
@@ -4959,20 +4957,25 @@ export class App {
     void (async () => {
       try {
         if (before) await before
+        let line = text
         if (command) {
-          const { handled } = await this.server.request({
+          const ran = await this.server.request({
             type: "command.run",
             session_id: session.session_id,
             cwd: this.cwd,
             name: command.name,
             args: command.args,
           })
-          if (handled) {
+          if (ran.handled || ran.local) {
             // No turn started: Enter on an empty input goes on again.
             this.stopContinuing(session.session_id)
+            // /clear, /resume and /quit are this window's to do (contract spec 6.5).
+            if (ran.local) this.action(ran.local === "clear" ? "clear_screen" : ran.local)
             this.changed()
             return
           }
+          // An agent's command, or a command's message for the thread.
+          if (ran.send) line = ran.send
           if (!session.busy) this.sentAt ??= this.now()
           this.changed()
         }
@@ -4982,7 +4985,7 @@ export class App {
         const sent = this.server.request({
           type: "session.send",
           session_id: session.session_id,
-          text,
+          text: line,
           ...(attachments.length > 0 ? { attachments } : {}),
           send_id: sendId,
           ...(steer ? { steer } : {}),

@@ -6,6 +6,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { create, toBinary } from "@bufbuild/protobuf"
+import { H7Error } from "@h7/client"
 import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { GATEWAY_REFUSALS } from "@h7/client/testing"
 
@@ -177,13 +178,13 @@ async function onOpus(world: World, options: (typeof EFFORT & { value?: string }
   await changedUntil(world.app, () => world.app.selectionLabels().model === "Opus")
 }
 
-test("catalog: the / menu is the window's own commands, then the catalog's; a catalog row of an own name is left out", async () => {
+test("catalog: the / menu is the window's own commands the catalog does not list, then the catalog's", async () => {
   w = await sdkWorld()
-  const row = (name: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source: "plugin:x" }))
-  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model")])
+  const row = (name: string, source = "plugin:x") => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source }))
+  w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model", "builtin"), row("quit", "client")])
   await changedUntil(w.app, () => w!.app.commandList().some((c) => c.name === "plan"))
   type(w.app, "/")
-  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "model", "effort", "mode", "backend", "plan"])
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "plan", "model", "quit"])
   expect(w.app.menu()!.find((c) => c.name === "model")!.source).toBe("builtin")
 })
 
@@ -371,23 +372,52 @@ test("limits waits: the window keeps what waits on the server's Limits nodes", a
   await waitFor(() => w!.app.serverWaits === 0, "none waiting")
 })
 
-test("rename: the action puts /rename and the title in the input, and Enter is thread.rename", async () => {
+test("rename: the action puts /rename and the title in the input, and Enter is commands.run (the chats plugin's)", async () => {
   w = await sdkWorld()
   w.app.runAction("actions.rename_thread")
   expect(w.app.composer.text()).toStartWith("/rename ")
   w.app.composer.clear()
   type(w.app, "/rename the new name")
   press(w.app, "enter")
-  await waitFor(() => w!.calls.includes(`rename ${T1} the new name`), "the rename")
+  await waitFor(() => w!.calls.includes(`run /rename the new name ${T1}`), "the rename")
   expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
 })
 
-test("pin and fork: the actions are thread.pin and thread.fork on the open thread", async () => {
+test("pin and fork: the actions are /pin and /fork through commands.run, for the plugins", async () => {
   w = await sdkWorld()
   w.app.runAction("actions.pin_thread")
-  await waitFor(() => w!.calls.includes(`pin ${T1} true`), "the pin")
+  await waitFor(() => w!.calls.includes(`run /pin ${T1}`), "the pin")
   w.app.runAction("actions.fork_thread")
-  await waitFor(() => w!.calls.includes(`fork ${T1}`), "the fork")
+  await waitFor(() => w!.calls.includes(`run /fork ${T1}`), "the fork")
+})
+
+test("/quit and /clear run in the window: the server is not asked", async () => {
+  w = await sdkWorld()
+  type(w.app, "/clear")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.filter((c) => c.startsWith("open ")).length === 2, "the new chat")
+  type(w.app, "/quit")
+  press(w.app, "enter")
+  await untilApp(w.app, () => w!.app.quit)
+  expect(w.calls.some((c) => c.startsWith("run "))).toBe(false)
+})
+
+test("/backend codex --new reaches the server as typed", async () => {
+  w = await sdkWorld()
+  type(w.app, "/backend codex --new")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes(`run /backend codex --new ${T1}`), "the command")
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("an agent's command the server does not know goes to the thread as typed", async () => {
+  w = await sdkWorld()
+  w.ports.runCommand = async () => {
+    throw new H7Error("h7/command_unknown", "no such command")
+  }
+  type(w.app, "/compact now")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.includes("send /compact now"), "the send")
 })
 
 test("clear notice: with nothing the server can clear, the action says so", async () => {

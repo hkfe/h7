@@ -1,18 +1,21 @@
 import { afterEach, expect, test } from "bun:test"
 import { create, toBinary } from "@bufbuild/protobuf"
 import { H7Error } from "@h7/client"
+import { CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
+import { IntentKind, IntentSchema, Outcome, Tone } from "@h7/client/pb/h7/svc/intents_pb"
 import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { ChipsMessage, EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
-import { threadOf } from "../src/connection/sdk/model"
+import { threadOf } from "../src/connection/sdk/server"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
 import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
-import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, handled, NODE, T1 } from "./sdk_fakes"
 
 const closers: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -51,6 +54,8 @@ test("session.open answers the session and the transcript so far; later entries 
   const { gw, server, events, calls } = await setup()
   gw.set(T1, "Thread", "title", "hello", T1)
   gw.set(T1, "Thread", "status", "running", T1)
+  // Busy is the server's (Thread.busy), not read from the status.
+  gw.set(T1, "Thread", "busy", true, T1)
   gw.append(T1, "thread.text", new TextEncoder().encode("first"))
   let early: string | undefined
   const opened = await server.request({ type: "session.open", cwd: "/work" }, (r) => (early = r.session.session_id))
@@ -401,45 +406,42 @@ test("a thread opened after its agents ran gets them in its transcript", async (
   expect(agents[0]).toMatchObject({ kind: "agent", agent: { id: "a1", n: 1, name: "explore", state: "running" } })
 })
 
-test("a built-in command's words show in the thread it ran in; /quit and /help act in the window", async () => {
-  const said: Record<string, { text: string; action: "show" | "quit" | "help" }> = {
-    version: { text: "H7 0.6.0", action: "show" },
-    quit: { text: "", action: "quit" },
-    help: { text: "/help  Keys and commands", action: "help" },
-    silent: { text: "", action: "show" },
-  }
-  const { server, ui } = await setup({
+test("a command's reply goes to the surface; /clear, /resume and /quit are the window's; anything else is text for the thread", async () => {
+  const { server, ui, calls } = await setup({
     ports: (p) => {
-      p.runCommand = async (req) => (said[req.name] ? { handled: true, ...said[req.name] } : { handled: false })
+      p.runCommand = async (req) => {
+        calls.push(`run ${req.line}`)
+        if (req.line === "/version") return handled({ intents: [create(IntentSchema, { id: "v1", kind: IntentKind.REPLY, from: "server", reply: { text: "H7 0.6.0", tone: Tone.NORMAL } })] })
+        if (req.line?.startsWith("/review")) return create(RunReplySchema, { reply: { outcome: Outcome.SEND_TO_AGENT, message: "review the parser" } })
+        throw new H7Error("h7/command_unknown", "no such command")
+      }
     },
   })
-  const run = (name: string) => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args: "" })
+  const run = (name: string, args = "") => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args })
   expect(await run("version")).toEqual({ handled: true })
-  expect(await run("silent")).toEqual({ handled: true })
-  expect(await run("quit")).toEqual({ handled: true })
-  expect(await run("help")).toEqual({ handled: true })
-  expect(await run("nope")).toEqual({ handled: false })
-  expect(ui.map((m) => [m.piece, m.session_id])).toEqual([
-    [{ kind: "notice", text: "H7 0.6.0", level: "info" }, T1],
-    [{ kind: "action", name: "quit" }, T1],
-    [{ kind: "action", name: "help" }, T1],
-  ])
+  for (const name of ["clear", "resume", "quit"] as const) expect(await run(name)).toEqual({ handled: false, local: name })
+  expect(await run("review", "parser")).toEqual({ handled: false, send: "review the parser" })
+  expect(await run("nope", "x")).toEqual({ handled: false, send: "/nope x" })
+  // The window's own commands never reach the server.
+  expect(calls).toEqual(["run /version", "run /review parser", "run /nope x"])
+  expect(ui.map((m) => m.piece)).toEqual([{ kind: "reply", text: "H7 0.6.0", tone: "normal" }])
 })
 
-test("/rename, /pin, /unpin and /fork are thread calls, not server commands", async () => {
+test("/rename, /pin, /fork and the agent commands go to commands.run with their whole line", async () => {
   const { server, calls } = await setup()
   const run = (name: string, args = "") => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args })
-  for (const [name, args] of [["rename", "new name"], ["pin", ""], ["unpin", ""], ["fork", "try b"], ["fork", ""]] as const) {
+  for (const [name, args] of [["rename", "new name"], ["pin", ""], ["fork", "try b"], ["model", "opus high"], ["mode", "plan"], ["backend", "codex --new"]] as const) {
     expect(await run(name, args)).toEqual({ handled: true })
   }
-  expect(calls).toEqual([`rename ${T1} new name`, `pin ${T1} true`, `pin ${T1} false`, `fork ${T1} try b`, `fork ${T1}`])
+  expect(calls).toEqual([`run /rename new name ${T1}`, `run /pin ${T1}`, `run /fork try b ${T1}`, `run /model opus high ${T1}`, `run /mode plan ${T1}`, `run /backend codex --new ${T1}`])
 })
 
-test("a thread command with no open thread is refused before any call", async () => {
-  const { server, calls } = await setup()
-  const e = await server.request({ type: "command.run", cwd: "/w", name: "pin", args: "" }).catch((x: unknown) => x)
-  expect(e).toBeInstanceOf(ServerError)
-  expect(calls).toEqual([])
+test("the window lists its own commands for the menu only while the catalog does not", async () => {
+  const { gw, server } = await setup()
+  expect(server.localCommands().map((c) => [c.name, c.source])).toEqual([["clear", "client"], ["quit", "client"], ["resume", "client"]])
+  const clear = toBinary(CommandSchema, create(CommandSchema, { name: "clear", description: "New chat", source: "client" }))
+  gw.set(`${NODE}/catalog/main`, "Catalog", "commands", [clear])
+  await waitFor(() => server.localCommands().length === 2, "clear in the catalog")
 })
 
 test("recent chats show the title and pin their Thread node has now", async () => {

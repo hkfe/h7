@@ -240,7 +240,6 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
       }
     })
   const ask = deps.ask ?? askHere
-  const { COMMAND_UI } = await import("./connection/sdk/server")
   let link: PluginLink
   try {
     link = await open(home, env)
@@ -251,7 +250,8 @@ export async function runOnServer(argv: string[], deps: PluginDeps = {}): Promis
   const asking = new Map<string, AbortController>()
   link.onUi((m) => {
     const piece = m.piece
-    if (piece.kind === "notice" && m.ui_id.startsWith(COMMAND_UI)) return out(piece.text)
+    // What /plugin says comes as the command's reply (contract spec 5.2).
+    if (piece.kind === "reply") return out(piece.text)
     // Only a service's prompt (a plugin install's question), not a thread's.
     if (piece.kind === "pick" && /\/svc\/[^/]+\/prompt\//.test(m.ui_id)) {
       const stop = new AbortController()

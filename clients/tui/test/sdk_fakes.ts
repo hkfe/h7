@@ -3,7 +3,10 @@
 // a test can put any event in a thread's log), and an App over SdkServer
 // over FakeGateway.
 
+import { create } from "@bufbuild/protobuf"
 import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
+import { RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
+import { type CommandReply, Outcome } from "@h7/client/pb/h7/svc/intents_pb"
 import { FakeGateway } from "@h7/client/testing"
 
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -47,6 +50,11 @@ export function say(gw: FakeGateway, event: Event | LimitsEvent, thread = T1): v
 /** A backend config.toml has not turned on, as backends.list says it. */
 export const OFF_BACKEND = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
 
+/** commands.run's reply to a command the server handled, with its reply's intents. */
+export function handled(reply: Partial<Pick<CommandReply, "intents">> = {}) {
+  return create(RunReplySchema, { reply: { outcome: Outcome.HANDLED, ...reply } })
+}
+
 export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void } {
   let deltaFn: ((d: Delta) => void) | undefined
   const none = async () => {}
@@ -69,19 +77,11 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
     answer: none,
     interrupt: async () => void calls.push("interrupt"),
     queue: async () => ({}),
-    control: async (thread, what, value) => void calls.push(`${what} ${thread} ${value}`),
-    swapBackend: async (thread, backend) => {
-      calls.push(`swap ${thread} ${backend}`)
-      return true
-    },
     select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
     setSecret: async (plugin, key) => void calls.push(`secret ${plugin} ${key}`),
-    rename: async (t, title) => void calls.push(`rename ${t} ${title}`),
-    pin: async (t, pinned) => void calls.push(`pin ${t} ${pinned}`),
-    fork: async (t, title) => (calls.push(`fork ${t}${title ? ` ${title}` : ""}`), "h7://you/laptop/thread/2"),
     clearNotice: async (address) => (calls.push(`clear ${address}`), address.includes("/svc/notices/")),
-    runCommand: async () => ({ handled: true }),
+    runCommand: async (req) => (calls.push(`run ${req.line}${req.thread ? ` ${req.thread}` : ""}`), handled()),
     pluginLog: async (name) => [`info ${name} started`],
     stop: async () => void calls.push("stop"),
     updateReady: async (version) => void calls.push(`update_ready ${version}`),

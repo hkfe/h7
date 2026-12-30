@@ -208,7 +208,7 @@ test("an idle screen shows once the person has been idle a while, and the next k
 test("an idle screen does not show while a turn runs", async () => {
   w = await sdkWorld()
   await mount(w, M, UiSlot.SCREEN, [node({ path: "", depth: 0, component: C.TEXT, text: "zzz" })], { show: UiShow.IDLE })
-  w.gw.set(T1, "Thread", "status", "running", T1)
+  w.gw.set(T1, "Thread", "busy", true, T1)
   await changedUntil(w.app, () => w!.app.session?.busy === true)
   w.advance(IDLE_SCREEN_MS * 2)
   w.app.timers()

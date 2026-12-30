@@ -206,6 +206,8 @@ export interface Server {
   set?(id: string, value: string): Promise<void>
   /** A plugin's secret setting from the settings form (`secrets.set_plugin`); never echoed. */
   setSecret?(plugin: string, key: string, value: string): Promise<void>
+  /** Puts the list of coding agents for `thread` on the window, as a pick with a BACKEND_LIST_UI id; fake servers may not have it. */
+  openBackends?(thread: string): void
   /** The commands the window runs itself, listed before the catalog's; older or fake servers have none. */
   localCommands?(): readonly CatalogCommand[]
 }

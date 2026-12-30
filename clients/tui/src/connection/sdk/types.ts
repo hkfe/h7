@@ -4,13 +4,13 @@
 // are the only files that name the thread, commands, node and plugin
 // services; tests give fakes.
 
-import type { CommandReply } from "@h7/client"
+import type { MessageInitShape } from "@bufbuild/protobuf"
+import type { RunReply, RunRequestSchema } from "@h7/client/pb/h7/svc/commands_pb"
 
 import type {
   ApproveScope,
   Attachment,
   Chat,
-  CommandRunResult,
   Decision,
   Event,
   QueueGetResult,
@@ -35,13 +35,6 @@ export interface LogRecord {
   payload: Uint8Array
 }
 
-/**
- * What a built-in command did: shown as a notice (`show`), or the window
- * quits or shows its help. A server of commands 1.4 or later also sends its
- * `reply`, whose intents the window does instead (contract spec 5.2).
- */
-export type CommandRan = CommandRunResult & { text?: string; action?: "show" | "quit" | "help"; reply?: CommandReply }
-
 export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
   /** backends.list: every backend, whether it is on, and how to turn it on. */
@@ -57,26 +50,16 @@ export interface Ports {
   answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
   interrupt(thread: string): Promise<void>
   queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
-  /** thread.set_model, set_effort or set_mode: from the thread's next turn (or now, where the backend can). */
-  control(thread: string, what: "model" | "effort" | "mode", value: string): Promise<void>
-  /** thread.swap_backend: the thread goes on with another agent; false when it did not move. */
-  swapBackend(thread: string, backend: string): Promise<boolean>
   /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
   /** secrets.set_plugin: a plugin's secret setting ("" removes it). Write-only. */
   setSecret(plugin: string, key: string, value: string): Promise<void>
-  /** thread.rename; the server refuses an empty title. */
-  rename(thread: string, title: string): Promise<void>
-  /** thread.pin: pins or unpins. */
-  pin(thread: string, pinned: boolean): Promise<void>
-  /** thread.fork: the new thread's address. */
-  fork(thread: string, title?: string): Promise<string>
   /** notices.clear for a Notice node; false when it is not one the server clears. */
   clearNotice(address: string): Promise<boolean>
-  /** commands.run; a handled command brings what to show (`text`) and what the window does (`action`). */
-  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRan>
+  /** commands.run of one `/` line, as the SDK's CommandRouter sends it. */
+  runCommand(req: MessageInitShape<typeof RunRequestSchema>): Promise<RunReply>
   /** plugins.log: a plugin's last log lines, oldest first, as `<level> <text>`. */
   pluginLog(name: string): Promise<string[]>
   /** commands.stop; with ifIdle the server stops only when no thread is busy (else h7/command_threads_busy). */

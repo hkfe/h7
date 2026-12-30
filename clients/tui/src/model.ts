@@ -4,6 +4,8 @@
 // protocol; it is now the TUI's own and is on no wire: SdkServer maps H7
 // 0.6 (the state tree and the service calls) onto it.
 
+import type { ClientCommand } from "@h7/client"
+
 export type ClientMessage =
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
   | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, env?: Record<string, string>, full?: boolean }
@@ -431,8 +433,15 @@ export type CommandsListResult = {
   commands: Array<Command>,
 };
 
+/**
+ * How a `/` line went (the SDK's runCommand): handled by the server, a
+ * command this window runs itself (`local`), or text the window sends to
+ * the thread (`send`, when it is not the line as typed).
+ */
 export type CommandRunResult = {
   handled: boolean,
+  local?: ClientCommand,
+  send?: string,
 };
 
 export type AgentResult = {
