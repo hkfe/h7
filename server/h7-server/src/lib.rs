@@ -28,6 +28,20 @@ pub mod systems;
 pub mod term;
 pub mod wiredump;
 
+/// The version this build says it is: a nightly's (`H7_BUILD_VERSION`, set
+/// by build.yml), else the Cargo one. Gates keep `CARGO_PKG_VERSION`.
+pub const BUILD_VERSION: &str = env!("H7_BUILD_VERSION");
+
+/// What `h7-server --version` prints: two words, the short commit as
+/// semver build metadata when the build knew it (`h7-server
+/// 0.6.0-dev+abc1234`). packaging/h7up/core.py reads it.
+pub fn version_line() -> String {
+    match option_env!("H7_BUILD_COMMIT").filter(|c| !c.is_empty()) {
+        Some(commit) => format!("h7-server {BUILD_VERSION}+{commit}"),
+        None => format!("h7-server {BUILD_VERSION}"),
+    }
+}
+
 use args::Command;
 use error::ServerError;
 
@@ -44,7 +58,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             Ok(())
         }
         Command::Version => {
-            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", version_line());
             Ok(())
         }
         Command::Check { home } => {
@@ -125,5 +139,28 @@ fn wire_dump(
         Ok(_) => Ok(()),
         Err(h7_wire::WireError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(e) => Err(wiredump::dump_error(e)),
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn the_version_line_is_two_words_with_the_commit_as_build_metadata() {
+        let line = version_line();
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(words.len(), 2, "{line}");
+        assert_eq!(words[0], "h7-server");
+        let (version, commit) = match words[1].split_once('+') {
+            Some((v, c)) => (v, Some(c)),
+            None => (words[1], None),
+        };
+        assert_eq!(version, BUILD_VERSION);
+        assert!(semver::Version::parse(words[1]).is_ok(), "{line}");
+        assert_eq!(
+            commit,
+            option_env!("H7_BUILD_COMMIT").filter(|c| !c.is_empty())
+        );
     }
 }

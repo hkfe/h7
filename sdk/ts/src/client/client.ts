@@ -37,7 +37,7 @@ import { Rpc, type StreamHandle } from "./rpc.js"
 import { LogSub, SummarySub, TreeSub } from "./streams.js"
 import { Warnings } from "./warnings.js"
 
-export const SDK_VERSION = "0.6.0"
+export const SDK_VERSION = "0.6.0-dev"
 /** setTimeout fires at once for a longer delay (Bun and Node). */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1
 /** realClock, but its timers do not keep the process alive (the grant renewal's). */

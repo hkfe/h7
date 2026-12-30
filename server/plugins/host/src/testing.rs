@@ -6,6 +6,7 @@ use h7_kernel::Address;
 use h7_statetree::Value;
 use tokio::sync::Notify;
 
+use crate::host::{PluginHost, lock};
 use crate::ui::UiSink;
 
 /// One write a [`FakeUiSink`] got.
@@ -73,4 +74,23 @@ impl UiSink for FakeUiSink {
 /// A recording [`UiSink`].
 pub fn fake_ui_sink() -> Arc<FakeUiSink> {
     Arc::new(FakeUiSink::default())
+}
+
+/// What a plugin host holds beyond the state tree and the logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holds {
+    /// Plugin VMs on the pool. Each holds its plugin's commands, keys,
+    /// signal connections, timers and exports.
+    pub vms: usize,
+    /// Prompts still waiting for an answer.
+    pub prompts: usize,
+}
+
+/// What `host` holds now.
+pub fn holds(host: &PluginHost) -> Holds {
+    let s = &host.0;
+    Holds {
+        vms: s.shared.pool.live(),
+        prompts: lock(&s.asks).len(),
+    }
 }

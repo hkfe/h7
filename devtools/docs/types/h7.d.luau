@@ -338,6 +338,10 @@ end
 
 declare h7: H7
 
+--- Writes its arguments, as tostring gives them and tab separated, to
+--- the plugin's log as a warning, redacted like print.
+declare function warn(...: any): ()
+
 -- apis/ui/UI.d.luau
 -- UI: surfaces and components. Plugin UI runs on the server: a render function
 -- builds a tree once per window, bound values keep it current, and every

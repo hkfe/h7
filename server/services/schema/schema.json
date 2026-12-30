@@ -46,6 +46,10 @@
           },
           "type": "object"
         },
+        "status": {
+          "$ref": "#/$defs/CallStatus",
+          "description": "Served, or parked: in the types but failing `h7/parked` when called."
+        },
         "stream": {
           "default": false,
           "description": "Replies are a stream of `returns` messages.",
@@ -58,6 +62,13 @@
         }
       },
       "type": "object"
+    },
+    "CallStatus": {
+      "enum": [
+        "served",
+        "parked"
+      ],
+      "type": "string"
     },
     "Coalesce": {
       "oneOf": [
@@ -72,6 +83,15 @@
           "type": "string"
         }
       ]
+    },
+    "Consent": {
+      "description": "When a person is asked to agree to a scope: never, at install, or the\nfirst time a default plugin uses it.",
+      "enum": [
+        "none",
+        "install",
+        "first_use"
+      ],
+      "type": "string"
     },
     "Direction": {
       "enum": [
@@ -212,7 +232,7 @@
       "properties": {
         "children": {
           "default": [],
-          "description": "Node types that may sit below it.",
+          "description": "Node types that may sit below it: `Name` for a node of this\nservice, `key.Name` for a node of another service.",
           "items": {
             "type": "string"
           },
@@ -241,6 +261,54 @@
         "visibility"
       ],
       "type": "object"
+    },
+    "ParamDef": {
+      "additionalProperties": false,
+      "description": "`[params.<name>]`: a list a plugin declares next to the service, such as\n`hosts = [...]` for `net`.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ParamKind"
+        },
+        "required": {
+          "default": false,
+          "description": "A plugin that declares the service must set it.",
+          "type": "boolean"
+        },
+        "token_tiers": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "Tokens only some tiers may use, with those tiers (paths only):\n`{ \"$home\" = [\"official\"] }`.",
+          "type": "object"
+        },
+        "values": {
+          "default": [],
+          "description": "The values it may hold (enum-list only).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ParamKind": {
+      "description": "What a parameter's entries are.",
+      "enum": [
+        "paths",
+        "programs",
+        "hosts",
+        "enum-list",
+        "tool-list"
+      ],
+      "type": "string"
     },
     "Prop": {
       "additionalProperties": false,
@@ -371,7 +439,7 @@
           "type": "boolean"
         },
         "tool": {
-          "description": "The `tools` fact, `area:name`. Defaults to `<key>:<call>`.",
+          "description": "The `tools` fact, `<key>:<scope>`. Defaults to `<key>:<call>`.",
           "type": [
             "string",
             "null"
@@ -389,6 +457,67 @@
       },
       "type": "object"
     },
+    "ScopeDef": {
+      "additionalProperties": false,
+      "description": "`[scopes.<name>]`: a part of the service a plugin may be granted. Its\ntool is `<key>:<name>`, and it holds every call and remote that requires\nthat tool (spec 7.1).",
+      "properties": {
+        "basic": {
+          "default": false,
+          "description": "Granted when a plugin declares the service, without `scopes = [...]`.\nOnly for scopes whose calls change nothing.",
+          "type": "boolean"
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Consent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the person is asked. Default none, or install when sensitive."
+        },
+        "doc": {
+          "default": "",
+          "description": "Required: what the person is agreeing to, in plain words.",
+          "type": "string"
+        },
+        "eager": {
+          "default": false,
+          "description": "Declaring it loads the plugin at start.",
+          "type": "boolean"
+        },
+        "grantable": {
+          "description": "Whether a plugin may hold it at all. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "implies": {
+          "default": [],
+          "description": "Other scopes of this service it includes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sensitive": {
+          "default": false,
+          "description": "Granting it on update needs fresh consent.",
+          "type": "boolean"
+        },
+        "tiers": {
+          "default": [],
+          "description": "Registry tiers that may declare it; empty for every tier.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ServiceHeader": {
       "additionalProperties": false,
       "description": "`[service]`: who this file describes.",
@@ -399,6 +528,11 @@
         "key": {
           "description": "snake_case: the Protobuf package `h7.svc.<key>` and the default tool prefix.",
           "type": "string"
+        },
+        "local": {
+          "default": false,
+          "description": "A runtime-local service (files under `local/`): version, scopes and\nparams only, nothing on the wire.",
+          "type": "boolean"
         },
         "name": {
           "description": "PascalCase: the Luau `GetService` name and the Rust trait's prefix.",
@@ -489,9 +623,21 @@
       },
       "type": "object"
     },
+    "params": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ParamDef"
+      },
+      "type": "object"
+    },
     "remotes": {
       "additionalProperties": {
         "$ref": "#/$defs/RemoteDef"
+      },
+      "type": "object"
+    },
+    "scopes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ScopeDef"
       },
       "type": "object"
     },

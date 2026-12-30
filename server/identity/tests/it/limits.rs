@@ -310,6 +310,18 @@ fn tools_allow() {
             false,
         ),
         (
+            "every tool leaves out gateway:deliver",
+            Tools::All,
+            "gateway:deliver",
+            false,
+        ),
+        (
+            "every tool and logs:read still leaves out gateway:deliver",
+            Tools::from_list(["*", "logs:read"]),
+            "gateway:deliver",
+            false,
+        ),
+        (
             "every tool and logs:read still leaves out debug:tap",
             Tools::from_list(["*", "logs:read"]),
             "debug:tap",

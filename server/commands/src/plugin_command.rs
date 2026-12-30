@@ -48,6 +48,8 @@ pub async fn run<C: Caller + ?Sized>(
         name: name.to_string(),
         args: args.to_string(),
         thread,
+        caller: None,
+        request: None,
     };
     let bytes = caller
         .call_plugin(plugin, "command", req.encode_to_vec())

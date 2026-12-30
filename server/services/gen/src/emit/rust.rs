@@ -18,6 +18,8 @@ pub struct RustOptions {
 }
 
 pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let (_dir, fds) = compile(ir)?;
     let mut src = String::from(
         "#[allow(dead_code, clippy::all, clippy::pedantic, missing_docs, unused_qualifications, unused_imports)]\npub mod pb {\n    //! Protobuf types, one module per package (`h7.svc.<key>`).\n",
@@ -82,6 +84,8 @@ fn encode_descriptors(mut fds: FileDescriptorSet) -> Vec<u8> {
 
 /// The encoded `FileDescriptorSet` of every emitted `.proto`, without source info.
 pub fn descriptor_set(ir: &Ir) -> Result<Vec<u8>, GenError> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let (_dir, fds) = compile(ir)?;
     Ok(encode_descriptors(fds))
 }
@@ -90,6 +94,8 @@ pub fn descriptor_set(ir: &Ir) -> Result<Vec<u8>, GenError> {
 /// service. A message with a secret field gets a hand-written `Debug` that
 /// prints the secret as `<redacted>` (spec 8: secrets never reach a log).
 pub fn prost_modules(ir: &Ir) -> Result<Vec<(String, String)>, GenError> {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let (_dir, fds) = compile(ir)?;
     prost_from(ir, fds)
 }
