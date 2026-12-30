@@ -2,8 +2,9 @@
 //! at its own address over the wire: `init`, `send`, `steer`,
 //! `interrupt`, `approve`, `answer_question`, `close`, `rename`, `pin`,
 //! `fork`, the send queue's `queue_edit`, `queue_withdraw`, `queue_move`
-//! and `queue_send_now` (`queue.rs`), and the settings `set_model`,
-//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`), and the
+//! and `queue_send_now` (`queue.rs`), the settings `set_model`,
+//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`), the route
+//! `set_route` (`route.rs`), and the
 //! context chips `attach_context` and `remove_context` (`context.rs`). The
 //! Warden has checked each call's tool (`thread:init`, `thread:send`,
 //! `thread:control`, ...) before it gets here. Prompt replies keep their own path (`approve.rs`).
@@ -33,7 +34,7 @@ use crate::signals::TierEvent;
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 20] = [
+const SERVED: [&str; 21] = [
     "init",
     "send",
     "steer",
@@ -52,6 +53,7 @@ const SERVED: [&str; 20] = [
     "set_mode",
     "set_effort",
     "swap_backend",
+    "set_route",
     "attach_context",
     "remove_context",
 ];
@@ -150,7 +152,7 @@ fn bad_request(e: prost::DecodeError) -> Option<Body> {
 }
 
 /// A thread system error as the service error a client reads.
-fn coded(e: &ThreadError) -> rt::ServiceError {
+pub(crate) fn coded(e: &ThreadError) -> rt::ServiceError {
     rt::ServiceError::new(e.code(), e.to_string(), codes::next_step(e.code()))
 }
 
@@ -256,7 +258,7 @@ impl ThreadActor {
                 Err(e) => Ok(bad_request(e)),
             },
             "set_model" => match pb::thread::SetModelRequest::decode(args) {
-                Ok(req) => self.set_model(ctx, letter.id, &req.model).await,
+                Ok(req) => self.set_model(ctx, letter, &req.model).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "set_mode" => match pb::thread::SetModeRequest::decode(args) {
@@ -268,7 +270,11 @@ impl ThreadActor {
                 Err(e) => Ok(bad_request(e)),
             },
             "swap_backend" => match pb::thread::SwapBackendRequest::decode(args) {
-                Ok(req) => self.swap_backend(ctx, letter.id, req).await,
+                Ok(req) => self.swap_backend(ctx, letter, req).await,
+                Err(e) => Ok(bad_request(e)),
+            },
+            "set_route" => match pb::thread::SetRouteRequest::decode(args) {
+                Ok(req) => self.set_route(ctx, letter, req).await,
                 Err(e) => Ok(bad_request(e)),
             },
             "attach_context" => match pb::thread::AttachContextRequest::decode(args) {

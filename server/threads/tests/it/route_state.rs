@@ -440,6 +440,7 @@ fn route_requested_sets_and_clears_the_pending_route() {
             route: codex.clone(),
             mode: Some("plan".into()),
             effort: None,
+            by: Some("person".into()),
         })
     );
     // Still on Claude.
