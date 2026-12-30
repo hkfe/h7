@@ -1,12 +1,10 @@
 //! A thread's model, mode and effort (`thread.toml` `set_model`,
 //! `set_mode`, `set_effort`), as 0.5 changed them:
 //!
-//! - **Model.** A running session switches now (each backend reports the
-//!   change, which it records as `thread.model_changed`); a thread that
-//!   is not running logs the change, and its next session starts with it.
-//! - **Mode.** The same, for a backend that switches modes live. One that
-//!   takes the mode only at launch restarts its session before the next
-//!   message. A mode the manifest marks `bypass` (it runs every tool
+//! - **Mode.** A running session that switches modes live switches now;
+//!   a thread that is not running logs the change, and its next session
+//!   starts with it. One that takes the mode only at launch restarts its
+//!   session before the next message. A mode the manifest marks `bypass` (it runs every tool
 //!   without asking) is refused: it needs the person's consent, which no
 //!   client asks for yet.
 //! - **Effort.** Always logged (`thread.effort_changed`, no backend
@@ -15,31 +13,36 @@
 //!   restarts the session, resuming the chat, before the next message,
 //!   never in a turn.
 //!
-//! - **Backend** (`swap_backend`, 0.5's hotswap in short): between turns,
-//!   the running session stops and `thread.backend_swapped` names the new
-//!   backend, the model asked for and the mode if it carries (`default`,
-//!   `acceptEdits` and `plan` do, when the new backend has it). The
-//!   effort goes back to default. Each message to the new backend carries
-//!   the conversation so far (`handoff.rs`) until a turn that got it
-//!   completes; a backend the thread was on before goes on in its earlier
-//!   chat and gets only what it missed (`ThreadState::earlier`). A
-//!   `thread.notice` says which, in 0.5's words. A backend that is off is
-//!   refused with how to turn it on.
+//! - **Model and backend** (`set_model`, `swap_backend`): deprecated
+//!   aliases of `thread.set_route` (`route.rs`, routes spec 6.2). Each
+//!   builds a route from the applied one (`set_model` from the one that
+//!   waits, if one does). A change of model goes live on a
+//!   running session that takes it so; a move to another backend waits
+//!   while the thread is busy, and `swap_backend` answers `swapped` for it
+//!   too, so a caller does not go on to set a model on the old backend.
+//!   The next message to a backend the thread moved to carries the
+//!   conversation so far (`handoff.rs`); a backend it was on before goes
+//!   on in its earlier chat and gets only what it missed. A `thread.notice`
+//!   says which, in 0.5's words. A backend that is off is refused with how
+//!   to turn it on.
 //!
 //! A mirrored subagent runs on its parent's CLI: it is refused.
 
 use h7_backend_contract::{BackendManifest, EffortWhen};
 use h7_backend_runtime::Input;
-use h7_kernel::{ActorFault, Body, Ctx, MsgId};
+use h7_kernel::{ActorFault, Body, Ctx, Letter, MsgId};
+use h7_services_api::rt::ServiceError;
 use h7_services_api::{pb, rt};
 use prost::Message;
 
+use crate::ThreadError;
 use crate::actor::ThreadActor;
-use crate::calls::{failed, ok};
+use crate::calls::{coded, failed, ok};
 use crate::codes;
 use crate::kinds::backend::stored;
 use crate::kinds::thread as tk;
 use crate::msg::ThreadKind;
+use crate::route::{Ask, Moved, Route, asked_by};
 use crate::session::BackendState;
 use crate::state::Created;
 
@@ -50,11 +53,22 @@ pub const CARRIED_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
 /// The effort that clears a set one (the backend's own default).
 pub const DEFAULT_EFFORT: &str = "default";
 
+/// `h7/bad_argument` with `message` and `next`.
+pub(crate) fn bad(message: impl Into<String>, next: &str) -> ServiceError {
+    // The plugin runtime owns the code; the text is shared.
+    ServiceError::new(h7_errors::codes::BAD_ARGUMENT.as_str(), message, next)
+}
+
 fn bad_argument(message: impl Into<String>, next: &str) -> Option<Body> {
-    failed(
-        // The plugin runtime owns the code; the text is shared.
-        rt::ServiceError::new(h7_errors::codes::BAD_ARGUMENT.as_str(), message, next),
-    )
+    failed(bad(message, next))
+}
+
+/// The answer to a setting call: its empty reply, or its error.
+fn answered(done: Result<(), ServiceError>, reply: Vec<u8>) -> Option<Body> {
+    match done {
+        Ok(()) => ok(reply),
+        Err(e) => failed(e),
+    }
 }
 
 /// The efforts `manifest` lists: its own and its models', in order, once.
@@ -73,11 +87,15 @@ impl ThreadActor {
     /// The thread's creation, or the answer for a thread that cannot
     /// change its settings: not created, or a mirrored subagent.
     pub(crate) fn settable(&self) -> Result<Created, Option<Body>> {
+        self.settable_now().map_err(failed)
+    }
+
+    fn settable_now(&self) -> Result<Created, ServiceError> {
         let Some(created) = self.state.created.clone() else {
-            return Err(self.not_created());
+            return Err(self.not_created_error());
         };
         if created.mirrored {
-            return Err(bad_argument(
+            return Err(bad(
                 "a subagent runs with its parent's settings",
                 "change the settings of the thread that started it",
             ));
@@ -85,32 +103,43 @@ impl ThreadActor {
         Ok(created)
     }
 
+    pub(crate) fn not_created_error(&self) -> ServiceError {
+        coded(&ThreadError::NotCreated {
+            addr: self.me.clone(),
+        })
+    }
+
     /// Sends one live setting to the running session. The refusal comes
     /// back as the call's error, and nothing is logged.
-    async fn send_live(&self, input: Input, cause: MsgId, what: &str) -> Result<(), Option<Body>> {
+    pub(crate) async fn send_live(
+        &self,
+        input: Input,
+        cause: MsgId,
+        what: &str,
+    ) -> Result<(), ServiceError> {
         let Some(hot) = &self.hot else {
             return Ok(());
         };
         hot.send(input, Some(cause)).await.map_err(|e| {
-            failed(rt::ServiceError::new(
+            rt::ServiceError::new(
                 e.code(),
                 format!("the running session did not take the {what}: {e}"),
                 "pick another value, or send a message and try again when the turn ends",
-            ))
+            )
         })
     }
 
-    /// `thread.set_model`.
+    /// `thread.set_model`: the applied route with this model, or the one
+    /// that waits.
     pub(crate) async fn set_model(
         &mut self,
         ctx: &Ctx,
-        cause: MsgId,
+        letter: &Letter,
         model: &str,
     ) -> Result<Option<Body>, ActorFault> {
-        let created = match self.settable() {
-            Ok(c) => c,
-            Err(answer) => return Ok(answer),
-        };
+        if let Err(answer) = self.settable() {
+            return Ok(answer);
+        }
         let model = model.trim();
         if model.is_empty() {
             return Ok(bad_argument(
@@ -118,29 +147,26 @@ impl ThreadActor {
                 "name a model the model list shows",
             ));
         }
-        let manifest = self.deps.host.manifest(&created.backend);
-        let live = manifest.as_ref().is_none_or(|m| m.capabilities.model_live);
-        if self.hot.is_some() && live {
-            let input = Input::SetModel {
-                model: model.to_owned(),
-            };
-            if let Err(answer) = self.send_live(input, cause, "model").await {
-                return Ok(answer);
-            }
-            // The session records the change when the backend makes it.
-            return Ok(ok(pb::thread::SetModelReply {}.encode_to_vec()));
-        }
-        if self.hot.is_some() {
-            self.relaunch = true;
-        }
-        if self.state.model.as_deref() != Some(model) {
-            let ev = pb::thread::ModelChangedEvent {
-                model: model.to_owned(),
-            };
-            self.append(ctx, stored::MODEL_CHANGED, ev.encode_to_vec())
-                .await?;
-        }
-        Ok(ok(pb::thread::SetModelReply {}.encode_to_vec()))
+        let Some(applied) = self.state.route().cloned() else {
+            return Ok(self.not_created());
+        };
+        // A route that waits is the one the model goes with: the pick
+        // replaces it, with its mode and effort (spec 6.2).
+        let (base, mode, effort) = match self.state.pending_route.clone() {
+            Some(p) => (p.route, p.mode, p.effort),
+            None => (applied, None, None),
+        };
+        let ask = Ask {
+            route: Route {
+                model: Some(model.to_owned()),
+                ..base
+            },
+            mode,
+            effort,
+            by: asked_by(&letter.from),
+        };
+        let done = self.route_to(ctx, letter.id, ask).await?.map(|_| ());
+        Ok(answered(done, pb::thread::SetModelReply {}.encode_to_vec()))
     }
 
     /// `thread.set_mode`.
@@ -150,48 +176,62 @@ impl ThreadActor {
         cause: MsgId,
         mode: &str,
     ) -> Result<Option<Body>, ActorFault> {
-        let created = match self.settable() {
-            Ok(c) => c,
-            Err(answer) => return Ok(answer),
-        };
+        let done = self.mode_now(ctx, cause, mode).await?;
+        Ok(answered(done, pb::thread::SetModeReply {}.encode_to_vec()))
+    }
+
+    /// Whether the thread may switch to `mode`: the backend it runs on
+    /// has it, and it is not a bypass mode.
+    pub(crate) fn mode_check(&self, mode: &str) -> Result<(), ServiceError> {
+        let created = self.settable_now()?;
         let mode = mode.trim();
         if mode.is_empty() {
-            return Ok(bad_argument(
-                "the mode is empty",
-                "name a mode the mode list shows",
-            ));
+            return Err(bad("the mode is empty", "name a mode the mode list shows"));
         }
-        let manifest = self.deps.host.manifest(&created.backend);
-        if let Some(m) = &manifest {
-            match m.modes.iter().find(|s| s.id == mode) {
-                Some(spec) if spec.bypass => {
-                    return Ok(bad_argument(
-                        format!("{} runs every tool without asking", spec.name),
-                        "pick a mode that asks first; H7 does not switch a thread into this one",
-                    ));
-                }
-                Some(_) => {}
-                // A backend whose manifest lists no modes (an ACP agent
-                // reports its own) checks the mode itself.
-                None if m.modes.is_empty() => {}
-                None => {
-                    let ids: Vec<&str> = m.modes.iter().map(|s| s.id.as_str()).collect();
-                    return Ok(bad_argument(
-                        format!("{} has no mode {mode}", m.backend.name),
-                        &format!("pick one of: {}", ids.join(", ")),
-                    ));
-                }
+        let Some(m) = self.deps.host.manifest(&created.backend) else {
+            return Ok(());
+        };
+        match m.modes.iter().find(|s| s.id == mode) {
+            Some(spec) if spec.bypass => Err(bad(
+                format!("{} runs every tool without asking", spec.name),
+                "pick a mode that asks first; H7 does not switch a thread into this one",
+            )),
+            Some(_) => Ok(()),
+            // A backend whose manifest lists no modes (an ACP agent
+            // reports its own) checks the mode itself.
+            None if m.modes.is_empty() => Ok(()),
+            None => {
+                let ids: Vec<&str> = m.modes.iter().map(|s| s.id.as_str()).collect();
+                Err(bad(
+                    format!("{} has no mode {mode}", m.backend.name),
+                    &format!("pick one of: {}", ids.join(", ")),
+                ))
             }
         }
+    }
+
+    /// Switches the mode: live, at the next launch, or refused.
+    pub(crate) async fn mode_now(
+        &mut self,
+        ctx: &Ctx,
+        cause: MsgId,
+        mode: &str,
+    ) -> Result<Result<(), ServiceError>, ActorFault> {
+        let created = match self.settable_now() {
+            Ok(c) => c,
+            Err(e) => return Ok(Err(e)),
+        };
+        if let Err(e) = self.mode_check(mode) {
+            return Ok(Err(e));
+        }
+        let mode = mode.trim();
+        let manifest = self.deps.host.manifest(&created.backend);
         let live = manifest.as_ref().is_none_or(|m| m.capabilities.mode_live);
         if self.hot.is_some() && live {
             let input = Input::SetMode {
                 mode: mode.to_owned(),
             };
-            if let Err(answer) = self.send_live(input, cause, "mode").await {
-                return Ok(answer);
-            }
-            return Ok(ok(pb::thread::SetModeReply {}.encode_to_vec()));
+            return Ok(self.send_live(input, cause, "mode").await);
         }
         if self.hot.is_some() {
             self.relaunch = true;
@@ -203,7 +243,7 @@ impl ThreadActor {
             self.append(ctx, stored::MODE_CHANGED, ev.encode_to_vec())
                 .await?;
         }
-        Ok(ok(pb::thread::SetModeReply {}.encode_to_vec()))
+        Ok(Ok(()))
     }
 
     /// `thread.set_effort`: `default` (or empty) clears it.
@@ -213,41 +253,71 @@ impl ThreadActor {
         cause: MsgId,
         effort: &str,
     ) -> Result<Option<Body>, ActorFault> {
-        let created = match self.settable() {
-            Ok(c) => c,
-            Err(answer) => return Ok(answer),
+        let done = self.effort_now(ctx, cause, effort).await?;
+        Ok(answered(
+            done,
+            pb::thread::SetEffortReply {}.encode_to_vec(),
+        ))
+    }
+
+    /// Whether the backend the thread runs on takes `effort`. `default`
+    /// (or empty) always goes.
+    pub(crate) fn effort_check(&self, effort: &str) -> Result<(), ServiceError> {
+        let created = self.settable_now()?;
+        let effort = effort.trim();
+        if effort.is_empty() || effort == DEFAULT_EFFORT {
+            return Ok(());
+        }
+        let Some(m) = self.deps.host.manifest(&created.backend) else {
+            return Ok(());
         };
+        if m.capabilities.effort == EffortWhen::None {
+            return Err(bad(
+                format!("{} takes no effort; only default", m.backend.name),
+                "leave the effort at default",
+            ));
+        }
+        // An empty list: the backend's live catalog has them per model
+        // (Codex), so the session checks.
+        let known = efforts(&m);
+        if !known.is_empty() && !known.iter().any(|e| e == effort) {
+            return Err(bad(
+                format!(
+                    "effort is default or one of {}, not {effort}",
+                    known.join(", ")
+                ),
+                "pick an effort the effort list shows",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sets the effort: per turn, at the next launch, or refused.
+    pub(crate) async fn effort_now(
+        &mut self,
+        ctx: &Ctx,
+        cause: MsgId,
+        effort: &str,
+    ) -> Result<Result<(), ServiceError>, ActorFault> {
+        let created = match self.settable_now() {
+            Ok(c) => c,
+            Err(e) => return Ok(Err(e)),
+        };
+        if let Err(e) = self.effort_check(effort) {
+            return Ok(Err(e));
+        }
         let effort = match effort.trim() {
             "" => DEFAULT_EFFORT,
             e => e,
         };
-        let manifest = self.deps.host.manifest(&created.backend);
-        let when = manifest.as_ref().map(|m| m.capabilities.effort);
-        if let Some(m) = &manifest
-            && effort != DEFAULT_EFFORT
-        {
-            let known = efforts(m);
-            if when == Some(EffortWhen::None) {
-                return Ok(bad_argument(
-                    format!("{} takes no effort; only default", m.backend.name),
-                    "leave the effort at default",
-                ));
-            }
-            // An empty list: the backend's live catalog has them per model
-            // (Codex), so the session checks.
-            if !known.is_empty() && !known.iter().any(|e| e == effort) {
-                return Ok(bad_argument(
-                    format!(
-                        "effort is default or one of {}, not {effort}",
-                        known.join(", ")
-                    ),
-                    "pick an effort the effort list shows",
-                ));
-            }
-        }
+        let when = self
+            .deps
+            .host
+            .manifest(&created.backend)
+            .map(|m| m.capabilities.effort);
         let wanted = (effort != DEFAULT_EFFORT).then(|| effort.to_owned());
         if self.state.effort == wanted {
-            return Ok(ok(pb::thread::SetEffortReply {}.encode_to_vec()));
+            return Ok(Ok(()));
         }
         // Back to the default: only a new launch without one gives it,
         // whatever the backend.
@@ -258,8 +328,8 @@ impl ThreadActor {
             let input = Input::SetEffort {
                 effort: effort.to_owned(),
             };
-            if let Err(answer) = self.send_live(input, cause, "effort").await {
-                return Ok(answer);
+            if let Err(e) = self.send_live(input, cause, "effort").await {
+                return Ok(Err(e));
             }
         }
         let ev = pb::thread::EffortChangedEvent {
@@ -267,15 +337,17 @@ impl ThreadActor {
         };
         self.append(ctx, tk::EFFORT_CHANGED, ev.encode_to_vec())
             .await?;
-        Ok(ok(pb::thread::SetEffortReply {}.encode_to_vec()))
+        Ok(Ok(()))
     }
 
-    /// `thread.swap_backend`: `swapped` is false when the thread is on
-    /// that backend already (a model asked for is then `set_model`).
+    /// `thread.swap_backend`: the route to `backend` with the model asked
+    /// for. `swapped` is true when the thread moved there or will once its
+    /// turn ends; false when it is on that backend already (a model asked
+    /// for then changes the model).
     pub(crate) async fn swap_backend(
         &mut self,
         ctx: &Ctx,
-        cause: MsgId,
+        letter: &Letter,
         req: pb::thread::SwapBackendRequest,
     ) -> Result<Option<Body>, ActorFault> {
         let created = match self.settable() {
@@ -293,18 +365,27 @@ impl ThreadActor {
                 "name a backend the model list shows",
             ));
         }
-        if backend == created.backend {
-            return match model {
-                // A `SetModelReply` and `SwapBackendReply { swapped: false }`
-                // encode alike (empty), so the answer is the swap's.
-                Some(m) if self.state.model.as_deref() != Some(m.as_str()) => {
-                    self.set_model(ctx, cause, &m).await
-                }
-                _ => Ok(ok(
-                    pb::thread::SwapBackendReply { swapped: false }.encode_to_vec()
-                )),
+        let Some(applied) = self.state.route().cloned() else {
+            return Ok(self.not_created());
+        };
+        let reply = |swapped| pb::thread::SwapBackendReply { swapped }.encode_to_vec();
+        let by = asked_by(&letter.from);
+        if backend == applied.backend {
+            // The same backend: only a model asked for changes; asking for
+            // the applied route clears one that waits.
+            let ask = Ask {
+                route: Route {
+                    model: model.or(applied.model.clone()),
+                    ..applied
+                },
+                mode: None,
+                effort: None,
+                by,
             };
+            let done = self.route_to(ctx, letter.id, ask).await?.map(|_| ());
+            return Ok(answered(done, reply(false)));
         }
+        // 0.5's refusals, kept for its callers.
         if created.kind != ThreadKind::Thread || created.chain.len() != 1 {
             return Ok(bad_argument(
                 "only a top-level thread can move to another backend",
@@ -328,72 +409,15 @@ impl ThreadActor {
                 )));
             }
         }
-        // What the session said since the last drain counts.
-        self.drain(ctx).await?;
-        self.sync_state().await?;
-        // A subagent the log leaves open ended with its process.
-        let subagents = self.hot.is_some()
-            && self
-                .state
-                .children
-                .values()
-                .any(|c| c.mirrored && c.done.is_none());
-        if self.state.turn_open || self.asked || subagents || !self.asks.is_empty() {
-            return Ok(bad_argument(
-                "the thread is working",
-                "change the backend when its turn and its agents end",
-            ));
-        }
-        if self.handoff_text(None).await?.is_none() {
-            return Ok(bad_argument(
-                "the thread this one was forked from cannot be read, so its conversation \
-                 cannot move",
-                "start a new thread on that backend",
-            ));
-        }
-        let target = self.deps.host.manifest(&backend);
-        let mode = self
-            .state
-            .mode
-            .clone()
-            .or(created.mode.clone())
-            .filter(|m| CARRIED_MODES.contains(&m.as_str()))
-            .filter(|m| {
-                target
-                    .as_ref()
-                    .is_none_or(|t| t.modes.is_empty() || t.modes.iter().any(|s| s.id == *m))
-            });
-        if self.hot.is_some() {
-            self.cool(ctx, "swap").await?;
-            if let Some(why) = self.unsaved.take() {
-                return Ok(bad_argument(
-                    format!("the end of this conversation could not be saved: {why}"),
-                    "try again to move the thread without it",
-                ));
-            }
-        }
-        self.warm = None;
-        self.relaunch = false;
-        let ev = pb::thread::BackendSwappedEvent {
-            backend,
-            from: created.backend,
-            model,
-            mode,
+        let ask = Ask {
+            route: Route::new(backend, model),
+            mode: None,
+            effort: None,
+            by,
         };
-        self.append(ctx, tk::BACKEND_SWAPPED, ev.encode_to_vec())
-            .await?;
-        // 0.5's notice: where the thread goes on, and that the next
-        // message sends the conversation (or what was missed) to the new
-        // backend's provider.
-        let returning = self.state.handoff_since().is_some();
-        let since = self.state.handoff_since();
-        let handed = self.handoff_text(since).await?.flatten();
-        let handed = handed.map(|h| h.left_out);
-        let name = self.backend_name();
-        self.tell(ctx, crate::handoff::notice(&name, returning, handed))
-            .await?;
-        Ok(ok(
-            pb::thread::SwapBackendReply { swapped: true }.encode_to_vec()
-        ))
+        Ok(match self.route_to(ctx, letter.id, ask).await? {
+            Ok(moved) => ok(reply(moved != Moved::Same)),
+            Err(e) => failed(e),
+        })
     }
 }

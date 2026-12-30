@@ -696,6 +696,7 @@ impl ThreadState {
             route,
             mode: e.mode.filter(|m| !m.is_empty()),
             effort: e.effort.filter(|x| !x.is_empty()),
+            by: Some(e.by).filter(|b| !b.is_empty()),
         });
         true
     }

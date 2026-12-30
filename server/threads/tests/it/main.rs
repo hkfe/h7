@@ -29,6 +29,7 @@ mod route_state;
 mod rules_props;
 mod schema_facts;
 mod seed;
+mod set_route;
 mod settings;
 mod spawnq;
 mod state;
