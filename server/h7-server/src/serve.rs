@@ -246,7 +246,7 @@ impl Server {
             Ok(s) => s,
             Err(e) => {
                 if let Err(c) = core.store.close().await {
-                    tracing::warn!(code = c.code(), "the store did not close cleanly: {c}");
+                    tracing::warn!(code = %c.code(), "the store did not close cleanly: {c}");
                 }
                 return Err(e);
             }
@@ -525,7 +525,7 @@ impl Server {
         // Dropping the last handle stops the kernel's supervisor and its children.
         drop(kernel);
         if let Err(e) = store.close().await {
-            tracing::warn!(code = e.code(), "the store did not close cleanly: {e}");
+            tracing::warn!(code = %e.code(), "the store did not close cleanly: {e}");
         }
     }
 }

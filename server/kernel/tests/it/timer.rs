@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use common::*;
+use h7_errors::codes;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::gate::Gate;
-use h7_kernel::notice::codes;
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{
     ActorFault, Address, Behaviour, Body, Ctx, Envelope, Factory, Kernel, KernelConfig, Kind,

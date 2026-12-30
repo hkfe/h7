@@ -307,11 +307,6 @@ fn tools() {
 #[test]
 fn errors() {
     has(
-        &one("[errors.e]\ncode = \"h7/busy\"\nmessage = \"x\"\nnext = \"y\"\n"),
-        "errors.e.code",
-        "built in",
-    );
-    has(
         &one("[errors.e]\ncode = \"E1\"\nmessage = \"x\"\nnext = \"y\"\n"),
         "errors.e.code",
         "h7/snake_case",
@@ -350,9 +345,11 @@ fn errors() {
     let p = one("[calls.c]\nerrors = [\"h7/missing\", \"h7/missing\"]\n");
     has(&p, "calls.c.errors", "not declared");
     has(&p, "calls.c.errors", "listed twice");
-    assert_eq!(
-        one("[calls.c]\nerrors = [\"h7/busy\"]\n"),
-        Vec::<String>::new()
+    // A core code is declared once, in errors/core.toml (errors.rs tests it).
+    has(
+        &one("[calls.c]\nerrors = [\"h7/busy\"]\n"),
+        "calls.c.errors",
+        "not declared",
     );
     let twice = problems(&[
         ("a.toml", "[errors.e]\nmessage = \"x\"\nnext = \"y\"\n"),

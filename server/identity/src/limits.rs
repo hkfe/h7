@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use h7_errors::codes;
 use h7_kernel::{MAX_SEGMENT, WorkspaceRef};
 use serde::{Deserialize, Serialize};
 
@@ -389,13 +390,13 @@ pub enum LimitsError {
 impl LimitsError {
     pub fn code(&self) -> &'static str {
         match self {
-            LimitsError::BadHandle(_) => "h7/bad_workspace_handle",
-            LimitsError::BadSubdir(_) => "h7/bad_workspace_subdir",
-            LimitsError::BadTool(_) => "h7/bad_tool_name",
-            LimitsError::NoOwner => "h7/grant_no_owner",
-            LimitsError::BadOwner(_) => "h7/grant_bad_owner",
-            LimitsError::OwnerMismatch(_) => "h7/grant_owner_mismatch",
-            LimitsError::TooLarge(_) => "h7/grant_value_too_large",
+            LimitsError::BadHandle(_) => codes::BAD_WORKSPACE_HANDLE.as_str(),
+            LimitsError::BadSubdir(_) => codes::BAD_WORKSPACE_SUBDIR.as_str(),
+            LimitsError::BadTool(_) => codes::BAD_TOOL_NAME.as_str(),
+            LimitsError::NoOwner => codes::GRANT_NO_OWNER.as_str(),
+            LimitsError::BadOwner(_) => codes::GRANT_BAD_OWNER.as_str(),
+            LimitsError::OwnerMismatch(_) => codes::GRANT_OWNER_MISMATCH.as_str(),
+            LimitsError::TooLarge(_) => codes::GRANT_VALUE_TOO_LARGE.as_str(),
         }
     }
 
@@ -403,9 +404,9 @@ impl LimitsError {
     /// registry); a test holds the two together.
     pub fn next_step(&self) -> &'static str {
         match self {
-            LimitsError::BadHandle(_) => "write it as ws://owner/node/name[@rev]",
-            LimitsError::BadSubdir(_) => "use plain folder names joined by /",
-            LimitsError::BadTool(_) => "check the tool's name in the grant",
+            LimitsError::BadHandle(_) | LimitsError::BadSubdir(_) | LimitsError::BadTool(_) => {
+                "update the client or plugin that sent it, or tell its author"
+            }
             LimitsError::NoOwner => "give the grant an owner",
             LimitsError::BadOwner(_) => "use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..",
             LimitsError::OwnerMismatch(_) => "use a grant from the receiver's owner",

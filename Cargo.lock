@@ -1632,9 +1632,14 @@ dependencies = [
 name = "h7-errors"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors-model",
  "miette",
  "thiserror",
 ]
+
+[[package]]
+name = "h7-errors-model"
+version = "0.6.0-dev"
 
 [[package]]
 name = "h7-fuzz-targets"
@@ -1712,6 +1717,7 @@ dependencies = [
  "criterion",
  "dashmap",
  "futures",
+ "h7-errors",
  "h7-kernel",
  "hex",
  "proptest",
@@ -1733,7 +1739,6 @@ name = "h7-lints"
 version = "0.6.0-dev"
 dependencies = [
  "h7-errors",
- "h7-services-api",
  "h7-services-gen",
  "regex",
  "serde_json",
@@ -1941,6 +1946,7 @@ dependencies = [
 name = "h7-services-gen"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors-model",
  "h7-test-support",
  "heck",
  "miette",
@@ -2012,6 +2018,7 @@ name = "h7-statetree"
 version = "0.6.0-dev"
 dependencies = [
  "bytes",
+ "h7-errors",
  "h7-kernel",
  "h7-statetree",
  "h7-store",
@@ -2031,6 +2038,7 @@ dependencies = [
  "blake3",
  "bytes",
  "criterion",
+ "h7-errors",
  "h7-kernel",
  "h7-store",
  "proptest",
@@ -2402,6 +2410,7 @@ dependencies = [
  "criterion",
  "futures-util",
  "getrandom 0.4.4",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-test-support",

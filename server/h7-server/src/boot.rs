@@ -234,10 +234,10 @@ fn old_home(home: &Path, backup: &Path, source: std::io::Error) -> ServerError {
     }
 }
 
-/// H7's codes: the built-in ones (this binary's included) and the schema's.
+/// H7's codes, all generated from the schema into `BUILTIN` (this
+/// binary's and the services' included).
 pub fn registry() -> Result<Registry, ServerError> {
-    Registry::from_parts(&[BUILTIN, h7_services_api::error_specs::SPECS])
-        .map_err(|e| ServerError::start("the error registry", e))
+    Registry::from_parts(&[BUILTIN]).map_err(|e| ServerError::start("the error registry", e))
 }
 
 /// Checks the home, makes `<home>/logs`, reads config.toml, installs the

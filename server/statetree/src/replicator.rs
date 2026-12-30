@@ -12,6 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
+use h7_errors::codes;
 use h7_kernel::Address;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -575,7 +576,7 @@ impl Replicator {
         let me = self.clone();
         supervise(
             "state tree replicator",
-            "h7/tree_stopped",
+            codes::TREE_STOPPED.as_str(),
             self.notices(),
             move || me.clone().pump(),
         )
@@ -601,7 +602,10 @@ impl Replicator {
                     Ok(Err(e)) => self.note_error(&e),
                     // A panic outside a deriver, or a cancel: no deriver
                     // was involved, so not `h7/tree_deriver`.
-                    Err(e) => self.note("h7/tree_stopped", format!("a catch-up task failed: {e}")),
+                    Err(e) => self.note(
+                        codes::TREE_STOPPED.as_str(),
+                        format!("a catch-up task failed: {e}"),
+                    ),
                 }
             }
         }

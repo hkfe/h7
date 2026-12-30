@@ -84,18 +84,34 @@ args = { view = { n = 1, type = "View" } }
 rate = "20/s"
 
 [errors.intent_caller_gone]
+title = "The window that asked has closed"
 doc = "The window that asked has closed."
 message = "the window that ran this has closed"
 next = "run it again from an open window"
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "no"
 
 [errors.intent_declined]
+title = "The window cannot do this"
 doc = "The target window cannot do this intent."
 message = "{client} cannot {kind}: {detail}"
 next = "open it from a window that can, or use a smaller view"
 fields = { client = { n = 1, type = "string" }, kind = { n = 2, type = "string" }, detail = { n = 3, type = "string" } }
+class = "setup"
+severity = "warn"
+fixer = "person"
+retry = "no"
 
 [errors.intent_not_yours]
+title = "A plugin named something that is not its own"
 doc = "A plugin named a view it does not own, or a caller token it was not given."
 message = "{plugin} cannot address {what}"
-next = "open only your own mounts, with the caller your handler got"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "open only your own mounts, with the caller your handler got"
 fields = { plugin = { n = 1, type = "string" }, what = { n = 2, type = "string" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"

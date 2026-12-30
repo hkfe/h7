@@ -21,6 +21,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+use h7_errors::codes;
 use zeroize::{Zeroize, Zeroizing};
 
 /// The name a secret is stored under: 1 to 64 of `A-Z a-z 0-9 _ - .`.
@@ -428,12 +429,12 @@ pub enum VaultError {
 impl VaultError {
     pub fn code(&self) -> &'static str {
         match self {
-            VaultError::BadName(_) => "h7/vault_bad_name",
-            VaultError::BadEnvKey(_) => "h7/vault_bad_env_key",
-            VaultError::Missing(_) => "h7/vault_missing",
-            VaultError::Io(_) => "h7/vault_io",
-            VaultError::Parse(_) => "h7/vault_parse",
-            VaultError::TooOpen(_) => "h7/vault_too_open",
+            VaultError::BadName(_) => codes::VAULT_BAD_NAME.as_str(),
+            VaultError::BadEnvKey(_) => codes::VAULT_BAD_ENV_KEY.as_str(),
+            VaultError::Missing(_) => codes::VAULT_MISSING.as_str(),
+            VaultError::Io(_) => codes::VAULT_IO.as_str(),
+            VaultError::Parse(_) => codes::VAULT_PARSE.as_str(),
+            VaultError::TooOpen(_) => codes::VAULT_TOO_OPEN.as_str(),
         }
     }
 

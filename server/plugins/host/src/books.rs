@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use h7_kernel::notice::{Notice, NoticeSink, codes};
+use h7_errors::codes;
+use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, Kernel, Presence};
 use h7_plugins_runtime::error::PLUGIN_ERROR;
 use h7_plugins_runtime::faults::{FaultBook, Level, LogLine, Stopped, next_step};
@@ -135,7 +136,7 @@ impl NoticeSink for PluginNotices {
         if n.addr.kind() != Some("plugin") {
             return self.inner.notice(n);
         }
-        if n.code == codes::ACTOR_FAILED {
+        if codes::ACTOR_FAILED == n.code {
             // A failing start raises `h7/actor_failed` and then, once
             // charged, `h7/actor_cold`. Every plugin failure is charged
             // (limit 0), so `h7/actor_cold` is the one notice; this one
@@ -147,7 +148,7 @@ impl NoticeSink for PluginNotices {
             tracing::warn!(code = n.code, addr = %n.addr, detail = %n.detail, "plugin failed");
             return;
         }
-        if n.code != codes::ACTOR_COLD {
+        if codes::ACTOR_COLD != n.code {
             return self.inner.notice(n);
         }
         // The kernel raises `h7/actor_cold` while the dying incarnation is
@@ -197,7 +198,7 @@ mod tests {
     fn rendered(hold: HoldRead) -> String {
         let sink = Sink::default();
         let addr: Address = "h7://you/laptop/plugin/crash".parse().unwrap();
-        let n = Notice::new(codes::ACTOR_COLD, addr, "it failed", NOTICE_NEXT);
+        let n = Notice::new(codes::ACTOR_COLD.as_str(), addr, "it failed", NOTICE_NEXT);
         render(&sink, &Books::default(), n, hold);
         let notices = sink.0.lock().unwrap();
         notices[0].detail.clone()
