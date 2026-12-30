@@ -77,12 +77,11 @@ fn action(plugin: &str, name: &str, decl: &KeyDecl) -> Action {
     }
 }
 
-/// A manifest key mode as the catalog's; the manifest check allows only
-/// these, so anything else is global.
+/// A manifest key mode as the catalog's. Composer and transcript keys
+/// resolve as global in plugin API 2.0, as the manifest check warns, so
+/// they are listed as global until those modes come.
 fn mode_of(mode: &str) -> ActionMode {
     match mode {
-        "composer" => ActionMode::Composer,
-        "transcript" => ActionMode::Transcript,
         "surface" => ActionMode::Surface,
         _ => ActionMode::Global,
     }

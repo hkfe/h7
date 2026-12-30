@@ -151,6 +151,22 @@ fn each_key_is_listed_as_an_action_under_the_plugins_name() {
 }
 
 #[test]
+fn a_composer_or_transcript_key_is_listed_as_global() {
+    let l = of(
+        "[keys.send]\ndescription = \"Send\"\nkeys = []\nmode = \"composer\"\n\
+         [keys.copy]\ndescription = \"Copy\"\nkeys = []\nmode = \"transcript\"\n",
+    );
+    let got: Vec<(&str, i32)> = l.actions.iter().map(|a| (a.id.as_str(), a.mode)).collect();
+    assert_eq!(
+        got,
+        [
+            ("p.copy", ActionMode::Global as i32),
+            ("p.send", ActionMode::Global as i32),
+        ]
+    );
+}
+
+#[test]
 fn a_schema_2_key_is_its_own_default_key() {
     let toml = "schema = 2\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
          [h7]\napi = \"^1\"\n[keys.\"ctrl+g\"]\ndescription = \"Jump\"\n";

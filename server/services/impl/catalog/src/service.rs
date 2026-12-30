@@ -229,11 +229,16 @@ impl ActionFault {
         }
     }
 
-    /// The call error the schema names.
+    /// The call error the schema names: the action's id, and the bad
+    /// value when there is one.
     fn error(&self) -> CatalogError {
+        let value = match self {
+            ActionFault::UnknownMode { mode, .. } => mode.to_string(),
+            _ => String::new(),
+        };
         CatalogError::CatalogBadValue {
-            id: "id".into(),
-            value: self.id().to_owned(),
+            id: self.id().to_owned(),
+            value,
         }
         .with_cause(self.to_string())
     }
