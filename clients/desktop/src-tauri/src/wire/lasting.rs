@@ -184,6 +184,20 @@ pub fn install(prompt: &str, question: &str) -> Question {
     }
 }
 
+/// A default plugin's first need of a consent answered yes: the server
+/// records it (server/plugins/host first_use.rs).
+pub fn consent(prompt: &str, question: &str) -> Question {
+    Question {
+        title: "Allow this plugin?".into(),
+        text: format!(
+            "{}\n\nIt stays allowed from now on.",
+            quoted(question, ROOM).text
+        ),
+        yes: "Allow".into(),
+        about: format!("{prompt}\nallow\n{question}"),
+    }
+}
+
 /// An approval of `tool` whose input `was` the page edited to `now`, both
 /// JSON. None when nothing changed.
 pub fn edited(tool: &str, was: &str, now: &str, named: &str) -> Result<Option<Question>, String> {

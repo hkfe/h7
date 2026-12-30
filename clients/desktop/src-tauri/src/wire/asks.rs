@@ -34,11 +34,13 @@ const ANSWERS: [&str; 3] = [
 const CLOSED: &str = "thread.closed";
 
 /// The state tree's node types read here (tree.toml), and the number of
-/// the property each is read for: a prompt's `question`, a thread's
-/// `title` and `mode`. `Value.text` is 5.
+/// the property each is read for: a prompt's `question` and `choices`, a
+/// thread's `title` and `mode`. `Value.text` is 5, `Value.items` 9 (a
+/// `ValueList`: items = 1).
 const PROMPT: &str = "Prompt";
 const THREAD: &str = "Thread";
 const QUESTION: u64 = 1;
+const CHOICES: u64 = 2;
 const TITLE: u64 = 1;
 const MODE: u64 = 18;
 
@@ -91,6 +93,8 @@ pub struct Asked {
 pub struct Prompt {
     shown: Instant,
     pub question: String,
+    /// The answers it takes; empty: any words. None until the server said.
+    pub choices: Option<Vec<String>>,
 }
 
 impl Thread {
@@ -239,6 +243,8 @@ impl Asks {
                         let prompt = self.prompt(address, now);
                         if prop == QUESTION {
                             prompt.question = text();
+                        } else if prop == CHOICES {
+                            prompt.choices = pb::bytes_at(node, 4).and_then(texts).ok();
                         }
                     }
                     (1, THREAD) if prop == TITLE => {
@@ -280,6 +286,7 @@ impl Asks {
         let prompt = || Prompt {
             shown: now,
             question: String::new(),
+            choices: None,
         };
         self.prompts
             .entry(address.to_owned())
@@ -329,6 +336,33 @@ impl Asks {
         let title = title.filter(|t| !t.trim().is_empty()).unwrap_or(thread);
         let folder = self.threads.get(thread).map(|t| t.folder.as_str());
         (title, folder.unwrap_or_default())
+    }
+}
+
+/// The texts of a list `Value`. One that is no list, or holds anything else,
+/// is unreadable: it must not pass for an empty one.
+fn texts(value: &[u8]) -> Result<Vec<String>, pb::Bad> {
+    let (mut out, mut list) = (Vec::new(), false);
+    for (field, value) in pb::fields(value)? {
+        let (9, Value::Bytes(items)) = (field, value) else {
+            return Err(pb::Bad("not a list"));
+        };
+        list = true;
+        for (field, item) in pb::fields(items)? {
+            let (1, Value::Bytes(item)) = (field, item) else {
+                return Err(pb::Bad("not a list of values"));
+            };
+            let fields = pb::fields(item)?;
+            let [(5, Value::Bytes(_))] = fields[..] else {
+                return Err(pb::Bad("not a text"));
+            };
+            out.push(pb::text_at(item, 5)?.to_owned());
+        }
+    }
+    if list {
+        Ok(out)
+    } else {
+        Err(pb::Bad("no list"))
     }
 }
 
@@ -416,16 +450,34 @@ pub(crate) mod tests {
     pub fn tree_text(address: &str, node_type: &str, prop: u64, text: &str) -> Vec<u8> {
         let mut value = Vec::new();
         put_bytes(&mut value, 5, text.as_bytes());
+        tree_value(address, node_type, prop, &value)
+    }
+
+    fn tree_value(address: &str, node_type: &str, prop: u64, value: &[u8]) -> Vec<u8> {
         let mut node = Vec::new();
         put_bytes(&mut node, 1, address.as_bytes());
         put_bytes(&mut node, 2, node_type.as_bytes());
         put_uint(&mut node, 3, prop);
-        put_bytes(&mut node, 4, &value);
+        put_bytes(&mut node, 4, value);
         let mut delta = Vec::new();
         put_bytes(&mut delta, 1, &node);
         let mut batch = Vec::new();
         put_bytes(&mut batch, 4, &delta);
         item(2, &batch)
+    }
+
+    /// A `TreeBatch` that sets the choices of the prompt at `address`.
+    pub fn choices(address: &str, choices: &[&str]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for choice in choices {
+            let mut value = Vec::new();
+            put_bytes(&mut value, 5, choice.as_bytes());
+            put_bytes(&mut list, 1, &value);
+        }
+        // Written out: `put_bytes` leaves out an empty list.
+        let mut value = vec![(9 << 3) | 2, u8::try_from(list.len()).unwrap()];
+        value.extend(list);
+        tree_value(address, PROMPT, CHOICES, &value)
     }
 
     pub fn hear(asks: &mut Asks, bytes: &[u8], now: Instant) {
@@ -516,6 +568,29 @@ pub(crate) mod tests {
         let thread = "h7://ann/box/thread/7";
         hear(&mut asks, &tree(1, thread, "Thread"), t0);
         assert_eq!(asks.prompt_open(thread, t0 + LATER).map(|_| ()), Err(GONE));
+    }
+
+    #[test]
+    fn a_prompt_takes_any_words_only_once_the_server_said_it_has_no_choices() {
+        let (mut asks, t0) = (Asks::default(), Instant::now());
+        let prompt = "h7://ann/box/svc/notes/prompt/p1";
+        let said = |asks: &Asks| {
+            asks.prompt_open(prompt, t0 + LATER)
+                .unwrap()
+                .choices
+                .clone()
+        };
+        hear(&mut asks, &tree(1, prompt, PROMPT), t0);
+        assert_eq!(said(&asks), None);
+        hear(&mut asks, &choices(prompt, &[]), t0);
+        assert_eq!(said(&asks), Some(vec![]));
+        hear(&mut asks, &choices(prompt, &["yes", "no"]), t0);
+        assert_eq!(said(&asks), Some(vec!["yes".into(), "no".into()]));
+        // What cannot be read is not "no choices".
+        hear(&mut asks, &tree_text(prompt, PROMPT, CHOICES, "x"), t0);
+        assert_eq!(said(&asks), None);
+        hear(&mut asks, &tree_value(prompt, PROMPT, CHOICES, &[]), t0);
+        assert_eq!(said(&asks), None);
     }
 
     #[test]
