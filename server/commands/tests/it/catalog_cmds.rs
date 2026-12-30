@@ -526,10 +526,11 @@ async fn the_thread_agent_wins_over_a_stale_selection() {
     f.thread.lock().unwrap().backend = "codex".into();
     let (_, _, done) = ran(&f, "/model gpt").await;
     assert_eq!(done, ["catalog.select"]);
-    let selects = f.selects.lock().unwrap();
-    assert_eq!(selects[0].provider.as_deref(), Some("codex"));
-    assert_eq!(selects[0].model.as_deref(), Some("gpt"));
-    drop(selects);
+    {
+        let selects = f.selects.lock().unwrap();
+        assert_eq!(selects[0].provider.as_deref(), Some("codex"));
+        assert_eq!(selects[0].model.as_deref(), Some("gpt"));
+    }
     // /backend claude moves it back. The Selection already says Claude, so
     // a pick would change nothing: the thread is swapped directly.
     let f = fake(true);
