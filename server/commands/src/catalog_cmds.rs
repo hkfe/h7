@@ -3,19 +3,24 @@
 //! in the calling window. With words they pick through `catalog.select`
 //! with the caller's grant, so the thread's Selection follows. A mode that
 //! lets the agent do more without asking (risk `elevated` or `bypass`) is
-//! confirmed first. `/backend <id>` moves the thread to another agent: a
-//! pick before the thread has started a session, a swap in place when the
-//! agent can take over, else a new thread in the same folder.
+//! confirmed first. `/backend <id>` and `/model` of another provider's
+//! model move the thread to another agent with a pick, which the catalog
+//! sends to `thread.set_route` (routes spec 12, T4 and T5). A started
+//! thread then sends its history with its next message, so the reply says
+//! how much. A move asked for while a turn runs waits for it to end.
+//! `/backend <id> --new`, or an agent that cannot take a thread over, opens
+//! a new thread in the same folder instead.
 
 use h7_services_api::errors::{CatalogError, CommandsError};
 use h7_services_api::pb::catalog::{
-    Choice, ModelEntry, Option as CatOption, ProviderSetEvent, Risk, SelectRequest, SelectedEvent,
+    Choice, ModelEntry, Option as CatOption, ProviderSetEvent, Risk, SelectReply, SelectRequest,
+    SelectedEvent,
 };
 use h7_services_api::pb::commands::{Action, RunReply};
 use h7_services_api::pb::intents::{
     Ask, AskForm, Caller as Window, Intent, IntentKind, Reply, Tone, View, ViewKind,
 };
-use h7_services_api::pb::thread::{SwapBackendReply, SwapBackendRequest};
+use h7_services_api::pb::thread::{Route, SetRouteReply, SetRouteRequest};
 use h7_services_api::pb::threads::{CreateReply, CreateRequest};
 use h7_services_api::rt::BoxFuture;
 use prost::Message;
@@ -122,7 +127,7 @@ fn backend_words(words: &[&str]) -> Result<CatalogLine, &'static str> {
 }
 
 /// A thread as the commands see it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadFacts {
     pub title: String,
     /// The folder it works in; empty when unknown.
@@ -131,6 +136,12 @@ pub struct ThreadFacts {
     pub backend: String,
     /// Whether it has started a session with its agent.
     pub started: bool,
+    /// The route it runs on, once known.
+    pub route: Option<Route>,
+    /// The route that waits for its turn to end, if any.
+    pub pending: Option<Route>,
+    /// H7's estimate of its history as a seed, in tokens, once known.
+    pub history_tokens: Option<u64>,
 }
 
 /// What the catalog and the state tree say, read when a command runs.
@@ -262,13 +273,75 @@ fn catalog_error(e: CatalogError) -> CommandsError {
     CommandsError::Other(e.into())
 }
 
-/// `catalog.select` with the caller's grant.
-async fn select<C: Caller + ?Sized>(caller: &C, req: SelectRequest) -> Result<(), CommandsError> {
-    caller
+/// What became of a move: it applied, it waits for the turn to end, or
+/// the person is asked first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Moved {
+    pending: bool,
+    asked: bool,
+}
+
+impl Moved {
+    /// The end of a reply: when the move happens, if not now. `None` when
+    /// it applied.
+    fn when(self) -> Option<&'static str> {
+        if self.asked {
+            Some("once you confirm")
+        } else if self.pending {
+            Some("after this turn")
+        } else {
+            None
+        }
+    }
+}
+
+/// `catalog.select` with the caller's grant. An empty or unreadable reply
+/// reads as applied.
+async fn select<C: Caller + ?Sized>(
+    caller: &C,
+    req: SelectRequest,
+) -> Result<Moved, CommandsError> {
+    let bytes = caller
         .call("catalog", "select", req.encode_to_vec())
         .await
         .map_err(CommandsError::Other)?;
-    Ok(())
+    let reply = SelectReply::decode(bytes.as_slice()).unwrap_or_default();
+    Ok(Moved {
+        pending: reply.pending.unwrap_or(false),
+        asked: reply.asked.unwrap_or(false),
+    })
+}
+
+/// What a move's next message sends, as the end of a reply: "Your next
+/// message also sends this thread's history, about 182k tokens." Empty
+/// before the thread has history or while its size is unknown.
+fn history_note(thread: Option<&ThreadFacts>) -> String {
+    match thread {
+        Some(t) if t.started => match t.history_tokens {
+            Some(n) if n > 0 => format!(
+                ". Your next message also sends this thread's history, about {} tokens.",
+                tokens(n)
+            ),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// A token count, rounded: 950, 182k, 1.2M.
+pub fn tokens(n: u64) -> String {
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 999_500 {
+        format!("{}k", (n + 500) / 1_000)
+    } else {
+        let tenths = (n + 50_000) / 100_000;
+        if tenths.is_multiple_of(10) {
+            format!("{}M", tenths / 10)
+        } else {
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    }
 }
 
 /// One pick of options for `thread`, on the provider it picks from.
@@ -337,8 +410,27 @@ pub async fn run<C: Caller + ?Sized>(
     }
 }
 
+/// The model `typed` names, by id or label: one of the thread's provider
+/// first, else of the other providers in display order.
+fn find_model<'s>(seen: &'s Seen, typed: &str) -> Option<(&'s ProviderSetEvent, &'s ModelEntry)> {
+    let named = |p: &'s ProviderSetEvent| {
+        p.models
+            .iter()
+            .find(|m| same(&m.id, typed) || same(&m.label, typed))
+            .map(|m| (p, m))
+    };
+    let own = seen.provider();
+    own.and_then(named).or_else(|| {
+        seen.providers
+            .iter()
+            .filter(|p| own.is_none_or(|o| o.id != p.id))
+            .find_map(named)
+    })
+}
+
 /// `/model <model> [effort]`: one `catalog.select` sets both. The effort
-/// is one of the named model's, else of the thread's model.
+/// is one of the named model's, else of the thread's model. A model of
+/// another provider moves the thread there (routes spec 12, T5).
 async fn model<C: Caller + ?Sized>(
     seen: &Seen,
     thread: &str,
@@ -346,15 +438,18 @@ async fn model<C: Caller + ?Sized>(
     effort: Option<&str>,
     caller: &C,
 ) -> Result<RunReply, CommandsError> {
-    let listed = seen.provider().and_then(|p| {
-        p.models
-            .iter()
-            .find(|m| same(&m.id, typed) || same(&m.label, typed))
-    });
-    let (id, label) = match listed {
+    let found = find_model(seen, typed);
+    let elsewhere = found
+        .map(|(p, _)| p)
+        .filter(|p| seen.provider_id() != Some(p.id.as_str()));
+    let listed = found.map(|(_, m)| m);
+    let (id, mut label) = match listed {
         Some(m) => (m.id.clone(), m.label.clone()),
         None => (typed.to_string(), typed.to_string()),
     };
+    if let Some(p) = elsewhere {
+        label.push_str(&format!(" ({})", p.label));
+    }
     let mut said = format!("Model: {label}");
     let mut options = Vec::new();
     if let Some(effort) = effort {
@@ -363,7 +458,26 @@ async fn model<C: Caller + ?Sized>(
         said.push_str(&format!(", effort {label}"));
         options.push((EFFORT, value));
     }
-    select(caller, pick(seen, thread, Some(id), &options)).await?;
+    let mut req = pick(seen, thread, Some(id.clone()), &options);
+    if let Some(p) = elsewhere {
+        req.provider = Some(p.id.clone());
+    }
+    let mut moved = select(caller, req).await?;
+    // A move to this model waits already: the Selection names it, so the
+    // pick changed nothing, but the move still waits for the turn.
+    let waits = seen.thread.as_ref().and_then(|t| t.pending.as_ref());
+    if let (Some(p), Some(r)) = (elsewhere, waits)
+        && moved.when().is_none()
+        && r.backend == p.id
+        && r.model.as_deref().is_none_or(|m| m == id)
+    {
+        moved.pending = true;
+    }
+    match moved.when() {
+        Some(when) => said.push_str(&format!(", {when}.")),
+        None if elsewhere.is_some() => said.push_str(&history_note(seen.thread.as_ref())),
+        None => {}
+    }
     Ok(builtin::show(said))
 }
 
@@ -456,7 +570,10 @@ fn confirm_in_picker(label: &str) -> RunReply {
     builtin::handled(text, Action::Show, vec![builtin::open(view), note])
 }
 
-/// `/backend <id> [--new]`. The agent is named by its id or label.
+/// `/backend <id> [--new]`. The agent is named by its id or label. A
+/// pick of the agent moves the thread there, with its history (routes
+/// spec 12, T4). `--new`, or an agent that cannot take a thread over,
+/// opens a new thread instead.
 async fn backend<C: Caller + ?Sized>(
     seen: &Seen,
     thread: &str,
@@ -485,58 +602,85 @@ async fn backend<C: Caller + ?Sized>(
             what: format!("the thread {thread}"),
         });
     };
+    let waits = from.pending.as_ref().map(|r| r.backend.as_str());
     if !new && from.backend == to.id {
+        if let (Some(_), Some(route)) = (waits, &from.route) {
+            // A move to another agent waits: asking for the route the
+            // thread runs drops it (routes spec 6.2 step 2).
+            set_route(thread, route.clone(), caller).await?;
+            return Ok(builtin::show(format!("Staying on {}", to.label)));
+        }
         return Ok(builtin::show(format!("Already on {}", to.label)));
     }
-    // Before its first session the thread only needs another pick.
-    if !new && !from.started {
-        let req = SelectRequest {
-            thread: thread.to_string(),
-            provider: Some(to.id.clone()),
-            model: None,
-            options: Default::default(),
-            account: None,
-            caller: None,
-        };
-        select(caller, req).await?;
-        return Ok(builtin::show(format!("Now on {}", to.label)));
+    if new || (from.started && to.takes_over != Some(true)) {
+        return new_thread(seen, thread, from, to, caller).await;
     }
-    // A swap in place is a pick of the agent: the catalog swaps the
-    // thread, and its Selection follows, so later picks are of the new
-    // agent's models and options.
-    if !new && to.takes_over == Some(true) {
-        let picked = seen.selection.as_ref().map(|s| s.provider.as_str());
-        if picked == Some(to.id.as_str()) {
-            // The Selection names the agent already, so a pick would change
-            // nothing: only the thread moves.
-            let req = SwapBackendRequest {
-                backend: to.id.clone(),
-                model: None,
-            };
-            let bytes = caller
-                .call_thread(thread, "swap_backend", req.encode_to_vec())
-                .await
-                .map_err(CommandsError::Other)?;
-            if !SwapBackendReply::decode(bytes.as_slice()).is_ok_and(|r| r.swapped) {
-                return Ok(builtin::show(format!("Already on {}", to.label)));
-            }
-        } else {
-            let req = SelectRequest {
-                thread: thread.to_string(),
-                provider: Some(to.id.clone()),
-                model: None,
-                options: Default::default(),
-                account: None,
-                caller: None,
-            };
-            select(caller, req).await?;
+    let picked = seen.selection.as_ref().filter(|s| s.provider == to.id);
+    let moved = if waits == Some(to.id.as_str()) {
+        // Asked for already: it waits for the turn to end.
+        Moved {
+            pending: true,
+            asked: false,
         }
-        return Ok(builtin::show(format!(
-            "Now on {}, with this conversation",
-            to.label
-        )));
+    } else if let Some(s) = picked {
+        // The Selection names the agent but the thread never moved (a
+        // thread from before routes), so a pick would change nothing: the
+        // thread is asked directly.
+        let route = Route {
+            backend: s.provider.clone(),
+            model: Some(s.model.clone()).filter(|m| !m.is_empty()),
+            account: s.account.clone(),
+        };
+        set_route(thread, route, caller).await?
+    } else {
+        select(caller, pick_provider(thread, &to.id)).await?
+    };
+    let said = match moved.when() {
+        Some(when) => format!("Moving to {}, {when}.", to.label),
+        None if !from.started => format!("Now on {}", to.label),
+        None => match history_note(Some(from)) {
+            note if note.is_empty() => format!("Now on {}, with this conversation", to.label),
+            note => format!("Now on {}{note}", to.label),
+        },
+    };
+    Ok(builtin::show(said))
+}
+
+/// A pick of provider `id` alone: its default model, the account it
+/// starts with.
+fn pick_provider(thread: &str, id: &str) -> SelectRequest {
+    SelectRequest {
+        thread: thread.to_string(),
+        provider: Some(id.to_string()),
+        model: None,
+        options: Default::default(),
+        account: None,
+        caller: None,
     }
-    new_thread(seen, thread, from, to, caller).await
+}
+
+/// `thread.set_route` to `route`, for a move the Selection cannot ask
+/// for because it names it already.
+async fn set_route<C: Caller + ?Sized>(
+    thread: &str,
+    route: Route,
+    caller: &C,
+) -> Result<Moved, CommandsError> {
+    let req = SetRouteRequest {
+        route: Some(route),
+        mode: None,
+        effort: None,
+        caller: None,
+    };
+    let bytes = caller
+        .call_thread(thread, "set_route", req.encode_to_vec())
+        .await
+        .map_err(CommandsError::Other)?;
+    let reply = SetRouteReply::decode(bytes.as_slice()).unwrap_or_default();
+    Ok(Moved {
+        pending: reply.pending,
+        asked: reply.asked,
+    })
 }
 
 /// A new, empty thread on `to` in the folder of `from`, opened in the
