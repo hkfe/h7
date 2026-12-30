@@ -12,6 +12,7 @@ pub mod bug;
 pub mod clients;
 pub mod defaults;
 pub mod error;
+pub mod explain;
 pub mod import05;
 pub mod node;
 pub mod offers;
@@ -54,7 +55,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             public,
         } => serve::serve(home, listen, public),
         Command::Help => {
-            println!("{}\n{}", args::USAGE, plugin_cmd::USAGE);
+            println!("{}\n{}\n{}", args::USAGE, explain::USAGE, plugin_cmd::USAGE);
             Ok(())
         }
         Command::Version => {
@@ -111,6 +112,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
         Command::Plugin(cmd) => plugin_cmd::run(cmd),
         Command::Bug(opts) => bug::run(opts),
+        Command::Explain(cmd) => explain::run(cmd),
     }
 }
 
