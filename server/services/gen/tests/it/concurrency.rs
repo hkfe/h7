@@ -21,7 +21,7 @@ fn sample_opts(out: PathBuf, luau: bool) -> Options {
         out,
         write_lock: false,
         check: false,
-        rust: RustOptions { luau },
+        rust: RustOptions { luau, codes: false },
         errors_page: None,
     }
 }
@@ -29,7 +29,7 @@ fn sample_opts(out: PathBuf, luau: bool) -> Options {
 fn services_rs(luau: bool) -> String {
     let schema = common::fixtures().join("sample");
     let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
-    generate::outputs(&ir, &RustOptions { luau })
+    generate::outputs(&ir, &RustOptions { luau, codes: false })
         .unwrap()
         .into_iter()
         .find(|f| f.path == "rust/services.rs")
@@ -120,7 +120,10 @@ fn writing_the_lock_and_outputs_leaves_no_temporary_files() {
         out: dir.path().join("out"),
         write_lock: true,
         check: false,
-        rust: RustOptions { luau: true },
+        rust: RustOptions {
+            luau: true,
+            codes: false,
+        },
         errors_page: None,
     };
     assert!(matches!(generate::run(&o), Ok(Outcome::Written(18))));
@@ -146,7 +149,10 @@ fn the_build_entry_writes_services_rs_whole_and_alone() {
         &schema,
         &schema.join("fields.lock"),
         out.path(),
-        &RustOptions { luau: true },
+        &RustOptions {
+            luau: true,
+            codes: false,
+        },
     )
     .unwrap();
     assert_eq!(names(out.path()), ["services.rs"]);
@@ -169,11 +175,17 @@ fn generating_on_many_threads_at_once_is_deterministic() {
                     let ir =
                         h7_services_gen::build::load_checked(schema, &schema.join("fields.lock"))
                             .unwrap();
-                    generate::outputs(&ir, &RustOptions { luau: i % 2 == 0 })
-                        .unwrap()
-                        .into_iter()
-                        .map(|f| (f.path, f.contents))
-                        .collect()
+                    generate::outputs(
+                        &ir,
+                        &RustOptions {
+                            luau: i % 2 == 0,
+                            codes: false,
+                        },
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .map(|f| (f.path, f.contents))
+                    .collect()
                 })
             })
             .collect();

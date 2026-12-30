@@ -73,3 +73,22 @@ fn a_string_literal_escapes_only_what_rust_needs() {
     assert_eq!(rust_errors::lit("one\ntwo\tthree"), "\"one\\ntwo\\tthree\"");
     assert_eq!(rust_errors::lit("bell\u{7}"), "\"bell\\u{7}\"");
 }
+
+/// The generator's own codes are text (it never depends on `h7-errors`),
+/// so each must be a code `errors/gen.toml` declares, and the schema's
+/// `h7/gen_*` codes must all be raised.
+#[test]
+fn gen_codes_match_the_schema() {
+    use h7_services_gen::error::codes;
+    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let ir = build::load_valid(&schema).unwrap_or_else(|e| panic!("{e}"));
+    let mut declared: Vec<&str> = ir
+        .codes()
+        .map(|e| e.code.as_str())
+        .filter(|c| c.starts_with("h7/gen_"))
+        .collect();
+    declared.sort_unstable();
+    let mut ours = codes::ALL.to_vec();
+    ours.sort_unstable();
+    assert_eq!(ours, declared);
+}

@@ -766,8 +766,11 @@ NO_COLOR turns the colours off.
                 if ($r.Code -ne 0) {
                     Complete-H7Step fail $home7
                     foreach ($l in $r.Lines) { Write-H7Note $l err }
-                    $why = @($r.Lines | Where-Object { $_ -like 'error:*' }) -join ' '
+                    # The updater ends its error line with the code (: h7/update_failed).
+                    # The sentence here reads better without it; the code is shown above.
+                    $why = @($r.Lines | Where-Object { $_ -like 'error:*' } | ForEach-Object { $_ -replace ':\s*h7/\w+$', '' }) -join ' '
                     if (-not $why) { $why = 'the updater failed (its output is above)' }
+                    if ($why -notmatch '\.$') { $why += '.' }
                     throw (($why -replace '^error:\s*', '') + ' Nothing else was changed.')
                 }
                 $plugins = @($r.Lines | Where-Object { $_ -like 'default plugins: installed*' }).Count

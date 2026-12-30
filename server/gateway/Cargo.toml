@@ -11,6 +11,7 @@ publish = false
 bytes.workspace = true
 getrandom.workspace = true
 governor.workspace = true
+h7-errors.workspace = true
 h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
@@ -33,7 +34,6 @@ testing = []
 h7-services-gen = { path = "../services/gen" }
 
 [dev-dependencies]
-h7-errors.workspace = true
 # Reads the schema IR to check the generated node types against it.
 h7-services-gen = { path = "../services/gen" }
 h7-gateway = { path = ".", features = ["testing"] }

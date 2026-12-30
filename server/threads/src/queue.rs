@@ -25,7 +25,7 @@ use crate::kinds::thread as tk;
 use crate::msg::{Say, ThreadReply};
 
 /// The code of a send refused because the queue is full (`thread.toml`).
-pub const QUEUE_FULL: &str = "h7/thread_queue_full";
+pub const QUEUE_FULL: &str = h7_errors::codes::THREAD_QUEUE_FULL.as_str();
 
 /// The most messages a thread's queue holds.
 pub const MAX_QUEUED: usize = 50;

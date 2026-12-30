@@ -22,12 +22,14 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from h7up import cli, core, source
+from h7up import cli, codes, core, source
 from h7up.core import EXE, WINDOWS
 from h7up.source import workspace_version
 
 REPO = Path(__file__).resolve().parents[3]
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if WINDOWS else 0
+#: The status of a failed update (h7/update_failed and h7/update_io, class setup).
+FAILED = codes.exit_status(core.Codes.FAILED)
 
 FAKE_BUILD = textwrap.dedent(
     """\
@@ -418,7 +420,7 @@ class InstallTest(Case):
     def test_a_failed_build_leaves_nothing_behind(self):
         w = self.w
         w.env["FAKE_BUILD_FAIL"] = "1"
-        self.assertEqual(w.install("--no-path"), 1)
+        self.assertEqual(w.install("--no-path"), FAILED)
         self.assertRegex(w.text(), r"the build failed \(exit code [13]\)")
         self.assertIn("  cargo: error", w.out)
         self.assertEqual(w.versions(), [])
@@ -434,7 +436,7 @@ class InstallTest(Case):
         w.server.write_text("listening")
         w.log.write_text("")
         w.env["FAKE_BUILD_MARKER"] = "deaf"
-        self.assertEqual(w.install("--no-path"), 1, w.text())
+        self.assertEqual(w.install("--no-path"), FAILED, w.text())
         self.assertIn(f"{name} failed its self-test", w.text())
         # The broken build never took the place of the one in use.
         self.assertEqual((folder / f"h7{EXE}").read_text(), "one")
@@ -455,7 +457,7 @@ class InstallTest(Case):
         (folder / f"h7-server{EXE}").unlink()
         # The server runs from that folder, and will not stop.
         w.server.write_text("stuck")
-        self.assertEqual(w.install("--no-path"), 1, w.text())
+        self.assertEqual(w.install("--no-path"), FAILED, w.text())
         self.assertIn("did not stop within 30 seconds", w.text())
         # The folder is as it was: nothing was put in place.
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(["build.json", f"h7{EXE}", "h7pkg", "h7up"]))
@@ -466,7 +468,7 @@ class InstallTest(Case):
         w = self.w
         theirs = {"mode": "release", "channel": "stable", "current": "0.3.0", "previous": []}
         with another_install_meanwhile(theirs):
-            self.assertEqual(w.install("--no-path"), 1, w.text())
+            self.assertEqual(w.install("--no-path"), FAILED, w.text())
         self.assertIn("another install put H7", w.text())
         self.assertIn("mode 'release'", w.text())
         self.assertEqual(w.state(), theirs)
@@ -493,7 +495,7 @@ class InstallTest(Case):
 
     def test_not_a_clone(self):
         w = self.w
-        self.assertEqual(w.run("install", "--clone", str(w.root)), 1)
+        self.assertEqual(w.run("install", "--clone", str(w.root)), FAILED)
         self.assertIn("not a git clone", w.text())
 
 
@@ -513,7 +515,7 @@ class UpdateTest(Case):
     def test_not_installed(self):
         w = self.w
         shutil.rmtree(w.home)
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("python install.py", w.text())
 
     def test_check_only_reports(self):
@@ -566,7 +568,7 @@ class UpdateTest(Case):
                 w.server.write_text("listening")
                 w.log.write_text("")
                 w.push(marker)
-                self.assertEqual(w.run("update"), 1, w.text())
+                self.assertEqual(w.run("update"), FAILED, w.text())
                 self.assertIn("failed its self-test", w.text())
                 self.assertIn(why, w.text())
                 self.assertIn(f"H7 stays on {self.first}", w.text())
@@ -598,7 +600,7 @@ class UpdateTest(Case):
         w = self.w
         w.push("hang")
         with unittest.mock.patch.object(core, "SELF_TEST_TIMEOUT", 1.0):
-            self.assertEqual(w.run("update"), 1, w.text())
+            self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertIn("did not listen within 1 seconds", w.text())
         self.assertEqual(w.in_use(), self.first)
         # What the killed server left in its temporary folder is deleted.
@@ -610,7 +612,7 @@ class UpdateTest(Case):
         w.push("noflag")
         before = sorted(p.name for p in w.home.iterdir())
         with unittest.mock.patch.object(core, "SELF_TEST_TIMEOUT", 1.0):
-            self.assertEqual(w.run("update"), 1, w.text())
+            self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertIn("did not answer within 1 seconds", w.text())
         self.assertEqual(w.in_use(), self.first)
         # It started in a temporary home, which is deleted, not in the H7 home.
@@ -623,7 +625,7 @@ class UpdateTest(Case):
         w = self.w
         w.push("olddies")
         w.system.listen_delay = 1.0
-        self.assertEqual(w.run("update"), 1, w.text())
+        self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertIn("h7-server: crashed", w.text())
         self.assertEqual(w.in_use(), self.first)
 
@@ -642,7 +644,7 @@ class UpdateTest(Case):
                 return real.poll(self)
 
         with unittest.mock.patch.object(core.subprocess, "Popen", Late):
-            self.assertEqual(w.run("update"), 1, w.text())
+            self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertIn("h7-server: crashed", w.text())
         self.assertEqual(w.in_use(), self.first)
 
@@ -664,7 +666,7 @@ class UpdateTest(Case):
             real(path, ignore_errors=ignore_errors)
 
         with unittest.mock.patch.object(core.shutil, "rmtree", partly):
-            self.assertEqual(w.run("update"), 1, w.text())
+            self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertFalse(w.h7home.folder(name).exists())
         self.assertFalse(w.h7home.complete(name))
         # The next update deletes what is left.
@@ -718,7 +720,7 @@ class UpdateTest(Case):
             raise OSError(1, "Operation not permitted")
 
         with unittest.mock.patch.object(core.os, "link", fat):
-            self.assertEqual(w.run("update"), 1, w.text())
+            self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertIn("takes no hard links", w.text())
         self.assertNotIn("failed its self-test", w.text())
         self.assertEqual(w.in_use(), self.first)
@@ -741,7 +743,7 @@ class UpdateTest(Case):
 
         with unittest.mock.patch.object(core.tempfile, "mkdtemp", no_tmp):
             with unittest.mock.patch.object(core, "SOCKET_PATH_MAX", room):
-                self.assertEqual(w.run("update"), 1, w.text())
+                self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertIn("too long a path for the self-test's socket", w.text())
         self.assertNotIn("failed its self-test", w.text())
         self.assertEqual(w.in_use(), self.first)
@@ -757,7 +759,7 @@ class UpdateTest(Case):
             raise OSError(28, "No space left on device")
 
         with unittest.mock.patch.object(core.tempfile, "mkdtemp", nowhere):
-            self.assertEqual(w.run("update"), 1, w.text())
+            self.assertEqual(w.run("update"), FAILED, w.text())
         self.assertIn(f"cannot make a folder to self-test {name}", w.text())
         self.assertNotIn("failed its self-test", w.text())
         self.assertEqual(w.in_use(), self.first)
@@ -784,7 +786,7 @@ class UpdateTest(Case):
         w.push("two")
         (w.clone / "marker.txt").write_text("mine\n")
         before = w.head()
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("uncommitted changes (marker.txt)", w.text())
         self.assertIn("never resets or stashes", w.text())
         self.assertEqual((w.clone / "marker.txt").read_text(), "mine\n")
@@ -805,7 +807,7 @@ class UpdateTest(Case):
         (w.clone / "marker.txt").write_text("local\n")
         git("commit", "-q", "-am", "local", cwd=w.clone, env=w.env)
         before = w.head()
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("1 commit(s) on main that origin/main does not have", w.text())
         self.assertEqual(w.head(), before)
 
@@ -815,7 +817,7 @@ class UpdateTest(Case):
         (w.clone / "marker.txt").write_text("local\n")
         git("commit", "-q", "-am", "local", cwd=w.clone, env=w.env)
         before = w.head()
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("only fast-forwards", w.text())
         self.assertEqual(w.head(), before)
 
@@ -826,7 +828,7 @@ class UpdateTest(Case):
         git("commit", "-q", "-a", "--amend", "-m", "one, again", cwd=w.work, env=w.env)
         git("push", "-q", "--force", cwd=w.work, env=w.env)
         before = w.head()
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("origin/main was rewritten (force-pushed)", w.text())
         self.assertIn("none of them yours", w.text())
         self.assertIn("reset --keep origin/main", w.text())
@@ -836,14 +838,14 @@ class UpdateTest(Case):
     def test_no_upstream(self):
         w = self.w
         git("branch", "-q", "--unset-upstream", cwd=w.clone, env=w.env)
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("tracks no remote branch", w.text())
 
     def test_follows_the_branch_it_was_installed_from(self):
         w = self.w
         git("checkout", "-q", "-b", "experiment", "--track", "origin/main", cwd=w.clone, env=w.env)
         w.push("two")
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("is on experiment, and H7 was installed from main", w.text())
         self.assertEqual(w.in_use(), self.first)
         self.assertEqual(w.log_lines(), [])
@@ -857,7 +859,7 @@ class UpdateTest(Case):
         extra = w.clone / "plugins" / "mine"
         extra.mkdir(parents=True)
         (extra / "plugin.toml").write_text("default = true\n")
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("uncommitted changes (plugins/mine/plugin.toml)", w.text())
         self.assertEqual(w.in_use(), self.first)
 
@@ -868,7 +870,7 @@ class UpdateTest(Case):
         git("checkout", "-q", "-b", "feature", "--track", "origin/feature", cwd=w.clone, env=w.env)
         self.assertEqual(w.install("--no-path"), 0, w.text())
         git("push", "-q", "origin", "--delete", "feature", cwd=w.work, env=w.env)
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("follows feature on origin, and origin no longer has it", w.text())
         self.assertIn("switch main", w.text())
         self.assertNotIn("up to date", w.text())
@@ -1004,7 +1006,7 @@ class UpdateTest(Case):
         w = self.w
         w.server.write_text("stuck")
         w.push("two")
-        self.assertEqual(w.run("update"), 1)
+        self.assertEqual(w.run("update"), FAILED)
         self.assertIn("did not stop within 30 seconds", w.text())
         self.assertEqual(w.in_use(), self.first)
         self.assertEqual(w.state()["current"], self.first)
@@ -1039,7 +1041,7 @@ class UpdateTest(Case):
         # The first build is broken now: it is kept, and nothing switches.
         (w.home / "versions" / self.first / f"h7-server{EXE}").write_text("deaf")
         w.server.write_text("listening")
-        self.assertEqual(w.run("update", "--rollback"), 1, w.text())
+        self.assertEqual(w.run("update", "--rollback"), FAILED, w.text())
         self.assertIn(f"{self.first} failed its self-test", w.text())
         self.assertIn(f"H7 stays on {second}", w.text())
         self.assertEqual(w.in_use(), second)
@@ -1049,7 +1051,7 @@ class UpdateTest(Case):
 
     def test_rollback_without_a_previous_version(self):
         w = self.w
-        self.assertEqual(w.run("update", "--rollback"), 1)
+        self.assertEqual(w.run("update", "--rollback"), FAILED)
         self.assertIn("no previous version", w.text())
 
     def test_update_after_rollback_reuses_the_build(self):

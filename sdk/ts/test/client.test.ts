@@ -309,7 +309,9 @@ test("when the dialer gives up the client closes: gone fires once, no more renew
 test("the fake gateway's refusals are the real gateway's codes, messages and next steps", () => {
   const src = readFileSync(join(import.meta.dir, "../../../server/gateway/src/error.rs"), "utf8")
   for (const r of Object.values(GATEWAY_REFUSALS)) {
-    expect({ code: r.code, inRust: src.includes(`"${r.code}"`) }).toEqual({ code: r.code, inRust: true })
+    // The Rust names each code by its h7_errors::codes constant.
+    const constant = `codes::${r.code.replace(/^h7\//, "").toUpperCase()}`
+    expect({ code: r.code, inRust: src.includes(constant) }).toEqual({ code: r.code, inRust: true })
     expect({ code: r.code, next: src.includes(`"${r.next}"`) }).toEqual({ code: r.code, next: true })
     // Rust's Display text, with {0} where the argument goes.
     const display = r.message("{0}")

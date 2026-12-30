@@ -257,9 +257,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     clearNotice: (address) => clearNotice(t, address),
     approve: async (req) => {
-      // There is no "don't ask again" scope: `mode` switches the session's
-      // permission mode, so the App's scope is not sent, and "always" is a
-      // plain allow.
+      // No scope: a rule is kept by answering the ask's prompt (./rules.ts).
       await thread(req.thread).approve({
         requestId: req.requestId,
         decision: req.decision === "always" ? "allow" : req.decision,

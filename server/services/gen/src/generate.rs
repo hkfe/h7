@@ -230,12 +230,8 @@ fn default_permissions(_f: &std::fs::File) -> std::io::Result<()> {
 /// `help: <next step>` when there is one. Multi-line messages (the stale
 /// file list, the schema problems) keep their line breaks.
 pub fn render_error(e: &GenError) -> String {
-    use miette::Diagnostic;
-    let mut s = match e.code() {
-        Some(code) => format!("error[{code}]: {e}"),
-        None => format!("error: {e}"),
-    };
-    if let Some(help) = e.help() {
+    let mut s = format!("error[{}]: {e}", e.code());
+    if let Some(help) = miette::Diagnostic::help(e) {
         s = format!("{s}\nhelp: {help}");
     }
     s
@@ -313,7 +309,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Arg
         out,
         write_lock,
         check,
-        rust: RustOptions { luau },
+        rust: RustOptions { luau, codes: false },
         errors_page,
     })
 }

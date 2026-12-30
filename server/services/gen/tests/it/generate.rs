@@ -16,7 +16,10 @@ fn sample_opts(out: PathBuf, check: bool) -> Options {
         out,
         write_lock: false,
         check,
-        rust: RustOptions { luau: true },
+        rust: RustOptions {
+            luau: true,
+            codes: false,
+        },
         errors_page: None,
     }
 }
@@ -24,11 +27,17 @@ fn sample_opts(out: PathBuf, check: bool) -> Options {
 fn sample_outputs() -> Vec<(String, String)> {
     let schema = common::fixtures().join("sample");
     let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
-    generate::outputs(&ir, &RustOptions { luau: true })
-        .unwrap()
-        .into_iter()
-        .map(|f| (f.path, f.contents))
-        .collect()
+    generate::outputs(
+        &ir,
+        &RustOptions {
+            luau: true,
+            codes: false,
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|f| (f.path, f.contents))
+    .collect()
 }
 
 #[test]
@@ -127,7 +136,10 @@ fn an_out_of_date_lock_fails_unless_written() {
         out: dir.path().join("out"),
         write_lock: false,
         check: false,
-        rust: RustOptions { luau: false },
+        rust: RustOptions {
+            luau: false,
+            codes: false,
+        },
         errors_page: None,
     };
     assert!(matches!(generate::run(&o), Err(GenError::Lock(_))));
@@ -154,7 +166,10 @@ fn invalid_schemas_list_every_problem() {
         out: dir.path().join("out"),
         write_lock: true,
         check: false,
-        rust: RustOptions { luau: false },
+        rust: RustOptions {
+            luau: false,
+            codes: false,
+        },
         errors_page: None,
     };
     let Err(GenError::Schema(d)) = generate::run(&o) else {
@@ -255,7 +270,7 @@ fn errors_render_as_a_diagnostic_with_line_breaks() {
     let err = generate::run(&sample_opts(dir.path().to_path_buf(), true)).unwrap_err();
     let text = generate::render_error(&err);
     assert!(
-        text.starts_with("error[h7::gen::stale]: generated files are stale:\n"),
+        text.starts_with("error[h7/gen_stale]: generated files are stale:\n"),
         "{text}"
     );
     assert!(text.contains("\n  docs/sample.md is missing\n"), "{text}");

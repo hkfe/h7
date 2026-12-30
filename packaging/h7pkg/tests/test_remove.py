@@ -7,7 +7,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from h7pkg import cli, core
+from h7pkg import cli, codes, core
+
+#: The status of a failed h7 plugin command.
+FAILED = codes.exit_status(core.Codes.FAILED)
 
 
 class DirectoryNameTest(unittest.TestCase):
@@ -175,7 +178,7 @@ class RemoveDataTest(unittest.TestCase):
         for attempt in ("rename", "recovery"):
             with self.subTest(attempt=attempt), mock.patch.object(os, "fsync", fail_sync):
                 code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
-                self.assertEqual(code, 1)
+                self.assertEqual(code, FAILED)
                 self.assertIn("sync failed", lines[0])
                 self.assertFalse(self.data.exists())
                 self.assertEqual((self.retired / ".purge").read_bytes(), b"pending")
@@ -188,7 +191,7 @@ class RemoveDataTest(unittest.TestCase):
         self.remove()
         with mock.patch.object(core.shutil, "rmtree", side_effect=OSError("interrupted")):
             code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, FAILED)
         self.assertIn("interrupted", lines[0])
         self.assertFalse(self.data.exists())
         self.assertTrue(self.retired.is_dir())
@@ -235,7 +238,7 @@ class RemoveDataTest(unittest.TestCase):
         with (self.home / "server.lock").open("a+b") as held:
             self.assertTrue(core._try_lock(held))
             code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, FAILED)
         self.assertIn("sparkle.luau", lines[0])
         self.assertFalse(self.data.exists())
         self.assertTrue(loose.is_file())
@@ -259,14 +262,14 @@ class RemoveDataTest(unittest.TestCase):
         self.assertEqual(self.remove("--purge"), ["removed sparkle"])
         self.assertFalse(self.data.exists())
         code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, FAILED)
         self.assertIn("not installed", lines[0])
 
     def test_purge_does_not_bypass_edit_checks(self):
         self.data.mkdir(parents=True)
         (self.home / "scripts" / "sparkle" / "init.luau").write_bytes(b"-- edited")
         code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, FAILED)
         self.assertIn("--force", lines[0])
         self.assertTrue(self.data.is_dir())
 

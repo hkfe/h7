@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import type { Transport } from "./transport.js";
-import { ERRORS } from "./errors.js";
+import { CODES, Codes } from "./errors.js";
 import { NODES, SampleClient } from "./sample.js";
 import * as pb from "./pb/h7/svc/sample_pb.js";
 
@@ -63,6 +63,7 @@ test("calls, streams, events and remotes go through the transport", async () => 
 });
 
 test("errors and nodes are typed tables", () => {
-  assert.equal(ERRORS["h7/sample_missing"].next, "list items with Sample:Watch");
+  assert.equal(CODES["h7/sample_missing"].next, "list items with Sample:Watch");
+  assert.equal(CODES[Codes.SAMPLE_MISSING].class, "state");
   assert.deepEqual(NODES.Board.children, ["Card"]);
 });
