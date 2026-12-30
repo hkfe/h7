@@ -2143,6 +2143,7 @@ name = "h7-svc-history"
 version = "0.6.0-dev"
 dependencies = [
  "h7-identity",
+ "h7-kernel",
  "h7-services-api",
  "h7-services-host",
  "h7-warden",

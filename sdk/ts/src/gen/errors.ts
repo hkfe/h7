@@ -43,6 +43,7 @@ export const ERRORS = {
   "h7/git_missing": { message: "git was not found: {hint}", next: "install git and make sure it is on PATH" },
   "h7/git_not_repo": { message: "{folder} is not in a git repository", next: "pick a folder inside a repository" },
   "h7/history_failed": { message: "reading stored chats failed: {why}", next: "check the CLI's data folder can be read" },
+  "h7/history_no_folder": { message: "the folder of chat {id} is gone: {cwd}", next: "put the folder back, or read the chat with history.read" },
   "h7/history_not_found": { message: "no stored chat {id}", next: "list chats with history.list" },
   "h7/history_unknown_backend": { message: "no stored history for backend {backend}", next: "list backends with backends.list" },
   "h7/intent_caller_gone": { message: "the window that ran this has closed", next: "run it again from an open window" },
