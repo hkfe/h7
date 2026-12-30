@@ -230,7 +230,7 @@ test("a plugin action the plugin did not run fails with its code; a built-in act
   expect(err).toBeInstanceOf(H7Error)
   expect([(err as H7Error).code, (err as H7Error).message]).toEqual(["h7/plugin_command_unhandled", "git did not answer stage"])
   const builtin = await handler.pressAction({ id: "actions.threads", source: "builtin" }).catch((e: unknown) => e)
-  expect((builtin as H7Error).code).toBe("h7/sdk_bad_address")
+  expect([(builtin as H7Error).code, (builtin as H7Error).message]).toEqual(["h7/sdk_not_plugin_action", "not a plugin's action: actions.threads"])
   gw.handle("git", "key", () => toBinary(KeyReplySchema, create(KeyReplySchema, { ran: true })))
   expect((await handler.pressAction({ id: "git.stage", source: "plugin:git" })).outcome).toBe(Outcome.HANDLED)
 })

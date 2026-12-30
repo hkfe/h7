@@ -1,8 +1,8 @@
 // A small, honest gateway for tests: attach, tree (with resume by marks),
-// summary, log, first-wins prompts, presence, other services' calls, and
-// server-to-client remotes, intents for each attached window, over TestPeer, for one client or several at
-// once (each connection its own streams, as on the real gateway). Not
-// exported from "@h7/client".
+// summary, log, first-wins prompts, presence, other services' calls,
+// server-to-client remotes and intents for each attached window, over
+// TestPeer, for one client or several at once (each connection its own
+// streams, as on the real gateway). Not exported from "@h7/client".
 //
 // Its refusals use the real gateway's codes, messages and next steps
 // (server/gateway/src/error.rs), listed in GATEWAY_REFUSALS; a test checks

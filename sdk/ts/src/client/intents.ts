@@ -233,7 +233,7 @@ export class IntentHandler {
   async pressAction(action: { readonly id: string; readonly source: string }, thread?: string): Promise<CommandReply> {
     const plugin = action.source.startsWith("plugin:") ? action.source.slice("plugin:".length) : ""
     if (plugin === "" || !action.id.startsWith(`${plugin}.`)) {
-      throw H7Error.sdk("h7/sdk_bad_address", `${action.id} is not a plugin action`)
+      throw H7Error.sdk("h7/sdk_not_plugin_action", action.id)
     }
     const name = action.id.slice(plugin.length + 1)
     const req = create(KeyRequestSchema, { action: name, ...(thread ? { thread } : {}) })
