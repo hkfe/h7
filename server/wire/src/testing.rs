@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_errors::codes;
 use h7_identity::{KeyKind, Keypair};
 use h7_kernel::{Address, Envelope, Kind, MsgId, PROTOWIRE_VERSION};
 use tokio::sync::Notify;
@@ -293,6 +292,7 @@ pub mod contract {
     use std::future::Future;
 
     use bytes::Bytes;
+    use h7_errors::codes;
     use h7_kernel::{Address, Envelope, Kind};
 
     use crate::transport::{Conn, EnvelopeRx, EnvelopeTx, Listener, Transport, split_endpoint};
