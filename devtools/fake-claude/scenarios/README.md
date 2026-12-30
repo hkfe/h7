@@ -5,7 +5,7 @@ the real `claude`. Each folder is one scenario. Its files are copied into
 the playground's chat folder, where `fake-claude` reads them:
 
 - `fake-claude.jsonl`: the lines it replays (copied from
-  `server/h7-claude/tests/fixtures`, which records the real CLI);
+  `server/backends/claude/tests/fixtures`, which records the real CLI);
 - `fake-claude.chaos.json` (optional): how it replays them (see
   `src/main.rs`), such as a delay between lines;
 - `about.txt`: one line, shown by `h7 plugin play --list`.

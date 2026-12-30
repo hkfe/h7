@@ -1,4 +1,4 @@
-// Driven by server/server-06/tests/catalog_e2e.rs: the real 0.6 server
+// Driven by server/h7-server/tests/catalog_e2e.rs: the real 0.6 server
 // (serve's Server, with fake backends offering their providers) and this
 // client over the local pipe. Prints PASS, or FAIL <why>.
 //

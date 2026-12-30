@@ -20,13 +20,11 @@ pub type Pipe = tokio::net::windows::named_pipe::NamedPipeClient;
 
 const RETRY: Duration = Duration::from_millis(100);
 
-/// The 0.6 server's name while `h7-server` is the 0.5 one. The cutover
-/// renames it to `h7-server`; this app then finds 0.6 by that name (and by
-/// `H7_SERVER`), and no longer falls back to the 0.5 link.
-pub const SERVER_NAMES: [&str; 1] = ["h7-server-06"];
+/// The server's name: since the cutover, the 0.6 server's.
+pub const SERVER_NAMES: [&str; 1] = ["h7-server"];
 
-/// Names the 0.6 server while `H7_SERVER` names the 0.5 one.
-pub const SERVER_VAR: &str = "H7_SERVER_06";
+/// Names the server to start, wherever it is.
+pub const SERVER_VAR: &str = "H7_SERVER";
 
 /// The server to start: [`SERVER_VAR`], else the installed H7's, else one
 /// beside this executable (`start::server_path`'s order), by
@@ -148,17 +146,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_0_6_server_is_found() {
+    fn the_server_is_found_beside_the_app_by_its_name() {
         let temp = tempfile::tempdir().unwrap();
         let beside = temp.path().join("app");
         std::fs::create_dir_all(&beside).unwrap();
         let exe = |name: &str| beside.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        // The 0.5 server, which the 0.5 link starts.
-        std::fs::write(exe("h7-server"), "").unwrap();
-        let found = start::find_server_named(None, temp.path(), Some(&beside), &SERVER_NAMES);
-        assert!(found.is_err());
+        // The name it had before the cutover is no longer looked for.
         std::fs::write(exe("h7-server-06"), "").unwrap();
         let found = start::find_server_named(None, temp.path(), Some(&beside), &SERVER_NAMES);
-        assert_eq!(found.unwrap(), exe("h7-server-06"));
+        assert!(found.is_err());
+        std::fs::write(exe("h7-server"), "").unwrap();
+        let found = start::find_server_named(None, temp.path(), Some(&beside), &SERVER_NAMES);
+        assert_eq!(found.unwrap(), exe("h7-server"));
     }
 }

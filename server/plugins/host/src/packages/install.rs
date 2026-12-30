@@ -22,7 +22,7 @@ use std::time::Duration;
 use h7_errors::{Code, Coded};
 use semver::{Version, VersionReq};
 
-use super::index::Index;
+use super::index::{self, Index};
 use super::keys::Keys;
 use super::resolve::{Installed, Pick, Want, plan};
 use super::{Source, lockfile, plugins_lock, tarball, verify};
@@ -403,6 +403,20 @@ fn own_folder(home: &Path, lock: &lockfile::Lock, name: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// The verified index: `marketplace.json`, or `index.json` (the name
+/// before 0.6.1) when the registry has no `marketplace.json`.
+// h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer codes it
+fn read_index(source: &dyn Source, keys: &Keys) -> Result<Index, String> {
+    let (bytes, name) = match source.get(index::FILE) {
+        Ok(bytes) => (bytes, index::FILE),
+        Err(first) => match source.get(index::OLD_FILE) {
+            Ok(bytes) => (bytes, index::OLD_FILE),
+            Err(_) => return Err(first),
+        },
+    };
+    Index::verified(&bytes, &source.get(&format!("{name}.sig"))?, keys)
+}
+
 /// The read-only half, under the plugins lock: the verified index, the
 /// plan, and every build fetched, verified, unpacked and checked.
 fn prepare(
@@ -414,9 +428,7 @@ fn prepare(
     wants: &[Want],
     mark_explicit: bool,
 ) -> Result<Prepared, InstallError> {
-    let index = (source.get("index.json"))
-        .and_then(|bytes| Index::verified(&bytes, &source.get("index.json.sig")?, keys))
-        .map_err(|e| failed(label, e))?;
+    let index = read_index(source, keys).map_err(|e| failed(label, e))?;
     let mut lock = lockfile::read(home).map_err(|e| failed(label, e))?;
     // Checked again under the plugins lock: a remove may have run since
     // `update` looked.

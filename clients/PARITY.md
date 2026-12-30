@@ -13,7 +13,7 @@ everything a client can draw or send, and every client marks each item.
 
 ## The ledger
 
-`tools/client_parity.py` reads every `server/services/schema/*.toml` and
+`devtools/qa/parity/client_parity.py` reads every `server/services/schema/*.toml` and
 lists these ids, sorted:
 
 | Id | From | Notes |
@@ -55,9 +55,9 @@ not keep comments inside `[items]`.
 ## Commands
 
 ```
-python tools/client_parity.py ledger [--format toml|json]   # print the ledger
-python tools/client_parity.py check                          # check every client
-python tools/client_parity.py fix [--client NAME]            # sync the files with the ledger
+python devtools/qa/parity/client_parity.py ledger [--format toml|json]   # print the ledger
+python devtools/qa/parity/client_parity.py check                          # check every client
+python devtools/qa/parity/client_parity.py fix [--client NAME]            # sync the files with the ledger
 ```
 
 `check` prints a tally per client (supported / no / gap) whenever the schema
@@ -75,7 +75,7 @@ remote, action or Option kind value changes the ledger, so every client's `parit
 In the same PR, run:
 
 ```
-python tools/client_parity.py fix
+python devtools/qa/parity/client_parity.py fix
 ```
 
 and commit the rewritten files. New items show up as
@@ -85,7 +85,7 @@ when they triage them.
 
 ## No hard-coded choice lists
 
-`python tools/choice_lint.py check` scans the `.ts`, `.tsx`, `.mts`, `.cts`,
+`python devtools/qa/parity/choice_lint.py check` scans the `.ts`, `.tsx`, `.mts`, `.cts`,
 `.js`, `.jsx`, `.mjs` and `.cjs` files in `clients/*/src` and `sdk/ts/src`
 (not `sdk/ts/src/gen/`, tests, `__tests__` or `node_modules`). Code outside
 `src` (mocks, scripts, snapshot scenes) is not scanned, so keep client code

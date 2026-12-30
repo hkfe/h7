@@ -10,7 +10,7 @@ use crate::manifest::problem::{Level, Problem};
 use crate::manifest::{Manifest, Permissions, RESERVED};
 
 /// Whether `c` separates the names on a `--!` header line: a comma or
-/// ASCII whitespace, as `scripts/registry.py` splits them. Any other
+/// ASCII whitespace, as `devtools/scripts/registry.py` splits them. Any other
 /// character, Unicode spaces too, is part of a name.
 pub fn header_separator(c: char) -> bool {
     matches!(c, ',' | ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')

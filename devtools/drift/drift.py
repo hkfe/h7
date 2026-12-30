@@ -24,14 +24,16 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 READS = HERE / "reads.toml"
 SCENARIOS = HERE / "scenarios.toml"
-FIXTURES = ROOT / "server/h7-claude/tests/fixtures"
-STEER_RS = ROOT / "server/h7-claude/src/steer.rs"
-STEER_SINCE = re.compile(r'pub const STEER_SINCE: Option<&str> = Some\("([^"]+)"\);')
+FIXTURES = ROOT / "server/backends/claude/tests/fixtures"
+# The Claude backend's manifest: its `steer` capability says whether H7
+# steers a running turn (off until a recorded fixture proves it).
+MANIFEST = ROOT / "server/backends/claude/backend.toml"
+STEER = re.compile(r"^steer = (true|false)\s*$", re.M)
 OUT = HERE / "out"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VERSION_TIMEOUT = 15
 CAPTURE_TIMEOUT = 180
-# The word a steered line asks for (server/h7-claude/src/steer.rs).
+# The word a steered line asks for (the steer_mid_turn scenario).
 STEER_MARKER = "pineapple"
 # After a steered line the approval waits until the CLI has been quiet
 # this long, as a user would take a moment to answer.
@@ -516,7 +518,7 @@ def is_field_name(key, names):
 
 
 def control_response(line, tools, scratch, problems):
-    # Match h7-claude/src/wire.rs, including its response to unsupported requests.
+    # Match server/backends/claude/src/wire.rs, including its response to unsupported requests.
     request = line.get("request")
     subtype = tag(request, "subtype")
     reply = {"request_id": tag(line, "request_id")}
@@ -661,9 +663,9 @@ def capture(claude, scenario, scratch, raw, problems):
 
 
 def steer_since():
-    # The version H7 steers from (steer.rs STEER_SINCE), or None while off.
-    found = STEER_SINCE.search(STEER_RS.read_text(encoding="utf-8"))
-    return found.group(1) if found else None
+    # "every version" when backend.toml turns `steer` on, or None while off.
+    found = STEER.search(MANIFEST.read_text(encoding="utf-8"))
+    return "every version" if found and found.group(1) == "true" else None
 
 
 def steer_proven(lines, scenario):
@@ -698,8 +700,10 @@ def sampled_paths(entries, observed, optional):
 
 def recording_changes(old, lines, denied):
     new = fingerprint(lines)
-    # Only a /goal's lines have these, and the scenarios set none.
-    optional = {"local_command_run", "local_command_run.command", "goal_not_met"}
+    # Only a /goal's lines have these, and the scenarios set none; only a
+    # subagent's lines and Agent calls have the agent keys.
+    optional = {"local_command_run", "local_command_run.command", "goal_not_met", "agent_id",
+                "message.content[].input.run_in_background", "message.content[].input.subagent_type"}
     if not denied:
         optional.add("message.content[].is_error")
     if not any(tag(line["event"].get("delta"), "type") == "thinking_delta"
@@ -789,7 +793,7 @@ def record(args):
             else:
                 # H7 steers this version and later: not proven is drift.
                 issues.append(("breaking", f"steer: {name}: not proven, but H7 steers this CLI; "
-                               "set STEER_SINCE to None or record a new fixture"))
+                               "turn steer off in backend.toml or record a new fixture"))
 
     denied = any("deny" in s["tools"].values() for s in scenarios.values())
     changes = recording_changes(old, list(read_lines(files)), denied)

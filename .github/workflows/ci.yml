@@ -13,7 +13,7 @@ name: CI
 # release workflows start CI on release/ and back-merge/ branches) and the
 # `ci:full` label run everything. The last job, `ci`, is the one check to
 # require: it passes when every job that had to run passed (a job skipped as
-# irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
+# irrelevant counts as passed). .github/CONTRIBUTING.md ("CI") has the table.
 #
 # A pull request runs `rust` on Linux only (unless labelled `ci:windows`,
 # `ci:macos` or `ci:full`, or a release one); each push to staging,
@@ -70,7 +70,6 @@ jobs:
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
       plugins: ${{ steps.plan.outputs.plugins }}
-      apis: ${{ steps.plan.outputs.apis }}
       sdk: ${{ steps.plan.outputs.sdk }}
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
@@ -165,10 +164,10 @@ jobs:
           jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           echo "diffed=true" >> "$GITHUB_OUTPUT"
           echo "$(jq length "$RUNNER_TEMP/files.json") changed file(s) in $base...$SHA"
-      # The layout and dependency rules (scripts/check-deps.py): here, so
+      # The layout and dependency rules (devtools/scripts/check-deps.py): here, so
       # every pull request is checked, whatever it changes.
       - name: Dependency rules
-        run: python3 scripts/check-deps.py
+        run: python3 devtools/scripts/check-deps.py
       # ci.yml agrees with changes.py: every gated job is in `ci.needs`,
       # every plan key is an output here, every macOS leg follows the plan.
       - name: Workflow lint
@@ -288,7 +287,7 @@ jobs:
         shell: bash
         run: |
           read -ra pkgs <<< "$PACKAGES"
-          # The release layer's packages (tests/e2e-06) never run here:
+          # The release layer's packages (devtools/e2e) never run here:
           # affected.py leaves them out of a package list, and `all` excludes them.
           if [ "$PACKAGES" = all ]; then
             if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
@@ -729,30 +728,37 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.oldest }}
-      - run: python -m unittest discover -s tools/h7up -t tools -v
+      - run: python -m unittest discover -s packaging/h7up -t packaging -v
       - run: python -m unittest discover -s devtools/drift -p "test_*.py" -v
       - run: python -m unittest discover -s devtools/test-rules -p "test_*.py" -v
       # The docs generator runs on Vercel's Python 3.9.
       - name: The docs generator on the oldest Python
         run: python -m unittest discover -s devtools/docs -t devtools/docs -v
       - name: The plugin handler on the oldest Python, without tomllib
-        run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
+        run: python -m unittest discover -s packaging/h7pkg -t packaging -p "test_oldest.py" -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - if: matrix.os != 'windows-latest'
-        run: python -m unittest discover -s tools -v
+      # The devbox CLI's tests: they check infra/devboxes/cli/ci.py against
+      # this file, so they run on every change to it.
+      - name: The devbox CLI (infra/devboxes/cli)
+        run: python -m unittest discover -s infra/devboxes/cli/tests -v
       # On Windows h7up's tests (3 to 4 minutes there, git and processes)
-      # run once, on the oldest Python above; the rest of tools/ here.
+      # run once, on the oldest Python above; h7pkg's here.
       - if: matrix.os == 'windows-latest'
-        shell: bash
+        run: python -m unittest discover -s packaging/h7pkg -t packaging -v
+      - name: The CI scripts' tests (.github/scripts/tests)
+        run: python -m unittest discover -s .github/scripts/tests -v
+      - name: The plugin authoring tools (devtools/plugins)
+        run: python -m unittest discover -s devtools/plugins/tests -v
+      - name: The dev tools' tests, next to their code
         run: |
-          modules=(tools/test_*.py)
-          modules=("${modules[@]#tools/}")
-          (cd tools && python -m unittest -v "${modules[@]%.py}")
-          python -m unittest discover -s tools/h7pkg -t tools -v
-      - name: apigen (the generator over apis/; Python 3.11+)
-        run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
+          python -m unittest discover -s devtools/scripts/tests -v
+          python -m unittest discover -s devtools/dev -p "test_*.py" -v
+          python -m unittest discover -s devtools/registry -p "test_*.py" -v
+          python -m unittest discover -s devtools/tokens -p "test_*.py" -v
+          python -m unittest discover -s devtools/qa/parity -p "test_*.py" -v
+          python -m unittest discover -s devtools/qa/fixtures -p "test_*.py" -v
       - name: devtools (the snapshot comment's checks)
         run: python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
 
@@ -765,11 +771,8 @@ jobs:
   # node, call, remote, action and Option kind is marked in each
   # clients/*/parity.toml, and client code holds no hard-coded effort,
   # model, mode or command lists) on every run; and, when the plan says
-  # so, actionlint (the workflow files and their shell), apigen's gates
-  # (`apis`: generated files up to date, and each service's version and
-  # CHANGELOG against the base branch on pull requests and in the merge
-  # queue) and luau-lsp over the plugin API v2 bundle and the per-plugin
-  # types h7-manifest generates (`luau`). A failed lint does not hide the
+  # so, actionlint (the workflow files and their shell) and luau-lsp over
+  # the per-plugin types h7-manifest generates (`luau`). A failed lint does not hide the
   # next: every step runs unless the run is cancelled.
   lint:
     needs: changes
@@ -780,16 +783,8 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       ACTIONLINT_VERSION: 1.7.12
-      # Pinned and checked, as `h7 plugin tools` will (design D6).
-      LUAU_LSP_VERSION: 1.71.0
-      LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
     steps:
-      # Depth 2: the checked-out merge commit's first parent is the base it
-      # was built on, so apis' semver gate on a re-run compares against
-      # that base, not the branch's current tip.
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -804,7 +799,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
-          python tools/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python devtools/qa/parity/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: No hard-coded choice lists in client code
@@ -816,7 +811,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           status=0
-          python tools/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          python devtools/qa/parity/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Install actionlint
@@ -828,46 +823,21 @@ jobs:
       - name: Run actionlint
         if: ${{ !cancelled() && needs.changes.outputs.actionlint == 'true' }}
         run: ./actionlint -color
-      - name: Generated files are up to date
-        if: ${{ !cancelled() && needs.changes.outputs.apis == 'true' }}
-        run: python devtools/apigen/gen.py --check
-      - name: Per-service semver against the base branch
-        if: >-
-          ${{ !cancelled() && needs.changes.outputs.apis == 'true' &&
-          (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-        run: python devtools/apigen/gen.py semver --base HEAD^1
-      # luau-analyze cannot load definition files (`declare extern type`), so the
-      # bundle is loaded by luau-lsp's analyze, which fails on any error in
-      # it. A probe gets every service through its GetService overload, the
-      # examples must pass and apis/_fail/ must fail (apis_bundle.py analyze).
-      - name: The apis/ type bundle
-        if: ${{ !cancelled() && needs.changes.outputs.luau == 'true' }}
-        run: |
-          set -euo pipefail
-          python3 .github/scripts/apis_bundle.py check
-          zip="$RUNNER_TEMP/luau-lsp.zip"
-          curl -fsSL -o "$zip" \
-            "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"
-          echo "$LUAU_LSP_SHA256  $zip" | sha256sum -c -
-          unzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"
-          lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
-          chmod +x "$lsp"
-          python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
       # The per-plugin types h7-manifest generates (types_gen) load in
-      # luau-lsp, pinned as in tools/plugin-toolchain.toml: each case's
+      # luau-lsp, pinned as in devtools/plugins/plugin-toolchain.toml: each case's
       # expected/*.d.luau as definition files, with core.d.luau standing in
       # for the shared API types, and its uses.luau naming the types.
       - name: Generated plugin types load in luau-lsp
         if: ${{ !cancelled() && needs.changes.outputs.luau == 'true' }}
         run: |
           set -euo pipefail
-          read -r url sha < <(python3 -c 'import tomllib; b = tomllib.load(open("tools/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])')
+          read -r url sha < <(python3 -c 'import tomllib; b = tomllib.load(open("devtools/plugins/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])')
           curl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"
           echo "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -
           unzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"
           lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
           chmod +x "$lsp"
-          types=server/h7-manifest/tests/fixtures/types
+          types=server/plugins/host/tests/manifest/fixtures/types
           for expected in "$types"/*/expected; do
             case_dir="${expected%/expected}"
             defs=(--definitions="$types/core.d.luau")
@@ -881,7 +851,7 @@ jobs:
 
   # The plugin registry and the install handler: names are unique,
   # dependencies resolve without cycles and the frozen v1 indexes are
-  # unchanged (scripts/registry.py check), plugins/registry.toml follows its
+  # unchanged (devtools/scripts/registry.py check), plugins/registry.toml follows its
   # schema and the index builds (devtools/registry/build_index.py check),
   # and the handler's tests pass.
   index:
@@ -898,21 +868,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # Schema-2 manifests are checked by h7-manifest (registry.py runs it).
+      # Schema-2 manifests are checked by h7-manifest (devtools/manifest; registry.py runs it).
       - uses: ./.github/actions/rust
       - name: The manifest checker
         run: |
           cargo build --locked -p h7-manifest
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
-        run: python scripts/registry.py check --verify-history
-      - name: registry.toml and plugins/index.json
+        run: python devtools/scripts/registry.py check --verify-history
+      - name: registry.toml and plugins/marketplace.json
         run: python devtools/registry/build_index.py check
-      # The same run as the python job's last tools/ step: only when that
-      # job does not run.
-      - name: Install handler and dispatch bot tests
-        if: needs.changes.outputs.python != 'true'
-        run: python -m unittest discover -s tools -v
 
   # The publish gates for each changed plugins/<name>/ (plugins.yml): a
   # pull request that touches only plugins/ runs these and `index`.
@@ -967,7 +932,7 @@ jobs:
       - name: Tests with coverage
         run: |
           set -euo pipefail
-          # Without the release layer's packages (tests/e2e-06), as the rust job does.
+          # Without the release layer's packages (devtools/e2e), as the rust job does.
           read -ra release <<< "$(python3 .github/scripts/affected.py --release-only)"
           excludes=()
           for pkg in "${release[@]}"; do excludes+=(--exclude "$pkg"); done

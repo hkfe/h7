@@ -32,7 +32,7 @@ Windows (PowerShell):
 irm https://h7.adam.lol/install.ps1 | iex
 ```
 
-Or with a package manager ([docs/packages.md](docs/packages.md)):
+Or with a package manager ([docs/reference/packages.md](docs/reference/packages.md)):
 
 | Where | Command |
 | --- | --- |
@@ -40,7 +40,7 @@ Or with a package manager ([docs/packages.md](docs/packages.md)):
 | Scoop | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
 | winget | `winget install hkfe.H7` (once [the first manifest](https://github.com/microsoft/winget-pkgs/pull/511578) is merged) |
 | Debian, Ubuntu | `sudo apt install ./h7_<version>_amd64.deb`, with the `.deb` from the [latest release](https://github.com/hkfe/h7/releases/latest) |
-| Docker (server only) | `docker pull ghcr.io/hkfe/h7-server` ([docs/docker.md](docs/docker.md)) |
+| Docker (server only) | `docker pull ghcr.io/hkfe/h7-server` ([docs/reference/docker.md](docs/reference/docker.md)) |
 
 ## First run
 
@@ -92,7 +92,7 @@ See [the plugins guide](docs/guide/plugins.md) and [the API](docs/plugins/api.md
 - [Keys](docs/guide/keys.md)
 - [Configuration](docs/guide/config.md)
 - [Troubleshooting](docs/guide/troubleshooting.md)
-- [Backends](docs/backends.md)
+- [Backends](docs/reference/backends.md)
 
 ## Building from source
 
@@ -107,7 +107,7 @@ python install.py
 
 Use `python3` on Linux and macOS. `install.py` builds into `~/.h7` and
 links `~/.h7/bin` to it; `h7 update` then follows that branch.
-[CONTRIBUTING.md](CONTRIBUTING.md) covers tests, `h7 dev` and pull
+[.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) covers tests, `h7 dev` and pull
 requests.
 
 ## License

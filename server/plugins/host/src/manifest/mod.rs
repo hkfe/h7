@@ -19,7 +19,7 @@
 //!   its dependencies' exports) under `<home>/types/plugins/<name>/`.
 //!
 //! The rules are in `docs/plugins/manifest.md` and
-//! `docs/plugins/contract.md`; the shared cases in `qa/fixtures/manifest/`.
+//! `docs/plugins/contract.md`; the shared cases in `devtools/qa/fixtures/manifest/`.
 
 mod check;
 mod doc;
@@ -31,7 +31,8 @@ mod problem;
 pub mod services;
 mod set;
 /// The services `[services]` may declare: written by devtools/apigen from
-/// apis/ (`gen` is a reserved word in Rust 2024, hence the path). Named
+/// apis/ until 0.6.1, by hand since (`gen` is a reserved word in Rust 2024,
+/// hence the path). Named
 /// apart from [`services`], the hand-written `[permissions]` table it
 /// replaces (plan M1.3), while both are in the tree.
 #[path = "gen/services.rs"]
@@ -61,7 +62,7 @@ pub const SCHEMA: u32 = 3;
 
 /// Names no plugin may take: H7's own config tables and words. h7-core
 /// keeps a copy (`config::PLUGIN_RESERVED`) that h7-server's tests check;
-/// `tools/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
+/// `packaging/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
 pub const RESERVED: &[&str] = &[
     "allowed",
     "disabled",

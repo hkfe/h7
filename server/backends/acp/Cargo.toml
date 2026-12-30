@@ -12,11 +12,7 @@ h7-backend-runtime = { path = "../runtime" }
 serde_json.workspace = true
 
 [dev-dependencies]
-h7-acp = { path = "../../h7-acp" }
-h7-backend = { path = "../../h7-backend" }
 h7-backend-contract = { path = "../contract", features = ["testing"] }
-h7-test-support = { workspace = true, features = ["proptest"] }
-proptest.workspace = true
 
 [lints]
 workspace = true

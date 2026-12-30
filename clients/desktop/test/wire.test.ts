@@ -106,14 +106,15 @@ test("the / menu lists the catalog's commands in its order; one of each name run
     // The page's own (state/sends.ts runs them), but for one the server has.
     { name: "resume", description: "Open another chat", source: "h7", runs: true },
     { name: "model", description: "Choose the thread's model and effort", source: "h7", runs: true },
+    { name: "backend", description: "Carry on in this chat with another coding agent", source: "h7", runs: true },
     { name: "mode", description: "Choose what is asked before it is done", source: "h7", runs: true },
   ])
 })
 
-test("no 0.6 server to link to: the core's refusal comes as the 0.5 link's OpenError, so the window takes the 0.5 link", async () => {
+test("no server to link to: the core's refusal comes as an OpenError of its kind, in its words", async () => {
   const core: Core = {
     open: async () => {
-      throw new OpenError("nothing_listens", "no H7 0.6 server runs, and none is installed")
+      throw new OpenError("nothing_listens", "no h7-server runs, and none was found to start")
     },
     send: async () => {},
     sign: async () => "",
@@ -122,6 +123,7 @@ test("no 0.6 server to link to: the core's refusal comes as the 0.5 link's OpenE
   const error = await connectWire(core).catch((e: unknown) => e)
   expect(error).toBeInstanceOf(OpenError)
   expect((error as OpenError).kind).toBe("nothing_listens")
+  expect((error as OpenError).message).toBe("no h7-server runs, and none was found to start")
 })
 
 test("a frame that is no envelope ends the link, and says why", async () => {

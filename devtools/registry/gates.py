@@ -49,12 +49,9 @@ The gates here need no H7 build:
   base's plugins/registry.toml when it has the plugin (a community entry
   with `verified = true` is Verified), else the head's, else community.
 
-A schema 1 or 2 plugin that the base keeps in plugin-registry/ (the 0.4
-registry, before the move to plugins/) is a published 0.4 plugin moving
-house, not a publish: only the review gate runs on it, against its 0.4
-manifest. The other gates run when plan M8 ports it to schema 3. So does a
-schema 1 or 2 plugin that plugins/registry.toml marks `default = true`,
-H7's own not yet ported, whose versions follow H7's.
+A schema 1 or 2 plugin that plugins/registry.toml marks `default = true`,
+H7's own not yet ported, whose versions follow H7's, gets only the review
+gate; the other gates run when plan M8 ports it to schema 3.
 
 A first publish, a new service, a new scope and a new parameter value
 need a maintainer's review: plugins.yml labels the pull request
@@ -78,15 +75,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "packaging"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from build_index import permissions  # noqa: E402
 from h7pkg import core, semver  # noqa: E402
 
 PLUGINS = "plugins"
-# Where the base kept its plugins before they moved to plugins/ (0.4).
-LEGACY = "plugin-registry"
 CODEOWNERS = ".github/CODEOWNERS"
 # A plugin that passes every gate: plugins.yml checks it when the gates
 # change but no plugin does, so a change to them runs them.
@@ -469,14 +464,6 @@ def gate(name: str, root: Path, base: Path) -> Result:
     if manifest is None:
         result.problems.append(f"{name}: manifest: no plugin.toml")
         return result
-    if before is None and manifest.get("schema", 1) < 3:
-        try:
-            legacy = read_manifest(base / LEGACY / name)
-        except tomllib.TOMLDecodeError:
-            legacy = None
-        if legacy is not None:
-            result.review = additions(services(legacy), services(manifest))
-            return result
     if manifest.get("schema", 1) < 3 and (before is None or before.get("schema", 1) < 3) and h7_default(root, name):
         # One of H7's own defaults not ported yet: it follows H7's version
         # (a release bump changes every one) and staging may still add or

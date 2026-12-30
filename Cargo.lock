@@ -1071,11 +1071,9 @@ dependencies = [
 name = "fake-claude"
 version = "0.5.0"
 dependencies = [
- "h7-backend",
+ "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
- "h7-claude",
- "h7-codex",
  "serde",
  "serde_json",
  "tempfile",
@@ -1448,48 +1446,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-acp"
-version = "0.5.0"
-dependencies = [
- "h7-backend",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "h7-api"
-version = "0.5.0"
-dependencies = [
- "libc",
- "memchr",
- "mlua",
- "proptest",
- "semver",
- "serde_json",
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "h7-backend"
-version = "0.5.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "h7-backend-acp"
 version = "0.5.0"
 dependencies = [
- "h7-acp",
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-test-support",
- "proptest",
  "serde_json",
 ]
 
@@ -1515,10 +1476,8 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-claude",
  "h7-test-support",
  "h7-warden",
  "loom",
@@ -1534,13 +1493,9 @@ dependencies = [
 name = "h7-backend-codex"
 version = "0.5.0"
 dependencies = [
- "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
- "h7-codex",
- "h7-test-support",
  "h7-warden",
- "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -1602,18 +1557,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-claude"
-version = "0.5.0"
-dependencies = [
- "h7-backend",
- "h7-history",
- "proptest",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "h7-client"
 version = "0.5.0"
 dependencies = [
@@ -1621,15 +1564,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "h7-codex"
-version = "0.5.0"
-dependencies = [
- "h7-backend",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1712,7 +1646,6 @@ dependencies = [
  "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
- "h7-claude",
  "h7-kernel",
  "h7-services-gen",
  "h7-wire",
@@ -1746,16 +1679,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
-]
-
-[[package]]
-name = "h7-history"
-version = "0.5.0"
-dependencies = [
- "memchr",
- "serde_json",
- "tempfile",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -1820,11 +1743,8 @@ dependencies = [
 name = "h7-manifest"
 version = "0.5.0"
 dependencies = [
- "regex-lite",
- "semver",
+ "h7-plugins-host",
  "serde_json",
- "tempfile",
- "toml",
 ]
 
 [[package]]

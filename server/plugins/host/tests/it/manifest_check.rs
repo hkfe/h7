@@ -1,5 +1,5 @@
 //! The layout check and the H7 lints on the cases in
-//! `qa/fixtures/plugin-check/`, plus the cases that need files a fixture
+//! `devtools/qa/fixtures/plugin-check/`, plus the cases that need files a fixture
 //! cannot hold.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -11,8 +11,9 @@ use h7_plugins_host::manifest::{Problem, check_dir};
 fn cases_dir() -> PathBuf {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     here.ancestors()
-        .find(|p| p.join("qa").join("fixtures").is_dir())
-        .expect("the repo root, with qa/fixtures")
+        .find(|p| p.join("devtools").join("qa").join("fixtures").is_dir())
+        .expect("the repo root, with devtools/qa/fixtures")
+        .join("devtools")
         .join("qa")
         .join("fixtures")
         .join("plugin-check")

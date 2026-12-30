@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use h7_identity::Effective;
+
 use crate::{Action, Taint};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +37,22 @@ pub struct AuditEntry {
     pub action: String,
     pub decision: Decision,
     pub taint: Taint,
+    /// The isolation level the grant asked for and the one it ran at, for
+    /// an admitted check (`None` for a refusal or a follow-up envelope).
+    /// In 0.6.0 an I2 grant runs as I1, and this says so.
+    pub isolation: Option<Effective>,
+}
+
+impl AuditEntry {
+    /// The level the envelope ran at: `I1`, or `I2 as I1` when it fell
+    /// back; empty when no level was checked.
+    pub fn isolation_label(&self) -> String {
+        match self.isolation {
+            None => String::new(),
+            Some(e) if e.fell_back() => format!("{} as {}", e.asked, e.runs_as),
+            Some(e) => e.runs_as.to_string(),
+        }
+    }
 }
 
 /// Where audit entries go. `record` runs on the envelope path: it must

@@ -1,7 +1,7 @@
 name: Claude CLI watch
 
 # Every day: when npm has a newer Claude CLI than the last one recorded or
-# checked for drift (server/h7-claude/tests/fixtures/README.md),
+# checked for drift (server/backends/claude/tests/fixtures/README.md),
 # opens or updates one issue, labelled `drift`, asking for the drift check
 # (devtools/drift/README.md). Never runs `claude`.
 
@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             devtools/drift
-            server/h7-claude/tests/fixtures/README.md
+            server/backends/claude/tests/fixtures/README.md
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:

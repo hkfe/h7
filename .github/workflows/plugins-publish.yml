@@ -8,13 +8,15 @@ name: Plugins publish
 # Every plugins/<name>/ is packed with `h7-server plugin publish --dry-run`
 # (the 0.6 server's port of 0.5's packer: the same bytes)
 # (packing is reproducible, so an unchanged plugin packs to its published
-# build). tools/sign_plugin.py adds each version not published yet to the
+# build). devtools/plugins/sign_plugin.py adds each version not published yet to the
 # last published index: community and verified builds are signed with the
 # CI key, official ones take their offline counter-signature from
 # plugins/signatures.toml or wait for one, and a build whose [services]
 # the latest stable H7 cannot satisfy waits for that H7. The index is
 # signed as a whole, checked as H7 checks it, and pushed to the
-# plugin-index branch, which scripts/site-build.sh serves at h7.adam.lol/plugins/.
+# plugin-index branch as marketplace.json (and, the same bytes, as
+# index.json for H7 0.6.0 and older, until 0.6.2), which
+# devtools/scripts/site-build.sh serves at h7.adam.lol/plugins/.
 #
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
@@ -38,7 +40,7 @@ on:
     paths:
       - "plugins/**"
       - "server/plugins/host/src/packages/keys.toml"
-      - "tools/sign_plugin.py"
+      - "devtools/plugins/sign_plugin.py"
       - ".github/workflows/plugins-publish.yml"
   # Runs on the default branch (staging). A tag pushed with GITHUB_TOKEN
   # starts no workflows, so this follows Tag release instead.
@@ -216,16 +218,16 @@ jobs:
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
           [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
           [ -d "$RUNNER_TEMP/stable/schema" ] && args+=(--stable-schema "$RUNNER_TEMP/stable/schema")
-          python tools/sign_plugin.py publish \
+          python devtools/plugins/sign_plugin.py publish \
             --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \
             --keys server/plugins/host/src/packages/keys.toml \
             --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \
             --stable-apis "$RUNNER_TEMP/stable/apis" \
-            --next-version "$NEXT" --next-apis apis --next-schema server/services/schema \
+            --next-version "$NEXT" --next-schema server/services/schema \
             --released "$RUNNER_TEMP/released" \
             --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
-          python tools/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
+          python devtools/plugins/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
             --keys server/plugins/host/src/packages/keys.toml
       # The official builds waiting for counter-signing, for the maintainer.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -236,7 +238,9 @@ jobs:
       # The last published index's worktree becomes the new one, so the
       # branch keeps a history of what was published. Its own vercel.json
       # stops Vercel deploying the branch (Vercel reads the deployed
-      # commit's file; site-build.sh copies only the index and builds).
+      # commit's file, at the project's Root Directory: site/vercel.json
+      # once that is site/, vercel.json before; site-build.sh copies only
+      # the index and builds).
       - name: Push to the plugin-index branch
         id: push
         env:
@@ -250,7 +254,9 @@ jobs:
           cd "$RUNNER_TEMP/previous"
           git rm -rqf --ignore-unmatch . > /dev/null
           cp -R "$RUNNER_TEMP/index/." .
+          mkdir -p site
           printf '{\n  "git": { "deploymentEnabled": false }\n}\n' > vercel.json
+          cp vercel.json site/vercel.json
           git add -A
           if git diff --cached --quiet; then
             echo "The published index is unchanged."

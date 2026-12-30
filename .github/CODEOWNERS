@@ -6,7 +6,7 @@
 
 /.github/                @hkfe
 /packaging/              @hkfe
-/tools/h7up/             @hkfe
+/packaging/h7up/         @hkfe
 /install.py              @hkfe
 
 # Community plugins: one line per plugin, its author first, added by the

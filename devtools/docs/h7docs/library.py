@@ -1,5 +1,5 @@
 """The plugin library, h7.adam.lol/plugins: a static site built from the
-registry's `index.json` (format 3, devtools/registry/build_index.py) and
+registry's `marketplace.json` (format 3, devtools/registry/build_index.py) and
 the plugin folders it was built from (each README and the screenshots in
 `assets/`). Standard library only (Python 3.9).
 

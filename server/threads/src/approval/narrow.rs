@@ -41,7 +41,7 @@ use super::rules::PATCH;
 /// The name the gate gives this hook's answers (a denial says it).
 pub const BY: &str = "approvals";
 
-/// Where the rules come from: the approvals service's log (server-06).
+/// Where the rules come from: the approvals service's log (h7-server).
 pub trait RulesSource: Send + Sync + 'static {
     /// The rules that apply in `folder`, most specific folder first;
     /// `None` when they cannot be read, and then every request is asked

@@ -297,6 +297,9 @@ impl ThreadActor {
             Ok(l) => l,
             Err(e) => return Ok(Err(e)),
         };
+        // A child looser than asked is told here too, unless this thread
+        // runs at the same level (then it was told when it was created).
+        let tell_child = (limits.isolation != last.isolation).then_some(limits.isolation);
         let mut chain = created.chain.clone();
         chain.push(limits);
         let create = CreateThread {
@@ -325,6 +328,9 @@ impl ThreadActor {
         };
         self.append(ctx, tk::CHILD_SPAWNED, ev.encode_to_vec())
             .await?;
+        if let Some(level) = tell_child {
+            self.tell_fell_back(ctx, level, Some(&child)).await?;
+        }
         if !s.prompt.is_empty() {
             let say = ThreadMsg::Say(Say {
                 text: s.prompt,

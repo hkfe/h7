@@ -1,6 +1,6 @@
 name: Build
 
-# Release binaries for every supported platform: runs scripts/build, smoke
+# Release binaries for every supported platform: runs devtools/scripts/build, smoke
 # tests h7 and h7-server, and uploads one archive per target with its
 # SHA-256. Releases are published by release.yml, which calls this one.
 #
@@ -13,7 +13,7 @@ name: Build
 # 0.4.0-nightly.202612190317 and 0.4.0-pr.42.202612190317).
 #
 # release.yml calls this one (workflow_call) with the tag, downloads the
-# h7-* artifacts and publishes them. See RELEASING.md.
+# h7-* artifacts and publishes them. See docs/contributing/releasing.md.
 
 # CI (ci.yml) calls this one: on pull requests only when a build input
 # changed or the pull request is labelled `build` or `preview`
@@ -177,7 +177,7 @@ jobs:
           # A release bakes in its tag as the registry ref. Called from
           # release.yml, GITHUB_REF_NAME is the caller's ref, not the tag.
           H7_BUILD_REF: ${{ inputs.tag }}
-        run: scripts/build
+        run: devtools/scripts/build
 
       - name: Smoke test
         env:
@@ -198,7 +198,7 @@ jobs:
           # The C runtime is linked in (.cargo/config.toml): a Windows
           # without the Visual C++ redistributable runs h7-server too.
           if [ "$RUNNER_OS" = "Windows" ]; then
-            dlls="$(python scripts/pe-imports.py dist/h7-server.exe | tr -d '\r')"
+            dlls="$(python .github/scripts/pe-imports.py dist/h7-server.exe | tr -d '\r')"
             echo "h7-server.exe imports: $(echo "$dlls" | tr '\n' ' ')"
             if echo "$dlls" | grep -qiE '^(vcruntime|msvcp)[0-9]'; then
               echo "::error::h7-server.exe imports the Visual C++ runtime DLLs; it must link the C runtime statically."

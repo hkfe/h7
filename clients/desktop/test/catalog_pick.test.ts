@@ -10,7 +10,7 @@ import { FakeGateway } from "@h7/client/testing"
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { hereOf, routeOf } from "../src/state/complete"
-import { CATALOG_FLOAT, pickList, pickModel } from "../src/state/models"
+import { agentRows, CATALOG_FLOAT, pickAgent, pickList, pickModel } from "../src/state/models"
 import { waitFor } from "./helpers"
 import { noNative } from "./mock"
 import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
@@ -60,7 +60,7 @@ async function world(selected: Record<string, string> | undefined = {}, runs: Re
   await waitFor(() => server.catalog.selection(T1)?.model === "opus", "the catalog")
   // What the window asked of the catalog: the opening of the thread is no pick.
   const selects = () => calls.filter((call) => call.startsWith("select "))
-  return { gw, app, selects }
+  return { gw, app, selects, calls }
 }
 
 const shown = (app: App) => {
@@ -221,4 +221,57 @@ test("the smoke run gives its new thread a model with catalog.select, once the s
   await opened
   expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, model: "opus", options: {} })}`])
   expect(app.session.info?.session_id).toBe(T1)
+})
+
+/** The world with Codex beside Claude, and an agent no thread moves to. */
+async function agents(enabled: boolean, listed = true) {
+  const made = await world()
+  const provider = (id: string, props: Record<string, unknown>) => {
+    for (const [prop, value] of Object.entries(props)) made.gw.set(`${CATALOG}/provider/${id}`, "Provider", prop, value as never)
+  }
+  provider("codex", { label: "Codex", order: 1, enabled, ...(enabled ? {} : { reason: "set codex = true" }) })
+  if (listed) for (const [prop, value] of Object.entries({ label: "GPT", help: "", order: 0, default: true, options: [] })) made.gw.set(`${CATALOG}/provider/codex/model/gpt`, "Model", prop, value as never)
+  provider("api", { label: "Some API", order: 2, enabled: true })
+  await waitFor(() => made.app.link.catalog!.providers().length === 3, "the agents")
+  return made
+}
+
+test("/backend lists the agents a chat can go on with; one chosen is catalog.select of it alone", async () => {
+  const { app, selects } = await agents(true)
+  app.composer.type("/backend")
+  await app.composer.enter()
+  await waitFor(() => app.models.float !== undefined, "the list")
+  const list = shown(app)!
+  expect(list.title).toBe("agent")
+  expect(list.items.map(({ id, inUse }) => [id, inUse])).toEqual([["claude", true], ["codex", false]])
+  await app.models.choose("codex")
+  expect(selects()).toEqual([`select ${T1} ${JSON.stringify({ thread: T1, provider: "codex", options: {} })}`])
+  expect(app.models.float).toBeUndefined()
+})
+
+test("an agent whose models the catalog does not list is swapped to directly", async () => {
+  const { app, selects, calls } = await agents(true, false)
+  pickAgent(app)
+  await app.models.choose("codex")
+  expect(selects()).toEqual([])
+  expect(calls.filter((call) => call.startsWith("swap "))).toEqual([`swap ${T1} codex`])
+})
+
+test("the agent in use chosen again changes nothing, and one that is off says how to turn it on", async () => {
+  const { app, selects } = await agents(false)
+  pickAgent(app)
+  await app.models.choose("codex")
+  expect(app.tells.now?.text).toBe("Could not set the agent: Codex is off: set codex = true")
+  await app.models.choose("claude")
+  expect(selects()).toEqual([])
+  expect(app.models.float).toBeUndefined()
+  expect(agentRows(app.link.catalog!, "claude").map(({ id }) => id)).toEqual(["claude", "codex"])
+})
+
+test("a chat on another agent names it, and again none once it is back", async () => {
+  const { gw, app } = await agents(true)
+  gw.set(T1, "Thread", "backend", "codex", T1)
+  await waitFor(() => app.threads.get(T1)?.backend?.name === "Codex", "the agent's name")
+  gw.set(T1, "Thread", "backend", "claude", T1)
+  await waitFor(() => app.threads.get(T1)?.backend === undefined, "no name")
 })

@@ -50,7 +50,6 @@ ALL = [
     "rust-toolchain.toml",
     "rust-toolchain",
     ".cargo/*",
-    "clippy.toml",
     "rustfmt.toml",
     ".rustfmt.toml",
     ".config/nextest.toml",
@@ -68,22 +67,19 @@ EXTRA = {
     "devtools/fuzz/regressions/trace_*": ["h7-trace"],
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
-    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex", "h7-claude"],
+    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-backend-codex"],
     # Generated from h7-protocol, which checks it is current.
     "clients/desktop/src/protocol.ts": ["h7-protocol"],
-    "plugins/*": ["h7-manifest"],
-    # h7-manifest's tests check scaffold.py's copy of the reserved names.
-    "tools/h7pkg/*": ["h7-manifest"],
-    # The shared manifest and semver cases (h7-manifest's tests read them,
-    # and every registry plugin's manifest).
-    "qa/fixtures/*": ["h7-manifest"],
+    # The plugin host's manifest tests check every registry plugin.
+    "plugins/*": ["h7-plugins-host"],
+    # The shared manifest and plugin check cases (the host's manifest tests
+    # read them).
+    "devtools/qa/fixtures/*": ["h7-plugins-host"],
     # h7-backend-claude's scenarios test checks backend.toml's
     # checked_version against this README's "Last drift check" line.
-    "server/h7-claude/tests/fixtures/README.md": ["h7-backend-claude"],
-    # h7-claude's reads.rs checks the parser against the drift manifest.
-    "devtools/drift/reads.toml": ["h7-claude"],
-    # h7-api's method-set test reads apis/<key>/*.d.luau.
-    "apis/*": ["h7-api"],
+    "server/backends/claude/tests/fixtures/README.md": ["h7-backend-claude"],
+    # h7-backend-claude's reads.rs checks the parser against the drift manifest.
+    "devtools/drift/reads.toml": ["h7-backend-claude"],
     # h7-services-gen's tests read the service schema, which sits under no
     # crate, and sdk_ts_fresh checks the committed TS SDK against it.
     "server/services/schema/*": ["h7-services-gen"],
@@ -107,10 +103,10 @@ EXTRA = {
     "server/trace/*": ["h7-lints"],
     # Plan 11b: the import-rules lint (imports.rs) also covers these.
     "server/threads/*": ["h7-lints"],
-    "server/server-06/*": ["h7-lints"],
+    "server/h7-server/*": ["h7-lints"],
 }
 
-# Release-layer packages: never in a package list (tests/e2e-06).
+# Release-layer packages: never in a package list (devtools/e2e).
 RELEASE_ONLY = {"h7-e2e"}
 
 

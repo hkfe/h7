@@ -8,15 +8,15 @@ rust-version = "1.95"
 publish = false
 
 # A workspace of its own, so building H7 needs none of Tauri's system
-# libraries (scripts/check-deps.py, STANDALONE).
+# libraries (devtools/scripts/check-deps.py, STANDALONE).
 [workspace]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-h7-client = { path = "../../../protocol/client" }
-h7-protocol = { path = "../../../protocol/rust" }
+h7-client = { path = "../protocol/client" }
+h7-protocol = { path = "../protocol/rust" }
 base64 = "0.22"
 blake3 = "1"
 ed25519-dalek = "3"

@@ -209,7 +209,7 @@ class CommandTest(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
         self.assertIsNone(examples.bundle(root))
-        types = root / "server" / "h7-api" / "types"
+        types = root / "devtools" / "docs" / "types"
         types.mkdir(parents=True)
         (types / "h7.d.luau").write_text("", encoding="utf-8")
         (types / "h7-test.d.luau").write_text("", encoding="utf-8")

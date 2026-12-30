@@ -8,7 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-h7-notify = { path = "../../../h7-notify" }
+h7-notify = { path = "../../../notify" }
 h7-services-api = { path = "../../api" }
 h7-services-host = { path = "../../host" }
 prost.workspace = true

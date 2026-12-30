@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ``plugins/registry.toml`` and build ``plugins/index.json`` from it.
+"""Check ``plugins/registry.toml`` and build ``plugins/marketplace.json`` from it.
 
     python devtools/registry/build_index.py check
     python devtools/registry/build_index.py build [--out PATH]
@@ -25,7 +25,7 @@ disagrees with the registry's (manifests still carry it), when a default
 requires a plugin that is not a default, or when a default's own version is
 yanked.
 
-``build`` checks, then writes the index (``plugins/index.json`` unless
+``build`` checks, then writes the index (``plugins/marketplace.json`` unless
 ``--out`` names another path). Each plugin has its tier (``verified`` for
 a verified community plugin), default, yanked versions, ``latest`` (the
 folder's version) and ``versions``: one entry per version with every key
@@ -44,9 +44,6 @@ without a ``removed`` entry. A removed plugin stays in the index as
 ``{removed, latest, versions}``, so a later build still checks a plugin
 that comes back under its name against what was published.
 
-The frozen v1 indexes (``plugin-registry/index.json`` and
-``index.v2.json``) are left alone: 0.4 clients read them until 0.6.0.
-
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
@@ -58,13 +55,13 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "packaging"))
 
 from h7pkg import core, semver  # noqa: E402
 
 PLUGINS = "plugins"
 REGISTRY = f"{PLUGINS}/registry.toml"
-#: index.json's format: 1 and 2 are the frozen v1 indexes.
+#: The index's format: 1 and 2 were 0.4's v1 indexes.
 FORMAT = 3
 TIERS = ("official", "community")
 KEYS = {"tier", "default", "verified", "yanked", "removed"}
@@ -397,7 +394,7 @@ def parse(argv: list[str], root: Path) -> tuple[str, Path | None, Path | None] |
     options = dict(zip(argv[1::2], argv[2::2]))
     if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous"}:
         return None
-    out = Path(options["--out"]) if "--out" in options else root / PLUGINS / "index.json"
+    out = Path(options["--out"]) if "--out" in options else root / PLUGINS / "marketplace.json"
     previous = Path(options["--previous"]) if "--previous" in options else None
     return "build", out, previous
 

@@ -5,7 +5,7 @@
 //! `start` loads the log's head from its file, the first letter appends one
 //! entry. Each sample parks the thread again (flush and evict, not timed),
 //! so every timed letter wakes a thread that is on disk only. Ids are
-//! `store.kernel/<op>`; the baseline goes in `bench/baselines/h7-store.json`.
+//! `store.kernel/<op>`; the baseline goes in `devtools/bench/baselines/h7-store.json`.
 //!
 //! `H7_BENCH_COLD_THREADS` sets how many threads are on disk (default
 //! 100,000, the spec size). Planting them takes minutes.

@@ -142,7 +142,7 @@ function List(props: { app: App; view: () => FloatView }) {
   }
   return (
     <div class="float-room model-room" ref={room}>
-      <div class="float" role="dialog" aria-label={title() === "effort" ? "Choose the effort" : "Choose the model"} onKeyDown={onKey}>
+      <div class="float" role="dialog" aria-label={title() === "agent" ? "Choose the coding agent" : title() === "effort" ? "Choose the effort" : "Choose the model"} onKeyDown={onKey}>
         <div class="float-view" ref={rows}>
           <div class="pick" role="listbox" tabindex="0" aria-label={title()} aria-activedescendant={at() < 0 ? undefined : `${ids}-${at()}`}>
             <Index each={items()}>

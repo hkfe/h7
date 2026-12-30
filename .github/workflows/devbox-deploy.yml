@@ -1,10 +1,10 @@
 name: devbox-deploy
 
-# Runs the devbox Terraform (infra/devbox/terraform). Every apply, the first
+# Runs the devbox Terraform (infra/devboxes/devbox-us-1/terraform). Every apply, the first
 # one too, happens here, as a deployment to the devbox-us-1 environment, so
 # it shows on the repo's Deployments page. Nobody applies from a laptop.
-# Setup, once: infra/devbox/bootstrap/bootstrap.ps1. The steps:
-# infra/devbox/terraform/README.md, "First apply".
+# Setup, once: infra/devboxes/shared/bootstrap/bootstrap.ps1. The steps:
+# infra/devboxes/devbox-us-1/terraform/README.md, "First apply".
 #
 # plan (pull requests from this repo): a read-only plan posted as a new PR
 #   comment. Its identity (vars.AZURE_PLAN_CLIENT_ID, federated on
@@ -23,7 +23,7 @@ name: devbox-deploy
 # First apply, in two phases (README.md has the details):
 #   phase 1: only the box's SSH host key and its Tailscale auth key (and the
 #     tailnet policy they need). The job then encrypts the auth key into
-#     infra/devbox/secrets/box.yaml for the box's age recipient, the owner
+#     infra/devboxes/devbox-us-1/secrets/box.yaml for the box's age recipient, the owner
 #     and Bressie10, and pushes branch devbox/box-secrets-<run id>. The owner
 #     opens and merges that PR.
 #   phase 2 (or full): everything, the VM included. It refuses to create the
@@ -37,15 +37,15 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - "infra/devbox/terraform/**"
+      - "infra/devboxes/devbox-us-1/terraform/**"
       - ".github/workflows/devbox-deploy.yml"
   push:
     branches: [staging]
     paths:
-      - "infra/devbox/terraform/**"
-      - "!infra/devbox/terraform/**/*.md"
-      - "!infra/devbox/terraform/tests/**"
-      - "infra/devbox/secrets/**"
+      - "infra/devboxes/devbox-us-1/terraform/**"
+      - "!infra/devboxes/devbox-us-1/terraform/**/*.md"
+      - "!infra/devboxes/devbox-us-1/terraform/tests/**"
+      - "infra/devboxes/devbox-us-1/secrets/**"
       - ".github/workflows/devbox-deploy.yml"
   workflow_dispatch:
     inputs:
@@ -113,7 +113,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: infra/devbox/terraform
+        working-directory: infra/devboxes/devbox-us-1/terraform
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -199,7 +199,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: infra/devbox/terraform
+        working-directory: infra/devboxes/devbox-us-1/terraform
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -269,7 +269,7 @@ jobs:
           if ! has azurerm_linux_virtual_machine.box; then
             recipient="$(terraform output -raw box_ssh_host_public_key | ssh-to-age)"
             if ! grep -qF "recipient: $recipient" ../secrets/box.yaml; then
-              stop "infra/devbox/secrets/box.yaml in this commit is not encrypted to the box ($recipient). Merge the box-secrets PR from phase 1 into staging first; a VM that boots without it never joins the tailnet."
+              stop "infra/devboxes/devbox-us-1/secrets/box.yaml in this commit is not encrypted to the box ($recipient). Merge the box-secrets PR from phase 1 into staging first; a VM that boots without it never joins the tailnet."
             fi
           fi
           echo "mode=full" >> "$GITHUB_OUTPUT"
@@ -334,7 +334,7 @@ jobs:
         if: >-
           steps.guard.outputs.mode == 'phase1' ||
           (steps.plan.outputs.changes == 'true' && env.REPLACE == 'tailscale_tailnet_key.box')
-        working-directory: infra/devbox/secrets
+        working-directory: infra/devboxes/devbox-us-1/secrets
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ steps.guard.outputs.mode }}
@@ -375,9 +375,9 @@ jobs:
       - name: Client secrets branch
         if: >-
           steps.guard.outputs.mode == 'full' && (
-            hashFiles('infra/devbox/secrets/client.yaml') == '' ||
+            hashFiles('infra/devboxes/devbox-us-1/secrets/client.yaml') == '' ||
             (steps.plan.outputs.changes == 'true' && env.REPLACE == 'azuread_application_password.startstop'))
-        working-directory: infra/devbox/secrets
+        working-directory: infra/devboxes/devbox-us-1/secrets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -7,7 +7,7 @@
 -- When a value the Render read changes, it runs again, and the tree goes
 -- out only when it changed. Props marked CanBeState take live values.
 -- Scope, ReadValue, Value, CanBeState and Handle are in
--- apis/_shared/Core.d.luau.
+-- server/plugins/runtime/types/Core.d.luau.
 
 --- An element of a tree. Opaque: only UI's components make one, so a
 --- table literal is not a Node.

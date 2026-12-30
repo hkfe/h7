@@ -2,7 +2,7 @@
 
 //! Warden hot paths: the per-sender grant cache, the I1 folder jail and
 //! budget charging down a grant chain. Ids are `warden.<area>/<op>[/<n>]`;
-//! baselines live in `bench/baselines/h7-warden.json`.
+//! baselines live in `devtools/bench/baselines/h7-warden.json`.
 
 use std::fs;
 use std::hint::black_box;

@@ -7,7 +7,6 @@
 mod backend;
 mod catalog;
 mod contract;
-mod diff_05;
 mod driver;
 mod parse;
 mod presets;

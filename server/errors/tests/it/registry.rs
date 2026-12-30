@@ -39,6 +39,7 @@ fn the_codes_this_plan_uses_are_builtin() {
         "h7/isolation_looser",
         "h7/isolation_above_max",
         "h7/isolation_unavailable",
+        "h7/isolation_fell_back",
         "h7/plugin_error",
         "h7/trace_setup",
         "h7/registry_invalid",

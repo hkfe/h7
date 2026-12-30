@@ -10,7 +10,7 @@ name: Nightly deep
 #   tsan     the same crate under TSan                             60 min
 #   models   every crate with cfg(h7_loom) or cfg(shuttle) deps   60 min
 #   mutants  one shard of one 0.6 crate a night                   150 min
-#   bench    every crate with benches/, vs bench/baselines         60 min
+#   bench    every crate with benches/, vs devtools/bench/baselines         60 min
 #
 # A red suite opens or updates the issue "Nightly red: <suite>" (labels
 # `nightly` and `nightly:<suite>`); its next green run closes it, a
@@ -33,11 +33,11 @@ name: Nightly deep
 #
 # A bench ratio regression alarms only when it repeats on two nights in a
 # row (the previous run's bench-results artifact); an absolute ceiling in
-# bench/alarms.toml alarms at once.
+# devtools/bench/alarms.toml alarms at once.
 #
 # Bench baselines are written only here: a manual run with `update` ticked
-# uploads bench/baselines as the bench-baselines artifact, for a human to
-# commit (bench/README.md, "Baselines").
+# uploads devtools/bench/baselines as the bench-baselines artifact, for a human to
+# commit (devtools/bench/README.md, "Baselines").
 #
 # GitHub starts schedules only from the default branch. A manual run can
 # pick suites and a crate; another workflow can call this one
@@ -79,7 +79,7 @@ on:
     paths:
       - .github/workflows/nightly-deep.yml
       - .cargo/mutants.toml
-      - bench/**
+      - devtools/bench/**
       - devtools/sanitizers/**
 
 permissions:
@@ -421,7 +421,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Bench tooling tests
-        run: python -m unittest bench/test_compare.py -v
+        run: python -m unittest devtools/bench/test_compare.py -v
       - uses: ./.github/actions/rust
         with:
           cache-key: nightly-bench
@@ -476,9 +476,9 @@ jobs:
             export BENCH_ARGS="--warm-up-time 0.1 --measurement-time 0.2 --sample-size 10 --noplot"
           fi
           if [ "$UPDATE" = true ]; then
-            bench/run.sh --update
+            devtools/bench/run.sh --update
           else
-            bench/run.sh
+            devtools/bench/run.sh
           fi
       - name: Keep the results (30 days)
         if: ${{ !cancelled() && steps.crates.outputs.count != '0' && env.SMOKE != 'true' && env.UPDATE != 'true' }}
@@ -486,7 +486,7 @@ jobs:
         with:
           name: bench-results
           path: |
-            bench/results/*.json
+            devtools/bench/results/*.json
           retention-days: 30
           if-no-files-found: ignore
       - name: Keep the new baselines for a human to commit
@@ -494,7 +494,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bench-baselines
-          path: bench/baselines/*.json
+          path: devtools/bench/baselines/*.json
           retention-days: 30
           if-no-files-found: error
 

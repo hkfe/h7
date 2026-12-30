@@ -4,9 +4,9 @@ Python 3.9 or newer, standard library only.
 
     python3 devtools/docs/library.py --index PATH [--out site/plugins] [--root REPO]
 
-PATH is a format-3 `index.json` (devtools/registry/build_index.py build
+PATH is a format-3 `marketplace.json` (devtools/registry/build_index.py build
 writes one). The READMEs and screenshots come from `<root>/plugins/<name>/`.
-scripts/site-build.sh runs it for Vercel and the Site workflow. A problem
+devtools/scripts/site-build.sh runs it for Vercel and the Site workflow. A problem
 prints `library: message` and exits 1.
 """
 
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build h7.adam.lol/plugins")
-    parser.add_argument("--index", required=True, help="a format-3 index.json")
+    parser.add_argument("--index", required=True, help="a format-3 marketplace.json")
     parser.add_argument("--out", default=None, help="output folder (default: <root>/site/plugins)")
     parser.add_argument("--root", default=str(ROOT), help="the h7 repo")
     args = parser.parse_args(argv)

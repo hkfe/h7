@@ -1,6 +1,6 @@
 # Client parity marks for desktop (see clients/PARITY.md).
 # Each ledger id is `supported`, `no: <reason>` or `gap: <reason>`.
-# Check: python tools/client_parity.py check. Sync: python tools/client_parity.py fix --client desktop
+# Check: python devtools/qa/parity/client_parity.py check. Sync: python devtools/qa/parity/client_parity.py fix --client desktop
 
 [items]
 "action:ui.approve" = "supported"
@@ -138,7 +138,7 @@
 "call:thread.set_model" = "no: nothing in the app sends it; a model pick goes through catalog.select (design section 2)"
 "call:thread.spawn_agent" = "gap: nothing in the app starts an agent by hand"
 "call:thread.steer" = "supported"
-"call:thread.swap_backend" = "gap: the model picker does not move a thread to another backend yet"
+"call:thread.swap_backend" = "supported"
 "call:threads.create" = "supported"
 "call:threads.get" = "supported"
 "call:threads.list" = "supported"
@@ -174,7 +174,7 @@
 "event:thread.approval" = "supported"
 "event:thread.approval_cancelled" = "supported"
 "event:thread.approval_needed" = "supported"
-"event:thread.backend_swapped" = "gap: not triaged yet"
+"event:thread.backend_swapped" = "no: the agent shown is read from the tree.Thread node"
 "event:thread.child_done" = "gap: the log decoder drops it; live agents are not shown on 0.6 (nothing draws tree.Agent nodes as they change)"
 "event:thread.child_spawned" = "gap: the log decoder drops it; live agents are not shown on 0.6 (nothing draws tree.Agent nodes as they change)"
 "event:thread.closed" = "supported"
