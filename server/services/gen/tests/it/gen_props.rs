@@ -570,7 +570,27 @@ fn errors(keys: Vec<String>, shared: bool) -> impl Strategy<Value = BTreeMap<Str
             prose(),
             flds,
         )
-            .prop_map(|(code, message, next, doc, fields)| ErrorDef { code, message, next, doc, fields }),
+            .prop_map(|(code, message, next, doc, fields)| ErrorDef {
+                code,
+                title: String::new(),
+                message,
+                next,
+                fix: String::new(),
+                doc,
+                class: None,
+                severity: None,
+                fixer: None,
+                retry: None,
+                show: None,
+                once: Vec::new(),
+                caller_fault: false,
+                link: None,
+                since: None,
+                deprecated: None,
+                replaces: Vec::new(),
+                area: None,
+                fields,
+            }),
         0..3,
     )
 }
@@ -717,6 +737,7 @@ fn service_file(key: String, keys: Vec<String>) -> impl Strategy<Value = SchemaF
                         doc,
                         local: false,
                     }),
+                    area: None,
                     types,
                     enums,
                     calls,
@@ -735,6 +756,7 @@ fn service_file(key: String, keys: Vec<String>) -> impl Strategy<Value = SchemaF
 fn shared_file(keys: Vec<String>) -> impl Strategy<Value = SchemaFile> {
     errors(keys, true).prop_map(|errors| SchemaFile {
         service: None,
+        area: None,
         types: BTreeMap::new(),
         enums: BTreeMap::new(),
         calls: BTreeMap::new(),

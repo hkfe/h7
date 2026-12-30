@@ -12,6 +12,7 @@ members = [
     "server/commands",
     "server/config",
     "server/errors",
+    "server/errors/model",
     "server/gateway",
     "server/identity",
     "server/kernel",
@@ -87,6 +88,7 @@ governor = "0.10"
 # test refuses `path =` lines.
 h7-config = { path = "server/config" }
 h7-errors = { path = "server/errors" }
+h7-errors-model = { path = "server/errors/model" }
 h7-test-support = { path = "devtools/test-support" }
 heck = "0.5"
 hex = "0.4"

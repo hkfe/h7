@@ -8,7 +8,12 @@ mod registry;
 mod render;
 
 pub use code::{Code, CodeError};
+// The classification values and rules, from the crate the generator also
+// uses (error codes spec 7.3).
 pub use error::{Coded, H7Error};
+pub use h7_errors_model::{
+    Class, ErrorDecl, Fixer, HoleError, Link, Retry, RuleError, Severity, Show, Word, rules,
+};
 pub use registry::{
     BUILTIN, ErrorSpec, INTERNAL, REGISTRY_INVALID, Registry, RegistryError, global, install,
 };
