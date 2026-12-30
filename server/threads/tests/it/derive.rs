@@ -613,6 +613,7 @@ fn an_agents_tool_call_counts_and_becomes_its_action() {
             target: "src/lib.rs".into(),
             ..Default::default()
         }),
+        origin: None,
     };
     let m = run(&d, &a(AGENT), stored::TOOL_CALL, call.encode_to_vec());
     assert_eq!(get(&m, AGENT, "tools"), Some(&Value::I64(1)));

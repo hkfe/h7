@@ -69,7 +69,11 @@ async fn lists_and_pages_a_transcript() {
                 NewEntry::new(
                     thread.clone(),
                     "thread.text",
-                    t::TextEvent { text: text.into() }.encode_to_vec(),
+                    t::TextEvent {
+                        text: text.into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
                 ),
             )
             .await
@@ -176,7 +180,11 @@ async fn transcript_never_shows_server_only_entries() {
         NewEntry::new(
             thread.clone(),
             "thread.text",
-            t::TextEvent { text: s.into() }.encode_to_vec(),
+            t::TextEvent {
+                text: s.into(),
+                origin: None,
+            }
+            .encode_to_vec(),
         )
     };
     store.logs().append(&thread, text("before")).await.unwrap();
@@ -293,7 +301,11 @@ async fn list_honours_prefix_and_refuses_foreign_ones() {
                 NewEntry::new(
                     thread.clone(),
                     "thread.text",
-                    t::TextEvent { text: "x".into() }.encode_to_vec(),
+                    t::TextEvent {
+                        text: "x".into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
                 ),
             )
             .await
@@ -400,7 +412,11 @@ async fn the_position_before_an_entry_reads_exactly_that_entry() {
                 NewEntry::new(
                     thread.clone(),
                     kind,
-                    t::TextEvent { text: "x".into() }.encode_to_vec(),
+                    t::TextEvent {
+                        text: "x".into(),
+                        origin: None,
+                    }
+                    .encode_to_vec(),
                 ),
             )
             .await

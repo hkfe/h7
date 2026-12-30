@@ -22,12 +22,14 @@ pub const ALL_TOOLS: &str = "*";
 /// plugin make calls whose schema is I0: only a plugin the person
 /// consented for at install has one. `gateway:deliver` sends an intent to
 /// any window (`gateway.deliver`): only the plugin host and the commands
-/// service call it, so no client grant gets it from `*`.
+/// service call it, so no client grant gets it from `*`. `catalog:follow`
+/// rewrites a thread's pick (`catalog.follow_route`): only a thread calls it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
     "debug:tap",
     "gateway:deliver",
+    "catalog:follow",
     CONSENT_EXEC,
     CONSENT_GIT,
 ];

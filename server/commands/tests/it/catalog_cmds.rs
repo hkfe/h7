@@ -129,6 +129,7 @@ fn fake(started: bool) -> Arc<Fake> {
             provider: "claude".into(),
             model: "opus".into(),
             options: BTreeMap::from([("mode".to_owned(), "default".to_owned())]),
+            account: None,
         })),
         providers: providers(),
         answer: Some(true),
