@@ -1,0 +1,12 @@
+[
+ {"kind": "hero", "snap": "chat", "out": "hero", "tag": "h7 terminal", "canvas": 948, "pick": [[0, 16], [26, 29]]},
+ {"kind": "frame", "snap": "agents-threads", "out": "threads", "tag": "h7 threads", "pick": [[9, 18]], "cols": [36, 99], "width": 64, "rows": 11},
+ {"kind": "frame", "snap": "working", "out": "approval", "tag": "h7 approval", "pick": [[17, 17], [19, 27]], "cols": [1, 64], "width": 64, "rows": 11},
+ {"kind": "frame", "snap": "agents-plan", "out": "plan", "tag": "h7 plan", "pick": [[13, 18]], "cols": [34, 97], "width": 64, "rows": 11},
+ {"kind": "frame", "snap": "plugin-ui-gallery", "out": "plugin", "tag": "h7 plugin panel", "pick": [[7, 16]], "cols": [2, 62], "width": 64, "rows": 11},
+ {"kind": "head", "out": "head-threads", "label": "Threads", "lines": ["Every thread.", "One list."]},
+ {"kind": "head", "out": "head-approval", "label": "Approvals", "lines": ["See it first.", "Then say yes."]},
+ {"kind": "head", "out": "head-plan", "label": "Subagents", "lines": ["One plan.", "Agents on it."]},
+ {"kind": "head", "out": "head-plugins", "label": "Extend", "lines": ["Plugins", "make it yours."]},
+ {"kind": "strip", "out": "strip", "width": 948}
+]
