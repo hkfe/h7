@@ -108,8 +108,13 @@ export class Rpc implements Transport {
     return this.o.addressOf?.(service) ?? serviceAddress(this.o.node, service)
   }
 
-  call(service: string, method: string, request: Uint8Array): Promise<Uint8Array> {
-    return this.request(service, { case: "method", value: method }, request)
+  /**
+   * `sent`, when given, gets the id of each envelope the call goes out in (a
+   * busy reply sends it again in a new one). The server keeps it as the
+   * `cause` of what the call logs, so a client can match the two (`send`).
+   */
+  call(service: string, method: string, request: Uint8Array, sent?: (id: Uint8Array) => void): Promise<Uint8Array> {
+    return this.request(service, { case: "method", value: method }, request, sent)
   }
 
   invoke(service: string, remote: string, payload: Uint8Array): Promise<Uint8Array> {
@@ -332,7 +337,7 @@ export class Rpc implements Transport {
     return n
   }
 
-  private async request(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array): Promise<Uint8Array> {
+  private async request(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array, sent?: (id: Uint8Array) => void): Promise<Uint8Array> {
     const remote = target.case === "remote" ? target.value : undefined
     const deadline = this.clock.now() + (this.o.busyWaitMs ?? BUSY_WAIT_MS)
     for (;;) {
@@ -340,12 +345,12 @@ export class Rpc implements Transport {
       // Every send of a limited remote takes a slot, busy resends too.
       let reply: Promise<Uint8Array>
       if (remote === undefined || this.take(remote)) {
-        reply = this.once(service, target, args)
+        reply = this.once(service, target, args, sent)
       } else {
         // The head of the queue leaves only after its send, so a later invoke cannot overtake it.
         const leave = await this.pace(remote)
         try {
-          reply = this.once(service, target, args)
+          reply = this.once(service, target, args, sent)
         } finally {
           leave()
         }
@@ -367,9 +372,10 @@ export class Rpc implements Transport {
     }
   }
 
-  private once(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array): Promise<Uint8Array> {
+  private once(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array, sent?: (id: Uint8Array) => void): Promise<Uint8Array> {
     this.alive()
     const env = this.out("call", this.addressOf(service), toBinary(CallSchema, create(CallSchema, { target, args })))
+    sent?.(env.id)
     return new Promise((resolve, reject) => {
       const key = idHex(env.id)
       this.calls.set(key, { resolve, reject })
