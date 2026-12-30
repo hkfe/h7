@@ -2,7 +2,8 @@
 // requests of the page's model as service calls (Ports), and log entries
 // as the page's events (Decoders). ports.ts and decode.ts (Plan 12 Task 12)
 // are the only files that name the thread, commands, node and plugin
-// services; tests give fakes.
+// services, but for agent_facts.ts, which reads what the logs say of
+// subagents; tests give fakes.
 
 import type { Stored } from "./stored"
 import type {
@@ -57,7 +58,9 @@ export interface Ports {
   entries?(thread: string, last: bigint): Promise<LogRecord[]>
   /** `item`: its id in the thread's queue, when it waits there. */
   send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<Partial<SendResult> & { item?: string }>
-  chipRemove(thread: string, chip: number): Promise<void>
+  chipRemove(thread: string, chip: number | string): Promise<void>
+  /** notices.clear for a Notice node; false when it is not one the server clears. */
+  clearNotice(address: string): Promise<boolean>
   approve(req: { thread: string; requestId: string; decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }): Promise<void>
   seen(thread: string, requestId: string): Promise<void>
   answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
@@ -69,8 +72,11 @@ export interface Ports {
   swapBackend(thread: string, backend: string): Promise<void>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
+  /** secrets.set_plugin: a plugin's secret setting, write-only; "" removes it. */
+  setSecret(plugin: string, key: string, value: string): Promise<void>
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
-  stop(): Promise<void>
+  /** commands.stop; with `ifIdle` only when no thread runs a turn or waits, else it fails h7/command_threads_busy. */
+  stop(ifIdle?: boolean): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void

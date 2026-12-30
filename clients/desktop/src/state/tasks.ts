@@ -25,6 +25,9 @@ export function wasStopped(agent: Agent): boolean {
   return agent.state === "failed" && agent.result === "stopped"
 }
 
+/** Whether it works no more. */
+export const isOver = (agent: Agent) => agent.state === "done" || agent.state === "failed"
+
 export function agentMark(agent: Agent): Mark {
   return wasStopped(agent) ? "stopped" : MARKS[agent.state]
 }

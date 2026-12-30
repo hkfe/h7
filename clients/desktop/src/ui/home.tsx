@@ -12,6 +12,7 @@ import { oneLine, straight } from "../view/unseen"
 import { ago, base } from "../view/words"
 import { recentAt, recentName } from "./keys"
 import { Backend, Key, Logo } from "./marks"
+import { ClearNotice } from "./notice"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
@@ -69,6 +70,7 @@ export function Home(props: { app: App; pickChat: () => void }) {
         {(notice) => (
           <p class="notice" data-level={notice.level} role="status">
             {straight(notice.text)}
+            <ClearNotice app={props.app} id={notice.id} />
           </p>
         )}
       </For>

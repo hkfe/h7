@@ -166,6 +166,23 @@
   color: var(--color-err);
 }
 
+.notice-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 6px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  vertical-align: top;
+}
+
+.notice-clear:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
 .items[data-in="batch"] {
   padding-left: 16px;
 }

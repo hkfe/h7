@@ -166,8 +166,9 @@ test("a server stopped on purpose shows as stopped", async () => {
   server.drop()
   expect(app.status).toBe("stopped")
   await settled()
-  expect(app.status).toBe("gone")
-  expect(app.reason).toContain("h7 stop")
+  // Nothing went wrong, so it stays so once nobody looks for a server any more.
+  expect(app.status).toBe("stopped")
+  expect(app.reason).toBe("none was started since")
 })
 
 test("a list asked for before a drop does not count after it", async () => {

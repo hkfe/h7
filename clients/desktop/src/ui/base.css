@@ -613,6 +613,22 @@ button.key:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+/* The plan's limits, and what waits on the server's. */
+.usage {
+  display: flex;
+  gap: 8px;
+  margin-left: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage [data-level="near"] {
+  color: var(--color-t0);
+}
+
+.usage [data-level="full"] {
+  color: var(--color-err);
+}
+
 .meter {
   width: 48px;
   height: 2px;

@@ -12,10 +12,13 @@ import { Asks } from "./asks"
 import { isEmpty } from "./attachments"
 import { Commands, Complete } from "./complete"
 import { Composer } from "./composer"
+import { Facts } from "./facts"
 import { Folders } from "./folders"
 import type { Card } from "./cards"
 import { ModelPicker } from "./models"
 import { Presence } from "./presence"
+import { ServerControl } from "./server_control"
+import { Settings } from "./settings"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
 import { Surfaces } from "./surfaces"
@@ -75,12 +78,18 @@ export class App {
   readonly renameAsked = new Watch()
   /** What the window says for a moment. */
   readonly tells = new Tells()
+  /** What the chat shown used, the plan's limits, and the context for its next message (H7 0.6). */
+  readonly facts: Facts
   /** The list of models and efforts, while it is open. */
   readonly models: ModelPicker
   /** The bundled plugins' floats and screens. */
   readonly surfaces: Surfaces
   /** Whether someone looks at this window, as the server is told. */
   readonly presence: Presence
+  /** Stops the server, and says that an update waits. */
+  readonly control: ServerControl
+  /** H7's settings and its plugins' (H7 0.6). */
+  readonly settings: Settings
   /** The asks the server was told are on the screen. */
   private readonly seen = new Set<string>()
   status: LinkStatus = "connected"
@@ -114,6 +123,7 @@ export class App {
     // It moves to another section.
     this.swarms.watch.on(() => this.threads.watch.changed())
     this.asks = new Asks(link, this.session, now)
+    this.facts = new Facts(link, this.session, this.tells)
     this.folders = new Folders(this.threads, native)
     this.commands = new Commands(link)
     this.complete = new Complete(this.commands, native)
@@ -136,6 +146,8 @@ export class App {
     this.models = new ModelPicker(this)
     this.surfaces = new Surfaces(this)
     this.presence = new Presence(link, { now })
+    this.control = new ServerControl(this)
+    this.settings = new Settings(this)
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
     link.onChats((message) => this.threads.chatChanged(message))
@@ -375,6 +387,7 @@ export class App {
   /** The connection is back: the same server, or a new one after a restart. */
   private async reconnected() {
     this.status = "connected"
+    this.control.back()
     this.connected()
     this.watch.changed()
     await this.enter()
@@ -399,8 +412,12 @@ export class App {
 
   /** No connection came back: the window says why, and the user may try again. */
   private givenUp(error: Error) {
-    this.status = "gone"
-    this.reason = error.message
+    // A server stopped on purpose stays so: nothing went wrong.
+    if (this.status === "stopped") this.reason = "none was started since"
+    else {
+      this.status = "gone"
+      this.reason = error.message
+    }
     this.watch.changed()
   }
 
