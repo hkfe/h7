@@ -1,6 +1,6 @@
 // The smoke run (`--smoke`): the app starts for real, and this checks from
-// inside the page that it connected, heard the server's threads, drew a
-// plugin's segment, loaded its own fonts, and that the window's keys, a
+// inside the page that it connected, heard the server's threads,
+// loaded its own fonts, and that the window's keys, a
 // copy, larger text and the list of models work in this webview. Then it
 // writes one message in a new thread, as the user does, and waits for the
 // whole reply. The Rust core prints the result and exits 0 or 1. It answers
@@ -20,9 +20,6 @@ export const SMOKE_MS = 30_000
 
 /** How often the page is looked at. */
 const POLL_MS = 50
-
-/** The status plugin's segments, as src/ui/segments.tsx marks them. */
-export const STATUS_SEGMENT = '[data-view^="status/"]'
 
 /** The title of the stored chat whose folder may be written in. */
 export const SMOKE_CHAT = "h7 desktop smoke test"
@@ -82,13 +79,7 @@ function missing(options: SmokeOptions, opened: boolean): string | undefined {
   if (app.status !== "connected") return `the link is ${app.status}${app.reason ? `: ${app.reason}` : ""}`
   if (!app.listed) return "no answer to sessions.list"
   if (!opened) return "no answer to session.open"
-  // On H7 0.6 the page does not draw plugins' UI yet.
-  if (app.link.catalog) return undefined
-  const drawn = options.text(STATUS_SEGMENT)
-  if (drawn !== undefined && drawn.trim() !== "") return undefined
-  const mounted = app.views.segments("status").some((v) => v.view.startsWith("status/"))
-  if (!mounted) return "the server mounted no segment of the status plugin"
-  return drawn === undefined ? "the status plugin's segment is not in the page" : "the status plugin's segment is in the page but empty"
+  return undefined
 }
 
 const DIALOG = '[role="dialog"]'
@@ -126,10 +117,10 @@ async function handle(app: App, hands: SmokeHands, text: SmokeOptions["text"], w
 
   app.tells.clear()
   if (!hands.click("button.model")) throw new Error("no button for the model")
-  await wait(() => app.models.float !== undefined || app.tells.now !== undefined, "the list of models did not open")
-  if (!app.models.float) throw new Error(app.tells.now?.text)
-  // On H7 0.6 a model shows under the label the server gives it.
-  const label = app.link.catalog?.models().find((model) => model.id === "opus")?.label || "opus"
+  await wait(() => app.models.list !== undefined || app.tells.now !== undefined, "the list of models did not open")
+  if (!app.models.list) throw new Error(app.tells.now?.text)
+  // A model shows under the label the server gives it.
+  const label = app.link.catalog.models().find((model) => model.id === "opus")?.label || "opus"
   await wait(says(label), "the list of models is not in the page")
   hands.press("Escape")
   await wait(() => text(DIALOG) === undefined, "Esc did not close the list of models")
@@ -161,7 +152,6 @@ export async function smoke(options: SmokeOptions): Promise<void> {
       } catch (error) {
         return void (await options.done(false, `a font did not load: ${(error as Error).message}`))
       }
-      const drawn = options.text(STATUS_SEGMENT)?.trim()
       let handled = ""
       if (options.hands) {
         const wait = async (done: () => boolean, what: string) => {
@@ -176,7 +166,7 @@ export async function smoke(options: SmokeOptions): Promise<void> {
           return void (await options.done(false, (error as Error).message))
         }
       }
-      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, ${app.link.catalog ? "no plugin UI yet" : `status segment "${drawn}"`}${handled}`
+      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}${handled}`
       const wrote = await write(app, options, { now, sleep, deadline, limit })
       return void (await options.done(wrote.ok, wrote.ok ? `${said}, reply "${wrote.detail}"` : wrote.detail))
     }

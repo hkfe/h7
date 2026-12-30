@@ -3,7 +3,7 @@
 // lines]`) that stands for it. The limits are the TUI's
 // (clients/tui/src/input/attach.ts), which are the server's.
 
-import type { Attachment } from "../protocol"
+import type { Attachment } from "../model"
 
 /** A picture as the protocol takes it: its media type and its bytes, base64. */
 export interface Picture {

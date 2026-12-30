@@ -4,7 +4,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { ServerError } from "../src/connection/client"
+import { ServerError } from "../src/connection/errors"
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { linkSays } from "../src/ui/says"

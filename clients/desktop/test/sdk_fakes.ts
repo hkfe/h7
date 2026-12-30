@@ -14,7 +14,7 @@ import type { Native } from "../src/connection/native"
 import { appAddressOf } from "../src/connection/sdk/ports"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 
 /** What the page asks of the system, answered as by a user who picks no folder. */
@@ -92,7 +92,6 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
     setSecret: async (plugin, key, value) => void calls.push(`secret ${plugin} ${key} ${value}`),
     runCommand: async () => ({ handled: true }),
     stop: async () => void calls.push("stop"),
-    viewEvent: async () => ({}),
     onDelta: (fn) => {
       deltaFn = fn
       return () => (deltaFn = undefined)
@@ -116,9 +115,8 @@ export async function fakeClient(gw: FakeGateway, name = "desktop", more: { dial
 }
 
 /**
- * A window on H7 0.6: an App over the adapter over a FakeGateway whose
- * threads are `titles` (thread/1, thread/2, ...), all listed. The tests of
- * the page move here from the 0.5 MockServer.
+ * A window: an App over the page's link over a FakeGateway whose threads
+ * are `titles` (thread/1, thread/2, ...), all listed.
  */
 export async function sdkApp(...titles: FakeThread[]) {
   const { gw, threads } = await sdkGateway(titles)

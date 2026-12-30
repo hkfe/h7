@@ -1,24 +1,20 @@
-// The service ports: the page's requests as H7 0.6.0 service calls, as the
+// The service ports: the page's requests as service calls, as the
 // TUI makes them (clients/tui/src/connection/sdk/ports.ts, Plan 12 Task 12).
 // It runs in the page: no Node modules. A thread is called at its own address (thread.toml); threads,
 // commands, backends and the catalog at svc/<name>. The model, mode and
 // commands lists are the catalog's, read through the SDK Catalog: a pick
-// is catalog.select, a setting catalog.set. Requests with no 0.6 service
-// say so with UNBOUND, so nothing pretends to work.
+// is catalog.select, a setting catalog.set.
 
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Chat, SendResult } from "../../protocol"
-import { CLIENT_VERSION } from "../client"
-import { ServerError } from "../client"
+import type { Chat, SendResult } from "../../model"
+import { CLIENT_VERSION } from "../version"
+import { ServerError } from "../errors"
 import { Stored } from "./stored"
 import type { LogRecord, Ports } from "./types"
-
-/** The ServerError details code of a port that is not bound yet. */
-export const UNBOUND = "h7/desktop_unbound"
 
 /** How many threads listChats reads, and how many of their first entries at once. */
 export const LIST_MAX = 200
@@ -61,12 +57,6 @@ export function servicePorts(client: H7Client): Ports {
 export interface ClientInfo {
   name: string
   version: string
-}
-
-function unbound(what: string): () => Promise<never> {
-  return async () => {
-    throw new ServerError("unavailable", `${what} is not in H7 0.6.0`, false, undefined, { code: UNBOUND })
-  }
 }
 
 const codeOf = (e: unknown) => (e as { code?: unknown } | null)?.code
@@ -213,15 +203,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       if (req.thread) return openThread(req.thread)
       if (req.chatId) {
         if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId)
-        throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
+        throw new ServerError("not_found", `no thread ${req.chatId}`)
       }
-      // env has no 0.6 field: a thread's environment is its workspace's.
       const r = await threads.create({ cwd: req.cwd, backend: await backendId() })
       made.set(r.thread, Date.now())
       return { thread: r.thread }
     },
     stored,
-    // SdkServer stops following the log; 0.6 keeps no attach count.
+    // SdkServer stops following the log; the server keeps no attach count.
     detach: async () => {},
     close: async (address) => {
       await thread(address).close({})
@@ -254,17 +243,17 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       // thread.steer has no images: a steer with images is sent as a normal
       // (queued) message, so the images are not lost.
       if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
-      // media_type has no 0.6 field: the server reads the bytes.
+      // The server reads the media type from the bytes.
       else ({ queued: item } = await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) }))
-      // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
-      return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false, ...(item ? { item } : {}) } : {}
+      // thread.send has no send_id, so the server does not dedupe a retry.
+      return req.sendId ? { send_id: req.sendId, state: "accepted", ...(item ? { item } : {}) } : {}
     },
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
     },
     clearNotice: (address) => clearNotice(t, address),
     approve: async (req) => {
-      // 0.6 has no "don't ask again" scope: `mode` switches the session's
+      // There is no "don't ask again" scope: `mode` switches the session's
       // permission mode, so the App's scope is not sent, and "always" is a
       // plain allow.
       await thread(req.thread).approve({
@@ -274,7 +263,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         ...(req.reason ? { reason: req.reason } : {}),
       })
     },
-    // No 0.6 concept; SdkServer still sends it, so it must not fail.
+    // The server keeps no such thing.
     seen: async () => {},
     answer: async (address, requestId, answers) => {
       await thread(address).answerQuestion({ requestId, answers })
@@ -282,16 +271,14 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     interrupt: async (address) => {
       await thread(address).interrupt({})
     },
-    // Each names the rev this window saw. A whole message is on the thread's
-    // node, so SendQueue answers `get` itself.
+    // Each names the rev this window saw.
     queue: async (address, item, rev, op) => {
       const th = thread(address)
       const at = { id: item, rev: BigInt(rev) }
       if (op.kind === "edit") await th.queueEdit({ ...at, text: op.text })
       else if (op.kind === "withdraw") await th.queueWithdraw(at)
       else if (op.kind === "move") await th.queueMove({ ...at, to: op.to })
-      else if (op.kind === "send_now") await th.queueSendNow(at)
-      else throw new ServerError("bad_request", "a queued message is read from the thread's node, not called for")
+      else await th.queueSendNow(at)
       return {}
     },
     select: async (req) => {
@@ -324,8 +311,6 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     stop: async (ifIdle = false) => {
       await commands.stop({ ifIdle })
     },
-    // A plugin does not describe UI in 0.6 (spec 9.3).
-    viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.
     onDelta: () => () => {},
   }

@@ -9,7 +9,7 @@
 
 import { atOnce, type Pace } from "../state/pace"
 import { Watch } from "../state/watch"
-import type { Event, Level } from "../protocol"
+import type { Event, Level } from "../model"
 import { type Tool, running, serverCut } from "./tools"
 
 interface Base {
@@ -140,13 +140,10 @@ export class Transcript {
   private moved = false
 
   /**
-   * `delta`: the server sends tool output as what it adds, which may end
-   * mid-line (`output.delta`), asked on each event; else each event is
-   * whole lines. `pace`: when the rows hear of what streams in; of the
-   * rest they always hear at once.
+   * `pace`: when the rows hear of what streams in; of the rest they
+   * always hear at once.
    */
   constructor(
-    private readonly delta: () => boolean = () => true,
     private readonly pace: Pace = atOnce,
   ) {}
 
@@ -225,7 +222,7 @@ export class Transcript {
       case "tool_output": {
         const item = this.calls.get(event.id)
         if (!item) break
-        addOutput(item.tool, event.text, this.delta())
+        addOutput(item.tool, event.text)
         this.touched.add(item)
         break
       }
@@ -537,10 +534,9 @@ function userItem(text: string, context: readonly string[]): { kind: "user"; tex
   return context.length > 0 ? { kind: "user", text: rest, context: [...context] } : { kind: "user", text }
 }
 
-/** More output of a running tool. `delta`: it may end mid-line, and the next goes on with that line; else it is whole lines. */
-function addOutput(tool: Tool, output: string, delta: boolean) {
-  const raw = output.replace(delta ? /\r\n/g : /\r/g, delta ? "\n" : "")
-  const text = delta || raw.endsWith("\n") ? raw : `${raw}\n`
+/** More output of a running tool: it may end mid-line, and the next goes on with that line. */
+function addOutput(tool: Tool, output: string) {
+  const text = output.replace(/\r\n/g, "\n")
   const parts = text.split("\n")
   const open = parts[parts.length - 1] !== ""
   if (!open) parts.pop()
@@ -549,18 +545,16 @@ function addOutput(tool: Tool, output: string, delta: boolean) {
   // waits for the text that takes its place.
   let anew = false
   let back = false
-  if (delta) {
-    parts.forEach((part, i) => {
-      const runs = part.split("\r")
-      let k = runs.length - 1
-      while (k > 0 && runs[k] === "") k--
-      parts[i] = runs[k]!
-      if (i === 0) anew = k > 0 || (tool.liveBack === true && runs[0] !== "")
-      if (i === parts.length - 1 && open) back = runs.length > 1 && runs[runs.length - 1] === ""
-    })
-  }
+  parts.forEach((part, i) => {
+    const runs = part.split("\r")
+    let k = runs.length - 1
+    while (k > 0 && runs[k] === "") k--
+    parts[i] = runs[k]!
+    if (i === 0) anew = k > 0 || (tool.liveBack === true && runs[0] !== "")
+    if (i === parts.length - 1 && open) back = runs.length > 1 && runs[runs.length - 1] === ""
+  })
   const live = [...(tool.live ?? [])]
-  if (delta && tool.liveOpen && live.length > 0 && parts.length > 0) {
+  if (tool.liveOpen && live.length > 0 && parts.length > 0) {
     const before = live.pop()!
     if (!anew) parts[0] = before + parts[0]!
   }

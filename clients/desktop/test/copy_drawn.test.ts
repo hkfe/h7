@@ -5,7 +5,7 @@
 import { expect, setSystemTime, test } from "bun:test"
 
 import { fill, LONG } from "../dev/scenes"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { App } from "../src/state/app"
 import { pendingCalls } from "../src/state/calls"
 import type { Page } from "../src/state/page"
@@ -14,7 +14,7 @@ import { AS_IT_WAS, answerOf, copied, copyAndTell, outputOf, textOf, textUnseen 
 import type { ItemOf } from "../src/view/transcript"
 import { drawn, nodes } from "./drawn"
 import { waitFor } from "./helpers"
-import { MockServer, type Played } from "./mock_h7"
+import { MockServer, type Played } from "./mock"
 import { noNative } from "./sdk_fakes"
 import { withView } from "./tool_view"
 

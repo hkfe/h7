@@ -1,21 +1,19 @@
 // A page small enough to test the window without a browser: its elements,
-// the focus, keys and clicks, on the 0.5 mock server or on H7 0.6 over the
-// SDK's FakeGateway, and with a clock that a test turns. It has no layout: nothing has a size, and nothing scrolls.
-// What needs one is looked at in `npm run dev:mock`.
+// the focus, keys and clicks, on the mock server or on the SDK's
+// FakeGateway, and with a clock that a test turns. It has no layout: nothing
+// has a size, and nothing scrolls. What needs one is looked at in `npm run dev:mock`.
 
 import "./page_loader"
 
 import type { FakeGateway } from "@h7/client/testing"
 
-import { Client } from "../src/connection/client"
-import { Link, type ServerLink } from "../src/connection/link"
+import type { ServerLink } from "../src/connection/link"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
 import type { MockServer } from "./mock"
-import { MockServer as MockH7 } from "./mock_h7"
 import { decoders, type FakeThread, fakeClient, fakePorts, noNative, sdkGateway } from "./sdk_fakes"
 
 type Handler = (event: Happened) => void
@@ -306,17 +304,13 @@ export function remove(parent: Element, node: Node, moves = false) {
 }
 
 /** The window on `mock`, on thread `id` if one is given, with the keys and the clock in the test's hands. */
-export function openWindow(mock: MockServer | MockH7, clock: Clock, id?: string, { narrow = false } = {}) {
-  if (mock instanceof MockH7) {
-    // A thread is named as the mock's own calls name it.
-    return mount(mock.connect, clock, id === undefined ? undefined : mock.address(id), narrow).then((w) => ({ ...w, open: (thread: string) => w.open(mock.address(thread)) }))
-  }
-  const connect = () => Client.connect(mock.open)
-  return mount(async () => new Link(await connect(), { connect, sleep: () => Bun.sleep(1) }), clock, id, narrow)
+export function openWindow(mock: MockServer, clock: Clock, id?: string, { narrow = false } = {}) {
+  // A thread is named as the mock's own calls name it.
+  return mount(mock.connect, clock, id === undefined ? undefined : mock.address(id), narrow).then((w) => ({ ...w, open: (thread: string) => w.open(mock.address(thread)) }))
 }
 
 /**
- * The window on H7 0.6: the adapter over a FakeGateway whose threads are
+ * The window on the page's link over a FakeGateway whose threads are
  * `titles` (thread/1, thread/2, ...), on the `open`th if one is given (from
  * 1). The service ports are the fakes of ./sdk_fakes, which a test may
  * change; `calls` is what they were asked.

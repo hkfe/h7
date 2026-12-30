@@ -18,9 +18,9 @@ import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
 import { FakeGateway } from "@h7/client/testing"
 
-import { ServerError } from "../src/connection/client"
+import { ServerError } from "../src/connection/errors"
 import { logDecoders, messageToModel } from "../src/connection/sdk/decode"
-import { appAddressOf, isTopThread, LIST_MAX, LIST_PARALLEL, portsOver, sameFolder, servicePorts, UNBOUND } from "../src/connection/sdk/ports"
+import { appAddressOf, isTopThread, LIST_MAX, LIST_PARALLEL, portsOver, sameFolder, servicePorts } from "../src/connection/sdk/ports"
 import type { LogRecord, Ports } from "../src/connection/sdk/types"
 import { NODE, T1 } from "./sdk_fakes"
 
@@ -105,7 +105,6 @@ describe("thread calls go to the thread's own address", () => {
     expect(await ports.send({ thread: T1, text: "hi", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], sendId: "s1" })).toEqual({
       send_id: "s1",
       state: "accepted",
-      duplicate: false,
     })
     expect(await ports.send({ thread: T1, text: "no id", attachments: [] })).toEqual({})
     expect(await ports.send({ thread: T1, text: "more", attachments: [], steer: true })).toEqual({})
@@ -297,17 +296,10 @@ test("a stop is commands.stop, with whether only an idle server stops", async ()
   expect(seen).toEqual([false, true])
 })
 
-describe("ports with no 0.6 service", () => {
-  test("viewEvent says unbound; seen and detach resolve; onDelta never fires", async () => {
+describe("ports with no service", () => {
+  test("seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    const e = await ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 }).then(
-      () => undefined,
-      (x) => x,
-    )
-    expect(e).toBeInstanceOf(ServerError)
-    expect((e as ServerError).code).toBe("unavailable")
-    expect((e as ServerError).details).toEqual({ code: UNBOUND })
     await ports.seen(T1, "r1")
     await ports.detach(T1)
     let fired = 0

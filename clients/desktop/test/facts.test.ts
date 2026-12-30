@@ -11,7 +11,7 @@ import { BackendSwappedEventSchema, LimitsEventSchema, ToolCallEventSchema } fro
 import type { FakeGateway } from "@h7/client/testing"
 
 import { logDecoders } from "../src/connection/sdk/decode"
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { limitParts } from "../src/state/facts"
 import { clearable, clearNotice } from "../src/state/notices"
 import { waitFor } from "./helpers"

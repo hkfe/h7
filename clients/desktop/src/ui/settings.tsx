@@ -169,7 +169,7 @@ function Typed(props: { app: App; one: DecodedOption; common: Common }) {
         <textarea {...props.common} {...handlers} rows={Math.min(8, Math.max(2, text().split("\n").length))} value={text()} />
       </Show>
       <Show when={(rev(), settings.unsaved(props.one.id))}>
-        <button type="button" class="view-button" disabled={props.common.disabled} onClick={save}>
+        <button type="button" class="field-button" disabled={props.common.disabled} onClick={save}>
           Save
         </button>
       </Show>
@@ -203,10 +203,10 @@ function Secret(props: { app: App; one: DecodedOption; common: Common }) {
           store()
         }}
       />
-      <button type="button" class="view-button" disabled={props.common.disabled || !some()} onClick={store}>
+      <button type="button" class="field-button" disabled={props.common.disabled || !some()} onClick={store}>
         Store
       </button>
-      <button type="button" class="view-button" disabled={props.common.disabled} onClick={() => void props.app.settings.store(props.one, "")}>
+      <button type="button" class="field-button" disabled={props.common.disabled} onClick={() => void props.app.settings.store(props.one, "")}>
         Remove
       </button>
     </div>

@@ -3,8 +3,8 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Link } from "../src/connection/link"
-import type { Chat, SessionInfo } from "../src/protocol"
+import type { ServerLink } from "../src/connection/link"
+import type { Chat, SessionInfo } from "../src/model"
 import { besideThread, longestWaiting, nextWaiting, pickThread, stepThread } from "../src/state/pick"
 import { groupsOf, Threads } from "../src/state/threads"
 import { sessionInfo, waitFor } from "./helpers"
@@ -25,7 +25,7 @@ const SESSIONS: SessionInfo[] = [
 const at = (id: string) => ({ session_id: id, cwd: "/w", title: id })
 
 test("the next thread is the one under it in the sidebar, round at the ends, and never a stored chat", () => {
-  const threads = new Threads({} as Link)
+  const threads = new Threads({} as ServerLink)
   threads.sessionsChanged({ type: "sessions_changed", sessions: SESSIONS })
   threads.chats = [chat("stored")]
   expect(threads.side("all").archived.rows).toHaveLength(1)

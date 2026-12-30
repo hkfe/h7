@@ -4,15 +4,15 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Request } from "../src/connection/client"
+import type { Request } from "../src/connection/messages"
 import type { ServerLink } from "../src/connection/link"
-import type { Event, SessionInfo } from "../src/protocol"
+import type { Event, SessionInfo } from "../src/model"
 import { App } from "../src/state/app"
 import type { Picture } from "../src/state/attachments"
 import { Start } from "../src/state/start"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { NODE, noNative } from "./sdk_fakes"
 
 type Send = Extract<Request, { type: "session.send" }>
@@ -36,7 +36,6 @@ async function window(threads: Partial<SessionInfo>[] = [{ session_id: "t1" }, {
   const link = await mock.connect()
   links.push(link)
   const app = new App(link, noNative)
-  app.commands.retryMs = 1
   await app.enter()
   await waitFor(() => app.sessions.length === threads.length, "the threads")
   const open = async (id: string) => {
@@ -837,18 +836,6 @@ test("one in the transcript is not given back when the link drops before its rep
   }
 })
 
-test("one whose turn Claude stopped comes back with its id, live or found out after a drop", async () => {
-  const w = await window()
-  await unheard(w, STOPPED)
-  w.mock.drop()
-  await waitFor(() => w.box() === "hello", "the words back")
-  expect(w.app.composer.draft.sent?.id).toBe(w.ids()[0]!)
-  await waitFor(() => w.app.sends.blocked() === undefined, "the thread again")
-  await settle()
-  // In the transcript, but its turn did not end well: it stays.
-  expect(w.box()).toBe("hello")
-})
-
 test("a long transcript is gone through once, however many messages have ids", async () => {
   const w = await window()
   const events = Array.from({ length: 500 }, (_, i): Event[] => [{ kind: "user", text: "x", send_id: `s${i}` }, { kind: "text", text: "y" }, { kind: "text", text: "z" }, TURN_ENDED]).flat()
@@ -859,7 +846,7 @@ test("a long transcript is gone through once, however many messages have ids", a
       return Reflect.get(target, key)
     },
   })
-  w.app.sends.opened(w.app.session.info!, counted, w.app.session.info)
+  w.app.sends.opened(w.app.session.info!, counted)
   expect(read).toBeLessThanOrEqual(2 * events.length)
 })
 

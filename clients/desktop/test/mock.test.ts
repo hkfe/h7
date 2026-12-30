@@ -5,12 +5,12 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { answerTurn, fill, LONG, liveTurn, SHOWS, systemOf } from "../dev/scenes"
-import type { EventMessage, Request } from "../src/connection/client"
-import type { Event, QueueOp } from "../src/protocol"
+import type { EventMessage, Request } from "../src/connection/messages"
+import type { Event, QueueOp } from "../src/model"
 import { App } from "../src/state/app"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 
 const text = (said: string): Event => ({ kind: "text", text: said })
 const approval = (request_id: string): Event => ({ kind: "approval_needed", request_id, tool: "Bash", input: { command: "ls" } })

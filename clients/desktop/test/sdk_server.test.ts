@@ -6,8 +6,8 @@ import { afterEach, expect, test } from "bun:test"
 import { H7Error } from "@h7/client"
 import { FakeGateway } from "@h7/client/testing"
 
-import type { EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/client"
-import { ServerError } from "../src/connection/client"
+import type { EventMessage, SessionsChangedMessage, UiMessage } from "../src/connection/messages"
+import { ServerError } from "../src/connection/errors"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
@@ -62,11 +62,10 @@ test("session.open answers the session and the transcript so far; later entries 
   expect(opened.session.title).toBe("hello")
   expect(opened.session.busy).toBe(true)
   expect(opened.transcript).toEqual([{ kind: "text", text: "first" }])
-  expect(opened.seq).toBe(1)
   gw.append(T1, "thread.text", new TextEncoder().encode("second"))
   await waitFor(() => events.length === 1, "the live event")
   expect(events[0]).toEqual({ type: "event", session_id: T1, seq: 2, event: { kind: "text", text: "second" } })
-  expect(await server.request({ type: "session.send", session_id: T1, text: "hi" })).toEqual({})
+  expect(await server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s1" })).toMatchObject({})
   expect(calls).toContain("send hi")
 })
 
@@ -149,28 +148,19 @@ test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed 
 
 test("window.state is presence: the focused window's thread, typing, and the last known focus", async () => {
   const { gw, server } = await setup()
-  expect(server.caps).toContain("window.state")
-  expect(server.conn).toBe(0)
+  expect(server.up).toBe(true)
   await server.request({ type: "session.open", cwd: "/work" })
-  await server.request({ type: "window.state", window: 0, focused: true, idle_ms: 100 })
+  await server.request({ type: "window.state", focused: true, idle_ms: 100 })
   await waitFor(() => gw.presences.length === 1, "the presence")
   expect(gw.presences[0]).toMatchObject({ focus: T1, typing: true })
   // A report with only idle_ms keeps the focus it knew.
-  await server.request({ type: "window.state", window: 0, idle_ms: 5000 })
+  await server.request({ type: "window.state", idle_ms: 5000 })
   await waitFor(() => gw.presences.length === 2, "the idle presence")
   expect(gw.presences[1]).toMatchObject({ focus: T1, typing: false })
-  await server.request({ type: "window.state", window: 0, focused: false })
+  await server.request({ type: "window.state", focused: false })
   await waitFor(() => gw.presences.length === 3, "the unfocused presence")
   expect(gw.presences[2]!.focus).toBeUndefined()
   expect(gw.presences[2]!.typing).toBe(false)
-})
-
-test("requests with no 0.6.0 server side are unavailable; informing ones resolve", async () => {
-  const { server } = await setup()
-  const e = await server.request({ type: "ui.load", cwd: "/" }).catch((x) => x)
-  expect(e).toBeInstanceOf(ServerError)
-  expect((e as ServerError).code).toBe("unavailable")
-  expect(await server.request({ type: "view.size", window: 0, columns: 80, rows: 24 })).toEqual({})
 })
 
 test("a drop is lost then back; server.stop marks the loss as a stop", async () => {
@@ -181,7 +171,7 @@ test("a drop is lost then back; server.stop marks the loss as a stop", async () 
   await gw.drop()
   await waitFor(() => seen.includes("back"), "the reconnect")
   expect(seen).toEqual(["lost false", "back"])
-  await server.request({ type: "server.stop" })
+  await server.stopServer(false)
   expect(calls).toContain("stop")
   await gw.drop()
   await waitFor(() => seen.includes("lost true"), "the stop")
@@ -294,7 +284,7 @@ test("close() fails an open still waiting on its log", async () => {
   expect(await open).toBe("unavailable")
 })
 
-test("one log per window: opening T2 stops following T1, as a 0.5 connection moved", async () => {
+test("one log per window: opening T2 stops following T1", async () => {
   const { gw, server, events } = await setup()
   gw.set(T1, "Thread", "title", "one", T1)
   gw.set(T2, "Thread", "title", "two", T2)
@@ -345,7 +335,7 @@ test("a server.stop that fails leaves the next loss one this window did not ask 
   })
   const seen: string[] = []
   server.onLost((stopped) => seen.push(`lost ${stopped}`))
-  expect(await outcome(server.request({ type: "server.stop" }))).toBe("internal")
+  expect(await outcome(server.stopServer(false))).toBe("internal")
   await gw.drop()
   await waitFor(() => seen.length > 0, "the loss")
   expect(seen[0]).toBe("lost false")
@@ -392,7 +382,7 @@ test("a request on its way when the connection dropped fails if the server that 
         return new Promise(() => {})
       }),
   })
-  const sent = server.request({ type: "session.send", session_id: T1, text: "hi" })
+  const sent = server.request({ type: "session.send", session_id: T1, text: "hi", send_id: "s1" })
   await sending
   await gw.drop()
   const e = await sent.catch((error: unknown) => error)

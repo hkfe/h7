@@ -1,7 +1,7 @@
 // The threads the keys go to: by their place in the sidebar, the one after
 // or before, and the next that waits for the user.
 
-import type { SessionInfo } from "../protocol"
+import type { SessionInfo } from "../model"
 import type { App } from "./app"
 import type { Target } from "./session"
 import type { Group, ThreadRow } from "./threads"
