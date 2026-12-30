@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use heck::ToUpperCamelCase;
 
+use crate::emit::rust_errors::const_name;
 use crate::emit::{
     error_enum, event_static, method_static, node_static, remote_static, rust_ident,
 };
@@ -282,12 +283,28 @@ const LOOKUPS: &str = r#"
 "#;
 
 pub fn emit(ir: &Ir) -> String {
+    emit_with(ir, false)
+}
+
+/// [`emit`], and with `codes` the typed errors name each code by its
+/// `h7_errors::codes` constant, so the crate then needs `h7-errors`.
+pub fn emit_with(ir: &Ir, codes: bool) -> String {
     // Local services are not on the wire.
     let ir = &ir.wire();
     let mut o = String::from(RT);
     o.push_str(&registry(ir));
-    o.push_str(&errors(ir));
+    o.push_str(&errors(ir, codes));
     o
+}
+
+/// A code as a `&str` expression: its `h7_errors::codes` constant with
+/// `codes`, else the literal.
+fn code_text(code: &str, codes: bool) -> String {
+    if codes {
+        format!("h7_errors::codes::{}.as_str()", const_name(code))
+    } else {
+        format!("{code:?}")
+    }
 }
 
 fn full(s: &Service, message: &str) -> String {
@@ -515,7 +532,7 @@ fn details<'a>(ir: &'a Ir, e: &ErrorInfo) -> Option<&'a [IrField]> {
     Some(msg.fields.as_slice())
 }
 
-fn errors(ir: &Ir) -> String {
+fn errors(ir: &Ir, codes: bool) -> String {
     let mut o = String::from(
         "#[allow(dead_code, unused_imports, clippy::all)]\npub mod errors {\n    //! Each service's typed errors (spec 10.2), declared in the schema.\n    use super::{pb, rt};\n\n",
     );
@@ -565,7 +582,7 @@ fn errors(ir: &Ir) -> String {
             } else {
                 format!("Self::{v}")
             };
-            let _ = writeln!(o, "                {pat} => {:?},", e.code);
+            let _ = writeln!(o, "                {pat} => {},", code_text(&e.code, codes));
         }
         o.push_str("                Self::Other(e) => &e.code,\n            }\n        }\n\n");
         o.push_str("        /// The same error with a cause (spec 10.2): what went wrong underneath.\n        pub fn with_cause(self, cause: impl Into<String>) -> Self {\n            Self::Other(rt::ServiceError::from(self).with_cause(cause))\n        }\n    }\n\n");
@@ -595,16 +612,19 @@ fn errors(ir: &Ir) -> String {
                     );
                     let _ = writeln!(
                         o,
-                        "                    rt::ServiceError {{ details, ..rt::ServiceError::new({:?}, message, {:?}) }}",
-                        e.code, e.next
+                        "                    rt::ServiceError {{ details, ..rt::ServiceError::new({}, message, {:?}) }}",
+                        code_text(&e.code, codes),
+                        e.next
                     );
                     o.push_str("                }\n");
                 }
                 _ => {
                     let _ = writeln!(
                         o,
-                        "                {en}::{v} => rt::ServiceError::new({:?}, {:?}, {:?}),",
-                        e.code, e.message, e.next
+                        "                {en}::{v} => rt::ServiceError::new({}, {:?}, {:?}),",
+                        code_text(&e.code, codes),
+                        e.message,
+                        e.next
                     );
                 }
             }

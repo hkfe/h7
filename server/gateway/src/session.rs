@@ -862,7 +862,8 @@ impl Session {
             }
             Ok((None, Ok(_))) => {}
             Err(e) => self.shared.note_failure(format!(
-                "h7/gateway_session_failed: a remote of {} failed: {e}",
+                "{}: a remote of {} failed: {e}",
+                h7_errors::codes::GATEWAY_SESSION_FAILED,
                 self.client
             )),
         }

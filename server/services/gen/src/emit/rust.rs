@@ -15,6 +15,9 @@ use crate::ir::{Ir, Message};
 pub struct RustOptions {
     /// Include the Luau v2 bindings (the crate then needs mlua).
     pub luau: bool,
+    /// Name each typed error's code by its `h7_errors::codes` constant (the
+    /// crate then needs h7-errors). Only the real schema has them.
+    pub codes: bool,
 }
 
 pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
@@ -32,7 +35,7 @@ pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
         src.push_str(&format!("    pub mod {key} {{\n{code}\n    }}\n"));
     }
     src.push_str("}\n");
-    src.push_str(&rust_registry::emit(ir));
+    src.push_str(&rust_registry::emit_with(ir, opts.codes));
     src.push_str(&rust_traits::emit(ir));
     if opts.luau {
         src.push_str(&rust_luau::emit(ir));

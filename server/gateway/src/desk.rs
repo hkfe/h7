@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use h7_errors::codes;
 use h7_kernel::{AddrPattern, Address, Envelope, Grant, Kind};
 use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::{StateTree, View};
@@ -105,7 +106,7 @@ fn send_decided(shared: &Shared, now_ms: u64, down_for: &mut u32) -> Option<Dura
             Err(e) => {
                 book.unpop(d);
                 drop(book);
-                shared.note_failure(format!("h7/gateway_grant: {e}"));
+                shared.note_failure(format!("{}: {e}", codes::GATEWAY_GRANT));
                 return Some(Duration::from_secs(1));
             }
         };
@@ -128,7 +129,8 @@ fn send_decided(shared: &Shared, now_ms: u64, down_for: &mut u32) -> Option<Dura
                 drop(book);
                 *down_for = down_for.saturating_add(1);
                 shared.note_failure(format!(
-                    "h7/gateway_refused: the prompt reply to {owner} was not delivered; retrying"
+                    "{}: the prompt reply to {owner} was not delivered; retrying",
+                    codes::GATEWAY_REFUSED
                 ));
                 let backoff = shared
                     .config

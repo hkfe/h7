@@ -48,6 +48,27 @@ fn errors_are_typed() {
 }
 
 #[test]
+fn with_codes_the_typed_errors_name_each_code_by_its_constant() {
+    let src = rust_registry::emit_with(&common::sample_ir(), true);
+    format_rust(&src).unwrap();
+    assert!(
+        src.contains("                Self::Conflict => h7_errors::codes::CONFLICT.as_str(),\n")
+    );
+    assert!(src.contains("SampleError::Conflict => rt::ServiceError::new(h7_errors::codes::CONFLICT.as_str(), \"it changed while you edited it\", \"reload it and try again\"),"));
+    assert!(
+        src.contains("..rt::ServiceError::new(h7_errors::codes::SAMPLE_MISSING.as_str(), message,")
+    );
+    // The miette code stays a literal: the attribute takes no expression.
+    assert!(
+        src.contains("#[diagnostic(code(\"h7/conflict\"), help(\"reload it and try again\"))]")
+    );
+    // Without codes, as for the sample crate, every code is its text.
+    let plain = rust_registry::emit(&common::sample_ir());
+    assert!(!plain.contains("h7_errors::"));
+    assert!(plain.contains("                Self::Conflict => \"h7/conflict\",\n"));
+}
+
+#[test]
 fn help_text_braces_are_escaped() {
     let f = h7_services_gen::load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[calls.c]\nerrors = [\"h7/e\"]\n[errors.e]\nmessage = \"x\"\nnext = \"run {this}\"\n").unwrap();
     let ir = h7_services_gen::ir::lower(&[f]).unwrap();

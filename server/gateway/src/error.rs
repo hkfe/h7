@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use h7_errors::codes;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GatewayError {
     #[error("bad request: {0}")]
@@ -46,23 +48,23 @@ impl GatewayError {
     /// forwards the Warden's own code; `h7/gateway_refused` (index 14) is
     /// the fallback when a refusal has no Warden code to forward.
     pub const CODES: [&'static str; 17] = [
-        "h7/gateway_bad_request",
-        "h7/gateway_unknown_remote",
-        "h7/gateway_wrong_direction",
-        "h7/gateway_no_handler",
-        "h7/gateway_not_granted",
-        "h7/busy",
-        "h7/gateway_too_many_subs",
-        "h7/gateway_already_attached",
-        "h7/gateway_not_attached",
-        "h7/prompt_answered",
-        "h7/prompt_expired",
-        "h7/prompt_unknown",
-        "h7/gateway_client_gone",
-        "h7/gateway_grant",
-        "h7/gateway_refused",
-        "h7/gateway_session_failed",
-        "h7/intent_caller_gone",
+        codes::GATEWAY_BAD_REQUEST.as_str(),
+        codes::GATEWAY_UNKNOWN_REMOTE.as_str(),
+        codes::GATEWAY_WRONG_DIRECTION.as_str(),
+        codes::GATEWAY_NO_HANDLER.as_str(),
+        codes::GATEWAY_NOT_GRANTED.as_str(),
+        codes::BUSY.as_str(),
+        codes::GATEWAY_TOO_MANY_SUBS.as_str(),
+        codes::GATEWAY_ALREADY_ATTACHED.as_str(),
+        codes::GATEWAY_NOT_ATTACHED.as_str(),
+        codes::PROMPT_ANSWERED.as_str(),
+        codes::PROMPT_EXPIRED.as_str(),
+        codes::PROMPT_UNKNOWN.as_str(),
+        codes::GATEWAY_CLIENT_GONE.as_str(),
+        codes::GATEWAY_GRANT.as_str(),
+        codes::GATEWAY_REFUSED.as_str(),
+        codes::GATEWAY_SESSION_FAILED.as_str(),
+        codes::INTENT_CALLER_GONE.as_str(),
     ];
 
     pub fn code(&self) -> &'static str {

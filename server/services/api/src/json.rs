@@ -20,30 +20,34 @@ use prost_reflect::{
 pub enum JsonError {
     /// The encoded FileDescriptorSet is not valid.
     #[error("the descriptor set does not decode: {0}")]
-    #[diagnostic(
-        code(h7::services::descriptors),
-        help("regenerate services.rs; DESCRIPTORS comes from h7-services-gen")
-    )]
+    #[diagnostic(help("regenerate services.rs; DESCRIPTORS comes from h7-services-gen"))]
     Descriptors(String),
     /// No message in the descriptor set has that full name.
     #[error("no schema message is named {0}")]
-    #[diagnostic(
-        code(h7::services::unknown_message),
-        help("use a full name such as h7.svc.files.ReadRequest; registry::METHODS lists them")
-    )]
+    #[diagnostic(help(
+        "use a full name such as h7.svc.files.ReadRequest; registry::METHODS lists them"
+    ))]
     UnknownMessage(String),
     /// The bytes are not an encoding of the named message.
     #[error("{name} does not decode: {why}")]
-    #[diagnostic(
-        code(h7::services::bad_payload),
-        help("check that the payload is the message its envelope names")
-    )]
+    #[diagnostic(help("check that the payload is the message its envelope names"))]
     Decode {
         /// The message's full name.
         name: String,
         /// What the decoder said.
         why: String,
     },
+}
+
+impl h7_errors::Coded for JsonError {
+    fn code(&self) -> h7_errors::Code {
+        use h7_errors::codes as c;
+        match self {
+            JsonError::Descriptors(_) => c::CODEC_DESCRIPTORS,
+            JsonError::UnknownMessage(_) => c::CODEC_UNKNOWN_MESSAGE,
+            JsonError::Decode { .. } => c::CODEC_BAD_PAYLOAD,
+        }
+    }
 }
 
 /// Renders schema messages as canonical JSON.

@@ -279,7 +279,7 @@ pub async fn run<C: Caller + ?Sized>(q: &LogQuery, caller: &C) -> Result<String,
 }
 
 fn with_next(mut e: ServiceError) -> ServiceError {
-    if e.code == "h7/tool_not_granted" {
+    if e.code == h7_errors::codes::TOOL_NOT_GRANTED.as_str() {
         e.next = NEXT_GRANT.to_string();
     }
     e

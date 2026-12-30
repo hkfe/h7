@@ -184,7 +184,7 @@ fn follow_failed(e: FollowError) -> SearchError {
 }
 
 fn task_failed(e: tokio::task::JoinError) -> SearchError {
-    failed("h7/internal", &e)
+    failed(h7_errors::codes::INTERNAL.as_str(), &e)
 }
 
 /// Hits a query returns: unset or 0 means [`DEFAULT_LIMIT`], at most

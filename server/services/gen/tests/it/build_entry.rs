@@ -26,7 +26,10 @@ fn run(schema: &Path, out: &Path) -> Result<(), GenError> {
         schema,
         &schema.join("fields.lock"),
         out,
-        &RustOptions { luau: false },
+        &RustOptions {
+            luau: false,
+            codes: false,
+        },
     )
 }
 
