@@ -442,14 +442,15 @@ fn catalog_reports_open_no_turn() {
     }
 }
 
-/// A mode named like one of H7's carries its risk; any other mode, and any
-/// option that is not the mode, carries none.
+/// A mode named like one of H7's, or a known agent mode, carries its risk;
+/// any other mode, and any option that is not the mode, carries none.
 #[test]
 fn a_mode_named_like_an_h7_mode_carries_its_risk() {
     let modes = json!({"id": "perm", "name": "Mode", "category": "mode", "type": "select",
         "currentValue": "default", "options": [
             {"value": "default"}, {"value": "acceptEdits"}, {"value": "auto"},
-            {"value": "bypassPermissions"}, {"value": "yolo"}]});
+            {"value": "bypassPermissions"}, {"value": "autoEdit"}, {"value": "yolo"},
+            {"value": "plan"}]});
     let other = json!({"id": "speed", "name": "Speed", "type": "select",
         "currentValue": "auto", "options": [{"value": "auto"}]});
     let mut parser = parser();
@@ -475,7 +476,9 @@ fn a_mode_named_like_an_h7_mode_carries_its_risk() {
             ("acceptEdits".to_owned(), Some(Risk::Elevated)),
             ("auto".to_owned(), Some(Risk::Elevated)),
             ("bypassPermissions".to_owned(), Some(Risk::Bypass)),
-            ("yolo".to_owned(), None),
+            ("autoEdit".to_owned(), Some(Risk::Elevated)),
+            ("yolo".to_owned(), Some(Risk::Bypass)),
+            ("plan".to_owned(), None),
         ]
     );
     assert_eq!(risks("speed"), [("auto".to_owned(), None)]);

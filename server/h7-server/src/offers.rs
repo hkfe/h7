@@ -20,8 +20,7 @@ use h7_threads::ThreadError;
 use h7_threads::host::EngineFactory;
 use tokio::task::JoinHandle;
 
-use crate::backend_switch::Switches;
-use crate::systems::helpers::DEFAULT_BACKEND;
+use crate::backend_switch::{ALWAYS_ON, Switches};
 use tokio::time::Instant;
 
 /// How long a backend may take, from its start, to list its models.
@@ -115,7 +114,9 @@ pub async fn probe(factory: &dyn EngineFactory, cwd: &Path) -> Probed {
 /// manifest, and whether a new thread starts on it.
 fn with_facts(mut report: c::ProviderSetEvent, manifest: &BackendManifest) -> c::ProviderSetEvent {
     report.takes_over = Some(manifest.capabilities.takes_over);
-    report.default = Some(manifest.backend.id == DEFAULT_BACKEND);
+    // New threads start on the backend that is always on, not on the
+    // helpers' backend, which may change on its own.
+    report.default = Some(manifest.backend.id == ALWAYS_ON);
     report
 }
 

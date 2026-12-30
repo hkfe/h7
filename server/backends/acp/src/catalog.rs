@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashSet};
 use h7_backend_contract::catalog::{mode_risk, tidy, tidy_commands};
 use h7_backend_contract::{
     CommandSource, EventBody, ModelOption, OptionChoice, OptionKind, ProviderCommand,
-    ProviderModel, codes,
+    ProviderModel, Risk, codes,
 };
 use serde_json::Value;
 
@@ -262,10 +262,16 @@ fn legacy_mode(modes: &Value) -> Option<ModelOption> {
 
 /// Each mode choice with the risk of the H7 mode of the same id: an agent
 /// that names a mode `acceptEdits` or `bypassPermissions` means what
-/// Claude Code means by it. Other ids say nothing.
+/// Claude Code means by it. Gemini CLI's `yolo` runs every tool without
+/// asking and its `autoEdit` edits without asking, so they carry the same
+/// risks (contract spec 6.2). Other ids say nothing.
 fn with_risk(choices: &mut [OptionChoice]) {
     for c in choices {
-        c.risk = mode_risk(Some(c.value.as_str()), false);
+        c.risk = match c.value.as_str() {
+            "yolo" => Some(Risk::Bypass),
+            "autoEdit" => Some(Risk::Elevated),
+            id => mode_risk(Some(id), false),
+        };
     }
 }
 
