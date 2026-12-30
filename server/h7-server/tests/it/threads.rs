@@ -86,6 +86,38 @@ fn placement_and_thread_letters_are_classified() {
     assert_eq!(ThreadClassify.action(&place), Action::Call);
 }
 
+/// The prompt desk's answer to a thread's ask, with the desk's grant.
+/// Anyone else's stays unknown: an agent must not answer its own ask.
+#[test]
+fn only_the_gateway_of_the_node_replies_to_an_ask() {
+    use h7_services_api::pb::common::{Call, call::Target};
+    use prost::Message;
+    let reply = |from: &str, to: &str| {
+        let call = Call {
+            target: Some(Target::Method("reply".into())),
+            args: Vec::new(),
+        };
+        let body = Body::wire(Bytes::from(call.encode_to_vec()));
+        ThreadClassify.action(&Envelope::new(Kind::Call, addr(from), addr(to), body))
+    };
+    for to in ["h7://o/n/thread/t1", "h7://o/n/thread/t1/agent/a"] {
+        let Action::Tool { name, .. } = reply("h7://o/n/gateway/main", to) else {
+            panic!("{to}: not a tool")
+        };
+        assert_eq!(name, "prompt:reply", "{to}");
+    }
+    for from in [
+        "h7://o/n/client/tui-1",
+        "h7://o/n/thread/t1",
+        "h7://o/n/thread/t1/agent/a",
+        "h7://o/n/plugin/git",
+        "h7://o/n/thread/t1/gateway/main",
+        "h7://o/other/gateway/main",
+    ] {
+        assert!(is_unknown(&reply(from, "h7://o/n/thread/t1")), "{from}");
+    }
+}
+
 /// A thread's backend runs the program `config.toml` names for it
 /// (`[backends.<id>] program`, else for claude the top-level `claude`),
 /// read at each start. The programs here do not exist, so the start fails
