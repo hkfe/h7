@@ -1450,6 +1450,49 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 .hero.hero .hf + .lede { margin-top: clamp(22px, 2vw, 36px); }
 @media (max-width: 1100px) { .hero.hero .tally.hf { order: 0; max-width: 440px; margin: 18px 0 26px; padding: 0 8px 8px 0; border: 0; } }
 
+/* ================= Round z10 ================= */
+/* Run many: a dark-orange slab behind the Threads card, its two long sides ragged in the stepped language of the band
+   joins, turned 90 degrees (img/vstep-u-l/r.svg, _z10_bg.py). Hard edges only. From 701px it runs the height of the band. */
+.rp-fig::before { content: none !important; }
+.rp.rp { --rp-s: clamp(20px, 2.2vw, 40px); z-index: 0; clip-path: inset(calc(var(--edge-h) * -1) 0 0 0) !important; }
+.rp-fig::after { content: ""; position: absolute; z-index: -1; top: -200vh; bottom: -200vh; left: calc((var(--rp-s) + var(--edge-h)) * -1); width: calc(var(--rp-list) + 2 * (var(--rp-s) + var(--edge-h)));
+  background: url(/img/vstep-u-l.svg) repeat-y 0 0 / var(--edge-h) var(--edge-w), url(/img/vstep-u-r.svg) repeat-y 100% 0 / var(--edge-h) var(--edge-w), linear-gradient(#bf5017, #bf5017) no-repeat 50% 0 / calc(100% - 2 * var(--edge-h) + 2px) 100%; }
+@media (max-width: 1100px) {
+  .rp.rp { --rp-s: 8px; clip-path: none !important; }
+  .rp-fig::after { top: -28px; bottom: auto; height: calc(var(--rp-list) * 810 / 542 + 56px); }
+}
+@media (max-width: 700px) {
+  .rp-fig::after { left: calc(var(--pad) * -1); width: calc(var(--pad) + min(100vw - 2 * var(--pad), 320px) + 18px + var(--edge-h)); height: calc(min(100vw - 2 * var(--pad), 320px) * 810 / 542 + 56px);
+    background: url(/img/vstep-u-r.svg) repeat-y 100% 0 / var(--edge-h) var(--edge-w), linear-gradient(#bf5017, #bf5017) no-repeat 0 0 / calc(100% - var(--edge-h) + 1px) 100%; }
+}
+
+/* ================= Round z11 ================= */
+/* The token count is the last thing in the hero's right column (headline, lede, action, proof): a thin rule the width of the
+   lede, a flap readout, and the label as a second line in the lede's type. One left edge. From 1101px the column hangs off the
+   headline: the lede's first line sits at its cap height, the label's baseline on the baseline of "you watching." */
+.hero.hero .hero-side { justify-content: space-between; }
+.hero.hero .tally.proof { container-type: inline-size; order: 4; display: block; align-self: stretch; margin: clamp(14px, 1.2vw, 22px) 0 0; padding: clamp(14px, 1.15vw, 22px) 0 0; border: 0; border-top: 1px solid #a9a9a9; }
+.hero.hero .proof .tally-n { --tf: clamp(22px, 1.8vw, 34px); display: flex; align-items: flex-start; gap: .17em; margin: 0; padding-block: .17em .3em; font: 400 min(var(--tf), 9.6cqw)/1 var(--display); letter-spacing: 0; color: var(--paper); }
+.hero.hero .proof .tally-n i { width: .76em; text-align: center; background: linear-gradient(#262626 50%, #171717 50%); box-shadow: 0 -.17em 0 #262626, 0 .17em 0 #171717; }
+.hero.hero .proof .tally-n i::after { content: ""; position: absolute; z-index: 1; left: 0; right: 0; top: calc(50% - 1px); height: 1px; background: #0c0c0c; }
+.hero.hero .proof .tally-n s { position: relative; top: .3em; align-self: flex-end; width: .2em; height: .33em; margin-inline: -.02em; overflow: hidden; color: transparent; background: linear-gradient(var(--ember), var(--ember)) no-repeat 0 0 / 100% .2em, linear-gradient(var(--ember), var(--ember)) no-repeat 0 100% / .1em .14em; }
+.hero.hero .proof .tally-l { display: block; margin: clamp(4px, .45vw, 9px) 0 0; color: #474747; font: 500 clamp(15.5px, 1.06vw, 19.5px)/1.3 var(--sans); letter-spacing: -.012em; }
+@media (min-width: 1101px) and (max-width: 2199px) { .hero.hero { --side: clamp(388px, 25.5vw, 480px); } }
+@media (min-width: 2200px) {
+  .hero.hero .proof .tally-n { --tf: 44px; }
+  .hero.hero .proof .tally-l { font-size: 23px; }
+}
+@media (min-width: 1101px) {
+  .hero.hero .hero-side { padding-block: calc(var(--h1) * .09 - .5em) calc(var(--h1) * .135 - .56em); font-size: clamp(15px, 1vw, 18.5px); }
+  .hero.hero .lede { margin-top: 0; }
+  .hero.hero .hero-act { margin-top: clamp(16px, 1.4vw, 26px); }
+}
+@media (max-width: 1100px) {
+  .hero.hero .tally.proof { order: 3; max-width: 34em; margin-top: 28px; padding-top: 18px; }
+  .hero.hero .proof .tally-n { --tf: 27px; }
+  .hero.hero .proof .tally-l { margin-top: 11px; font-size: 16.5px; }
+}
+
 /* H7 desktop app, drawn live: a static copy of the real client's markup and styles (clients/desktop),
    generated from the same mock scene as img/desktop@2x.webp. Not interactive. Everything is under .dk. */
 @font-face{font-family:"H7 Geist";font-weight:400;font-style:normal;font-display:swap;src:url(/fonts/geist-latin-400-normal.woff2) format("woff2")}
