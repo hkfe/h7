@@ -4,7 +4,9 @@
 use std::sync::Barrier;
 
 use crate::support::{code, home, new};
-use h7_accounts::{AccountId, AccountsError, AccountsFile, FILE, FOLDERS, LOCK, MARKER};
+use h7_accounts::{AccountId, AccountsError, AccountsFile, FILE, FOLDERS};
+#[cfg(unix)]
+use h7_accounts::{LOCK, MARKER};
 
 const HEAD: &str = "version = 1\nhome = '/h'\n";
 

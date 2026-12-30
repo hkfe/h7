@@ -204,7 +204,7 @@ fn network_and_device_paths_are_refused_and_stored_paths_are_plain() {
         );
     }
     let file = AccountsFile::new(&std::fs::canonicalize(&h.path).unwrap());
-    let work = file.add(&support::new("claude", "Work")).unwrap();
+    let work = file.add(&crate::support::new("claude", "Work")).unwrap();
     assert!(!work.folder.to_str().unwrap().starts_with(r"\\"));
     assert!(work.folder.is_dir());
 }
@@ -217,7 +217,7 @@ fn a_path_the_file_cannot_hold_is_refused() {
     let odd = h.tmp.path().join(std::ffi::OsStr::from_bytes(b"a\xff"));
     std::fs::create_dir(&odd).unwrap();
     assert_eq!(code(h.add_in("Work", &odd)), "h7/account_bad_folder");
-    let failed = AccountsFile::new(&odd).add(&support::new("claude", "Work"));
+    let failed = AccountsFile::new(&odd).add(&crate::support::new("claude", "Work"));
     assert_eq!(code(failed), "h7/account_bad_folder");
     assert_eq!(std::fs::read_dir(odd.join(FOLDERS)).unwrap().count(), 0);
 }

@@ -1803,6 +1803,7 @@ async fn a_removed_account_says_so_also_before_its_first_message() {
 
 // Attempts to break it: folders and lists that go wrong.
 
+#[cfg(unix)]
 /// The manifest of `agent`, whose usual folder is `~/.agent`.
 fn with_usual_folder(home: &Home) -> BackendManifest {
     let mut manifest = program("agent", &home.cli, &home.seen).manifest.clone();

@@ -1,13 +1,15 @@
 //! Attempts to break the list and its folders.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::support::{Home, code, copy, home, new};
-use h7_accounts::{
-    AccountsError, AccountsFile, Around, FOLDERS, Gone, MARKER, Provider, Reach, Shield,
-};
+#[cfg(unix)]
+use h7_accounts::{AccountsError, Gone, MARKER};
+use h7_accounts::{AccountsFile, Around, FOLDERS, Provider, Reach, Shield};
 
 fn copied(h: &Home) -> AccountsFile {
     let there = h.tmp.path().join("copy");
