@@ -32,7 +32,14 @@ returns = { notices = { n = 1, type = "list<Notice>" } }
 requires = { tool = "notices:read" }
 
 [errors.notices_bad_notice]
+title = "The notice is not valid"
 doc = "The notice is not valid."
 message = "that notice is not valid: {why}"
-next = "level is info, warn or error; code is area/snake_case; message is not empty"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "level is info, warn or error; code is area/snake_case; message is not empty"
 fields = { why = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true

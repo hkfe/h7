@@ -1,0 +1,42 @@
+#:schema ../schema.json
+[area]
+name = "update"
+prefix = "update_"
+doc = "h7 update."
+owner = "packaging/h7up"
+
+[errors.update_usage]
+title = "h7 update was given the wrong words"
+next = "run h7 update --help to see what it takes"
+doc = "h7 update was run with an argument or flag it does not know."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.update_managed]
+title = "A package manager updates this H7"
+next = "update H7 with the package manager that installed it"
+doc = "H7 was installed by a package manager, so h7 update leaves the update to it."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.update_failed]
+title = "The update failed"
+next = "read the message, fix what it names, then run h7 update again"
+doc = "h7 update could not finish. The installed H7 is left as it was."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.update_io]
+title = "The update could not read or write a file"
+next = "check the disk and the install folder's permissions, then run h7 update again"
+doc = "The operating system refused or failed a file operation while H7 was updating."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"

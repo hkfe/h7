@@ -59,19 +59,39 @@ log = true
 fields = { key = { n = 1, type = "string" } }
 
 [errors.storage_no_owner]
+title = "Only plugins have stores"
 doc = "Only plugins have stores."
 message = "{caller} is not a plugin, so it has no store"
-next = "call storage from a plugin"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "call storage from a plugin"
 fields = { caller = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
 
 [errors.storage_quota]
+title = "The store is full"
 doc = "Too much data."
 message = "that is more than the {max} bytes allowed"
-next = "store less, or remove old keys"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "store less, or remove old keys"
 fields = { max = { n = 1, type = "u64" } }
+class = "limit"
+severity = "error"
+fixer = "author"
+retry = "no"
 
 [errors.storage_bad_key]
+title = "Not a valid store key"
 doc = "A key is 1 to 256 bytes of text."
 message = "{key} is not a valid key"
-next = "use 1 to 256 bytes"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "use 1 to 256 bytes"
 fields = { key = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true

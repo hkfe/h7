@@ -102,70 +102,138 @@ requires = { tool = "gateway:deliver", isolation = "I0" }
 errors = ["h7/intent_caller_gone"]
 
 [errors.gateway_too_many_subs]
+title = "Too many subscriptions on one connection"
 doc = "A connection holds a bounded number of subscriptions."
 message = "at most {max} subscriptions per connection"
 next = "close subscriptions you no longer draw"
 fields = { max = { n = 1, type = "u32" } }
+class = "limit"
+severity = "warn"
+fixer = "h7"
+retry = "yes"
 
 [errors.gateway_already_attached]
+title = "The connection is already attached"
 doc = "Attach is once per connection."
 message = "this connection is already attached"
 next = "attach once per connection"
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
 
 [errors.gateway_not_attached]
+title = "The connection is not attached yet"
 doc = "Remote events ride the attach stream."
 message = "attach first"
 next = "open the attach stream before firing remote events"
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
 
 [errors.gateway_unknown_remote]
+title = "No such remote"
 doc = "The remote is not in the schema."
 message = "no such remote"
 next = "check the remote's name in server/services/schema"
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.gateway_wrong_direction]
+title = "The remote does not go that way"
 doc = "The remote does not go that way."
 message = "this remote does not go that way"
 next = "check the remote's kind and direction in server/services/schema"
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
 
 [errors.gateway_no_handler]
+title = "Nothing on the server answers this remote"
 doc = "No service answers the remote."
 message = "nothing on the server answers this remote"
 next = "the service that answers it is not running; check /plugin or server.log"
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.gateway_not_granted]
+title = "The grant does not allow this remote"
 doc = "The grant lacks the remote's tool."
 message = "the grant does not allow this remote"
 next = "ask for a grant that names this tool"
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.prompt_answered]
+title = "Someone answered the prompt first"
 doc = "First answer wins."
 message = "someone answered this prompt first"
 next = "nothing to do: the prompt is closed for every client"
+class = "state"
+severity = "info"
+fixer = "person"
+retry = "no"
+area = "prompt"
 
 [errors.prompt_expired]
+title = "The prompt timed out"
 doc = "The prompt timed out."
 message = "this prompt timed out"
 next = "nothing to do: the prompt is closed for every client"
+class = "state"
+severity = "info"
+fixer = "person"
+retry = "no"
+area = "prompt"
 
 [errors.prompt_unknown]
+title = "No open prompt there"
 doc = "No open prompt at that address."
 message = "no open prompt there"
 next = "nothing to do: the prompt is closed for every client"
+class = "state"
+severity = "info"
+fixer = "person"
+retry = "no"
+area = "prompt"
 
 [errors.gateway_bad_request]
+title = "The server does not understand the request"
 doc = "A request could not be decoded or is not valid here."
 message = "the server does not understand this request"
 next = "update the client: it sent something this server does not understand"
+class = "input"
+severity = "error"
+fixer = "h7"
+retry = "no"
 
 [errors.gateway_refused]
+title = "The warden refused it"
 doc = "The warden refused it, with no warden code to forward."
 message = "the warden refused it"
 next = "see the warden's code for what the grant lacks"
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.gateway_session_failed]
+title = "A client session failed"
 doc = "A client session broke."
 message = "a session failed"
 next = "the client reconnects and resumes; send server.log if it repeats"
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "auto"
 
 [remotes.answer_prompt]
 doc = "A person answers a prompt. The first answer wins."

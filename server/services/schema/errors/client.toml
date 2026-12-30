@@ -1,0 +1,62 @@
+#:schema ../schema.json
+[area]
+name = "client"
+prefix = "client_"
+doc = "H7's clients and the h7 launcher."
+owner = "clients/tui"
+
+[errors.client_unbound]
+title = "A client port is not bound yet"
+next = "it is a bug in H7; h7 bug reports it"
+doc = "A client used a port before it was bound to the server. It is a bug in the client."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7/tui_unbound", "h7/desktop_unbound"]
+
+[errors.client_no_address]
+title = "The client was connected without addressOf"
+next = "it is a bug in H7; h7 bug reports it"
+doc = "The client was connected without its addressOf, so thread calls cannot reach a thread. It is a bug in the client."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+replaces = ["h7/tui_no_address_of", "h7/desktop_no_address_of"]
+
+[errors.client_no_python]
+title = "No Python 3.9 or later was found"
+next = "install Python 3.9 or later and put it on PATH"
+doc = "h7 update and h7 plugin run in Python, and the launcher found no Python 3.9 or later."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.client_no_updater]
+title = "The updater is missing from the install"
+next = "install H7 again; the h7up and h7pkg packages ship beside it"
+doc = "The h7up or h7pkg package is not beside the installed h7, so the launcher cannot run it."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.client_spawn_failed]
+title = "The launcher cannot run a program it needs"
+next = "check that the install is complete; installing H7 again puts every program back"
+doc = "The h7 launcher could not start Python or h7-server."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.client_crashed]
+title = "The h7 launcher failed"
+next = "it is a bug in H7; h7 bug reports it"
+doc = "An error reached the launcher's top level. It is a bug in H7."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"

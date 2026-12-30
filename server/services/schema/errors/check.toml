@@ -1,0 +1,243 @@
+#:schema ../schema.json
+[area]
+name = "check"
+prefix = "check_"
+doc = "h7 plugin check: the static checks a plugin passes before it ships."
+owner = "server/plugins/host"
+
+[errors.check_layout]
+title = "The plugin folder does not follow the layout"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "move or remove the file the problem names; h7 plugin new shows the layout"
+doc = "The plugin folder does not follow the fixed layout (plugin.toml, src/, tests/, README.md, CHANGELOG.md, assets/)."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/layout"]
+
+[errors.check_raw_colour]
+title = "The plugin uses a raw colour"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "use a token such as \"accent\" or \"t2\"; raw \"#rrggbb\" colours belong only in Theme:Register"
+doc = "The plugin's code uses a raw colour, or a colour prop that is not a theme token."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/raw_colour"]
+
+[errors.check_service_unused]
+title = "The plugin declares a service it never uses"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "remove it from [services]: each service is a permission the user is asked for. Reading a handle's Session (inv.Session, win.Session) counts as using sessions: it is nil without sessions read"
+doc = "The plugin declares a service its code never asks for."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/service_unused"]
+
+[errors.check_scope_missing]
+title = "The plugin calls something it has no scope for"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "add the scope to the service in [services], or stop calling it"
+doc = "The plugin calls something that needs a scope its plugin.toml does not declare."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/scope_denied"]
+
+[errors.check_setting_getter]
+title = "The plugin reads a setting it does not declare"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "declare it under [settings.<key>], or use the getter the problem names"
+doc = "The plugin reads a setting it does not declare, or with a getter of the wrong type."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/setting_getter"]
+
+[errors.check_store_undeclared]
+title = "The plugin opens a store it does not declare"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "declare it under [storage.stores.<name>]; a record = true store opens with Storage:GetRecord"
+doc = "The plugin opens a store its plugin.toml does not declare, or opens it as the wrong kind."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/store_undeclared"]
+
+[errors.check_store_migration]
+title = "A store version has no migration"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "call Storage:Migrate(store, from, fn) for each older version, with literal arguments"
+doc = "A store's version has no migration from an older version."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/store_migration"]
+
+[errors.check_binding_undeclared]
+title = "The plugin registers a command, key or tool it does not declare"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "add it under [commands.<name>], [keys.<action>] or [tools.<name>]"
+doc = "The plugin registers a command, key or tool its plugin.toml does not declare."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/binding_undeclared"]
+
+[errors.check_handler_missing]
+title = "A plugin declares a command, key or tool it does not register"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "register it when the plugin loads, or remove it from plugin.toml"
+doc = "The plugin declares a command, key or tool its code does not register."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/lazy_undeclared"]
+
+[errors.check_key_reserved]
+title = "A default key is one H7 keeps for itself"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "pick another key. H7 keeps ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v, ctrl+w and ctrl+up/down/home/end in every mode, and enter, esc, tab, the arrows, home, end, pageup, pagedown, backspace, delete and plain characters outside the plugin's own surface"
+doc = "A [keys.<action>] default key is one H7 keeps for itself in that mode, so no plugin gets it."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/key_reserved"]
+
+[errors.check_mode_reserved]
+title = "A key mode is not open to plugins yet"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "use mode = \"global\" (or \"surface\") for now: composer and transcript keys come in a later minor version"
+doc = "A [keys.<action>] mode is composer or transcript, which plugin API 2.0 resolves as global."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/mode_reserved"]
+
+[errors.check_binding_differs]
+title = "Input:Map and plugin.toml bind different keys"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "bind keys and the mode in plugin.toml only, or make Keys and Mode match it"
+doc = "Input:Map gives Keys or Mode that differ from the action's [keys.<action>] in plugin.toml, which is what H7 binds."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/binding_differs"]
+
+[errors.check_docs]
+title = "The README or CHANGELOG is missing something"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "name each command, action and setting in README.md, and add a ## <version> heading to CHANGELOG.md"
+doc = "The plugin's README does not mention a command, action or setting, or its CHANGELOG has no entry for its version."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/docs"]
+
+[errors.check_types]
+title = "The plugin's Luau is not strict or does not type-check"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "start every file with --!strict and fix the type errors the problem names; editors with luau-lsp show them as you type"
+doc = "The plugin's Luau is not strict (--!strict on every file), or does not type-check against H7's type bundle (luau-lsp analyze)."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/types"]
+
+[errors.check_style]
+title = "The plugin's Luau is not formatted"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "run h7 plugin check --fix to format it"
+doc = "The plugin's Luau is not formatted with H7's StyLua config (tabs, 120 columns, double quotes)."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/style"]
+
+[errors.check_lint]
+title = "selene found a problem in the plugin's Luau"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "fix what the problem names: no globals but h7, no unused variables"
+doc = "selene, with H7's standard library, found a problem in the plugin's Luau."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+replaces = ["h7/lint"]
+
+[errors.check_exports_types]
+title = "A dependency's exports have no types here"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "ask the dependency's author to add export type Exports in src/exports.luau, with types only"
+doc = "A dependency's exports have no type here: it is not installed, its plugin.toml or src/exports.luau cannot be read, that file holds more than types or leaves a bracket, string or comment open, or its type names clash with another dependency's."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+replaces = ["h7/exports_types"]
+
+[errors.check_code_undeclared]
+title = "h7:Error names a code the plugin does not declare"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "declare the code under [errors.<name>] in plugin.toml"
+doc = "plugin check found h7:Error with a code literal that plugin.toml does not declare."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.check_code_unknown]
+title = "The plugin matches a code nobody declares"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "match an h7/ code from errors.json, one of the plugin's own, or one a declared dependency declares"
+doc = "plugin check found h7:Is or err.code == with a code literal that no one declares."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.check_code_foreign]
+title = "The plugin builds another owner's error"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "raise only the plugin's own codes with h7:Error"
+doc = "plugin check found a table literal that sets code to an h7/ code or another plugin's code."
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.check_code_renamed]
+title = "The plugin names a renamed code"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "use the new name the problem gives"
+doc = "plugin check found a code literal that names a code H7 has renamed. The old name works until its alias ends."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
+
+[errors.check_code_unused]
+title = "The plugin declares a code it never raises"
+next = "fix the plugin, then run h7 plugin check again"
+fix = "raise it, or remove it from [errors] in plugin.toml"
+doc = "plugin check found an [errors] entry that the plugin's source never raises."
+class = "plugin"
+severity = "warn"
+fixer = "author"
+retry = "no"
