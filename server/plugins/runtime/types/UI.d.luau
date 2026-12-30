@@ -217,6 +217,15 @@ export type MountSpec = {
 	Target: string?,
 	--- decoration (needed) and card only: the entry seq.
 	At: number?,
+	--- The window that draws it: a Caller, or "all" for every window.
+	--- Default: the caller of the handler that mounts it, or every
+	--- window outside a handler.
+	--- @since 2.0
+	To: (Caller | "all")?,
+	--- Runs when the person closes it, or when the session of the only
+	--- window that draws it ends (the mount then goes).
+	--- @since 2.0
+	OnClose: (() -> ())?,
 	--- Builds the tree. It runs again when a value it read changes; what
 	--- it makes in `scope` lives until the next render. nil takes the
 	--- mount down until it returns a node again. A tree has at most 2048
@@ -309,6 +318,55 @@ export type PanelSpec = {
 
 --- @since 2.0
 
+--- The window that started the work: opaque. Compare two with ==, and
+--- pass one to UI calls as `to`.
+--- @since 2.0
+declare extern type Caller with
+end
+
+--- A view a window shows: one of this plugin's mounts by id (a panel is
+--- "panel.<id>"), a thread, a picker (a catalog Option id such as
+--- "model"), or "settings", "plugins" or "help".
+--- @since 2.0
+export type ViewRef = string | { Thread: string } | { Picker: string }
+
+--- A question for the person. A pick needs Choices.
+--- @since 2.0
+export type AskSpec = {
+	Form: "confirm" | "pick" | "text",
+	--- At most 4096 bytes.
+	Question: string,
+	--- pick only: at most 64.
+	Choices: { { Id: string, Label: string, Detail: string? } }?,
+	Default: string?,
+	Placeholder: string?,
+	TimeoutMs: number?,
+}
+
+--- How an ask ended. Value is the answer: "yes" or "no" for a confirm,
+--- the choice's Id for a pick, the text for a text. Ok is true when the
+--- person answered (a confirm: with "yes").
+--- @since 2.0
+export type Answer = {
+	Ok: boolean,
+	Value: string?,
+	Outcome: "answered" | "timeout" | "cancelled" | "declined",
+}
+
+--- A reply: its text, or the text and a tone.
+--- @since 2.0
+export type ReplySpec = string | { Text: string, Tone: ("normal" | "ok" | "warn" | "error")? }
+
+--- How a note shows. TtlMs: 0 means 5000, at most 60000. A newer note
+--- of the same Group replaces the older one.
+--- @since 2.0
+export type NotifyOpts = {
+	Tone: ("normal" | "ok" | "warn" | "error")?,
+	TtlMs: number?,
+	Group: string?,
+	To: (Caller | "all")?,
+}
+
 --- @since 2.0
 declare extern type UI with
 	--- Shows a tree in a slot.
@@ -339,6 +397,28 @@ declare extern type UI with
 	--- Takes panel `id` down. An id with no panel does nothing.
 	--- @since 2.0
 	function RemovePanel(self, id: string)
+
+	--- Shows a view in a window and moves focus to it. `to` defaults to
+	--- the caller of the handler this runs in, else the person's most
+	--- recently active window. "all" needs the ui scope broadcast. A
+	--- string names one of this plugin's own mounts; another plugin's is
+	--- h7/intent_not_yours.
+	--- @since 2.0
+	function Open(self, view: ViewRef, to: (Caller | "all")?)
+	--- Brings an open view forward; one that is not open is opened.
+	--- @since 2.0
+	function Focus(self, view: ViewRef, to: (Caller | "all")?)
+	--- Closes a view. Closing a closed view does nothing.
+	--- @since 2.0
+	function Close(self, view: ViewRef, to: (Caller | "all")?)
+	--- Asks the person and waits for the answer. Call it in a handler or
+	--- a task: it yields.
+	--- @since 2.0
+	function Ask(self, spec: AskSpec, to: Caller?): Answer
+	--- A short note that goes away by itself. With no caller it shows in
+	--- every window.
+	--- @since 2.0
+	function Notify(self, text: string, opts: NotifyOpts?)
 
 	--- Components. Call them with a dot: UI.Text{ Text = "hi" }.
 	--- Top to bottom.
@@ -387,20 +467,42 @@ declare extern type UI with
 	Form: (props: FormProps) -> Node
 end
 
---- What a command's handler gets.
+--- What a command's or key's handler gets. The handler's return value
+--- is its reply: return "Saved" or { Text = ..., Tone = "warn" }, or
+--- nothing. Reply and Fail answer once, also later from a spawned task;
+--- a reply not given within 60 s is closed with
+--- h7/plugin_command_unhandled.
 --- @since 2.0
 export type Invocation = {
-	--- Everything after the command's name.
+	--- Everything after the command's name; "" for a key.
 	Args: string,
 	--- The thread it was typed in (h7://...), nil outside a thread.
 	Thread: string?,
+	--- The window that ran it; nil when no window did.
+	--- @since 2.0
+	Caller: Caller?,
+	--- @since 2.0
+	Reply: (self: Invocation, reply: ReplySpec) -> (),
+	--- Replies with an error.
+	--- @since 2.0
+	Fail: (self: Invocation, text: string) -> (),
+	--- As UI:Open, to this caller.
+	--- @since 2.0
+	Open: (self: Invocation, view: ViewRef) -> (),
+	--- @since 2.0
+	Focus: (self: Invocation, view: ViewRef) -> (),
+	--- @since 2.0
+	Close: (self: Invocation, view: ViewRef) -> (),
+	--- As UI:Ask, to this caller. It yields.
+	--- @since 2.0
+	Ask: (self: Invocation, spec: AskSpec) -> Answer,
+	--- @since 2.0
+	Notify: (self: Invocation, text: string, tone: ("normal" | "ok" | "warn" | "error")?) -> (),
 }
 
---- What a key action's handler gets.
+--- What a key action's handler gets: an Invocation whose Args is "".
 --- @since 2.0
-export type KeyInvocation = {
-	Thread: string?,
-}
+export type KeyInvocation = Invocation
 
 --- @since 2.0
 declare extern type Input with
@@ -408,8 +510,8 @@ declare extern type Input with
 	--- handler for the same name replaces the first. A name is at most 64
 	--- bytes; a plugin registers at most 256 commands and 256 keys.
 	--- @since 2.0
-	function Command(self, name: string, run: (inv: Invocation) -> ()): Handle
+	function Command(self, name: string, run: (inv: Invocation) -> ...any): Handle
 	--- Runs `run` for the manifest's [keys.<name>] action.
 	--- @since 2.0
-	function Key(self, name: string, run: (inv: KeyInvocation) -> ()): Handle
+	function Key(self, name: string, run: (inv: KeyInvocation) -> ...any): Handle
 end
