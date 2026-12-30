@@ -2,8 +2,8 @@
 // closes in the window; an ask shows as a question and its answer reaches
 // the prompt; a reply is the line under the input; notes come from the
 // SDK's queue; the person closing a view an intent opened tells the
-// server. Until the shared conformance runner lands (contract plan b, B11)
-// the scenarios push intents straight through the fake gateway.
+// server. The shared scenarios (conformance.test.ts) run every intent kind
+// and ViewKind too; these tests cover what the TUI does beyond them.
 
 import { afterEach, expect, test } from "bun:test"
 

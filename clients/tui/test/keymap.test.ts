@@ -108,7 +108,7 @@ test("the key map binds every actions.* id, or the parity ledger says why not", 
   // The threads list and the plan bind through keymap with the plugins' keys (SdkServer), not BINDINGS.
   const bound = new Set<string>([...Object.values(BINDINGS).flatMap((b) => [...b.byKey.values()]), ...Object.keys(LIST_KEYS)])
   const ledger = readFileSync(join(import.meta.dir, "..", "parity.toml"), "utf8")
-  expect(ids.filter((id) => !bound.has(id as ActionId) && !ledger.includes(`"action:${id}" = "gap: `))).toEqual([])
+  expect(ids.filter((id) => !bound.has(id as ActionId) && !ledger.includes(`"action:${id}" = "gap`))).toEqual([])
 })
 
 /** TS, TOML and Markdown files under `dir`, leaving out installs, builds and the `skip` folders. */

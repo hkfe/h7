@@ -110,17 +110,62 @@ NOTES_IDS = [
 ]
 
 
-class Tree:
-    """A temp repo: schema TOMLs and client parity files written inline."""
+# A schema with a replicated prop, a server-only one, an intent kind enum
+# and another enum: the per property, intent kind and enum value items.
+TREE = """
+[service]
+name = "Tree"
+key = "tree"
+version = "1.0.0"
 
-    def __init__(self, test, schema=None, clients=None):
+[enums.ThreadState]
+values = { idle = 1, running = 2 }
+
+[enums.IntentKind]
+values = { open = 1, notify = 2 }
+
+[nodes.Thread]
+path = "thread/{id}"
+visibility = "replicated"
+
+[nodes.Thread.props]
+busy = { n = 1, type = "bool?", visibility = "replicated", doc = "A turn runs." }
+session_id = { n = 2, type = "string", visibility = "server-only" }
+"""
+
+TREE_IDS = [
+    "enum:tree.ThreadState.idle",
+    "enum:tree.ThreadState.running",
+    "intent:notify",
+    "intent:open",
+    "node:tree.Thread",
+    "prop:tree.Thread.busy",
+]
+
+
+class Tree:
+    """A temp repo: schema TOMLs, conformance scenarios and client parity files written inline.
+
+    With the notes schema and no scenarios given, scenario `s.all` covers
+    every notes item, so `supported: s.all` marks them.
+    """
+
+    def __init__(self, test, schema=None, clients=None, scenarios=None):
         tmp = tempfile.TemporaryDirectory()
         test.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for name, text in (schema or {}).items():
             self.write(f"server/services/schema/{name}", text)
+        if scenarios is None and "notes.toml" in (schema or {}):
+            scenarios = {"s.all": NOTES_IDS}
+        for sid, covers in (scenarios or {}).items():
+            self.scenario(sid, covers)
         for client, text in (clients or {}).items():
             self.write(f"clients/{client}/parity.toml", text)
+
+    def scenario(self, sid, covers, id_=None):
+        body = {"id": id_ or sid, "doc": "A test scenario.", "covers": covers, "steps": [{"mark": "m", "expect": {}}]}
+        self.write(f"sdk/ts/conformance/scenarios/{sid}.json", json.dumps(body))
 
     def write(self, rel, text):
         path = self.root / rel
@@ -137,7 +182,7 @@ class Tree:
         return tomllib.loads(path.read_text(encoding="utf-8"))["items"]
 
 
-def marks(ids, value="supported"):
+def marks(ids, value="supported: s.all"):
     lines = ["[items]"] + [f'"{item_id}" = "{value}"' for item_id in ids]
     return "\n".join(lines) + "\n"
 
@@ -156,6 +201,7 @@ class LedgerTest(unittest.TestCase):
             ("actions", {"actions.toml": ACTIONS}, ["action:actions.open_palette"]),
             ("PanelElementKind values", {"panels.toml": PANELS}, ["panel:button", "panel:text"]),
             ("UiComponent, UiSlot and UiMotion values", {"toolkit.toml": UI_TOOLKIT}, ["motion:spin", "slot:screen", "ui:button", "ui:text"]),
+            ("replicated props, intent kinds and enum values", {"tree.toml": TREE}, TREE_IDS),
             (
                 "files together, sorted",
                 {"notes.toml": NOTES, "errors.toml": SHARED_ERRORS, "options.toml": OPTIONS},
@@ -196,9 +242,16 @@ class LedgerTest(unittest.TestCase):
 class MarkTest(unittest.TestCase):
     def test_mark_validity(self):
         cases = [
-            ("supported", True),
+            ("supported: s.all", True),
+            ("supported", False),
+            ("supported: ", False),
+            ("supported: Not An Id", False),
             ("no: x", True),
             ("gap: x", True),
+            ("gap until 2027-03-31: x", True),
+            ("gap until 2027-02-30: x", False),
+            ("gap until soon: x", False),
+            ("gap until 2027-03-31:", False),
             ("no:", False),
             ("no: ", False),
             ("maybe", False),
@@ -213,6 +266,118 @@ class MarkTest(unittest.TestCase):
                 self.assertEqual(code == 0, valid, out)
                 if not valid:
                     self.assertIn("error: tui: call:notes.add = ", out)
+
+
+class ScenarioTest(unittest.TestCase):
+    def test_supported_with_no_scenario_fails(self):
+        text = marks(NOTES_IDS[1:]) + '"call:notes.add" = "supported"\n'
+        tree = Tree(self, schema={"notes.toml": NOTES}, clients={"tui": text})
+        code, out = tree.run("check")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(error_lines(out)), 1, out)
+        self.assertIn("call:notes.add = 'supported' names no conformance scenario", error_lines(out)[0])
+
+    def test_supported_must_name_a_scenario_that_exists_and_covers_it(self):
+        cases = [
+            ("a missing scenario", "supported: s.gone", "names scenario s.gone, which does not exist"),
+            ("a scenario that does not cover it", "supported: s.other", "names scenario s.other, which does not cover it"),
+        ]
+        for label, mark, wanted in cases:
+            with self.subTest(label):
+                text = marks(NOTES_IDS[1:]) + f'"call:notes.add" = "{mark}"\n'
+                tree = Tree(
+                    self,
+                    schema={"notes.toml": NOTES},
+                    clients={"tui": text},
+                    scenarios={"s.all": NOTES_IDS, "s.other": NOTES_IDS[1:]},
+                )
+                code, out = tree.run("check")
+                self.assertEqual(code, 1)
+                self.assertEqual(len(error_lines(out)), 1, out)
+                self.assertIn(f"tui: call:notes.add {wanted}", error_lines(out)[0])
+
+    def test_two_scenarios_may_back_one_item(self):
+        text = marks(NOTES_IDS[1:]) + '"call:notes.add" = "supported: s.all, s.add"\n'
+        tree = Tree(
+            self,
+            schema={"notes.toml": NOTES},
+            clients={"tui": text},
+            scenarios={"s.all": NOTES_IDS, "s.add": ["call:notes.add"]},
+        )
+        code, out = tree.run("check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 scenarios", out)
+
+    def test_a_scenario_covering_an_id_not_in_the_ledger_fails(self):
+        tree = Tree(
+            self,
+            schema={"notes.toml": NOTES},
+            clients={"tui": marks(NOTES_IDS)},
+            scenarios={"s.all": NOTES_IDS + ["call:notes.gone"]},
+        )
+        code, out = tree.run("check")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(error_lines(out)), 1, out)
+        self.assertIn("scenario s.all covers call:notes.gone, which is not in the ledger", error_lines(out)[0])
+
+    def test_a_scenario_file_must_be_named_by_its_id(self):
+        tree = Tree(self, schema={"notes.toml": NOTES}, clients={"tui": marks(NOTES_IDS)})
+        tree.scenario("s.bad", NOTES_IDS, id_="s.other")
+        code, out = tree.run("check")
+        self.assertEqual(code, 1)
+        self.assertIn("s.bad.json: its id is not its file name", out)
+
+    def test_the_repo_scenarios_cover_only_ledger_ids(self):
+        # The real scenarios and the real ledger, as CI checks them.
+        root = Path(__file__).resolve().parents[3]
+        ledger = {item.id for item in client_parity.build_ledger(root)}
+        for sid, covers in client_parity.load_scenarios(root).items():
+            with self.subTest(sid):
+                self.assertEqual(covers - ledger, set())
+
+
+class ReleaseTest(unittest.TestCase):
+    TODAY = "2027-01-15"
+
+    def run_both(self, mark):
+        text = marks(NOTES_IDS[1:]) + f'"call:notes.add" = "{mark}"\n'
+        tree = Tree(self, schema={"notes.toml": NOTES}, clients={"tui": text})
+        return tree.run("check", "--today", self.TODAY), tree.run("check", "--release", "--today", self.TODAY)
+
+    def test_release_check_refuses_untriaged_undated_and_expired_gaps(self):
+        cases = [
+            ("untriaged", client_parity.UNTRIAGED, "is not triaged yet"),
+            ("no date", "gap: soon", "is a gap with no date"),
+            ("past its date", "gap until 2027-01-14: soon", "is a gap past its date (2027-01-14)"),
+        ]
+        for label, mark, wanted in cases:
+            with self.subTest(label):
+                (code, out), (release, release_out) = self.run_both(mark)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(release, 1, release_out)
+                self.assertEqual(len(error_lines(release_out)), 1, release_out)
+                self.assertIn(f"tui: call:notes.add {wanted}", error_lines(release_out)[0])
+                self.assertIn("release check:", release_out)
+
+    def test_plain_check_warns_of_a_gap_past_its_date(self):
+        (code, out), _ = self.run_both("gap until 2027-01-14: soon")
+        self.assertEqual(code, 0, out)
+        self.assertIn("warning: tui: call:notes.add is a gap past its date (2027-01-14)", out)
+
+    def test_release_check_passes_dated_gaps_and_no(self):
+        for mark in ["gap until 2027-01-15: today is fine", "gap until 2028-01-01: later", "no: never"]:
+            with self.subTest(mark):
+                (code, out), (release, release_out) = self.run_both(mark)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(release, 0, release_out)
+                self.assertNotIn("warning:", out)
+
+    def test_release_check_skips_the_desktop_ledger(self):
+        desktop = '[items]\n"call:notes.add" = "gap: not triaged yet"\n'
+        tree = Tree(self, schema={"notes.toml": NOTES}, clients={"tui": marks(NOTES_IDS), "desktop": desktop})
+        code, out = tree.run("check", "--release")
+        self.assertEqual(code, 0, out)
+        self.assertIn("desktop: skipped", out)
 
 
 class CheckTest(unittest.TestCase):

@@ -1,0 +1,25 @@
+{
+  "id": "thread.ended",
+  "doc": "Each way a turn ends, as the server writes it in ended_reason, and the failed and closed states.",
+  "covers": ["prop:tree.Thread.ended_reason", "enum:thread.TurnStatus.completed", "enum:thread.TurnStatus.failed", "enum:thread.TurnStatus.interrupted", "enum:tree.ThreadState.failed", "enum:tree.ThreadState.closed"],
+  "steps": [
+    {"set": ["h7://you/laptop/thread/1", "Thread", "title", "ends"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "idle"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 1]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "busy", false]},
+    {"mark": "not yet", "expect": {"thread": {"state": "idle", "endedReason": null}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "ended_reason", 1]},
+    {"mark": "completed", "expect": {"thread": {"state": "idle", "busy": false, "endedReason": "completed"}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "failed"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 4]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "ended_reason", 2]},
+    {"mark": "failed", "expect": {"thread": {"state": "failed", "endedReason": "failed"}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "idle"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 1]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "ended_reason", 3]},
+    {"mark": "interrupted", "expect": {"thread": {"state": "idle", "endedReason": "interrupted"}}},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "status", "closed"]},
+    {"set": ["h7://you/laptop/thread/1", "Thread", "state", 5]},
+    {"mark": "closed", "expect": {"thread": {"state": "closed", "busy": false}}}
+  ]
+}

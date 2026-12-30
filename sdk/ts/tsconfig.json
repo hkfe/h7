@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src", "test", "e2e"]
+  "include": ["src", "test", "e2e", "conformance"]
 }

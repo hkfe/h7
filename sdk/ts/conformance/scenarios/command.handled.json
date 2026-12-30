@@ -1,0 +1,9 @@
+{
+  "id": "command.handled",
+  "doc": "A server command handled: its intents go to the window.",
+  "covers": ["call:commands.run", "enum:intents.Outcome.handled"],
+  "steps": [
+    {"command": "/mode plan", "reply": {"outcome": "OUTCOME_HANDLED", "intents": [{"id": "c1", "kind": "INTENT_KIND_REPLY", "from": "server", "reply": {"text": "Mode: Plan", "tone": "TONE_OK"}}]}, "expect": {"handled": true}},
+    {"mark": "replied", "expect": {"shows": ["Mode: Plan"]}}
+  ]
+}

@@ -55,5 +55,12 @@ Everything in it is fast and deterministic.
   `sdk_ts.rs` / `gateway.e2e.ts` run against the real gateway.
 - **Client conformance is release layer.** Task 10 (the SDK against a real
   gateway) runs in release checks, not in the PR gate.
+- **Clients run the shared scenarios.** `conformance/runner.ts` replays each
+  `conformance/scenarios/<id>.json` on the FakeGateway to the SDK models and
+  to a client's real port and `IntentSurface` (contract spec 10).
+  `test/conformance.test.ts` runs them on a window built from the SDK alone
+  and checks that the runner catches drift; each client runs them in its
+  own `conformance.test.ts`. A client parity mark `supported: <id>` names
+  the scenarios that back it (`clients/PARITY.md`).
 - **Golden ProtoWire vectors** are contract fixtures shared with the Rust
   crates: both sides read the same files, and `H7_BLESS=1` rewrites them.
