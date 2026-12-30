@@ -45,6 +45,15 @@ fn the_prompt_desk_answers_install_prompts_with_its_own_tool() {
 }
 
 #[test]
+fn the_prompt_desk_answers_a_plugins_ask_with_its_own_tool() {
+    // A plugin's ask opens a Prompt under plugin/<name> (contract spec
+    // 5.4), so the desk sends plugin.reply there with its own grant.
+    let info = registry::method("plugin", "reply").unwrap();
+    assert_eq!(info.requires.tool, "prompt:reply");
+    assert_eq!(info.requires.isolation, Isolation::I0);
+}
+
+#[test]
 fn started_and_stopped_are_logged_and_the_plugin_node_exists() {
     assert_eq!(
         registry::event("plugins", "started").unwrap().log_kind,

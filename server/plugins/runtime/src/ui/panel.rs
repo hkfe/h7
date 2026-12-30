@@ -124,6 +124,7 @@ fn mount_of(p: &PanelOut) -> MountOut {
         order: 0.0,
         target: String::new(),
         at: 0,
+        client: String::new(),
         nodes,
         problem: String::new(),
     }
@@ -137,7 +138,7 @@ pub(super) fn press(
     id: &str,
     path: &str,
     kind: &str,
-    thread: Option<&str>,
+    call: super::intent::Call<'_>,
 ) -> mlua::Result<Acted> {
     let Some(ui) = state(lua) else {
         return Ok(Acted::Unknown);
@@ -159,9 +160,10 @@ pub(super) fn press(
     let Some((command, args)) = button else {
         return Ok(Acted::Unknown);
     };
-    // No borrow is held while the handler runs.
+    // No borrow is held while the handler runs. Nothing reads a reply
+    // to a press: what the command sends goes to the pressing window.
     Ok(
-        if invoke(lua, Which::Commands, &command, Some(&args), thread)? {
+        if invoke(lua, Which::Commands, &command, Some(&args), call, false)?.is_some() {
             Acted::Ran
         } else {
             Acted::Unknown
