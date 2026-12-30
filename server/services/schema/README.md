@@ -112,6 +112,11 @@ A file without `[service]` holds only `[errors]`, which any call may name:
 doc = "Someone else changed it first."
 message = "it changed while you edited it"
 next = "reload it and try again"
+title = "It changed while you edited it"
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 ```
 
 ## `[service]`
