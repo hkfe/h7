@@ -11,6 +11,9 @@ any other files, and a `plugin.toml`, which the author owns.
   not start on 0.6, so `h7 plugin search` marks them for H7 0.5 and 0.6
   does not install them. A new plugin's pull request adds its entry with
   only `tier = "community"`; only a maintainer sets or changes the rest.
+- **`revoked.toml`** lists revoked versions. The publish job signs it
+  into `revoked.json`, the feed H7 checks to stop or warn about
+  installed versions. Only a maintainer edits it.
 - **`marketplace.json`** is generated from the folders and `registry.toml` by
   `python devtools/registry/build_index.py build`. It is not committed.
 - **Defaults.** Plugins that `registry.toml` marks `default = true` ship

@@ -86,7 +86,8 @@ fi
 if [ "$code" = "200" ]; then
   mkdir -p site/plugins
   # marketplace.json from 0.6.1; index.json is all an older branch holds.
-  for f in marketplace.json marketplace.json.sig index.json index.json.sig; do
+  # revoked.json is the signed revocation feed (devtools/registry/revoke.py).
+  for f in marketplace.json marketplace.json.sig index.json index.json.sig revoked.json revoked.json.sig; do
     if [ -f "$index_tmp/x/$f" ]; then cp "$index_tmp/x/$f" site/plugins/; fi
   done
   if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi

@@ -18,15 +18,17 @@
 //!
 //! The crate needs `prost`, `futures-core`, `thiserror` and `miette` with
 //! its `derive` feature, and `mlua` when `luau` is on. A build never writes
-//! `fields.lock`: it fails when the lock is out of date, and the CLI's
-//! `--write-lock` updates it.
+//! `fields.lock` or `errors.lock`: it fails when either is out of date, and
+//! the CLI's `--write-lock` updates them. A schema without an `errors.lock`
+//! is not checked against one; its first `--write-lock` grandfathers every
+//! code.
 
 use std::path::Path;
 
 use crate::emit::rust::{self, RustOptions};
 use crate::error::GenError;
 use crate::ir::{self, Ir};
-use crate::{load, lock, validate};
+use crate::{errlock, load, lock, validate};
 
 pub fn load_valid(schema_dir: &Path) -> Result<Ir, GenError> {
     let files = load::load_dir(schema_dir)?;
@@ -51,6 +53,19 @@ pub fn load_checked(schema_dir: &Path, lock_path: &Path) -> Result<Ir, GenError>
         )));
     }
     lock::apply(&mut ir, &new);
+    let errors_path = errlock::beside(lock_path);
+    if let Some(old) = errlock::read(&errors_path)? {
+        let new = errlock::check(&ir, &old, &errlock::release()).map_err(GenError::Schema)?;
+        if new != old {
+            return Err(GenError::Lock(format!(
+                "{} is out of date: run `cargo run -p h7-services-gen -- --schema {} --lock {} --out <dir> --write-lock` and commit it with the schema",
+                errors_path.display(),
+                schema_dir.display(),
+                lock_path.display()
+            )));
+        }
+        errlock::apply(&mut ir, &new);
+    }
     Ok(ir)
 }
 
@@ -62,6 +77,12 @@ pub fn rust(
 ) -> Result<(), GenError> {
     println!("cargo:rerun-if-changed={}", schema_dir.display());
     println!("cargo:rerun-if-changed={}", lock_path.display());
+    // A path that does not exist would rerun every build. The real lock
+    // sits in `schema_dir`, which the first line already watches.
+    let errors_path = errlock::beside(lock_path);
+    if errors_path.exists() {
+        println!("cargo:rerun-if-changed={}", errors_path.display());
+    }
     let ir = load_checked(schema_dir, lock_path)?;
     let src = rust::emit(&ir, opts)?;
     crate::generate::write(&out_dir.join("services.rs"), &src)

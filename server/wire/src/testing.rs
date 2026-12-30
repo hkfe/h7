@@ -292,6 +292,7 @@ pub mod contract {
     use std::future::Future;
 
     use bytes::Bytes;
+    use h7_errors::codes;
     use h7_kernel::{Address, Envelope, Kind};
 
     use crate::transport::{Conn, EnvelopeRx, EnvelopeTx, Listener, Transport, split_endpoint};
@@ -467,7 +468,7 @@ pub mod contract {
         let (_rig, (mut d, _a)) = connected::<R>().await;
         d.tx.close().await.unwrap();
         let err = d.tx.send(env(b"late".to_vec())).await.unwrap_err();
-        assert_eq!(err.code(), "h7/wire_closed", "{err:?}");
+        assert_eq!(err.code(), codes::WIRE_CLOSED, "{err:?}");
     }
 
     /// A second `close` is not an error.
@@ -509,7 +510,7 @@ pub mod contract {
                     "closer is dialer: {closer_is_dialer}"
                 );
                 let err = other.tx.send(back).await.unwrap_err();
-                assert_eq!(err.code(), "h7/wire_closed", "{err:?}");
+                assert_eq!(err.code(), codes::WIRE_CLOSED, "{err:?}");
             } else {
                 other.tx.send(back.clone()).await.unwrap();
                 assert_eq!(closer.rx.recv().await.unwrap(), Some(back));
@@ -583,7 +584,7 @@ pub mod contract {
             }
             other => panic!("wanted h7/wire_frame_too_large, got {other:?}"),
         }
-        assert_eq!(err.code(), "h7/wire_frame_too_large");
+        assert_eq!(err.code(), codes::WIRE_FRAME_TOO_LARGE);
     }
 
     /// An envelope over the sender's own limit is refused on send, with

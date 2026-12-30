@@ -49,19 +49,35 @@ returns = {}
 requires = { tool = "prompt:reply", isolation = "I0" }
 
 [errors.plugin_stopped]
+title = "The plugin is stopped"
 doc = "The plugin is stopped and waits for its restart."
 message = "{name} is stopped"
 next = "it restarts by itself, or /plugin reload revives it now"
 fields = { name = { n = 1, type = "string" } }
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "auto"
 
 [errors.plugin_ui_unknown]
+title = "The plugin's view has nothing there"
 doc = "The plugin has no such mount, or no node at that path answers that event."
 message = "{name} has no {kind} at {mount} {path}"
 next = "the plugin's UI changed; try again on what it shows now"
 fields = { name = { n = 1, type = "string" }, mount = { n = 2, type = "string" }, path = { n = 3, type = "string" }, kind = { n = 4, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "no"
 
 [errors.plugin_command_unhandled]
+title = "A plugin did not answer"
 doc = "A plugin command or key ran no handler, or its handler did not reply within 60 s."
 message = "{name} did not answer {what}"
 next = "run it again; if it keeps failing, the plugin's log says why"
+fix = "register a handler for every command and key the plugin declares, and reply within 60 s"
 fields = { name = { n = 1, type = "string" }, what = { n = 2, type = "string" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"

@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
+use h7_errors::codes;
 use h7_kernel::gate::Gate;
-use h7_kernel::notice::codes;
 use h7_kernel::park::Parked;
 use h7_kernel::{
     Address, Behaviour, Body, ChainHead, Kernel, KernelConfig, Letter, Presence, SendError,

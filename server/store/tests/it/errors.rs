@@ -374,10 +374,10 @@ fn every_error_code_is_reached_by_a_real_failure() {
     let all = every_variant();
     let mut codes = BTreeSet::new();
     for e in &all {
-        assert!(e.code().starts_with("h7/store_"), "{e}");
+        assert!(e.code().as_str().starts_with("h7/store_"), "{e}");
         assert!(!e.next_step().is_empty(), "{} has no next step", e.code());
         assert!(!e.to_string().is_empty(), "{} has no message", e.code());
-        codes.insert(e.code());
+        codes.insert(e.code().as_str());
     }
     assert_eq!(codes.len(), all.len(), "two variants share a code");
     // The cause chain is kept for miette (spec 10.2), not flattened to a string.

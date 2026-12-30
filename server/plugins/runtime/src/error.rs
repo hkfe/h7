@@ -3,40 +3,40 @@
 
 use std::fmt::Display;
 
-use h7_errors::Code;
+use h7_errors::{Code, codes};
 
 /// A wrong argument: a missing field, a word not in a union.
-pub const BAD_ARGUMENT: Code = Code::new("h7/bad_argument");
+pub const BAD_ARGUMENT: Code = codes::BAD_ARGUMENT;
 /// A call to another plugin's export raised an error or ran too long.
-pub const CALL_FAILED: Code = Code::new("h7/call_failed");
+pub const CALL_FAILED: Code = codes::legacy::CALL_FAILED;
 /// The plugin gave up on a Future (`Future:Cancel()`).
-pub const CANCELLED: Code = Code::new("h7/cancelled");
+pub const CANCELLED: Code = codes::CANCELLED;
 /// A dependency is not loaded or exported nothing.
-pub const DEP_MISSING: Code = Code::new("h7/dep_missing");
+pub const DEP_MISSING: Code = codes::legacy::DEP_MISSING;
 /// Calls between plugins nest too deep, which a cycle of awaits does.
-pub const EXPORT_CYCLE: Code = Code::new("h7/export_cycle");
+pub const EXPORT_CYCLE: Code = codes::legacy::EXPORT_CYCLE;
 /// H7 failed, not the plugin.
 pub const INTERNAL: Code = h7_errors::INTERNAL;
 /// A lazy plugin made a lasting call as it loaded.
-pub const LAZY_LASTING: Code = Code::new("h7/lazy_lasting");
+pub const LAZY_LASTING: Code = codes::legacy::LAZY_LASTING;
 /// Waiting outside a task: `Signal:Wait()` in plain code.
-pub const NOT_ASYNC: Code = Code::new("h7/not_async");
+pub const NOT_ASYNC: Code = codes::legacy::NOT_ASYNC;
 /// A plugin stopped.
-pub const PLUGIN_ERROR: Code = Code::new("h7/plugin_error");
+pub const PLUGIN_ERROR: Code = codes::PLUGIN_ERROR;
 /// The plugin has more requests waiting than any real load makes; it is
 /// asking in a loop. Not `h7/busy`, which means "wait and retry" elsewhere.
-pub const PLUGIN_FLOOD: Code = Code::new("h7/plugin_flood");
+pub const PLUGIN_FLOOD: Code = codes::PLUGIN_FLOOD;
 /// `GetService` names a service the manifest did not declare.
-pub const SERVICE_UNDECLARED: Code = Code::new("h7/service_undeclared");
+pub const SERVICE_UNDECLARED: Code = codes::legacy::SERVICE_UNDECLARED;
 /// A plugin did not read a stream fast enough; the stream is closed. Not
 /// `h7/busy`, which means "wait and retry" elsewhere.
-pub const STREAM_OVERRUN: Code = Code::new("h7/stream_overrun");
+pub const STREAM_OVERRUN: Code = codes::legacy::STREAM_OVERRUN;
 /// A spawned task raised an error without a code.
-pub const TASK_FAILED: Code = Code::new("h7/task_failed");
+pub const TASK_FAILED: Code = codes::legacy::TASK_FAILED;
 /// The plugin holds as many timers, sleeps or spawned tasks as it may.
-pub const TOO_MANY: Code = Code::new("h7/too_many");
+pub const TOO_MANY: Code = codes::legacy::TOO_MANY;
 /// The service exists but this build has no host for it.
-pub const UNAVAILABLE: Code = Code::new("h7/unavailable");
+pub const UNAVAILABLE: Code = codes::UNAVAILABLE;
 
 /// A thrown error with its code.
 pub fn thrown(code: Code, message: impl Display) -> mlua::Error {

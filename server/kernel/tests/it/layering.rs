@@ -4,13 +4,16 @@
 
 use toml::{Table, Value};
 
+/// The h7 crates below the kernel (Foundation), which it may use.
+const FOUNDATION: [&str; 1] = ["h7-errors"];
+
 /// Every dependency in `manifest` that is another h7 crate or a path
-/// dependency, as `table: name`. The one exception is the kernel itself as
+/// dependency, as `table: name`. The exceptions are the kernel itself as
 /// a dev-dependency (`h7-kernel = { path = "." }`), which turns its own
-/// `testing` feature on for its tests. Covers `[dependencies]`,
-/// `[dev-dependencies]`, `[build-dependencies]`, their `[target.*]`
-/// variants, dotted `[dependencies.foo]` headers and renamed deps
-/// (`foo = { package = "h7-bar" }`).
+/// `testing` feature on for its tests, and the [`FOUNDATION`] crates.
+/// Covers `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`,
+/// their `[target.*]` variants, dotted `[dependencies.foo]` headers and
+/// renamed deps (`foo = { package = "h7-bar" }`).
 fn h7_dependencies(manifest: &str) -> Vec<String> {
     let manifest: Table = toml::from_str(manifest).expect("Cargo.toml parses");
     fn collect<'a>(prefix: &str, root: &'a Table, tables: &mut Vec<(String, &'a Table)>) {
@@ -36,7 +39,7 @@ fn h7_dependencies(manifest: &str) -> Vec<String> {
             let path = spec.get("path").and_then(Value::as_str);
             let is_self =
                 table == "dev-dependencies" && package == "h7-kernel" && path == Some(".");
-            if is_self {
+            if is_self || FOUNDATION.contains(&package) {
                 continue;
             }
             if package.starts_with("h7-") || name.starts_with("h7-") || path.is_some() {
@@ -74,5 +77,9 @@ fn layering_check_catches_every_dependency_form() {
         )
         .is_empty(),
         "the kernel's own testing feature is allowed"
+    );
+    assert!(
+        h7_dependencies("[dependencies]\nh7-errors.workspace = true\n").is_empty(),
+        "the Foundation crates are allowed"
     );
 }

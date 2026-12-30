@@ -6,6 +6,7 @@ pub mod dluau;
 pub mod docs;
 pub mod proto;
 pub mod rust;
+pub mod rust_errors;
 pub mod rust_luau;
 pub mod rust_registry;
 pub mod rust_traits;

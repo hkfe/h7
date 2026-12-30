@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, codes};
 use semver::{Version, VersionReq};
 
 use super::index::{self, Index};
@@ -30,10 +30,10 @@ use crate::consent::{Ask, Consent};
 use crate::manifest::Manifest;
 use crate::workspaces::{Consents, Leave};
 
-pub const PLUGIN_INSTALL: Code = Code::new("h7/plugin_install");
-pub const PLUGIN_DECLINED: Code = Code::new("h7/plugin_declined");
+pub const PLUGIN_INSTALL: Code = codes::PLUGIN_INSTALL;
+pub const PLUGIN_DECLINED: Code = codes::PLUGIN_DECLINED;
 /// No such plugin. The plugin actor (Task 14) re-exports this one.
-pub const PLUGIN_UNKNOWN: Code = Code::new("h7/plugin_unknown");
+pub const PLUGIN_UNKNOWN: Code = codes::PLUGIN_UNKNOWN;
 
 /// How long a command waits for another one to end.
 const LOCK_WAIT: Duration = Duration::from_secs(10);

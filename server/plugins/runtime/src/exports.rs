@@ -45,8 +45,9 @@ pub const COPY_BYTES: usize = 1 << 20;
 /// The next step of an error H7 itself caused.
 const BUG: &str = "this is an H7 bug; h7 bug --with-log reports it";
 
-/// The next step of a call that nests too deep.
-const LOOK: &str = "look for two plugins that call each other while answering";
+/// The next step of a call that nests too deep: the plugin's author breaks
+/// the cycle.
+const LOOK: &str = "update the plugin, or tell its author: /plugin log shows what it did";
 
 /// The next step of an exported function that failed.
 const LOG: &str = "/plugin log of the plugin that exports it shows why";

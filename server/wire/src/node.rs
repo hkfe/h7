@@ -210,7 +210,7 @@ impl WireNode {
                         }
                         Err(WireError::Closed) => return,
                         Err(e) => {
-                            tracing::warn!(code = e.code(), "accept failed: {e}");
+                            tracing::warn!(code = %e.code(), "accept failed: {e}");
                             tokio::select! {
                                 () = tokio::time::sleep(me.0.cfg.wire.redial_initial) => {}
                                 () = stop.cancelled() => return,
@@ -250,10 +250,10 @@ impl WireNode {
                 Err(WireError::DuplicateLink) => {
                     tracing::debug!("kept the connection dialed by the lower key");
                 }
-                Err(e) => tracing::warn!(code = e.code(), "incoming link refused: {e}"),
+                Err(e) => tracing::warn!(code = %e.code(), "incoming link refused: {e}"),
             },
             Err(e) => {
-                tracing::warn!(code = e.code(), remote = %conn.info.remote, "handshake failed: {e}");
+                tracing::warn!(code = %e.code(), remote = %conn.info.remote, "handshake failed: {e}");
             }
         }
     }
@@ -445,7 +445,7 @@ impl WireNode {
                     tracing::info!(peer = %peer.addr, "link closed by the peer");
                 }
                 Switch::Ended(LinkEnd::Failed(e)) => {
-                    tracing::warn!(peer = %peer.addr, code = e.code(), "link failed: {e}");
+                    tracing::warn!(peer = %peer.addr, code = %e.code(), "link failed: {e}");
                 }
                 Switch::To(newer) => {
                     self.close_later(conn);
@@ -489,7 +489,7 @@ impl WireNode {
                 c = conns.recv() => return c,
                 r = attempt => match r {
                     Ok((conn, _)) => return Some((conn, Dir::Dialed)),
-                    Err(e) => tracing::debug!(peer = %peer.addr, code = e.code(), "redial failed: {e}"),
+                    Err(e) => tracing::debug!(peer = %peer.addr, code = %e.code(), "redial failed: {e}"),
                 },
                 () = self.0.shutdown.cancelled() => return None,
             }
