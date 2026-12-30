@@ -45,7 +45,8 @@ export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
   /** A thread's folder, from its first entry (thread.created); none when it cannot be read, or for a subagent's thread. */
   folder?(thread: string): Promise<string | undefined>
-  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  /** `listed`: whether the window's own list has the thread, so that it is there although `threads.get` may not find it yet. */
+  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string>; listed?: () => boolean }): Promise<{ thread: string }>
   /** The chats Claude Code stored outside H7, as `listChats` named them last. */
   stored?: Pick<Stored, "has" | "open">
   detach(thread: string): Promise<void>

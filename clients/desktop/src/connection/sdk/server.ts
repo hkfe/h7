@@ -515,8 +515,10 @@ export class SdkServer implements ServerLink {
     const { stored } = this.ports
     if (r.chat_id && !r.session_id && stored?.has(r.chat_id)) return this.openStored(r.chat_id, stored, attached)
     const start = this.closes
+    const known = r.session_id ?? r.chat_id
     const { thread } = await this.ports.open({
       cwd: r.cwd,
+      ...(known ? { listed: () => this.node(known) !== undefined } : {}),
       ...(r.session_id ? { thread: r.session_id } : {}),
       ...(r.chat_id ? { chatId: r.chat_id } : {}),
       ...(r.env ? { env: r.env } : {}),

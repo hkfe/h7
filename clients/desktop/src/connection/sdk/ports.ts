@@ -130,8 +130,8 @@ function platformName(): string {
 /** How many of a thread's first entries are read for the id of its chat: it comes with the first message. */
 const FIRST_ENTRIES = 12
 
-/** How long the server may take to list a thread this window made. */
-const NEW_MS = 2000
+/** How long the server may take to find a new thread: its index is written after the thread, and waits for the disk. */
+const NEW_MS = 10_000
 
 /** @internal The ports over any Transport (servicePorts gives the client's). */
 export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}): Ports {
@@ -187,12 +187,13 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     return chat
   }
 
-  /** When this window made each thread: the server's list has a new one some 50 ms later, so `get` may not find it yet. */
+  /** When this window made each thread: `get` may not find it yet. */
   const made = new Map<string, number>()
-  const openThread = async (address: string): Promise<{ thread: string }> => {
+  const openThread = async (address: string, listed = () => false): Promise<{ thread: string }> => {
+    const asked = Date.now()
     let r = await threads.get({ thread: address })
-    while (!r.info && Date.now() - (made.get(address) ?? 0) < NEW_MS) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+    for (let wait = 20; !r.info && Date.now() - (listed() ? asked : (made.get(address) ?? 0)) < NEW_MS; wait = Math.min(wait * 2, 200)) {
+      await new Promise((resolve) => setTimeout(resolve, wait))
       r = await threads.get({ thread: address })
     }
     if (!r.info) throw new ServerError("not_found", `no thread ${address}`)
@@ -210,9 +211,9 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
       return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
     open: async (req) => {
-      if (req.thread) return openThread(req.thread)
+      if (req.thread) return openThread(req.thread, req.listed)
       if (req.chatId) {
-        if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId)
+        if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId, req.listed)
         throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
       }
       // env has no 0.6 field: a thread's environment is its workspace's.
