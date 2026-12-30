@@ -35,6 +35,11 @@ fn the_cli_exit_codes() {
     let wrote = cli(&args);
     assert_eq!(wrote.status.code(), Some(0), "{wrote:?}");
     assert!(String::from_utf8_lossy(&wrote.stdout).starts_with("wrote "));
+    // Every code has its class keys, so there is nothing to count.
+    assert!(
+        !String::from_utf8_lossy(&wrote.stdout).contains("class keys"),
+        "{wrote:?}"
+    );
 
     let mut check = args.to_vec();
     check.push("--check".as_ref());

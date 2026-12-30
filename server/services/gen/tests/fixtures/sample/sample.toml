@@ -68,10 +68,15 @@ log = true
 fields = { id = { n = 1, type = "string" }, title = { n = 2, type = "string" } }
 
 [errors.sample_missing]
+title = "The item is not there"
 doc = "The item does not exist."
 message = "no item {id}"
 next = "list items with Sample:Watch"
 fields = { id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [remotes.flash]
 doc = "The server asks every client to flash a thread."

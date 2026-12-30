@@ -55,19 +55,38 @@ visibility = "server-only"
 fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" }, from_seq = { n = 4, type = "u64" }, from_hash = { n = 5, type = "bytes" } }
 
 [errors.threads_not_found]
+title = "No such thread"
 doc = "No thread has this address."
 message = "no thread {thread}"
 next = "list threads with threads.list"
 fields = { thread = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+area = "thread"
 
 [errors.threads_bad_cwd]
+title = "The folder for the thread is not a folder"
 doc = "The folder for a new thread is not an existing folder."
 message = "{cwd} is not a folder"
 next = "pick an existing folder"
 fields = { cwd = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+area = "thread"
 
 [errors.threads_bad_position]
+title = "Not a position on the thread's log"
 doc = "The transcript position is not on the thread's log."
 message = "entry {seq} with that hash is not on this thread's log"
-next = "read again from 0, or from a position a page returned"
+next = "update the plugin, or tell its author: /plugin log shows what it did"
+fix = "read again from 0, or from a position a page returned"
 fields = { seq = { n = 1, type = "u64" } }
+class = "state"
+severity = "warn"
+fixer = "author"
+retry = "yes"
+area = "thread"
