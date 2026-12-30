@@ -278,6 +278,46 @@ async fn the_applied_route_clears_one_that_waits() {
 }
 
 #[tokio::test]
+async fn the_applied_route_with_new_settings_follows_with_them() {
+    let (mut r, followed) = rig().await;
+    let at = a("h7://you/laptop/thread/60");
+    created_on(&mut r, &at, "launch").await;
+    say(&mut r, &at, "wait").await;
+    let to = route("turn", None);
+    assert_eq!(set_route(&mut r, &at, &to).await, Ok(reply(true, true)));
+    // A pick back to the running route with a new mode and effort clears
+    // the waiting one, and the catalog hears the new values, not the old.
+    let here = route("launch", None);
+    let got = set_route_with(&mut r, &at, &here, Some("default"), Some("high")).await;
+    assert_eq!(got, Ok(reply(false, false)));
+    assert!(state(&r, &at).await.pending_route.is_none());
+    assert_eq!(followed.all(), ["turn - -", "launch default high"]);
+}
+
+#[tokio::test]
+async fn the_default_models_id_keeps_a_thread_on_the_default() {
+    let (mut r, _) = rig().await;
+    let at = a("h7://you/laptop/thread/61");
+    created_on(&mut r, &at, "turn").await;
+    // The thread names no model; its session says it runs `m1`.
+    let started = t::SessionStartedEvent {
+        session_id: "s-1".into(),
+        model: "m1".into(),
+        ..Default::default()
+    };
+    let entry = h7_kernel::store::NewEntry::new(
+        at.clone(),
+        backend::stored::SESSION_STARTED,
+        bytes::Bytes::from(started.encode_to_vec()),
+    );
+    r.host.store.append(&at, &entry).await.unwrap();
+    let got = set_route(&mut r, &at, &route("turn", Some("m1"))).await;
+    assert_eq!(got, Ok(reply(false, false)));
+    assert_eq!(state(&r, &at).await.route(), Some(&route("turn", None)));
+    assert!(changes(&r, &at).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_model_the_backend_takes_live_changes_mid_turn() {
     let (mut r, followed) = rig().await;
     let at = a("h7://you/laptop/thread/6");

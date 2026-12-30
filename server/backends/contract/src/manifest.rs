@@ -23,6 +23,9 @@ pub struct BackendManifest {
     pub install: Option<Install>,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingField>,
+    /// How a thread's history reaches it when a thread moves to it
+    /// (routes spec 7.3). A backend with this table takes a thread over.
+    pub seed: Option<SeedSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -69,8 +72,25 @@ pub struct Capabilities {
     pub efforts: Vec<String>,
     /// Its agent can continue a thread another backend started, in place
     /// (the catalog's `Provider.takes_over`), so `/backend` moves the
-    /// thread instead of starting a new one.
+    /// thread instead of starting a new one. A `[seed]` table says so too
+    /// ([`BackendManifest::takes_over`]).
     pub takes_over: bool,
+}
+
+/// `[seed]`: what sizes the history H7 sends a backend when a thread
+/// moves to it (routes spec 7.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedSpec {
+    /// The tokens the CLI's own system prompt and tool list take.
+    pub reserve_tokens: u64,
+    /// The largest seed in bytes, when the CLI caps one input message.
+    /// Unset is no cap.
+    pub max_bytes: Option<u64>,
+    /// Context windows in tokens by model id, for models the live list
+    /// gives none for.
+    #[serde(default)]
+    pub windows: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -225,6 +245,8 @@ pub enum ManifestError {
     BadInstall { why: String },
     #[error("setting {name}: {why}")]
     Setting { name: String, why: String },
+    #[error("seed: {why}")]
+    BadSeed { why: String },
 }
 
 /// The next step comes from the error registry, which holds `BUILTIN`
@@ -274,6 +296,23 @@ impl BackendManifest {
 
     pub fn model(&self, id: &str) -> Option<&ModelSpec> {
         self.models.iter().find(|m| m.id == id)
+    }
+
+    /// Whether its agent continues a thread another backend started (the
+    /// catalog's `Provider.takes_over`). A `[seed]` table says yes (routes
+    /// spec 12, T3); without one, `capabilities.takes_over` says.
+    pub fn takes_over(&self) -> bool {
+        self.seed.is_some() || self.capabilities.takes_over
+    }
+
+    /// A model's context window in tokens: its `[[models]] context`, else
+    /// its `[seed.windows]` entry.
+    pub fn window(&self, model: &str) -> Option<u64> {
+        self.model(model).map(|m| m.context).or_else(|| {
+            self.seed
+                .as_ref()
+                .and_then(|s| s.windows.get(model).copied())
+        })
     }
 
     /// `found` (a `--version` answer) against `install.min_version` and
@@ -384,8 +423,27 @@ impl BackendManifest {
         for (name, field) in &self.settings {
             check_setting(name, field)?;
         }
+        if let Some(seed) = &self.seed {
+            check_seed(seed)?;
+        }
         Ok(())
     }
+}
+
+fn check_seed(seed: &SeedSpec) -> Result<(), ManifestError> {
+    let bad = |why: String| Err(ManifestError::BadSeed { why });
+    if seed.max_bytes == Some(0) {
+        return bad("max_bytes must be above zero".to_owned());
+    }
+    for (model, window) in &seed.windows {
+        if model.is_empty() {
+            return bad("a window names no model".to_owned());
+        }
+        if *window == 0 {
+            return bad(format!("the window of {model} must be above zero"));
+        }
+    }
+    Ok(())
 }
 
 fn check_model(model: &ModelSpec, backend_efforts: &[String]) -> Result<(), ManifestError> {

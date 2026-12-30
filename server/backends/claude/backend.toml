@@ -103,3 +103,9 @@ default = "default"
 type = "bool"
 description = "Register H7's hooks with the CLI"
 default = false
+
+# How a thread's history reaches Claude when a thread moves here (routes
+# spec 7.3): the tokens its own system prompt and tools take. A backend
+# with this table takes a thread over.
+[seed]
+reserve_tokens = 24000

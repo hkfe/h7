@@ -151,8 +151,11 @@ impl Backend for AcpBackend {
 
     /// A line parser; a resumed session's id filters other sessions' updates.
     fn parser(&self, options: &ParserOptions) -> Option<Box<dyn StreamParser>> {
-        Some(Box::new(Lines::new(AcpParser::new(
-            options.session_id.clone(),
-        ))))
+        let windows = (self.manifest.seed.as_ref())
+            .map(|s| s.windows.clone())
+            .unwrap_or_default();
+        Some(Box::new(Lines::new(
+            AcpParser::new(options.session_id.clone()).with_windows(windows),
+        )))
     }
 }

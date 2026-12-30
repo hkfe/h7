@@ -5,11 +5,10 @@
 
 use std::sync::Arc;
 
-use h7_identity::Level;
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::thread as t;
 use h7_services_host::own_log::read_all;
-use h7_services_host::testing::{FakeOutbound, TestEnv, unary};
+use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::store::Store;
 use h7_svc_catalog::{Builtins, Catalog, TomlSettings};
@@ -177,31 +176,4 @@ async fn a_route_follow_needs_a_route_and_a_thread() {
     let e = f.svc.follow(req).await.unwrap_err();
     assert_eq!(e.code, "h7/bad_argument");
     assert!(f.selected().await.is_empty());
-}
-
-/// A pick across providers on a busy thread: the thread keeps the route
-/// waiting and answers `swapped`, so the model goes with it and no
-/// `set_model` reaches the backend it is leaving.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pick_across_providers_on_a_busy_thread_sends_no_set_model() {
-    let f = fixture().await;
-    let out = FakeOutbound::answering(|_, method, _| match method {
-        "swap_backend" => Ok(t::SwapBackendReply { swapped: true }.encode_to_vec()),
-        _ => Ok(Vec::new()),
-    });
-    let tools = ["catalog:select", "thread:control"];
-    let ctx = f.env.ctx_out(
-        "thread/t1",
-        f.env.limits(Level::I1, &tools, false),
-        out.clone(),
-    );
-    let req = c::SelectRequest {
-        thread: THREAD.into(),
-        provider: Some("codex".into()),
-        model: Some("gpt".into()),
-        ..Default::default()
-    };
-    f.call(&ctx, "select", req).await.unwrap();
-    let methods: Vec<String> = out.calls().into_iter().map(|(_, m, _)| m).collect();
-    assert_eq!(methods, ["swap_backend"]);
 }

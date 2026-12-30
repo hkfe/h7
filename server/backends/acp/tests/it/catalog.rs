@@ -505,3 +505,40 @@ fn an_older_mode_list_carries_the_risk_too() {
         .collect();
     assert_eq!(risks, [None, Some(Risk::Elevated)]);
 }
+
+/// ACP names no window: a model takes the one its preset's `[seed.windows]`
+/// gives (routes spec 7.3), and a model the preset does not name has none.
+#[test]
+fn a_model_takes_its_window_from_the_preset() {
+    let gemini = h7_backend_acp::AcpBackend::gemini().unwrap();
+    let windows = gemini.manifest().seed.clone().unwrap().windows;
+    let mut seeded = Lines::new(AcpParser::new(None).with_windows(windows));
+    seeded.handler_mut().session_requested(RpcId::Num(1));
+    let events = feed(
+        &mut seeded,
+        &answer(json!({"sessionId": "s1",
+            "configOptions": [model_option("gemini-2.5-pro", &["gemini-2.5-pro", "other"])]})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    let windows: Vec<(&str, Option<u64>)> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.context_window))
+        .collect();
+    assert_eq!(
+        windows,
+        [("gemini-2.5-pro", Some(1_048_576)), ("other", None)]
+    );
+    // Without a preset's windows, no model has one.
+    let mut parser = parser();
+    let events = feed(
+        &mut parser,
+        &answer(json!({"sessionId": "s1",
+            "configOptions": [model_option("gemini-2.5-pro", &["gemini-2.5-pro"])]})),
+    );
+    let EventBody::ModelsOffered { models } = &events[0] else {
+        panic!("the models first: {events:?}")
+    };
+    assert_eq!(models[0].context_window, None);
+}

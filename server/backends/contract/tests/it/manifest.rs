@@ -332,3 +332,46 @@ fn model_and_settings_defaults_load() {
     assert!(m.settings["hooks"].replicated);
     assert!(!m.settings["effort"].replicated);
 }
+
+/// `[seed]` sizes the history a moved thread sends (routes spec 7.3), and
+/// a backend with one takes a thread over (spec 12, T3). Without one,
+/// `capabilities.takes_over` decides.
+#[test]
+fn the_seed_table_parses_and_says_the_backend_takes_over() {
+    let m = BackendManifest::parse(FULL).unwrap();
+    assert_eq!(m.seed, None);
+    assert!(!m.takes_over());
+    let said = FULL.replace("[capabilities]\n", "[capabilities]\ntakes_over = true\n");
+    assert!(BackendManifest::parse(&said).unwrap().takes_over());
+
+    let seeded = format!(
+        "{FULL}\n[seed]\nreserve_tokens = 16000\nmax_bytes = 900000\n\n[seed.windows]\n\"gpt-x\" = 272000\n"
+    );
+    let m = BackendManifest::parse(&seeded).unwrap();
+    let seed = m.seed.clone().unwrap();
+    assert_eq!(seed.reserve_tokens, 16_000);
+    assert_eq!(seed.max_bytes, Some(900_000));
+    assert!(m.takes_over());
+    // A listed model's window is its context; another comes from the table.
+    assert_eq!(m.window("opus"), Some(m.model("opus").unwrap().context));
+    assert_eq!(m.window("gpt-x"), Some(272_000));
+    assert_eq!(m.window("other"), None);
+
+    let only_reserve = format!("{FULL}\n[seed]\nreserve_tokens = 12000\n");
+    let seed = BackendManifest::parse(&only_reserve).unwrap().seed.unwrap();
+    assert_eq!((seed.max_bytes, seed.windows.len()), (None, 0));
+
+    for bad in [
+        format!("{FULL}\n[seed]\nmax_bytes = 10\n"),
+        format!("{FULL}\n[seed]\nreserve_tokens = 1\nunknown = 2\n"),
+    ] {
+        assert!(matches!(err(&bad), ManifestError::Toml(_)), "{bad}");
+    }
+    for bad in [
+        format!("{FULL}\n[seed]\nreserve_tokens = 1\nmax_bytes = 0\n"),
+        format!("{FULL}\n[seed]\nreserve_tokens = 1\n\n[seed.windows]\nm = 0\n"),
+        format!("{FULL}\n[seed]\nreserve_tokens = 1\n\n[seed.windows]\n\"\" = 5\n"),
+    ] {
+        assert!(matches!(err(&bad), ManifestError::BadSeed { .. }), "{bad}");
+    }
+}

@@ -27,3 +27,9 @@ required = true
 type = "string_list"
 description = "Arguments that start its ACP mode (for example --acp)"
 default = []
+
+# How a thread's history reaches the agent when a thread moves here
+# (routes spec 7.3): the tokens its own system prompt and tools take. A
+# backend with this table takes a thread over.
+[seed]
+reserve_tokens = 12000

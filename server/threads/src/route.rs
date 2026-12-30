@@ -203,6 +203,10 @@ pub fn asked_by(from: &Address) -> String {
 /// it waits for this thread.
 pub trait RouteFollower: Send + Sync {
     fn follow(&self, thread: &Address, route: &Route, mode: Option<String>, effort: Option<String>);
+
+    /// A turn on `route` ran with a context window of `window` tokens, so
+    /// a model the catalog knows no window for takes it (routes spec 7.3).
+    fn window(&self, _thread: &Address, _route: &Route, _window: u64) {}
 }
 
 /// Tells nobody: a server without a catalog, and tests.
@@ -290,11 +294,28 @@ impl ThreadActor {
             Ok(applied) => applied,
             Err(e) => return Ok(Err(e)),
         };
-        if ask.route == applied {
+        // A thread on its backend's default model runs the model the
+        // backend named: asking for that model by id keeps the route.
+        let on_default = applied.model.is_none()
+            && applied.same_session(&ask.route)
+            && ask.route.model.is_some()
+            && ask.route.model == self.state.model;
+        if ask.route == applied || on_default {
             if self.state.pending_route.is_some() {
                 self.log_requested(ctx, &applied, None, None, &ask.by)
                     .await?;
-                self.follow(&applied, self.state.mode.clone(), self.state.effort.clone());
+                // The mode and effort asked with it apply here, so the
+                // catalog hears the ones the thread runs with now, not the
+                // ones from before the pick.
+                let refused = self.settings_now(ctx, cause, &ask).await?;
+                let (mode, effort) = match &refused {
+                    None => self.settings_for(&applied, &ask),
+                    Some(_) => (self.state.mode.clone(), self.state.effort.clone()),
+                };
+                self.follow(&applied, mode, effort);
+                if let Some(e) = refused {
+                    return Ok(Err(e));
+                }
             }
             return Ok(Ok(Moved::Same));
         }
@@ -519,20 +540,9 @@ impl ThreadActor {
             let effort = self.state.effort.clone();
             self.log_changed(ctx, &ask.route, from, kind, &ask.by, None, effort)
                 .await?;
-            // A mode or effort asked with it goes as `set_mode` and
-            // `set_effort` do. Only the running session can still refuse
-            // one now.
-            let mut refused = None;
-            let mode = ask
-                .mode
-                .clone()
-                .filter(|m| self.state.mode.as_ref() != Some(m));
-            if let Some(mode) = mode {
-                refused = self.mode_now(ctx, cause, &mode).await?.err();
-            }
-            if let (None, Some(effort)) = (&refused, &ask.effort) {
-                refused = self.effort_now(ctx, cause, effort).await?.err();
-            }
+            // Only the running session can still refuse a mode or
+            // effort now.
+            let refused = self.settings_now(ctx, cause, &ask).await?;
             self.follow(
                 &ask.route,
                 self.state.mode.clone(),
@@ -574,6 +584,28 @@ impl ThreadActor {
             self.state.effort.clone(),
         );
         Ok(Ok(()))
+    }
+
+    /// The mode and effort `ask` names, applied as `set_mode` and
+    /// `set_effort` do; the first one refused, if any.
+    async fn settings_now(
+        &mut self,
+        ctx: &Ctx,
+        cause: MsgId,
+        ask: &Ask,
+    ) -> Result<Option<ServiceError>, ActorFault> {
+        let mut refused = None;
+        let mode = ask
+            .mode
+            .clone()
+            .filter(|m| self.state.mode.as_ref() != Some(m));
+        if let Some(mode) = mode {
+            refused = self.mode_now(ctx, cause, &mode).await?.err();
+        }
+        if let (None, Some(effort)) = (&refused, &ask.effort) {
+            refused = self.effort_now(ctx, cause, effort).await?.err();
+        }
+        Ok(refused)
     }
 
     /// Applies the route that waited, once the thread is not busy (spec

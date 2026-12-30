@@ -1,6 +1,6 @@
 //! ACP agent sessions for the backend runtime (Plan 6B).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use h7_backend_contract::rpc::{self, RpcId, RpcResponse};
@@ -47,6 +47,8 @@ pub struct AcpDriver {
     pending_lines: Vec<String>,
     /// The catalog the session answer reported, held until `Started`.
     held: Vec<BackendEvent>,
+    /// The preset's `[seed.windows]`: every parser gives models these.
+    windows: BTreeMap<String, u64>,
 }
 
 /// What the agent offers and the session chose: reported during a load too.
@@ -97,6 +99,11 @@ impl AcpDriver {
                     name: "program".into(),
                     why: "an ACP agent needs its command".into(),
                 })?;
+        let windows = manifest
+            .seed
+            .as_ref()
+            .map(|s| s.windows.clone())
+            .unwrap_or_default();
         Ok(AcpDriver {
             start: start.clone(),
             program,
@@ -105,7 +112,7 @@ impl AcpDriver {
                 .as_ref()
                 .map(|i| i.hint.clone())
                 .filter(|h| !h.is_empty()),
-            lines: Lines::new(AcpParser::new(None)),
+            lines: Lines::new(AcpParser::new(None).with_windows(windows.clone())),
             carry: Vec::new(),
             phase: Phase::Starting,
             session_id: None,
@@ -114,7 +121,13 @@ impl AcpDriver {
             next_prompt_id: PROMPT_IDS,
             pending_lines: Vec::new(),
             held: Vec::new(),
+            windows,
         })
+    }
+
+    /// A fresh parser for session `session_id`, with the preset's windows.
+    fn parser(&self, session_id: Option<String>) -> Lines<AcpParser> {
+        Lines::new(AcpParser::new(session_id).with_windows(self.windows.clone()))
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -203,7 +216,7 @@ impl AcpDriver {
             // learns the id the `{}` reply does not carry. `lines` holds no
             // partial line (see `carry`), so nothing is lost. After
             // `session/new` the parser already took the id from the reply.
-            self.lines = Lines::new(AcpParser::new(Some(session_id.clone())));
+            self.lines = self.parser(Some(session_id.clone()));
             self.lines.handler_mut().knows_session(result);
         }
         self.session_id = Some(session_id.clone());
@@ -374,7 +387,7 @@ impl CliDriver for AcpDriver {
             ("load", Err(e)) => {
                 self.phase = Phase::Starting;
                 // Drop whatever the failed load replayed.
-                self.lines = Lines::new(AcpParser::new(None));
+                self.lines = self.parser(None);
                 self.held.clear();
                 Reaction {
                     events: vec![BackendEvent::main(EventBody::warn(

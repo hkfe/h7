@@ -70,3 +70,16 @@ hint = "Install the Codex CLI: npm install -g @openai/codex"
 [settings.effort]
 type = "string"
 description = "Reasoning effort for each turn (one of the model's efforts)"
+
+# How a thread's history reaches Codex when a thread moves here (routes
+# spec 7.3): the tokens its own system prompt and tools take. A backend
+# with this table takes a thread over.
+[seed]
+reserve_tokens = 16000
+
+# Windows for models whose model/list entry gives none. A model in
+# neither takes the window its last turn ran with, which the catalog
+# keeps.
+[seed.windows]
+"gpt-5" = 272000
+"gpt-5-codex" = 272000

@@ -253,7 +253,7 @@ pub fn tools_of(key: &str) -> &'static [&'static str] {
     match key {
         "threads" => &["thread:init"],
         // A thread's pick (`catalog.select`) is applied through the
-        // thread's own set_model, set_mode, set_effort and swap_backend.
+        // thread's own set_route, set_mode and set_effort.
         "catalog" => &["thread:control"],
         _ => &[],
     }
@@ -498,7 +498,8 @@ pub const THINKING_SUMMARY: &str = "thinking.summary";
 /// motion presets included, on its still frame.
 pub const MOTION_REDUCED: &str = "motion.reduced";
 
-/// The settings H7 itself offers: the ones clients read for what they draw.
+/// The settings H7 itself offers: the ones clients read for what they
+/// draw, and `seed_fill`.
 fn builtin_settings() -> Vec<cat::Option> {
     let choice = |value: &str, label: &str, help: &str| cat::Choice {
         value: value.to_owned(),
@@ -547,7 +548,9 @@ fn builtin_settings() -> Vec<cat::Option> {
         list: None,
         secret: None,
     };
-    vec![summary, reduced]
+    // How much of a new model's window a moved thread's history may fill
+    // (routes spec 7.3). `claude_session_file` is config-only, not listed.
+    vec![summary, reduced, h7_svc_catalog::seed_fill()]
 }
 
 /// What H7 itself offers the catalog: the built-in commands (spec 12), in

@@ -137,6 +137,15 @@ impl Book {
     pub fn provider(&self, id: &str) -> Option<&c::ProviderSetEvent> {
         self.providers.iter().find(|p| p.id == id)
     }
+
+    /// The `seed_fill` setting: the default when unset or out of range.
+    pub fn seed_fill(&self) -> f64 {
+        crate::settings::seed_fill_of(
+            self.values
+                .get(crate::settings::SEED_FILL)
+                .map(String::as_str),
+        )
+    }
 }
 
 /// The client commands (contract spec 6.5): the `/` commands a window runs

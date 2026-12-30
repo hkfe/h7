@@ -138,13 +138,17 @@ impl CodexDriver {
         {
             overrides.insert("model".into(), json!(model));
         }
+        let mut parser = CodexParser::new(None, start.context_tokens);
+        if let Some(seed) = &manifest.seed {
+            parser.set_windows(seed.windows.clone());
+        }
         Ok(CodexDriver {
             start: start.clone(),
             program,
             hint: (manifest.install.as_ref())
                 .map(|i| i.hint.clone())
                 .filter(|h| !h.is_empty()),
-            lines: Lines::new(CodexParser::new(None, start.context_tokens)),
+            lines: Lines::new(parser),
             phase: Phase::Starting,
             mode,
             thread_id: None,
