@@ -1,5 +1,6 @@
 //! The checker: reads values at their key and collects problems.
 
+use h7_errors::{Code, codes};
 use toml::{Table, Value};
 
 use super::MAX_PROBLEMS;
@@ -29,14 +30,14 @@ impl Ck<'_> {
             Level::Error
         };
         let at = self.doc.at(&key);
-        let mut p = Problem::core(&self.plugin, "manifest_invalid", message)
+        let mut p = Problem::core(&self.plugin, codes::MANIFEST_INVALID, message)
             .with_key(key)
             .with_level(level);
         p.at = at;
         self.problems.push(p);
     }
 
-    pub(super) fn warn(&mut self, code: &str, key: Vec<String>, message: impl Into<String>) {
+    pub(super) fn warn(&mut self, code: Code, key: Vec<String>, message: impl Into<String>) {
         let at = self.doc.at(&key);
         let mut p = Problem::core(&self.plugin, code, message)
             .with_key(key)

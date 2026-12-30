@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use h7_errors::codes;
 use toml::{Table, Value};
 
 use super::ck::{Ck, path_of};
@@ -184,7 +185,7 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
             Some("with-thread") => {
                 m.runs = Runs::WithThread;
                 ck.warn(
-                    "runs_parked",
+                    codes::legacy::RUNS_PARKED,
                     path!["runs"],
                     "runs = \"with-thread\" is not built yet: the plugin runs at home",
                 );
@@ -289,7 +290,7 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         if matches!(mode.as_str(), "composer" | "transcript") {
             ck.warn(
-                "mode_reserved",
+                codes::legacy::MODE_RESERVED,
                 path_of(&p, "mode"),
                 format!(
                     "mode {mode:?} resolves as \"global\" in plugin API 2.0, so the key acts everywhere; \
@@ -300,7 +301,7 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         for key in &bound {
             if let Some(first) = crate::manifest::keys::reserved_first(key, &mode) {
                 ck.warn(
-                    "key_reserved",
+                    codes::legacy::KEY_RESERVED,
                     path_of(&p, "keys"),
                     format!("{key:?}: H7 keeps {first} in {mode} mode, so this key is never bound"),
                 );

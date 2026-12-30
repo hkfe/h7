@@ -44,6 +44,8 @@ pub mod types_gen;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use h7_errors::codes;
+
 pub use json::{index_entry, to_json};
 pub use parse::{
     header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
@@ -383,7 +385,7 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                "manifest_invalid",
+                codes::MANIFEST_INVALID,
                 format!(
                     "the folder is {folder:?} but the manifest's name is {:?}",
                     m.name
@@ -404,7 +406,7 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
         for (line, call) in lazy_lasting(&code) {
             let mut p = Problem::core(
                 &m.name,
-                "lazy_lasting",
+                codes::legacy::LAZY_LASTING,
                 format!("a lazy plugin calls {call} when it loads"),
             );
             p.at = Some((init.to_string_lossy().into_owned(), line, 1));
