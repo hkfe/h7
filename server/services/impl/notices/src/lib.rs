@@ -34,6 +34,10 @@ pub const MAX_LIMIT: usize = 1000;
 /// Kernel notices being stored at once; past it the sink drops them.
 pub const SINK_IN_FLIGHT: usize = 64;
 
+/// Called with the notices log after each entry in it, so the replicator
+/// catches up and clients see the notice (`Replicator::appended`).
+pub type AppendHook = Arc<dyn Fn(&Address) + Send + Sync>;
+
 const RAISED: &str = "tree.notice";
 const CLEARED: &str = "tree.notice_cleared";
 /// Only core callers raise codes in this area.
@@ -162,11 +166,25 @@ fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
 /// The `notices` service: raise, clear and list coded notices.
 pub struct Notices {
     store: Arc<Store>,
+    hook: Option<AppendHook>,
 }
 
 impl Notices {
     pub fn new(store: Arc<Store>) -> Notices {
-        Notices { store }
+        Notices { store, hook: None }
+    }
+
+    /// `hook` hears of each entry this service writes.
+    #[must_use]
+    pub fn with_hook(mut self, hook: AppendHook) -> Notices {
+        self.hook = Some(hook);
+        self
+    }
+
+    fn appended(&self, log: &Address) {
+        if let Some(hook) = &self.hook {
+            hook(log);
+        }
     }
 
     /// The open notices of the log at `ctx.service()`, oldest first.
@@ -216,6 +234,7 @@ impl NoticesService<CallCtx> for Notices {
             )
             .await
             .map_err(NoticesError::Other)?;
+            self.appended(ctx.service());
             Ok(n::RaiseReply { id })
         })
     }
@@ -242,6 +261,7 @@ impl NoticesService<CallCtx> for Notices {
             )
             .await
             .map_err(NoticesError::Other)?;
+            self.appended(ctx.service());
             Ok(n::ClearReply { cleared: true })
         })
     }
@@ -292,6 +312,7 @@ pub struct NoticesSink {
     handle: tokio::runtime::Handle,
     in_flight: Arc<Semaphore>,
     dropped: AtomicU64,
+    hook: Option<AppendHook>,
 }
 
 impl NoticesSink {
@@ -311,7 +332,15 @@ impl NoticesSink {
             handle,
             in_flight: Arc::new(Semaphore::new(permits)),
             dropped: AtomicU64::new(0),
+            hook: None,
         }
+    }
+
+    /// `hook` hears of each entry this sink writes.
+    #[must_use]
+    pub fn with_hook(mut self, hook: AppendHook) -> NoticesSink {
+        self.hook = Some(hook);
+        self
     }
 }
 
@@ -331,6 +360,7 @@ impl NoticeSink for NoticesSink {
             );
         }
         let (store, log) = (Arc::clone(&self.store), self.log.clone());
+        let hook = self.hook.clone();
         let ev = tree::NoticeEvent {
             id: MsgId::generate().to_string(),
             level: "warn".into(),
@@ -342,8 +372,15 @@ impl NoticeSink for NoticesSink {
             next: one_line(notice.next),
         };
         self.handle.spawn(async move {
-            if let Err(e) = append_event(&store, &log, &notice.addr, RAISED, &ev, None, 0).await {
-                tracing::warn!(code = %e.code, "a kernel notice could not be stored: {}", e.message);
+            match append_event(&store, &log, &notice.addr, RAISED, &ev, None, 0).await {
+                Ok(_) => {
+                    if let Some(hook) = hook {
+                        hook(&log);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(code = %e.code, "a kernel notice could not be stored: {}", e.message);
+                }
             }
             drop(permit);
         });

@@ -247,3 +247,75 @@ fn the_builtin_settings_are_published_whole() {
     assert_eq!(reduced.kind, OptionKind::Toggle as i32);
     assert_eq!(reduced.default.as_deref(), Some("false"));
 }
+
+/// A window that follows the tree sees a notice when it is raised, and sees
+/// it go when it is cleared, on the running server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_reaches_a_window_at_once_and_goes_when_cleared() {
+    use h7_services_api::pb::gateway::{ServerEvent, TreeRequest};
+    use h7_services_api::pb::notices as n;
+    use std::time::Duration;
+
+    let (_home, server, client) = paired_server(12).await;
+    let notices = server.node.child("svc", "notices").unwrap();
+    let gateway = server.node.child("gateway", "main").unwrap();
+    let follow = TreeRequest {
+        pattern: format!("{notices}/**"),
+        ..TreeRequest::default()
+    };
+    let tree = client
+        .send(Kind::StreamOpen, &gateway, "tree", follow.encode_to_vec())
+        .await;
+    assert_eq!(client.first(tree).await.kind, Kind::StreamChunk);
+
+    // The nodes under the service that the window holds now.
+    let shown = || {
+        let mut nodes = std::collections::BTreeSet::new();
+        for e in client.answers(tree) {
+            let Some(ReplyResult::Ok(bytes)) = Reply::decode(e.payload.as_ref()).unwrap().result
+            else {
+                panic!("the tree stream failed: {e:?}")
+            };
+            let batch = ServerEvent::decode(bytes.as_slice()).unwrap().tree;
+            for d in batch.into_iter().flat_map(|b| b.deltas) {
+                if let Some(set) = d.set {
+                    nodes.insert(set.node);
+                }
+                if let Some(gone) = d.removed {
+                    nodes.remove(&gone.node);
+                }
+            }
+        }
+        nodes
+    };
+    let until = async |there: bool, node: &str| {
+        for _ in 0..500 {
+            if shown().contains(node) == there {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{node} shown: {}, in {:?}", !there, shown());
+    };
+    let ok = async |method: &str, args: Vec<u8>| {
+        let answer = client.call(&notices, method, args).await;
+        match Reply::decode(answer.payload.as_ref()).unwrap().result {
+            Some(ReplyResult::Ok(bytes)) => bytes,
+            other => panic!("{method}: {other:?}"),
+        }
+    };
+
+    let raise = n::RaiseRequest {
+        level: "warn".into(),
+        code: "test/disk_slow".into(),
+        message: "the disk is slow".into(),
+        next: String::new(),
+    };
+    let raised = ok("raise", raise.encode_to_vec()).await;
+    let id = n::RaiseReply::decode(raised.as_slice()).unwrap().id;
+    let node = notices.child("notice", &id).unwrap().to_string();
+    until(true, &node).await;
+    ok("clear", n::ClearRequest { id }.encode_to_vec()).await;
+    until(false, &node).await;
+    server.stop().await;
+}
