@@ -185,6 +185,7 @@ phases_total = { n = 5, type = "u64", visibility = "replicated" }
 tier = { n = 6, type = "string?", visibility = "replicated" }
 tokens = { n = 7, type = "u64?", visibility = "replicated", coalesce = true }
 state = { n = 8, type = "WorkflowState?", visibility = "replicated", doc = "Where the run is. Replaces status." }
+mirrored = { n = 9, type = "bool?", visibility = "server-only", doc = "True when its thread's CLI started it (agent_started), not H7. Unset for a workflow H7 runs. Thread.busy reads it." }
 
 [nodes.Limits]
 doc = "The node's limits and waits (spec 10.1), set by Plan 9's deriver from limits.changed; notices of the limits keeper sit under it. Declared here, not in limits.toml, because children must be nodes of the same service."

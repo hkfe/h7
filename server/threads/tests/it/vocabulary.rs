@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_backend_contract::{SubagentKind, SubagentStatus, TurnStatus};
 use h7_identity::{Level, Limits, Tools};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{Address, Body, ChainHead};
@@ -98,7 +98,7 @@ fn agent_records_become_facts() {
             child: a("h7://t/n/thread/1/workflow/w1"),
             parent: a("h7://t/n/thread/1"),
             description: "build".into(),
-            workflow: true,
+            kind: SubagentKind::Workflow,
             opaque: true,
         })
     );
@@ -107,7 +107,8 @@ fn agent_records_become_facts() {
         facts(backend::AGENT_ENDED, ended),
         Some(Fact::AgentEnded {
             child: a("h7://t/n/thread/1/agent/a1"),
-            status: SubagentStatus::Failed
+            status: SubagentStatus::Failed,
+            result: String::new(),
         })
     );
     let usage = json!({"record": "event", "type": "subagent_usage", "id": "a1", "total_tokens": 900, "duration_ms": 3});
