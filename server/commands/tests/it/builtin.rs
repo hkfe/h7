@@ -141,7 +141,7 @@ async fn text_that_is_no_command_goes_to_the_agent() {
 #[tokio::test]
 async fn unknown_lines_fail_with_the_schema_error() {
     let err = commands()
-        .run_line(run("/model opus"), &NoCaller)
+        .run_line(run("/nope opus"), &NoCaller)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "h7/command_unknown");

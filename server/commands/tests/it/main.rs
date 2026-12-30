@@ -7,6 +7,7 @@
 mod actor;
 mod builtin;
 mod calls;
+mod catalog_cmds;
 mod log;
 mod parse;
 mod plugin;
