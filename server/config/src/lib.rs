@@ -1,6 +1,7 @@
-//! H7's settings for the 0.6 core: `[limits]` (spec 10.1) and
-//! `[isolation]` (spec 8), with built-in defaults and validation. Every
-//! bad value is a coded error that names the layer that set it.
+//! H7's settings for the 0.6 core: `[limits]` (spec 10.1),
+//! `[isolation]` (spec 8) and `[plugins] dev` (plugin API v3 spec 16.1),
+//! with built-in defaults and validation. Every bad value is a coded error
+//! that names the layer that set it.
 
 mod coded;
 mod error;
@@ -17,6 +18,6 @@ pub use host::Host;
 pub use isolation::{Effective, Enforce, Isolation, Level};
 pub use limits::{HotMemory, Limits};
 pub use load::{Config, ENV_ISOLATION, ENV_LIMITS, Layer, config_path, h7_home};
-pub use partial::{Partial, PartialIsolation, PartialLimits};
+pub use partial::{Partial, PartialIsolation, PartialLimits, PartialPlugins, place_dev};
 pub use rate::{RateLimit, RateLimits};
 pub use source::{Origins, Source};

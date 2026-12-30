@@ -26,14 +26,17 @@ name: Plugins publish
 # server/h7-server/src/pkg/keys.toml), or the publish stops.
 # Without them the run says so and publishes nothing.
 #
-# Three jobs, so the key never shares a job with third-party code: `key`
+# Four jobs, so the key never shares a job with third-party code: `key`
 # only checks the key is set; `pack` builds h7-server and packs (cargo
 # runs every crate's build script) with no key, no environment and a
-# read-only token kept out of .git/config; `sign` gets the key and runs
+# read-only token kept out of .git/config; `attest` makes one GitHub
+# build attestation of the packed builds; `sign` gets the key and runs
 # only this repo's Python and actions pinned by commit. `sign` trusts
 # nothing `pack` hands it: each build must hold exactly the files of
 # plugins/<name>/ in its own checkout, and the index entry comes from
-# that plugin.toml.
+# that plugin.toml. Each build `sign` publishes records the attestation's
+# id and this commit (design spec 17.8), so the trust card can say
+# "built by H7 CI from <commit>".
 on:
   push:
     branches: [staging]
@@ -125,8 +128,38 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  sign:
+  # Not in `pack`: the OIDC token an attestation needs would let cargo's
+  # build scripts attest anything as this workflow. This job runs only
+  # a pinned GitHub action and never sees the key. What it attests is
+  # what `sign` then checks against the checkout.
+  attest:
     needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    outputs:
+      id: ${{ steps.attest.outputs.attestation-id }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packed
+          path: ${{ runner.temp }}/packed
+      - name: Any builds
+        id: builds
+        run: |
+          if compgen -G "$RUNNER_TEMP/packed/*/builds/*.tar.gz" > /dev/null; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
+        if: ${{ steps.builds.outputs.any == 'true' }}
+        with:
+          subject-path: ${{ runner.temp }}/packed/*/builds/*.tar.gz
+
+  sign:
+    needs: [pack, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: plugins-publish
@@ -211,9 +244,11 @@ jobs:
           PLUGINS_CI_KEY_ID: ${{ vars.PLUGINS_CI_KEY_ID }}
           STABLE: ${{ steps.h7.outputs.stable }}
           NEXT: ${{ steps.h7.outputs.next }}
+          ATTESTATION: ${{ needs.attest.outputs.id }}
         run: |
           set -euo pipefail
           args=()
+          [ -n "$ATTESTATION" ] && args+=(--attestation "$ATTESTATION" --commit "$GITHUB_SHA")
           [ -d "$RUNNER_TEMP/previous" ] && args+=(--previous "$RUNNER_TEMP/previous")
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
           [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")

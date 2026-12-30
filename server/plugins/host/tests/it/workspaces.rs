@@ -50,6 +50,8 @@ fn command(name: &str, args: &str) -> Letter {
         name: name.into(),
         args: args.into(),
         thread: None,
+        caller: None,
+        request: None,
     };
     client_call("ws", "command", req.encode_to_vec())
 }

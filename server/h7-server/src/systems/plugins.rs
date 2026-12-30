@@ -22,6 +22,7 @@ use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Body, Grant, Kernel};
+use h7_plugins_host::audit::PluginAudit;
 use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_host::grant::GRANT_LIFETIME;
@@ -29,6 +30,7 @@ use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{INDEX_URL, Web};
 use h7_plugins_host::ui::UiSink;
+use h7_plugins_host::watch as dev_watch;
 use h7_plugins_host::workspaces::{NoWorkspaces, WorkspaceFinder};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_host::now_ms;
@@ -44,7 +46,7 @@ use super::services::ServicesSystem;
 use super::{Route, SchemaClassify, System, SystemCtx};
 use crate::boot::Booted;
 use crate::error::ServerError;
-use crate::node::Core;
+use crate::node::{Core, Parts, PartsCtx};
 
 /// `svc/plugins` -> the `plugins` schema; `plugin/<name>/...` -> the `plugin` schema.
 pub const PLUGINS_CLASSIFY: SchemaClassify =
@@ -77,11 +79,14 @@ struct Running {
     host: Option<PluginHost>,
     /// Feeds the host's listings to the catalog.
     feed: Option<tokio::task::JoinHandle<()>>,
+    /// Reloads a dev plugin when its folder changes.
+    watch: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub struct PluginsSystem {
     home: PathBuf,
-    /// Plan 11a's Config has no `[plugins]` table yet: no dev folders (owner question 12).
+    /// `[plugins] dev` in `config.toml`: folders loaded as dev plugins,
+    /// watched and reloaded on change.
     dev: Vec<PathBuf>,
     plugin_agents: u32,
     /// The default plugins installed at start (`Booted::default_plugins`).
@@ -102,7 +107,7 @@ impl PluginsSystem {
     pub fn new(booted: &Booted, subs: Arc<Subscriptions>) -> PluginsSystem {
         PluginsSystem {
             home: booted.home.clone(),
-            dev: Vec::new(),
+            dev: booted.config.dev_plugins().to_vec(),
             plugin_agents: booted.config.limits().plugin_agents,
             defaults: booted.default_plugins,
             books: Books::default(),
@@ -223,9 +228,11 @@ impl PluginsSystem {
             .as_ref()
             .and_then(|s| s.catalog())
             .map(|catalog| tokio::spawn(feed_catalog(host.listings(), catalog)));
+        let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         let mut running = self.running();
         running.host = Some(host);
         running.feed = feed;
+        running.watch = watch;
         Ok(())
     }
 
@@ -245,6 +252,9 @@ impl PluginsSystem {
         running.host = None;
         if let Some(feed) = running.feed.take() {
             feed.abort();
+        }
+        if let Some(watch) = running.watch.take() {
+            watch.abort();
         }
     }
 }
@@ -331,6 +341,14 @@ pub fn host_grant(core: &Core, lifetime: Duration) -> Result<Grant, ServerError>
 impl System for PluginsSystem {
     fn name(&self) -> &'static str {
         "plugins"
+    }
+
+    /// A plugin's refusals go to its log once, with the fix, and to
+    /// server.log once; repeats are counted in its book.
+    fn parts(&self, _at: &PartsCtx<'_>, parts: &mut Parts) -> Result<(), ServerError> {
+        let inner = Arc::clone(&parts.audit);
+        parts.audit = Arc::new(PluginAudit::new(inner, self.books.clone()));
+        Ok(())
     }
 
     fn classify(&self, _core: &Core) -> Option<Arc<dyn Classify<Body>>> {
