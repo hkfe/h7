@@ -570,7 +570,27 @@ fn errors(keys: Vec<String>, shared: bool) -> impl Strategy<Value = BTreeMap<Str
             prose(),
             flds,
         )
-            .prop_map(|(code, message, next, doc, fields)| ErrorDef { code, message, next, doc, fields }),
+            .prop_map(|(code, message, next, doc, fields)| ErrorDef {
+                code,
+                title: String::new(),
+                message,
+                next,
+                fix: String::new(),
+                doc,
+                class: None,
+                severity: None,
+                fixer: None,
+                retry: None,
+                show: None,
+                once: Vec::new(),
+                caller_fault: false,
+                link: None,
+                since: None,
+                deprecated: None,
+                replaces: Vec::new(),
+                area: None,
+                fields,
+            }),
         0..3,
     )
 }
@@ -717,6 +737,7 @@ fn service_file(key: String, keys: Vec<String>) -> impl Strategy<Value = SchemaF
                         doc,
                         local: false,
                     }),
+                    area: None,
                     types,
                     enums,
                     calls,
@@ -735,6 +756,7 @@ fn service_file(key: String, keys: Vec<String>) -> impl Strategy<Value = SchemaF
 fn shared_file(keys: Vec<String>) -> impl Strategy<Value = SchemaFile> {
     errors(keys, true).prop_map(|errors| SchemaFile {
         service: None,
+        area: None,
         types: BTreeMap::new(),
         enums: BTreeMap::new(),
         calls: BTreeMap::new(),
@@ -968,8 +990,21 @@ fn repair(mut files: Vec<(String, SchemaFile)>) -> Vec<(String, SchemaFile)> {
             if e.message.trim().is_empty() {
                 e.message = "it failed".to_string();
             }
+            // `next` names no field here, and every code needs its class
+            // keys, a title and a doc.
+            e.next = e.next.replace(['{', '}'], "");
             if e.next.trim().is_empty() {
                 e.next = "try again".to_string();
+            }
+            e.class = Some("state".to_string());
+            e.severity = Some("error".to_string());
+            e.fixer = Some("person".to_string());
+            e.retry = Some("no".to_string());
+            if e.title.trim().is_empty() {
+                e.title = "It failed".to_string();
+            }
+            if e.doc.trim().is_empty() {
+                e.doc = "It failed.".to_string();
             }
             let ok = placeholders(&e.message).is_ok_and(|names| {
                 names.iter().all(|p| {
@@ -985,11 +1020,7 @@ fn repair(mut files: Vec<(String, SchemaFile)>) -> Vec<(String, SchemaFile)> {
                 e.message = "it failed".to_string();
             }
             let code = e.code.clone().unwrap_or_else(|| format!("h7/{name}"));
-            let builtin = ir::BUILTIN_ERRORS.iter().any(|(c, _, _)| *c == code);
-            if !code.strip_prefix("h7/").is_some_and(is_snake)
-                || builtin
-                || !declared.insert(code.clone())
-            {
+            if !code.strip_prefix("h7/").is_some_and(is_snake) || !declared.insert(code.clone()) {
                 e.code = Some(format!("h7/{key}_{name}_{}", declared.len()));
                 declared.insert(e.code.clone().unwrap_or_default());
             }
@@ -998,10 +1029,8 @@ fn repair(mut files: Vec<(String, SchemaFile)>) -> Vec<(String, SchemaFile)> {
     for (_, f) in &mut files {
         for c in f.calls.values_mut() {
             let mut seen = BTreeSet::new();
-            c.errors.retain(|code| {
-                (declared.contains(code) || ir::BUILTIN_ERRORS.iter().any(|(b, _, _)| b == code))
-                    && seen.insert(code.clone())
-            });
+            c.errors
+                .retain(|code| declared.contains(code) && seen.insert(code.clone()));
         }
     }
     files
