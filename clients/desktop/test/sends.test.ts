@@ -287,14 +287,15 @@ test("a queued message is the server's: another window's turn and Claude stoppin
   expect(w.sends()).toHaveLength(1)
 })
 
-test("a drop before the reply: the words come back with their id once the link is, and go again only by hand", async () => {
+test("a drop before the reply of a message the server has: it is in the chat, once, and is not offered again", async () => {
   const w = await window()
   w.mock.cutSends = 1
   await w.enter("hello")
-  await waitFor(() => w.box() === "hello", "the words back")
-  expect(w.said()).toContain("the server did not answer")
-  expect(w.app.composer.draft.sent?.id).toBe(w.ids()[0]!)
+  await waitFor(() => w.app.status === "reconnecting", "the drop")
+  await waitFor(() => w.app.status === "connected" && w.users().includes("hello") && w.app.sends.shown().length === 0, "it in the chat")
   await settle()
+  expect(w.users().filter((text) => text === "hello")).toHaveLength(1)
+  expect([w.box(), w.said()]).toEqual(["", ""])
   expect(w.sends()).toHaveLength(1)
 })
 
@@ -386,9 +387,12 @@ test("Enter while the link is down no longer counts once the user writes on, pre
 
 test("Enter while the link is down on a message the server may have had is not sent by itself: it says so", async () => {
   const w = await window()
-  w.mock.cutSends = 1
+  w.mock.silent.add("session.send")
   await w.enter("hello")
-  await waitFor(() => w.box() === "hello", "the words back")
+  await waitFor(() => w.sends().length === 1, "the send")
+  w.mock.drop()
+  await waitFor(() => w.box() === "hello" && w.app.status === "connected", "the words back")
+  w.mock.silent.clear()
   w.mock.kill()
   await waitFor(() => w.app.status === "reconnecting", "the drop")
   await w.enter()

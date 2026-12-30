@@ -2,7 +2,7 @@
 
 Every service H7 offers is declared once here, in TOML (spec 9.1). The
 generator `h7-services-gen` (`server/services/gen`) reads every `*.toml`
-in this folder and emits:
+in this folder and in `local/` (see Local services) and emits:
 
 | Output | Where | Who uses it |
 |---|---|---|
@@ -85,6 +85,17 @@ owner_grant = { n = 3, type = "bytes", visibility = "server-only" }
 [actions.pin]
 label = "Pin a note"
 doc = "Pins the text in the input to the thread as a note."
+
+[scopes.read]
+doc = "See a thread's notes."
+basic = true
+
+[scopes.write]
+doc = "Pin notes to threads."
+implies = ["read"]
+
+[scopes.drafting]
+doc = "Tell others you are writing a note."
 ```
 
 A file without `[service]` holds only `[errors]`, which any call may name:
@@ -105,6 +116,7 @@ next = "reload it and try again"
 | `key` | snake_case; not `common`, a Rust keyword, or `pb`, `rt`, `registry`, `errors` or `luau` (modules of the generated Rust). The Protobuf package `h7.svc.<key>` and the default tool area. |
 | `version` | semver of this service's surface. `.d.luau` shows `@since <major>.<minor>`. |
 | `doc` | One or more lines; the first line is the summary. |
+| `local` | `true` for a runtime-local service (see Local services). Default false. |
 
 ## Fields
 
@@ -135,10 +147,11 @@ Types are messages: `doc` and `fields`. Enums are `values = { name = number }`, 
 | Key | Meaning |
 |---|---|
 | `args`, `returns` | Fields of `<Name>Request` and `<Name>Reply`. In Luau the args are positional, in number order; a reply with one field returns that field, none returns nil, more returns a record. |
-| `requires` | The grant facts it needs (spec 8): `tool` (default `<key>:<name>`, written `area:name`), `workspace` (`none`, `read`, `write`), `tokens` (charges the token budget), `wall_clock` (charges the wall-clock budget), `spawns` (starts child threads, so it counts against concurrency), `isolation` (`I0` to `I4`: the most isolated level a caller may run at and still make the call; `I0` is trusted callers only, the default `I4` is anyone). Expiry and owner are checked on every envelope, so they are not listed per call. The Warden checks these before dispatch; this is the only permission list. |
+| `requires` | The grant facts it needs (spec 8): `tool` (default `<key>:<name>`, written `<key>:<scope>`; see Tools and scopes), `workspace` (`none`, `read`, `write`), `tokens` (charges the token budget), `wall_clock` (charges the wall-clock budget), `spawns` (starts child threads, so it counts against concurrency), `isolation` (`I0` to `I4`: the most isolated level a caller may run at and still make the call; `I0` is trusted callers only, the default `I4` is anyone). Expiry and owner are checked on every envelope, so they are not listed per call. The Warden checks these before dispatch; this is the only permission list. |
 | `errors` | Codes it can fail with besides the built-in ones (`h7/bad_argument`, `h7/bad_request`, `h7/busy`, `h7/denied`, `h7/internal`, `h7/unknown_method`), each declared in some file. |
 | `stream` | Replies are a stream of `returns` messages (Luau `Stream<T>`, TS `AsyncIterable`). |
 | `vault` | Its args go straight to the vault: the Warden never logs them and audits the call without its payload. Only a vault call's args may hold a secret. |
+| `status` | `served` (the default) or `parked`: a parked call is in the generated types but fails `h7/parked` when called (spec 7.6). |
 
 ## `[events.<name>]`
 
@@ -178,9 +191,54 @@ The example file above declares `notes.pin` this way.
 
 The generator refuses an action whose name is not snake_case, one without a label, and an id another service already declares. It emits Rust `registry::ACTIONS` (every `ActionInfo { id, service, label, doc }`, sorted by id) with `registry::action(id)`, the TS `ACTIONS` table and `ActionId` type (`ts/actions.ts`), and an Actions section on the service's docs page. The core set lives in `actions.toml`.
 
+## `[scopes.<name>]`
+
+A scope is a part of the service a plugin may be granted (spec 7.1). Its tool is `<key>:<name>`, and it holds every call and remote whose `requires.tool` is that tool. Names are snake_case. The example file above declares three: `read` (basic, holds `notes.list`), `write` (holds `notes.add`, and includes `read`) and `drafting` (holds the remote `drafting`, whose default tool is `notes:drafting`).
+
+| Key | Meaning |
+|---|---|
+| `doc` | Required. What the person is agreeing to, in plain words. Shown at install and in `/plugin`. |
+| `basic` | Granted when a plugin declares the service, without `scopes = [...]`. Default false. |
+| `implies` | Other scopes of this service it includes. Default none. |
+| `grantable` | Whether a plugin may hold it at all. Default true. |
+| `sensitive` | Granting it on update needs fresh consent. Default false. |
+| `consent` | `none`, `install` (asked at install) or `first_use` (asked the first time a default plugin uses it). Default `none`, or `install` when sensitive. |
+| `eager` | Declaring it loads the plugin at start. Default false. |
+| `tiers` | Registry tiers that may declare it: `official`, `verified`, `community`, `unverified`. Default every tier. |
+
+The generator refuses:
+
+- a scope without a doc, an `implies` entry that is not another scope of this service, and a tier it does not know;
+- a basic scope that is not grantable, or that holds (itself or through `implies`) a `workspace = "write"` call or a call with an `isolation` below `I4`;
+- a sensitive scope with `consent = "none"`;
+- a scope that holds a `workspace = "write"` call and has no consent.
+
+## `[params.<name>]`
+
+A list a plugin declares next to the service, such as `hosts = [...]` for `net` or `read = [...]` paths for `files`. Names are snake_case.
+
+| Key | Meaning |
+|---|---|
+| `kind` | Required. `paths`, `programs`, `hosts`, `enum-list` or `tool-list`. |
+| `required` | A plugin that declares the service must set it. Default false. |
+| `values` | The values it may hold. Required for `enum-list`, and only there. |
+| `token_tiers` | Paths only: tokens only some tiers may use, with those tiers, as `{ "$home" = ["official"] }`. |
+
+## Tools and scopes
+
+Every tool a call or remote requires is `<key>:<scope>`: `<key>` is a schema service and `<scope>` a scope that service declares. Most calls require a scope of their own service, but a call may require another service's scope (`plugins.reply` requires `prompt:reply`). A service that declares no scopes yet is checked only for the key half; once it declares one, every tool naming it must name a declared scope.
+
+The only exceptions are the legacy tools, listed by name in the generator's `LEGACY_TOOLS` (`server/services/gen/src/ir.rs`): `logs:read` and `server:stop`. Paired clients store these names, so they keep them. Neither is grantable to a plugin.
+
+## Local services
+
+The runtime-local services (`UI`, `Input`, `Settings`, `Tasks`, `Theme`, `Log`) run inside the plugin runtime, not on the wire. Each has a file under `local/` with `local = true` in `[service]`, and holds only `[service]`, `[scopes]` and `[params]`. A file under `local/` must set `local = true`, and only a file there may.
+
+The wire outputs (Protobuf, the Rust services, TS) and the plugin host's `SERVICES` table skip local services, and they have no capability. A local service still shares the key space: no two services, local or not, have the same key.
+
 ## Capabilities
 
-Every service gives one feature capability, `<key>.v<major>`, with the major taken from its `version` (`actions` at 1.0.0 is `actions.v1`). The generator emits the sorted list as Rust `registry::CAPABILITIES` and TS `CAPABILITIES` (`ts/capabilities.ts`).
+Every wire service gives one feature capability, `<key>.v<major>`, with the major taken from its `version` (`actions` at 1.0.0 is `actions.v1`). The generator emits the sorted list as Rust `registry::CAPABILITIES` and TS `CAPABILITIES` (`ts/capabilities.ts`).
 
 The generated list is an upper bound: every service the schema knows. It is not what a server sends. The handshake uses it this way:
 

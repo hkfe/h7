@@ -9,9 +9,11 @@
 //! - grant tokens are bearer credentials: `{"token":"<hex>"}` becomes
 //!   `{"token_hidden":"<len> bytes, blake3 <8 hex>"}` unless `--show-grants`;
 //! - the gateway hands a client its grant token inside a payload (the
-//!   `attach` stream's items and the `grant` call's reply, Plan 8 decision
-//!   9): those payloads become `"hidden: grant, <len> bytes"` with a `null`
-//!   typed body unless `--show-grants`;
+//!   `attach` stream's `AttachInfo` and the `grant` call's reply, Plan 8
+//!   decision 9): those payloads become `"hidden: grant, <len> bytes"` with
+//!   a `null` typed body unless `--show-grants`. A gateway stream item is
+//!   read to tell: only one that is plainly not `AttachInfo` prints, so a
+//!   stream opened before the dump started hides its token too;
 //! - the args of a `vault = true` call hold a secret (spec 8): its
 //!   `payload_hex` becomes `"hidden: vault call, <len> bytes"` and its
 //!   typed body is `null`, always.
@@ -61,6 +63,11 @@ pub const CALLS_KEPT: usize = 4096;
 /// token (Plan 8 decision 9): `attach` (its first item, `AttachInfo`) and
 /// `grant` (the renewal).
 pub const GRANT_CALLS: &[&str] = &["attach", "grant"];
+
+/// What every gateway stream item's `ok` is, whichever stream it is on
+/// (`codec::item` in the gateway). The schema's `<Call>Reply` wraps it in
+/// a field, but the wire does not.
+pub const SERVER_EVENT: &str = "h7.svc.gateway.ServerEvent";
 
 /// What a call or stream asked for, to type the replies and chunks that
 /// name it as their cause.
@@ -138,8 +145,7 @@ impl Dumper {
     pub fn line(&mut self, env: &Envelope) -> String {
         let vault = self.vault_call(env);
         let cause = self.cause(env);
-        let grant_payload =
-            !self.opts.show_grants && cause.is_some_and(|o| o.grant) && carries_answer(env);
+        let grant_payload = !self.opts.show_grants && may_carry_grant(env, cause);
         let mut line = env.to_canonical_json();
         let hide_token = !self.opts.show_grants && matches!(env.grant, Grant::Token(_));
         if hide_token || vault || grant_payload {
@@ -275,6 +281,19 @@ impl Dumper {
             // A client's chunk on its attach stream is a one-way remote,
             // `common.Event` (Plan 8 decision 7), not a `common.Reply`.
             Kind::StreamChunk if is_client(&env.from) => self.event(json, env),
+            // A gateway stream item is a `ServerEvent` whatever its stream,
+            // so it is typed even when the dump missed the stream's open.
+            Kind::StreamChunk if service_of(&env.from) == Some("gateway") => {
+                let reply = pb::common::Reply::decode(bytes).ok()?;
+                let body = match &reply.result {
+                    Some(pb::common::reply::Result::Ok(ok)) => json.message(SERVER_EVENT, ok).ok(),
+                    Some(pb::common::reply::Result::Error(e)) => json
+                        .message("h7.svc.common.ServiceError", &e.encode_to_vec())
+                        .ok(),
+                    None => None,
+                };
+                Some(object("h7.svc.common.Reply", "", body))
+            }
             Kind::Reply | Kind::StreamChunk => {
                 let reply = pb::common::Reply::decode(bytes).ok()?;
                 let asked = cause.and_then(|o| o.asked);
@@ -327,6 +346,67 @@ fn carries_answer(env: &Envelope) -> bool {
         Kind::Reply => true,
         Kind::StreamChunk => !is_client(&env.from),
         _ => false,
+    }
+}
+
+/// Whether an answer may hold a grant token: the reply to a gateway
+/// `attach` or `grant`, and a gateway reply whose call the dump never saw
+/// unless it is an error. A gateway stream item is read instead: it holds
+/// none when it is an error or a `ServerEvent` that is not `attach`.
+fn may_carry_grant(env: &Envelope, cause: Option<Open>) -> bool {
+    if !carries_answer(env) {
+        return false;
+    }
+    let gateway = service_of(&env.from) == Some("gateway");
+    if gateway && env.kind == Kind::StreamChunk {
+        return !grantless_item(env);
+    }
+    match cause {
+        Some(open) => open.grant,
+        None => gateway && !is_error(env),
+    }
+}
+
+/// Whether an answer reads as an error reply. An error holds no grant.
+fn is_error(env: &Envelope) -> bool {
+    pb::common::Reply::decode(env.payload.as_ref())
+        .is_ok_and(|r| matches!(r.result, Some(pb::common::reply::Result::Error(_))))
+}
+
+/// A gateway stream item that cannot hold a grant token: an error, or a
+/// `ServerEvent` with exactly one field set and that field not `attach`.
+fn grantless_item(env: &Envelope) -> bool {
+    let Ok(reply) = pb::common::Reply::decode(env.payload.as_ref()) else {
+        return false;
+    };
+    match reply.result {
+        Some(pb::common::reply::Result::Error(_)) => true,
+        Some(pb::common::reply::Result::Ok(ok)) => pb::gateway::ServerEvent::decode(ok.as_slice())
+            .is_ok_and(|e| {
+                let others = [
+                    e.tree.is_some(),
+                    e.summary.is_some(),
+                    e.log.is_some(),
+                    e.failure.is_some(),
+                ];
+                e.attach.is_none() && others.iter().filter(|s| **s).count() == 1
+            }),
+        None => false,
+    }
+}
+
+/// The `ServerEvent` a gateway stream item carries, if `env` is one and it
+/// reads as one.
+pub(crate) fn server_event(env: &Envelope) -> Option<pb::gateway::ServerEvent> {
+    if env.kind != Kind::StreamChunk || service_of(&env.from) != Some("gateway") {
+        return None;
+    }
+    match pb::common::Reply::decode(env.payload.as_ref())
+        .ok()?
+        .result?
+    {
+        pb::common::reply::Result::Ok(ok) => pb::gateway::ServerEvent::decode(ok.as_slice()).ok(),
+        pb::common::reply::Result::Error(_) => None,
     }
 }
 

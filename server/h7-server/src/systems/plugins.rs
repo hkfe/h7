@@ -22,6 +22,7 @@ use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Body, Grant, Kernel};
+use h7_plugins_host::audit::PluginAudit;
 use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_host::grant::GRANT_LIFETIME;
@@ -44,7 +45,7 @@ use super::services::ServicesSystem;
 use super::{Route, SchemaClassify, System, SystemCtx};
 use crate::boot::Booted;
 use crate::error::ServerError;
-use crate::node::Core;
+use crate::node::{Core, Parts, PartsCtx};
 
 /// `svc/plugins` -> the `plugins` schema; `plugin/<name>/...` -> the `plugin` schema.
 pub const PLUGINS_CLASSIFY: SchemaClassify =
@@ -331,6 +332,14 @@ pub fn host_grant(core: &Core, lifetime: Duration) -> Result<Grant, ServerError>
 impl System for PluginsSystem {
     fn name(&self) -> &'static str {
         "plugins"
+    }
+
+    /// A plugin's refusals go to its log once, with the fix, and to
+    /// server.log once; repeats are counted in its book.
+    fn parts(&self, _at: &PartsCtx<'_>, parts: &mut Parts) -> Result<(), ServerError> {
+        let inner = Arc::clone(&parts.audit);
+        parts.audit = Arc::new(PluginAudit::new(inner, self.books.clone()));
+        Ok(())
     }
 
     fn classify(&self, _core: &Core) -> Option<Arc<dyn Classify<Body>>> {

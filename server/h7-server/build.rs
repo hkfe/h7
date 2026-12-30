@@ -3,12 +3,17 @@
 //! README.md, CHANGELOG.md and `src/*.luau` (no tests, no assets).
 //! `src/defaults.rs` installs the ones this H7 can start when the server
 //! starts, so registry.toml is the one list of defaults.
+//!
+//! It also sets what `h7-server --version` prints: `H7_BUILD_VERSION` (a
+//! nightly's version, else the Cargo one) and `H7_BUILD_COMMIT` (the short
+//! commit, when it can find one).
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    build_info();
     let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let registry = plugins.join("registry.toml");
     println!("cargo:rerun-if-changed={}", plugins.display());
@@ -42,6 +47,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::var("OUT_DIR")?).join("defaults.rs");
     fs::write(out, code)?;
     Ok(())
+}
+
+/// Sets `H7_BUILD_VERSION` and `H7_BUILD_COMMIT` for the crate. Never
+/// fails the build: with no commit, `--version` says the version alone.
+fn build_info() {
+    for var in ["H7_BUILD_VERSION", "H7_BUILD_COMMIT", "GITHUB_SHA"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let version = env_word("H7_BUILD_VERSION")
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
+    println!("cargo:rustc-env=H7_BUILD_VERSION={version}");
+    let commit = env_word("H7_BUILD_COMMIT")
+        .or_else(git_commit)
+        .or_else(|| env_word("GITHUB_SHA").map(|sha| sha.chars().take(7).collect()));
+    if let Some(commit) = commit {
+        println!("cargo:rustc-env=H7_BUILD_COMMIT={commit}");
+    }
+}
+
+/// An environment variable that is one word of semver build metadata
+/// (letters, digits, `-` and `.`), else None.
+fn env_word(var: &str) -> Option<String> {
+    let value = std::env::var(var).ok()?;
+    let value = value.trim();
+    let ok = !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    ok.then(|| value.to_string())
+}
+
+/// `git rev-parse --short=7 HEAD`, when git and a clone are there. Builds
+/// again when HEAD moves.
+fn git_commit() -> Option<String> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let text = text.trim();
+        (out.status.success() && !text.is_empty()).then(|| text.to_string())
+    };
+    let sha = git(&["rev-parse", "--short=7", "HEAD"])?;
+    if !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for path in ["HEAD", "logs/HEAD"] {
+        if let Some(file) = git(&["rev-parse", "--path-format=absolute", "--git-path", path])
+            && Path::new(&file).is_file()
+        {
+            println!("cargo:rerun-if-changed={file}");
+        }
+    }
+    Some(sha)
 }
 
 /// The names `default = true` in registry.toml, sorted.

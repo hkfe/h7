@@ -184,7 +184,7 @@ def command(args, home: core.Home, registry, version, server, env=None) -> tuple
     command, names = args.command, args.names
     try:
         if command == "search":
-            return 0, core.search(" ".join(names), registry(), home)
+            return 0, core.search(" ".join(names), registry(), home, version)
         if command == "available":
             return 0, core.available(registry(), home)
         if command == "info":

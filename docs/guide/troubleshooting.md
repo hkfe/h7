@@ -1,13 +1,13 @@
 ---
 title: Troubleshooting
-order: 8
+order: 9
 description: When H7 does not start, a window waits, a plugin fails, or you want to report a bug.
 ---
 
 ## The server
 
 - `h7 stop` stops the server. Open windows then wait for a new one (an upgraded server, say) and reconnect once one runs.
-- The server's log is `~/.h7/server.log`.
+- The server's log is `~/.h7/logs/server.log` (`logs/server.log` in `H7_HOME`). [Debugging](debugging.md) says how to read it, and what else to run when something goes wrong.
 - Each H7 home has its own server: if two H7s seem to disagree, check `H7_HOME`.
 
 ## Claude
@@ -18,7 +18,7 @@ In a folder you have not trusted, Claude runs with only your user settings and n
 
 ## Codex
 
-Codex is experimental and off until `[backends.codex] enabled = true` is set. New threads use it if `default_backend = "codex"` is set too; `/backend codex` changes the thread you are in to it. Each problem below also leaves a line in `~/.h7/server.log`.
+Codex is experimental and off until `[backends.codex] enabled = true` is set. New threads use it if `default_backend = "codex"` is set too; `/backend codex` changes the thread you are in to it. Each problem below also leaves a line in `~/.h7/logs/server.log`.
 
 - **New threads open on Claude Code with a warning about `default_backend`.** `default_backend` names a backend H7 cannot use: a typo, a backend that is not enabled, a value that is not a string, or a `[backends.codex]` table with a key it does not take (only `enabled` and `program`). The warning, and `server.log`, say which.
 - **"Could not start Codex (codex)".** H7 did not find the CLI. Run `codex --version` in a new terminal. Leave `program` out to search the `PATH`, or give a full path; a bare `program = "codex"` is run as written, which on Windows misses npm's `codex.cmd`. A server started as a service (systemd, Docker) has its own `PATH`.
@@ -34,7 +34,7 @@ To go back to Claude, remove `default_backend` or set it to `"claude"`. Existing
 
 ## Plugins
 
-A plugin error shows in the chat and never stops H7. To turn a plugin off, list it under `[plugins] disabled` in `config.toml`. `h7 plugin reset-defaults` brings back the default plugins.
+A plugin error shows in the chat and never stops H7. `/plugin log <name>` shows the plugin's own log, and [Debugging](debugging.md#a-plugin-does-nothing-or-stopped) has more. To turn a plugin off, list it under `[plugins] disabled` in `config.toml`. `h7 plugin reset-defaults` brings back the default plugins.
 
 ## Updates
 
@@ -44,4 +44,4 @@ A plugin error shows in the chat and never stops H7. To turn a plugin off, list 
 
 ## Reporting a problem
 
-`/version` shows H7's version, the system and the chat's state: include it. `h7 plugin install dispatch`, then `/dispatch <what went wrong>`, writes an issue from your report and scrubbed debug details, asks once, and files it on `hkfe/h7` with your own `gh`. Or open an issue on [GitHub](https://github.com/hkfe/h7/issues).
+`/version` shows H7's version, the system and the chat's state: include it. `h7 bug` writes a scrubbed report to a file you can read first ([Debugging](debugging.md#reporting-a-bug)). `h7 plugin install dispatch`, then `/dispatch <what went wrong>`, writes an issue from your report and scrubbed debug details, asks once, and files it on `hkfe/h7` with your own `gh`. Or open an issue on [GitHub](https://github.com/hkfe/h7/issues).

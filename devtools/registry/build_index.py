@@ -12,6 +12,7 @@ table per plugin::
     tier = "official"        # or "community" (required)
     default = true           # H7 ships and seeds it; official only
     verified = false         # a maintainer checked the publisher; community only
+    h7 = "<0.6.0"            # the H7 versions every build runs on, when not all
     [plugins.git.yanked]
     "0.3.0" = "the reason"
 
@@ -27,7 +28,8 @@ yanked.
 
 ``build`` checks, then writes the index (``plugins/marketplace.json`` unless
 ``--out`` names another path). Each plugin has its tier (``verified`` for
-a verified community plugin), default, yanked versions, ``latest`` (the
+a verified community plugin), default, yanked versions, ``h7`` when
+registry.toml sets one, ``latest`` (the
 folder's version) and ``versions``: one entry per version with every key
 its author's ``plugin.toml`` sets (schema 1's keys in their schema-2
 form), the release notes from its changelog, its files and content hash
@@ -64,7 +66,7 @@ REGISTRY = f"{PLUGINS}/registry.toml"
 #: The index's format: 1 and 2 were 0.4's v1 indexes.
 FORMAT = 3
 TIERS = ("official", "community")
-KEYS = {"tier", "default", "verified", "yanked", "removed"}
+KEYS = {"tier", "default", "verified", "yanked", "removed", "h7"}
 #: Names h7.adam.lol/plugins uses for its own pages (devtools/docs/h7docs/library.py).
 RESERVED = {"index", "category"}
 #: Manifest keys the index does not copy: the name is the index's key and
@@ -113,6 +115,8 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
             if key in entry and not isinstance(entry[key], bool):
                 found.append(f"{where} {key} is not true or false")
         found += [f"{where} unknown key {key}" for key in sorted(set(entry) - KEYS)]
+        if "h7" in entry:
+            found += h7_problems(where, entry["h7"], entry.get("default") is True)
         if entry.get("default") is True and tier == "community":
             found.append(f"{where} a default must be official")
         if entry.get("verified") is True and tier == "official":
@@ -130,6 +134,18 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
         if not found:
             entries[name] = entry
     return entries, set(plugins), problems
+
+
+def h7_problems(where: str, h7, default: bool) -> list[str]:
+    """What is wrong with an entry's ``h7``: an H7 version range, and not
+    on a default, which ships with every H7."""
+    if not isinstance(h7, str) or not h7.strip():
+        return [f"{where} h7 is not an H7 version range"]
+    try:
+        semver.Req.parse(h7)
+    except semver.SemverError as e:
+        return [f'{where} h7 "{h7}" is not an H7 version range: {e}']
+    return [f"{where} a default ships with every H7, so it has no h7 range"] if default else []
 
 
 def removed(root: Path) -> dict[str, str]:
@@ -287,13 +303,16 @@ def entry(folder: Path, manifest: dict, registry: dict) -> dict:
         tier = "verified"
     version = manifest.get("version")
     default = registry.get("default", False)
-    return {
+    found = {
         "tier": tier,
         "default": default,
         "yanked": dict(registry.get("yanked", {})),
         "latest": version,
         "versions": {version: version_entry(folder, manifest, default)},
     }
+    if "h7" in registry:
+        found["h7"] = registry["h7"]
+    return found
 
 
 def published(old: dict, name: str) -> dict:

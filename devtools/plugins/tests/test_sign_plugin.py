@@ -740,6 +740,41 @@ class H7RangeTest(unittest.TestCase):
         # No services: the manifest's range stands.
         self.assertEqual(plugins["boards"]["versions"]["0.3.0"]["h7"], "*")
 
+    def test_a_registry_h7_range_narrows_every_build_published_ones_too(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0", {"ui": "^2.0"})
+        add_packed(r.packed, "boards", "0.3.0")
+        out, _ = r.publish()
+        # Built on H7 0.5's services: the registry marks both for H7 0.5.
+        before = r.registry.read_text(encoding="utf-8")
+        r.registry.write_text(
+            before.replace('tier = "community"\n', 'tier = "community"\nh7 = "<0.6.0"\n'), encoding="utf-8"
+        )
+        out, report = r.publish(previous=out)
+        plugins = index_of(out)["plugins"]
+        notes = plugins["notes"]["versions"]["1.0.0"]
+        boards = plugins["boards"]["versions"]["0.3.0"]
+        self.assertEqual((notes["h7"], notes["h7_base"]), (">=0.5.0, <0.6.0", ">=0.5.0"))
+        self.assertEqual((boards["h7"], boards["h7_base"]), ("<0.6.0", "*"))
+        self.assertEqual(report["broken"], [])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # A second run narrows from the base, not again.
+        out, _ = r.publish(previous=out)
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["h7"], ">=0.5.0, <0.6.0")
+        # Without the range the builds run where they did.
+        r.registry.write_text(before, encoding="utf-8")
+        out, _ = r.publish(previous=out)
+        notes = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual(notes["h7"], ">=0.5.0")
+        self.assertNotIn("h7_base", notes)
+
+    def test_a_registry_h7_that_is_not_a_range_stops_the_run(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        r.registry.write_text('[plugins.notes]\ntier = "community"\nh7 = "soon"\n', encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "h7 'soon' is not an H7 version range"):
+            r.publish()
+
     def test_h7_range(self):
         stable = sp.Offer("0.5.2", {"ui": "2.0.0"})
         ui = {"ui": "^2.0"}

@@ -3,6 +3,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::scrub::redact;
+
 /// Why an entry stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
@@ -53,6 +55,19 @@ impl fmt::Display for Fault {
 impl std::error::Error for Fault {}
 
 impl Fault {
+    /// The fault with its text redacted ([`crate::scrub::redact`]): what
+    /// a fault book keeps. The host calls it before it takes the books'
+    /// lock, as the scrubber runs Luau.
+    pub fn redacted(&self) -> Fault {
+        match self {
+            Fault::Error(text) => Fault::Error(redact(text)),
+            Fault::CallError(text) => Fault::CallError(redact(text)),
+            Fault::Handled(text) => Fault::Handled(redact(text)),
+            Fault::Panic(text) => Fault::Panic(redact(text)),
+            other => other.clone(),
+        }
+    }
+
     /// Whether the fault counts against the plugin in its fault book:
     /// not a failed export call, not an error the plugin handled, and not
     /// a VM that was already dead.

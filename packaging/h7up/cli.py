@@ -564,7 +564,8 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
 
 
 def running_version(folder: Path, system: System) -> str:
-    """What ``h7 --version`` in ``folder`` says it is."""
+    """What ``h7 --version`` in ``folder`` says it is, without the build
+    metadata (``0.6.0+abc1234`` is ``0.6.0``)."""
     try:
         done = system.run(system.tool(folder, "h7") + ["--version"])
     except OSError as e:
@@ -572,7 +573,7 @@ def running_version(folder: Path, system: System) -> str:
     words = (done.stdout or "").split()
     if done.returncode != 0 or len(words) < 2 or words[0] != "h7":
         raise Failure(f"`h7 --version` in {folder} did not say its version: {(done.stdout or done.stderr).strip()}")
-    return words[1]
+    return words[1].split("+", 1)[0]
 
 
 def update_release(

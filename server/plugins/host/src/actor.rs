@@ -22,6 +22,7 @@ use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox};
 use h7_plugins_runtime::rt::{
     About, Answer, Budgets, DEFAULT_HEAP, Entry, Fault, Pool, VmConfig, check_heap,
 };
+use h7_plugins_runtime::scrub::redact;
 use h7_plugins_runtime::{bridge, exports, future, loader, tasks, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::plugin::{
@@ -296,10 +297,13 @@ impl PluginActor {
         })
     }
 
+    /// The error is redacted before the books' lock is taken: the
+    /// scrubber runs Luau, and every plugin's book waits on that lock.
     fn load_failed(&self, error: &str) -> Stopped {
+        let error = redact(error);
         self.shared
             .books
-            .with(&self.name, |b| b.load_failed(error, Instant::now()))
+            .with(&self.name, |b| b.load_failed(&error, Instant::now()))
     }
 
     /// Start steps 1 to 6. `Ok(Err(s))`: stop with `s`. `Err(f)`: a kernel fault.
@@ -405,7 +409,8 @@ impl PluginActor {
         let config = VmConfig::new(budgets)
             .with_get_service(bridge::get_service(uses.names.clone(), locals))
             .with_language(language(me, m.errors.clone()))
-            .with_about(self.shared.about.clone());
+            .with_about(self.shared.about.clone())
+            .with_print(self.shared.books.print_to(&self.name));
         // `Pool::spawn` waits on the plugin worker, which may be running
         // another plugin's job: not on a tokio worker (review M5).
         let pool = Arc::clone(&self.shared.pool);
@@ -905,11 +910,13 @@ impl PluginActor {
     /// Records every fault in order; the first that stops wins, none is
     /// dropped. The book ignores `Fault::Dead`, but a running plugin that
     /// lost its VM can do nothing, so the host stops it (review M1).
+    /// Each fault is redacted before the books' lock is taken.
     fn verdict(&self, faults: Vec<Fault>) -> Option<Stopped> {
         let now = Instant::now();
         let mut stop = None;
         for f in &faults {
-            if let Verdict::Stop(s) = self.shared.books.with(&self.name, |b| b.record(f, now)) {
+            let f = f.redacted();
+            if let Verdict::Stop(s) = self.shared.books.with(&self.name, |b| b.record(&f, now)) {
                 stop.get_or_insert(s);
             }
         }

@@ -278,6 +278,8 @@ const LOOKUPS: &str = r#"
 "#;
 
 pub fn emit(ir: &Ir) -> String {
+    // Local services are not on the wire.
+    let ir = &ir.wire();
     let mut o = String::from(RT);
     o.push_str(&registry(ir));
     o.push_str(&errors(ir));

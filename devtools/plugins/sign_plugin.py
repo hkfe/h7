@@ -49,6 +49,10 @@ dependencies, published builds included, so a yank can raise it and an
 unyank or a new dependency version can lower it again (``h7_base`` keeps
 the range it was raised from).
 
+A plugin whose ``registry.toml`` entry sets ``h7`` (``"<0.6.0"``: built on
+H7 0.5's services) has every build's ``h7`` narrowed to that range,
+published builds too, so an H7 outside it refuses to install any of them.
+
 Each published build lists its grants (services with scopes, parameters
 and reasons, and ``[tools.<name>]``), read from the plugin.toml inside it:
 H7 will not install a build without them. A build that uses services gets
@@ -1037,6 +1041,7 @@ def publish(
         if not plugin["yanked"]:
             del plugin["yanked"]
     _raise_floors(index)
+    _narrow(index, plugins)
     _check_published(index, report)
     if held:
         index["held"] = held
@@ -1131,6 +1136,29 @@ def _raise_floors(index: dict) -> None:
     for build, base in bases:
         if build["h7"] != base:
             build["h7_base"] = base
+
+
+def _narrow(index: dict, plugins: dict) -> None:
+    """Narrows each build of a plugin whose registry.toml entry sets ``h7``
+    to that range. Runs after :func:`_raise_floors`, on kept builds too, and
+    keeps the range the build had in ``h7_base`` the same way, so the next
+    run starts from it and dropping ``h7`` widens the builds again."""
+    for name, plugin in index["plugins"].items():
+        entry = plugins.get(name)
+        h7 = entry.get("h7") if isinstance(entry, dict) else None
+        if h7 is None:
+            continue
+        try:
+            semver.Req.parse(h7)
+        except (semver.SemverError, TypeError, AttributeError):
+            raise SignError(f"registry.toml: [plugins.{name}] h7 {h7!r} is not an H7 version range") from None
+        for build in plugin["versions"].values():
+            base = build.get("h7_base", build["h7"])
+            text = build["h7"].strip()
+            build["h7"] = h7 if text in ("", "*") else f"{text}, {h7}"
+            semver.Req.parse(build["h7"])
+            if build["h7"] != base:
+                build["h7_base"] = base
 
 
 def _check_published(index: dict, report: dict) -> None:

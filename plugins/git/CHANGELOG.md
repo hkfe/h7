@@ -1,5 +1,9 @@
 # git
 
+## 0.8.0
+
+- Asks for the Git service's `read` scope. Without it H7 0.6 refused every status read (`h7/tool_not_granted` in server.log every 2 s) and no branch showed.
+
 ## 0.7.1
 
 - Specs only: a run H7 will not make is no longer expected to show as a Warden refusal; with first-use consent (#1749) it can fail before the Warden sees it. No change in behaviour.

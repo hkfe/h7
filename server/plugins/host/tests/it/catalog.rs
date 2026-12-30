@@ -32,6 +32,22 @@ fn the_catalog_lists_every_schema_service_by_key_and_name() {
 }
 
 #[test]
+fn the_catalog_holds_the_wire_services_and_no_local_one() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/schema");
+    let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
+    let mut wire: Vec<&str> = (ir.services.iter())
+        .filter(|s| !s.local)
+        .map(|s| s.key.as_str())
+        .collect();
+    wire.sort_unstable();
+    let keys: Vec<&str> = SERVICES.iter().map(|s| s.key).collect();
+    assert_eq!(keys, wire);
+    for s in ir.services.iter().filter(|s| s.local) {
+        assert!(catalog::by_key(&s.key).is_none(), "{}", s.key);
+    }
+}
+
+#[test]
 fn a_declared_service_grants_its_calls_tools_and_its_name() {
     let m = manifest("plugins = { version = \"^1\" }\n");
     let uses = catalog::uses(&m).unwrap();
@@ -185,6 +201,62 @@ fn a_tool_named_after_an_undeclared_0_5_scope_is_not_granted() {
     assert_eq!(
         some.into_iter().collect::<Vec<_>>(),
         ["approvals:narrow", "approvals:read"]
+    );
+}
+
+#[test]
+fn a_declared_scope_brings_the_scopes_it_implies() {
+    // git's `write` implies `read`: dispatch declares `write` and reads
+    // the status and worktrees it changes.
+    let write = catalog::uses(&manifest(
+        "git = { version = \"^1\", scopes = [\"write\"] }\n",
+    ))
+    .unwrap();
+    assert!(write.tools.contains("git:write"), "{:?}", write.tools);
+    assert!(write.tools.contains("git:read"), "{:?}", write.tools);
+    // `read` implies nothing: it never brings `write`.
+    let read = catalog::uses(&manifest(
+        "git = { version = \"^1\", scopes = [\"read\"] }\n",
+    ))
+    .unwrap();
+    assert!(read.tools.contains("git:read"), "{:?}", read.tools);
+    assert!(!read.tools.contains("git:write"), "{:?}", read.tools);
+    // Undeclared, neither is granted (decision 5).
+    let none = catalog::uses(&manifest("git = { version = \"^1\" }\n")).unwrap();
+    assert!(
+        !none.tools.contains("git:read") && !none.tools.contains("git:write"),
+        "{:?}",
+        none.tools
+    );
+}
+
+#[test]
+fn with_implied_follows_implies_through_and_keeps_each_scope_once() {
+    use h7_plugins_host::manifest::v2_services::Scope;
+    const fn scope(name: &'static str, implies: &'static [&'static str]) -> Scope {
+        Scope {
+            name,
+            implies,
+            tiers: &[],
+            eager: false,
+        }
+    }
+    let scopes = [
+        scope("admin", &["write"]),
+        scope("write", &["read"]),
+        scope("read", &[]),
+    ];
+    assert_eq!(
+        catalog::with_implied(&declared(&["admin"]), &scopes),
+        ["admin", "write", "read"]
+    );
+    assert_eq!(
+        catalog::with_implied(&declared(&["read", "write"]), &scopes),
+        ["read", "write"]
+    );
+    assert_eq!(
+        catalog::with_implied(&declared(&["other"]), &scopes),
+        ["other"]
     );
 }
 

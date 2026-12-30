@@ -15,5 +15,5 @@ pub use budget::{
 pub use profile::{EntryReport, Report};
 pub use reactive::CoreValue;
 pub use signal::{MAX_DELIVERIES, Signal};
-pub use vm::{About, DELIVER_BUDGETS, GetService, Language, Vm, VmConfig, VmError};
+pub use vm::{About, DELIVER_BUDGETS, GetService, Language, Print, Vm, VmConfig, VmError};
 pub use worker::{Answer, DEFAULT_WORKERS, MAX_WORKERS, Pool, SpawnError, VmHandle};
