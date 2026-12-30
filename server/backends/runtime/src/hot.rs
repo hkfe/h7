@@ -215,6 +215,11 @@ impl BackendSession {
         self.engine.send(input).await
     }
 
+    /// The engine's process now, if it has one.
+    pub fn pid(&self) -> Option<u32> {
+        self.engine.pid()
+    }
+
     pub fn status(&self) -> watch::Receiver<SessionStatus> {
         self.status.clone()
     }

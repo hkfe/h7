@@ -462,12 +462,13 @@ impl SessionHost for BackendHost {
 struct LiveSession {
     thread: Address,
     session: BackendSession,
+    /// The pid at the start, for an engine that does not say its own.
     pid: Option<u32>,
 }
 
 impl HotSession for LiveSession {
     fn pid(&self) -> Option<u32> {
-        self.pid
+        self.session.pid().or(self.pid)
     }
 
     fn send(&self, input: Input, cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {

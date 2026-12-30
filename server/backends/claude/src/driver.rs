@@ -60,7 +60,7 @@ pub struct ClaudeDriver {
     lost: bool,
     /// This is the fallback launch, without `--resume`.
     relaunched: bool,
-    /// User messages written before the chat to resume opened: the
+    /// Lines of inputs written before the chat to resume opened: the
     /// fallback launch gets them again.
     unsent: Vec<String>,
 }
@@ -244,6 +244,53 @@ impl ClaudeDriver {
             }
         }
     }
+
+    /// The lines for an input.
+    fn reaction(&mut self, input: Input) -> Result<Reaction, DriverError> {
+        match input {
+            Input::User { text, images } => Ok(Reaction::lines(vec![wire::user_message_with(
+                &text, &images,
+            )])),
+            Input::Approval {
+                request_id,
+                approval,
+                mode,
+            } => {
+                let ask = self.ask(&request_id)?;
+                Ok(Reaction::lines(vec![wire::approval_setting_mode(
+                    &request_id,
+                    &ask,
+                    &approval,
+                    mode.as_deref(),
+                )]))
+            }
+            Input::Answer {
+                request_id,
+                answers,
+            } => {
+                let ask = self.ask(&request_id)?;
+                Ok(Reaction::lines(vec![wire::answer(
+                    &request_id,
+                    &ask,
+                    &answers,
+                )]))
+            }
+            Input::Interrupt => Ok(self.control(json!({"subtype": "interrupt"}))),
+            Input::SetModel { model } => {
+                Ok(self.control(json!({"subtype": "set_model", "model": model})))
+            }
+            Input::SetMode { mode } => {
+                check_mode(&self.backend, &self.modes, &mode)?;
+                Ok(self.control(json!({"subtype": "set_permission_mode", "mode": mode})))
+            }
+            Input::SetEffort { .. } => Err(DriverError::Unsupported(
+                "changing effort in a running Claude session",
+            )),
+            Input::ToolResult { .. } => Err(DriverError::Unsupported(
+                "tool results from H7 (Claude runs its own tools)",
+            )),
+        }
+    }
 }
 
 /// The stream parser of a session.
@@ -280,7 +327,7 @@ impl CliDriver for ClaudeDriver {
                 .inner_mut()
                 .initialize(&[]),
         ];
-        // The fallback launch: the messages the lost chat never answered.
+        // The fallback launch: the inputs the lost chat never read.
         lines.append(&mut self.unsent);
         lines
     }
@@ -350,54 +397,17 @@ impl CliDriver for ClaudeDriver {
     }
 
     fn input(&mut self, input: Input, _rpc: &mut RpcOutbox) -> Result<Reaction, DriverError> {
-        match input {
-            Input::User { text, images } => {
-                let line = wire::user_message_with(&text, &images);
-                // Kept until the chat opens, for a fallback launch.
-                if self.resume().is_some() && !self.opened {
-                    self.unsent.push(line.clone());
-                }
-                Ok(Reaction::lines(vec![line]))
-            }
-            Input::Approval {
-                request_id,
-                approval,
-                mode,
-            } => {
-                let ask = self.ask(&request_id)?;
-                Ok(Reaction::lines(vec![wire::approval_setting_mode(
-                    &request_id,
-                    &ask,
-                    &approval,
-                    mode.as_deref(),
-                )]))
-            }
-            Input::Answer {
-                request_id,
-                answers,
-            } => {
-                let ask = self.ask(&request_id)?;
-                Ok(Reaction::lines(vec![wire::answer(
-                    &request_id,
-                    &ask,
-                    &answers,
-                )]))
-            }
-            Input::Interrupt => Ok(self.control(json!({"subtype": "interrupt"}))),
-            Input::SetModel { model } => {
-                Ok(self.control(json!({"subtype": "set_model", "model": model})))
-            }
-            Input::SetMode { mode } => {
-                check_mode(&self.backend, &self.modes, &mode)?;
-                Ok(self.control(json!({"subtype": "set_permission_mode", "mode": mode})))
-            }
-            Input::SetEffort { .. } => Err(DriverError::Unsupported(
-                "changing effort in a running Claude session",
-            )),
-            Input::ToolResult { .. } => Err(DriverError::Unsupported(
-                "tool results from H7 (Claude runs its own tools)",
-            )),
+        // Kept until the chat opens, for a fallback launch: messages,
+        // interrupts and changes of model or mode, in order. Answers go to
+        // asks of the lost chat, so they are not kept.
+        let keep = self.resume().is_some()
+            && !self.opened
+            && !matches!(input, Input::Approval { .. } | Input::Answer { .. });
+        let reaction = self.reaction(input)?;
+        if keep {
+            self.unsent.extend(reaction.lines.iter().cloned());
         }
+        Ok(reaction)
     }
 }
 

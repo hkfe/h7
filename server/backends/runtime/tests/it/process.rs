@@ -573,6 +573,7 @@ async fn a_process_that_lost_its_chat_is_replaced_by_the_fallback() {
         "echo 'no such chat' >&2; exit 1",
         "while read l; do echo \"text:$l\"; done",
     ));
+    let first = engine.pid();
     // The input reaches the fallback process.
     engine
         .send(Input::User {
@@ -595,14 +596,12 @@ async fn a_process_that_lost_its_chat_is_replaced_by_the_fallback() {
         Some(&EventBody::Text { text: "hi".into() }),
         "{seen:?}"
     );
-    // The lost chat is told; its exit is no error. (A write that raced
-    // the exit may be told too: the fallback got the message again.)
+    // The lost chat is told; its exit is no error. A write that raced
+    // the exit is not told as lost: the fallback got the message again.
     let seen: Vec<&EventBody> = seen.iter().collect();
-    let said = coded(&seen);
-    assert!(
-        said.contains(&"h7/test") && !said.contains(&codes::EXITED),
-        "{seen:?}"
-    );
+    assert_eq!(coded(&seen), ["h7/test"], "{seen:?}");
+    // The engine says the process that runs now.
+    assert!(engine.pid().is_some() && engine.pid() != first);
     Box::new(engine).stop(Duration::from_secs(2)).await;
     let tail = rest(&mut events).await;
     assert!(
@@ -612,6 +611,33 @@ async fn a_process_that_lost_its_chat_is_replaced_by_the_fallback() {
         ),
         "{tail:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_write_is_told_when_no_fallback_starts() {
+    let (engine, mut events) = start(sh_or(
+        "exec 0<&-; echo text:closed; sleep 1",
+        "echo text:fallback",
+    ));
+    assert_eq!(
+        next_body(&mut events).await,
+        EventBody::Text {
+            text: "closed".into()
+        }
+    );
+    let first = engine
+        .send(Input::User {
+            text: "first".into(),
+            images: vec![],
+        })
+        .await;
+    let all = rest(&mut events).await;
+    // Kept while a fallback could send it again, then told at the end.
+    let want: &[&str] = match first {
+        Ok(()) => &[codes::INPUT_REFUSED, codes::EXITED],
+        Err(_) => &[codes::EXITED],
+    };
+    assert_eq!(coded(&bodies(&all)), want, "{all:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

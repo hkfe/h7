@@ -139,6 +139,21 @@ fn the_new_chat_launches_without_resume_gets_the_message_again_and_is_not_resume
 }
 
 #[test]
+fn changes_before_the_chat_opens_go_to_the_new_chat_in_order() {
+    let mut d = driver(&resuming("gone"));
+    let mut rpc = RpcOutbox::new(false);
+    let message = user(&mut d, "hello");
+    let model = Input::SetModel {
+        model: "sonnet".into(),
+    };
+    let model = d.input(model, &mut rpc).unwrap().lines;
+    feed(&mut d, &lost_result("gone"));
+    d.relaunched();
+    let hello = d.hello(&mut rpc);
+    assert_eq!(&hello[1..], [vec![message], model].concat());
+}
+
+#[test]
 fn the_new_chat_is_launched_once() {
     let mut d = driver(&resuming("gone"));
     d.exited(&lost("gone"));
@@ -223,14 +238,13 @@ mod process {
         }
         Box::new(engine).stop(Duration::from_secs(2)).await;
 
-        // A write that raced the first exit may be told too; the new chat
-        // got the message again.
+        // A write that raced the first exit is not told as lost: the new
+        // chat got the message again.
         let coded: Vec<&str> = (seen.iter())
             .filter_map(|b| match b {
                 EventBody::Notice { code: Some(c), .. } => Some(c.as_str()),
                 _ => None,
             })
-            .filter(|c| *c != h7_backend_runtime::codes::INPUT_REFUSED)
             .collect();
         assert_eq!(coded, [codes::SESSION_NOT_FOUND], "{seen:?}");
         assert!(

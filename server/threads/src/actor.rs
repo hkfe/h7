@@ -334,6 +334,9 @@ pub struct ThreadActor {
     /// A message went out with only what the backend's earlier chat
     /// lacks: the person is told once if that chat is lost.
     returning: bool,
+    /// The hot session's pid the keeper was told: a backend that starts
+    /// its process again (a lost chat's fallback) runs under a new one.
+    told_pid: Option<u32>,
 }
 
 /// Told when a command goes to a backend that lacks the conversation
@@ -422,6 +425,7 @@ impl ThreadActor {
             unsaved: None,
             held: false,
             returning: false,
+            told_pid: None,
         }
     }
 
@@ -679,12 +683,29 @@ impl ThreadActor {
                 source: ThreadError::source_of(e),
             });
         }
+        self.told_pid = pid;
         self.deps.tiers.tier(TierEvent::Heated {
             thread: self.me.clone(),
             user_facing: self.user_facing(),
             pid,
         });
         Ok(())
+    }
+
+    /// Tells the keeper the hot session's pid again when it changed, so
+    /// its memory is measured on the process that runs.
+    fn retell_pid(&mut self) {
+        let Some(pid) = self.hot.as_ref().map(|h| h.pid()) else {
+            return;
+        };
+        if pid != self.told_pid {
+            self.told_pid = pid;
+            self.deps.tiers.tier(TierEvent::Heated {
+                thread: self.me.clone(),
+                user_facing: self.user_facing(),
+                pid,
+            });
+        }
     }
 
     /// Stops a session that never became hot in the log (no tier entry,
@@ -1380,6 +1401,7 @@ impl ThreadActor {
         body: EventBody,
     ) -> Result<(), ActorFault> {
         match body {
+            EventBody::Started { .. } if agent.is_none() => self.retell_pid(),
             EventBody::TurnStarted if agent.is_none() => {
                 self.deps.tiers.tier(TierEvent::Busy {
                     thread: self.me.clone(),

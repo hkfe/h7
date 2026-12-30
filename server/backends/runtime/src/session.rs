@@ -311,6 +311,10 @@ pub trait Engine: Send + Sync {
     fn send(&self, input: Input) -> BoxFuture<'_, Result<(), EngineError>>;
     /// Stops it: waits up to `grace`, then ends it by force.
     fn stop(self: Box<Self>, grace: Duration) -> BoxFuture<'static, RunEnd>;
+    /// The process it runs now, if any. A fallback launch has a new one.
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The session facts the main agent's events report.
