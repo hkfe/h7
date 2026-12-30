@@ -1,5 +1,9 @@
 # fork
 
+## 0.7.0
+
+- `/fork` answers in the window that ran it, as the command's reply, instead of a toast in every window.
+
 ## 0.6.0
 
 - Runs on H7 0.6: the copy is the thread's own fork call (`Thread:At(thread):Fork`).

@@ -1,6 +1,6 @@
 schema = 3
 name = "telemetry"
-version = "0.1.1"
+version = "0.2.0"
 description = "Asks once, then shares an anonymous count of the tokens H7 processes (no prompts, no paths, no models)"
 authors = ["h7"]
 license = "MIT"

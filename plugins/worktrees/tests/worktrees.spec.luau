@@ -4,17 +4,21 @@
 
 local T1 = "h7://you/laptop/thread/t1"
 
+-- The text of the last note /wt sent, which must be to the window that
+-- ran it.
 local function noteText(h: any): string?
-	local m = h:Mount("note-1")
-	if not m then
-		return nil
-	end
-	for _, node in m.Nodes do
-		if node.Text then
-			return node.Text
+	local last = nil
+	for _, intent in h:Intents() do
+		if intent.Kind == "notify" then
+			last = intent
 		end
 	end
-	return nil
+	if not last then
+		return nil
+	end
+	expect(last.Note.Group):toBe("worktrees")
+	expect(last.To):toBe("window")
+	return last.Note.Text
 end
 
 describe("/wt on H7", function()
