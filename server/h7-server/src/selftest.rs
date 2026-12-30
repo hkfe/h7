@@ -17,7 +17,7 @@ use crate::serve::Server;
 
 /// The line a passed self-test prints last (h7up's `SELF_TEST_OK`).
 pub fn ok_line() -> String {
-    format!("h7-server {}: self-test ok", env!("CARGO_PKG_VERSION"))
+    format!("h7-server {}: self-test ok", crate::BUILD_VERSION)
 }
 
 /// The self-test's home: `<dir>/home`.

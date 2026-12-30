@@ -7,12 +7,11 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { FakeGateway } from "@h7/client/testing"
 
 import { SdkServer } from "../src/connection/sdk/server"
-import type { Agent } from "../src/protocol"
+import type { Agent } from "../src/model"
 import { App } from "../src/state/app"
 import { Swarms } from "../src/state/swarms"
 import { waitFor } from "./helpers"
-import { noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, say, sdkGateway } from "./sdk_fakes"
+import { decoders, fakeClient, fakePorts, noNative, say, sdkGateway } from "./sdk_fakes"
 
 const KEPT = "h7.swarms"
 let kept: Map<string, string>
@@ -62,19 +61,17 @@ test("a swarm is one after a restart too, by its chat", () => {
   swarms.saw({ session_id: "s1", chat_id: "c1" })
   expect(heard).toBe(1)
   const next = new Swarms()
-  expect([next.has({ session_id: "s9", chat_id: "c1" }), next.has({ chat_id: "new", aliases: ["c1"] })]).toEqual([true, true])
+  expect([next.has({ session_id: "s9", chat_id: "c1" }), next.has({ chat_id: "c1" })]).toEqual([true, true])
   expect([next.has({ session_id: "s1" }), next.has({ chat_id: "c2" }), next.has({})]).toEqual([false, false, false])
 })
 
-test("one that gets its chat only later is kept by it, and so is one whose chat has a new id", () => {
+test("one that gets its chat only later is kept by it", () => {
   const swarms = new Swarms()
   swarms.saw({ session_id: "s1" })
   expect(swarms.has({ session_id: "s1" })).toBe(true)
   expect(kept.size).toBe(0)
   swarms.follow([{ session_id: "s1", chat_id: "c1" }, { session_id: "s2", chat_id: "c2" }])
   expect(JSON.parse(kept.get(KEPT)!)).toEqual(["c1"])
-  new Swarms().follow([{ session_id: "s5", chat_id: "c3", aliases: ["c1"] }])
-  expect(new Swarms().has({ chat_id: "c3" })).toBe(true)
 })
 
 test("two hundred are kept, the one seen longest ago goes, and another window's stay", () => {

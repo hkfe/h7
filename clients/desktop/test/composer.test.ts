@@ -1,30 +1,29 @@
 // What is written: drafts per thread, what Up brings back, the queue's keys
 // and edits, and that no word is lost. From the TUI's tests: composer,
 // drafts, stranded, queue and the "continue" of app.test.ts. On H7 0.6
-// over the SDK's FakeGateway (`world`); what only the 0.5 link has (its
-// queue, refusals, slow and silent requests, restarts, modes) is still on
-// the 0.5 mock (`worldMock`), until that link goes.
+// over the SDK's FakeGateway: bare (`world`), or with a queue, turns,
+// refusals and restarts (`worldMock`).
 
 import { afterEach, describe, expect, test } from "bun:test"
 
-import { Client, ServerError } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import { ServerError } from "../src/connection/errors"
+import type { Request } from "../src/connection/messages"
+import type { ServerLink } from "../src/connection/link"
 import { SdkServer } from "../src/connection/sdk/server"
-import type { ClientMessage, Event, QueueOp, SessionInfo } from "../src/protocol"
+import type { Event, QueueOp } from "../src/model"
 import { App } from "../src/state/app"
 import { type Chip, type Draft, EMPTY } from "../src/state/attachments"
 import type { Press } from "../src/state/composer"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, say as sayIn, sdkGateway } from "./sdk_fakes"
+import { type Given, MockServer } from "./mock"
+import { decoders, fakeClient, fakePorts, noNative, say as sayIn, sdkGateway } from "./sdk_fakes"
 
 const links: { close(): void }[] = []
 afterEach(() => links.splice(0).forEach((link) => link.close()))
 
-async function linkTo(mock: MockServer): Promise<Link> {
-  const connect = () => Client.connect(mock.open)
-  const link = new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
+async function linkTo(mock: MockServer): Promise<ServerLink> {
+  const link = await mock.connect()
   links.push(link)
   return link
 }
@@ -73,24 +72,25 @@ async function world() {
   return { server, app, open, record, play, ids }
 }
 
-/** A window on thread `a` of a 0.5 mock that holds `a` and `b`: for what only the 0.5 link does. */
-async function worldMock(change: Partial<SessionInfo> = {}) {
+/** A window on thread `a` of a stand-in server that holds `a` and `b`. */
+async function worldMock(change: Given = {}) {
   const mock = new MockServer()
-  mock.thread({ session_id: "a", chat_id: "chat-a", name: "first", ...change })
-  mock.thread({ session_id: "b", chat_id: "chat-b", name: "second" })
+  mock.thread({ session_id: "a", title: "first", ...change })
+  mock.thread({ session_id: "b", title: "second" })
   const app = new App(await linkTo(mock), noNative)
   await app.enter()
+  await waitFor(() => app.sessions.length === 2, "the threads")
   const open = async (id: string) => {
     await app.session.open(targetOf(mock.record(id)))
-    expect(app.session.info?.session_id).toBe(id)
+    expect(app.session.info?.session_id).toBe(mock.address(id))
   }
   await open("a")
   return { mock, app, open }
 }
 
 const press = (key: string, more: Partial<Press> = {}): Press => ({ key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...more })
-const sent = (mock: Heard) => mock.requests("session.send").map((m) => (m as Extract<ClientMessage, { type: "session.send" }>).text)
-const ops = (mock: Heard): QueueOp[] => mock.requests("session.queue").map((m) => (m as Extract<ClientMessage, { type: "session.queue" }>).op)
+const sent = (mock: Heard) => mock.requests("session.send").map((m) => (m as Extract<Request, { type: "session.send" }>).text)
+const ops = (mock: Heard): QueueOp[] => mock.requests("session.queue").map((m) => (m as Extract<Request, { type: "session.queue" }>).op)
 const texts = (app: App) => app.sends.queue().map((item) => item.text)
 const shown = (app: App) => app.composer.draft.text
 const said = (app: App) => app.composer.said?.text ?? ""
@@ -158,24 +158,6 @@ describe("drafts", () => {
     expect(sent(mock)).toEqual(["before and during"])
   })
 
-  test("after a restart that holds the chat in another thread, its draft moves there: of the one shown and of another", async () => {
-    const { mock, app, open } = await worldMock()
-    app.composer.type("for a")
-    await open("b")
-    app.composer.type("for b")
-    mock.kill()
-    await waitFor(() => app.status === "reconnecting")
-    mock.forget("a")
-    mock.forget("b")
-    mock.thread({ session_id: "a2", chat_id: "chat-a", name: "first" })
-    mock.start()
-    await waitFor(() => app.session.info !== undefined && app.session.info.session_id !== "b" && app.status === "connected", "b's chat in another thread")
-    expect(app.session.info?.chat_id).toBe("chat-b")
-    expect(shown(app)).toBe("for b")
-    await open("a2")
-    expect(shown(app)).toBe("for a")
-  })
-
   test("the draft of a thread that is closed is said, and Up brings it back", async () => {
     const { mock, app, open } = await worldMock()
     app.composer.type("for a")
@@ -217,10 +199,10 @@ describe("drafts", () => {
       app.composer.type("for a")
       const opening = app.session.open(targetOf(mock.record("b")))
       mock.closeThread("a")
-      await waitFor(() => app.threads.get("a") === undefined, "the word that it closed")
+      await waitFor(() => app.threads.get(mock.address("a")) === undefined, "the word that it closed")
       if (home) app.newThread()
       await opening
-      await waitFor(() => app.session.info?.session_id !== "a", "the other one")
+      await waitFor(() => app.session.info?.session_id !== mock.address("a"), "the other one")
       kept(app, "first", "for a")
     }
   })
@@ -236,9 +218,9 @@ describe("drafts", () => {
       if (early) void app.session.open(targetOf(mock.record("b")))
       else mock.slow.set("sessions.list", 40)
       mock.start()
-      await waitFor(() => app.status === "connected" && app.threads.get("a") === undefined, "the list")
+      await waitFor(() => app.status === "connected" && app.threads.get(mock.address("a")) === undefined, "the list")
       if (!early) app.newThread()
-      await waitFor(() => app.session.info?.session_id !== "a", "the other one")
+      await waitFor(() => app.session.info?.session_id !== mock.address("a"), "the other one")
       kept(app, "first", "for a")
     }
   })
@@ -258,38 +240,23 @@ describe("drafts", () => {
   })
 
   test("the App after this one keeps the words of threads the new server does not have", async () => {
-    // Its list came before it took over, or after.
-    for (const early of [true, false]) {
-      const { mock, app, open } = await worldMock()
-      app.composer.type("for a")
-      await open("b")
-      app.composer.type("for b")
-      mock.forget("a")
-      mock.forget("b")
-      const link = await linkTo(mock)
-      if (early) await Bun.sleep(10)
-      const next = new App(link, noNative)
-      next.takeOver(app)
-      await waitFor(() => said(next).includes("closed thread (first)"), "the words")
-      expect(shown(next)).toBe("for b")
-      next.newThread()
-      expect(said(next)).toContain("closed thread (second)")
-      next.composer.up()
-      expect(shown(next)).toBe("for b")
-      next.composer.up()
-      expect(shown(next)).toBe("for a")
-    }
-  })
-
-  test("a chat that comes back under another of its ids has its draft", async () => {
-    const { mock, app, open } = await worldMock()
-    app.composer.type("draft")
+    const { app, open } = await worldMock()
+    app.composer.type("for a")
     await open("b")
-    mock.thread({ session_id: "n", chat_id: "new", aliases: ["chat-a"] })
-    mock.closeThread("a")
-    await waitFor(() => app.threads.get("a") === undefined && app.threads.get("n") !== undefined)
-    await open("n")
-    expect(shown(app)).toBe("draft")
+    app.composer.type("for b")
+    const other = new MockServer()
+    other.thread({ session_id: "x" })
+    const link = await linkTo(other)
+    const next = new App(link, noNative)
+    next.takeOver(app)
+    await waitFor(() => said(next).includes("closed thread (first)"), "the words")
+    expect(shown(next)).toBe("for b")
+    next.newThread()
+    expect(said(next)).toContain("closed thread (second)")
+    next.composer.up()
+    expect(shown(next)).toBe("for b")
+    next.composer.up()
+    expect(shown(next)).toBe("for a")
   })
 
   test("they move to the App after this one, with the history and an edit of the queue", async () => {
@@ -345,7 +312,7 @@ describe("sending", () => {
     // It is in the box, not also among those sent.
     app.composer.type("")
     expect(app.composer.up()).toBe(false)
-    app.composer.put({ text: "again", chips: [], sent: { session_id: "a", id: id! } })
+    app.composer.put({ text: "again", chips: [], sent: { session_id: mock.address("a"), id: id! } })
     app.composer.type("again!")
     expect(app.composer.draft.sent).toBeUndefined()
   })
@@ -362,7 +329,7 @@ describe("sending", () => {
     app.composer.type("")
     app.composer.up()
     expect(shown(app)).toBe("first try")
-    expect(app.composer.draft.sent?.session_id).toBe("a")
+    expect(app.composer.draft.sent?.session_id).toBe(mock.address("a"))
     mock.refuse.clear()
     await app.composer.enter()
     await waitFor(() => app.sends.all.length === 0 && mock.requests("session.send").length === 2)
@@ -517,7 +484,7 @@ describe("the home screen", () => {
   test("another folder chosen while the command list is awaited: nothing starts, and Enter again starts in it", async () => {
     const { mock, app } = await worldMock()
     mock.thread({ session_id: "o", cwd: "/other" })
-    await waitFor(() => app.threads.get("o") !== undefined)
+    await waitFor(() => app.threads.get(mock.address("o")) !== undefined)
     app.newThread("/work/demo")
     mock.slow.set("commands.list", 20)
     for (const text of ["/usr/bin is full", "/review the code"]) {
@@ -552,22 +519,6 @@ describe("the home screen", () => {
     await app.composer.enter()
     await waitFor(() => sent(mock).length === 1)
     expect(sent(mock)).toEqual(["delete it all"])
-  })
-
-  test("so does Claude's own settings' bypass mode, while the thread's mode is not known", async () => {
-    const { mock, app } = await worldMock()
-    app.newThread("/work/demo")
-    mock.newMayBypass = true
-    app.composer.type("delete it all")
-    await app.composer.enter()
-    expect(app.session.info?.mode).toBe("default")
-    expect(shown(app)).toBe("delete it all")
-    expect(app.composer.said).toMatchObject({ level: "warn", text: expect.stringContaining("Claude's own settings") })
-    await Bun.sleep(10)
-    expect(sent(mock)).toEqual([])
-    await app.composer.enter()
-    await waitFor(() => sent(mock).length === 1)
-    expect(mock.asked.map((dialog) => dialog.title)).toEqual(["Write to a thread that may not ask you?"])
   })
 
   test("/resume opens the chat list, another command of H7's says what it needs, and one of Claude's is a message", async () => {
@@ -749,33 +700,6 @@ describe("the queue", () => {
     expect(shown(app)).toBe("my draft")
   })
 
-  test("a message that goes while its whole text is fetched is not edited", async () => {
-    const { mock, app } = await worldMock({ busy: true })
-    mock.sendElsewhere("a", "x".repeat(9000))
-    await waitFor(() => texts(app).length === 1)
-    const item = app.sends.queue()[0]!
-    const { sends } = app
-    const whole = sends.whole.bind(sends)
-    sends.whole = async (one) => {
-      const got = await whole(one)
-      mock.changeQueue("a", item.id, { kind: "withdraw" })
-      await waitFor(() => texts(app).length === 0)
-      return got
-    }
-    await app.composer.edit(item)
-    expect(app.composer.editing).toBeUndefined()
-    expect(said(app)).toContain("no longer queued")
-  })
-
-  test("a restart puts the chat in another thread: its q1 is another message, so the edit is over and its text a draft", async () => {
-    const { mock, app } = await waiting(["one"])
-    await app.composer.edit(app.sends.queue()[0]!)
-    app.composer.type("one, changed")
-    app.composer.shows({ ...mock.record("a"), session_id: "n" }, mock.record("a"))
-    expect(app.composer.editing).toBeUndefined()
-    expect(app.composer.picked).toBeUndefined()
-  })
-
   test("a menu opens on what is typed, but `/` not in a queued message, which is saved and not run", async () => {
     const { mock, app } = await waiting(["/compact"])
     app.composer.type("/comp")
@@ -789,17 +713,6 @@ describe("the queue", () => {
     mock.play("a", { kind: "approval_needed", request_id: "r", tool: "Bash", input: { command: "ls" } })
     await waitFor(() => app.session.cards.length === 1)
     expect(app.composer.suggests).toBe(false)
-  })
-
-  test("a cut message is read whole before it is edited", async () => {
-    const long = `${"x".repeat(9000)} the end`
-    const { mock, app } = await worldMock({ busy: true })
-    mock.sendElsewhere("a", long)
-    await waitFor(() => texts(app).length === 1)
-    expect(app.sends.queue()[0]!.cut).toBe(true)
-    await app.composer.edit(app.sends.queue()[0]!)
-    expect(ops(mock)).toEqual([{ kind: "get" }])
-    expect(shown(app)).toBe(long)
   })
 
   test("another window changed it first: the text stays, and Enter again saves it over theirs", async () => {
@@ -934,7 +847,7 @@ describe("the queue", () => {
 })
 
 describe("steering", () => {
-  const steers = (mock: Heard) => mock.requests("session.send").map((m) => (m as Extract<ClientMessage, { type: "session.send" }>).steer)
+  const steers = (mock: Heard) => mock.requests("session.send").map((m) => (m as Extract<Request, { type: "session.send" }>).steer)
 
   test("with nothing written it answers no card, and says so", async () => {
     const { server, app, play } = await world()
@@ -955,12 +868,6 @@ describe("steering", () => {
     expect(sent(mock)).toEqual([])
   })
 
-  test("idle, and with a cut turn, it does what Enter does", async () => {
-    const { mock, app } = await worldMock({ interrupted: true })
-    await app.composer.enter(true)
-    await waitFor(() => sent(mock).length === 1, "the continue")
-    expect([sent(mock), steers(mock)]).toEqual([["continue"], [true]])
-  })
 })
 
 describe("stopping and going on", () => {
@@ -968,7 +875,7 @@ describe("stopping and going on", () => {
     const { mock, app } = await worldMock()
     expect(app.composer.escape()).toBe(false)
     await waitFor(() => mock.requests("session.interrupt").length === 1, "the idle one")
-    expect(mock.requests("session.interrupt")).toEqual([{ type: "session.interrupt", session_id: "a" }])
+    expect(mock.requests("session.interrupt")).toEqual([{ type: "session.interrupt", session_id: mock.address("a") }])
     await say(app, "go")
     await waitFor(() => app.session.info?.busy === true)
     mock.play("a", { kind: "approval_needed", request_id: "r", tool: "Bash", input: { command: "ls" } })
@@ -985,37 +892,6 @@ describe("stopping and going on", () => {
     expect(mock.requests("session.interrupt")).toHaveLength(2)
   })
 
-  test("Enter in the empty box goes on with a cut turn, once", async () => {
-    const { mock, app } = await worldMock({ interrupted: true })
-    mock.silent.add("session.send")
-    expect(app.composer.goesOn).toBe(true)
-    await app.composer.enter()
-    expect(app.composer.goesOn).toBe(false)
-    await app.composer.enter()
-    await waitFor(() => sent(mock).length > 0)
-    await Bun.sleep(10)
-    expect(sent(mock)).toEqual(["continue"])
-  })
-
-  test("a message to a cut turn is what goes on with it; one that does not go leaves it to Enter again", async () => {
-    const { mock, app } = await worldMock({ interrupted: true })
-    mock.refuse.set("session.send", { code: "unavailable", message: "not now" })
-    app.composer.type("go on, but slowly")
-    await app.composer.enter()
-    expect(app.composer.goesOn).toBe(false)
-    await waitFor(() => shown(app) !== "")
-    app.composer.type("")
-    expect(app.composer.goesOn).toBe(true)
-  })
-
-  test("no turn is gone on with while a card waits or none was cut", async () => {
-    const { app } = await worldMock()
-    expect(app.composer.goesOn).toBe(false)
-    const { app: other, mock } = await worldMock({ interrupted: true })
-    mock.play("a", { kind: "approval_needed", request_id: "r", tool: "Bash", input: { command: "ls" } })
-    await waitFor(() => other.session.cards.length === 1)
-    expect(other.composer.goesOn).toBe(false)
-  })
 })
 
 test("what is said goes when the user writes, and one word takes the place of another", async () => {

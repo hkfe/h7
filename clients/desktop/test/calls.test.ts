@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test"
 
-import type { Agent, Event } from "../src/protocol"
+import type { Agent, Event } from "../src/model"
 import { agentOutcome, batchAtWork, callState, launched, pendingCalls } from "../src/state/calls"
 import type { Card } from "../src/state/cards"
 import type { Tool } from "../src/view/tools"

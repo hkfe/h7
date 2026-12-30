@@ -65,6 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **H7 0.6 no longer installs plugins built for H7 0.5.** agents,
+  backend, groups, models, status and thinking use H7 0.5's services and
+  do not start on 0.6. The registry marks them for H7 0.5 (`h7 = "<0.6.0"`
+  in `plugins/registry.toml`): `h7 plugin search` says so, install on 0.6
+  refuses them with the H7 they need, and the plugin library marks their
+  pages. Their source stays.
 - **autotitle no longer floods notices.** It caught up every open chat at
   once as it loaded, past H7's limit on model calls, and its 24-token cap
   failed on models that think. autotitle 0.5.3 asks for one title at a

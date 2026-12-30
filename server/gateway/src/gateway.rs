@@ -1,5 +1,6 @@
 //! The gateway (spec 9.3, 15): the only part of the server that speaks to
-//! clients. Sessions under a supervisor, the prompt desk, delivery.
+//! clients. Sessions under a supervisor, the prompt desk, delivery, and
+//! intents to windows (`deliver.rs`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,8 +17,10 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::task::JoinHandle;
 
 use crate::GatewayError;
+use crate::callers::{self, Callers, Owner};
 use crate::codec::{GatewayClassify, server_only_kinds};
 use crate::config::GatewayConfig;
+use crate::deliver::{self, Delivery, IntentListener};
 use crate::desk::{self, Desk};
 use crate::grants::ClientGrants;
 use crate::link::{ClientLink, Outbound, ServerLink};
@@ -56,6 +59,8 @@ pub struct GatewayStats {
     pub failed: u64,
     pub open_prompts: usize,
     pub last_failure: Option<String>,
+    /// Intents windows declined (`intents.decline`).
+    pub declined: u64,
 }
 
 struct Handle {
@@ -78,6 +83,8 @@ pub(crate) struct Shared {
     pub(crate) filter: Arc<LogFilter>,
     pub(crate) clock: Clock,
     pub(crate) desk: Desk,
+    pub(crate) callers: Callers,
+    pub(crate) delivery: Delivery,
     sessions: Mutex<HashMap<Address, Handle>>,
     stats: Mutex<GatewayStats>,
     next_id: AtomicU64,
@@ -102,6 +109,18 @@ impl Shared {
             .find(|c| what.starts_with(c))
             .unwrap_or("h7/gateway_session_failed");
         self.notices.notice(code, what);
+    }
+
+    /// Every session: its client, its id and its mailbox.
+    pub(crate) fn session_senders(&self) -> Vec<(Address, u64, mpsc::Sender<SessionMsg>)> {
+        lock(&self.sessions)
+            .iter()
+            .map(|(c, h)| (c.clone(), h.id, h.tx.clone()))
+            .collect()
+    }
+
+    pub(crate) fn count_decline(&self) {
+        lock(&self.stats).declined += 1;
     }
 }
 
@@ -144,6 +163,8 @@ impl Gateway {
                 filter: Arc::new(LogFilter::new(&server_only)),
                 clock: deps.clock,
                 desk: Desk::new(decided_cap),
+                callers: Callers::new(),
+                delivery: Delivery::default(),
                 sessions: Mutex::new(HashMap::new()),
                 stats: Mutex::new(GatewayStats::default()),
                 next_id: AtomicU64::new(1),
@@ -240,9 +261,13 @@ impl Gateway {
                     None => false,
                 }
             };
+            // Its tokens die with it. The map no longer names this
+            // session, so no new token is minted for it after this.
+            shared.callers.end(id);
             if !newer {
                 let _ = shared.replicator.remove_ephemeral(&client);
                 shared.grants.forget(&client);
+                shared.delivery.ended(&client);
             }
             lock(&shared.stats).ended += 1;
             if let Err(e) = ended {
@@ -250,6 +275,32 @@ impl Gateway {
             }
         });
         tx
+    }
+
+    /// Fills the caller of a client's call on its way to the router
+    /// (contract spec 5.3): `commands.run`, `plugin.command`, `plugin.key`
+    /// and `plugin.ui_event` get the window's caller, with a token of its
+    /// live session. A caller the client sent is replaced; with no live
+    /// session it is cleared. Every other envelope goes on as it came.
+    pub fn stamp_caller(&self, env: Envelope) -> Envelope {
+        callers::stamp_with(env, |client| {
+            // Only the four stamped calls get here. Minted under the map
+            // lock, so a session that just ended gets none.
+            let map = lock(&self.shared.sessions);
+            let session = map.get(client)?.id;
+            self.shared.callers.mint(session, client)
+        })
+    }
+
+    /// The live session a caller token belongs to.
+    pub fn resolve_caller(&self, token: &str) -> Option<Owner> {
+        self.shared.callers.resolve(token)
+    }
+
+    /// How many caller tokens the client's live session holds.
+    pub fn caller_tokens(&self, client: &Address) -> usize {
+        let id = lock(&self.shared.sessions).get(client).map(|h| h.id);
+        id.map_or(0, |id| self.shared.callers.live(id))
     }
 
     /// The client's connection is gone. Dropping the session's only sender
@@ -301,6 +352,23 @@ impl Gateway {
             }
         }
         Ok(sent)
+    }
+
+    /// `gateway.deliver` (spec contract 5.5): sends an intent to the
+    /// windows its target names. Server-only: the plugin host and the
+    /// commands service call it; no grant reaches it. Returns how many
+    /// windows took it; none fails `h7/intent_caller_gone`.
+    pub fn deliver_intent(
+        &self,
+        intent: pb::intents::Intent,
+        target: pb::intents::Target,
+    ) -> Result<usize, GatewayError> {
+        deliver::deliver(&self.shared, intent, target)
+    }
+
+    /// Who hears declines, closed views and ended sessions (the plugin host).
+    pub fn set_intent_listener(&self, listener: Arc<dyn IntentListener>) {
+        self.shared.delivery.set_listener(listener);
     }
 
     pub fn sessions(&self) -> usize {

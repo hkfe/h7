@@ -1,4 +1,4 @@
-//! What waits for the user's answer on an H7 0.6 link, as the core reads it
+//! What waits for the user's answer on a link, as the core reads it
 //! on its way to the page: the asks in the logs of the threads the window
 //! follows (`thread.approval_needed`, `thread.question`) and the prompts in
 //! its tree (`Prompt` nodes). With them what a system dialog says of a
@@ -6,7 +6,7 @@
 //!
 //! Only an ask or a prompt the server sent on this link may be answered,
 //! and not in its first second, so a click or key meant for something else
-//! never answers it: the 0.5 gate's rule (`gate/asks.rs`). An ask behind
+//! never answers it. An ask behind
 //! another comes up only when the one in front goes, and its second starts
 //! then. Whether it is still open is the server's to say.
 
@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::dialogs::GUARD;
+use crate::wire::commands::PluginCommands;
 use crate::wire::pb::{self, Value, kind};
+use crate::wire::settings::Settings;
 
 /// The most asks a thread keeps, and the most prompts and titles kept:
 /// past that the oldest go, and an answer to one of them is refused.
@@ -34,13 +36,20 @@ const ANSWERS: [&str; 3] = [
 const CLOSED: &str = "thread.closed";
 
 /// The state tree's node types read here (tree.toml), and the number of
-/// the property each is read for: a prompt's `question`, a thread's
-/// `title` and `mode`. `Value.text` is 5.
+/// the property each is read for: a prompt's `question` and `choices`, a
+/// thread's `title`, `status` and `mode`, the catalog's `commands` and
+/// `settings`. `Value.text` is 5, `Value.items` 9 (a
+/// `ValueList`: items = 1).
 const PROMPT: &str = "Prompt";
+const CATALOG: &str = "Catalog";
 const THREAD: &str = "Thread";
 const QUESTION: u64 = 1;
+const CHOICES: u64 = 2;
 const TITLE: u64 = 1;
+const STATUS: u64 = 2;
 const MODE: u64 = 18;
+const COMMANDS: u64 = 1;
+const SETTINGS: u64 = 2;
 
 /// The mode that asks for nothing.
 const NO_APPROVALS: &str = "bypasspermissions";
@@ -62,6 +71,12 @@ pub struct Asks {
     /// one whose log this window does not follow, or that another client
     /// moved to another backend.
     unasked: HashSet<String>,
+    /// The threads the tree says run a turn or wait for an answer.
+    working: HashSet<String>,
+    /// The settings the catalog lists.
+    settings: Settings,
+    /// The commands of plugins it lists.
+    commands: PluginCommands,
 }
 
 #[derive(Debug, Default)]
@@ -91,6 +106,8 @@ pub struct Asked {
 pub struct Prompt {
     shown: Instant,
     pub question: String,
+    /// The answers it takes; empty: any words. None until the server said.
+    pub choices: Option<Vec<String>>,
 }
 
 impl Thread {
@@ -239,6 +256,8 @@ impl Asks {
                         let prompt = self.prompt(address, now);
                         if prop == QUESTION {
                             prompt.question = text();
+                        } else if prop == CHOICES {
+                            prompt.choices = pb::bytes_at(node, 4).and_then(texts).ok();
                         }
                     }
                     (1, THREAD) if prop == TITLE => {
@@ -247,6 +266,13 @@ impl Asks {
                         }
                         self.titles.insert(address.to_owned(), text());
                     }
+                    (1, THREAD) if prop == STATUS => {
+                        if matches!(text().as_str(), "running" | "waiting") {
+                            self.working.insert(address.to_owned());
+                        } else {
+                            self.working.remove(address);
+                        }
+                    }
                     (1, THREAD) if prop == MODE => {
                         if text().eq_ignore_ascii_case(NO_APPROVALS) {
                             self.unasked.insert(address.to_owned());
@@ -254,12 +280,23 @@ impl Asks {
                             left.push(address.to_owned());
                         }
                     }
+                    (1, CATALOG) if prop == COMMANDS => {
+                        (self.commands).hear(pb::bytes_at(node, 4).unwrap_or_default());
+                    }
+                    (1, CATALOG) if prop == SETTINGS => {
+                        (self.settings).hear(pb::bytes_at(node, 4).unwrap_or_default());
+                    }
+                    (2, CATALOG) => {
+                        self.settings.clear();
+                        self.commands.clear();
+                    }
                     (2, PROMPT) => {
                         self.prompts.remove(address);
                     }
                     (2, THREAD) => {
                         self.titles.remove(address);
                         self.unasked.remove(address);
+                        self.working.remove(address);
                     }
                     _ => {}
                 }
@@ -280,6 +317,7 @@ impl Asks {
         let prompt = || Prompt {
             shown: now,
             question: String::new(),
+            choices: None,
         };
         self.prompts
             .entry(address.to_owned())
@@ -287,12 +325,13 @@ impl Asks {
     }
 
     /// Ask `request` of `thread`, if it may be answered now. A subagent's
-    /// ask is in its own log (`<thread>/agent/<id>`), but the thread takes
-    /// the answer.
+    /// ask is in its own log (`<thread>/agent/<id>`, in a workflow
+    /// `<thread>/workflow/<id>/agent/<id>`), but the thread takes the answer.
     pub fn ask(&self, thread: &str, request: &str, now: Instant) -> Result<&Asked, &'static str> {
         let within = |log: &str| {
-            log.strip_prefix(thread)
-                .is_some_and(|below| below.is_empty() || below.starts_with("/agent/"))
+            log.strip_prefix(thread).is_some_and(|below| {
+                below.is_empty() || below.starts_with("/agent/") || below.starts_with("/workflow/")
+            })
         };
         let asked = (self.threads.iter())
             .filter(|(log, t)| within(log) && t.open.iter().any(|id| id == request))
@@ -317,6 +356,21 @@ impl Asks {
             || (self.threads.get(thread)).is_some_and(Thread::without_approvals)
     }
 
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn commands(&self) -> &PluginCommands {
+        &self.commands
+    }
+
+    /// The threads that run a turn or wait for an answer, by address.
+    pub fn working(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self.working.iter().map(String::as_str).collect();
+        all.sort_unstable();
+        all
+    }
+
     /// The coding agent `thread` runs on; empty when its log did not say.
     pub fn backend(&self, thread: &str) -> &str {
         self.threads.get(thread).map_or("", |t| t.backend.as_str())
@@ -329,6 +383,33 @@ impl Asks {
         let title = title.filter(|t| !t.trim().is_empty()).unwrap_or(thread);
         let folder = self.threads.get(thread).map(|t| t.folder.as_str());
         (title, folder.unwrap_or_default())
+    }
+}
+
+/// The texts of a list `Value`. One that is no list, or holds anything else,
+/// is unreadable: it must not pass for an empty one.
+fn texts(value: &[u8]) -> Result<Vec<String>, pb::Bad> {
+    let (mut out, mut list) = (Vec::new(), false);
+    for (field, value) in pb::fields(value)? {
+        let (9, Value::Bytes(items)) = (field, value) else {
+            return Err(pb::Bad("not a list"));
+        };
+        list = true;
+        for (field, item) in pb::fields(items)? {
+            let (1, Value::Bytes(item)) = (field, item) else {
+                return Err(pb::Bad("not a list of values"));
+            };
+            let fields = pb::fields(item)?;
+            let [(5, Value::Bytes(_))] = fields[..] else {
+                return Err(pb::Bad("not a text"));
+            };
+            out.push(pb::text_at(item, 5)?.to_owned());
+        }
+    }
+    if list {
+        Ok(out)
+    } else {
+        Err(pb::Bad("no list"))
     }
 }
 
@@ -416,16 +497,35 @@ pub(crate) mod tests {
     pub fn tree_text(address: &str, node_type: &str, prop: u64, text: &str) -> Vec<u8> {
         let mut value = Vec::new();
         put_bytes(&mut value, 5, text.as_bytes());
+        tree_value(address, node_type, prop, &value)
+    }
+
+    /// The same of any `Value`.
+    pub fn tree_value(address: &str, node_type: &str, prop: u64, value: &[u8]) -> Vec<u8> {
         let mut node = Vec::new();
         put_bytes(&mut node, 1, address.as_bytes());
         put_bytes(&mut node, 2, node_type.as_bytes());
         put_uint(&mut node, 3, prop);
-        put_bytes(&mut node, 4, &value);
+        put_bytes(&mut node, 4, value);
         let mut delta = Vec::new();
         put_bytes(&mut delta, 1, &node);
         let mut batch = Vec::new();
         put_bytes(&mut batch, 4, &delta);
         item(2, &batch)
+    }
+
+    /// A `TreeBatch` that sets the choices of the prompt at `address`.
+    pub fn choices(address: &str, choices: &[&str]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for choice in choices {
+            let mut value = Vec::new();
+            put_bytes(&mut value, 5, choice.as_bytes());
+            put_bytes(&mut list, 1, &value);
+        }
+        // Written out: `put_bytes` leaves out an empty list.
+        let mut value = vec![(9 << 3) | 2, u8::try_from(list.len()).unwrap()];
+        value.extend(list);
+        tree_value(address, PROMPT, CHOICES, &value)
     }
 
     pub fn hear(asks: &mut Asks, bytes: &[u8], now: Instant) {
@@ -516,6 +616,29 @@ pub(crate) mod tests {
         let thread = "h7://ann/box/thread/7";
         hear(&mut asks, &tree(1, thread, "Thread"), t0);
         assert_eq!(asks.prompt_open(thread, t0 + LATER).map(|_| ()), Err(GONE));
+    }
+
+    #[test]
+    fn a_prompt_takes_any_words_only_once_the_server_said_it_has_no_choices() {
+        let (mut asks, t0) = (Asks::default(), Instant::now());
+        let prompt = "h7://ann/box/svc/notes/prompt/p1";
+        let said = |asks: &Asks| {
+            asks.prompt_open(prompt, t0 + LATER)
+                .unwrap()
+                .choices
+                .clone()
+        };
+        hear(&mut asks, &tree(1, prompt, PROMPT), t0);
+        assert_eq!(said(&asks), None);
+        hear(&mut asks, &choices(prompt, &[]), t0);
+        assert_eq!(said(&asks), Some(vec![]));
+        hear(&mut asks, &choices(prompt, &["yes", "no"]), t0);
+        assert_eq!(said(&asks), Some(vec!["yes".into(), "no".into()]));
+        // What cannot be read is not "no choices".
+        hear(&mut asks, &tree_text(prompt, PROMPT, CHOICES, "x"), t0);
+        assert_eq!(said(&asks), None);
+        hear(&mut asks, &tree_value(prompt, PROMPT, CHOICES, &[]), t0);
+        assert_eq!(said(&asks), None);
     }
 
     #[test]

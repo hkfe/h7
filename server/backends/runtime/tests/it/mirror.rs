@@ -380,6 +380,98 @@ fn a_finished_agent_that_speaks_again_is_reopened() {
     assert_eq!(logs(&again)[0].1, kinds::AGENT_REOPENED);
 }
 
+#[test]
+fn reports_after_an_agent_ended_leave_it_ended() {
+    let mut m = mirror();
+    m.route(BackendEvent::main(spawn(
+        "toolu_1",
+        SubagentKind::Task,
+        false,
+    )));
+    m.route(BackendEvent::sub(
+        id("toolu_1"),
+        spawn("toolu_2", SubagentKind::Task, false),
+    ));
+    for name in ["toolu_2", "toolu_1"] {
+        m.route(BackendEvent::main(EventBody::SubagentFinished {
+            id: id(name),
+            status: SubagentStatus::Completed,
+            result: String::new(),
+        }));
+    }
+    assert!(m.open_children().is_empty());
+    let c1 = child("agent/toolu_1");
+    let c2 = child("agent/toolu_1/agent/toolu_2");
+    // Usage arrives after the end: recorded against the ended agent.
+    let usage = m.route(BackendEvent::main(EventBody::SubagentUsage {
+        id: id("toolu_1"),
+        total_tokens: 7,
+        duration_ms: 3,
+    }));
+    assert_eq!(
+        logs(&usage),
+        [(c1.to_string(), kinds::AGENT_USAGE, taint::OTHER_AGENT)]
+    );
+    // Reported by an ended parent agent, about an ended child.
+    let nested = m.route(BackendEvent::sub(
+        id("toolu_1"),
+        EventBody::SubagentUsage {
+            id: id("toolu_2"),
+            total_tokens: 5,
+            duration_ms: 9,
+        },
+    ));
+    assert_eq!(
+        logs(&nested),
+        [(c2.to_string(), kinds::AGENT_USAGE, taint::OTHER_AGENT)]
+    );
+    let progress = m.route(BackendEvent::main(EventBody::SubagentProgress {
+        id: id("toolu_1"),
+        summary: "late".into(),
+    }));
+    assert_eq!(
+        logs(&progress),
+        [(c1.to_string(), kinds::AGENT_PROGRESS, taint::OTHER_AGENT)]
+    );
+    let finished = m.route(BackendEvent::sub(
+        id("toolu_1"),
+        EventBody::SubagentFinished {
+            id: id("toolu_2"),
+            status: SubagentStatus::Completed,
+            result: String::new(),
+        },
+    ));
+    assert!(logs(&finished).is_empty(), "{finished:?}");
+    assert!(m.open_children().is_empty(), "nothing reopened");
+}
+
+#[test]
+fn a_late_report_leaves_the_folded_child_ended() {
+    let mut m = mirror().with_support(SubagentSupport::None);
+    let opaque = child("agent/opaque");
+    m.route(BackendEvent::main(spawn(
+        "toolu_1",
+        SubagentKind::Task,
+        false,
+    )));
+    m.route(BackendEvent::main(turn_ended(TurnStatus::Completed)));
+    assert!(m.open_children().is_empty());
+    let usage = m.route(BackendEvent::main(EventBody::SubagentUsage {
+        id: id("toolu_1"),
+        total_tokens: 7,
+        duration_ms: 3,
+    }));
+    assert_eq!(
+        logs(&usage),
+        [(
+            opaque.to_string(),
+            kinds::AGENT_PROGRESS,
+            taint::OTHER_AGENT
+        )]
+    );
+    assert!(m.open_children().is_empty(), "nothing reopened");
+}
+
 struct Web;
 
 impl TaintPolicy for Web {

@@ -15,6 +15,7 @@
         The desktop app's too: its package files, and its Cargo.toml and
         Cargo.lock in clients/desktop/src-tauri, a workspace of its own
         that `cargo update --workspace` at the root does not reach.
+        And the version on the README's release badge, for a stable V.
     release.py changelog V DATE PRS_JSON [--last-tag TAG]
         Prepend a `## [V] - DATE` section to CHANGELOG.md. Text under
         `## [Unreleased]` moves into the new section. With TAG, the PRs
@@ -76,9 +77,7 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 TUI_PACKAGE = ROOT / "clients" / "tui" / "package.json"
 TUI_LOCK = ROOT / "clients" / "tui" / "package-lock.json"
 DESKTOP = ROOT / "clients" / "desktop"
-# The crates in the desktop's Cargo.lock that carry H7's version: its own,
-# and the ones it uses by path.
-DESKTOP_CRATES = ("h7-desktop", "h7-client", "h7-protocol")
+RELEASE_BADGE = ROOT / "docs" / "assets" / "readme" / "badge-release.svg"
 
 
 def _load_coauthor_check():
@@ -164,7 +163,32 @@ def set_version(version: str) -> None:
     set_npm_version(TUI_PACKAGE, version, ["version"])
     set_npm_version(TUI_LOCK, version, ["version"], ["packages", "", "version"])
     set_desktop_version(version)
+    set_badge_version(version)
     bump_default_plugins()
+
+
+def set_badge_version(version: str) -> None:
+    """The version on the README's release badge. Its characters are pixel
+    glyphs defined once in the SVG (`#c<code>`); the version is a row of
+    <use>, 7px apart, centred in the box that starts at data-x and holds
+    data-box characters. A prerelease keeps the last stable version; a
+    branch from before the badge (a hotfix) has none."""
+    if parse(version)[3] or not RELEASE_BADGE.exists():
+        return
+    label = f"v{version}"
+
+    def stamp(m: re.Match) -> str:
+        box = int(m["box"])
+        if len(label) > box:
+            fail(f"{label} is wider than the version box in {RELEASE_BADGE.relative_to(ROOT)}")
+        x = int(m["x"]) + (box - len(label)) * 7 // 2
+        return m["head"] + "".join(f'<use href="#c{ord(c)}" x="{x + i * 7}"/>' for i, c in enumerate(label)) + "</g>"
+
+    text = RELEASE_BADGE.read_text(encoding="utf-8")
+    new, count = re.subn(r'(?P<head><g class="ver" data-x="(?P<x>\d+)" data-box="(?P<box>\d+)"[^>]*>).*?</g>', stamp, text)
+    if count != 1:
+        fail(f"no version box in {RELEASE_BADGE.relative_to(ROOT)}")
+    RELEASE_BADGE.write_text(new, encoding="utf-8", newline="\n")
 
 
 def set_desktop_version(version: str) -> None:
@@ -177,7 +201,14 @@ def set_desktop_version(version: str) -> None:
         set_toml_versions(manifest, "[package]", ["h7-desktop"], version)
     lock = DESKTOP / "src-tauri" / "Cargo.lock"
     if lock.exists():
-        set_toml_versions(lock, "[[package]]", DESKTOP_CRATES, version)
+        set_toml_versions(lock, "[[package]]", path_crates(lock), version)
+
+
+def path_crates(lock: Path) -> list[str]:
+    """The crates in a lock file that have no `source`: H7's own, which carry
+    its version."""
+    packages = lock.read_text(encoding="utf-8").split("[[package]]")[1:]
+    return [re.search(r'^name = "(.+)"$', p, re.M)[1] for p in packages if not re.search(r"^source = ", p, re.M)]
 
 
 def set_toml_versions(path: Path, header: str, names, version: str) -> None:

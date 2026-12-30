@@ -91,10 +91,10 @@ values = { spin = 1 }
 
 # The action registry format the schema track names: [actions.<name>]
 # with label and doc in a service file; the id is <key>.<name>.
-UI = """
+ACTIONS = """
 [service]
-name = "Ui"
-key = "ui"
+name = "Actions"
+key = "actions"
 version = "1.0.0"
 
 [actions.open_palette]
@@ -153,7 +153,7 @@ class LedgerTest(unittest.TestCase):
             ("service entries", {"notes.toml": NOTES}, NOTES_IDS),
             ("shared errors file adds nothing", {"errors.toml": SHARED_ERRORS}, []),
             ("OptionKind values", {"options.toml": OPTIONS}, ["option-kind:choice", "option-kind:toggle"]),
-            ("actions", {"ui.toml": UI}, ["action:ui.open_palette"]),
+            ("actions", {"actions.toml": ACTIONS}, ["action:actions.open_palette"]),
             ("PanelElementKind values", {"panels.toml": PANELS}, ["panel:button", "panel:text"]),
             ("UiComponent, UiSlot and UiMotion values", {"toolkit.toml": UI_TOOLKIT}, ["motion:spin", "slot:screen", "ui:button", "ui:text"]),
             (
@@ -254,15 +254,35 @@ class CheckTest(unittest.TestCase):
 
     def test_client_dir_without_parity_file_fails(self):
         tree = Tree(self, schema={"notes.toml": NOTES}, clients={"tui": marks(NOTES_IDS)})
-        tree.write("clients/desktop/src/main.ts", "")
+        tree.write("clients/web/src/main.ts", "")
         tree.write("clients/node_modules/x/index.js", "")
         tree.write("clients/.cache/x", "")
         code, out = tree.run("check")
         self.assertEqual(code, 1)
         self.assertIn("2 clients", out)
         self.assertEqual(len(error_lines(out)), 1, out)
-        self.assertIn("desktop: clients/desktop/parity.toml is missing", error_lines(out)[0])
-        self.assertIn("fix --client desktop", error_lines(out)[0])
+        self.assertIn("web: clients/web/parity.toml is missing", error_lines(out)[0])
+        self.assertIn("fix --client web", error_lines(out)[0])
+
+    def test_desktop_ledger_is_skipped(self):
+        # Stale, unmarked and bad marks in the desktop file do not fail the check.
+        desktop = marks(NOTES_IDS[1:] + ["call:notes.gone"]) + '"call:notes.add" = "maybe"\n'
+        tree = Tree(
+            self,
+            schema={"notes.toml": NOTES},
+            clients={"tui": marks(NOTES_IDS), "desktop": desktop},
+        )
+        code, out = tree.run("check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 clients", out)
+        self.assertIn("desktop: skipped", out)
+
+    def test_desktop_dir_without_parity_file_passes(self):
+        tree = Tree(self, schema={"notes.toml": NOTES}, clients={"tui": marks(NOTES_IDS)})
+        tree.write("clients/desktop/src/main.ts", "")
+        code, out = tree.run("check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("desktop: skipped", out)
 
     def test_no_clients_dir_checks_zero_clients_and_passes(self):
         tree = Tree(self, schema={"notes.toml": NOTES})
@@ -296,17 +316,38 @@ class FixTest(unittest.TestCase):
 
     def test_fix_with_client_creates_a_missing_file(self):
         tree = Tree(self, schema={"notes.toml": NOTES})
-        code, _ = tree.run("fix", "--client", "desktop")
+        code, _ = tree.run("fix", "--client", "web")
         self.assertEqual(code, 0)
-        self.assertEqual(set(tree.items("desktop")), set(NOTES_IDS))
+        self.assertEqual(set(tree.items("web")), set(NOTES_IDS))
 
     def test_fix_creates_files_for_client_dirs_without_one(self):
+        tree = Tree(self, schema={"notes.toml": NOTES})
+        tree.write("clients/web/src/main.ts", "")
+        code, _ = tree.run("fix")
+        self.assertEqual(code, 0)
+        self.assertEqual(set(tree.items("web")), set(NOTES_IDS))
+        self.assertEqual(tree.run("check")[0], 0)
+
+    def test_fix_does_not_write_the_desktop_ledger(self):
+        text = '[items]\n"call:notes.gone" = "supported"\n'
+        tree = Tree(self, schema={"notes.toml": NOTES}, clients={"tui": "", "desktop": text})
+        path = tree.root / "clients/desktop/parity.toml"
+        code, out = tree.run("fix")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("desktop", out)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        self.assertEqual(set(tree.items("tui")), set(NOTES_IDS))
+        code, out = tree.run("fix", "--client", "desktop")
+        self.assertEqual(code, 1)
+        self.assertIn("desktop is not written by fix", out)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+    def test_fix_skips_a_desktop_dir_without_parity_file(self):
         tree = Tree(self, schema={"notes.toml": NOTES})
         tree.write("clients/desktop/src/main.ts", "")
         code, _ = tree.run("fix")
         self.assertEqual(code, 0)
-        self.assertEqual(set(tree.items("desktop")), set(NOTES_IDS))
-        self.assertEqual(tree.run("check")[0], 0)
+        self.assertFalse((tree.root / "clients/desktop/parity.toml").exists())
 
     def test_fix_keeps_crlf_line_endings(self):
         tree = Tree(self, schema={"notes.toml": NOTES})

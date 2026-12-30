@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { boxKey, closesPicker, closesShortcuts, closesTasks, copyKey, isScroll, foldKey, keyNames, listStep, placeOf, pluginKey, type Pressed, recentAt, reloads, resizeOf, SHORTCUTS, windowKey, withCommand } from "../src/ui/keys"
+import { boxKey, closesPicker, closesShortcuts, closesTasks, copyKey, isScroll, foldKey, keyNames, listStep, placeOf, type Pressed, recentAt, reloads, resizeOf, SHORTCUTS, windowKey, withCommand } from "../src/ui/keys"
 
 const press = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
 const ctrl = (key: string, more: Partial<Pressed> = {}) => press(key, { ctrlKey: true, ...more })
@@ -87,7 +87,7 @@ test("every key that works is in the list", () => {
 })
 
 test("ctrl everywhere, cmd too where the TUI's keys are, and never both", () => {
-  for (const [key, what] of [["r", "chats"], ["b", "threads"], ["t", "tasks"], ["/", "keys"]] as const) {
+  for (const [key, what] of [["r", "chats"], ["b", "threads"], ["t", "tasks"], ["l", "panels"], ["/", "keys"]] as const) {
     expect(windowKey(ctrl(key), false)).toBe(what)
     expect(windowKey(cmd(key), false)).toBe(what)
     expect(windowKey(ctrl(key, { metaKey: true }), false)).toBeUndefined()
@@ -192,15 +192,4 @@ test("a Mac's list has no key the system takes, and those it has for the ends of
   expect(SHORTCUTS.flatMap((row) => keyNames(row, false))).toContain("ctrl+up")
   expect([windowKey(cmd("ArrowUp"), false), windowKey(cmd("ArrowDown"), false)]).toEqual(["start", "end"])
   expect(all).toEqual(expect.arrayContaining(["cmd+up", "cmd+down"]))
-})
-
-test("a key by the name a plugin's view has for it", () => {
-  const named = (key: string, more: Partial<Pressed> = {}) => pluginKey({ key, code: "", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...more } as Pressed)
-  expect(["ArrowDown", "PageUp", "Enter", "Escape", "Tab", " ", "r"].map((key) => named(key))).toEqual(["down", "pageup", "enter", "esc", "tab", "space", "r"])
-  expect(named("Tab", { shiftKey: true })).toBe("shift+tab")
-  expect(named("G", { shiftKey: true })).toBe("G")
-  expect(named("r", { ctrlKey: true })).toBeUndefined()
-  expect(named("F5")).toBeUndefined()
-  // A name that every object has.
-  expect(named("constructor")).toBeUndefined()
 })

@@ -7,6 +7,7 @@ use h7_services_api::registry::{EVENTS, METHODS};
 use semver::Version;
 
 use crate::manifest::Manifest;
+use crate::manifest::v2_services::Scope;
 
 /// One schema service: its `h7:GetService` name, its `[services]` key and
 /// the version this H7 serves.
@@ -36,7 +37,9 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 /// (`thread:control`), rename and pin (`thread:edit`) and fork
 /// (`thread:fork`). Never `thread:approve` (one that sends to a thread
 /// could approve what it asked for), `thread:init`, `thread:spawn` or
-/// `thread:close`.
+/// `thread:close`. `gateway:deliver` sends intents to windows: only the
+/// host and the commands service call it, until plan (c) makes it a scope
+/// no grant can name.
 pub const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -48,6 +51,7 @@ pub const NEVER_GRANTED: &[&str] = &[
     "thread:init",
     "thread:spawn",
     "thread:close",
+    "gateway:deliver",
 ];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
@@ -140,15 +144,14 @@ pub fn uses(m: &Manifest) -> Result<Uses, UseError> {
             });
         }
         out.names.insert(def.name.to_string());
-        let vocab: Vec<&str> = crate::manifest::v2_services::get(key)
-            .map(|d| d.scopes.iter().map(|s| s.name).collect())
-            .unwrap_or_default();
+        let scopes = crate::manifest::v2_services::get(key).map_or(&[][..], |d| d.scopes);
+        let vocab: Vec<&str> = scopes.iter().map(|s| s.name).collect();
+        let declared = with_implied(&decl.scopes, scopes);
         let calls = METHODS
             .iter()
             .filter(|i| i.service == def.key)
             .map(|i| i.requires.tool);
-        out.tools
-            .extend(tools_for(key, &decl.scopes, &vocab, calls));
+        out.tools.extend(tools_for(key, &declared, &vocab, calls));
         // Exec runs a program only when the grant names it too
         // (`exec:<program>`): the programs the manifest declares.
         if key == "exec" {
@@ -178,6 +181,25 @@ pub fn uses(m: &Manifest) -> Result<Uses, UseError> {
         }
     }
     Ok(out)
+}
+
+/// `declared` and every scope they imply (`implies` in the service's
+/// scopes, followed through): `git` `write` brings `read`, so a plugin that
+/// declares `write` may still read the status it changes.
+pub fn with_implied(declared: &[String], scopes: &[Scope]) -> Vec<String> {
+    let mut out = declared.to_vec();
+    let mut i = 0;
+    while i < out.len() {
+        if let Some(scope) = scopes.iter().find(|s| s.name == out[i]) {
+            for implied in scope.implies {
+                if !out.iter().any(|d| d == implied) {
+                    out.push((*implied).to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// The tools `key`'s calls (`calls`, each call's required tool) grant when

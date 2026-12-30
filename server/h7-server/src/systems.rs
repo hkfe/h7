@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use h7_gateway::gateway::Gateway;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Body, Kernel, Kind, Letter};
@@ -76,6 +77,11 @@ pub trait System: Send + Sync {
     /// Registers actors and starts tasks. Awaited once, in `all()` order, after the kernel
     /// starts, before clients link.
     fn start<'a>(&'a self, ctx: &'a SystemCtx<'a>) -> BoxFuture<'a, Result<(), ServerError>>;
+
+    /// Called once every system started, with the node's gateway: a system
+    /// that sends intents, or hears what windows say back, connects here
+    /// (contract spec 5.5).
+    fn gateway_ready(&self, _gateway: &Gateway) {}
 
     /// Awaited once at shutdown, in reverse start order (only for systems whose `start` returned).
     fn stop(&self) -> BoxFuture<'_, ()> {

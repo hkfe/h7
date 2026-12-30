@@ -1,22 +1,21 @@
 // The user's answers, on their way to h7-server: to the cards of the thread
-// shown (./cards.ts), to the server's question whether to trust a folder,
-// and the thread's mode. On H7 0.6 the modes are the server's: the mode
-// Option of the thread's model in the catalog, set with `catalog.select`. It is what the TUI App's approvals, questions and
-// pick-lists do (clients/tui/src/state/app.ts), without the keys.
+// shown (./cards.ts), to the server's own questions, and the thread's mode.
+// The modes are the server's: the mode Option of the thread's model in the
+// catalog, set with `catalog.select`. It is what the TUI App's approvals,
+// questions and pick-lists do (clients/tui/src/state/app.ts), without the keys.
 //
 // The Rust core checks each answer, and asks in a system dialog before what
 // outlives the moment. So a card stays until the server says that it was
 // answered, and a refusal is said on it, with what was written kept.
 
-import { ServerError, type UiMessage } from "../connection/client"
+import { ServerError } from "../connection/errors"
+import type { UiMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
-import type { ApproveScope, Decision } from "../protocol"
+import type { ApproveScope, Decision } from "../model"
 import { inexact } from "../view/unseen"
 import type { Approval, Asking, Card, Option } from "./cards"
 import { Questions, type Step } from "./questions"
 import type { Session } from "./session"
-import { sameFolder } from "./threads"
-import { onlyLoads, trustedFolder } from "./trust"
 import { Watch } from "./watch"
 
 /** How long a card takes no answer after it came into sight, and after a typed character: the TUI's, and the core's. */
@@ -61,46 +60,37 @@ export interface Answering extends Sent {
   questions?: Questions
 }
 
-/** A question with choices of the server's that is not a thread's ask (H7 0.6 `tree.Prompt`): a plugin's install, for one. */
+/** A question of the server's that is not a thread's ask (`tree.Prompt`): a plugin's install, for one. */
 export interface PromptPick extends Sent {
   uiId: string
   title: string
+  /** None: it is answered in the user's own words. */
   options: readonly { label: string }[]
+  /** What is written so far. */
+  text: string
 }
 
-/** An answer the core asks about again in a system dialog: a plugin installed, a rule kept beyond the thread. */
-const askedAgain = (label: string) => label === "install" || label.startsWith("always:")
-
-/** The server's question whether to trust a folder. */
-export interface TrustPick extends Sent {
-  uiId: string
-  folder: string
-  title: string
-  options: readonly { label: string; description?: string; current?: boolean }[]
-}
-
-/** The modes the page may set on the 0.5 link; never the one without approvals. */
-export const MODES = ["default", "plan", "acceptEdits", "auto"] as const
-export type Mode = (typeof MODES)[number]
+/** An answer the core asks about again in a system dialog: a plugin installed or given leave, a rule kept beyond the thread. */
+const askedAgain = (uiId: string, label: string) => label === "install" || (label === "allow" && /\/prompt\/consent-[^/]*$/.test(uiId)) || label.startsWith("always:")
 
 /** Those the core asks about in a system dialog. */
 const LOOSER: readonly string[] = ["acceptEdits", "auto"]
 
-/** The model Option a thread's mode is on H7 0.6 (the SDK's `ui.pick_mode` target). */
+/** The model Option a thread's mode is (the SDK's `actions.pick_mode` target). */
 const MODE_OPTION = "mode"
 
 /** The one mode no window sets: without approvals. The core refuses it too. */
 const UNGUARDED = "bypasspermissions"
 
-/** A mode the server lists (H7 0.6), in its words. */
+/** A mode the server lists, in its words. */
 export interface ModeChoice {
   value: string
   label: string
   help: string
 }
 
-/** A thread's modes on H7 0.6: what it has, and what it can be given. */
-export interface CatalogModes {
+/** A thread's modes: what it has, and what it can be given. */
+export interface Modes {
   current: string | undefined
   choices: readonly ModeChoice[]
 }
@@ -110,7 +100,7 @@ export interface ModeChange extends Sent {
   to?: string
 }
 
-/** What the core's refusals on the H7 0.6 link start with. */
+/** What the core's refusals start with. */
 const CORE_SAYS = "refused by the desktop app: "
 
 const NEW: Answering = { stage: "open", shows: "options", choice: 0, reason: "", edits: new Map() }
@@ -121,16 +111,12 @@ const NO_CHANGE: ModeChange = { stage: "open" }
 export class Asks {
   /** Anything below changed. */
   readonly watch = new Watch()
-  /** The folders to trust or not, oldest first: the first shows, before the cards. */
-  picks: readonly TrustPick[] = []
-  /** The server's other questions with choices, oldest first: the first shows after the folders, before the cards. */
+  /** The server's questions, oldest first: the first shows, before the cards. */
   prompts: readonly PromptPick[] = []
 
   private readonly answers = new Map<string, Answering>()
   private readonly keys = new WeakMap<Card, string>()
   private changes: { session: string; change: ModeChange } | undefined
-  /** The mode each thread was given last, until it shows: the server takes it before Claude does. */
-  private readonly given = new Map<string, string>()
   /** When what is in front came into sight, and when a character was typed last. */
   private shownAt = Number.NEGATIVE_INFINITY
   private typedAt = Number.NEGATIVE_INFINITY
@@ -145,13 +131,11 @@ export class Asks {
     private readonly now: () => number = Date.now,
   ) {
     session.watch.on(() => {
-      const { info } = session
-      if (info && this.given.get(info.session_id) === info.mode) this.given.delete(info.session_id)
       const gone = this.prune()
       if (this.look() || gone) this.watch.changed()
     })
-    // The modes listed, and the one a thread has, are the catalog's on 0.6.
-    link.onCatalog?.(() => this.watch.changed())
+    // The modes listed, and the one a thread has, are the catalog's.
+    link.onCatalog(() => this.watch.changed())
   }
 
   /**
@@ -164,7 +148,7 @@ export class Asks {
   private look(): boolean {
     const { page, cards, viewing, switching } = this.session
     // No card shows on a subagent's page.
-    const front = viewing === undefined ? (this.picks[0]?.uiId ?? this.prompts[0]?.uiId ?? (switching ? undefined : cards[0])) : undefined
+    const front = viewing === undefined ? (this.prompts[0]?.uiId ?? (switching ? undefined : cards[0])) : undefined
     const again = page !== this.page
     if (front === this.front && !again) return false
     this.front = front
@@ -274,7 +258,7 @@ export class Asks {
     if (step === "submit") {
       const { requestId: request_id } = card
       this.send(card, "sending", (session_id) => this.link.request({ type: "session.answer", session_id, request_id, answers: { ...questions.answers } }))
-    } else if (step === "cancel") this.approve(card, "deny", { reason: "The user dismissed the questions." })
+    } else if (step === "cancel") this.put(card, { said: NO_DISMISS })
     else this.watch.changed()
   }
 
@@ -286,7 +270,7 @@ export class Asks {
 
   private approve(card: Card, decision: Decision, more: { input?: unknown; reason?: string; scope?: ApproveScope }, stops = false) {
     const { requestId: request_id } = card
-    const asked = this.link.dialogs !== false && (more.input !== undefined || more.scope !== undefined)
+    const asked = more.input !== undefined || more.scope !== undefined
     this.send(card, asked ? "dialog" : "sending", async (session_id) => {
       await this.link.request({ type: "session.approve", session_id, request_id, decision, ...more })
       // Only once the no counts: another window may have said yes. If it cannot be stopped, Claude still knows to stop.
@@ -353,57 +337,12 @@ export class Asks {
     return key
   }
 
-  // Folders to trust.
+  // The server's own questions.
 
-  /** A piece of the `ui` channel: a question whether to trust a folder, or on H7 0.6 another of the server's, is kept, or goes once answered in any window. */
-  ui(message: UiMessage) {
-    const { ui_id, piece } = message
-    if (piece.kind === "answered") {
-      this.unprompt(piece.ui_id)
-      return this.unpick(piece.ui_id)
-    }
-    if (piece.kind !== "pick") return
-    const folder = trustedFolder(piece)
-    if (folder === undefined) {
-      this.unpick(ui_id)
-      // A thread's prompts are its cards; any other is shown as it is, where the link answers it.
-      if (this.link.serverPrompts && message.session_id === undefined && piece.options.length > 0) this.prompt(ui_id, piece.title, piece.options)
-      return
-    }
-    const { title, options } = piece
-    if (this.picks.some((pick) => pick.uiId === ui_id && pick.title === title)) return
-    // Asked twice about one folder, as when a thread opened while the server was asked, the latest will do.
-    const others = this.picks.filter((pick) => pick.uiId !== ui_id && (pick.title !== title || pick.stage !== "open"))
-    this.picks = [...others, { uiId: ui_id, folder, title, options, stage: "open" }]
-    this.look()
-    this.watch.changed()
-  }
-
-  /** The next thread starts in `cwd`: what was asked about the settings of other folders, and not answered, goes. The folders it was about. */
-  leave(cwd: string): string[] {
-    const left = this.picks.filter((pick) => pick.stage === "open" && onlyLoads(pick.options) && !sameFolder(pick.folder, cwd))
-    if (left.length === 0) return []
-    this.picks = this.picks.filter((pick) => !left.includes(pick))
-    this.look()
-    this.watch.changed()
-    return left.map((pick) => pick.folder)
-  }
-
-  /** Answers `pick`: option 0 trusts the folder, 1 does not, null closes the question, which does not either. */
-  trust(pick: TrustPick, value: 0 | 1 | null) {
-    const { uiId } = pick
-    if (this.picks.find((p) => p.uiId === uiId)?.stage !== "open") return
-    if (!this.link.up) return this.putPick(uiId, { stage: "open", said: NO_LINK })
-    this.putPick(uiId, { stage: value === 0 ? "dialog" : "sending", said: undefined })
-    this.link.request({ type: "ui.reply", ui_id: uiId, value }).then(
-      () => this.unpick(uiId),
-      (error: Error) => {
-        const said = refusal(error)
-        // A no that is refused for good closes it all the same: nothing is trusted, and it must not stay in front of the cards.
-        if (said.kind === "gone" || (value !== 0 && said.kind === "refused")) this.unpick(uiId)
-        else this.putPick(uiId, { stage: "open", said })
-      },
-    )
+  /** A piece of the `ui` channel: a question of the server's is kept, or goes once answered in any window. A thread's are its cards. */
+  ui({ ui_id, session_id, piece }: UiMessage) {
+    if (piece.kind === "answered") this.unprompt(piece.ui_id)
+    else if (piece.kind === "pick" && session_id === undefined) this.prompt(ui_id, piece.title, piece.options)
   }
 
   /** Answers `prompt` with option `value`; null closes it here, answering nothing. */
@@ -413,7 +352,7 @@ export class Asks {
     if (now?.stage !== "open") return
     if (!this.link.up) return this.putPrompt(uiId, { stage: "open", said: NO_LINK })
     const label = value === null ? undefined : now.options[value]?.label
-    const asked = label !== undefined && askedAgain(label) && this.link.dialogs !== false
+    const asked = label !== undefined && askedAgain(uiId, label)
     this.putPrompt(uiId, { stage: asked ? "dialog" : "sending", said: undefined })
     this.link.request({ type: "ui.reply", ui_id: uiId, value }).then(
       () => this.unprompt(uiId),
@@ -425,9 +364,30 @@ export class Asks {
     )
   }
 
+  /** The user writes in `prompt`, which has no choices. */
+  writePrompt({ uiId }: PromptPick, text: string) {
+    if (this.prompts.find((p) => p.uiId === uiId)?.stage === "open") this.putPrompt(uiId, { text })
+  }
+
+  /** Answers `prompt` with what is written in it; what does not count stays in the box. */
+  sendPrompt({ uiId }: PromptPick) {
+    const now = this.prompts.find((p) => p.uiId === uiId)
+    if (now?.stage !== "open" || now.text.trim() === "" ) return
+    if (!this.link.up) return this.putPrompt(uiId, { said: NO_LINK })
+    this.putPrompt(uiId, { stage: "sending", said: undefined })
+    this.link.replyText(uiId, now.text).then(
+      () => this.unprompt(uiId),
+      (error: Error) => {
+        const said = refusal(error)
+        if (said.kind === "gone") this.unprompt(uiId)
+        else this.putPrompt(uiId, { stage: "open", said })
+      },
+    )
+  }
+
   private prompt(uiId: string, title: string, options: readonly { label: string }[]) {
     if (this.prompts.some((p) => p.uiId === uiId && p.title === title)) return
-    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options: options.map(({ label }) => ({ label })), stage: "open" }]
+    this.prompts = [...this.prompts.filter((p) => p.uiId !== uiId), { uiId, title, options: options.map(({ label }) => ({ label })), text: "", stage: "open" }]
     this.look()
     this.watch.changed()
   }
@@ -439,20 +399,8 @@ export class Asks {
     this.watch.changed()
   }
 
-  private putPrompt(uiId: string, sent: Sent) {
+  private putPrompt(uiId: string, sent: Partial<Pick<PromptPick, "stage" | "said" | "text">>) {
     this.prompts = this.prompts.map((p) => (p.uiId === uiId ? { ...p, ...sent } : p))
-    this.watch.changed()
-  }
-
-  private unpick(uiId: string) {
-    if (!this.picks.some((pick) => pick.uiId === uiId)) return
-    this.picks = this.picks.filter((pick) => pick.uiId !== uiId)
-    this.look()
-    this.watch.changed()
-  }
-
-  private putPick(uiId: string, sent: Sent) {
-    this.picks = this.picks.map((pick) => (pick.uiId === uiId ? { ...pick, ...sent } : pick))
     this.watch.changed()
   }
 
@@ -461,9 +409,8 @@ export class Asks {
     for (const [key, answering] of old.answers) this.answers.set(key, { ...answering, stage: "open" })
   }
 
-  /** The connection dropped: the next one has none of its picks. Answers to cards are refused one by one. */
+  /** The connection dropped: the next one asks its questions again. Answers to cards are refused one by one. */
   lost() {
-    this.picks = []
     this.prompts = []
     this.look()
     this.watch.changed()
@@ -476,72 +423,45 @@ export class Asks {
     return this.changes?.session === this.session.info?.session_id ? (this.changes?.change ?? NO_CHANGE) : NO_CHANGE
   }
 
-  /**
-   * The shown thread's modes as the server lists them (H7 0.6): the mode
-   * Option of its model, never the one without approvals. None on the 0.5
-   * link, whose modes are MODES; no choices when the model has no modes.
-   */
-  catalogModes(): CatalogModes | undefined {
-    const { catalog } = this.link
-    if (!catalog) return undefined
+  /** The shown thread's modes as the server lists them: the mode Option of its model, never the one without approvals; no choices when the model has no modes. */
+  modes(): Modes {
     const thread = this.session.info?.session_id
-    const option = thread === undefined ? undefined : catalog.effortOptions(thread).find((o) => o.id === MODE_OPTION && o.enabled)
+    const option = thread === undefined ? undefined : this.link.catalog.effortOptions(thread).find((o) => o.id === MODE_OPTION && o.enabled)
     if (!option) return { current: undefined, choices: [] }
     const choices = option.choices.filter((c) => c.value.toLowerCase() !== UNGUARDED).map((c) => ({ value: c.value, label: c.label || c.value, help: c.help }))
     return { current: option.value ?? option.default, choices }
   }
 
-  /** Sets the thread's mode. The new one shows once the server says it. */
+  /** The mode `/mode word` sets, in any case; it fails with why there is none. */
+  modeNamed(word: string): string {
+    const wanted = word.toLowerCase()
+    if (wanted === UNGUARDED) throw new Error("The app never turns approvals off: bypass mode is for the terminal window only")
+    const { choices } = this.modes()
+    const found = choices.find(({ value, label }) => value.toLowerCase() === wanted || label.toLowerCase() === wanted)
+    if (found) return found.value
+    throw new Error(choices.length > 0 ? `The mode is one of ${choices.map(({ value }) => value).join(", ")}` : "This thread's model has no modes")
+  }
+
+  /** Sets the thread's mode with `catalog.select`: only one the server lists, and it shows once the catalog says it. */
   setMode(to: string) {
-    const info = this.session.info
+    const { info } = this.session
     if (!info || this.mode.stage !== "open") return
+    const { current, choices } = this.modes()
+    if (current === to || !choices.some((c) => c.value === to)) return
     const session = info.session_id
-    const listed = this.catalogModes()
-    if (listed) return this.selectMode(session, to, listed)
-    // A change that was taken may not show yet: choosing the mode shown takes that back.
-    if (info.mode === to && !this.given.has(session)) return
     const put = (change: ModeChange) => {
       this.changes = { session, change }
       this.watch.changed()
     }
     const why = this.notNow()
     if (why) return put({ to, stage: "open", said: why })
-    const sent: ModeChange = { to, stage: LOOSER.includes(to) && this.link.dialogs !== false ? "dialog" : "sending" }
+    const sent: ModeChange = { to, stage: LOOSER.includes(to) ? "dialog" : "sending" }
     put(sent)
     const done = (said?: Refusal) => {
       // Another thread's change may have taken its place.
       if (this.changes?.change === sent) put({ to, stage: "open", said })
     }
-    this.link.request({ type: "session.set_mode", session_id: session, mode: to }).then(
-      () => {
-        // The change may have shown before this reply did.
-        const { info } = this.session
-        if (info?.session_id === session && info.mode === to) this.given.delete(session)
-        else this.given.set(session, to)
-        done()
-      },
-      (error: Error) => done(refusal(error)),
-    )
-  }
-
-  /** Sets the mode with `catalog.select` (H7 0.6): only one the server lists, and it shows once the catalog says it. */
-  private selectMode(session: string, to: string, listed: CatalogModes) {
-    if (listed.current === to || !listed.choices.some((c) => c.value === to)) return
-    const put = (change: ModeChange) => {
-      this.changes = { session, change }
-      this.watch.changed()
-    }
-    const why = this.notNow()
-    if (why) return put({ to, stage: "open", said: why })
-    // The core asks first for a mode that asks less, as on 0.5.
-    const sent: ModeChange = { to, stage: LOOSER.includes(to) && this.link.dialogs !== false ? "dialog" : "sending" }
-    put(sent)
-    const done = (said?: Refusal) => {
-      if (this.changes?.change === sent) put({ to, stage: "open", said })
-    }
-    const { select } = this.link
-    if (!select) return done(refusal(new Error("the server takes no mode")))
-    select.call(this.link, session, { options: { [MODE_OPTION]: to } }).then(
+    this.link.select(session, { options: { [MODE_OPTION]: to } }).then(
       () => done(),
       (error: Error) => done(refusal(error)),
     )
@@ -557,20 +477,22 @@ export class Asks {
 
 const NO_LINK: Refusal = { kind: "link", text: "There is no connection to h7-server: try again once it is back." }
 const NOT_OPEN: Refusal = { kind: "opening", text: "The thread is being opened again: try again in a moment." }
+/** The server takes answers to a question, and no no. */
+const NO_DISMISS: Refusal = { kind: "refused", text: "H7 cannot dismiss questions yet: answer them, or stop the turn." }
 /** Said without sending anything: they go once the thread is open. */
 const NOT_NOW: ReadonlySet<Refusal> = new Set([NO_LINK, NOT_OPEN])
 const LOST_SIGHT: Refusal = { kind: "refused", text: "This did not count, as the thread was left or opened again meanwhile: answer again." }
 
-/** What a refusal of the core or the server means. Its words: `src-tauri/src/bridge.rs` and `src-tauri/src/gate/asks.rs`. */
+/** What a refusal of the core or the server means. Its words: `src-tauri/src/dialogs.rs` and `src-tauri/src/wire/`. */
 export function refusal(error: Error): Refusal {
-  if (!(error instanceof ServerError)) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
+  // The link's own words for a request that a drop took the answer of (./connection/sdk/server.ts).
+  if (!(error instanceof ServerError) || error.message.startsWith("the server did not answer")) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
   const { code } = error
-  // On H7 0.6 the core's words come after its name (src-tauri/src/wire/relay.rs).
+  // The core's words come after its name (src-tauri/src/wire/relay.rs).
   const message = error.message.startsWith(CORE_SAYS) ? error.message.slice(CORE_SAYS.length) : error.message
   if (code === "not_found" || message.startsWith("nothing waits for this answer")) return { kind: "gone", text: "It was answered in another window, or withdrawn." }
   if (message.includes("less than a second")) return { kind: "early", text: "That was too soon to count: read it, then answer again." }
   if (message.startsWith("declined")) return { kind: "declined", text: "You said no in the system's dialog: nothing was changed." }
-  // On 0.6 the core says these as a refusal.
   if (message.startsWith("another dialog")) return { kind: "busy", text: "Another system dialog is open: answer that one first." }
   if (message.startsWith("too many dialogs")) return { kind: "busy", text: "Too many dialogs were declined: wait a moment, then try again." }
   if (code === "busy") return { kind: "busy", text: `Not now: ${message}` }

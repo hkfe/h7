@@ -136,13 +136,6 @@
   align-items: center;
 }
 
-/* A plugin's words go on the sentence, so they look as it does. */
-.thought-line > .decor-label {
-  overflow: hidden;
-  font-family: inherit;
-  text-overflow: ellipsis;
-}
-
 .thought-line[role="button"]:hover {
   color: var(--color-t1);
 }
@@ -164,6 +157,23 @@
 
 .notice[data-level="error"] {
   color: var(--color-err);
+}
+
+.notice-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 6px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  vertical-align: top;
+}
+
+.notice-clear:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
 }
 
 .items[data-in="batch"] {

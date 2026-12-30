@@ -14,7 +14,7 @@ use h7_services_api::pb::common::{Call, Reply, call::Target, reply::Result as Re
 use h7_statetree::derive::Derivers;
 use h7_warden::{Action, Classify};
 use prost::Message;
-use support::paired_server;
+use support::{paired_server, paired_server_in};
 
 fn call(to: &str, method: &str) -> Letter {
     let body = Call {
@@ -66,6 +66,11 @@ fn plugin_calls_are_classified_without_the_services_system() {
         tool(&call("h7://o/n/plugin/manager/view/main", "key")),
         "plugin:key"
     );
+    // The prompt desk's answer to a plugin's ask, with the desk's grant.
+    assert_eq!(
+        tool(&call("h7://o/n/plugin/manager", "reply")),
+        "prompt:reply"
+    );
 }
 
 async fn run(client: &support::Client, commands: &Address, line: &str) -> Reply {
@@ -73,6 +78,7 @@ async fn run(client: &support::Client, commands: &Address, line: &str) -> Reply 
         line: line.into(),
         thread: None,
         client: None,
+        caller: None,
     }
     .encode_to_vec();
     let answer = client.call(commands, "run", req).await;
@@ -100,5 +106,34 @@ async fn a_default_pairing_lists_and_manages_plugins_through_the_command() {
         panic!("reload did not fail: {reply:?}")
     };
     assert_eq!(e.code, "h7/plugin_unknown", "{e:?}");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_dev_folders_load_at_start() {
+    let home = tempfile::tempdir().unwrap();
+    // A relative dev folder is relative to config.toml.
+    let dir = home.path().join("dev").join("hi");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "schema = 3\nname = \"hi\"\nversion = \"1.0.0\"\ndescription = \"test\"\n[load]\neager = true\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src").join("init.luau"), "").unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[plugins]\ndev = [\"dev/hi\"]\n",
+    )
+    .unwrap();
+    let (_home, server, client) = paired_server_in(home, 14, None, &[]).await;
+    let commands = server.node.child("svc", "commands").unwrap();
+    let reply = run(&client, &commands, "/plugin").await;
+    let Some(ReplyResult::Ok(bytes)) = reply.result else {
+        panic!("/plugin failed: {reply:?}")
+    };
+    let text = RunReply::decode(bytes.as_slice()).unwrap().text;
+    assert!(text.starts_with("hi  1.0.0"), "{text}");
+    assert!(!text.contains("broken"), "{text}");
     server.stop().await;
 }

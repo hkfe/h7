@@ -1,11 +1,13 @@
 // State-tree nodes (Plan 8 tree.toml, plus the Thread properties of Plan
-// 12's contract with Plan 9) as the page's model types (src/protocol.ts),
+// 12's contract with Plan 9) as the page's model types (src/model.ts),
 // as the TUI reads them (clients/tui/src/connection/sdk/model.ts). A property a node
 // does not have yet reads as empty.
 
+import { fromBinary } from "@bufbuild/protobuf"
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
+import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
-import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../protocol"
+import type { Level, Queued, SessionInfo, UiPiece } from "../../model"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
@@ -18,10 +20,11 @@ export function threadOf(address: string): string | undefined {
   return m?.[1]
 }
 
-/** What a Thread node does not carry, from elsewhere: its folder (its first entry, thread.created) and its mode (the catalog's selection). */
+/** What a Thread node does not carry, from elsewhere: its folder (its first entry, thread.created), and its mode and effort (the catalog's selection). */
 export interface Known {
   cwd?: string
   mode?: string
+  effort?: string
   /** Its coding agent's name, when that is not Claude Code: that one is the usual, and rows do not name it. */
   agent?: string
 }
@@ -41,7 +44,7 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
     waiting: status === "waiting",
     attached_clients: attached,
   }
-  // A 0.6 thread is its own chat: the Recent list (listChats) names it by its address.
+  // A thread is its own chat: the Recent list (listChats) names it by its address.
   info.chat_id = opt(p.get("chat_id")) ?? node.address
   const backend = text(p.get("backend"))
   if (known.agent) info.backend = { id: backend, name: known.agent }
@@ -49,32 +52,35 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
   if (name) info.name = name
   const model = opt(p.get("model"))
   if (model) info.model = model
+  if (known.effort) info.effort = known.effort
   const since = num(p.get("updated_ms"))
   if (since) info.since_ms = since
   if (status === "idle" || status === "dormant") info.dormant = status === "dormant"
+  const queued = queuedOf(node)
+  if (queued.length > 0) info.queued = queued
   return info
 }
 
-function agentState(status: string): AgentState {
-  if (status === "waiting") return "waiting"
-  if (status === "done" || status === "ended") return "done"
-  if (status === "failed") return "failed"
-  return "running"
-}
-
-export function agentInfo(node: ReplicaNode, n: number): Agent {
-  const p = node.props
-  return {
-    id: node.address.split("/").at(-1) ?? node.address,
-    n,
-    name: text(p.get("name")) || "agent",
-    kind: "agent",
-    state: agentState(text(p.get("status"))),
-    started_at: 0,
-    tools: 0,
-    tokens: num(p.get("tokens")),
-    todos: [],
+/**
+ * The messages that wait in a thread's send queue, first to go first. While
+ * the queue is paused (after an interrupt, a failed turn or a restart) each
+ * waits for a send now. An item that cannot be read is left out.
+ */
+export function queuedOf(node: ReplicaNode): Queued[] {
+  const list = node.props.get("queued")
+  if (!Array.isArray(list)) return []
+  const waits = node.props.get("queue_paused") === true
+  const out: Queued[] = []
+  for (const raw of list as readonly Prop[]) {
+    if (!(raw instanceof Uint8Array)) continue
+    try {
+      const { id, rev, text, images } = fromBinary(QueuedMessageSchema, raw)
+      out.push({ id, rev: Number(rev), text, ...(images > 0 ? { images } : {}), ...(waits ? { waits } : {}) })
+    } catch {
+      // A newer server's shape, which this window cannot read.
+    }
   }
+  return out
 }
 
 /** A Prompt node as a pick; none once it is no longer open. */

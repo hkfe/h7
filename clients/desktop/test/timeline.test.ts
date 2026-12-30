@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { Agent } from "../src/protocol"
+import type { Agent } from "../src/model"
 import { daysOf, RANGES, type Timeline, timelineOf, timeOf } from "../src/state/timeline"
 
 const [SECOND, MINUTE, HOUR, DAY] = [1000, 60_000, 3_600_000, 86_400_000]
@@ -174,4 +174,13 @@ test("200 agents are cheap to place again each second", () => {
   const each = (performance.now() - from) / 100
   // A frame is 16 ms; loose, for a slow machine.
   expect(each).toBeLessThan(16)
+})
+
+test("one whose start is not known has no row, and one whose end is not known has no time", () => {
+  const waits = { ...agent("waits", 0), started_at: 0 }
+  const over = { ...agent("over", 60_000), state: "done" as const }
+  const line = timelineOf([agent("works", 0), waits, over], { now: T + 120_000 })
+  expect(line.rows.map(({ key }) => key)).toEqual(["works", "over"])
+  expect(line.rows[1]!.bar).toMatchObject({ endless: true, running: false, ms: 0 })
+  expect([line.rows[0]!.bar.endless, line.totals.all]).toEqual([undefined, 3])
 })

@@ -7,13 +7,12 @@ import { expect, test } from "bun:test"
 import { INPUT_EVERY_MS, Presence, type PresenceLink } from "../src/state/presence"
 import { watchPresence } from "../src/ui/presence"
 
-function fake(caps = ["window.state"]) {
+function fake() {
   let now = 1_000_000
   const sent: Record<string, unknown>[] = []
   let timers: { at: number; run: () => void }[] = []
   const link = {
-    caps,
-    conn: 7 as number | undefined,
+    up: true as boolean,
     request: async (request) => void sent.push(request),
   } satisfies PresenceLink
   const presence = new Presence(link, {
@@ -29,7 +28,7 @@ function fake(caps = ["window.state"]) {
     link,
     presence,
     /** What was sent since the last call, without what all have. */
-    sent: () => sent.splice(0).map(({ type, window, ...state }) => (expect([type, window]).toEqual(["window.state", link.conn]), state)),
+    sent: () => sent.splice(0).map(({ type, ...state }) => (expect(type).toBe("window.state"), state)),
     /** Moves the clock, running the timers due. */
     advance(ms: number) {
       now += ms
@@ -49,14 +48,14 @@ test("a new connection hears all that is known, and a change of the focus is tol
   f.presence.focus(false)
   expect(f.sent()).toEqual([{ focused: false }])
   // While the link is down nothing goes, and nothing is lost.
-  f.link.conn = undefined
+  f.link.up = false
   f.presence.focus(true)
   f.presence.input()
   expect(f.sent()).toEqual([])
   expect(f.pending()).toBe(0)
   f.advance(5_000)
   // The next connection is another window to the server.
-  f.link.conn = 9
+  f.link.up = true
   f.presence.connected()
   expect(f.sent()).toEqual([{ focused: true, idle_ms: 5_000 }])
 })
@@ -76,15 +75,6 @@ test("input is told at most every few seconds, with the end of a burst", () => {
   f.advance(10_000)
   f.presence.input()
   expect(f.sent()).toEqual([{ idle_ms: 0 }])
-  expect(f.pending()).toBe(0)
-})
-
-test("a server that does not take it is told nothing", () => {
-  const f = fake(["view"])
-  f.presence.connected()
-  f.presence.focus(true)
-  f.presence.input()
-  expect(f.sent()).toEqual([])
   expect(f.pending()).toBe(0)
 })
 

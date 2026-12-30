@@ -1,8 +1,7 @@
 //! The protocol between `h7-server` and its clients: JSON lines over a
 //! local pipe. See `docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`.
 //!
-//! This crate is the source of truth for the message shapes; the TUI's
-//! `protocol.ts` is generated from it.
+//! This crate is the source of truth for the message shapes.
 
 pub mod caps;
 mod client;
@@ -12,8 +11,6 @@ pub mod framing;
 mod message;
 mod shapes;
 pub mod transport;
-#[cfg(test)]
-mod ts;
 mod ui;
 pub mod view;
 

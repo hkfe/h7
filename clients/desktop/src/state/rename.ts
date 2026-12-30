@@ -1,9 +1,10 @@
 // Renaming the chat shown, from its title in the top bar (../ui/rename.tsx).
-// The name goes to the `chats` plugin as `/rename <name>`. It shows at once,
-// and until the thread's record has another; a failure is told and the words
+// The name goes out as `/rename <name>`, a call to the thread. It shows at
+// once, and until the thread's record has another; a failure is told and the words
 // are back in the field.
 
-import type { SessionInfo } from "../protocol"
+import { isStored } from "../connection/read_only"
+import type { SessionInfo } from "../model"
 import { oneLine } from "../view/unseen"
 import type { App } from "./app"
 import { label } from "./threads"
@@ -18,8 +19,8 @@ const KEPT_MS = 3000
 /** A name as it is sent: one line, as H7 keeps it; the core refuses a control character. */
 export const nameFrom = (typed: string) => typed.replace(/[\p{Cc}\s]+/gu, " ").trim()
 
-/** The chat of `info`, if a name for it would show: a thread without one has nothing to name yet, and one a plugin runs has the plugin's name. */
-export const renames = (info: SessionInfo | undefined) => (info?.background?.name ? undefined : (info?.chat_id ?? undefined))
+/** The chat of `info`, if a name for it would show: one made outside H7 can only be read. */
+export const renames = (info: SessionInfo | undefined) => (info && isStored(info) ? undefined : (info?.chat_id ?? undefined))
 
 /** For one chat, as long as it is shown. */
 export class Rename {

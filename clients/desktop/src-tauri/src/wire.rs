@@ -1,4 +1,4 @@
-//! The link to the H7 0.6 server: the home and its pipe (`home`), this
+//! The link to h7-server: the home and its pipe (`home`), this
 //! app's client key and its pairing (`identity`), starting the server
 //! (`launch`), and the relay that passes ProtoWire envelopes between the
 //! pipe and the page (`relay`), each one read by `gate` first, with what
@@ -7,6 +7,7 @@
 //! Protobuf messages the core reads itself are in `pb`.
 
 pub mod asks;
+mod commands;
 pub mod gate;
 pub mod home;
 pub mod identity;
@@ -14,6 +15,8 @@ pub mod lasting;
 pub mod launch;
 pub mod pb;
 pub mod relay;
+mod settings;
+pub mod ui_event;
 
 use std::sync::Arc;
 

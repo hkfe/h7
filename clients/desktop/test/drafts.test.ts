@@ -1,23 +1,20 @@
 // Unsent drafts on disk (state/drafts.ts and the composer), with a disk
 // that does as src-tauri/src/drafts.rs: a window that starts has what the
-// last one left. On H7 0.6 over the SDK's FakeGateway, but for what only
-// the 0.5 link has: a chat whose id changes, a thread closed under the
-// window, two windows on one server at once.
+// last one left. Over the SDK's FakeGateway.
 
 import { afterEach, expect, test } from "bun:test"
 
 import type { FakeGateway } from "@h7/client/testing"
 
-import { Client } from "../src/connection/client"
-import { Link, type ServerLink } from "../src/connection/link"
+import type { ServerLink } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
 import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import { DraftsOnDisk, nameOf } from "../src/state/drafts"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { MockServer, noNative } from "./mock"
-import { decoders, fakeClient, fakePorts, sdkGateway } from "./sdk_fakes"
+import { MockServer } from "./mock"
+import { decoders, fakeClient, fakePorts, noNative, sdkGateway } from "./sdk_fakes"
 
 const links: ServerLink[] = []
 afterEach(() => {
@@ -49,14 +46,13 @@ class Disk {
 
 function server(...ids: string[]) {
   const mock = new MockServer()
-  for (const id of ids) mock.thread({ session_id: id, chat_id: `c-${id}`, title: id, cwd: "/w" }, [{ kind: "user", text: "earlier" }])
+  for (const id of ids) mock.thread({ session_id: id, title: id, cwd: "/w" }, [{ kind: "user", text: "earlier" }])
   return mock
 }
 
 /** The window made, before it asked the server for anything. */
 async function made(mock: MockServer, disk: Disk) {
-  const connect = () => Client.connect(mock.open)
-  const link = new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
+  const link = await mock.connect()
   links.push(link)
   return new App(link, disk.native)
 }
@@ -121,7 +117,7 @@ test("the next window has each draft where it was, with its pictures, and one th
   expect(next.box()).toBe("")
 })
 
-test("a draft waits on disk until its chat is open again, in whatever thread, and under an id the chat had before", async () => {
+test("a draft waits on disk until its chat is open again", async () => {
   const disk = new Disk()
   const first = await window(server("a", "b"), disk)
   await first.open("a")
@@ -129,21 +125,19 @@ test("a draft waits on disk until its chat is open again, in whatever thread, an
   await first.open("b")
   first.app.composer.type("two")
   await first.close()
-  // The server started anew: other threads, and neither chat is open.
+  // The server started anew: neither chat is open.
   const mock = server("x")
   const next = await window(mock, disk)
   await next.open("x")
   next.app.composer.type("x's own")
   await next.app.composer.flush()
-  expect(disk.texts).toEqual({ "c-a": "one", "c-b": "two", "c-x": "x's own" })
-  mock.thread({ session_id: "y", chat_id: "c-a", title: "a", cwd: "/w" }, [{ kind: "user", text: "earlier" }])
-  mock.thread({ session_id: "z", chat_id: "new", aliases: ["c-b"], title: "b", cwd: "/w" }, [{ kind: "user", text: "earlier" }])
-  await next.app.list()
-  await next.open("y")
+  expect(disk.texts).toEqual({ a: "one", b: "two", x: "x's own" })
+  for (const id of ["a", "b"]) mock.thread({ session_id: id, title: id, cwd: "/w" }, [{ kind: "user", text: "earlier" }])
+  await waitFor(() => next.app.sessions.length === 3, "the threads")
+  await next.open("a")
   expect(next.box()).toBe("one")
-  await next.open("z")
+  await next.open("b")
   expect(next.box()).toBe("two")
-  await waitFor(() => disk.texts.new === "two" && !disk.files.has("c-b"), "its name now")
 })
 
 test("what was written for a thread the server did not keep is for a new thread again", async () => {

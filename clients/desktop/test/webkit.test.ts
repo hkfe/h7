@@ -13,7 +13,7 @@ import { join } from "node:path"
 
 import { createServer, type ViteDevServer } from "vite"
 
-import type { ClientMessage } from "../src/protocol"
+import type { Request } from "../src/connection/messages"
 import type { Start } from "../src/state/start"
 import type { MockServer } from "./mock"
 
@@ -31,7 +31,7 @@ interface Page {
   key: (key: string, more?: KeyboardEventInit & { keyCode?: number }) => Promise<boolean>
   /** The texts sent. */
   sent: () => string[]
-  count: (type: Exclude<ClientMessage["type"], "hello">) => number
+  count: (type: Request["type"]) => number
   /** The top and the bottom of an element, in pixels. */
   span: (selector: string) => [number, number]
 }
@@ -97,7 +97,7 @@ if (process.platform === "darwin") {
     const answer = await view.evaluate(`(async () => {
       try {
         Object.assign(window, (${tools})())
-        await until(() => window.start?.app && box() && start.app.threads.chats && start.app.session.info?.session_id === ${JSON.stringify(thread)}, "the page")
+        await until(() => window.start?.app && box() && start.app.threads.chats && start.app.session.info?.session_id === ${thread ? `mock.address("${thread}")` : "undefined"}, "the page")
         await document.fonts.ready
         await sleep(100)
         return JSON.stringify({ value: await (${script})(window) })
@@ -123,20 +123,6 @@ if (process.platform === "darwin") {
       return { other, before, after: [sent(), box().value] }
     })
     expect(seen).toEqual({ other: [false, false, true], before: [[], "hello"], after: [["hello"], ""] })
-  })
-
-  page("in the smallest window, over a card, the field of /rename and its button are whole", async () => {
-    const seen = await inPage("thread=approval&show=rename", async ({ until, span, $ }) => {
-      await until(() => document.querySelector(".surface input") && document.querySelector(".card"), "the field and the card")
-      await until(() => $(".surface-room").hasAttribute("data-low"), "the low room")
-      return { float: span(".surface"), field: span(".surface input"), button: span(".surface .button"), card: span(".card") }
-    }, [640, 400])
-    for (const [top, bottom] of [seen.field, seen.button]) {
-      expect(top).toBeGreaterThanOrEqual(seen.float[0])
-      expect(bottom).toBeLessThanOrEqual(seen.float[1])
-    }
-    expect(seen.float[0]).toBeGreaterThanOrEqual(0)
-    expect(seen.float[1]).toBeLessThanOrEqual(seen.card[0])
   })
 
   page("a message that is refused is in the box again, with why over it", async () => {
@@ -298,8 +284,8 @@ if (process.platform === "darwin") {
         return read.call(this)
       }
       paste(data((d) => d.items.add(file)))
-      const { session_id, chat_id, cwd, title } = mock.record("queue")
-      await session.open({ session_id, chat_id, cwd, title })
+      const { session_id, cwd, title } = mock.record("queue")
+      await session.open({ session_id, cwd, title })
       go()
       await until(() => composer.said, "the word")
       return { taken, pasted, removed, undone, picture, dropped: drop.defaultPrevented, late: [chips(), composer.said?.text] }
@@ -320,7 +306,7 @@ if (process.platform === "darwin") {
       const row = [...document.querySelectorAll<HTMLElement>(".thread")].find((one) => one.dataset.mark === "idle" && one.dataset.current === undefined)!
       row.focus()
       row.click()
-      await until(() => start.app!.session.info!.session_id !== "tools", "the other thread")
+      await until(() => start.app!.session.info!.session_id !== mock.address("tools"), "the other thread")
       const has = () => document.activeElement === box()
       const opened = has()
       const typed: boolean[] = []
@@ -362,13 +348,13 @@ if (process.platform === "darwin") {
       box().focus()
       await type("fix the login")
       $("button.model").click()
-      await until(() => app.models.float, "the list")
+      await until(() => app.models.list, "the list")
       const first = app.session.info!
       const early = [box().value, $(".folder-name").textContent!.trim()]
-      void app.models.choose("sonnet")
+      void app.models.choose("claude/sonnet")
       await until(() => app.session.info?.model === "sonnet", "the model")
       app.models.close()
-      await until(() => !app.models.float, "no list")
+      await until(() => !app.models.list, "no list")
       $(".folder-name").click()
       const other = [...document.querySelectorAll<HTMLElement>('.folder-menu [role="menuitemradio"]')].find((row) => row.title !== first.cwd)!
       const to = other.title
@@ -377,7 +363,7 @@ if (process.platform === "darwin") {
       const moved = [box().value, app.session.info!.session_id !== first.session_id]
       box().focus()
       await key("Enter")
-      await until(() => app.session.info?.busy || app.session.info?.chat_id, "the message sent")
+      await until(() => app.session.info?.busy || app.session.page!.transcript.items.length > 0, "the message sent")
       await until(() => !document.querySelector(".folder-name"), "the folder to be only said")
       return { early, moved, says: $(".folder-is").title === to, left: box().value }
     })

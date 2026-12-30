@@ -9,6 +9,10 @@
 //! The host is started last (plugins call services and threads), after the
 //! kernel and before clients link. Its notice sink is the outermost one, so
 //! a plugin's stop becomes the one `h7/plugin_error` notice the person sees.
+//!
+//! Once every system runs, the host sends the plugins' intents through the
+//! gateway's `deliver`, and the gateway tells it what windows say back
+//! (contract spec 5.5).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,21 +20,27 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
+use h7_gateway::deliver::{Declined, IntentListener};
+use h7_gateway::gateway::Gateway;
 use h7_identity::{Level, Limits, Tools, mint};
 use h7_kernel::WorkspaceRef;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Body, Grant, Kernel};
+use h7_plugins_host::audit::PluginAudit;
 use h7_plugins_host::books::{Books, PluginNotices};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{Listings, PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{INDEX_URL, Web};
-use h7_plugins_host::ui::UiSink;
+use h7_plugins_host::ui::{IntentSink, Intents, NoWindows, UiSink};
+use h7_plugins_host::watch as dev_watch;
 use h7_plugins_host::workspaces::{NoWorkspaces, WorkspaceFinder};
 use h7_plugins_runtime::rt::{About, Budgets};
+use h7_services_api::pb::intents as i;
+use h7_services_api::rt::ServiceError;
 use h7_services_host::now_ms;
 use h7_services_host::subscribe::Subscriptions;
 use h7_statetree::derive::Derivers;
@@ -44,7 +54,7 @@ use super::services::ServicesSystem;
 use super::{Route, SchemaClassify, System, SystemCtx};
 use crate::boot::Booted;
 use crate::error::ServerError;
-use crate::node::Core;
+use crate::node::{Core, Parts, PartsCtx};
 
 /// `svc/plugins` -> the `plugins` schema; `plugin/<name>/...` -> the `plugin` schema.
 pub const PLUGINS_CLASSIFY: SchemaClassify =
@@ -77,11 +87,14 @@ struct Running {
     host: Option<PluginHost>,
     /// Feeds the host's listings to the catalog.
     feed: Option<tokio::task::JoinHandle<()>>,
+    /// Reloads a dev plugin when its folder changes.
+    watch: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub struct PluginsSystem {
     home: PathBuf,
-    /// Plan 11a's Config has no `[plugins]` table yet: no dev folders (owner question 12).
+    /// `[plugins] dev` in `config.toml`: folders loaded as dev plugins,
+    /// watched and reloaded on change.
     dev: Vec<PathBuf>,
     plugin_agents: u32,
     /// The default plugins installed at start (`Booted::default_plugins`).
@@ -102,7 +115,7 @@ impl PluginsSystem {
     pub fn new(booted: &Booted, subs: Arc<Subscriptions>) -> PluginsSystem {
         PluginsSystem {
             home: booted.home.clone(),
-            dev: Vec::new(),
+            dev: booted.config.dev_plugins().to_vec(),
             plugin_agents: booted.config.limits().plugin_agents,
             defaults: booted.default_plugins,
             books: Books::default(),
@@ -223,9 +236,11 @@ impl PluginsSystem {
             .as_ref()
             .and_then(|s| s.catalog())
             .map(|catalog| tokio::spawn(feed_catalog(host.listings(), catalog)));
+        let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         let mut running = self.running();
         running.host = Some(host);
         running.feed = feed;
+        running.watch = watch;
         Ok(())
     }
 
@@ -242,9 +257,16 @@ impl PluginsSystem {
             }
         }
         running.kernel = Weak::new();
+        // The gateway outlives the host: its sink goes first.
+        if let Some(host) = running.host.as_ref() {
+            host.set_intent_sink(Arc::new(NoWindows));
+        }
         running.host = None;
         if let Some(feed) = running.feed.take() {
             feed.abort();
+        }
+        if let Some(watch) = running.watch.take() {
+            watch.abort();
         }
     }
 }
@@ -271,6 +293,53 @@ impl UiSink for TreeUi {
     }
 }
 
+/// The gateway's `deliver` as the plugin host's intent sink.
+struct GatewayIntents(Gateway);
+
+impl IntentSink for GatewayIntents {
+    fn deliver(&self, intent: i::Intent, target: i::Target) -> Result<(), ServiceError> {
+        self.0
+            .deliver_intent(intent, target)
+            .map(|_| ())
+            .map_err(|e| ServiceError::new(e.code(), e.to_string(), e.next_step()))
+    }
+}
+
+/// What windows say back, handed to the plugins. It holds the host's
+/// intents weakly: the gateway lives on after the host stops.
+struct HostIntents(Weak<Intents>);
+
+impl IntentListener for HostIntents {
+    fn declined(&self, d: Declined) {
+        if let Some(intents) = self.0.upgrade() {
+            intents.declined(&d.intent, reason_word(d.reason), &d.detail);
+        }
+    }
+
+    fn closed(&self, _client: &h7_kernel::Address, view: i::View) {
+        if let Some(intents) = self.0.upgrade() {
+            intents.closed(&view);
+        }
+    }
+
+    fn ended(&self, client: &h7_kernel::Address) {
+        if let Some(intents) = self.0.upgrade() {
+            intents.ended(client);
+        }
+    }
+}
+
+/// A decline reason as the plugin's log writes it.
+fn reason_word(r: i::DeclineReason) -> &'static str {
+    match r {
+        i::DeclineReason::NoRoom => "no_room",
+        i::DeclineReason::NoInput => "no_input",
+        i::DeclineReason::NoView => "no_view",
+        i::DeclineReason::TooOld => "too_old",
+        i::DeclineReason::Unspecified => "unknown",
+    }
+}
+
 /// The host's listings as the catalog's offers.
 fn offers(listings: &Listings) -> BTreeMap<String, PluginOffer> {
     listings
@@ -279,6 +348,7 @@ fn offers(listings: &Listings) -> BTreeMap<String, PluginOffer> {
             let offer = PluginOffer {
                 commands: l.commands.clone(),
                 options: l.options.clone(),
+                actions: l.actions.clone(),
             };
             (name.clone(), offer)
         })
@@ -292,7 +362,7 @@ async fn feed_catalog(mut listings: watch::Receiver<Listings>, catalog: Arc<Cata
     loop {
         let now = offers(&listings.borrow_and_update());
         if let Err(e) = catalog.offer_plugins(now).await {
-            tracing::warn!(code = %e.code, "the plugins' commands and settings were not listed: {}", e.message);
+            tracing::warn!(code = %e.code, "the plugins' commands, settings and keys were not listed: {}", e.message);
         }
         if listings.changed().await.is_err() {
             return;
@@ -333,6 +403,14 @@ impl System for PluginsSystem {
         "plugins"
     }
 
+    /// A plugin's refusals go to its log once, with the fix, and to
+    /// server.log once; repeats are counted in its book.
+    fn parts(&self, _at: &PartsCtx<'_>, parts: &mut Parts) -> Result<(), ServerError> {
+        let inner = Arc::clone(&parts.audit);
+        parts.audit = Arc::new(PluginAudit::new(inner, self.books.clone()));
+        Ok(())
+    }
+
     fn classify(&self, _core: &Core) -> Option<Arc<dyn Classify<Body>>> {
         Some(Arc::new(PLUGINS_CLASSIFY))
     }
@@ -360,6 +438,17 @@ impl System for PluginsSystem {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move { self.undo() })
+    }
+
+    /// The plugins' intents go out through the gateway, and what windows
+    /// say back comes in to the host.
+    fn gateway_ready(&self, gateway: &Gateway) {
+        let running = self.running();
+        let Some(host) = running.host.as_ref() else {
+            return;
+        };
+        host.set_intent_sink(Arc::new(GatewayIntents(gateway.clone())));
+        gateway.set_intent_listener(Arc::new(HostIntents(Arc::downgrade(&host.intents()))));
     }
 }
 

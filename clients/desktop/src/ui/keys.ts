@@ -24,7 +24,9 @@ export type WindowKey =
   | "previous-thread"
   | Place
   | "tasks"
+  | "panels"
   | "keys"
+  | "settings"
   | Resize
   | "back"
   | "previous"
@@ -35,7 +37,7 @@ export type WindowKey =
 export type Pressed = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing"> & Partial<Pick<KeyboardEvent, "code" | "repeat">>
 
 /** What ctrl or cmd with a letter asks for. */
-const LETTERS: Record<string, WindowKey> = { r: "chats", b: "threads", t: "tasks" }
+const LETTERS: Record<string, WindowKey> = { r: "chats", b: "threads", t: "tasks", l: "panels", ",": "settings" }
 
 /** What a key alone scrolls to, unless a text box has the keys. */
 const ALONE: Record<string, Scroll> = { Home: "start", End: "end" }
@@ -119,17 +121,6 @@ export function windowKey(e: Pressed, inside: boolean, typing = false): WindowKe
   return undefined
 }
 
-/** The keys with a name of h7-protocol's, by a KeyboardEvent's. */
-const PLUGIN_KEYS: Record<string, string> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end", Enter: "enter", Escape: "esc", Tab: "tab", " ": "space" }
-
-/** `e` as a plugin's view names it (`down`, `shift+tab`, `r`); none with ctrl, alt or cmd, and for a key that has no name there. */
-export function pluginKey(e: Pressed): string | undefined {
-  if (e.ctrlKey || e.metaKey || e.altKey) return undefined
-  if (e.shiftKey && e.key.length === 1) return e.key
-  const name = Object.hasOwn(PLUGIN_KEYS, e.key) ? PLUGIN_KEYS[e.key] : e.key.length === 1 ? character(e) : undefined
-  return name !== undefined && e.shiftKey ? `shift+${name}` : name
-}
-
 /** Whether `e` closes what `key` opened. Not while it is held down: that press opened it. */
 const closes = (e: Pressed, key: WindowKey) => !e.isComposing && !e.repeat && (e.key === "Escape" || windowKey(e, false) === key)
 
@@ -193,6 +184,9 @@ export const closesPicker = (e: Pressed) => closes(e, "chats")
 /** The same for the task list. */
 export const closesTasks = (e: Pressed) => closes(e, "tasks")
 
+/** The same for the settings. */
+export const closesSettings = (e: Pressed) => closes(e, "settings")
+
 /** The same for the list of keys. */
 export const closesShortcuts = (e: Pressed) => closes(e, "keys")
 
@@ -252,6 +246,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+shift+tab", "ctrl+pgup"], what: "the previous thread" },
   { keys: ["alt+1-4"], what: "on the home screen, while nothing is written: a recent chat", mac: ["cmd+alt+1-4"], by: "home.tsx" },
   { keys: ["ctrl+t"], what: "this thread's tasks", cmd: true },
+  { keys: ["ctrl+l"], what: "the plugins' panels, palettes and words", cmd: true },
+  { keys: ["ctrl+,"], what: "the settings of H7 and its plugins", cmd: true },
   { keys: ["pgup", "pgdn"], what: "scroll the chat by a page" },
   { keys: ["ctrl+up", "ctrl+down"], what: "scroll it by three lines", mac: [] /* The system takes both, for its own windows. */ },
   { keys: ["home", "ctrl+home"], what: "the start of the chat", mac: ["home", "cmd+up"] },

@@ -2,22 +2,23 @@
 // it again after a drop. It is the TUI App's `attach`, `show` and `follow`
 // (clients/tui/src/state/app.ts) without the input, the picks and the keys.
 //
-// Every open asks for the whole transcript (`full`), so an open that
+// Every open brings the whole transcript, so an open that
 // another overtook needs nothing kept: the last one asked for brings all
 // of its thread. The reply is taken in the request's `attached` callback,
 // never after an `await`: the events that follow it on the wire are read
 // right after.
 
 import { isStored } from "../connection/read_only"
-import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/client"
+import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
-import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
+import type { Agent, Event, Level, SessionInfo, Todo } from "../model"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
 import { keepModel, keptModel } from "./new_model"
 import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
+import { isOver } from "./tasks"
 import { label, sameFolder, type Threads } from "./threads"
 import { Watch } from "./watch"
 
@@ -42,10 +43,9 @@ export interface Turn {
 export interface Notice {
   text: string
   level: Level
+  /** The server's, by which it takes it back. */
+  id?: string
 }
-
-/** Whether it works no more. */
-const over = (agent: Agent) => agent.state === "done" || agent.state === "failed"
 
 /** Events that come many times a second, or a frame with many subagents. */
 const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
@@ -198,11 +198,11 @@ export class Session {
     let shown = false
     this.inFlight++
     try {
-      await this.link.request({ type: "session.open", cwd, full: true }, (reply) => {
+      await this.link.request({ type: "session.open", cwd }, (reply) => {
         this.on = reply.session.session_id
         if (n !== this.asks) return void (this.behind = true)
-        this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: false }
-        // The user's config.toml names one.
+        this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: reply.session.model !== undefined }
+        // The server knows it already: what the user picks in this thread is its own.
         if (reply.session.model) keepModel({ model: reply.session.model, backend: this.made.backend })
         this.show(reply.session, reply.transcript)
         shown = true
@@ -265,7 +265,7 @@ export class Session {
   /** Nothing was said in the thread shown yet: the next message starts its chat, and may as well start it in another folder. */
   get unsaid(): boolean {
     const { info, page, turn } = this
-    if (!info || info.chat_id || info.busy || turn.started !== undefined) return false
+    if (!info || info.busy || turn.started !== undefined) return false
     return page?.transcript.blocks().every(({ items }) => items.every(({ kind }) => kind === "notice")) !== false
   }
 
@@ -327,18 +327,27 @@ export class Session {
 
   /**
    * A piece of the `ui` channel: a notice for this thread shows in its chat;
-   * ./asks.ts takes the questions whether to trust a folder, and the rest
-   * has no place in the window yet. One for every window waits for a thread
+   * ./asks.ts takes the server's questions. One for every window waits for a thread
    * to show in: the server says what it could not reopen only once, to the
    * first window, right after hello.
    */
   ui(message: UiMessage) {
     if (message.session_id !== undefined && message.session_id !== this.info?.session_id) return
+    if (message.piece.kind === "answered") return this.unsay(message.piece.ui_id)
     if (message.piece.kind !== "notice") return
     const { text, level } = message.piece
-    if (this.page) return this.page.transcript.notice(text, level)
+    const id = message.ui_id
+    if (this.page) return this.page.transcript.notice(text, level, id)
     if (this.notices.some((notice) => notice.text === text)) return
-    this.notices = [...this.notices, { text, level }].slice(-MOST_NOTICES)
+    this.notices = [...this.notices, { text, level, id }].slice(-MOST_NOTICES)
+    this.watch.changed()
+  }
+
+  /** The server took notice `id` back: it was cleared, or what it was about is over. */
+  private unsay(id: string) {
+    this.page?.transcript.dropNotice(id)
+    if (!this.notices.some((notice) => notice.id === id)) return
+    this.notices = this.notices.filter((notice) => notice.id !== id)
     this.watch.changed()
   }
 
@@ -366,7 +375,6 @@ export class Session {
     const newest = this.threads.get(info.session_id)
     if (newest && newer(newest, info)) {
       this.info = newest
-      // The working line and Stop follow the record too: H7 0.6 sends no `status` event.
       this.setBusy(newest.busy)
       this.watch.changed()
     }
@@ -451,7 +459,7 @@ export class Session {
     let error: Error | undefined
     this.inFlight++
     try {
-      await this.link.request({ type: "session.open", ...named, full: true }, (reply) => {
+      await this.link.request({ type: "session.open", ...named }, (reply) => {
         const id = reply.session.session_id
         this.on = id
         // The thread went as it was asked for, and the server made a new chat, which nobody asked for.
@@ -478,7 +486,7 @@ export class Session {
   private held(target: Target): Named | undefined {
     const info =
       (target.session_id !== undefined ? this.threads.get(target.session_id) : undefined) ??
-      this.threads.sessions.find((s) => same(targetOf(s), target) || (target.chat_id !== undefined && s.aliases?.includes(target.chat_id)))
+      this.threads.sessions.find((s) => same(targetOf(s), target))
     return info && { session_id: info.session_id, ...(info.chat_id !== undefined ? { chat_id: info.chat_id } : {}), cwd: info.cwd }
   }
 
@@ -574,7 +582,7 @@ export class Session {
     for (const event of transcript) this.follow(event, false)
     // The window's own notices: the replay lacks them.
     if (old) fresh.putOwn(old.transcript.ownItems())
-    for (const { text, level } of this.notices) fresh.notice(text, level)
+    for (const { text, level, id } of this.notices) fresh.notice(text, level, id)
     this.notices = []
     if (!session.busy) {
       // A subagent may still ask after the main turn ends, as on
@@ -622,12 +630,12 @@ export class Session {
         return true
       case "user":
         // A replay has each agent where it last changed: those before this one had ended.
-        this.past = new Set(this.agents.filter(over).map((agent) => agent.id))
+        this.past = new Set(this.agents.filter(isOver).map((agent) => agent.id))
         return true
       case "agent":
         this.keepAgent(event.agent)
         // It works again.
-        if (!over(event.agent) && this.past.has(event.agent.id)) this.past = new Set([...this.past].filter((id) => id !== event.agent.id))
+        if (!isOver(event.agent) && this.past.has(event.agent.id)) this.past = new Set([...this.past].filter((id) => id !== event.agent.id))
         return true
       case "todos":
         this.todos = event.todos
@@ -646,24 +654,11 @@ export class Session {
         this.cards = []
         if (live) this.setBusy(false)
         return true
-      // The reply's record is the newest: a replay's older ones say nothing.
-      case "status":
-        if (!live || !info) return false
-        this.info = { ...info, model: event.model, mode: event.mode, effort: event.effort, busy: event.busy }
-        this.noteSet(this.info)
-        this.setBusy(event.busy)
-        return true
-      case "session_updated":
-        if (!info || !newer(event.session, info)) return false
-        this.info = event.session
-        this.noteSet(this.info)
-        return true
       case "started":
         if (!live || !info) return false
         // Nobody chose it, so the next new thread gets it too.
         if (this.made?.id === info.session_id && !this.made.set && this.made.backend === (info.backend?.id ?? "")) keepModel({ model: event.model, backend: this.made.backend })
-        // Claude may resume a chat under a new id: this is the one now.
-        this.info = { ...info, model: event.model, chat_id: event.session_id }
+        this.info = { ...info, model: event.model }
         return true
       default:
         return false
@@ -679,10 +674,6 @@ export class Session {
     this.cards = known ? this.cards.map((c) => (c.requestId === card.requestId ? card : c)) : [...this.cards, card]
   }
 
-  private noteSet({ session_id, model, chat_id }: SessionInfo) {
-    if (this.made?.id === session_id && model && !chat_id) this.made.set = true
-  }
-
   private keepAgent(agent: Agent) {
     const at = this.agents.findIndex((a) => a.id === agent.id)
     this.agents = at >= 0 && this.agents[at]!.n === agent.n ? this.agents.with(at, agent) : [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
@@ -696,12 +687,8 @@ export class Session {
     this.turn = { tokens, ...(worked >= 1000 ? { worked } : {}) }
   }
 
-  /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
   private newTranscript(): Transcript {
-    return new Transcript(
-      () => this.link.caps.includes("output.delta"),
-      (run) => this.pace(run),
-    )
+    return new Transcript((run) => this.pace(run))
   }
 
   /** Fetches subagent `id`'s whole transcript. */

@@ -10,10 +10,9 @@ import { scenario } from "./scenario"
 
 scenario("a message goes to Claude once and as it was written, and the answer shows", async (world) => {
   const folder = world.folder("shop", turn(says("The cart was empty.")), turn(says("It works now.")))
-  world.chat(folder, "Fix the checkout page")
+  await world.thread(folder, "Fix the checkout page")
   const app = await world.open()
-  await app.click("Fix the checkout page")
-  await app.sees("Hello.")
+  await app.opens("Fix the checkout page")
   await app.write("What broke? <b>é</b> \"quotes\" $HOME")
   await app.press("Enter", "Shift")
   await app.types("  - and a second line")
@@ -28,10 +27,9 @@ scenario("a message goes to Claude once and as it was written, and the answer sh
 scenario("messages written while Claude works wait, and go in their order, once each", async (world) => {
   const folder = world.folder("shop", turn(says("First done.")), turn(says("Second done.")), turn(says("Third done.")))
   writeFileSync(join(folder, "fake-claude.chaos.json"), JSON.stringify({ pause_after_lines: 1 }))
-  world.chat(folder, "Three jobs")
+  await world.thread(folder, "Three jobs")
   const app = await world.open()
-  await app.click("Three jobs")
-  await app.sees("Hello.")
+  await app.opens("Three jobs")
   await app.sends("one")
   await until("claude to work", () => world.has(folder, "fake-claude.reached"))
   await app.sends("two")
@@ -58,10 +56,9 @@ for (const [how, act] of [
 ] as [string, (app: import("./robot").Robot) => Promise<void>][]) {
   scenario(`a command Claude asks to run is allowed with ${how}, right after the message was sent`, async (world) => {
     const folder = world.folder("shop", turn(asksToRun("r1", "npm test"), says("All tests pass.")))
-    world.chat(folder, "Run the tests")
+    await world.thread(folder, "Run the tests")
     const app = await world.open()
-    await app.click("Run the tests")
-    await app.sees("Hello.")
+    await app.opens("Run the tests")
     await app.sends("Go on")
     await app.sees("npm test")
     await Bun.sleep(1200)
@@ -73,10 +70,9 @@ for (const [how, act] of [
 
 scenario("a key pressed as the card comes up does not allow the command", async (world) => {
   const folder = world.folder("shop", turn(asksToRun("r1", "rm -rf build"), says("Gone.")))
-  world.chat(folder, "Clean up")
+  await world.thread(folder, "Clean up")
   const app = await world.open()
-  await app.click("Clean up")
-  await app.sees("Hello.")
+  await app.opens("Clean up")
   await app.sends("Go on")
   await app.sees("rm -rf build")
   for (const key of ["1", "y", "Enter"]) await app.press(key)
@@ -86,10 +82,9 @@ scenario("a key pressed as the card comes up does not allow the command", async 
 
 scenario("a no with a reason reaches Claude with the reason", async (world) => {
   const folder = world.folder("shop", turn(asksToRun("r1", "git push --force"), says("I will not.")))
-  world.chat(folder, "Push it")
+  await world.thread(folder, "Push it")
   const app = await world.open()
-  await app.click("Push it")
-  await app.sees("Hello.")
+  await app.opens("Push it")
   await app.sends("Go on")
   await app.sees("git push --force")
   await Bun.sleep(1200)
@@ -105,10 +100,9 @@ scenario("a no with a reason reaches Claude with the reason", async (world) => {
 scenario("a question is answered by mouse, and by keys", async (world) => {
   const question = (id: string) => asksUser(id, { question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }] })
   const folder = world.folder("shop", turn(question("q1"), says("Red it is.")), turn(question("q2"), says("Blue it is.")))
-  world.chat(folder, "Paint it")
+  await world.thread(folder, "Paint it")
   const app = await world.open()
-  await app.click("Paint it")
-  await app.sees("Hello.")
+  await app.opens("Paint it")
   await app.sends("Ask me")
   await app.sees("Which colour?")
   await Bun.sleep(1200)
@@ -127,10 +121,9 @@ scenario("a question is answered by mouse, and by keys", async (world) => {
 scenario("Esc stops the turn, and the next message is answered", async (world) => {
   const folder = world.folder("shop", turn(says("Too late.")), turn(says("Here I am.")))
   writeFileSync(join(folder, "fake-claude.chaos.json"), JSON.stringify({ pause_after_lines: 1 }))
-  world.chat(folder, "Long job")
+  await world.thread(folder, "Long job")
   const app = await world.open()
-  await app.click("Long job")
-  await app.sees("Hello.")
+  await app.opens("Long job")
   await app.sends("Start")
   await until("claude to work", () => world.has(folder, "fake-claude.reached"))
   await app.press("Escape")
@@ -146,12 +139,13 @@ scenario("Esc stops the turn, and the next message is answered", async (world) =
 scenario("Claude that crashes in a turn is said to have, and the chat goes on", async (world) => {
   const folder = world.folder("shop", turn(says("Never said.")))
   writeFileSync(join(folder, "fake-claude.chaos.json"), JSON.stringify({ exit_after_lines: 1, code: 3 }))
-  world.chat(folder, "Crash")
+  await world.thread(folder, "Crash")
   const app = await world.open()
-  await app.click("Crash")
-  await app.sees("Hello.")
+  await app.opens("Crash")
   await app.sends("Hi")
   await app.sees("exit")
+  // The turn's end comes a moment after: what is sent between is queued, and waits after a turn that failed.
+  await Bun.sleep(1000)
   world.folder("shop", turn(says("Back again.")))
   writeFileSync(join(folder, "fake-claude.chaos.json"), "{}")
   await app.sends("Still there?")

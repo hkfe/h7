@@ -1,4 +1,4 @@
-//! What the page may send on an H7 0.6 link. The core does not trust the
+//! What the page may send on a link. The core does not trust the
 //! page: each envelope it writes is read here first, by kind, by the
 //! address it goes to on this node, and for calls by the method or remote
 //! it names. Only what the app uses passes; the rest is refused with
@@ -6,8 +6,9 @@
 //!
 //! Some calls are read further: `commands.run` passes only the built-in
 //! commands the page runs (never `/plugin install`, `update`, `remove` or
-//! `reload`), and `thread.close` passes only for a thread this window
-//! follows. An answer counts only to an ask or prompt the server sent on
+//! `reload`) and those of plugins (`commands.rs`), and `thread.close` passes only for a whole chat this
+//! window follows (rename, pin and fork for any whole chat). A plugin gets
+//! only what the user did in its UI (`ui_event.rs`). An answer counts only to an ask or prompt the server sent on
 //! this link, and not in its first second (`asks.rs`). What outlives the
 //! moment waits for the user's yes in a system dialog (`lasting.rs`): a rule
 //! kept beyond the thread, a folder trusted, a plugin installed, an edited
@@ -18,17 +19,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::dialogs::Question;
-use crate::wire::asks::Asks;
+use crate::wire::asks::{Asks, Prompt};
+use crate::wire::commands;
 use crate::wire::lasting::{self, ALWAYS, Said};
 use crate::wire::pb::{self, Target, kind};
+use crate::wire::ui_event;
 
 /// The handshake's address (sdk/ts/src/wire/handshake.ts HANDSHAKE_ADDR).
 pub const HANDSHAKE: &str = "h7://_/_/wire/handshake";
 
-/// The mode the app never sets (the 0.5 gate's rule, kept).
+/// The mode the app never sets.
 const NO_APPROVALS: &str = "bypasspermissions";
 
-/// The model Option a thread's mode is (the SDK's `ui.pick_mode` target).
+/// The model Option a thread's mode is (the SDK's `actions.pick_mode` target).
 const MODE: &str = "mode";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,10 +57,19 @@ pub struct Seen {
     pub said: Arc<Said>,
 }
 
+/// The calls that give a thread's agent words, or let ones that wait go: to
+/// a thread without approvals the first wait for the user's yes.
+pub const WORDS: [&str; 4] = ["send", "steer", "queue_edit", "queue_send_now"];
+
 /// What a plugin's install prompt is answered with to go ahead, and the
 /// start of its id (server/plugins/host consent.rs, service.rs).
 const INSTALL: &str = "install";
 const INSTALL_PROMPT: &str = "install-";
+
+/// The start of the id of a plugin's question for a consent, and its yes,
+/// which the server keeps (first_use.rs, service.rs).
+const CONSENT_PROMPT: &str = "consent-";
+const CONSENT: &str = "allow";
 
 fn refuse(why: impl Into<String>) -> Verdict {
     Verdict::Refuse(why.into())
@@ -82,24 +94,36 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         (["svc", "threads"], Target::Method(m)) => {
             matches!(m, "create" | "get" | "list" | "transcript")
         }
-        (["svc", "commands"], Target::Method(m)) => matches!(m, "list" | "run"),
+        (["svc", "commands"], Target::Method(m)) => matches!(m, "list" | "run" | "stop"),
         (["svc", "backends"], Target::Method(m)) => m == "list",
         // The chats Claude Code stored itself: to list and to read.
         (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
-        (["svc", "catalog"], Target::Method(m)) => m == "select",
-        // Of a whole chat only, never of a subagent.
-        (["thread", _], Target::Method("swap_backend")) => true,
+        (["svc", "catalog"], Target::Method(m)) => matches!(m, "select" | "set"),
+        // Stored only, never read back.
+        (["svc", "secrets"], Target::Method(m)) => m == "set_plugin",
+        // The user has read a notice.
+        (["svc", "notices"], Target::Method(m)) => m == "clear",
+        // Of a whole chat only, never of a subagent. A name or a pin is
+        // changed back as easily, and a fork is a new thread that does
+        // nothing before its first message: any chat's, followed or not. A subagent's log is
+        // followed too, to be read: nothing closes it.
+        (["thread", _], Target::Method("swap_backend" | "rename" | "pin" | "fork" | "close")) => {
+            true
+        }
+        // Only a whole chat has context chips and a queue.
+        (["thread", _], Target::Method("remove_context")) => true,
+        (["thread", _], Target::Method(m)) if m.starts_with("queue_") => matches!(
+            m,
+            "queue_edit" | "queue_move" | "queue_send_now" | "queue_withdraw"
+        ),
         // A thread, or a subagent's thread below it.
         (["thread", _, ..], Target::Method(m)) => matches!(
             m,
-            "send"
-                | "steer"
-                | "approve"
-                | "answer_question"
-                | "interrupt"
-                | "remove_context"
-                | "close"
+            "send" | "steer" | "approve" | "answer_question" | "interrupt"
         ),
+        // What the user did in a plugin's UI, to that plugin alone. Its
+        // other methods (`command`, `key`, `invoke`, `exports`) stay closed.
+        (["plugin", name], Target::Method("ui_event")) => !name.is_empty(),
         _ => false,
     }
 }
@@ -162,8 +186,34 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
         lasting::thread_named(title, folder)
     };
     let verdict = match (at.as_slice(), target) {
+        // id = 1, value = 2.
+        (["svc", "catalog"], Target::Method("set")) => {
+            match (read("setting", 1), read("setting", 2)) {
+                (Ok(id), Ok(value)) => Ok(confirm(seen.asks.settings().set(id, value))),
+                (Err(bad), _) | (_, Err(bad)) => Err(bad),
+            }
+        }
+        // plugin = 1, key = 2, value = 3, which nothing here repeats.
+        (["svc", "secrets"], _) => {
+            match (read("secret", 1), read("secret", 2), read("secret", 3)) {
+                (Ok(plugin), Ok(key), Ok(value)) => Ok(Verdict::Confirm(
+                    (seen.asks.settings()).secret(plugin, key, value.is_empty()),
+                )),
+                (Err(bad), ..) | (_, Err(bad), _) | (.., Err(bad)) => Err(bad),
+            }
+        }
         (["svc", "catalog"], _) => return select(env.payload, &seen.asks),
-        (["svc", "commands"], Target::Method("run")) => read("command", 1).map(command),
+        (["svc", "commands"], Target::Method("run")) => {
+            read("command", 1).map(|line| commands::check(line, seen.asks.commands()))
+        }
+        (["svc", "commands"], Target::Method("stop")) => Ok(stop(env.payload, &seen.asks)),
+        (["plugin", _], _) if env.kind != kind::CALL => Ok(refuse("a plugin event is one call")),
+        (["plugin", _], _) => Ok(match pb::args(env.payload) {
+            Err(pb::Bad(why)) => refuse(format!("an unreadable plugin event: {why}")),
+            Ok(args) => {
+                ui_event::check(args, &seen.threads).map_or_else(refuse, |()| Verdict::Pass)
+            }
+        }),
         (["gateway", "main"], Target::Remote("gateway.answer_prompt")) => {
             match (read("answer", 1), read("answer", 2)) {
                 // Not answered before it came up, nor in its first second.
@@ -172,7 +222,7 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
                     Ok(open) => {
                         let thread = prompt.rsplit_once("/prompt/").map(|(t, _)| t);
                         let named = named(thread.unwrap_or(prompt));
-                        answer(prompt, &open.question, said, &named)
+                        answer(prompt, open, said, &named)
                     }
                 }),
                 (Err(bad), _) | (_, Err(bad)) => Err(bad),
@@ -208,8 +258,21 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
                 Ok(_) => Verdict::Pass,
             })
         }
-        (["thread", ..], Target::Method("send" | "steer"))
-            if seen.asks.without_approvals(env.to) && !seen.said.may_write(env.to) =>
+        // The queue shows only on a thread this window has open.
+        (["thread", _], Target::Method(m))
+            if m.starts_with("queue_") && !seen.threads.contains(env.to) =>
+        {
+            Ok(refuse(
+                "the app changes the queue only of a thread this window has open",
+            ))
+        }
+        (["thread", _], Target::Method("remove_context")) if !seen.threads.contains(env.to) => Ok(
+            refuse("the app takes context only off a thread this window has open"),
+        ),
+        (["thread", ..], Target::Method(m))
+            if WORDS.contains(&m)
+                && seen.asks.without_approvals(env.to)
+                && !seen.said.may_write(env.to) =>
         {
             Ok(Verdict::Confirm(lasting::no_approvals(
                 env.to,
@@ -221,7 +284,10 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
             let from = seen.asks.backend(env.to);
             Verdict::Confirm(lasting::agent(env.to, from, to, &named(env.to)))
         }),
-        (["thread", ..], Target::Method("close")) if !seen.threads.contains(env.to) => {
+        (["thread", _, _, ..], Target::Method("close")) => {
+            Ok(refuse("the app closes only a whole chat, never a subagent"))
+        }
+        (["thread", _], Target::Method("close")) if !seen.threads.contains(env.to) => {
             Ok(refuse("the app closes only a thread this window has open"))
         }
         _ => Ok(Verdict::Pass),
@@ -229,36 +295,37 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
     verdict.unwrap_or_else(|bad| bad)
 }
 
-/// `commands.run`: the built-in commands the page runs, and no change to
-/// the plugins. A line that names no built-in is answered as the server
-/// answers it, so the page sends it to the thread.
-fn command(line: &str) -> Verdict {
-    let line = line.trim();
-    let line = line.strip_prefix('/').unwrap_or(line);
-    let words: Vec<String> = line
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
+/// `commands.stop` (if_idle = 1): never on the page's word alone.
+fn stop(payload: &[u8], asks: &Asks) -> Verdict {
+    let if_idle = match pb::args(payload).and_then(|args| pb::uint_at(args, 1)) {
+        Ok(if_idle) => if_idle != 0,
+        Err(pb::Bad(why)) => return refuse(format!("an unreadable stop: {why}")),
+    };
+    // One without a title by its folder: its address says nothing.
+    let named = |thread| match asks.named(thread) {
+        (title, _) if title != thread => title,
+        (_, "") => "a chat without a name",
+        (_, folder) => folder,
+    };
+    let working: Vec<_> = (asks.working().into_iter())
+        .map(|thread| (thread, named(thread)))
         .collect();
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["help" | "quit" | "version"] | ["log", ..] => Verdict::Pass,
-        ["plugin" | "plugins"] | ["plugin" | "plugins", "list" | "log", ..] => Verdict::Pass,
-        ["help" | "quit" | "version" | "plugin" | "plugins", ..] => {
-            refuse(format!("the app does not run /{line}"))
-        }
-        [name, ..] => Verdict::Fail(
-            "h7/command_unknown",
-            format!("/{name} is not a built-in command"),
-        ),
-        [] => refuse("an empty command"),
-    }
+    Verdict::Confirm(lasting::stop(&working, if_idle))
 }
 
-/// An answer `said` to the prompt at `prompt`, which asks `question`: what
-/// lasts waits for the user's yes in a system dialog. `named` is the thread
-/// the prompt is of.
-fn answer(prompt: &str, question: &str, said: &str, named: &str) -> Verdict {
+/// An answer `said` to the prompt at `prompt`: one of its choices, or any
+/// words where the server gave none. What lasts waits for the user's yes in
+/// a system dialog, typed or chosen. `named` is the thread the prompt is of.
+fn answer(prompt: &str, open: &Prompt, said: &str, named: &str) -> Verdict {
+    let question = open.question.as_str();
     let id = prompt.rsplit('/').next().unwrap_or_default();
+    match &open.choices {
+        None => return refuse("the server has not said how this is answered"),
+        Some(choices) if !choices.is_empty() && !choices.iter().any(|c| c == said) => {
+            return refuse("this is answered with one of its choices");
+        }
+        Some(_) => {}
+    }
     if lasting_word(said) {
         if !said.starts_with(ALWAYS) {
             return refuse("an answer that keeps a rule is written as the server offers it");
@@ -273,6 +340,9 @@ fn answer(prompt: &str, question: &str, said: &str, named: &str) -> Verdict {
     }
     if id.starts_with(INSTALL_PROMPT) && said != "cancel" {
         return refuse("a plugin's install is answered install or cancel");
+    }
+    if id.starts_with(CONSENT_PROMPT) && said.trim().eq_ignore_ascii_case(CONSENT) {
+        return Verdict::Confirm(lasting::consent(prompt, question));
     }
     match lasting::trust(prompt, question, said) {
         Some(asked) => Verdict::Confirm(asked),
@@ -350,7 +420,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::wire::asks::tests::{entry, hear, log, tree};
+    use crate::wire::asks::tests::{choices, entry, hear, log, tree, tree_text, tree_value};
     use crate::wire::pb::{Out, encode, envelope};
 
     const NODE: &str = "h7://ann/box";
@@ -452,6 +522,45 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_gets_only_what_was_done_in_its_ui() {
+        let press = strings(&[(1, "main"), (2, "0"), (3, "press")]);
+        let to = "h7://ann/box/plugin/demo";
+        assert_eq!(call(kind::CALL, to, 1, "ui_event", &press), Verdict::Pass);
+        let refused = |kind: u64, to: &str, target: u64, name: &str, args: &[u8]| {
+            let verdict = call(kind, to, target, name, args);
+            assert!(matches!(verdict, Verdict::Refuse(_)), "{name} at {to}");
+        };
+        for name in ["command", "key", "invoke", "exports", "reload", "ui_events"] {
+            refused(kind::CALL, to, 1, name, &press);
+        }
+        // Neither another node, nor another's address, nor what is below a plugin.
+        for to in [
+            "h7://ann/other/plugin/demo",
+            "h7://eve/box/plugin/demo",
+            "h7://ann/box/plugin/",
+            "h7://ann/box/plugin/demo/ui/main",
+            "h7://ann/box/svc/plugins",
+            "h7://ann/box/thread/1",
+        ] {
+            refused(kind::CALL, to, 1, "ui_event", &press);
+        }
+        // Not as a remote, nor as a stream, nor what is no input.
+        refused(kind::CALL, to, 3, "ui_event", &press);
+        refused(kind::STREAM_OPEN, to, 1, "ui_event", &press);
+        refused(kind::STREAM_CHUNK, to, 1, "ui_event", &press);
+        refused(kind::CALL, to, 1, "ui_event", &[]);
+        let key = strings(&[(1, "main"), (3, "key")]);
+        refused(kind::CALL, to, 1, "ui_event", &key);
+        // The thread it names is one this window follows.
+        let on = strings(&[(1, "main"), (3, "press"), (5, "h7://ann/box/thread/1")]);
+        refused(kind::CALL, to, 1, "ui_event", &on);
+        let mut seen = Seen::default();
+        seen.threads.insert("h7://ann/box/thread/1".into());
+        let followed = call_seen(kind::CALL, to, 1, "ui_event", &on, &seen);
+        assert_eq!(followed, Verdict::Pass);
+    }
+
+    #[test]
     fn select_never_sets_the_mode_without_approvals() {
         let entry = |v: &str| {
             let mut e = vec![(1 << 3) | 2, 4];
@@ -521,6 +630,128 @@ mod tests {
     }
 
     #[test]
+    fn the_server_is_stopped_only_after_the_user_s_yes_to_the_chats_that_stop() {
+        let to = format!("{NODE}/svc/commands");
+        let stop =
+            |seen: &Seen, args: &[u8]| match call_seen(kind::CALL, &to, 1, "stop", args, seen) {
+                Verdict::Confirm(asked) => asked.text,
+                other => panic!("{other:?}"),
+            };
+        let (mut seen, now) = (Seen::default(), Instant::now());
+        // Also while nothing works.
+        assert!(stop(&seen, &[8, 1]).contains("only if no chat is working"));
+        for (id, title, status) in [
+            ("7", "Fix it", "running"),
+            ("8", "Ask", "waiting"),
+            ("9", "Rest", "idle"),
+            ("10", "", "running"),
+        ] {
+            let thread = format!("{NODE}/thread/{id}");
+            hear(&mut seen.asks, &tree_text(&thread, "Thread", 1, title), now);
+            hear(
+                &mut seen.asks,
+                &tree_text(&thread, "Thread", 2, status),
+                now,
+            );
+        }
+        let said = stop(&seen, &[]);
+        assert!(said.contains("│ Fix it") && said.contains("│ Ask") && !said.contains("Rest"));
+        assert!(said.contains("│ a chat without a name"));
+        hear(
+            &mut seen.asks,
+            &tree_text(&format!("{NODE}/thread/7"), "Thread", 2, "idle"),
+            now,
+        );
+        hear(
+            &mut seen.asks,
+            &tree(2, &format!("{NODE}/thread/8"), "Thread"),
+            now,
+        );
+        hear(
+            &mut seen.asks,
+            &tree(2, &format!("{NODE}/thread/10"), "Thread"),
+            now,
+        );
+        assert!(!stop(&seen, &[]).contains('│'));
+        assert!(matches!(
+            method("svc/commands", "update_ready"),
+            Verdict::Refuse(_)
+        ));
+        assert!(matches!(method("thread/7", "stop"), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn a_setting_is_asked_about_unless_the_server_lists_it_as_a_harmless_one() {
+        use crate::wire::settings::tests::{listed, option};
+        let set = |seen: &Seen, id: &str, value: &str| {
+            let args = strings(&[(1, id), (2, value)]);
+            call_seen(
+                kind::CALL,
+                &format!("{NODE}/svc/catalog"),
+                1,
+                "set",
+                &args,
+                seen,
+            )
+        };
+        let mut seen = Seen::default();
+        assert!(matches!(
+            set(&seen, "motion.reduced", "true"),
+            Verdict::Confirm(_)
+        ));
+        let of = |source: &str| {
+            let named = ["motion.reduced", "Reduced motion", "", "false", source];
+            let list = listed(&[option(named, 2, &[], [false; 2])]);
+            tree_value(&format!("{NODE}/catalog/main"), "Catalog", 2, &list)
+        };
+        hear(&mut seen.asks, &of("builtin"), Instant::now());
+        assert!(matches!(
+            set(&seen, "motion.reduced", "true"),
+            Verdict::Pass
+        ));
+        assert!(matches!(set(&seen, "other", "true"), Verdict::Confirm(_)));
+        assert!(matches!(
+            set(&seen, "other", "bypassPermissions"),
+            Verdict::Refuse(_)
+        ));
+        // The list as it is now counts.
+        hear(&mut seen.asks, &of("plugin:x"), Instant::now());
+        assert!(matches!(
+            set(&seen, "motion.reduced", "true"),
+            Verdict::Confirm(_)
+        ));
+        for name in ["set_plugin_options", "set_plugin_commands", "sets"] {
+            assert!(
+                matches!(method("svc/catalog", name), Verdict::Refuse(_)),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            method("svc/config", "save_plugin_settings"),
+            Verdict::Refuse(_)
+        ));
+    }
+
+    #[test]
+    fn a_secret_is_stored_after_a_yes_that_does_not_show_it_and_never_read() {
+        let args = strings(&[(1, "chat"), (2, "token"), (3, "s3cret")]);
+        let to = format!("{NODE}/svc/secrets");
+        match call(kind::CALL, &to, 1, "set_plugin", &args) {
+            Verdict::Confirm(asked) => {
+                assert!(asked.text.contains("token"));
+                assert!(!format!("{asked:?}").contains("s3cret"));
+            }
+            other => panic!("{other:?}"),
+        }
+        for name in ["names", "names_in", "redact", "set", "remove", "get"] {
+            assert!(
+                matches!(method("svc/secrets", name), Verdict::Refuse(_)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn a_direct_swap_is_asked_about_and_never_a_subagent_s() {
         let swap = |to: &str| {
             let args = strings(&[(1, "codex")]);
@@ -529,6 +760,99 @@ mod tests {
         };
         assert!(matches!(swap("thread/7"), Verdict::Confirm(q) if q.title.contains("Codex")));
         assert!(matches!(swap("thread/7/agent/a1"), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn a_chat_is_renamed_pinned_and_forked_unfollowed_but_never_a_subagent() {
+        for name in ["rename", "pin", "fork"] {
+            assert_eq!(method("thread/7", name), Verdict::Pass, "{name}");
+            for to in [
+                "thread/7/agent/a1",
+                "thread/7/thread/9",
+                "svc/threads",
+                "thread",
+            ] {
+                let verdict = method(to, name);
+                assert!(matches!(verdict, Verdict::Refuse(_)), "{to} {name}");
+            }
+            let elsewhere = call(kind::CALL, "h7://ann/other/thread/7", 1, name, &[]);
+            assert!(matches!(elsewhere, Verdict::Refuse(_)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_fork_without_approvals_asks_before_its_first_words() {
+        let fork = format!("{NODE}/thread/8");
+        let mut seen = Seen::default();
+        // As the server makes one: in the mode of the thread it came from.
+        let made = [
+            (4, "/w"),
+            (7, "h7://ann/box/thread/7"),
+            (10, "bypassPermissions"),
+        ];
+        hear(
+            &mut seen.asks,
+            &entry(&fork, "thread.created", &made),
+            Instant::now(),
+        );
+        let send = call_seen(kind::CALL, &fork, 1, "send", &[], &seen);
+        assert!(matches!(send, Verdict::Confirm(_)));
+    }
+
+    #[test]
+    fn the_queue_is_changed_only_of_a_whole_thread_this_window_follows() {
+        let mut seen = Seen::default();
+        let thread = format!("{NODE}/thread/7");
+        let calls = [
+            "queue_edit",
+            "queue_move",
+            "queue_send_now",
+            "queue_withdraw",
+        ];
+        let at = |to: &str, name: &str, seen: &Seen| {
+            call_seen(kind::CALL, to, 1, name, &strings(&[(1, "q1")]), seen)
+        };
+        let refused = |verdict: Verdict| matches!(verdict, Verdict::Refuse(_));
+        for name in calls {
+            assert!(refused(at(&thread, name, &seen)), "{name} not followed");
+        }
+        // Even followed, no subagent has a queue.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.extend([thread.clone(), agent.clone()]);
+        for name in calls {
+            assert_eq!(at(&thread, name, &seen), Verdict::Pass, "{name}");
+            for to in [
+                agent.as_str(),
+                "h7://ann/box/thread/8",
+                "h7://ann/other/thread/7",
+                "h7://ann/box/svc/threads",
+            ] {
+                assert!(refused(at(to, name, &seen)), "{name} {to}");
+            }
+        }
+        assert!(refused(at(&thread, "queue_clear", &seen)));
+    }
+
+    #[test]
+    fn queued_words_to_a_thread_without_approvals_wait_for_a_yes() {
+        let mut seen = Seen::default();
+        let thread = format!("{NODE}/thread/7");
+        seen.threads.insert(thread.clone());
+        let created = [(4, "/w"), (10, "bypassPermissions")];
+        hear(
+            &mut seen.asks,
+            &entry(&thread, "thread.created", &created),
+            Instant::now(),
+        );
+        let at = |name: &str, seen: &Seen| call_seen(kind::CALL, &thread, 1, name, &[], seen);
+        for name in ["queue_edit", "queue_send_now"] {
+            assert!(matches!(at(name, &seen), Verdict::Confirm(_)), "{name}");
+        }
+        for name in ["queue_move", "queue_withdraw"] {
+            assert_eq!(at(name, &seen), Verdict::Pass, "{name}");
+        }
+        seen.said.allow_writes(&thread);
+        assert_eq!(at("queue_edit", &seen), Verdict::Pass);
     }
 
     #[test]
@@ -553,33 +877,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_built_in_commands_the_app_runs_pass() {
-        for line in [
-            "/help",
-            "/version",
-            "/log 20 warn",
-            "/plugin",
-            "/plugin list",
-            "/PLUGINS log notes",
-        ] {
-            assert_eq!(run(line), Verdict::Pass, "{line}");
-        }
-        for line in [
-            "/plugin install x",
-            "/plugin  Install x 1.0",
-            "/plugins update",
-            "/plugin remove x",
-            "/plugin reload x",
-            "/help me",
-        ] {
-            assert!(matches!(run(line), Verdict::Refuse(_)), "{line}");
-        }
-        // Not a built-in: answered as the server would, so the page sends
-        // it to the thread.
-        assert!(matches!(
-            run("/review the diff"),
-            Verdict::Fail("h7/command_unknown", _)
-        ));
+    fn a_plugin_s_command_runs_once_the_tree_lists_it() {
+        assert_eq!(run("/version"), Verdict::Pass);
+        assert!(matches!(run("/plugin install x"), Verdict::Refuse(_)));
+        assert!(matches!(run("/usage"), Verdict::Fail(..)));
+        let mut seen = Seen::default();
+        let list = commands::tests::listed(&[("usage", "plugin:usage")]);
+        let heard = tree_value(&format!("{NODE}/catalog/main"), "Catalog", 1, &list);
+        hear(&mut seen.asks, &heard, Instant::now());
+        let to = format!("{NODE}/svc/commands");
+        let usage = call_seen(kind::CALL, &to, 1, "run", &strings(&[(1, "/usage")]), &seen);
+        assert_eq!(usage, Verdict::Pass);
     }
 
     /// What the gate has heard two seconds ago: ask r1 of thread/7, its
@@ -590,9 +898,17 @@ mod tests {
         let thread = format!("{NODE}/thread/7");
         let opened = log(&thread, &[("thread.approval_needed", "r1")], false);
         hear(&mut seen.asks, &opened, then);
-        for prompt in ["thread/7/prompt/p1", "svc/plugins/prompt/install-17-1"] {
-            let prompt = tree(1, &format!("{NODE}/{prompt}"), "Prompt");
-            hear(&mut seen.asks, &prompt, then);
+        let always = ["always:session", "always:folder", "always:global"];
+        for (prompt, offered) in [
+            (
+                "thread/7/prompt/p1",
+                &[&["allow", "deny"], &always[..]].concat()[..],
+            ),
+            ("svc/plugins/prompt/install-17-1", &["install", "cancel"]),
+            ("svc/plugins/prompt/consent-17-2", &["allow", "deny"]),
+        ] {
+            let prompt = format!("{NODE}/{prompt}");
+            hear(&mut seen.asks, &choices(&prompt, offered), then);
         }
         seen
     }
@@ -627,6 +943,10 @@ mod tests {
         assert!(refused(answer(&install, "yes")));
         assert_eq!(answer(&install, "cancel"), Verdict::Pass);
         assert!(refused(answer(&ask, "install")));
+        // Leave a plugin gets for good.
+        let consent = format!("{NODE}/svc/plugins/prompt/consent-17-2");
+        assert!(asked(answer(&consent, "allow")));
+        assert_eq!(answer(&consent, "deny"), Verdict::Pass);
         let approve = |decision: &str| {
             let to = format!("{NODE}/thread/7");
             call_seen(
@@ -640,6 +960,110 @@ mod tests {
         };
         assert_eq!(approve("allow"), Verdict::Pass);
         assert!(refused(approve("always:folder")));
+    }
+
+    #[test]
+    fn typed_words_answer_only_a_prompt_without_choices_and_never_pass_for_what_lasts() {
+        let gateway = format!("{NODE}/gateway/main");
+        let then = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let mut seen = heard();
+        let answer = |prompt: &str, said: &str, seen: &Seen| {
+            let args = strings(&[(1, prompt), (2, said)]);
+            let to = &gateway;
+            call_seen(kind::CALL, to, 3, "gateway.answer_prompt", &args, seen)
+        };
+        let asked = |verdict: Verdict| matches!(verdict, Verdict::Confirm(_));
+        let refused = |verdict: Verdict| matches!(verdict, Verdict::Refuse(_));
+        // Words for a prompt that has choices, near one of them or not.
+        for (prompt, words) in [
+            ("thread/7/prompt/p1", ["Allow", "allow ", "yes", ""]),
+            (
+                "svc/plugins/prompt/install-17-1",
+                ["Install", "install ", "yes", ""],
+            ),
+            (
+                "svc/plugins/prompt/consent-17-2",
+                ["Allow", " allow", "yes", ""],
+            ),
+        ] {
+            for said in words {
+                let verdict = answer(&format!("{NODE}/{prompt}"), said, &seen);
+                assert!(refused(verdict), "{prompt} {said:?}");
+            }
+        }
+        // One whose choices were not heard takes nothing.
+        let free = format!("{NODE}/svc/notes/prompt/p1");
+        hear(&mut seen.asks, &tree(1, &free, "Prompt"), then);
+        assert!(refused(answer(&free, "a name", &seen)));
+        // One that has none takes words, but what lasts goes the same way.
+        hear(&mut seen.asks, &choices(&free, &[]), then);
+        assert_eq!(answer(&free, "a name\nand more", &seen), Verdict::Pass);
+        assert_eq!(answer(&free, "allow", &seen), Verdict::Pass);
+        for said in ["always:folder", "always:global"] {
+            assert!(asked(answer(&free, said, &seen)), "{said}");
+        }
+        for said in [
+            " always:global",
+            "ALWAYS:folder",
+            "always:x",
+            "install",
+            "INSTALL",
+        ] {
+            assert!(refused(answer(&free, said, &seen)), "{said}");
+        }
+        hear(
+            &mut seen.asks,
+            &tree_text(&free, "Prompt", 1, "Trust /w? Its settings run hooks"),
+            then,
+        );
+        assert!(asked(answer(&free, "Trust this folder", &seen)));
+        // Nor a plugin's questions, should they ever come without choices.
+        for (id, said) in [("install-1", "install"), ("consent-1", " Allow ")] {
+            let prompt = format!("{NODE}/svc/plugins/prompt/{id}");
+            hear(&mut seen.asks, &choices(&prompt, &[]), then);
+            assert!(asked(answer(&prompt, said, &seen)), "{id}");
+        }
+        assert!(refused(answer(
+            &format!("{NODE}/svc/plugins/prompt/install-1"),
+            "yes",
+            &seen
+        )));
+    }
+
+    #[test]
+    fn a_notice_is_cleared_and_nothing_else_is_asked_of_the_notices() {
+        assert_eq!(method("svc/notices", "clear"), Verdict::Pass);
+        for (to, name) in [
+            ("svc/notices", "raise"),
+            ("svc/notices", "list"),
+            ("svc/notices/notice/n1", "clear"),
+            ("thread/7", "clear"),
+            ("svc/activity", "clear"),
+        ] {
+            assert!(
+                matches!(method(to, name), Verdict::Refuse(_)),
+                "{to} {name}"
+            );
+        }
+        let elsewhere = call(kind::CALL, "h7://ann/other/svc/notices", 1, "clear", &[]);
+        assert!(matches!(elsewhere, Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn context_is_taken_only_off_a_whole_thread_this_window_follows() {
+        let mut seen = Seen::default();
+        let thread = format!("{NODE}/thread/7");
+        let agent = format!("{thread}/agent/a1");
+        let remove = |to: &str, seen: &Seen| {
+            let args = strings(&[(1, "3")]);
+            call_seen(kind::CALL, to, 1, "remove_context", &args, seen)
+        };
+        assert!(matches!(remove(&thread, &seen), Verdict::Refuse(_)));
+        seen.threads.extend([thread.clone(), agent.clone()]);
+        assert_eq!(remove(&thread, &seen), Verdict::Pass);
+        for to in [&agent, "h7://ann/box/thread/8", "h7://ann/other/thread/7"] {
+            assert!(matches!(remove(to, &seen), Verdict::Refuse(_)), "{to}");
+        }
     }
 
     #[test]
@@ -701,6 +1125,11 @@ mod tests {
         seen.threads.insert(thread.clone());
         let close = call_seen(kind::CALL, &thread, 1, "close", &[], &seen);
         assert_eq!(close, Verdict::Pass);
+        // A subagent's log is followed to be read: nothing closes it from here.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.insert(agent.clone());
+        let close = call_seen(kind::CALL, &agent, 1, "close", &[], &seen);
+        assert!(matches!(close, Verdict::Refuse(_)));
         let other = call_seen(
             kind::CALL,
             &format!("{NODE}/thread/8"),
@@ -710,6 +1139,11 @@ mod tests {
             &seen,
         );
         assert!(matches!(other, Verdict::Refuse(_)));
+        // Not a subagent, followed or not.
+        let agent = format!("{thread}/agent/a1");
+        seen.threads.insert(agent.clone());
+        let sub = call_seen(kind::CALL, &agent, 1, "close", &[], &seen);
+        assert!(matches!(sub, Verdict::Refuse(_)));
     }
 
     #[test]
@@ -719,7 +1153,7 @@ mod tests {
         let asks = [("thread.approval_needed", "r1"), ("thread.question", "q1")];
         hear(&mut seen.asks, &log(&thread, &asks, false), t0);
         let prompt = format!("{thread}/prompt/p1");
-        hear(&mut seen.asks, &tree(1, &prompt, "Prompt"), t0);
+        hear(&mut seen.asks, &choices(&prompt, &["allow", "deny"]), t0);
         let gateway = format!("{NODE}/gateway/main");
         let answers = [
             (&thread, 1, "approve", strings(&[(1, "r1"), (2, "allow")])),
@@ -781,6 +1215,13 @@ mod tests {
             Verdict::Refuse(why) if why.contains("less than a second")
         ));
         assert_eq!(at(&thread, &seen, later), Verdict::Pass);
+        // One in a workflow asks there too.
+        let within = format!("{thread}/workflow/w1/agent/a1");
+        let asks = [("thread.approval_needed", "r2")];
+        hear(&mut seen.asks, &log(&within, &asks, false), t0);
+        let args = strings(&[(1, "r2"), (2, "allow")]);
+        let answer = call_at(kind::CALL, &thread, 1, "approve", &args, &seen, later);
+        assert_eq!(answer, Verdict::Pass);
         // Another thread, one whose id only starts the same, and a subagent beside it.
         for other in ["thread/8", "thread/77", "thread/7/agent/a2"] {
             let verdict = at(&format!("{NODE}/{other}"), &seen, later);

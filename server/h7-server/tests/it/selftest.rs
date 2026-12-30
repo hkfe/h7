@@ -9,7 +9,7 @@ fn the_self_test_serves_its_own_home_and_says_ok() {
     assert_eq!(said, ok_line());
     assert_eq!(
         said,
-        format!("h7-server {}: self-test ok", env!("CARGO_PKG_VERSION"))
+        format!("h7-server {}: self-test ok", h7_server::BUILD_VERSION)
     );
     assert!(home_of(dir.path()).join("logs").is_dir());
     // It stopped and freed the home: a second run in the same folder passes.

@@ -24,13 +24,17 @@ DESKTOP_FILES = [
 ]
 
 
+BADGE = "docs/assets/readme/badge-release.svg"
+
+
 class ReleaseTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
         (self.dir / "clients" / "tui").mkdir(parents=True)
         (self.dir / "clients" / "desktop" / "src-tauri").mkdir(parents=True)
-        for name in ["Cargo.toml", "CHANGELOG.md", "clients/tui/package.json", "clients/tui/package-lock.json", *DESKTOP_FILES]:
+        (self.dir / BADGE).parent.mkdir(parents=True)
+        for name in ["Cargo.toml", "CHANGELOG.md", "clients/tui/package.json", "clients/tui/package-lock.json", BADGE, *DESKTOP_FILES]:
             shutil.copy(ROOT / name, self.dir / name)
         for attr, name in [
             ("ROOT", ""),
@@ -39,6 +43,7 @@ class ReleaseTest(unittest.TestCase):
             ("TUI_PACKAGE", "clients/tui/package.json"),
             ("TUI_LOCK", "clients/tui/package-lock.json"),
             ("DESKTOP", "clients/desktop"),
+            ("RELEASE_BADGE", BADGE),
         ]:
             old = getattr(release, attr)
             setattr(release, attr, self.dir / name if name else self.dir)
@@ -77,20 +82,15 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(manifest["package"]["version"], "9.8.7-rc.1")
         lock = tomllib.loads((desktop / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8"))
         moved = {p["name"] for p in lock["package"] if p["version"] == "9.8.7-rc.1"}
-        self.assertEqual(moved, {"h7-desktop", "h7-client", "h7-protocol"})
+        ours = {p["name"] for p in lock["package"] if "source" not in p}
+        self.assertIn("h7-desktop", ours)
+        self.assertEqual(moved, ours)
         # Nothing else changes: the layout and every dependency stay.
-        for name, count in zip(DESKTOP_FILES, (1, 2, 1, 3)):
+        for name, count in zip(DESKTOP_FILES, (1, 2, 1, len(ours))):
             changed = self.changed_lines(name)
             self.assertEqual(len(changed), count, name)
             for before, _ in changed:
                 self.assertRegex(before, r'^\s*"?version"?\s*[:=]', name)
-
-    def test_the_desktops_lock_lists_every_path_crate(self):
-        # A new path dependency of the desktop needs its version bumped too.
-        import tomllib
-
-        lock = tomllib.loads((ROOT / "clients/desktop/src-tauri/Cargo.lock").read_text(encoding="utf-8"))
-        self.assertEqual({p["name"] for p in lock["package"] if "source" not in p}, set(release.DESKTOP_CRATES))
 
     def test_a_registry_crate_of_the_same_name_is_not_ours(self):
         import contextlib
@@ -108,6 +108,32 @@ class ReleaseTest(unittest.TestCase):
         shutil.rmtree(self.dir / "clients" / "desktop")
         release.set_version("9.8.7")
         self.assertEqual(release.current_version(), "9.8.7")
+
+    def badge_version(self):
+        """The version the badge spells, read back from its glyph refs."""
+        import re
+
+        text = (self.dir / BADGE).read_text(encoding="utf-8")
+        group = re.search(r'<g class="ver"[^>]*>(.*?)</g>', text)[1]
+        return "".join(chr(int(code)) for code in re.findall(r'href="#c(\d+)"', group))
+
+    def test_a_stable_release_stamps_the_badge(self):
+        release.set_version("10.20.3")
+        self.assertEqual(self.badge_version(), "v10.20.3")
+        # The rest of the badge stays as it was.
+        self.assertEqual(len(self.changed_lines(BADGE)), 1)
+
+    def test_a_prerelease_leaves_the_badge(self):
+        before = self.badge_version()
+        release.set_version("9.8.7-rc.1")
+        self.assertEqual(self.badge_version(), before)
+
+    def test_a_version_wider_than_the_badge_fails(self):
+        import contextlib
+        import io
+
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            release.set_badge_version("100.200.300")
 
     def test_the_first_release_lists_no_pull_requests(self):
         prs = self.dir / "prs.json"

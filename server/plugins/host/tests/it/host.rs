@@ -192,3 +192,44 @@ async fn log_on_a_held_eager_plugin_lets_the_restarter_start_it_again() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn print_and_warn_reach_the_plugin_log_redacted() {
+    use h7_plugins_runtime::faults::Level;
+
+    let h = start_host(&["printer"], RestartPolicy::plugin()).await;
+    let lines = until("printed", || {
+        let lines = h.host.log("printer").unwrap();
+        (lines.iter().any(|l| l.text.starts_with("pushing"))).then_some(lines)
+    })
+    .await;
+    let said = |start: &str| lines.iter().find(|l| l.text.starts_with(start)).unwrap();
+    let hello = said("hello from printer");
+    assert_eq!(
+        (hello.level, hello.text.as_str()),
+        (Level::Info, "hello from printer 42"),
+        "the tab between arguments shows as a space"
+    );
+    let warned = said("pushing");
+    assert_eq!(warned.level, Level::Warn);
+    assert!(!warned.text.contains("ghp_"), "{lines:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_error_is_redacted_in_the_log_and_the_stop_cause() {
+    use h7_services_api::pb::plugins::StoppedEvent;
+    use prost::Message;
+
+    let h = start_host(&["leaky"], RestartPolicy::plugin()).await;
+    let stopped = until("stopped", || {
+        h.store.last(&addr("leaky"), "plugins.stopped")
+    })
+    .await;
+    let cause = StoppedEvent::decode(stopped.as_slice()).unwrap().cause;
+    assert!(cause.contains("push failed with token=<"), "{cause}");
+    assert!(!cause.contains("ghp_"), "{cause}");
+    let lines = h.host.log("leaky").unwrap();
+    let load = lines.iter().find(|l| l.text.starts_with("load error:"));
+    assert!(load.is_some(), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.text.contains("ghp_")), "{lines:?}");
+}

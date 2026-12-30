@@ -1,4 +1,4 @@
-//! The page's links to the H7 0.6 server. A page cannot open a pipe, so
+//! The page's links to h7-server. A page cannot open a pipe, so
 //! the core opens it and passes ProtoWire envelopes both ways, each one
 //! whole (the pipe's length-prefixed frames, sdk/ts/src/frame.ts). The page
 //! runs `@h7/client` over them; the core keeps the client key, signs only
@@ -17,7 +17,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use crate::dialogs::{self, Answer, Asker, Nobody, Question};
 use crate::wire::gate::{self, HANDSHAKE, Seen, Verdict};
 use crate::wire::identity::Key;
-use crate::wire::lasting::Said;
+use crate::wire::lasting::{self, Said};
 use crate::wire::launch::Pipe;
 use crate::wire::pb::{self, Target, kind};
 
@@ -208,7 +208,7 @@ impl Wire {
             said.and_then(
                 |yes| match gate::check(&self.node, &env, &state.seen, Instant::now()) {
                     Verdict::Pass => Ok(()),
-                    Verdict::Confirm(asked) if asked.about == yes.about => Ok(()),
+                    Verdict::Confirm(asked) if lasting::holds(&yes.about, &asked.about) => Ok(()),
                     Verdict::Confirm(_) => Err("what the user said yes to has changed".into()),
                     Verdict::Refuse(why) | Verdict::Fail(_, why) => Err(why),
                 },
@@ -217,10 +217,8 @@ impl Wire {
             Ok(()) => {
                 // The first words to a thread without approvals: the next
                 // ones are not asked about.
-                if matches!(
-                    pb::target(env.payload),
-                    Ok(Target::Method("send" | "steer"))
-                ) {
+                if matches!(pb::target(env.payload), Ok(Target::Method(m)) if gate::WORDS.contains(&m))
+                {
                     state.seen.said.allow_writes(env.to);
                 }
                 state.passed.insert(env.id.to_vec());
@@ -385,7 +383,7 @@ pub struct Opened {
 pub struct Relay {
     links: Mutex<HashMap<u32, Arc<Wire>>>,
     next: AtomicU32,
-    /// The system's dialogs, shared with the 0.5 links: one at a time.
+    /// The system's dialogs, shared with the folder picker: one at a time.
     asker: Asker,
     /// What the user said yes to, on every link.
     said: Arc<Said>,
@@ -854,6 +852,45 @@ mod tests {
         };
         assert_eq!(refused, vec![6; 16]);
         assert_eq!(sent(&mut rx), 0);
+    }
+
+    /// Two links whose dialogs are the same user's, each with a thread
+    /// without approvals.
+    #[tokio::test]
+    async fn one_box_shows_whatever_the_link_and_its_yes_is_for_one_call() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (dialogs, mut shown) = crate::dialogs::fake::fake();
+        let asker = Asker::new(Arc::new(dialogs));
+        let (first, mut rx, _) = wire_asking(one.path(), asker.clone());
+        let (second, mut other, heard) = wire_asking(two.path(), asker);
+        let thread = format!("{NODE}/thread/7");
+        let created = [(4, "/w"), (10, "bypassPermissions")];
+        let send = |id| env(kind::CALL, id, &thread, &[], &call_of("send", &[(1, "hi")]));
+        for wire in [&first, &second] {
+            handshake(wire);
+            let up = crate::wire::asks::tests::entry(&thread, "thread.created", &created);
+            assert!(wire.on_server(&up));
+        }
+        assert_eq!((sent(&mut rx), sent(&mut other)), (2, 2));
+        first.on_page(send(4)).unwrap();
+        let Some(Shown::Confirm(_, tell)) = shown.recv().await else {
+            panic!("no dialog")
+        };
+        // The other link's call is answered at once, with no box.
+        second.on_page(send(5)).unwrap();
+        let last = heard.frames.lock().unwrap().last().cloned().unwrap();
+        let last = pb::envelope(&last).unwrap();
+        assert_eq!((last.kind, last.cause), (kind::REPLY, &[5; 16][..]));
+        assert!(shown.try_recv().is_err());
+
+        // The link ends while its box is up: the yes sends nothing.
+        assert!(first.end());
+        tell.send(Answer::Yes(GUARD)).unwrap();
+        while second.asker.turn().is_err() {
+            tokio::task::yield_now().await;
+        }
+        assert!(matches!(rx.recv().await, Some(Out::End)));
+        assert_eq!((sent(&mut rx), sent(&mut other)), (0, 0));
     }
 
     #[test]

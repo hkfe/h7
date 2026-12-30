@@ -15,7 +15,10 @@
 //! Nothing is built while nobody taps: the wire's hooks return at once
 //! when no stream reads. An envelope prints as `wire dump` prints it, so
 //! grant tokens, the payloads that carry a grant and the args of a vault
-//! call never leave the server; a body is cut to [`MAX_BODY`]. The stream
+//! call never leave the server; a body is cut to [`MAX_BODY`]. A gateway
+//! stream item is typed from what it carries, so a stream opened before the
+//! tap still reads; a state-tree batch also gets a `tree` key, its changes
+//! by address with each property by name (see [`tree_view`]). The stream
 //! chunks the debug service sends are never recorded (else each record
 //! sent to a tap would be a record for it or another tap, without end); a
 //! stream leaves out its own link unless asked (`include_self`), and ends
@@ -30,6 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use h7_backend_runtime::io_tap::{self, IoLine, IoStream};
+use h7_gateway::kinds::node_types;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Address, Body, Envelope, Kernel, Kind};
 use h7_plugins_runtime::entry_tap::{self, EntryRun};
@@ -38,6 +42,7 @@ use h7_services_api::errors::DebugError;
 use h7_services_api::pb::debug as d;
 use h7_services_api::{pb, rt};
 use h7_services_host::{CallCtx, HostConfig, Hosted, now_ms, register};
+use h7_statetree::schema::NodeTypes;
 use h7_warden::Classify;
 use h7_wire::link::TapDir;
 use h7_wire::{LinkUpFn, Peer, PeerKind, PeerTap, WireNode};
@@ -49,7 +54,7 @@ use super::{System, SystemCtx};
 use crate::boot::Booted;
 use crate::error::ServerError;
 use crate::node::Core;
-use crate::wiredump::{DumpOptions, Dumper, service_of};
+use crate::wiredump::{DumpOptions, Dumper, server_event, service_of};
 
 /// Records waiting for the slowest reader; past this it gets a `lost` record.
 pub const CAPACITY: usize = 4096;
@@ -485,10 +490,15 @@ pub fn log_level(line: &str) -> &str {
 }
 
 /// What an envelope is: `call commands.run`, `stream_open threads.transcript`,
-/// `event threads.created`, `reply`.
+/// `event threads.created`, `reply`; a gateway stream item by what it
+/// carries, `stream_chunk gateway.tree`.
 pub fn name_of(env: &Envelope) -> String {
     let kind = env.kind.as_str();
     match env.kind {
+        Kind::StreamChunk => match server_event(env).as_ref().and_then(event_name) {
+            Some(what) => format!("{kind} gateway.{what}"),
+            None => kind.to_string(),
+        },
         Kind::Call | Kind::StreamOpen => {
             let target = pb::common::Call::decode(env.payload.as_ref())
                 .ok()
@@ -522,6 +532,115 @@ pub fn name_of(env: &Envelope) -> String {
     }
 }
 
+/// Which field of a `ServerEvent` is set; `None` unless exactly one is.
+fn event_name(e: &pb::gateway::ServerEvent) -> Option<&'static str> {
+    let set = [
+        ("attach", e.attach.is_some()),
+        ("tree", e.tree.is_some()),
+        ("summary", e.summary.is_some()),
+        ("log", e.log.is_some()),
+        ("failure", e.failure.is_some()),
+    ];
+    let mut names = set.iter().filter(|(_, on)| *on).map(|(name, _)| *name);
+    match (names.next(), names.next()) {
+        (Some(name), None) => Some(name),
+        _ => None,
+    }
+}
+
+/// A state-tree batch for a person: its flags, then its changes in order,
+/// each with the node's address and type. A run of sets on one node is one
+/// change whose `set` names each property and its value (`null`: cleared);
+/// a node that went is `"removed": true`. A property the schema does not
+/// name prints as `#<number>`.
+pub fn tree_view(batch: &pb::gateway::TreeBatch, types: Option<&NodeTypes>) -> serde_json::Value {
+    use serde_json::{Map, Value, json};
+    let mut changes: Vec<Value> = Vec::new();
+    for delta in &batch.deltas {
+        if let Some(set) = &delta.set {
+            let prop = prop_name(types, &set.node_type, set.prop);
+            let value = set.value.as_ref().map_or(Value::Null, value_json);
+            let same_node = changes
+                .last()
+                .is_some_and(|c| c["node"] == set.node.as_str() && c["set"].is_object());
+            if same_node
+                && let Some(Value::Object(props)) =
+                    changes.last_mut().and_then(|c| c.get_mut("set"))
+            {
+                props.insert(prop, value);
+            } else {
+                let mut props = Map::new();
+                props.insert(prop, value);
+                changes.push(json!({ "node": set.node, "type": set.node_type, "set": props }));
+            }
+        } else if let Some(gone) = &delta.removed {
+            changes.push(json!({ "node": gone.node, "type": gone.node_type, "removed": true }));
+        }
+    }
+    let mut view = Map::new();
+    view.insert("full".into(), batch.full.into());
+    view.insert("live".into(), batch.live.into());
+    if batch.reset_ephemeral {
+        view.insert("reset_ephemeral".into(), true.into());
+    }
+    if !batch.resets.is_empty() {
+        view.insert("resets".into(), batch.resets.clone().into());
+    }
+    view.insert("changes".into(), changes.into());
+    if !batch.marks.is_empty() {
+        let marks: Map<String, Value> = batch
+            .marks
+            .iter()
+            .map(|m| (m.thread.clone(), m.seq.into()))
+            .collect();
+        view.insert("marks".into(), marks.into());
+    }
+    Value::Object(view)
+}
+
+/// A property's name in its node type's schema; `#<n>` when it has none.
+fn prop_name(types: Option<&NodeTypes>, node_type: &str, n: u32) -> String {
+    types
+        .and_then(|t| t.for_name(node_type))
+        .and_then(|t| t.props.iter().find(|p| p.n == n))
+        .map_or_else(|| format!("#{n}"), |p| p.name.to_string())
+}
+
+/// A `tree.Value` as plain JSON: bytes as hex, a map's keys sorted.
+fn value_json(v: &pb::tree::Value) -> serde_json::Value {
+    use serde_json::Value;
+    if let Some(b) = v.flag {
+        b.into()
+    } else if let Some(n) = v.int {
+        n.into()
+    } else if let Some(n) = v.uint {
+        n.into()
+    } else if let Some(f) = v.real {
+        serde_json::Number::from_f64(f).map_or_else(|| f.to_string().into(), Value::Number)
+    } else if let Some(s) = &v.text {
+        s.clone().into()
+    } else if let Some(b) = &v.raw {
+        hex::encode(b).into()
+    } else if let Some(a) = &v.addr {
+        a.clone().into()
+    } else if let Some(t) = v.time {
+        t.into()
+    } else if let Some(l) = &v.items {
+        l.items.iter().map(value_json).collect::<Vec<_>>().into()
+    } else if let Some(m) = &v.dict {
+        let mut entries: Vec<_> = m.entries.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        Value::Object(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.clone(), value_json(v)))
+                .collect(),
+        )
+    } else {
+        Value::Null
+    }
+}
+
 /// Cuts `s` to at most `max` bytes, on a character boundary.
 fn cut_str(s: &str, max: usize) -> &str {
     let mut end = max.min(s.len());
@@ -546,20 +665,38 @@ fn cut_strings(v: &mut serde_json::Value) {
 /// the typed `payload` says the same, and at most [`MAX_BODY`] bytes (long
 /// strings cut first, then only the envelope's kind and ids kept).
 pub fn shape_body(line: &str) -> String {
+    shape_record(line, None)
+}
+
+/// [`shape_body`] with a state-tree batch's [`tree_view`] as `tree`. A body
+/// too big drops the typed payload first (the view says the same), then
+/// cuts long strings, then keeps the first changes and counts the rest
+/// (`"more"`).
+pub fn shape_record(line: &str, tree: Option<serde_json::Value>) -> String {
     let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(line) else {
         return cut_str(line, MAX_BODY).to_string();
     };
     if map.get("payload").is_some_and(|p| !p.is_null()) {
         map.remove("payload_hex");
     }
+    let has_tree = tree.is_some();
+    if let Some(tree) = tree {
+        map.insert("tree".into(), tree);
+    }
     let mut v = serde_json::Value::Object(map);
     let text = v.to_string();
     if text.len() <= MAX_BODY {
         return text;
     }
+    if has_tree && let Some(payload) = v.get_mut("payload").and_then(|p| p.as_object_mut()) {
+        payload.insert("body".into(), serde_json::Value::Null);
+    }
     cut_strings(&mut v);
     let text = v.to_string();
     if text.len() <= MAX_BODY {
+        return text;
+    }
+    if let Some(text) = cut_changes(&mut v) {
         return text;
     }
     let mut kept = serde_json::Map::new();
@@ -572,6 +709,26 @@ pub fn shape_body(line: &str) -> String {
     }
     kept.insert("cut".into(), format!("{} bytes", text.len()).into());
     serde_json::Value::Object(kept).to_string()
+}
+
+/// Keeps the first of a tree view's changes, as many as fit in
+/// [`MAX_BODY`], and counts the rest in `more`. `None` when none fit.
+fn cut_changes(v: &mut serde_json::Value) -> Option<String> {
+    let tree = v.get_mut("tree")?.as_object_mut()?;
+    let all = tree.get_mut("changes")?.as_array_mut()?.split_off(0);
+    let total = all.len();
+    let mut keep = total;
+    while keep > 0 {
+        keep /= 2;
+        let tree = v.get_mut("tree")?.as_object_mut()?;
+        tree.insert("changes".into(), all[..keep].to_vec().into());
+        tree.insert("more".into(), (total - keep).into());
+        let text = v.to_string();
+        if text.len() <= MAX_BODY {
+            return Some(text);
+        }
+    }
+    None
 }
 
 fn record(at: u64, kind: &str, client: String, name: String, body: String) -> d::Record {
@@ -593,6 +750,8 @@ struct Reader {
     /// Its own link's records too.
     include_self: bool,
     dumper: Dumper,
+    /// The tree's node types, to name a batch's properties.
+    types: Option<NodeTypes>,
     log: Option<LogTail>,
     tick: Option<tokio::time::Interval>,
     queued: VecDeque<d::Record>,
@@ -611,6 +770,7 @@ impl Reader {
             me,
             include_self,
             dumper: Dumper::new(DumpOptions::default()),
+            types: node_types().ok(),
             log,
             tick,
             queued: VecDeque::new(),
@@ -687,7 +847,11 @@ impl Reader {
                     TapDir::In => "in",
                     TapDir::Out => "out",
                 };
-                let body = shape_body(&self.dumper.line(env));
+                let line = self.dumper.line(env);
+                let tree = server_event(env)
+                    .and_then(|e| e.tree)
+                    .map(|batch| tree_view(&batch, self.types.as_ref()));
+                let body = shape_record(&line, tree);
                 let mut r = record(t.at, kind, peer.to_string(), name_of(env), body);
                 r.link = (*link > 0).then_some(*link);
                 r.thread = thread_of_env(env);
@@ -1257,6 +1421,198 @@ mod tests {
     fn a_program_is_named_by_its_file() {
         assert_eq!(program_name("/usr/bin/claude"), "claude");
         assert_eq!(program_name("C:\\bin\\codex.exe"), "codex");
+    }
+
+    fn gateway_item(event: pb::gateway::ServerEvent) -> Envelope {
+        let reply = pb::common::Reply {
+            result: Some(pb::common::reply::Result::Ok(event.encode_to_vec())),
+            taint: 0,
+        };
+        let open = call("h7://o/n/gateway/main", "tree");
+        Envelope::new(
+            Kind::StreamChunk,
+            a("h7://o/n/gateway/main"),
+            a("h7://o/n/client/tui-1"),
+            Bytes::from(reply.encode_to_vec()),
+        )
+        .caused_by(open.id)
+    }
+
+    fn text(s: &str) -> pb::tree::Value {
+        pb::tree::Value {
+            text: Some(s.into()),
+            ..Default::default()
+        }
+    }
+
+    fn set(node: &str, ty: &str, prop: u32, value: Option<pb::tree::Value>) -> pb::gateway::Delta {
+        pb::gateway::Delta {
+            set: Some(pb::gateway::PropDelta {
+                node: node.into(),
+                node_type: ty.into(),
+                prop,
+                value,
+                ..Default::default()
+            }),
+            removed: None,
+        }
+    }
+
+    fn tree_item(deltas: Vec<pb::gateway::Delta>) -> Envelope {
+        gateway_item(pb::gateway::ServerEvent {
+            tree: Some(pb::gateway::TreeBatch {
+                live: true,
+                deltas,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
+    /// The tap usually starts after the window opened its tree stream, so
+    /// the chunk is read from what it carries, not from its open.
+    #[tokio::test]
+    async fn a_tree_batch_reads_by_address_and_property_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub_in(&dir);
+        let me = a("h7://o/n/client/tui-1-debug");
+        let mut reader = Reader::new(
+            hub.subscribe(&me, Wants::default()),
+            me.clone(),
+            false,
+            None,
+        );
+        let env = tree_item(vec![
+            set("h7://o/n/thread/3", "Thread", 2, Some(text("running"))),
+            set(
+                "h7://o/n/thread/3",
+                "Thread",
+                1,
+                Some(text("fix the build")),
+            ),
+            set("h7://o/n/thread/3", "Thread", 10, None),
+            pb::gateway::Delta {
+                set: None,
+                removed: Some(pb::gateway::Removed {
+                    node: "h7://o/n/thread/4".into(),
+                    node_type: "Thread".into(),
+                }),
+            },
+        ]);
+        hub.publish(|| Event::Envelope {
+            dir: TapDir::Out,
+            peer: a("h7://o/n/client/tui-1"),
+            link: 1,
+            env: Box::new(env),
+        });
+        let r = reader.next().await.unwrap();
+        assert_eq!(r.name, "stream_chunk gateway.tree");
+        let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        assert!(!body["payload"]["body"].is_null(), "{body}");
+        let tree = &body["tree"];
+        assert_eq!(tree["live"], true);
+        let changes = tree["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 2, "{tree}");
+        assert_eq!(changes[0]["node"], "h7://o/n/thread/3");
+        assert_eq!(changes[0]["type"], "Thread");
+        assert_eq!(changes[0]["set"]["status"], "running");
+        assert_eq!(changes[0]["set"]["title"], "fix the build");
+        assert!(changes[0]["set"]["model"].is_null());
+        assert!(
+            changes[0]["set"].get("model").is_some(),
+            "a cleared prop shows"
+        );
+        assert_eq!(changes[1]["node"], "h7://o/n/thread/4");
+        assert_eq!(changes[1]["removed"], true);
+    }
+
+    #[test]
+    fn a_property_the_schema_does_not_name_prints_its_number() {
+        let batch = pb::gateway::TreeBatch {
+            deltas: vec![set("h7://o/n/x/1", "NoSuchNode", 99, Some(text("v")))],
+            ..Default::default()
+        };
+        let view = tree_view(&batch, node_types().ok().as_ref());
+        assert_eq!(view["changes"][0]["set"]["#99"], "v", "{view}");
+    }
+
+    #[test]
+    fn a_value_prints_as_plain_json() {
+        let list = pb::tree::Value {
+            items: Some(pb::tree::ValueList {
+                items: vec![
+                    pb::tree::Value {
+                        uint: Some(7),
+                        ..Default::default()
+                    },
+                    pb::tree::Value {
+                        flag: Some(true),
+                        ..Default::default()
+                    },
+                    pb::tree::Value {
+                        raw: Some(vec![0xab]),
+                        ..Default::default()
+                    },
+                ],
+            }),
+            ..Default::default()
+        };
+        assert_eq!(value_json(&list), serde_json::json!([7, true, "ab"]));
+        assert!(value_json(&pb::tree::Value::default()).is_null());
+    }
+
+    #[test]
+    fn a_big_tree_batch_keeps_its_first_changes_and_counts_the_rest() {
+        let deltas: Vec<_> = (0..4000)
+            .map(|i| {
+                set(
+                    &format!("h7://o/n/thread/{i}"),
+                    "Thread",
+                    1,
+                    Some(text(&"t".repeat(40))),
+                )
+            })
+            .collect();
+        let env = tree_item(deltas);
+        let batch = server_event(&env).and_then(|e| e.tree).unwrap();
+        let tree = tree_view(&batch, node_types().ok().as_ref());
+        let mut dumper = Dumper::new(DumpOptions::default());
+        let body = shape_record(&dumper.line(&env), Some(tree));
+        assert!(body.len() <= MAX_BODY, "{}", body.len());
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let kept = v["tree"]["changes"].as_array().unwrap().len();
+        assert!(kept > 0, "{v}");
+        assert_eq!(kept as u64 + v["tree"]["more"].as_u64().unwrap(), 4000);
+        assert_eq!(v["tree"]["changes"][0]["node"], "h7://o/n/thread/0");
+    }
+
+    /// An attach stream opened before the tap: its first item still hides
+    /// the grant, and a later failure on it shows.
+    #[test]
+    fn an_attach_item_never_shows_its_grant_but_a_failure_shows() {
+        let secret = b"bearer-secret".to_vec();
+        let info = gateway_item(pb::gateway::ServerEvent {
+            attach: Some(pb::gateway::AttachInfo {
+                grant: secret.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut dumper = Dumper::new(DumpOptions::default());
+        let body = shape_body(&dumper.line(&info));
+        assert!(!body.contains(&hex::encode(&secret)), "{body}");
+        assert!(body.contains("hidden: grant"), "{body}");
+        assert_eq!(name_of(&info), "stream_chunk gateway.attach");
+        let failure = gateway_item(pb::gateway::ServerEvent {
+            failure: Some(pb::gateway::Failure {
+                code: "h7/gateway_not_granted".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let body = shape_body(&dumper.line(&failure));
+        assert!(body.contains("h7/gateway_not_granted"), "{body}");
+        assert_eq!(name_of(&failure), "stream_chunk gateway.failure");
     }
 
     #[test]

@@ -6,7 +6,7 @@
         [--signatures FILE] [--previous DIR]
         [--stable-version V --stable-apis DIR [--stable-schema DIR]]
         [--next-version V --next-apis DIR [--next-schema DIR]]
-        [--released DIR] [--summary FILE]
+        [--released DIR] [--attestation ID --commit SHA] [--scan FILE] [--summary FILE]
     python devtools/plugins/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
     python devtools/plugins/sign_plugin.py verify --dir DIR --keys FILE
@@ -49,6 +49,10 @@ dependencies, published builds included, so a yank can raise it and an
 unyank or a new dependency version can lower it again (``h7_base`` keeps
 the range it was raised from).
 
+A plugin whose ``registry.toml`` entry sets ``h7`` (``"<0.6.0"``: built on
+H7 0.5's services) has every build's ``h7`` narrowed to that range,
+published builds too, so an H7 outside it refuses to install any of them.
+
 Each published build lists its grants (services with scopes, parameters
 and reasons, and ``[tools.<name>]``), read from the plugin.toml inside it:
 H7 will not install a build without them. A build that uses services gets
@@ -63,6 +67,17 @@ services its schema declares, plus the local tables every 0.6 plugin gets
 without a version check (``LOCAL_KEYS``): its ``apis/`` (the 0.5 vocabulary,
 still in the tree) is not read for it, as the 0.6 host checks ``[services]``
 against the schema only.
+
+With ``--attestation`` and ``--commit`` (design spec 17.8), each build
+published by this run records its provenance: ``attestation``, the id of
+the GitHub build attestation the ``attest`` job made for the packed builds,
+and ``commit``, the commit they were packed from. H7 ignores both keys; the
+trust card shows them. A build published before keeps what it had.
+
+With ``--scan`` (design spec 17.8), the results of
+``devtools/registry/scan.py run``, a version not published yet must have
+passed its scan. One that failed is held with ``scan = "failed: <reason>"``,
+and each build this run publishes records ``scan = "passed"``.
 
 Held builds are listed under ``held`` in the index (H7 ignores the key; the
 site shows it) and tried again on the next run. A version published before
@@ -129,6 +144,8 @@ INDEX_CONTEXT = b"h7-index\n"
 TIERS = ("official", "verified", "community")
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
+ATTESTATION = re.compile(r"^[1-9][0-9]{0,19}$")
 
 
 class SignError(Exception):
@@ -736,6 +753,36 @@ def floor_of(req: str) -> semver.Version | None:
 # ---------------------------------------------------------------- publish
 
 
+def provenance(attestation: str | None, commit: str | None) -> dict[str, str]:
+    """The provenance keys of each build this run publishes: none without
+    an attestation, else its id and the commit."""
+    if not attestation and not commit:
+        return {}
+    if not attestation or not commit:
+        raise SignError("--attestation and --commit go together")
+    if not ATTESTATION.match(attestation):
+        raise SignError(f"--attestation {attestation!r} is not an attestation id")
+    if not COMMIT.match(commit):
+        raise SignError(f"--commit {commit!r} is not a full commit hash")
+    return {"attestation": attestation, "commit": commit}
+
+
+def read_scans(path: Path | None) -> dict[str, str] | None:
+    """``devtools/registry/scan.py run``'s results file: name: ``passed``
+    or ``failed: <reason>``."""
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise SignError(f"{path} is not a scan results file: {e}") from None
+    if not isinstance(data, dict) or not all(
+        isinstance(v, str) and (v == "passed" or v.startswith("failed: ")) for v in data.values()
+    ):
+        raise SignError(f"{path} is not a scan results file")
+    return data
+
+
 def _registry(path: Path) -> dict[str, dict]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -817,12 +864,16 @@ def publish(
     out: Path,
     released: list[Offer] = (),
     stable_keys: dict[str, Key] | None = None,
+    built: dict[str, str] | None = None,
+    scans: dict[str, str] | None = None,
 ) -> dict:
     """Writes the signed index, its signature, its builds and
     ``pending.json`` to ``out``; returns what was published and held.
     ``sources`` is this commit's ``plugins/``: each packed build must hold
     exactly its folder's files. ``stable_keys`` is the latest stable H7's
-    keys.toml, None if it has none."""
+    keys.toml, None if it has none. ``built`` is :func:`provenance`'s
+    keys, added to each build this run publishes. ``scans`` is
+    :func:`read_scans`' result, None to publish without a scan."""
     ci = _signer(keys, key_id, seed)
     if not ci.index:
         raise SignError(f"key {key_id} may not sign the index")
@@ -915,6 +966,14 @@ def publish(
             ):
                 raise SignError(f"{what} is already published with other contents; bump its version")
             continue
+        if scans is not None:
+            result = scans.get(name)
+            if result is None:
+                raise SignError(f"{what}: the scan has no result for it")
+            if result != "passed":
+                held[name] = {"version": version, "waits_for": "a passing scan", "scan": result}
+                report["held"].append(f"{what}: its scan {result}")
+                continue
         services = services_of(manifest, what)
         fields = index_fields(manifest, what)
         gone = None
@@ -1013,6 +1072,8 @@ def publish(
             "dependencies": fields["dependencies"],
             "services": services,
             "grants": grants,
+            **(built or {}),
+            **({"scan": "passed"} if scans is not None else {}),
         }
         fresh.append((name, version, fields, data))
 
@@ -1037,6 +1098,7 @@ def publish(
         if not plugin["yanked"]:
             del plugin["yanked"]
     _raise_floors(index)
+    _narrow(index, plugins)
     _check_published(index, report)
     if held:
         index["held"] = held
@@ -1131,6 +1193,29 @@ def _raise_floors(index: dict) -> None:
     for build, base in bases:
         if build["h7"] != base:
             build["h7_base"] = base
+
+
+def _narrow(index: dict, plugins: dict) -> None:
+    """Narrows each build of a plugin whose registry.toml entry sets ``h7``
+    to that range. Runs after :func:`_raise_floors`, on kept builds too, and
+    keeps the range the build had in ``h7_base`` the same way, so the next
+    run starts from it and dropping ``h7`` widens the builds again."""
+    for name, plugin in index["plugins"].items():
+        entry = plugins.get(name)
+        h7 = entry.get("h7") if isinstance(entry, dict) else None
+        if h7 is None:
+            continue
+        try:
+            semver.Req.parse(h7)
+        except (semver.SemverError, TypeError, AttributeError):
+            raise SignError(f"registry.toml: [plugins.{name}] h7 {h7!r} is not an H7 version range") from None
+        for build in plugin["versions"].values():
+            base = build.get("h7_base", build["h7"])
+            text = build["h7"].strip()
+            build["h7"] = h7 if text in ("", "*") else f"{text}, {h7}"
+            semver.Req.parse(build["h7"])
+            if build["h7"] != base:
+                build["h7_base"] = base
 
 
 def _check_published(index: dict, report: dict) -> None:
@@ -1270,6 +1355,9 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     p.add_argument("--next-schema", type=Path)
     p.add_argument("--released", type=Path)
     p.add_argument("--stable-keys", type=Path)
+    p.add_argument("--attestation")
+    p.add_argument("--commit")
+    p.add_argument("--scan", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--summary", type=Path)
     _key_args(p)
@@ -1296,6 +1384,8 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
                 next=Offer.read(args.next_version, args.next_apis, args.next_schema), out=args.out,
                 released=Offer.released(args.released),
                 stable_keys=read_keys(args.stable_keys) if args.stable_keys else None,
+                built=provenance(args.attestation, args.commit),
+                scans=read_scans(args.scan),
             )
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]

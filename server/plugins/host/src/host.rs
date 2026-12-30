@@ -407,6 +407,7 @@ impl PluginHost {
             secrets_file: Some(cfg.home.join("secrets.toml")),
             settings: Arc::new(crate::settings::SettingsBook::new(Some(cfg.home.clone()))),
             first_use: Arc::clone(&first_use) as Arc<dyn crate::first_use::FirstUse>,
+            intents: Arc::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
         let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
@@ -464,6 +465,21 @@ impl PluginHost {
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
         Ok(host)
+    }
+
+    /// Sends the plugins' intents through `sink` from now on: the
+    /// gateway's `deliver` (contract spec 5.5). Until it is set, every
+    /// intent that is not part of a reply fails `h7/intent_caller_gone`.
+    pub fn set_intent_sink(&self, sink: Arc<dyn crate::ui::IntentSink>) {
+        self.0.shared.intents.set_sink(sink);
+    }
+
+    /// What windows say back reaches the plugins through this: a decline
+    /// (`Intents::declined`), a closed view (`Intents::closed`) and an
+    /// ended session (`Intents::ended`). The server hands it to the
+    /// gateway; it holds no host, so the host still goes when it stops.
+    pub fn intents(&self) -> Arc<crate::ui::Intents> {
+        Arc::clone(&self.0.shared.intents)
     }
 
     /// The catalog listings of every plugin the host can start, now and on
@@ -531,6 +547,8 @@ impl PluginHost {
         kernel.revive(&addr);
         drop(kernel);
         s.recompute_eager();
+        // Its `[load] on` may have changed, and a fired trigger is gone.
+        crate::service::retrigger(s);
         if s.is_eager(name) {
             self.ensure_plugin(name).await?;
         }
@@ -674,6 +692,7 @@ impl PluginHost {
             kernel.revive(&addr);
         }
         s.recompute_eager();
+        crate::service::retrigger(s);
         for name in names {
             if s.is_eager(name)
                 && let Err(e) = self.ensure_plugin(name).await
@@ -766,6 +785,8 @@ impl PluginHost {
         }
         s.shared.books.revived(name);
         s.recompute_eager();
+        // Its event triggers go with it.
+        crate::service::retrigger(s);
         Ok(())
     }
 }

@@ -1,6 +1,8 @@
 //! Derivers for thread, agent, workflow and limits nodes (Plan 8: Plan 9
 //! registers derivers for its log kinds). Pure functions of one entry: they
-//! read only the entry, never the clock or the tree.
+//! read the entry, never the clock, and the tree only where a later entry
+//! must not reset what earlier ones set (a mirrored subagent's
+//! `thread.created`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,7 +34,9 @@ use crate::msg::ThreadKind;
 /// `started_ms`.
 /// 10: a chip (`thread.context_attached`) is a Context node until
 /// `thread.context_removed`.
-pub const RULES: u32 = 10;
+/// 11: a `thread.created` after other entries (a mirrored subagent's, whose
+/// log starts with `agent_started`) keeps the node's status, tier and name.
+pub const RULES: u32 = 11;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
@@ -279,11 +283,26 @@ impl Deriver for ThreadDeriver {
         match kind {
             thread::CREATED => {
                 let e = pb::thread::CreatedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                // Only a log's first entry is a thread's creation. A mirrored
+                // subagent's `thread.created` follows the `agent_started` its
+                // parent's CLI wrote there, so it may only fill in what the
+                // node lacks: never idle a running agent or blank its name.
+                let first = entry.seq == 1;
+                let name = name_prop(me);
                 if let Some(title) = e.title {
-                    tx.set(me, name_prop(me), title);
+                    let known = tx
+                        .get(me, name)
+                        .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+                    if !known || (first && !title.is_empty()) {
+                        tx.set(me, name, title);
+                    }
                 }
-                tx.set(me, "status", "idle");
-                tx.set(me, "tier", "warm");
+                if first || tx.get(me, "status").is_none() {
+                    tx.set(me, "status", "idle");
+                }
+                if first || tx.get(me, "tier").is_none() {
+                    tx.set(me, "tier", "warm");
+                }
                 if is_thread {
                     if !e.cwd.is_empty() {
                         tx.set(me, "cwd", e.cwd);

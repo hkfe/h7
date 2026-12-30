@@ -30,6 +30,8 @@ fn command(to: &str, name: &str, args: &str) -> Letter {
         name: name.into(),
         args: args.into(),
         thread: None,
+        caller: None,
+        request: None,
     };
     client_call(to, "command", req.encode_to_vec())
 }
@@ -37,7 +39,7 @@ fn command(to: &str, name: &str, args: &str) -> Letter {
 /// What `plugin`'s `State()` export returns, read through `plugin.invoke`
 /// from a client. Views have no node since the parity design, so the
 /// fixtures export their state instead.
-async fn state(fx: &support::Fx, plugin: &str) -> Option<String> {
+pub(crate) async fn state(fx: &support::Fx, plugin: &str) -> Option<String> {
     let req = InvokeRequest {
         function: "State".into(),
         args: "[]".into(),
@@ -76,7 +78,7 @@ async fn state(fx: &support::Fx, plugin: &str) -> Option<String> {
 }
 
 /// Polls `plugin`'s state until `want` holds, for up to 10 s.
-async fn state_is(
+pub(crate) async fn state_is(
     fx: &support::Fx,
     plugin: &str,
     what: &str,

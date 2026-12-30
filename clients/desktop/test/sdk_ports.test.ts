@@ -18,9 +18,9 @@ import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
 import { FakeGateway } from "@h7/client/testing"
 
-import { ServerError } from "../src/connection/client"
+import { ServerError } from "../src/connection/errors"
 import { logDecoders, messageToModel } from "../src/connection/sdk/decode"
-import { appAddressOf, isTopThread, LIST_MAX, LIST_PARALLEL, portsOver, sameFolder, servicePorts, UNBOUND } from "../src/connection/sdk/ports"
+import { appAddressOf, isTopThread, LIST_MAX, LIST_PARALLEL, portsOver, sameFolder, servicePorts } from "../src/connection/sdk/ports"
 import type { LogRecord, Ports } from "../src/connection/sdk/types"
 import { NODE, T1 } from "./sdk_fakes"
 
@@ -105,7 +105,6 @@ describe("thread calls go to the thread's own address", () => {
     expect(await ports.send({ thread: T1, text: "hi", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], sendId: "s1" })).toEqual({
       send_id: "s1",
       state: "accepted",
-      duplicate: false,
     })
     expect(await ports.send({ thread: T1, text: "no id", attachments: [] })).toEqual({})
     expect(await ports.send({ thread: T1, text: "more", attachments: [], steer: true })).toEqual({})
@@ -187,6 +186,18 @@ describe("open refusals", () => {
     expect(calls).toBe(3)
   })
 
+  test("a thread the list has, made by another window, opens although the server does not find it yet; one that goes meanwhile does not", async () => {
+    const { gw, ports } = await world()
+    let calls = 0
+    gw.handle("threads", "get", () => (++calls < 3 ? bin(ths.GetReplySchema, {}) : bin(ths.GetReplySchema, { info: { address: T1 } })))
+    expect(await ports.open({ thread: T1, cwd: "/w", listed: () => true })).toEqual({ thread: T1 })
+    expect(calls).toBe(3)
+    calls = -10
+    const gone = ports.open({ thread: T1, cwd: "/w", listed: () => calls < -8 })
+    expect(await gone.catch((e: ServerError) => e.code)).toBe("not_found")
+    expect(calls).toBe(-8)
+  })
+
   test("a service error comes through with its H7 code", async () => {
     const { gw, ports } = await world()
     gw.handle("1", "send", () => {
@@ -194,6 +205,41 @@ describe("open refusals", () => {
     })
     const e = await ports.send({ thread: T1, text: "x", attachments: [] }).catch((x) => x)
     expect((e as { code: string }).code).toBe("h7/thread_closed")
+  })
+})
+
+describe("rename, pin, fork and the entries of a log", () => {
+  test("each goes to the thread's own address", async () => {
+    const seen: unknown[] = []
+    const ports = portsOver(
+      scripted({
+        "thread:rename": (req, to) => (seen.push([to, fromBinary(th.RenameRequestSchema, req).title]), bin(th.RenameReplySchema, {})),
+        "thread:pin": (req, to) => (seen.push([to, fromBinary(th.PinRequestSchema, req).pinned]), bin(th.PinReplySchema, {})),
+        "thread:fork": (req, to) => (seen.push([to, fromBinary(th.ForkRequestSchema, req).title]), bin(th.ForkReplySchema, { thread: "h7://you/laptop/thread/9" })),
+      }),
+    )
+    await ports.rename(T1, "A name")
+    await ports.pin(T1, true)
+    expect([await ports.fork(T1), await ports.fork(T1, "Try")]).toEqual(["h7://you/laptop/thread/9", "h7://you/laptop/thread/9"])
+    expect(seen).toEqual([[T1, "A name"], [T1, true], [T1, undefined], [T1, "Try"]])
+  })
+
+  test("a log is read page by page, up to the entry asked for", async () => {
+    const all = [1, 2, 3, 4, 5].map((n) => ({ seq: BigInt(n), hash: new Uint8Array([n]), kind: "thread.text", payload: new Uint8Array([n]) }))
+    const from: [bigint, number | undefined][] = []
+    const ports = portsOver(
+      scripted({
+        "threads.transcript": (req) => {
+          const { afterSeq, afterHash } = fromBinary(ths.TranscriptRequestSchema, req)
+          from.push([afterSeq, afterHash?.[0]])
+          return all.filter((entry) => entry.seq > afterSeq).slice(0, 2).map((entry) => bin(ths.TranscriptReplySchema, { entry }))
+        },
+      }),
+    )
+    expect((await ports.entries!(T1, 3n)).map((entry) => entry.seq)).toEqual([1n, 2n, 3n])
+    expect(from).toEqual([[0n, undefined], [2n, 2]])
+    // More than there are.
+    expect(await ports.entries!(T1, 9n)).toHaveLength(5)
   })
 })
 
@@ -209,8 +255,8 @@ describe("commands", () => {
       return bin(cmd.RunReplySchema, { text: "0.6.0" })
     })
 
-    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true })
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true })
+    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0" })
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0" })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
     const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
     expect((bad as { code: string }).code).toBe("h7/command_usage")
@@ -224,19 +270,48 @@ describe("commands", () => {
   })
 })
 
-describe("ports with no 0.6 service", () => {
-  test("stop, queue and viewEvent say unbound; seen and detach resolve; onDelta never fires", async () => {
+test("each change to the queue is its thread.queue_* call at the rev the window saw", async () => {
+  const seen: string[] = []
+  const ports = portsOver(
+    scripted({
+      "thread:queue_edit": (a) => {
+        const r = fromBinary(th.QueueEditRequestSchema, a)
+        seen.push(`edit ${r.id}@${r.rev} ${r.text}`)
+        return bin(th.QueueEditReplySchema, { rev: r.rev + 1n })
+      },
+      "thread:queue_withdraw": (a) => {
+        const r = fromBinary(th.QueueWithdrawRequestSchema, a)
+        seen.push(`withdraw ${r.id}@${r.rev}`)
+        return bin(th.QueueWithdrawReplySchema, {})
+      },
+      "thread:queue_move": (a) => {
+        const r = fromBinary(th.QueueMoveRequestSchema, a)
+        seen.push(`move ${r.id}@${r.rev} to ${r.to}`)
+        return bin(th.QueueMoveReplySchema, {})
+      },
+      "thread:queue_send_now": (a) => {
+        const r = fromBinary(th.QueueSendNowRequestSchema, a)
+        seen.push(`send_now ${r.id}@${r.rev}`)
+        return bin(th.QueueSendNowReplySchema, {})
+      },
+    }),
+  )
+  for (const op of [{ kind: "edit", text: "new" }, { kind: "withdraw" }, { kind: "move", to: 0 }, { kind: "send_now" }] as const) expect(await ports.queue(T1, "q2", 3, op)).toEqual({})
+  expect(seen).toEqual(["edit q2@3 new", "withdraw q2@3", "move q2@3 to 0", "send_now q2@3"])
+})
+
+test("a stop is commands.stop, with whether only an idle server stops", async () => {
+  const seen: unknown[] = []
+  const ports = portsOver(scripted({ "commands.stop": (req) => (seen.push(fromBinary(cmd.StopRequestSchema, req).ifIdle), bin(cmd.StopReplySchema, {})) }))
+  await ports.stop()
+  await ports.stop(true)
+  expect(seen).toEqual([false, true])
+})
+
+describe("ports with no service", () => {
+  test("seen and detach resolve; onDelta never fires", async () => {
     const calls: string[] = []
     const ports = portsOver(recording(calls))
-    for (const p of [ports.stop(), ports.queue(T1, "i1", 1, { kind: "withdraw" }), ports.viewEvent({ view: "v", node: [], event: "activate", rev: 1 })]) {
-      const e = await p.then(
-        () => undefined,
-        (x) => x,
-      )
-      expect(e).toBeInstanceOf(ServerError)
-      expect((e as ServerError).code).toBe("unavailable")
-      expect((e as ServerError).details).toEqual({ code: UNBOUND })
-    }
     await ports.seen(T1, "r1")
     await ports.detach(T1)
     let fired = 0

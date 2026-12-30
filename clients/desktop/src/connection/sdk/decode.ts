@@ -1,17 +1,17 @@
-// Log entries as the page's events (the TUI's rules, Plan 12 Task 12). A thread.<kind> entry
-// is decoded with its generated schema and walked into the v8 Event shape
+// Log entries as the page's events (the TUI's rules). A thread.<kind> entry is
+// decoded with its generated schema and walked into the shape of an Event
 // (proto field names, enums by name, *_json fields parsed). Only the kinds
 // the page shows pass; agents, status, title and chips come from tree nodes.
 
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { Event } from "../../protocol"
+import type { Event, Todo } from "../../model"
 import type { Decoders, LogRecord } from "./types"
 
 type Model = Record<string, unknown>
 
-/** 0.6 kind to v8 kind, only where they differ. */
+/** The log's kind to the Event's, only where they differ. */
 export const KIND_NAMES: Readonly<Record<string, string>> = {
   session_started: "started",
   user_message: "user",
@@ -20,7 +20,7 @@ export const KIND_NAMES: Readonly<Record<string, string>> = {
   closed: "ended",
 }
 
-/** The 0.6 thread kinds the page shows. */
+/** The thread kinds the page shows. */
 export const SHOWN: ReadonlySet<string> = new Set([
   "session_started",
   "text",
@@ -99,11 +99,11 @@ const schemas = th as unknown as Record<string, DescMessage | undefined>
 
 const pascal = (k: string) => k.replace(/(^|_)([a-z])/g, (_, __, c: string) => c.toUpperCase())
 
-/** Where a 0.6 event's fields do not map one to one onto the v8 Event. */
+/** Where an entry's fields do not map one to one onto the Event's. */
 const ADAPT: Record<string, (m: Model, e: LogRecord) => Model> = {
-  // v8 needs an id per thinking block; 0.6 logs none.
+  // An Event needs an id per thinking block; the log has none.
   thinking: (m, e) => ({ ...m, id: `th-${e.seq}` }),
-  // v8 notice.level is required; 0.6 leaves an unset level out.
+  // A notice's level is required; the log leaves an unset one out.
   notice: (m) => ({ ...m, level: m.level ?? "info" }),
   turn_ended: (m) => {
     const usage = m.usage as Model | undefined
@@ -119,6 +119,17 @@ const ADAPT: Record<string, (m: Model, e: LogRecord) => Model> = {
   },
 }
 
+/** The todos a TodoWrite call sets, as Claude Code writes them; none for any other call. */
+function todosOf(call: Model): Todo[] | undefined {
+  if (call.name !== "TodoWrite") return undefined
+  const list = (call.input as { todos?: unknown } | null | undefined)?.todos
+  if (!Array.isArray(list)) return undefined
+  return list.flatMap((one: { content?: unknown; status?: unknown; activeForm?: unknown } | null): Todo[] => {
+    if (typeof one?.content !== "string") return []
+    return [{ content: one.content, status: typeof one.status === "string" ? one.status : "pending", ...(typeof one.activeForm === "string" ? { active_form: one.activeForm } : {}) }]
+  })
+}
+
 export function logDecoders(): Decoders {
   return {
     decode: (entry) => {
@@ -130,7 +141,9 @@ export function logDecoders(): Decoders {
       try {
         const model = { ...messageToModel(fromBinary(desc, entry.payload), desc), kind: KIND_NAMES[k] ?? k }
         const adapt = ADAPT[k]
-        return [(adapt ? adapt(model, entry) : model) as Event]
+        const event = (adapt ? adapt(model, entry) : model) as Event
+        const todos = k === "tool_call" ? todosOf(model) : undefined
+        return todos ? [event, { kind: "todos", todos }] : [event]
       } catch {
         return []
       }

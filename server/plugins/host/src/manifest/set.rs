@@ -215,7 +215,7 @@ pub fn check_set(
 
 /// Compares versions as releases: `0.3.0-dev` counts as `0.3.0`, so a
 /// development build meets its own version's floor.
-fn cmp_release(a: &semver::Version, b: &semver::Version) -> std::cmp::Ordering {
+pub fn cmp_release(a: &semver::Version, b: &semver::Version) -> std::cmp::Ordering {
     (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch))
 }
 

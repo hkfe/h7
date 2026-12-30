@@ -53,8 +53,14 @@ export { generatedNodeTypes, type NodeType, NodeTypes } from "./replica/types.js
 export { fromPbValue, type Prop, toPbValue } from "./replica/value.js"
 // Client parity: catalog selectors over the replica and Option decoding (the server owns every list).
 export {
+  type ActionConflict,
+  type BoundAction,
   Catalog,
   type CommandFilter,
+  decodeAction,
+  type KeyPlace,
+  type Keymap,
+  keymap,
   type ModelEntry,
   modelIdOf,
   modelSegment,
@@ -64,7 +70,7 @@ export {
   type Where,
 } from "./client/catalog.js"
 export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
-export { type Choice, type Command, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
+export { type Action, ActionMode, type Choice, type Command, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
 // Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
 export {
   type ChangeResult,
@@ -91,7 +97,7 @@ export {
 export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget, PICK_OPTIONS, pickTargetFor } from "./client/pick.js"
 // Prompts as Options, and answering them (client parity design section 3).
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
-// Thread rename, pin and fork, and clearing a notice (the ui.*_thread and ui.clear_notice actions).
+// Thread rename, pin and fork, and clearing a notice (the actions.*_thread and actions.clear_notice actions).
 export { atAddress, clearNotice, type ForkOptions, forkThread, fullAddressOf, noticeIdOf, pinThread, renameThread } from "./client/threads.js"
 // Plugin UI (spec 9.6): mounts and their trees by slot or thread, accents, and a person's input sent back.
 export {
@@ -120,3 +126,37 @@ export {
   type UiTone,
   uiTree,
 } from "./client/ui.js"
+// Intents (contract spec 5.6): one-shot requests to this window, its IntentSurface, and notes.
+export {
+  type AskResult,
+  commandReplyOf,
+  type Declined,
+  type Done,
+  DONE,
+  IntentHandler,
+  type IntentHandlerOptions,
+  type IntentSurface,
+  NOTE_CAP,
+  NOTE_MAX_TTL_MS,
+  NOTE_TTL_MS,
+  SEEN_INTENTS,
+  type Toast,
+  ToastQueue,
+} from "./client/intents.js"
+export {
+  type Ask,
+  type AskChoice,
+  AskForm,
+  type Caller,
+  CallerKind,
+  type CommandReply,
+  DeclineReason,
+  type Intent,
+  IntentKind,
+  type Note,
+  Outcome,
+  type Reply,
+  Tone,
+  type View,
+  ViewKind,
+} from "./gen/pb/h7/svc/intents_pb.js"
