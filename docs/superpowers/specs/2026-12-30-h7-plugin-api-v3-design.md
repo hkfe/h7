@@ -109,6 +109,29 @@ These add to contract section 3 and never weaken it.
 
 The request that started this work asks for proper error codes and classification across the repo, for core and plugins alike. Section 7 does that. It extends contract 8.9 and task D4, and it is in the foundation layer so that every later task can use it.
 
+### 4.6 Questions decided (30 December 2026)
+
+The owner approved all four questions the review left open. Each is decided; none is open.
+
+| # | Decision | Where |
+|---|---|---|
+| Q1 | The collector keeps a hash of the install id for 24 hours, in an expiring key, to allow one batch per install per day; never in the aggregates | 17.6 |
+| Q2 | `hooks:check` needs consent at install, like the other hook scopes | 8.1 |
+| Q3 | After "keep", an agent edit still needs the person's approval with the code diff; only the dry run becomes optional | 17.5 |
+| Q4 | Name-keyed rules widen to the neutral kind form: `Bash(x)` reads as `run(x)` on every backend | 14.3 |
+
+### 4.7 Approved services (30 December 2026)
+
+| # | Service | Where |
+|---|---|---|
+| S1 | Hooks: the fixed hook points as one service | 23.2 |
+| S2 | Context: pull-based context providers | 23.3 |
+| S3 | Models: one-off model calls through the thread's backend | 23.4 |
+| S4 | Schedule: server-owned timers and recurring jobs | 23.5 |
+| S5 | Editor: open a file or a diff in the person's editor | 23.6 |
+
+Later, not planned: Code and Review (23.7). The rule for adding a service is in 23.1.
+
 ## 5. How v3 sits on the contract
 
 ### 5.1 Which v3 part needs which contract part
@@ -138,6 +161,11 @@ The contract runs (a) intents, then (b) typed state, then (c) schema scopes, the
 | Author dashboard (17.6) | v3 error classes and `health()` | |
 | Team packs (17.7) | v3 folder settings, pin, kind-keyed rules (14.3) | |
 | Registry quality, scan, compat, provenance (17.8) | none | starts now |
+| Hooks service (23.2) | as hook points | |
+| Context service (23.3) | (c) C1 to C4; v3 MCP endpoint and native tools for the agent side | scopes, declaration grants, derived triggers |
+| Models service (23.4) | (c) C1 to C3, (b) B4, B6 | scopes; provider facts and the selection owner |
+| Schedule service (23.5) | (c) C1 to C4, (a) A1, A4, (d) D5, D6 | scopes and triggers; caller kind `schedule`; loud-once faults |
+| Editor service (23.6) | (a) A1, A4, A8 | intents, the caller, the SDK intent surface |
 
 ### 5.2 Backend-neutral keys
 
@@ -183,6 +211,9 @@ Each extension is additive and follows the `fields.lock` rule (contract 5.2): ev
 | X14 | 5.4 (`inv:Fail(text)`) | `inv:Fail` also takes an `H7Error` from `h7:Error`, so a reply carries a plugin code | 7.4 |
 | X15 | 5.2 (`Reply.code`, "when tone is error") | `Reply.code` may be set at any tone: a `policy` code replies with tone `normal`, a `user` code with `warn` | 7.2 |
 | X16 | none (`.h7/config.toml`, documented in `docs/guide/config.md`) | folder trust: `[settings]` and the pack tables of the existing folder file apply only after the person accepts; `[git]` and unbind-only `[keys]` keep their current rules | 11.3, 17.7 |
+| X17 | 5.2 (`intents.toml`), 5.6 (allowed declines) | intents 1.2.0: `ViewKind` gains `editor = 9` and `diff = 10`; `View` gains `path?`, `line?`, `column?`, `diff?`; declines `not_local` and `no_editor` | 23.6 |
+| X18 | none (`usage.toml`) | `usage.plugin_called` gains `thread?` and `purpose?` | 23.4 |
+| X19 | 7.3 (grant calculator) | `[context.<source>]`, `[models]` and `[schedule.<name>]` declarations grant their scopes in `catalog::uses`, as `[hooks.<key>]` does; `backends.complete` becomes `level = "internal"` | 23 |
 
 ## 7. Error codes and classes (repo wide)
 
@@ -598,12 +629,9 @@ The planner, causes and pre-load command listing exist (`server/plugins/runtime/
 ```toml
 [provides]
 picker = "1.0"
-
-[uses]
-context = "^1.0"
 ```
 
-  H7 defines the interfaces it calls (`picker`, `context`) in `server/plugins/interfaces/<name>/<major>.d.luau`. An interface is either an export interface (`context`: `check` verifies the provider's export matches the interface type) or a mount interface (`picker`: `check` verifies the provider declares the mount, 9.3). When two plugins provide the same interface, the setting `interfaces/<name>` picks the winner (default: the first installed, then by name), and the other is listed in `conflicts`.
+  H7 defines the interfaces it calls (`picker`) in `server/plugins/interfaces/<name>/<major>.d.luau`. An interface is either an export interface (`check` verifies the provider's export matches the interface type) or a mount interface (`picker`: `check` verifies the provider declares the mount, 9.3). When two plugins provide the same interface, the setting `interfaces/<name>` picks the winner (default: the first installed, then by name), and the other is listed in `conflicts`.
 
 ## 14. Agent plugin types
 
@@ -628,9 +656,9 @@ The manifest `[tools.<name>]`, the tools service and the approval rules for H7 t
 
 ### 14.2 Context providers
 
-- An interface `context` 1.0: `Sources() -> list<Source>`, `Complete(source, query) -> list<AskChoice>`, `Resolve(source, id, thread) -> Chip`.
-- The catalog lists every provider's sources (`catalog.context_sources`), so the composer offers `@source:` completion in every client from data.
-- Picking a result resolves it into a chip through `thread.attach_context` (unchanged: 8 chips, 64 KB, kinds text, diff, log).
+Context providers are the `Context` service (23.3). It replaces the `context` export interface this section first described, because many providers must coexist and an interface has one winner (13.2).
+
+- The agent pulls from a source when it needs to; the person still picks one with `@source:`, which resolves to a chip through `thread.attach_context` (unchanged: 8 chips, 64 KB, kinds text, diff, log).
 - `prompt.before_send` may `add_context` the same chips, for providers that add context by rule ("when the message names a file, add its diff").
 - The `git` default plugin becomes the first provider (`@diff`, `@branch`).
 - A provider kind `skill` is reserved for the import bridge (18.1).
@@ -681,7 +709,7 @@ The contract already makes `/model`, `/mode`, `/effort` and `/backend` server bu
 |---|---|---|
 | Status line | client code; `plugins/status` incompatible (0.5 API) | `plugins/status` rebuilt on typed events (8.5) and the `status` slot; incompatible mark removed |
 | Approval logic beyond lists | none | `approvals` plugin `tool.check` handler (14.3) |
-| Git context | `git` pushes a chip | `git` as a `context` provider (14.2) |
+| Git context | `git` pushes a chip | `git` as a `Context` provider (23.3) |
 | Thinking rows | `plugins/thinking` incompatible | stays out: row renderers are not in this spec |
 
 Rules that hold this line:
@@ -711,7 +739,7 @@ Rules that hold this line:
 ### 16.3 `health()`
 
 - A plugin may export `health` from `src/health.luau`, returning a list of `{ Level = "ok" | "info" | "warn" | "error", Text = string, Next = string?, Code = string? }`. `Code` is one of the plugin's declared codes (7.4) or an `h7/` code it received, and gives the item its class. Most `error` items will be the world, not the plugin (offline, a missing login), so they carry a `config` or `environment` code.
-- The host runs it after load, on `/plugin`, on `h7 plugin health` and every 10 minutes while the plugin runs, with a 1 s deadline. A timeout is an `error` item of class `author`.
+- The host calls it through a new `plugin.health()` call in `plugin.toml`, the service every plugin actor answers (23.1), after load, on `/plugin`, on `h7 plugin health` and every 10 minutes while the plugin runs, with a 1 s deadline. A timeout is an `error` item of class `author`.
 - The `Plugin` node gains `health = list<HealthItem>` (with `code?` and `class?`) and `health_ms = time?`. `/plugin` shows it next to the refusal counts (contract 8.1).
 - Only some red health after an update triggers the automatic rollback (17.1): the health timeout, or an `error` item whose class is `author` or `h7`. An `error` item with another class, or with no code, never rolls back.
 
@@ -775,6 +803,9 @@ One card on every listing, install, update and agent install request. The host b
 | Outside the sandbox | ACP presets (and, later, MCP servers), with program and args |
 | Hooks | each hook point held, with the manifest `why` |
 | Model tools | each tool's `description` |
+| Context sources | each `[context.<source>]` with its `doc` (23.3) |
+| Model use | `[models]` with its `why` and `daily_tokens` (23.4) |
+| Jobs | each `[schedule.<name>]` with its `why` (23.5) |
 | Since your version | the `GrantDiff` (17.2) |
 | Author | verified when the index entry is signed by the official key or the author's repository matches a verified publisher |
 | Checks | scan result, quality tier, compat result (17.8) |
@@ -828,7 +859,7 @@ All five pass the approval gate like any tool. File writes into the dev folder u
 - **Which plugins.** Only plugins installed from the registry and listed in its signed index. Dev, fork and agent-written plugins, and anything installed from a path or a private source, are never reported. The client never builds a report for them, and the collector refuses a name the index does not list.
 - **What is sent**, per plugin and day: counts of error codes of class `author` and `h7`; stack frames as plugin-relative `file:line` and function names only; Warden refusal counts by tool; `health()` error rate; hook fault and timeout counts by point; H7 version, OS, plugin version. Never message text, prompts, file contents, paths outside the plugin, setting values or thread ids.
 - **Redaction** runs before anything is queued, with the same redactor as the plugin log (contract 8.2), and then drops every free-text field.
-- **Collector.** `site/api/plugin-reports.mjs`, a Vercel function next to `site/api/tokens.mjs`, on the same Upstash store. It accepts one batch per install per day and keeps daily aggregates per plugin and version for 90 days. To refuse a second batch from one install on one day it keeps a hash of the install id for 24 hours, in a key that expires, and never in the aggregates. This is the pattern `/api/tokens` already uses (`site/api/_lib/tokens.mjs` keeps a hash of each install id for its rate window and "never stores an install id"). It stores no install id, IP or user agent. Whether a 24 hour hash is acceptable is an open question for the owner.
+- **Collector.** `site/api/plugin-reports.mjs`, a Vercel function next to `site/api/tokens.mjs`, on the same Upstash store. It accepts one batch per install per day and keeps daily aggregates per plugin and version for 90 days. To refuse a second batch from one install on one day it keeps a hash of the install id for 24 hours, in a key that expires, and never in the aggregates. This is the pattern `/api/tokens` already uses (`site/api/_lib/tokens.mjs` keeps a hash of each install id for its rate window and "never stores an install id"). It stores no install id, IP or user agent. The owner approved the 24 hour hash (4.6, Q1).
 - **Dashboard.** A public page per plugin under `h7.adam.lol/plugins/<name>/health` with the aggregates. Because only registry-listed plugins are reported, stack frames name only public plugin code, so no login is needed.
 - **No plugin analytics.** Registry policy refuses `net` hosts on a list of analytics services, and the scan flags calls that send install ids.
 
@@ -872,7 +903,7 @@ If the owner approves it later, `h7 plugin import <path or url>` would wrap a fo
 
 ### 18.2 Away mode (undecided)
 
-Durable triggers and staged effects would need: a `[triggers]` manifest table (reserved, 18.3), `CallerKind.schedule` (exists in the contract), `if_away` on `Ask` (field number reserved, 9.1) and stricter approval rules while no window is active. v3 adds nothing else.
+Durable triggers and staged effects would need: a `[triggers]` manifest table (reserved, 18.3), `CallerKind.schedule` (exists in the contract), `if_away` on `Ask` (field number reserved, 9.1) and stricter approval rules while no window is active. The Schedule service (23.5) is the base it would build on: today a scheduled run may not start a turn or ask, and lifting that is away mode's question. v3 adds nothing else.
 
 ### 18.3 Reserved manifest keys
 
@@ -908,6 +939,7 @@ Follow `docs/contributing/testing.md`. The gate is GitHub `ci` on Linux and Wind
 - **Ecosystem:** grant diff tables; auto-rollback on load failure and on `author` class red health, none on `environment` class red health; a pin survives a rollback; the revocation feed with a bad signature, a lower `seq`, an expired feed, a disable entry and a floor; the agent install request with every risky switch off by default; an agent edit with no grant change does not reload without a new request, before and after "keep"; a pack never installs without an answer; the collector refuses a plugin the index does not list.
 - **Harness:** every driver in 16.6 has self-tests; every default plugin's spec runs with production gates (contract C10).
 - **Registry:** tests in `devtools/registry` for tiers, scans, the revocation signer and the trust card JSON.
+- **Services:** each service in section 23 lists its own tests.
 
 ## 21. Order of work
 
@@ -925,6 +957,11 @@ Layer 3: author tooling
    dev folders (now) -> h7 plugin dev -> fork | types | health | docs | scaffold | levels | dry run
 Layer 4: ecosystem
    registry side (now) | pin -> rollback | grant diff -> trust card -> agent-written | revocation | packs | dashboard
+Layer 5: services (Hooks is Layer 1)
+   context -> composer | agent pull | git provider
+   models -> codex and api helpers | default plugins move
+   schedule -> schedule in plugins
+   editor -> SDK and TUI
 ```
 
 The plan gives each task, its dependencies and what runs in parallel. Tasks marked "starts now" need no contract part: reload cleanup and dev folders from config (16.1), the registry side (17.8, the revocation feed's registry half) and the collector (17.6). Every other task waits for its contract part (5.1).
@@ -940,4 +977,181 @@ The plan gives each task, its dependencies and what runs in parallel. Tasks mark
 7. **Collector privacy.** Even counts can identify a person with a rare plugin. Daily aggregates only, registry-listed plugins only, opt-in, and no install id kept past a 24 hour rate-limit hash (17.6).
 8. **Folder trust fatigue.** Every new clone that sets gated tables asks once. Packs show only changes after the first answer, and edits outside the gated tables never ask (11.3).
 9. **Local MCP port.** The HTTP MCP endpoint listens on `127.0.0.1`. Any local process could try it, so each session gets its own bearer token, the endpoint serves only that thread's tools, and every call still passes the gate.
-10. **Rule migration.** Reading `Bash(...)` as `run(...)` widens a rule to every shell on every backend. That is the intent of a rule written for one CLI, and it is what lets a rule survive a swap. `/approvals` shows each migrated rule in its kind form, so the person sees what it now matches.
+10. **Rule migration.** Reading `Bash(...)` as `run(...)` widens a rule to every shell on every backend. That is the intent of a rule written for one CLI, and it is what lets a rule survive a swap. `/approvals` shows each migrated rule in its kind form, so the person sees what it now matches. The owner approved this widening (4.6, Q4).
+
+## 23. Plugin services
+
+The owner approved five services on 30 December 2026 (4.7). Hooks and Context were already in this spec as features (8, 14.2); this section makes each a first-class service and is where each service's surface is defined.
+
+### 23.1 When H7 adds a service
+
+Add a service only when no natural home exists. These have homes and get no service:
+
+| Need | Home |
+|---|---|
+| Layered settings | `config` (written through `catalog.set`, 11) |
+| Typed events | `threads` (8.5) |
+| Trust, pin and rollback | `plugins` (17.1 to 17.3) |
+| `health()` | `plugin`, the service every plugin actor answers (16.3) |
+
+Each service below says why it has no other home. Every service:
+
+- declares its scopes in its schema file (contract 7.1); a manifest declaration is what grants a declared-use scope, through `catalog::uses`, as `[hooks.<key>]` does (8.4, extension X19);
+- keys every input on H7's thread address, turn and call (5.2), never on a backend's ids;
+- registers through handles (principle 6), released on stop;
+- declares every error with `class` and `retry` (7.2);
+- lands each extension point with its harness driver (16.6);
+- shows each declaration on the trust card (17.3).
+
+### 23.2 Hooks
+
+**Purpose.** Let a plugin act before or after fixed moments of a turn, as an ordered chain, on every backend. Plugins may modify or block; no plugin ever answers allow on an approval (rule R2). Keyed on H7's thread and turn, so it is backend-neutral. No other home: hook points are schema data with their own scopes and runner. The design is section 8; this is its service card.
+
+**Service.** `Hooks`, local (`server/services/schema/local/hooks.toml`), Luau `h7.Hooks`.
+
+| Call | Args | Returns |
+|---|---|---|
+| `Hooks:On(point, fn)` | a point's dotted name; a handler typed by the point | `Handle` |
+| `Hooks:Coverage(thread)` | thread address | `list<HookCoverage>` (point, `all` or `asked`) |
+
+| Owner's name | Point | Verdicts | Scope |
+|---|---|---|---|
+| before send | `prompt.before_send` | pass, rewrite, add_context, block | `hooks:rewrite` |
+| before tool, before approval | `tool.check`: one point, run inside the approval gate before any card or stored answer | pass, ask, deny | `hooks:check` |
+| after turn | `turn.on_stop` | pass, continue | `hooks:continue` |
+| later, not planned | `compact.before`, `model.before_request`, `tool.offer` | | |
+
+- **Scopes.** `check`, `rewrite`, `continue`: all sensitive, consent install, eager (8.1; Q2 in 4.6).
+- **Contract phase.** (c) C1 to C4; (d) D5, D6; (b) B3.
+- **Limits.** One deadline per chain, at most 5 s; rewrite 64 KB; 8 chips; `hooks/max_continues` 3; a lost holder counts as its `fail` (8.3).
+- **Tested.** Section 20, hook chain and one guard.
+- **Plan.** V0.4, V1.1 to V1.7, V1.21. No new tasks.
+
+### 23.3 Context
+
+**Purpose.** Pull-based context. A provider offers sources (files, tickets, docs, the current diff). The agent asks a source when it needs something; the person can still pick one with `@`. Today context is push only: chips attached before a message. No other home: a source is not a thread fact, and a plugin interface has one winner (13.2) while many providers must coexist. This replaces the `context` interface 14.2 first described.
+
+**Service.** `Context`, key `context`, wire (`server/services/schema/context.toml`), so clients and the agent tools reach it.
+
+| Call | Args | Returns |
+|---|---|---|
+| `context.sources(thread)` | thread | `list<ContextSource { id, plugin, name, doc, model_doc, kinds }>` |
+| `context.search(thread, source, query, limit?)` | `limit` at most 50 | `list<AskChoice>` (9.2) |
+| `context.fetch(thread, source, id)` | | `ContextItem { source, id, kind, title, text, truncated }` |
+
+Provider side:
+
+```toml
+[context.tickets]
+doc = "Open tickets for this repo"
+model_doc = "Search open tickets by title or id; fetch one for its full text."
+kinds = ["text"]
+```
+
+```luau
+local handle = h7.Context:Provide("tickets", {
+    Search = function(query: string, thread: string): { UI.Choice } return find(query) end,
+    Fetch = function(id: string, thread: string): Context.Item return ticket(id) end,
+})
+```
+
+- **Agent side.** Core serves `h7.context_sources`, `h7.context_search` and `h7.context_fetch` to every backend through the MCP endpoint and the `api` native list (14.1). They are core because they read across plugins. Each is a `look` tool and passes the approval gate like any tool, `tool.check` included.
+- **Person side.** The composer's `@source:` completion calls `context.search`; picking calls `context.fetch` and attaches the item as a chip through `thread.attach_context` (unchanged).
+
+| Scope | Holds | Sensitive | Consent |
+|---|---|---|---|
+| `context:provide` | being a provider; granted by a `[context.<source>]` declaration | yes: the agent reads what it returns | install |
+| `context:read` | `sources`, `search`, `fetch` | yes for a plugin: it reads every provider's data | install; windows and the core agent tools hold it |
+
+- **Contract phase.** (c) C1 to C4 (scopes, the declaration grant, the derived trigger `context:<source>` that wakes a lazy provider); (a) A8 for the composer.
+- **Limits.** `search` 1 s and 50 results; `fetch` 5 s and 64 KB per item, `truncated` when cut; the agent fetches at most 16 items and 256 KB per turn (setting `context/max_per_turn`); fetched text is logged with `taint = plugin:<name>`; a provider reads files or the network only through its own scopes; a provider fault returns an empty list and counts as `author`. Kind `skill` stays reserved (18.1).
+- **Errors.** `h7/context_unknown_source` (`user`, `no`), `h7/context_timeout` (`author`, `yes`), `h7/context_turn_cap` (`policy`, `no`).
+- **Tested.** Drivers `h:Search(source, query)` and `h:Fetch(source, id)`; two providers coexist; a fake backend session pulls through the MCP endpoint and the `api` engine, each call gated once; the per-turn cap; the taint mark; the composer completes `@tickets:`.
+- **Plan.** V5.1 to V5.4 (V2.5 and V2.6 move there).
+
+### 23.4 Models
+
+**Purpose.** A plugin makes one short model call (a commit message, a thread summary, a branch name) through whichever backend the thread uses, as MCP sampling lets a server borrow its client's model. `backends.complete` does this today but takes a backend id and a model id, which the coming model-agnostic thread restructure (4.4) takes away from plugins. No other home: `backends` describes backends, and a plugin must never name one.
+
+**Service.** `Models`, key `models`, wire (`server/services/schema/models.toml`). It runs on the existing helper path (`server/backends/runtime/src/helper.rs`, the helper queue): headless, no tools, nothing saved, outside the thread's session and transcript.
+
+| Call | Args | Returns |
+|---|---|---|
+| `models.complete(request)` | `ModelRequest { thread?, purpose, system?, prompt, max_tokens?, size? }` | `ModelAnswer { text, backend, model, input_tokens, output_tokens, cost_usd? }` |
+| `models.allowance()` | | `Allowance { tokens_today, tokens_cap }` for the calling plugin |
+
+- **Neutral.** With `thread`, the call runs on that thread's current selection, read from the catalog at call time; without it, on the person's default selection for new threads. The plugin never names a backend or a model. `size` is `small` (default: the backend's `[helper] small` model in `backend.toml`) or `same` (the thread's model), a hint mapped by backend data. `backend` and `model` in the answer are display only (5.2). When the restructure changes what a selection is, only the catalog lookup changes.
+- **No fallback.** A backend with `[helper] supported = false` fails `h7/models_unavailable`. H7 never moves a call to another provider than the person chose.
+- `backends.complete` becomes `level = "internal"` (16.5), for the server's own helpers.
+
+```toml
+[models]
+why = "Writes commit messages from the staged diff."
+daily_tokens = 20000
+```
+
+- **Scope.** `models:complete`: sensitive (it spends the person's money and sends text to a model provider), consent install (first use for a default plugin), `tokens = true`. Granted by the `[models]` declaration. The trust card says "uses your model: up to 20k tokens a day, for commit messages".
+- **Cost.** Each call writes the replicated `usage.plugin_called` row, which gains `thread?` and `purpose?` (X18), so the thread shows what a plugin spent. A call with `thread` counts against that thread's spend limit.
+- **Contract phase.** (c) C1 to C3; (b) B4, B6.
+- **Limits.** Prompt and system at most 64 KB together; `max_tokens` at most 4,096 (default 1,024); one call in flight per plugin; the existing helper queue (32 waiting, 30 s timeout); a daily cap per plugin of the lower of `daily_tokens` and the setting `models/daily_tokens` (default 50,000), which the person may lower per plugin; not callable from a hook handler, whose deadline cannot hold a model call.
+- **Errors.** `h7/models_allowance` (`policy`, `backoff`), `h7/models_unavailable` (`environment`, `no`), `h7/models_too_large` (`author`, `no`), `h7/models_in_hook` (`author`, `no`).
+- **Tested.** A fake `HelperCli` per backend; the selection follows a backend swap; the cap and allowance; the usage row with thread and purpose; the hook refusal; driver `h:ModelAnswers({ ... })` scripts answers, so plugin specs never call a model.
+- **Plan.** V5.5 to V5.7.
+
+### 23.5 Schedule
+
+**Purpose.** Timers and recurring jobs owned by the server, so they survive a restart and a reload. Today a plugin has only VM timers, which die with the VM. No other home: a job is not a setting, an event or a plugin fact. It is the base a later away mode would build on; away mode stays undecided (18.2) and is not planned here.
+
+**Service.** `Schedule`, key `schedule`, wire (`server/services/schema/schedule.toml`). Jobs are a log per plugin, `svc/schedule/<plugin>`, like `storage`.
+
+| Call | Args | Returns |
+|---|---|---|
+| `schedule.set(name, spec)` | a declared name; `JobSpec { at?, every_ms?, cron?, payload?, catch_up? }`, exactly one of `at`, `every_ms`, `cron` | `Job { name, next_ms, last_ms?, runs }` |
+| `schedule.cancel(name)` | | `bool` |
+| `schedule.list()` | | `list<Job>`, the caller's own |
+| event `schedule.fired` (server-only) | `{ plugin, name, due_ms, late_ms, missed, payload }` | delivered to the owning plugin |
+
+Luau: `Schedule:Set`, `Schedule:Cancel`, `Schedule:List`, and `Schedule:On(name, fn)`, which returns a handle.
+
+```toml
+[schedule.refresh]
+why = "Refreshes the ticket list every hour."
+```
+
+- Only declared names may be set. Each declaration is a derived trigger (12), so a firing wakes a lazy plugin.
+- A run's caller kind is `schedule` (contract 5); its intents go to the person's most recently active window. A run may notify, read and write within its scopes. It may not start a turn, send to an agent or open an `ask`: those fail `h7/schedule_no_person`. Lifting that is away mode's question.
+- `catch_up` is `once` (default: one run after start, `missed` counting the runs lost while the server was down) or `skip`. A job whose last run is still going skips the next one. A stopped, disabled or revoked plugin keeps its jobs and they do not fire; uninstall deletes them.
+- **Scope.** `schedule:jobs`: not sensitive, consent none, granted by a `[schedule.<name>]` declaration. The trust card lists each job with its `why`; `/plugin` shows next and last run.
+- **Contract phase.** (c) C1 to C4; (a) A1, A4 for caller kind `schedule`; (d) D5, D6.
+- **Limits.** 16 jobs per plugin, 256 per server; a period of at least 60 s (5 s for dev origin); `at` at most 366 days ahead; a run's handler deadline 30 s, under the plugin's budget; jitter up to 10 % of the period, at most 60 s; payload at most 16 KB.
+- **Errors.** `h7/schedule_undeclared` (`author`, `no`), `h7/schedule_limit` (`author`, `no`), `h7/schedule_bad_spec` (`author`, `no`), `h7/schedule_no_person` (`policy`, `no`).
+- **Tested.** A fake clock in the service; a job fires after a restart from the log; catch-up `once` and `skip`; no overlap; jitter bounds; a firing wakes a lazy plugin; a run is refused a turn and an ask; driver `h:Advance(ms)` fires due jobs.
+- **Plan.** V5.8, V5.9.
+
+### 23.6 Editor
+
+**Purpose.** Open a file at a line in the person's own editor, and show a diff for review. No other home: `files` reads and writes on the server, and an intent alone cannot check a path or compute a diff. The server checks; the window opens, because the editor is the person's and a background server must never open windows.
+
+**Service.** `Editor`, key `editor`, wire (`server/services/schema/editor.toml`).
+
+| Call | Args | Returns |
+|---|---|---|
+| `editor.open(path, line?, column?, thread?)` | a path inside a workspace | `EditorOutcome { done, declined? }` |
+| `editor.diff(thread?, paths, base?, title?)` | `paths` empty means every changed file; `base` a git ref, default `HEAD` | `EditorOutcome` |
+
+- The service checks the path against the caller's workspace access, computes a diff through `git`, and sends one intent to the caller's window: `open { kind = editor }` or `open { kind = diff }` (X17).
+- The window runs the setting `editor/command` (e.g. `code -g {path}:{line}:{column}`), else `$VISUAL`, else `$EDITOR`, and `editor/diff_command` for diffs (e.g. `code --diff {left} {right}`). With no diff command, or on a window that is not on the server's machine, it shows the diff in its own view. A remote window declines `editor` with `not_local`; a window with no editor declines with `no_editor`. GUI editors start detached with no console window; a terminal editor suspends the TUI and resumes it.
+- Only a person's action opens anything: the caller must be a window or a key. A scheduled run, an event handler or another plugin fails `h7/editor_no_person`, so a background plugin never takes focus.
+- **Scope.** `editor:open`: not sensitive, consent none, `workspace = "read"`. Not basic: it changes nothing, but it opens windows.
+- **Contract phase.** (a) A1, A4, A8 and conformance (contract 10: every client does every `ViewKind`); intents 1.2.0, after v3's 1.1.0.
+- **Limits.** One open per window per second; a diff in the intent at most 1 MiB and 200 files, the rest counted and named in the view; paths outside every workspace refused.
+- **Errors.** `h7/editor_no_person` (`policy`, `no`), `h7/editor_outside` (`user`, `no`), `h7/editor_no_editor` (`config`, `no`).
+- **Tested.** Path checks; the caller rule; the intent shape; conformance scenarios for `editor` and `diff`, done and declined `not_local`; command building with quoted holes per platform; the TUI's diff view.
+- **Plan.** V5.10, V5.11.
+
+### 23.7 Later, not planned
+
+- **Code**: LSP symbols and diagnostics, for plugins and the agent.
+- **Review**: comments on lines of a diff, shown in the diff view.
+
+Each needs its own decision.

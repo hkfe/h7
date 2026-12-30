@@ -1,6 +1,6 @@
 # H7 Plugin API v3 and ecosystem: plan
 
-**Goal:** Ship Plugin API v3 as additive 3.x releases on top of the contract redesign: error classes, typed events, fixed hook points, one ask primitive, rich metadata, layered settings, lazy triggers, plugin interfaces, model tools, context providers, approval policies, backends as data, a fast author loop, and a trusted ecosystem.
+**Goal:** Ship Plugin API v3 as additive 3.x releases on top of the contract redesign: error classes, typed events, fixed hook points, one ask primitive, rich metadata, layered settings, lazy triggers, plugin interfaces, model tools, approval policies, backends as data, a fast author loop, a trusted ecosystem, and five plugin services (Hooks, Context, Models, Schedule, Editor).
 
 **Spec:** `docs/superpowers/specs/2026-12-30-h7-plugin-api-v3-design.md`. Where this plan and the spec disagree, the spec wins. Where the spec and the contract spec (`docs/superpowers/specs/2026-12-30-h7-0.6-contract-design.md`) disagree, the contract wins.
 
@@ -42,7 +42,7 @@ Layer 1 (API v3 core)
 
 Layer 2 (agent plugin types)
   tools:      V2.1(S) -> V2.2 -> V2.3(S) -> V2.3b -> V2.4    (V2.2b only if V2.3b needs it)
-  context:    V2.5(S) -> V2.6
+  context:    moved to Layer 5 (V5.1 to V5.4)
   policy:     V2.7
   backends:   V2.8
 
@@ -53,6 +53,12 @@ Layer 3 (author tooling)
 Layer 4 (ecosystem)
   now:        { V4.1, V4.2, V4.3, V4.4, V4.5, V4.14 }
   later:      V4.6, V4.7(S) -> V4.8(S), V4.9 -> V4.10(S), V4.11a -> V4.11b(S), V4.12, V4.13(S)
+
+Layer 5 (services; Hooks is V0.4, V1.1 to V1.7, V1.21)
+  context:    V5.1(S) -> { V5.2, V5.3, V5.4 }
+  models:     V5.5(S) -> { V5.6, V5.7(S) }
+  schedule:   V5.8(S) -> V5.9
+  editor:     V5.10(S) -> V5.11
 ```
 
 ## Layer 0. Foundation inside the contract parts
@@ -291,8 +297,8 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 
 ### V1.16. Named interfaces
 
-- **Files:** `server/plugins/interfaces/picker/1.d.luau` (new), `server/plugins/interfaces/context/1.d.luau` (new), `server/plugins/host/src/manifest/parse/v3.rs`, `server/plugins/host/src/manifest/check/mod.rs`, `server/plugins/host/src/actor.rs`, `server/plugins/runtime/src/exports.rs`, `server/services/impl/catalog/src/book.rs`, `docs/plugins/api/interfaces.md` (new).
-- **Change:** `[provides] <name> = "<version>"` and `[uses] <name> = "<range>"`. For an export interface (`context`), `check` verifies the provider's export against the interface type. For a mount interface (`picker`), `check` verifies the provider declares the mount the interface names. The setting `interfaces/<name>` picks the winner when several provide one; losers go to `conflicts`. `Plugins:Interface(name)` returns the winner's proxy for export interfaces.
+- **Files:** `server/plugins/interfaces/picker/1.d.luau` (new), `server/plugins/host/src/manifest/parse/v3.rs`, `server/plugins/host/src/manifest/check/mod.rs`, `server/plugins/host/src/actor.rs`, `server/plugins/runtime/src/exports.rs`, `server/services/impl/catalog/src/book.rs`, `docs/plugins/api/interfaces.md` (new).
+- **Change:** `[provides] <name> = "<version>"` and `[uses] <name> = "<range>"`. For an export interface, `check` verifies the provider's export against the interface type. For a mount interface (`picker`), `check` verifies the provider declares the mount the interface names. The setting `interfaces/<name>` picks the winner when several provide one; losers go to `conflicts`. `Plugins:Interface(name)` returns the winner's proxy for export interfaces.
 - **Tests:** two providers, the setting picks; a provider whose export misses a function fails check; a `picker` provider without a `picker` mount fails check; a user of a missing interface gets the coded refusal.
 - **Depends on:** V0.8; after V1.2 (same `v3.rs`).
 - **Parallel:** with Layer 1 tasks that do not edit `v3.rs`, `actor.rs` or `exports.rs` (not V1.17: V1.16 goes first).
@@ -353,7 +359,7 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 - **Change:** A streamable HTTP MCP server on `127.0.0.1`, on a port the server picks, serves per thread the tools of plugins running for it and invokes them through `svc/tools`. Each backend session gets its own bearer token; a request without it, or for another thread's tools, is refused. There is no shim process. On a backend whose `tool_check` coverage is `asked`, every call passes the approval gate as a tool call of the thread, reusing a cached decision when the CLI asked first (V1.4). On a backend whose coverage is `all`, the backend's own request already reached the gate, so the endpoint does not gate the call again.
 - **Tests:** a fake MCP client lists and calls a tool; a wrong or missing token is refused; on an `asked` backend fixture the gate sees the call once; on an `all` backend fixture the gate sees it once (from the backend), not twice.
 - **Depends on:** V2.1, V1.4, V1.5a.
-- **Parallel:** with V2.5, V2.7, V2.8.
+- **Parallel:** with V2.7, V2.8.
 
 ### V2.2b. Stdio shim as a GUI-subsystem binary (only if needed)
 
@@ -361,7 +367,7 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 - **Change:** Only if V2.3b finds a CLI that takes stdio MCP and not HTTP. `h7-mcp-shim` bridges stdio to the V2.2 endpoint and exits when either side closes. It is built with `windows_subsystem = "windows"`, so no console window opens whatever program spawns it (the agent CLI spawns it, not H7, so H7 cannot pass `CREATE_NO_WINDOW`).
 - **Tests:** a bridge round trip on Linux and Windows CI; `check_subsystem.py` reads the PE header of the Windows release binary and fails unless the subsystem is GUI.
 - **Depends on:** V2.2.
-- **Parallel:** with V2.3, V2.4, V2.5, V2.7, V2.8.
+- **Parallel:** with V2.3, V2.4, V2.7, V2.8.
 
 ### V2.3. Plugin tool data; `api` native tools (S)
 
@@ -377,7 +383,7 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 - **Change:** Claude gets the endpoint with `--mcp-config`, Codex through its `mcp_servers` config at session start, ACP in `session/new` `mcpServers` when the agent declares HTTP MCP. Each uses HTTP where its CLI takes it; the task records in each `backend.toml` which transport works, and starts V2.2b only if one needs stdio. `ToolView` maps each backend's form (`mcp__h7__<plugin>_<tool>`) back to `<plugin>.<tool>`. On a swap the new session gets the same endpoint.
 - **Tests:** per backend, a fixture session calls a plugin tool and the transcript and approval card show the H7 name; an "always allow" rule made on Claude still applies after a swap to Codex; the call is decided once per backend.
 - **Depends on:** V2.3.
-- **Parallel:** with V2.5, V2.7, V2.8.
+- **Parallel:** with V2.7, V2.8.
 
 ### V2.4. `tool:` triggers and "always allow" by H7 name
 
@@ -385,23 +391,11 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 - **Change:** `tool:` and derived tool triggers wake a lazy plugin on the first call. The approval card offers "always allow this tool", stored as a rule on the H7 name; the card shows the tool's `confirm` text with input fields filled.
 - **Tests:** a lazy tool plugin loads on first call and answers it; the rule is stored once and applies on every backend; `confirm` holes are filled.
 - **Depends on:** V2.3b, V1.15.
-- **Parallel:** with V2.5, V2.6, V2.7, V2.8.
+- **Parallel:** with V2.7, V2.8.
 
-### V2.5. Context providers and `@` sources (S)
+### V2.5, V2.6. Moved
 
-- **Files:** `server/plugins/interfaces/context/1.d.luau`, `server/services/schema/catalog.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `server/services/impl/catalog/src/book.rs`, `server/plugins/host/src/context.rs` (new), `sdk/ts/src/model/compose.ts` (new), `clients/tui/src/input/composer.ts`, `server/h7-server/src/plugin_test/h7test.luau`.
-- **Change:** The `context` interface: `Sources`, `Complete`, `Resolve`. `catalog.context_sources` lists every provider's sources. The composer completes `@source:` from them; picking resolves to a chip through `thread.attach_context`. The kind `skill` is reserved and refused for plugins. Harness driver for `Complete` and `Resolve`.
-- **Tests:** sources listed; completion and resolve to a chip; a `skill` kind is refused; a provider fault shows an empty list and counts a fault.
-- **Depends on:** V1.16, V1.7, V1.9b.
-- **Parallel:** with V2.2, V2.4, V2.7, V2.8.
-
-### V2.6. `git` as a context provider
-
-- **Files:** `plugins/git/plugin.toml`, `plugins/git/src/init.luau`, `plugins/git/src/context.luau` (new), `plugins/git/tests/context.spec.luau` (new).
-- **Change:** `git` provides `context` 1.0 with `@diff` and `@branch`, and keeps its push chip.
-- **Tests:** harness spec for both sources; `check --strict`.
-- **Depends on:** V2.5.
-- **Parallel:** with V2.4, V2.7, V2.8.
+Context providers became the Context service (spec 23.3). Their tasks are V5.1 to V5.4.
 
 ### V2.7. `approvals` plugin as a `tool.check` policy
 
@@ -417,7 +411,7 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 - **Change:** A plugin may ship `backends/<id>.toml` (ACP preset format) and `models/<backend>.toml` (`[[models]]`). Both use the compiled-in parsers. Presets need the new scope `backends:preset` (sensitive, consent install); consent records the program path and args hash and asks again on change. The catalog lists them with `source = "plugin:<name>"`. Any Luau file under `backends/` is refused by `check`. Marked (S) because it adds the scope.
 - **Tests:** a preset loads and appears in the catalog; a changed program asks again; a model list adds models without consent; a Luau file in `backends/` is refused.
 - **Depends on:** contract B4, C5.
-- **Parallel:** with V2.2, V2.4, V2.6, V2.7 (non-schema). Not with other (S) tasks, and not with V2.3 (same `contract/src/manifest.rs`).
+- **Parallel:** with V2.2, V2.4, V2.7 (non-schema). Not with other (S) tasks, and not with V2.3 (same `contract/src/manifest.rs`).
 
 ## Layer 3. Author tooling
 
@@ -463,8 +457,8 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 
 ### V3.5. `health()` (S)
 
-- **Files:** `server/services/schema/plugins.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `server/plugins/host/src/health.rs` (new), `server/plugins/host/src/actor.rs`, `server/plugins/host/src/manifest/check/layout.rs`, `server/h7-server/src/plugin_cmd/health.rs` (new), `server/h7-server/src/plugin_cmd/mod.rs`, `clients/tui/src/args.ts`, `plugins/manager/src/init.luau`, `server/h7-server/src/plugin_test/h7test.luau`.
-- **Change:** Optional `src/health.luau` returning items with `Level`, `Text`, `Next?` and `Code?`. The host runs it after load, on `/plugin`, on `h7 plugin health` and every 10 minutes, with a 1 s deadline (timeout is an `error` item with class `author`). `Plugin` gains `health` (items with `code?` and `class?`) and `health_ms`. The manager shows it. Harness `h:Health()`.
+- **Files:** `server/services/schema/plugins.toml`, `server/services/schema/plugin.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `server/plugins/host/src/health.rs` (new), `server/plugins/host/src/actor.rs`, `server/plugins/host/src/manifest/check/layout.rs`, `server/h7-server/src/plugin_cmd/health.rs` (new), `server/h7-server/src/plugin_cmd/mod.rs`, `clients/tui/src/args.ts`, `plugins/manager/src/init.luau`, `server/h7-server/src/plugin_test/h7test.luau`.
+- **Change:** Optional `src/health.luau` returning items with `Level`, `Text`, `Next?` and `Code?`. A new call `plugin.health()` in `plugin.toml` (spec 23.1: `health()` belongs to `plugin`) runs it; the host calls it after load, on `/plugin`, on `h7 plugin health` and every 10 minutes, with a 1 s deadline (timeout is an `error` item with class `author`). `Plugin` gains `health` (items with `code?` and `class?`) and `health_ms`. The manager shows it. Harness `h:Health()`.
 - **Tests:** items reach the node with their class; a timeout is an `author` error item; an item with an undeclared code is refused by check; `h7 plugin health` lists red plugins; the manager row.
 - **Depends on:** contract D6, V0.9.
 - **Parallel:** with V3.4, V3.6, V3.8, V3.9. Not with other (S) tasks.
@@ -482,7 +476,7 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 - **Files:** `server/h7-server/src/plugin_cmd/new.rs`, `server/h7-server/src/plugin_cmd/templates/{tool,context,policy,panel,theme,command}/` (new), `server/h7-server/tests/it/scaffold.rs` (new).
 - **Change:** `h7 plugin new --type tool | context | policy | panel | theme | command`, each with a passing harness spec and the right manifest tables. The `policy` template matches on `ToolKind` and `ToolView`, never a raw tool name.
 - **Tests:** each type scaffolds, passes `check --strict` and `test`.
-- **Depends on:** V3.4, V2.1, V2.5, V1.4, V1.21.
+- **Depends on:** V3.4, V2.1, V5.1, V1.4, V1.21.
 - **Parallel:** with Layer 4 tasks.
 
 ### V3.8. API levels enforced; `deprecate()`
@@ -618,10 +612,102 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 ### V4.14. Collector and author dashboard (starts now)
 
 - **Files:** `site/api/plugin-reports.mjs` (new), `site/api/_lib/plugin_reports.mjs` (new), `site/api/README.md`, `site/plugins.js`, `site/api/test/plugin_reports.test.mjs` (new).
-- **Change:** `POST /api/plugin-reports` accepts the batch format of spec 17.6 (schema 1, at most 64 KB). It refuses a plugin name the signed registry index does not list. It accepts one batch per install per day, by the pattern `site/api/_lib/tokens.mjs` uses: a hash of the install id kept for 24 hours in an expiring key, never in the aggregates. It adds daily aggregates per plugin and version to the Upstash store used by `/api/tokens`, and keeps 90 days. `GET /api/plugin-reports/<name>` returns the aggregates. The plugins page shows a health tab per plugin. No install id, IP or user agent is stored. If the owner refuses the 24 hour hash (open question), the rate limit drops to one batch per install per day enforced by the client only, and the collector caps batches per plugin per day instead.
+- **Change:** `POST /api/plugin-reports` accepts the batch format of spec 17.6 (schema 1, at most 64 KB). It refuses a plugin name the signed registry index does not list. It accepts one batch per install per day, by the pattern `site/api/_lib/tokens.mjs` uses: a hash of the install id kept for 24 hours in an expiring key, never in the aggregates. It adds daily aggregates per plugin and version to the Upstash store used by `/api/tokens`, and keeps 90 days. `GET /api/plugin-reports/<name>` returns the aggregates. The plugins page shows a health tab per plugin. No install id, IP or user agent is stored. The owner approved the 24 hour hash (spec 4.6, Q1).
 - **Tests:** accepts a valid batch; refuses each malformed one with the right status; refuses an unlisted plugin; aggregates add; the rate limit, and the hash key expires; the GET shape.
 - **Depends on:** none (the format is in the spec).
 - **Parallel:** with V4.1 to V4.5, V3.1, V3.2a.
+
+## Layer 5. Services
+
+The five services of spec 23. Hooks is already planned in Layer 0 and Layer 1 (V0.4, V1.1 to V1.7, V1.21) and gets no new task. The other four follow. Every new code is declared with `class` and `retry` (V0.1).
+
+### V5.1. Context service and providers (S)
+
+- **Files:** `server/services/schema/context.toml` (new), `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `server/services/impl/context/Cargo.toml` (new), `server/services/impl/context/src/lib.rs` (new), `Cargo.toml`, `server/h7-server/src/systems/services.rs`, `server/plugins/runtime/src/context.rs` (new), `server/plugins/runtime/src/lib.rs`, `server/plugins/host/src/context.rs` (new), `server/plugins/host/src/catalog.rs`, `server/plugins/host/src/manifest/parse/v3.rs`, `server/plugins/host/src/manifest/check/code.rs`, `server/plugins/runtime/src/rt/lazy.rs`, `server/h7-server/src/plugin_test/harness.rs`, `server/h7-server/src/plugin_test/h7test.luau`.
+- **Change:** `context.sources`, `context.search`, `context.fetch`, their types, scopes `provide` and `read`, and errors (spec 23.3). Manifest `[context.<source>]` with `doc`, `model_doc` and `kinds`; `catalog::uses` grants `context:provide` from it. `Context:Provide(source, handlers)` returns a handle; the host keeps sources per plugin and runs `Search` and `Fetch` as tasks in the provider under the deadlines. Each declaration is a derived trigger `context:<source>`. `check` matches `Provide` calls and declarations both ways and refuses kind `skill`. Drivers `h:Search` and `h:Fetch`.
+- **Tests:** two providers listed together; search and fetch; deadlines; a fault gives an empty list and counts as `author`; an item cut at 64 KB says `truncated`; a lazy provider wakes on the first search; each check refusal.
+- **Depends on:** contract C3, C4, C7; V0.1; after V1.2 (same `v3.rs`, `catalog.rs`, `check/code.rs`).
+- **Parallel:** with non-schema tasks that do not edit those files. Not with other (S) tasks.
+
+### V5.2. `@` sources in the composer
+
+- **Files:** `sdk/ts/src/client/context.ts` (new), `sdk/ts/src/model/compose.ts` (new), `clients/tui/src/input/composer.ts`, `clients/tui/src/ui/chips.ts`, `clients/tui/parity.toml`.
+- **Change:** The composer completes `@source:` from `context.sources` and `context.search`; picking calls `context.fetch` and attaches the item through `thread.attach_context`.
+- **Tests:** SDK tests for completion and attach; the TUI completes `@tickets:` against a fixture provider; a conformance scenario; the ledger names it.
+- **Depends on:** V5.1, V1.9b.
+- **Parallel:** with V5.3, V5.4 and every other Layer 5 task. Not with V1.11 (same `composer.ts`): rebase.
+
+### V5.3. The agent pulls context
+
+- **Files:** `server/h7-server/src/mcp/context_tools.rs` (new), `server/h7-server/src/mcp/server.rs`, `server/backends/api/src/engine.rs`, `server/threads/src/context.rs`, `server/h7-server/tests/it/context_tools.rs` (new).
+- **Change:** Core tools `h7.context_sources`, `h7.context_search` and `h7.context_fetch` on the MCP endpoint and in the `api` native list, each a `look` tool through the approval gate. Tool descriptions carry each source's `model_doc`. The per-turn cap (16 items, 256 KB, setting `context/max_per_turn`) fails `h7/context_turn_cap`. Fetched text is logged with `taint = plugin:<name>`.
+- **Tests:** a fake backend session pulls through the MCP endpoint and the `api` engine; the gate sees each call once; the cap; the taint mark; a backend swap keeps the tools.
+- **Depends on:** V5.1, V2.2, V2.3.
+- **Parallel:** with V5.2, V5.4 and every other Layer 5 task. Not with V4.11a (same `mcp/server.rs`): rebase.
+
+### V5.4. `git` as the first provider
+
+- **Files:** `plugins/git/plugin.toml`, `plugins/git/src/init.luau`, `plugins/git/src/context.luau` (new), `plugins/git/tests/context.spec.luau` (new).
+- **Change:** `[context.diff]` (the current diff, staged and unstaged) and `[context.branch]`. The push chip stays.
+- **Tests:** harness spec for both with `h:Search` and `h:Fetch`; `check --strict`.
+- **Depends on:** V5.1.
+- **Parallel:** with every Layer 5 task.
+
+### V5.5. Models service (S)
+
+- **Files:** `server/services/schema/models.toml` (new), `server/services/schema/usage.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `server/services/impl/models/Cargo.toml` (new), `server/services/impl/models/src/lib.rs` (new), `Cargo.toml`, `server/h7-server/src/systems/services.rs`, `server/h7-server/src/systems/helpers.rs`, `server/backends/contract/src/manifest.rs` (the `[helper]` table), `server/backends/claude/backend.toml`, `server/plugins/host/src/catalog.rs`, `server/plugins/host/src/manifest/parse/v3.rs`, `server/h7-server/src/plugin_test/harness.rs`, `server/h7-server/src/plugin_test/h7test.luau`.
+- **Change:** `models.complete`, `models.allowance`, their types, scope `complete` (sensitive, consent install, `tokens = true`) and errors (spec 23.4). The service reads the thread's current selection from the catalog at call time (or the default selection), maps `size` through `[helper] small`, and runs the existing helper queue. Claude is the first backend: it has `HelperCli` today. `[models]` with `why` and `daily_tokens` grants the scope; the daily cap per plugin and the setting `models/daily_tokens`; one call in flight per plugin; refused inside a hook handler. `usage.plugin_called` gains `thread?` and `purpose?`. Driver `h:ModelAnswers`.
+- **Tests:** a fake `HelperCli`; the selection read at call time follows a swap; cap and allowance; the usage row; the hook refusal; a plugin without `[models]` is refused with the scope named; `h:ModelAnswers` scripts answers.
+- **Depends on:** contract C3, B4, B6; V0.1; V1.3 (the hook handler check). After V5.1 (same `catalog.rs` and `v3.rs`).
+- **Parallel:** with non-schema tasks that do not edit those files. Not with other (S) tasks, or with V2.3 or V2.8 (same `contract/src/manifest.rs`).
+
+### V5.6. Headless helpers for Codex and `api`
+
+- **Files:** `server/backends/codex/src/helper.rs` (new), `server/backends/codex/backend.toml`, `server/backends/api/src/helper.rs` (new), `server/backends/api/backend.toml`, `server/backends/acp/backend.toml`, `server/backends/codex/tests/it/helper.rs` (new), `server/backends/api/tests/it/helper.rs` (new).
+- **Change:** `HelperCli` for Codex (`codex exec`, no tools, nothing saved) and a direct request for `api`. ACP declares `[helper] supported = false`. Every spawn uses the existing launch path, so no console window opens.
+- **Tests:** recorded fixtures per backend; an ACP thread gets `h7/models_unavailable`; the process tree is stopped on timeout.
+- **Depends on:** V5.5.
+- **Parallel:** with V5.7 and every Layer 5 task that does not edit a `backend.toml`. Not with V1.5a or V2.3 (same `backend.toml` files): rebase.
+
+### V5.7. Default plugins move to Models (S)
+
+- **Files:** `server/services/schema/backends.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `plugins/autotitle/plugin.toml`, `plugins/autotitle/src/init.luau`, `plugins/autotitle/tests/models.spec.luau` (new), `plugins/dispatch/plugin.toml`, `plugins/dispatch/src/file.luau`, `plugins/dispatch/tests/models.spec.luau` (new).
+- **Change:** `autotitle` and `dispatch` call `Models:Complete` with `thread` and a `purpose`, and declare `[models]`. `backends.complete` becomes `level = "internal"`, for the server's own helpers.
+- **Tests:** harness specs with `h:ModelAnswers`; `check --strict`; a plugin that calls `backends.complete` is refused by `check`.
+- **Depends on:** V5.5, V0.5, V3.8.
+- **Parallel:** with V5.6. Not with other (S) tasks.
+
+### V5.8. Schedule service (S)
+
+- **Files:** `server/services/schema/schedule.toml` (new), `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `server/services/impl/schedule/Cargo.toml` (new), `server/services/impl/schedule/src/lib.rs` (new), `server/services/impl/schedule/src/store.rs` (new), `server/services/impl/schedule/src/clock.rs` (new), `server/services/impl/schedule/tests/it/main.rs` (new), `Cargo.toml`, `server/h7-server/src/systems/services.rs`.
+- **Change:** `schedule.set`, `cancel`, `list`, the `fired` event, scope `jobs` and errors (spec 23.5). Jobs are a log per plugin, folded at start. A clock trait drives firing, with jitter, catch-up and no overlap, under the limits. Jobs of a stopped, disabled or revoked plugin are kept and do not fire; uninstall deletes them.
+- **Tests:** a fake clock; a job fires after a restart from the log; catch-up `once` and `skip`; overlap skips; jitter bounds; each limit; a revoked plugin's job does not fire.
+- **Depends on:** contract C3; V0.1.
+- **Parallel:** with non-schema tasks. Not with other (S) tasks.
+
+### V5.9. Schedule in plugins
+
+- **Files:** `server/plugins/runtime/src/schedule.rs` (new), `server/plugins/runtime/src/lib.rs`, `server/plugins/host/src/schedule.rs` (new), `server/plugins/host/src/catalog.rs`, `server/plugins/host/src/manifest/parse/v3.rs`, `server/plugins/host/src/manifest/check/code.rs`, `server/plugins/runtime/src/rt/lazy.rs`, `server/plugins/runtime/src/ui/intent.rs` (from contract A4), `server/threads/src/calls.rs`, `plugins/manager/src/init.luau`, `server/h7-server/src/plugin_test/harness.rs`, `server/h7-server/src/plugin_test/h7test.luau`.
+- **Change:** `Schedule:Set`, `Cancel`, `List` and `On`. `[schedule.<name>]` with `why` grants `schedule:jobs`; only declared names may be set; each is a derived trigger. A run has caller kind `schedule`, a 30 s handler deadline, and is refused asks, turns and sends with `h7/schedule_no_person`. The manager shows next and last run. The trust card line for jobs is added by whichever of V4.10 and V5.9 lands second. Driver `h:Advance(ms)`.
+- **Tests:** a firing wakes a lazy plugin and runs its handler; an undeclared name is refused; an ask and a send from a run are refused; the deadline; on stop the handle goes and the job stays; `h:Advance`.
+- **Depends on:** V5.8, contract A4, C4; after V1.2 (same `v3.rs`).
+- **Parallel:** with V5.6, V5.10, V5.11. Not with V5.1 or V5.5 (same `v3.rs` and `catalog.rs`): rebase.
+
+### V5.10. Editor service; intents 1.2.0 (S)
+
+- **Files:** `server/services/schema/editor.toml` (new), `server/services/schema/intents.toml` (from contract A1), `server/services/schema/fields.lock`, `sdk/ts/src/gen/*`, `server/services/impl/editor/Cargo.toml` (new), `server/services/impl/editor/src/lib.rs` (new), `server/services/impl/editor/tests/it/main.rs` (new), `Cargo.toml`, `server/h7-server/src/systems/services.rs`, `server/services/impl/catalog/src/book.rs` (settings `editor/command`, `editor/diff_command`).
+- **Change:** `editor.open`, `editor.diff`, scope `open` and errors (spec 23.6). Intents 1.2.0: `ViewKind` gains `editor` and `diff`, `View` gains `path?`, `line?`, `column?`, `diff?`, and declines gain `not_local` and `no_editor` (spec X17). The service checks the path, computes the diff through `git`, refuses a caller that is not a window or a key, rate-limits per window, sends the intent to the caller's window and returns its outcome.
+- **Tests:** a path inside and outside every workspace; the caller rule; the rate limit; the intent shape; the diff caps.
+- **Depends on:** V1.9a (same `intents.toml`), contract A1, A4.
+- **Parallel:** with non-schema tasks. Not with other (S) tasks.
+
+### V5.11. Editor in the SDK and TUI
+
+- **Files:** `sdk/ts/src/client/editor.ts` (new), `sdk/ts/src/client/intents.ts` (from contract A8), `sdk/ts/conformance/editor/` (new scenarios), `clients/tui/src/ui/diff.ts` (new), `clients/tui/src/ui/surfaces.ts`, `clients/tui/parity.toml`.
+- **Change:** The SDK builds the command from `editor/command`, then `$VISUAL`, then `$EDITOR`, quoting `{path}`, `{line}` and `{column}` per platform. GUI editors start detached with no console window; a terminal editor suspends the TUI. Diffs go to temp files for `editor/diff_command`, else to the TUI's own diff view. A remote window declines `editor` with `not_local` and shows diffs itself.
+- **Tests:** command building on Linux and Windows; conformance scenarios done and declined; a TUI diff view snapshot.
+- **Depends on:** V5.10, contract A8.
+- **Parallel:** with every Layer 5 task. Not with V1.18 (same `intents.ts`): rebase.
 
 ## What starts when
 
@@ -636,7 +722,8 @@ One PR per group, run one after the other (all three are (S)). Each PR body list
 | After contract (c) C2 | V3.2b, then V3.3 |
 | After Layer 0 and the contract part each names | Layer 1 |
 | After the Layer 1 tasks each names | Layer 2, the rest of Layer 3, the rest of Layer 4 |
+| After the tasks each names | Layer 5 (V5.1 to V5.11) |
 
 ## Out of this plan
 
-Bridge plugins (not in scope). The import bridge and away mode (undecided; spec 18 leaves their seams and V0.7 reserves their keys). Row renderers, thread-attached plugin state, orchestration, cost per plugin, playground, replays, install links, jam, wanted board, `@plugins` tool, staged rollout, graduation (spec 18.4).
+Bridge plugins (not in scope). The import bridge and away mode (undecided; spec 18 leaves their seams and V0.7 reserves their keys). Row renderers, thread-attached plugin state, orchestration, cost per plugin, playground, replays, install links, jam, wanted board, `@plugins` tool, staged rollout, graduation (spec 18.4). The Code and Review services (spec 23.7).
