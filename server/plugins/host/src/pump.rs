@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +26,7 @@ use h7_services_api::rt::{self, ServiceError};
 use h7_warden::Refusal;
 use prost::Message;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::actor::{Stamped, Wake};
 use crate::books::Books;
@@ -118,31 +120,56 @@ pub(crate) struct PumpParts {
     pub owed: Owed,
     /// It may send to every window.
     pub broadcast: bool,
+    /// Set by the actor when the incarnation stops, before it reads
+    /// `pending` for the opens to cancel.
+    pub stopped: Arc<AtomicBool>,
 }
 
 /// Aborts its task on drop.
 pub(crate) struct Pump(tokio::task::JoinHandle<()>);
 
-impl Drop for Pump {
-    fn drop(&mut self) {
+impl Pump {
+    /// Aborts its task. The abort lands at the task's next await, so a
+    /// send already under way still finishes (see `PumpParts::send`).
+    pub(crate) fn stop(&self) {
         self.0.abort();
     }
+}
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The calls held while the person is asked, and the asks still open.
+/// The asks go with the pump: a stopped plugin's prompt closes
+/// `cancelled` and nothing waits on it.
+struct Held {
+    tx: mpsc::UnboundedSender<(Outgoing, Answer)>,
+    asks: JoinSet<()>,
 }
 
 impl Pump {
     pub(crate) fn start(mut p: PumpParts) -> Pump {
         Pump(tokio::spawn(async move {
             // Calls held for the person's answer come back here with it.
-            let (held, mut answered) = mpsc::unbounded_channel();
+            let (tx, mut answered) = mpsc::unbounded_channel();
+            let mut held = Held {
+                tx,
+                asks: JoinSet::new(),
+            };
             loop {
                 tokio::select! {
                     out = p.rx.recv() => match out {
-                        Some(out) => p.checked(out, None, &held).await,
+                        Some(out) => p.checked(out, None, &mut held).await,
                         None => break,
                     },
                     Some((out, answer)) = answered.recv() => {
-                        p.checked(out, Some(answer), &held).await;
+                        p.checked(out, Some(answer), &mut held).await;
                     }
+                    // An ask that ended leaves the set.
+                    Some(_) = held.asks.join_next(), if !held.asks.is_empty() => {}
                 }
             }
         }))
@@ -262,14 +289,34 @@ impl PumpParts {
     /// Sends, with `waiting` recorded under the letter's id before the
     /// first try, so a fast reply always finds it (no lock is held across
     /// the send). A send that fails for good forgets it again.
-    async fn send(&self, letter: Letter, waiting: Option<Waiting>) -> Result<MsgId, SendError> {
-        let id = letter.id;
+    ///
+    /// A stream or subscription open sent while the actor stopped may be
+    /// one the actor did not see in `pending`. The actor sets `stopped`
+    /// before it reads `pending`, so such an open sees the flag here and
+    /// is cancelled after it went out. At worst it is cancelled twice.
+    async fn send(&self, l: Letter, waiting: Option<Waiting>) -> Result<MsgId, SendError> {
+        let id = l.id;
+        let open = (waiting.as_ref())
+            .filter(|w| w.is_open())
+            .map(|w| w.to().clone());
         if let Some(w) = waiting {
             lock(&self.pending).insert(id, w);
         }
-        let sent = send_waiting(&self.ctx, letter, None).await;
+        let sent = send_waiting(&self.ctx, l, None).await;
         if sent.is_err() {
             lock(&self.pending).remove(&id);
+        } else if let Some(to) = open
+            && self.stopped.load(Ordering::SeqCst)
+        {
+            lock(&self.pending).remove(&id);
+            let cancel = letter(
+                &self.ctx,
+                Kind::Cancel,
+                to,
+                Body::wire(Vec::new()),
+                Some(id),
+            );
+            let _ = self.ctx.send_letter(cancel);
         }
         sent
     }
@@ -456,12 +503,7 @@ impl PumpParts {
     /// without one is held while the person is asked (the first time), and
     /// comes back with their `answer`; any other is refused
     /// `h7/consent_needed`.
-    async fn checked(
-        &mut self,
-        out: Outgoing,
-        answer: Option<Answer>,
-        held: &mpsc::UnboundedSender<(Outgoing, Answer)>,
-    ) {
+    async fn checked(&mut self, out: Outgoing, answer: Option<Answer>, held: &mut Held) {
         let call = match &out {
             Outgoing::Call {
                 id,
@@ -492,11 +534,14 @@ impl PumpParts {
             return self.one(out).await;
         }
         if answer.is_none() && self.ask_first.may(leave) {
-            let (first_use, name, held) =
-                (Arc::clone(&self.first_use), self.name.clone(), held.clone());
-            tokio::spawn(async move {
+            let (first_use, name, tx) = (
+                Arc::clone(&self.first_use),
+                self.name.clone(),
+                held.tx.clone(),
+            );
+            held.asks.spawn(async move {
                 let answer = first_use.ask(&name, leave).await;
-                let _ = held.send((out, answer));
+                let _ = tx.send((out, answer));
             });
             return;
         }

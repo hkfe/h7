@@ -141,6 +141,15 @@ impl Pool {
         self.workers.len()
     }
 
+    /// How many VMs the pool holds now.
+    pub fn live(&self) -> usize {
+        self.load
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live
+            .len()
+    }
+
     /// Makes the plugin `name`'s VM on the worker with the fewest VMs.
     pub fn spawn(&self, name: &str, config: VmConfig) -> Result<VmHandle, SpawnError> {
         let worker = {

@@ -547,6 +547,8 @@ impl PluginHost {
         kernel.revive(&addr);
         drop(kernel);
         s.recompute_eager();
+        // Its `[load] on` may have changed, and a fired trigger is gone.
+        crate::service::retrigger(s);
         if s.is_eager(name) {
             self.ensure_plugin(name).await?;
         }
@@ -690,6 +692,7 @@ impl PluginHost {
             kernel.revive(&addr);
         }
         s.recompute_eager();
+        crate::service::retrigger(s);
         for name in names {
             if s.is_eager(name)
                 && let Err(e) = self.ensure_plugin(name).await
@@ -782,6 +785,8 @@ impl PluginHost {
         }
         s.shared.books.revived(name);
         s.recompute_eager();
+        // Its event triggers go with it.
+        crate::service::retrigger(s);
         Ok(())
     }
 }
