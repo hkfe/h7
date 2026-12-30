@@ -5,7 +5,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
-import { OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { UiEventReplySchema, UiEventRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { AccentKind, UiComponent as C, UiMotion, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
@@ -481,4 +481,31 @@ test("a status mount with a target shows only while that thread is on screen", a
   await mount(world, `${PLUGIN}/ui/there`, UiSlot.STATUS, badge("other thread"), { target: "h7://you/laptop/thread/2" })
   const shown = statusSegments(world.app).map((l) => plain(l).trim())
   expect(shown).toEqual(["everywhere", "this thread"])
+})
+
+// /manager ran, the server answered with no text, and nothing showed: the
+// Plugins panel it fills opened only from the alt+l list.
+test("a plugin command that shows no text opens that plugin's panel; another plugin's command opens none", async () => {
+  w = await sdkWorld()
+  const world = w
+  const row = (name: string, source: string) => toBinary(CommandSchema, create(CommandSchema, { name, description: `the ${name} command`, source }))
+  world.gw.set(CATALOG, "Catalog", "commands", [row("demo", "plugin:demo"), row("other", "plugin:other")])
+  await changedUntil(world.app, () => world.app.commandList().some((c) => c.name === "demo"))
+  const panel = `${PLUGIN}/ui/panel.plugins`
+  await mount(world, panel, UiSlot.SCREEN, INPUTS, { title: "Plugins", show: UiShow.LISTED })
+  // A plain mount of the plugin is not its panel.
+  await mount(world, M, UiSlot.SCREEN, INPUTS, { title: "Demo", show: UiShow.LISTED })
+  const run = (line: string) => {
+    world.advance(GUARD_MS)
+    type(world.app, line)
+    press(world.app, "enter")
+  }
+  run("/other")
+  await Bun.sleep(20)
+  expect(world.app.uiBrowser).toBeUndefined()
+  run("/demo")
+  await waitFor(() => world.app.browserMount()?.address === panel, "the panel")
+  expect(focus(world, panel)).toBe("1")
+  press(world.app, "escape")
+  expect(world.app.browserMount()).toBeUndefined()
 })

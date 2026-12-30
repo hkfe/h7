@@ -2811,6 +2811,21 @@ export class App {
     }
   }
 
+  /**
+   * After plugin command `name` ran: a plugin command shows no text, so
+   * when its plugin has a panel (`UI:SetPanel`, the mount `panel.<id>`)
+   * the panel opens, as from the alt+l list (`/manager`, `/usage`).
+   */
+  private openCommandPanel(name: string) {
+    const source = this.server.catalog?.commands({}).find((c) => c.name === name)?.source ?? ""
+    if (!source.startsWith("plugin:")) return
+    const plugin = source.slice("plugin:".length)
+    const panel = this.uiMounts("screen").find((m) => m.pluginName === plugin && m.show === "listed" && m.id.startsWith("panel."))
+    if (!panel) return
+    this.uiBrowser ??= new UiBrowser()
+    this.browserStep({ kind: "entry", address: panel.address })
+  }
+
   /** What a key in the plugin UI list did: close it, or open or pick an entry. */
   private browserStep(step: BrowserStep) {
     const browser = this.uiBrowser
@@ -4726,6 +4741,7 @@ export class App {
           if (handled) {
             // No turn started: Enter on an empty input goes on again.
             this.stopContinuing(session.session_id)
+            this.openCommandPanel(command.name)
             this.changed()
             return
           }
