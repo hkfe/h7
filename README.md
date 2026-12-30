@@ -1,7 +1,7 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset=".github/readme/h7-mark-light.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/h7-mark-light.svg">
   <img src="site/img/h7-mark.svg" width="132" alt="H7">
 </picture>
 
