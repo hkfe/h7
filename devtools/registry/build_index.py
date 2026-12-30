@@ -2,7 +2,7 @@
 """Check ``plugins/registry.toml`` and build ``plugins/marketplace.json`` from it.
 
     python devtools/registry/build_index.py check
-    python devtools/registry/build_index.py build [--out PATH]
+    python devtools/registry/build_index.py build [--out PATH] [--previous PATH] [--compat PATH]
 
 Every plugin lives in ``plugins/<name>/``; its ``plugin.toml`` is the
 author's. ``plugins/registry.toml`` holds what the author does not set, one
@@ -48,6 +48,11 @@ without a ``removed`` entry. A removed plugin stays in the index as
 ``{removed, latest, versions}``, so a later build still checks a plugin
 that comes back under its name against what was published.
 
+``build --compat PATH`` reads ``compat.json``, the weekly compat matrix
+(``devtools/registry/compat.py``), and gives each version it lists
+``works_with``: the H7 versions its specs passed on, oldest first. A
+version the matrix has not checked has no ``works_with``.
+
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
@@ -62,6 +67,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "packaging"))
 
 from h7pkg import core, semver  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import compat as compat_matrix  # noqa: E402
 
 PLUGINS = "plugins"
 REGISTRY = f"{PLUGINS}/registry.toml"
@@ -326,12 +335,13 @@ def published(old: dict, name: str) -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def build(root: Path, previous: dict | None = None) -> dict:
+def build(root: Path, previous: dict | None = None, compat: dict | None = None) -> dict:
     """The index, with the older versions of ``previous`` (the last
     published index) kept; call :func:`problems` and
     :func:`previous_problems` first. A removed plugin the previous index
     lists keeps its latest and versions there, so it cannot come back
-    lower or with other files."""
+    lower or with other files. ``compat`` (compat.json) sets each
+    version's ``works_with``."""
     entries, _, _ = read_registry(root)
     manifests, _ = read_manifests(root)
     old = (previous or {}).get("plugins", {})
@@ -345,6 +355,8 @@ def build(root: Path, previous: dict | None = None) -> dict:
         kept = kept if isinstance(kept, dict) else {}
         plugin["versions"] = {**kept, **plugin["versions"]}
         plugins[name] = plugin
+    if compat is not None:
+        add_works_with(plugins, compat)
     for name, reason in sorted(removed(root).items()):
         was = published(old, name)
         if name in plugins or not was:
@@ -356,6 +368,17 @@ def build(root: Path, previous: dict | None = None) -> dict:
             "versions": versions if isinstance(versions, dict) else {},
         }
     return {"format": FORMAT, "plugins": plugins, "signature": None}
+
+
+def add_works_with(plugins: dict, compat: dict) -> None:
+    """Sets ``works_with`` on each version of ``plugins`` that ``compat``
+    (compat.json) lists. The versions it does not list keep what they had."""
+    found = compat_matrix.works_with(compat)
+    for name, plugin in plugins.items():
+        for version, entry in plugin.get("versions", {}).items():
+            passed = found.get(name, {}).get(version)
+            if passed is not None and isinstance(entry, dict):
+                entry["works_with"] = passed
 
 
 def below(version: str, latest) -> bool:
@@ -406,20 +429,21 @@ def render(index: dict) -> str:
     return json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n"
 
 
-USAGE = "usage: python devtools/registry/build_index.py check | build [--out PATH] [--previous PATH]"
+USAGE = "usage: python devtools/registry/build_index.py check | build [--out PATH] [--previous PATH] [--compat PATH]"
 
 
-def parse(argv: list[str], root: Path) -> tuple[str, Path | None, Path | None] | None:
+def parse(argv: list[str], root: Path) -> tuple[str, Path | None, Path | None, Path | None] | None:
     if argv == ["check"]:
-        return "check", None, None
+        return "check", None, None, None
     if not argv or argv[0] != "build" or len(argv) % 2 == 0:
         return None
     options = dict(zip(argv[1::2], argv[2::2]))
-    if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous"}:
+    if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous", "--compat"}:
         return None
     out = Path(options["--out"]) if "--out" in options else root / PLUGINS / "marketplace.json"
     previous = Path(options["--previous"]) if "--previous" in options else None
-    return "build", out, previous
+    compat = Path(options["--compat"]) if "--compat" in options else None
+    return "build", out, previous, compat
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:
@@ -427,7 +451,7 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     if parsed is None:
         print(USAGE, file=sys.stderr)
         return 2
-    command, out, previous_path = parsed
+    command, out, previous_path, compat_path = parsed
     found = problems(root)
     previous = None
     if not found and previous_path is not None:
@@ -440,10 +464,17 @@ def main(argv: list[str], root: Path = ROOT) -> int:
                 found = [f"{previous_path}: not a JSON object"]
             else:
                 found = previous_problems(root, previous)
+    compat = None
+    if not found and compat_path is not None:
+        try:
+            compat = json.loads(compat_path.read_text(encoding="utf-8"))
+            compat_matrix.works_with(compat)
+        except (OSError, ValueError, compat_matrix.CompatError) as e:
+            found = [f"{compat_path}: {e}"]
     if found:
         print("\n".join(found), file=sys.stderr)
         return 1
-    index = build(root, previous)
+    index = build(root, previous, compat)
     if command == "build":
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(render(index), encoding="utf-8", newline="\n")
