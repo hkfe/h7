@@ -360,6 +360,7 @@ impl ServicesSystem {
         let store = at.store.clone();
         let config_at = service_address(at.node, "config")
             .map_err(|e| ServerError::start("the config service", e))?;
+        let tree = replicator.clone();
         let hook: AppendHook = Arc::new(move |log| {
             if let Some(r) = replicator.get() {
                 r.appended(log);
@@ -461,7 +462,7 @@ impl ServicesSystem {
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
             Arc::new(
                 h7_svc_history::History::new(vec![history]).with_opener(Arc::new(
-                    crate::open_chat::StoredChats::new(store.clone(), claude_dir(), hook),
+                    crate::open_chat::StoredChats::new(store.clone(), claude_dir(), hook, tree),
                 )),
             ),
             Arc::new(h7_svc_usage::Usage::new(store, budget_reader)),

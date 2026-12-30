@@ -4,10 +4,13 @@
 //! message goes on with it. The CLI's own file is only read.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use h7_kernel::Address;
+use h7_kernel::{AddrPattern, Address};
 use h7_services_api::rt::BoxFuture;
+use h7_statetree::Value;
+use h7_statetree::replicator::Replicator;
+use h7_statetree::tree::View;
 use h7_store::error::StoreError;
 use h7_store::store::Store;
 use h7_svc_catalog::AppendHook;
@@ -21,6 +24,10 @@ use crate::import05::{ImportError, now_ms};
 /// the chat's own id: the same each time, so a chat has one such thread.
 pub const ID_PREFIX: &str = "cli-";
 
+// h7-lint: allow(agent-name) the one CLI whose stored chats are read
+/// The backend whose chats are in `claude_dir`.
+const BACKEND: &str = "claude";
+
 /// Makes the threads, from the chats in `claude_dir`.
 pub struct StoredChats {
     store: Arc<Store>,
@@ -28,15 +35,48 @@ pub struct StoredChats {
     /// Told of a new thread's log, so it is in the state tree at once: no
     /// actor runs for the thread until its first message.
     wrote: AppendHook,
+    /// The state tree, which knows the chat each thread goes on with; set
+    /// once the spine made it, before any call is served.
+    tree: Arc<OnceLock<Replicator>>,
 }
 
 impl StoredChats {
-    pub fn new(store: Arc<Store>, claude_dir: PathBuf, wrote: AppendHook) -> StoredChats {
+    pub fn new(
+        store: Arc<Store>,
+        claude_dir: PathBuf,
+        wrote: AppendHook,
+        tree: Arc<OnceLock<Replicator>>,
+    ) -> StoredChats {
         StoredChats {
             store,
             claude_dir,
             wrote,
+            tree,
         }
+    }
+
+    /// The thread of `node` that goes on with `chat` already: one made in
+    /// H7, or one the 0.5 import made. A second one would write to the
+    /// CLI's same file.
+    async fn thread_with(
+        &self,
+        node: &Address,
+        chat: &str,
+    ) -> Result<Option<Address>, SourceError> {
+        let Some(tree) = self.tree.get() else {
+            return Ok(None);
+        };
+        // Takes in what was logged a moment ago. A log that cannot be read
+        // has its own notice, and stops no other chat from opening.
+        let _ = tree.drain().await;
+        let threads: AddrPattern = format!("{node}/thread/*").parse().map_err(why)?;
+        let mut found = None;
+        tree.read().visit(&threads, View::Server, &mut |thread| {
+            if found.is_none() && thread.get("session_id").and_then(Value::as_str) == Some(chat) {
+                found = Some(thread.addr.clone());
+            }
+        });
+        Ok(found)
     }
 }
 
@@ -53,10 +93,16 @@ impl ChatOpener for StoredChats {
                 node,
                 mut limits,
             } = open;
+            if chat.backend != BACKEND {
+                return Err(why(format!("only {BACKEND} chats can be opened")));
+            }
             let id = format!("{ID_PREFIX}{}-{}", chat.backend, chat.id);
             let me = node.child("thread", &id).map_err(why)?;
             if self.store.logs().head(&me).await.map_err(why)?.0 != 0 {
                 return Ok(me);
+            }
+            if let Some(thread) = self.thread_with(&node, &chat.id).await? {
+                return Ok(thread);
             }
             let now = now_ms();
             // As for a thread `threads.create` makes: it outlives the caller's grant.
