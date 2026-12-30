@@ -55,7 +55,9 @@ fn turn_records_become_facts() {
         facts(backend::SESSION_STARTED, started),
         Some(Fact::SessionStarted {
             session_id: "s1".into(),
-            model: "m".into()
+            model: "m".into(),
+            backend: None,
+            account: None,
         })
     );
     assert_eq!(

@@ -385,8 +385,8 @@ impl ThreadActor {
         // 0.5's notice: where the thread goes on, and that the next
         // message sends the conversation (or what was missed) to the new
         // backend's provider.
-        let returning = self.state.handoff_since.is_some();
-        let since = self.state.handoff_since;
+        let returning = self.state.handoff_since().is_some();
+        let since = self.state.handoff_since();
         let handed = self.handoff_text(since).await?.flatten();
         let handed = handed.map(|h| h.left_out);
         let name = self.backend_name();

@@ -700,8 +700,8 @@ impl ThreadActor {
     /// one, which answers once it is created (`fork_answered`). Refused
     /// with `h7/thread_cannot_fork` when the backend cannot fork, the
     /// thread is not a top-level one, a turn runs, there is no session yet
-    /// or `at_seq` would cut the conversation. Nor before a backend the
-    /// thread moved to has the conversation: its session is what is forked.
+    /// or `at_seq` would cut the conversation. Nor while a seed is due: the
+    /// applied route's native session is what is forked.
     async fn fork(
         &mut self,
         ctx: &Ctx,
@@ -723,17 +723,18 @@ impl ThreadActor {
         if self.state.turn_open {
             return Ok(self.cannot_fork("a turn is running; fork it when the turn ends"));
         }
-        let since = self.state.handoff_since;
-        if self.state.handoff && self.handoff_text(since).await? != Some(None) {
+        // The applied route's native session is what is forked. While a
+        // seed is due it lacks the history the seed would send.
+        if self.state.seed_due.is_some() {
             return Ok(self.cannot_fork(format!(
-                "{} does not have its conversation yet; send it a message first",
+                "send a message first, so {} has this thread's history",
                 self.backend_name()
             )));
         }
         let session = self
             .state
-            .session_id
-            .clone()
+            .session_id()
+            .map(str::to_owned)
             .or_else(|| self.warm.as_ref().and_then(|w| w.session_id.clone()));
         let Some(session) = session else {
             return Ok(self.cannot_fork("it has no backend session yet"));
