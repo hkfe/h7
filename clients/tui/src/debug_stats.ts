@@ -2,9 +2,10 @@
 // Each call or stream a client opened is paired with its first answer (the
 // envelope whose cause is its id), so it shows how long each kind took,
 // which failed and how, which never got an answer, and whether the
-// recording itself lost records. State-tree batches are counted by what they
-// changed, whether or not their stream's open is in the recording. A `--redact`ed recording works as well:
-// kinds, ids and causes are all it needs (error codes are then unknown).
+// recording itself lost records. State-tree batches are counted by what
+// they changed, whether or not their stream's open is in the recording. A
+// `--redact`ed recording works as well: kinds, ids and causes are all it
+// needs (error codes are then unknown).
 
 import { type DebugRecord, type Filter, isBackend, matches, propsOf, treeOf } from "./debug"
 

@@ -350,9 +350,9 @@ fn carries_answer(env: &Envelope) -> bool {
 }
 
 /// Whether an answer may hold a grant token: the reply to a gateway
-/// `attach` or `grant`, and a gateway reply whose call the dump never saw.
-/// A gateway stream item is read instead: it holds none when it is an
-/// error or a `ServerEvent` that is not `attach`.
+/// `attach` or `grant`, and a gateway reply whose call the dump never saw
+/// unless it is an error. A gateway stream item is read instead: it holds
+/// none when it is an error or a `ServerEvent` that is not `attach`.
 fn may_carry_grant(env: &Envelope, cause: Option<Open>) -> bool {
     if !carries_answer(env) {
         return false;
@@ -363,8 +363,14 @@ fn may_carry_grant(env: &Envelope, cause: Option<Open>) -> bool {
     }
     match cause {
         Some(open) => open.grant,
-        None => gateway,
+        None => gateway && !is_error(env),
     }
+}
+
+/// Whether an answer reads as an error reply. An error holds no grant.
+fn is_error(env: &Envelope) -> bool {
+    pb::common::Reply::decode(env.payload.as_ref())
+        .is_ok_and(|r| matches!(r.result, Some(pb::common::reply::Result::Error(_))))
 }
 
 /// A gateway stream item that cannot hold a grant token: an error, or a

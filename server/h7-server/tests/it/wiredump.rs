@@ -7,7 +7,7 @@ use h7_server::args::{Command, parse};
 use h7_server::wiredump::{CALLS_KEPT, DumpOptions, Dumper, dump, dump_error, hidden_token};
 use h7_services_api::pb::commands::{RunReply, RunRequest};
 use h7_services_api::pb::common::{
-    Call, Event, Reply, call::Target, event::Name, reply::Result as ReplyResult,
+    Call, Event, Reply, ServiceError, call::Target, event::Name, reply::Result as ReplyResult,
 };
 use h7_services_api::pb::gateway::{AttachInfo, Delta, Failure, PropDelta, ServerEvent, TreeBatch};
 use h7_services_api::pb::tree::Value as TreeValue;
@@ -353,6 +353,19 @@ fn an_attach_streams_failure_prints_and_its_info_does_not() {
     let renewed = plain(Kind::Reply, GATEWAY, CLIENT, ok_reply(TOKEN.to_vec()));
     let line = Dumper::new(DumpOptions::default()).line(&renewed);
     assert!(!line.contains(&hex::encode(TOKEN)), "{line}");
+    // An error reply holds no grant, so it prints even with no call seen.
+    let bad = Reply {
+        result: Some(ReplyResult::Error(ServiceError {
+            code: "h7/gateway_bad_request".into(),
+            message: "the gateway has no call nope".into(),
+            ..Default::default()
+        })),
+        taint: 0,
+    };
+    let bad = plain(Kind::Reply, GATEWAY, CLIENT, bad.encode_to_vec());
+    let line = Dumper::new(DumpOptions::default()).line(&bad);
+    assert!(line.contains("h7/gateway_bad_request"), "{line}");
+    assert!(!line.contains("hidden: grant"), "{line}");
 }
 
 #[test]
