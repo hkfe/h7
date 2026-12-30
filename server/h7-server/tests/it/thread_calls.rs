@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use h7_kernel::{Address, Kind};
 use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
+use h7_services_api::pb::gateway as g;
 use h7_services_api::pb::thread as t;
 use h7_services_api::pb::threads as th;
 use prost::Message;
@@ -255,5 +256,99 @@ async fn a_client_creates_a_thread_and_talks_to_it() {
             "interrupt"
         ]
     );
+    server.stop().await;
+}
+
+/// The thread's one prompt, once it asked, and what it offers.
+async fn asked(client: &Client, threads: &Address, thread: &Address) -> (Address, String) {
+    until_logged(client, threads, thread, "tree.prompt_open", "always:").await;
+    let logged = transcript(client, threads, thread).await;
+    let (.., json) = logged
+        .iter()
+        .find(|(_, k, _)| k == "tree.prompt_open")
+        .unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(json).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (thread.child("prompt", &id).unwrap(), json.clone())
+}
+
+/// "Don't ask again for this folder", chosen in a window: the gateway's
+/// prompt desk tells the thread, the tool runs, the rule is kept, and the
+/// same command is not asked about again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_answer_reaches_the_thread_and_is_not_asked_again() {
+    let chat = fake_chat_factory("claude");
+    let (home, server, client) = paired_server_on(34, vec![chat.clone()]).await;
+    let threads = server.node.child("svc", "threads").unwrap();
+    let gateway = server.node.child("gateway", "main").unwrap();
+    let create = th::CreateRequest {
+        title: None,
+        backend: "claude".into(),
+        model: None,
+        cwd: home.path().display().to_string(),
+    };
+    let made = client
+        .call(&threads, "create", create.encode_to_vec())
+        .await;
+    let made = th::CreateReply::decode(outcome(&made).unwrap().as_slice()).unwrap();
+    let thread: Address = made.thread.parse().unwrap();
+    let send = t::SendRequest {
+        text: "run cargo test".into(),
+        images: vec![],
+    }
+    .encode_to_vec();
+
+    outcome(&client.call(&thread, "send", send.clone()).await).unwrap();
+    let (prompt, offer) = asked(&client, &threads, &thread).await;
+    assert!(offer.contains("always:folder"), "{offer}");
+
+    let answer = g::AnswerPromptRemote {
+        prompt: prompt.to_string(),
+        answer: "always:folder".into(),
+    }
+    .encode_to_vec();
+    // The desk hears of the prompt a moment after the log has it.
+    for i in 0.. {
+        match outcome(
+            &client
+                .remote(&gateway, "gateway.answer_prompt", answer.clone())
+                .await,
+        ) {
+            Ok(_) => break,
+            Err(e) if e == "h7/prompt_unknown" && i < POLLS => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(e) => panic!("answer_prompt was refused: {e}"),
+        }
+    }
+    until_logged(
+        &client,
+        &threads,
+        &thread,
+        "tree.prompt_closed",
+        "always:folder",
+    )
+    .await;
+    let rules = std::fs::read_to_string(home.path().join("threads/rules.json")).unwrap();
+    assert!(rules.contains("cargo"), "{rules}");
+
+    // The same command again: allowed at once, with no second prompt.
+    outcome(&client.call(&thread, "send", send).await).unwrap();
+    let twice = ["user:run cargo test", "allow:r2"].repeat(2);
+    for _ in 0..POLLS {
+        if chat.heard.lock().unwrap().len() >= twice.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*chat.heard.lock().unwrap(), twice);
+    let logged = transcript(&client, &threads, &thread).await;
+    let prompts = logged
+        .iter()
+        .filter(|(_, k, _)| k == "tree.prompt_open")
+        .count();
+    assert_eq!(prompts, 1, "{logged:?}");
     server.stop().await;
 }
