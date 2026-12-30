@@ -480,6 +480,21 @@ impl ThreadActor {
 
     /// Re-mints the grant from the logged chain and restores this level's
     /// budget (Decisions 5 and 6).
+    /// A turn that was running when the actor stopped (a crash, a server
+    /// restart) never logged its end: it ends `interrupted` now, so the
+    /// thread reads idle and stops being busy (contract 8.10).
+    async fn end_lost_turn(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        if !self.state.turn_open {
+            return Ok(());
+        }
+        let ev = pb::thread::TurnEndedEvent {
+            status: pb::thread::TurnStatus::Interrupted as i32,
+            ..Default::default()
+        };
+        let kind = crate::kinds::backend::stored::TURN_ENDED;
+        self.append(ctx, kind, ev.encode_to_vec()).await
+    }
+
     pub(crate) fn grant_up(&mut self, ctx: &Ctx) {
         let Some(created) = &self.state.created else {
             return;
@@ -1468,6 +1483,9 @@ impl Behaviour for ThreadActor {
             self.load_snapshot();
             self.sync_state().await?;
             self.grant_up(ctx);
+            // Before the tier and the queue reset, so the turn's end is
+            // logged while the log still says it ran.
+            self.end_lost_turn(ctx).await?;
             if self.state.tier == crate::msg::Tier::Hot {
                 self.set_tier(ctx, "warm", "restart").await?;
             }
