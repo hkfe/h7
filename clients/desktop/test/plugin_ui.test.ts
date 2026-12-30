@@ -1,4 +1,4 @@
-// The components of a plugin's UI on H7 0.6 (src/ui/plugin_ui.tsx): each is
+// The components of a plugin's UI (src/ui/plugin_ui.tsx): each is
 // drawn, what comes from a plugin is words and never markup, and what is too
 // much is left out. Never how anything looks.
 

@@ -1,4 +1,4 @@
-// A stand-in for an H7 0.6 server in memory, for the tests and `npm run
+// A stand-in for an h7-server in memory, for the tests and `npm run
 // dev:mock`. Never part of the app. The page's own link (SdkServer) runs on
 // the SDK's FakeGateway: the threads are its nodes and logs, and the service
 // ports are served here, with a send queue, turns, the catalog and the chats

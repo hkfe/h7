@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 /**
- * The window on H7 0.6 on a thread where `events` came (thread/1; thread/2
+ * The window on a thread where `events` came (thread/1; thread/2
  * and thread/3 beside it), its card's first second over unless `early`.
  * `answers` are what the window answered, as the ports were asked.
  */

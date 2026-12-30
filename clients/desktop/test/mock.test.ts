@@ -1,5 +1,5 @@
 // The mock server is what the other tests and `npm run dev:mock` believe,
-// so what it does as an H7 0.6 server does is tested here, and its sample
+// so what it does as an h7-server does is tested here, and its sample
 // threads (dev/scenes.ts) are played.
 
 import { afterEach, expect, test } from "bun:test"

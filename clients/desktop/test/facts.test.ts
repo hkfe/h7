@@ -1,8 +1,8 @@
-// What stands around a chat on H7 0.6 (src/connection/sdk/facts.ts,
+// What stands around a chat (src/connection/sdk/facts.ts,
 // src/state/facts.ts): the cost, the tokens and the context in the line
 // under the message box, the plan's limits, the context chips, the todos,
 // the server's notices, and its questions that want words. The window over
-// the 0.6 adapter over the SDK's FakeGateway.
+// the adapter over the SDK's FakeGateway.
 
 import { afterEach, expect, test } from "bun:test"
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"

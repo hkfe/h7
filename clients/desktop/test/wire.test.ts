@@ -1,4 +1,4 @@
-// The page's H7 0.6 link (src/connection/wire.ts) over a fake core: the
+// The page's link (src/connection/wire.ts) over a fake core: the
 // core's four commands passed to an SDK FakeGateway, as the Rust relay
 // passes them to the server's pipe.
 

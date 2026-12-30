@@ -28,7 +28,7 @@ async function on(mock: MockServer, native: Partial<Native> = {}): Promise<App> 
   return app
 }
 
-/** A window on H7 0.6 over a FakeGateway with `threads`, every one listed; `calls` is what its ports were asked. */
+/** A window over a FakeGateway with `threads`, every one listed; `calls` is what its ports were asked. */
 async function sdkOn(native: Partial<Native> = {}, ...threads: FakeThread[]) {
   const { gw, threads: ids } = await sdkGateway(threads)
   const calls: string[] = []

@@ -10,7 +10,7 @@ export function h7Home(env: NodeJS.ProcessEnv = process.env): string {
   return set && set.length > 0 ? set : join(homedir(), ".h7")
 }
 
-/** The home's canonical path (created if missing), without a `\\?\` prefix, as h7-protocol has it. */
+/** The home's canonical path (created if missing), without a `\\?\` prefix. */
 export function canonicalHome(home: string): string {
   mkdirSync(home, { recursive: true })
   const path = realpathSync.native(home)

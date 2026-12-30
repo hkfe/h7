@@ -1,5 +1,5 @@
 // Which threads and chats are swarms: seen by their subagents, and known
-// again by chat id after a restart. The windows are on H7 0.6, over the
+// again by chat id after a restart. The windows are, over the
 // SDK's FakeGateway.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
@@ -33,7 +33,7 @@ afterEach(() => {
 })
 
 /**
- * A window on H7 0.6, over the FakeGateway `gw`, with every thread listed.
+ * A window, over the FakeGateway `gw`, with every thread listed.
  * The FakeGateway takes one connection at a time: the window before goes
  * first, as after a restart.
  */

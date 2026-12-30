@@ -34,7 +34,7 @@ interface Heard {
 }
 
 /**
- * A window on H7 0.6 on thread `a` of a FakeGateway that holds `a` and `b`
+ * A window on thread `a` of a FakeGateway that holds `a` and `b`
  * (thread/1 and thread/2). What is sent comes back in the thread's log, as
  * the server's thread actor logs it. `server` hears the sends.
  */

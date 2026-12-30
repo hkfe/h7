@@ -1,4 +1,4 @@
-// Rename, pin, fork and close on H7 0.6: typed, and from the menu of a
+// Rename, pin, fork and close: typed, and from the menu of a
 // chat's row in the sidebar.
 
 import { afterEach, expect, test } from "bun:test"
