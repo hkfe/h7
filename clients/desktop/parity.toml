@@ -19,7 +19,7 @@
 "action:ui.open_settings" = "supported"
 "action:ui.paste_image" = "supported"
 "action:ui.pick_effort" = "supported"
-"action:ui.pick_mode" = "supported"
+"action:ui.pick_mode" = "gap: the mode menu draws the model's mode Option, but Claude and Codex send none yet, so it does not show there (asked of the backends track)"
 "action:ui.pick_model" = "supported"
 "action:ui.pin_thread" = "supported"
 "action:ui.quit" = "no: the window closes as any window does; the app has no quit key of its own"
