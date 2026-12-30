@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use h7_kernel::notice::{Notice, NoticeSink, codes};
+use h7_errors::codes;
+use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, Body, Envelope, Kind, Letter};
 use h7_server::systems::commands::COMMANDS_CLASSIFY;
 use h7_server::systems::{

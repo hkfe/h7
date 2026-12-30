@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 
+use h7_errors::codes;
+
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
     /// The io error is the source, not part of the message: the cause line
@@ -39,16 +41,16 @@ pub enum IdentityError {
 impl IdentityError {
     pub fn code(&self) -> &'static str {
         match self {
-            IdentityError::Io { .. } => "h7/identity_io",
-            IdentityError::BadKeyFile { .. } => "h7/identity_bad_key",
-            IdentityError::BadName(_) => "h7/identity_bad_name",
-            IdentityError::BadPublicKey => "h7/identity_bad_public_key",
-            IdentityError::BadSignature => "h7/identity_bad_signature",
-            IdentityError::Encode => "h7/identity_encode",
-            IdentityError::Rng(_) => "h7/identity_rng",
-            IdentityError::BadKeyring { .. } => "h7/identity_bad_keyring",
-            IdentityError::PetnameTaken(_) => "h7/identity_petname_taken",
-            IdentityError::KeyKindChanged(_) => "h7/identity_key_kind_changed",
+            IdentityError::Io { .. } => codes::IDENTITY_IO.as_str(),
+            IdentityError::BadKeyFile { .. } => codes::IDENTITY_BAD_KEY.as_str(),
+            IdentityError::BadName(_) => codes::IDENTITY_BAD_NAME.as_str(),
+            IdentityError::BadPublicKey => codes::IDENTITY_BAD_PUBLIC_KEY.as_str(),
+            IdentityError::BadSignature => codes::IDENTITY_BAD_SIGNATURE.as_str(),
+            IdentityError::Encode => codes::IDENTITY_ENCODE.as_str(),
+            IdentityError::Rng(_) => codes::IDENTITY_RNG.as_str(),
+            IdentityError::BadKeyring { .. } => codes::IDENTITY_BAD_KEYRING.as_str(),
+            IdentityError::PetnameTaken(_) => codes::IDENTITY_PETNAME_TAKEN.as_str(),
+            IdentityError::KeyKindChanged(_) => codes::IDENTITY_KEY_KIND_CHANGED.as_str(),
         }
     }
 

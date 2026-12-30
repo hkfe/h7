@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use h7_errors::Code;
+use h7_errors::{Code, codes};
 use serde::{Deserialize, Serialize};
 
 /// Isolation levels, loosest first: I0 trusted, I1 scoped (tools + folder
@@ -154,11 +154,6 @@ pub mod defaults {
     pub const MAX: Level = Level::I3;
 }
 
-pub const ISOLATION_LOOSER: Code = Code::new("h7/isolation_looser");
-pub const ISOLATION_ABOVE_MAX: Code = Code::new("h7/isolation_above_max");
-pub const ISOLATION_UNAVAILABLE: Code = Code::new("h7/isolation_unavailable");
-/// A notice, not a refusal: the level runs looser than asked (I2 as I1).
-pub const ISOLATION_FELL_BACK: Code = Code::new("h7/isolation_fell_back");
 /// The next step shown with `h7/isolation_fell_back` (the registry holds
 /// the same text).
 pub const FELL_BACK_NEXT: &str = "nothing to do to go on; ask for I1, or set \
@@ -178,9 +173,9 @@ pub enum IsolationError {
 impl IsolationError {
     pub fn code(&self) -> Code {
         match self {
-            IsolationError::Looser { .. } => ISOLATION_LOOSER,
-            IsolationError::AboveMax { .. } => ISOLATION_ABOVE_MAX,
-            IsolationError::Unavailable { .. } => ISOLATION_UNAVAILABLE,
+            IsolationError::Looser { .. } => codes::ISOLATION_LOOSER,
+            IsolationError::AboveMax { .. } => codes::ISOLATION_ABOVE_MAX,
+            IsolationError::Unavailable { .. } => codes::ISOLATION_UNAVAILABLE,
         }
     }
 

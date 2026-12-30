@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use h7_errors::{Code, codes};
 use tokio::sync::{Notify, Semaphore, oneshot};
 
 use crate::actor::{Behaviour, Ctx, Factory};
@@ -346,7 +347,7 @@ impl ActorStore for FakeStore {
             }
             if take(&self.faults.fail_heads) {
                 self.changed.bump();
-                return Err(StoreFault::failed("h7/internal", Injected));
+                return Err(StoreFault::failed(codes::INTERNAL.as_str(), Injected));
             }
             let head = self.do_head(addr);
             self.changed.bump();
@@ -373,7 +374,7 @@ impl ActorStore for FakeStore {
                     retry_after: FAKE_BUSY,
                 })
             } else if take(&self.faults.fail_flushes) {
-                Err(StoreFault::failed("h7/internal", Injected))
+                Err(StoreFault::failed(codes::INTERNAL.as_str(), Injected))
             } else {
                 Ok(())
             };
@@ -586,7 +587,7 @@ pub struct FakeGate {
 }
 
 /// The code `FakeGate` refuses with.
-pub const FAKE_REFUSED: &str = "h7/denied";
+pub const FAKE_REFUSED: &str = codes::DENIED.as_str();
 
 /// A gate that admits everything and keeps what it saw.
 pub fn fake_gate() -> Arc<FakeGate> {
@@ -729,16 +730,16 @@ impl NoticeLog {
         lock(&self.all).clone()
     }
 
-    pub fn of(&self, code: &str) -> Vec<Notice> {
-        self.all().into_iter().filter(|n| n.code == code).collect()
+    pub fn of(&self, code: Code) -> Vec<Notice> {
+        self.all().into_iter().filter(|n| code == n.code).collect()
     }
 
-    pub fn count(&self, code: &str) -> usize {
-        lock(&self.all).iter().filter(|n| n.code == code).count()
+    pub fn count(&self, code: Code) -> usize {
+        lock(&self.all).iter().filter(|n| code == n.code).count()
     }
 
     /// Waits until at least `n` notices with `code` arrived.
-    pub async fn wait_for(&self, code: &str, n: usize) {
+    pub async fn wait_for(&self, code: Code, n: usize) {
         self.changed.until(|| self.count(code) >= n).await;
     }
 }
@@ -748,13 +749,13 @@ impl NoticeLog {
 /// panicking.
 pub mod notice_sink_contract {
     use super::*;
-    use crate::notice::codes;
 
     /// Every kernel code, with its next step, goes in.
     pub fn takes_every_kernel_code<S: NoticeSink + ?Sized>(sink: &S) {
-        for code in codes::ALL {
+        let kernel = h7_errors::global().iter().filter(|s| s.area == "kernel");
+        for spec in kernel {
             sink.notice(Notice::kernel(
-                code,
+                spec.code,
                 a("h7://t/n/thread/contract"),
                 "contract",
             ));
@@ -771,7 +772,7 @@ pub mod notice_sink_contract {
             long.as_str(),
         ] {
             sink.notice(Notice::new(
-                "h7/internal",
+                codes::INTERNAL.as_str(),
                 a("h7://t/n/thread/contract"),
                 detail,
                 "h7 log shows the cause",
@@ -879,7 +880,9 @@ impl Behaviour for Recorder {
                     }
                 }
                 TestMsg::Panic => panic!("test panic in {}", ctx.addr()),
-                TestMsg::Fail => return Err(ActorFault::failed("h7/internal", Injected)),
+                TestMsg::Fail => {
+                    return Err(ActorFault::failed(codes::INTERNAL.as_str(), Injected));
+                }
                 TestMsg::Ping(reply) => {
                     let _ = reply.send(self.seq);
                 }
@@ -894,7 +897,7 @@ impl Behaviour for Recorder {
                         Kind::Call,
                         Body::local(TestMsg::Append { text, reply: None }),
                     )
-                    .map_err(|e| ActorFault::failed("h7/internal", e))?;
+                    .map_err(|e| ActorFault::failed(codes::INTERNAL.as_str(), e))?;
                 }
             }
             Ok(())
@@ -925,7 +928,7 @@ impl Behaviour for Echo {
         Box::pin(async move {
             let body = std::mem::replace(&mut letter.payload, Body::local(()));
             ctx.reply(&letter, body)
-                .map_err(|e| ActorFault::failed("h7/internal", e))?;
+                .map_err(|e| ActorFault::failed(codes::INTERNAL.as_str(), e))?;
             Ok(())
         })
     }

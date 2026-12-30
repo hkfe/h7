@@ -25,9 +25,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use common::{FakeStore, Injected, TestMsg, a, call, fake_gate, fake_store, thread};
+use h7_errors::codes;
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::mailbox::MAX_RETRY;
-use h7_kernel::notice::{Notice, NoticeSink, codes};
+use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::park::Parked;
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{
@@ -266,7 +267,7 @@ impl NoticeSink for Tally {
         let mut t = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *t.by_code.entry(n.code).or_default() += 1;
         *t.by_addr.entry((n.code, n.addr.clone())).or_default() += 1;
-        if n.code == codes::ACTOR_UNDELIVERED {
+        if n.code == codes::ACTOR_UNDELIVERED.as_str() {
             let count = n
                 .detail
                 .split_whitespace()
@@ -716,19 +717,23 @@ async fn budget_across_incarnations(n: usize) -> String {
     let n64 = n as u64;
     assert_eq!(revived, n.div_ceil(2), "revive found every even hold");
     assert_eq!(s.restarts, 9 * n64, "restarts: 9 per address");
-    assert_eq!(tally.count(codes::ACTOR_RESTARTED), 9 * n64);
+    assert_eq!(tally.count(codes::ACTOR_RESTARTED.as_str()), 9 * n64);
     assert_eq!(
-        tally.count(codes::ACTOR_COLD),
+        tally.count(codes::ACTOR_COLD.as_str()),
         2 * n64,
         "holds: 2 per address"
     );
     assert_eq!(s.failures, 0, "a give-up is a hold, not an escape");
-    assert_eq!(tally.count(codes::ACTOR_FAILED), 0);
+    assert_eq!(tally.count(codes::ACTOR_FAILED.as_str()), 0);
     assert_eq!(s.undelivered, 0, "nothing was queued behind a give-up");
-    assert_eq!(tally.count(codes::ACTOR_UNDELIVERED), 0);
+    assert_eq!(tally.count(codes::ACTOR_UNDELIVERED.as_str()), 0);
     for addr in &addrs {
         let t = book.track(addr);
-        assert_eq!(tally.count_at(codes::ACTOR_COLD, addr), 2, "{addr}");
+        assert_eq!(
+            tally.count_at(codes::ACTOR_COLD.as_str(), addr),
+            2,
+            "{addr}"
+        );
         assert_eq!(
             t.starts.load(SEQ),
             20,
@@ -748,7 +753,7 @@ async fn budget_across_incarnations(n: usize) -> String {
         11 * n64,
         s.failures,
         s.restarts,
-        tally.count(codes::ACTOR_COLD),
+        tally.count(codes::ACTOR_COLD.as_str()),
         s.undelivered,
         started.elapsed().as_millis()
     )
@@ -986,11 +991,19 @@ async fn escapes_under_a_faulty_store(load: Load) -> String {
         s.failures, escapes,
         "failures = injected escapes: {summary}"
     );
-    assert_eq!(tally.count(codes::ACTOR_FAILED), escapes, "{summary}");
+    assert_eq!(
+        tally.count(codes::ACTOR_FAILED.as_str()),
+        escapes,
+        "{summary}"
+    );
     // Every handled failure restarted in place; no hold during the load.
     assert_eq!(s.restarts, failed, "{summary}");
-    assert_eq!(tally.count(codes::ACTOR_RESTARTED), failed, "{summary}");
-    assert_eq!(tally.count(codes::ACTOR_COLD), 0, "{summary}");
+    assert_eq!(
+        tally.count(codes::ACTOR_RESTARTED.as_str()),
+        failed,
+        "{summary}"
+    );
+    assert_eq!(tally.count(codes::ACTOR_COLD.as_str()), 0, "{summary}");
     // Busy appends were waited out: no failure, no notice, no error.
     assert_eq!(book.sum(|t| t.append_errors.load(SEQ)), 0, "{summary}");
     // Failed flushes: counted and noticed (with the store's code) once each.
@@ -998,9 +1011,9 @@ async fn escapes_under_a_faulty_store(load: Load) -> String {
     assert_eq!(s.park_flush_failures, flush_fails, "{summary}");
     assert_eq!(tally.count("h7/internal"), flush_fails, "{summary}");
     let known = [
-        codes::ACTOR_RESTARTED,
-        codes::ACTOR_FAILED,
-        codes::ACTOR_UNDELIVERED,
+        codes::ACTOR_RESTARTED.as_str(),
+        codes::ACTOR_FAILED.as_str(),
+        codes::ACTOR_UNDELIVERED.as_str(),
         "h7/internal",
     ];
     assert!(
@@ -1043,7 +1056,7 @@ async fn escapes_under_a_faulty_store(load: Load) -> String {
     );
     let after = k.stats();
     assert_eq!(
-        tally.count(codes::ACTOR_COLD),
+        tally.count(codes::ACTOR_COLD.as_str()),
         load.addrs as u64,
         "{summary}"
     );
@@ -1165,8 +1178,8 @@ async fn the_plugin_policy_holds_at_once_and_a_revive_starts_over() {
     fail_plugin(&k, &q, TestMsg::Fail, first).await.unwrap();
     let s = k.stats();
     assert_eq!(s.restarts, 1, "only the thread restarted in place");
-    assert_eq!(tally.count(codes::ACTOR_RESTARTED), 1);
-    assert_eq!(tally.count(codes::ACTOR_COLD), 2);
+    assert_eq!(tally.count(codes::ACTOR_RESTARTED.as_str()), 1);
+    assert_eq!(tally.count(codes::ACTOR_COLD.as_str()), 2);
     assert_eq!((s.failures, s.held), (0, 2));
     assert_eq!(
         book.track(&p).starts.load(SEQ),
@@ -1183,8 +1196,8 @@ async fn the_plugin_policy_holds_at_once_and_a_revive_starts_over() {
     assert_eq!(k.presence(&p), Presence::Parked);
     ping(&k, &p, S(5), false, None).await.unwrap();
     fail_plugin(&k, &p, TestMsg::Panic, first).await.unwrap();
-    assert_eq!(tally.count(codes::ACTOR_COLD), 3);
-    assert_eq!(tally.count_at(codes::ACTOR_COLD, &p), 2);
+    assert_eq!(tally.count(codes::ACTOR_COLD.as_str()), 3);
+    assert_eq!(tally.count_at(codes::ACTOR_COLD.as_str(), &p), 2);
     assert!(k.revive(&q));
     assert!(!k.revive(&q), "nothing left to revive");
     assert_eq!(k.stats().held, 1);
@@ -1247,9 +1260,9 @@ async fn the_plugin_policy_ladder_in_real_time() {
     let s = k.stats();
     let n = addrs.len() as u64;
     assert_eq!(s.restarts, 0, "the plugin policy never restarts in place");
-    assert_eq!(tally.count(codes::ACTOR_RESTARTED), 0);
+    assert_eq!(tally.count(codes::ACTOR_RESTARTED.as_str()), 0);
     assert_eq!(
-        tally.count(codes::ACTOR_COLD),
+        tally.count(codes::ACTOR_COLD.as_str()),
         5 * n,
         "3 rungs, the revive-only hold, 1 after"
     );
@@ -1267,7 +1280,7 @@ async fn the_plugin_policy_ladder_in_real_time() {
         5 * n,
         s.failures,
         s.restarts,
-        tally.count(codes::ACTOR_COLD),
+        tally.count(codes::ACTOR_COLD.as_str()),
         s.undelivered,
         started.elapsed().as_millis()
     );

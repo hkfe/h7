@@ -506,7 +506,7 @@ pub fn dump_error(e: WireError) -> ServerError {
         WireError::Io(_) => "check that the capture can be read and stdout written",
         other => other.next_step(),
     };
-    H7Error::new(Code::new(e.code()), format!("wire dump stopped: {e}"))
+    H7Error::new(e.code(), format!("wire dump stopped: {e}"))
         .with_next(next)
         .with_source(e)
         .into()
