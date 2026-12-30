@@ -1,0 +1,314 @@
+// Intents in the TUI (contract spec 5.6): the window's IntentSurface.
+// @h7/client reads each intent once (from the attach stream and from
+// command and key replies) and calls this; it turns each into a UI piece
+// the App draws: `view` opens, focuses or closes a view, `pick` asks,
+// `reply` is a line under the input. Notes are the SDK's ToastQueue,
+// which SdkServer sends whole as a `notes` piece.
+//
+// A mount or thread an intent names may reach the replica after the intent
+// (the plugin wrote the mount, then replied): it waits for it up to
+// VIEW_WAIT_MS, then says so in this window. The TUI declines nothing
+// (spec 5.6): a picker it cannot open now (no such option in the catalog,
+// or no chat open for it) is done, with a line in this window saying why.
+
+import { create } from "@bufbuild/protobuf"
+import { type Ask, AskForm, type AskResult, DeclineReason, type Declined, DONE, type Done, type IntentSurface, type Note, type Reply, Tone, type View, ViewKind } from "@h7/client"
+
+import { ReplySchema } from "@h7/client/pb/h7/svc/intents_pb"
+
+import type { IntentOp, IntentView, PickOption, Tone as TuiTone } from "../model"
+import type { UiMessage } from "./port"
+
+/** How long an intent waits for the mount or thread it names to reach the replica. */
+export const VIEW_WAIT_MS = 3_000
+
+/** What the surface needs of the window's link to the server. */
+export interface IntentWindow {
+  /** The address of `plugin`'s mount `id`; undefined while the replica has none. */
+  mountAddress(plugin: string, id: string): string | undefined
+  /** True when the replica has the thread. */
+  hasThread(address: string): boolean
+  /** Why a picker over catalog option `option` cannot open here now; undefined when it can. */
+  pickerProblem(option: string): string | undefined
+  /** A plugin's log lines, oldest first. */
+  pluginLog(plugin: string): Promise<string[]>
+  /** An ask for the prompt at `prompt` came to this window: it pops up here, not as a card in its chat. */
+  asked(prompt: string): void
+  ui(message: UiMessage): void
+}
+
+export interface TuiIntentsOptions {
+  waitMs?: number
+  setTimer?: (fn: () => void, ms: number) => { cancel(): void }
+}
+
+const realTimer = (fn: () => void, ms: number) => {
+  const t = setTimeout(fn, ms)
+  return { cancel: () => clearTimeout(t) }
+}
+
+/** The one key a view has in this window: `mount:<address>`, `picker:model`, `settings`. */
+export function viewKey(view: IntentView): string {
+  switch (view.kind) {
+    case "mount":
+      return `mount:${view.address}`
+    case "thread":
+      return `thread:${view.thread}`
+    case "picker":
+      return `picker:${view.option}`
+    case "log":
+      return `log:${view.plugin}`
+    default:
+      return view.kind
+  }
+}
+
+export function toneOf(tone: Tone): TuiTone {
+  switch (tone) {
+    case Tone.OK:
+      return "ok"
+    case Tone.WARN:
+      return "warn"
+    case Tone.ERROR:
+      return "error"
+    default:
+      return "normal"
+  }
+}
+
+/** A reply as one line: the text, its code, then what to do next. */
+export function replyText(reply: Reply): string {
+  const code = reply.code ? ` [${reply.code}]` : ""
+  return `${reply.text}${code}${reply.next ? `\n${reply.next}` : ""}`
+}
+
+const declined = (reason: DeclineReason, detail: string): Declined => ({ declined: reason, detail })
+
+/** A view waiting for its mount or thread to reach the replica. */
+interface Waiting {
+  op: IntentOp
+  view: View
+  timer: { cancel(): void }
+}
+
+/** An ask shown as a pick: the answers its rows stand for, and who waits on it. */
+interface Asking {
+  ids: string[]
+  resolve: (r: AskResult) => void
+}
+
+export class TuiIntents implements IntentSurface {
+  /** Views intents opened, by key: closing one by hand tells the server (`closed`). */
+  private readonly opened = new Map<string, View>()
+  private readonly waiting = new Map<string, Waiting>()
+  private readonly asks = new Map<string, Asking>()
+  private n = 0
+  private readonly waitMs: number
+  private readonly setTimer: NonNullable<TuiIntentsOptions["setTimer"]>
+
+  constructor(
+    private readonly window: IntentWindow,
+    opts: TuiIntentsOptions = {},
+  ) {
+    this.waitMs = opts.waitMs ?? VIEW_WAIT_MS
+    this.setTimer = opts.setTimer ?? realTimer
+  }
+
+  open(view: View): Done | Declined {
+    return this.view("open", view)
+  }
+
+  focus(view: View): Done | Declined {
+    return this.view("focus", view)
+  }
+
+  close(view: View): Done | Declined {
+    return this.view("close", view)
+  }
+
+  ask(ask: Ask): Promise<AskResult> {
+    const confirm = ask.form === AskForm.CONFIRM
+    const choices = confirm ? [{ id: "yes", label: "Yes", detail: undefined }, { id: "no", label: "No", detail: undefined }] : ask.choices
+    const text = !confirm && choices.length === 0
+    const options: PickOption[] = choices.map((c) => ({ label: c.label, ...(c.detail ? { description: c.detail } : {}), ...(c.id === ask.default ? { current: true } : {}) }))
+    return new Promise((resolve) => {
+      // Asked again with the same prompt: the older ask is cancelled, the newer one shows.
+      this.asks.get(ask.prompt)?.resolve({ cancelled: true })
+      this.asks.set(ask.prompt, { ids: choices.map((c) => c.id), resolve })
+      this.window.asked(ask.prompt)
+      this.window.ui({
+        type: "ui",
+        ui_id: ask.prompt,
+        piece: {
+          kind: "pick",
+          title: ask.question,
+          options,
+          ...(text ? { text: true } : {}),
+          ...(ask.placeholder ? { placeholder: ask.placeholder } : {}),
+          ...(text && ask.default ? { answer: ask.default } : {}),
+        },
+      })
+    })
+  }
+
+  reply(reply: Reply): Done {
+    this.window.ui({ type: "ui", ui_id: `h7:reply:${++this.n}`, piece: { kind: "reply", text: replyText(reply), tone: toneOf(reply.tone) } })
+    return DONE
+  }
+
+  /** The SDK queued the note; SdkServer sends the whole queue on each change. */
+  notify(_note: Note): Done {
+    return DONE
+  }
+
+  /** True when `uiId` is an ask's pick: `value` is the row chosen, `text` what was typed; neither is no answer. */
+  answered(uiId: string, value: number | null, text?: string): boolean {
+    const asking = this.asks.get(uiId)
+    if (!asking) return false
+    this.asks.delete(uiId)
+    const answer = text !== undefined ? text : value === null ? undefined : asking.ids[value]
+    asking.resolve(answer === undefined ? { cancelled: true } : { answer })
+    return true
+  }
+
+  /** True when `address` is an ask's prompt. */
+  asking(address: string): boolean {
+    return this.asks.has(address)
+  }
+
+  /** An ask's prompt closed (answered in any window, timed out, removed): its pick goes from this window. */
+  promptGone(address: string): void {
+    const asking = this.asks.get(address)
+    if (!asking) return
+    this.asks.delete(address)
+    asking.resolve({ cancelled: true })
+    this.window.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address } })
+  }
+
+  /**
+   * The person closed the view with `key` (esc, ctrl+c): the View an intent
+   * opened, for `IntentHandler.closed`; undefined when no intent opened it.
+   */
+  closedByHand(key: string): View | undefined {
+    const view = this.opened.get(key)
+    this.opened.delete(key)
+    return view
+  }
+
+  /** The replica changed: a view waiting for its mount or thread opens once it is there. */
+  changed(): void {
+    for (const [key, w] of [...this.waiting]) {
+      const found = this.find(w.view)
+      if (!found) continue
+      w.timer.cancel()
+      this.waiting.delete(key)
+      this.send(w.op, w.view, found)
+    }
+  }
+
+  /** Stops the waits; asks still shown are left unanswered. */
+  dispose(): void {
+    for (const w of this.waiting.values()) w.timer.cancel()
+    this.waiting.clear()
+    for (const a of this.asks.values()) a.resolve({ cancelled: true })
+    this.asks.clear()
+  }
+
+  private view(op: IntentOp, view: View): Done | Declined {
+    switch (view.kind) {
+      case ViewKind.MOUNT:
+      case ViewKind.THREAD: {
+        const found = this.find(view)
+        if (found) {
+          this.send(op, view, found)
+          return DONE
+        }
+        // Not there: opening it waits for it; closing it is done, and an open still waiting for it stops.
+        if (op === "close") this.unwait(view)
+        else this.wait(op, view)
+        return DONE
+      }
+      case ViewKind.PICKER: {
+        const option = view.option ?? ""
+        if (op !== "close") {
+          const problem = this.window.pickerProblem(option)
+          if (problem !== undefined) {
+            this.say(`cannot ${op} the picker for ${option}: ${problem}`, Tone.WARN)
+            return DONE
+          }
+        }
+        this.send(op, view, { kind: "picker", option })
+        return DONE
+      }
+      case ViewKind.SETTINGS:
+        this.send(op, view, { kind: "settings" })
+        return DONE
+      case ViewKind.PLUGINS:
+        this.send(op, view, { kind: "plugins" })
+        return DONE
+      case ViewKind.HELP:
+        this.send(op, view, { kind: "help" })
+        return DONE
+      case ViewKind.LOG: {
+        const plugin = view.pluginLog ?? ""
+        if (op === "close") {
+          this.send(op, view, { kind: "log", plugin, lines: [] })
+          return DONE
+        }
+        this.window.pluginLog(plugin).then(
+          (lines) => this.send(op, view, { kind: "log", plugin, lines }),
+          (e: unknown) => this.say(`cannot read ${plugin}'s log: ${e instanceof Error ? e.message : String(e)}`, Tone.ERROR),
+        )
+        return DONE
+      }
+      default:
+        return declined(DeclineReason.TOO_OLD, `this client does not know view kind ${view.kind}`)
+    }
+  }
+
+  /** The mount or thread `view` names, as this window finds it; undefined while the replica has none. */
+  private find(view: View): IntentView | undefined {
+    if (view.kind === ViewKind.MOUNT) {
+      const address = this.window.mountAddress(view.plugin ?? "", view.mount ?? "")
+      return address === undefined ? undefined : { kind: "mount", address }
+    }
+    const thread = view.thread ?? ""
+    return thread !== "" && this.window.hasThread(thread) ? { kind: "thread", thread } : undefined
+  }
+
+  /** The key of a wait for the mount or thread `view` names. */
+  private waitKey(view: View): string {
+    return view.kind === ViewKind.MOUNT ? `mount:${view.plugin ?? ""}/${view.mount ?? ""}` : `thread:${view.thread ?? ""}`
+  }
+
+  /** A close for a mount or thread not there yet: an open waiting for it stops. */
+  private unwait(view: View): void {
+    const key = this.waitKey(view)
+    this.waiting.get(key)?.timer.cancel()
+    this.waiting.delete(key)
+  }
+
+  private wait(op: IntentOp, view: View): void {
+    const key = this.waitKey(view)
+    this.waiting.get(key)?.timer.cancel()
+    const timer = this.setTimer(() => {
+      if (this.waiting.get(key)?.timer !== timer) return
+      this.waiting.delete(key)
+      const what = view.kind === ViewKind.MOUNT ? `${view.plugin ?? ""}'s ${view.mount ?? ""}` : `thread ${view.thread ?? ""}`
+      this.say(`cannot ${op} ${what}: it is not there`, Tone.WARN)
+    }, this.waitMs)
+    this.waiting.set(key, { op, view, timer })
+  }
+
+  /** A line of this window's own under the input. */
+  private say(text: string, tone: Tone): void {
+    this.reply(create(ReplySchema, { text, tone }))
+  }
+
+  private send(op: IntentOp, view: View, found: IntentView): void {
+    const key = viewKey(found)
+    if (op === "close") this.opened.delete(key)
+    else this.opened.set(key, view)
+    this.window.ui({ type: "ui", ui_id: `h7:intent:${++this.n}`, piece: { kind: "view", op, key, view: found } })
+  }
+}
