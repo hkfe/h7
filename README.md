@@ -1,10 +1,13 @@
 <div align="center">
 
-<img src="site/img/h7-mark.svg" width="132" alt="H7">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset=".github/readme/h7-mark-light.svg">
+  <img src="site/img/h7-mark.svg" width="132" alt="H7">
+</picture>
 
 ### A full-screen terminal app for your coding agents.
 
-[![ci](https://img.shields.io/github/actions/workflow/status/hkfe/h7/ci.yml?branch=staging&style=flat-square&label=ci&labelColor=1a1a1a)](https://github.com/hkfe/h7/actions/workflows/ci.yml?query=branch%3Astaging) [![release](https://img.shields.io/github/v/release/hkfe/h7?style=flat-square&label=release&labelColor=1a1a1a&color=f7883a)](https://github.com/hkfe/h7/releases/latest) [![docs](https://img.shields.io/badge/docs-h7.adam.lol-f7883a?style=flat-square&labelColor=1a1a1a)](https://h7.adam.lol/docs) [![platforms](https://img.shields.io/badge/runs_on-linux%20%7C%20macos%20%7C%20windows-555?style=flat-square&labelColor=1a1a1a)](docs/guide/install.md)
+[![release](https://img.shields.io/github/v/release/hkfe/h7?style=flat-square&label=release&labelColor=1a1a1a&color=f7883a)](https://github.com/hkfe/h7/releases/latest) [![docs](https://img.shields.io/badge/docs-h7.adam.lol-f7883a?style=flat-square&labelColor=1a1a1a)](https://h7.adam.lol/docs) [![platforms](https://img.shields.io/badge/runs_on-linux%20%7C%20macos%20%7C%20windows-555?style=flat-square&labelColor=1a1a1a)](docs/guide/install.md)
 
 <br>
 
@@ -42,11 +45,9 @@ h7 stop                  # stop the server
 
 Enter sends, Esc stops the turn, `/` opens the commands, `ctrl+b` lists every thread and `?` shows the other keys.
 
-<img src="site/img/landing/threads.png" width="820" alt="The threads list: a chat waiting on an approval, with its subagents under it: one waiting, one reading a file, one done.">
-
 ## Plugins
 
-Plugins are Luau files the server runs. They add commands, keys, status segments, panels and whole screens. The status line, the threads list, themes and the screensaver are plugins you can read, edit or turn off.
+Plugins are Luau files the server runs. They add commands, keys, status segments, panels and whole screens. Themes, the screensaver, the git branch in the status line and the Plugins panel are plugins you can read, edit or turn off.
 
 - [Using plugins](docs/guide/plugins.md)
 - [Your first plugin](docs/plugins/guide/first-plugin.md)
@@ -58,11 +59,11 @@ Plugins are Luau files the server runs. They add commands, keys, status segments
 Every client talks to the same `h7-server`, so a chat open in one is live in the others.
 
 - [Terminal UI](clients/tui/): the `h7` command, full screen.
-- [Desktop app](clients/desktop/): a window on the same threads, in preview.
+- Desktop app: a window on the same threads, not in releases yet.
 
 ## Docs
 
-[h7.adam.lol/docs](https://h7.adam.lol/docs) has everything. Good places to start: [install](docs/guide/install.md), [your first thread](docs/guide/first-thread.md), [keys](docs/guide/keys.md), [configuration](docs/guide/config.md) and [troubleshooting](docs/guide/troubleshooting.md).
+[h7.adam.lol/docs](https://h7.adam.lol/docs). Start with: [install](docs/guide/install.md), [your first thread](docs/guide/first-thread.md), [keys](docs/guide/keys.md), [configuration](docs/guide/config.md) and [troubleshooting](docs/guide/troubleshooting.md).
 
 ## Contributing
 
