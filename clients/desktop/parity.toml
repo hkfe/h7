@@ -253,6 +253,8 @@
 "panel:text" = "supported"
 "remote:gateway.answer_prompt" = "supported"
 "remote:gateway.presence" = "supported"
+"remote:intents.closed" = "supported"
+"remote:intents.decline" = "gap: a view kind the app does not know is declined; a mount or thread that never comes is said in the window after 3 s but not declined, since IntentSurface.open must answer at once, as in the TUI"
 "slot:card" = "supported"
 "slot:decoration" = "supported"
 "slot:screen" = "supported"

@@ -17,6 +17,7 @@ import { answers, label } from "../view/plugin_ui"
 import type { Item, Transcript } from "../view/transcript"
 import { straight } from "../view/unseen"
 import { Icon } from "./marks"
+import { Notes } from "./notes"
 import { giveBack } from "./panel"
 import { UiLine, UiTree, type UiWith } from "./plugin_ui"
 import { read, tick } from "./watch"
@@ -111,7 +112,7 @@ export function PluginPage(props: { app: App; what: string }) {
       <header class="ui-page-head">
         <h1>{mount() ? titleOf(mount()!) : PANELS}</h1>
         <Show when={mount()}>{(shown) => <By mount={shown()} />}</Show>
-        <Close name={asked && mount() ? "Back to the list" : "Close"} close={() => ui.back()} />
+        <Close name={ui.fromList ? "Back to the list" : "Close"} close={() => ui.back()} />
       </header>
       <div class="ui-page-body">
         <Show when={mount()} fallback={<Show when={props.what === LIST}><List app={app} /></Show>}>
@@ -273,6 +274,7 @@ export function PluginToasts(props: { app: App }) {
           )
         }}
       </Each>
+      <Notes app={props.app} />
     </div>
   )
 }

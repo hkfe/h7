@@ -167,10 +167,16 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
         Err(pb::Bad(why)) => return refuse(format!("an unreadable call: {why}")),
     };
     // A chunk the page writes is an event on the gateway's attach stream:
-    // its presence.
+    // its presence, and what became of a view a plugin asked it to show
+    // (intents): that it was closed, or cannot be shown.
     if env.kind == kind::STREAM_CHUNK {
         return match (at.as_slice(), target) {
-            (["gateway", "main"], Target::Remote("presence" | "gateway.presence")) => Verdict::Pass,
+            (
+                ["gateway", "main"],
+                Target::Remote(
+                    "presence" | "gateway.presence" | "intents.closed" | "intents.decline",
+                ),
+            ) => Verdict::Pass,
             _ => refuse("the app sends no other stream data"),
         };
     }
@@ -531,6 +537,26 @@ mod tests {
         assert!(matches!(elsewhere, Verdict::Refuse(_)));
         let reply = call(kind::REPLY, &format!("{NODE}/svc/threads"), 1, "list", &[]);
         assert!(matches!(reply, Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn the_attach_stream_takes_presence_and_what_became_of_a_view() {
+        let gateway = "h7://ann/box/gateway/main";
+        for remote in ["gateway.presence", "intents.closed", "intents.decline"] {
+            let sent = call(kind::STREAM_CHUNK, gateway, 3, remote, &[]);
+            assert_eq!(sent, Verdict::Pass, "{remote}");
+        }
+        // Not what only the server says, nor apart from the stream.
+        for (kind, to, field, name) in [
+            (kind::STREAM_CHUNK, gateway, 3, "intents.open"),
+            (kind::STREAM_CHUNK, gateway, 3, "gateway.deliver"),
+            (kind::STREAM_CHUNK, gateway, 1, "intents.closed"),
+            (kind::CALL, gateway, 3, "intents.closed"),
+            (kind::CALL, "h7://ann/box/svc/intents", 1, "closed"),
+        ] {
+            let sent = call(kind, to, field, name, &[]);
+            assert!(matches!(sent, Verdict::Refuse(_)), "{to} {name}");
+        }
     }
 
     #[test]
