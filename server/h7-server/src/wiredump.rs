@@ -26,7 +26,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 
 use bytes::Bytes;
-use h7_errors::{Code, H7Error, codes};
+use h7_errors::{H7Error, codes};
 use h7_kernel::{Address, Envelope, Grant, Kind, MsgId};
 use h7_services_api::json::Json;
 use h7_services_api::{pb, registry, rt};
