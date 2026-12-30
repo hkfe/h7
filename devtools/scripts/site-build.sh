@@ -60,7 +60,24 @@ for candidate in python3.13 python3.12 python3.11 "$py"; do
 done
 if [ -n "$index_py" ]; then
     index_dir="$(mktemp -d)"
-    "$index_py" devtools/registry/build_index.py build --out "$index_dir/marketplace.json"
+    # The weekly compat matrix (compat.json on the plugin-compat branch,
+    # from the Plugins compat workflow) gives each version its
+    # works_with. Without it, or when it does not read, the library is
+    # built without works_with.
+    compat_url="${H7_PLUGIN_COMPAT_URL:-https://raw.githubusercontent.com/hkfe/h7/plugin-compat/compat.json}"
+    compat_code="$(curl -sSL -o "$index_dir/compat.json" -w '%{http_code}' "$compat_url" || true)"
+    if [ "$compat_code" = "200" ] \
+        && "$index_py" devtools/registry/build_index.py build --compat "$index_dir/compat.json" \
+            --out "$index_dir/marketplace.json"; then
+        :
+    else
+        if [ "$compat_code" = "200" ]; then
+            echo "site-build: warning: compat.json does not read; building the library without works_with" >&2
+        else
+            echo "site-build: no compat matrix (HTTP ${compat_code:-none}); building the library without works_with"
+        fi
+        "$index_py" devtools/registry/build_index.py build --out "$index_dir/marketplace.json"
+    fi
     "$py" devtools/docs/library.py --index "$index_dir/marketplace.json" --out site/plugins
     rm -rf "$index_dir"
 else

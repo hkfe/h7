@@ -315,3 +315,78 @@ fn only_a_missing_lock_reads_as_empty() {
     let e = lock::read(dir.path()).unwrap_err();
     assert!(matches!(e, GenError::Io { .. }), "{e:?}");
 }
+
+/// The contract's fields on messages that were already locked (spec
+/// contract 5.2), as `(message, field)`.
+const CONTRACT_FIELDS: &[(&str, &str)] = &[
+    ("h7.svc.commands.RunRequest", "caller"),
+    ("h7.svc.commands.RunReply", "reply"),
+    ("h7.svc.plugin.CommandRequest", "caller"),
+    ("h7.svc.plugin.CommandRequest", "request"),
+    ("h7.svc.plugin.CommandReply", "reply"),
+    ("h7.svc.plugin.KeyRequest", "caller"),
+    ("h7.svc.plugin.KeyRequest", "request"),
+    ("h7.svc.plugin.KeyReply", "reply"),
+    ("h7.svc.plugin.UiEventRequest", "caller"),
+    ("h7.svc.gateway.ServerEvent", "intent"),
+    ("h7.svc.tree.PromptNode", "form"),
+    ("h7.svc.tree.PromptNode", "client"),
+    ("h7.svc.tree.PromptNode", "choices_detail"),
+    ("h7.svc.tree.PromptView", "form"),
+    ("h7.svc.tree.PromptView", "client"),
+    ("h7.svc.tree.PromptView", "choices_detail"),
+    ("h7.svc.plugins.MountNode", "client"),
+    ("h7.svc.plugins.MountView", "client"),
+];
+
+/// The committed lock as it was before the contract: without the
+/// contract's fields and the intents service.
+fn lock_before_contract(schema: &std::path::Path) -> Lock {
+    let mut lock = lock::read(&schema.join("fields.lock")).unwrap();
+    for (message, field) in CONTRACT_FIELDS {
+        if let Some(m) = lock.messages.get_mut(*message) {
+            m.live.remove(*field);
+            m.types.remove(*field);
+        }
+    }
+    lock.messages
+        .retain(|k, _| !k.starts_with("h7.svc.intents."));
+    lock.enums.retain(|k, _| !k.starts_with("h7.svc.intents."));
+    lock
+}
+
+/// The real schema with `commands.toml` rewritten by `edit`.
+fn real_schema_ir(schema: &std::path::Path, edit: impl Fn(String) -> String) -> ir::Ir {
+    let files: Vec<_> = load::load_dir(schema)
+        .unwrap()
+        .into_iter()
+        .map(|(name, file)| {
+            if name != "commands.toml" {
+                return (name, file);
+            }
+            let text = std::fs::read_to_string(schema.join(&name)).unwrap();
+            load::parse_str(&name, &edit(text)).unwrap()
+        })
+        .collect();
+    ir::lower(&files).unwrap()
+}
+
+#[test]
+fn the_contract_adds_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let before = lock_before_contract(&schema);
+    let ir = real_schema_ir(&schema, |t| t);
+    lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    // A required caller on commands.run would break every older peer.
+    let required = real_schema_ir(&schema, |t| {
+        let optional = "caller = { n = 4, type = \"intents.Caller?\"";
+        assert!(t.contains(optional));
+        t.replace(optional, "caller = { n = 4, type = \"intents.Caller\"")
+    });
+    let d = lock::check(&required, &before).unwrap_err();
+    assert!(
+        d.iter()
+            .any(|d| d.path == "calls.run.args.caller" && d.message.contains("must be optional")),
+        "{d:#?}"
+    );
+}

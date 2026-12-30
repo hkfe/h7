@@ -10,6 +10,7 @@ use h7_kernel::notice::{Notice, NoticeSink, codes};
 use h7_kernel::{Address, Kernel, Presence};
 use h7_plugins_runtime::error::PLUGIN_ERROR;
 use h7_plugins_runtime::faults::{FaultBook, Level, LogLine, Stopped, next_step};
+use h7_plugins_runtime::rt::Print;
 
 /// `Notice::next` is `&'static str`; the exact next step is in the detail.
 pub const NOTICE_NEXT: &str = "it restarts by itself, or /plugin reload · /plugin log";
@@ -39,6 +40,14 @@ impl Books {
 
     pub fn revived(&self, name: &str) {
         self.with(name, FaultBook::revived);
+    }
+
+    /// Where `name`'s `print` and `warn` lines go: its log.
+    pub fn print_to(&self, name: &str) -> Print {
+        let (books, name) = (self.clone(), name.to_string());
+        Arc::new(move |level: Level, text: &str| {
+            books.with(&name, |b| b.write(level, text));
+        })
     }
 }
 

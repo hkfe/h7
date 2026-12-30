@@ -44,6 +44,8 @@ semver.workspace = true
 
 [dev-dependencies]
 h7-plugins-host = { path = ".", features = ["testing"] }
+# Reads the schema IR to check SERVICES against it.
+h7-services-gen = { path = "../../services/gen" }
 semver.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -136,6 +136,55 @@ test("--redact keeps ids and the target, never what was said", () => {
   expect(redact(rec("in", "call x", "{cut text")).body).toEqual({ redacted: true })
 })
 
+/** A state-tree batch as the tap writes it: the server sends the window its tree stream's item. */
+function treeRecord(): DebugRecord {
+  const tree = {
+    full: false,
+    live: true,
+    changes: [
+      { node: "h7://you/laptop/thread/3", type: "Thread", set: { status: "running", title: "my secret plan", model: null } },
+      { node: "h7://you/laptop/thread/4", type: "Thread", removed: true },
+    ],
+  }
+  const body = { kind: "stream_chunk", id: "r1", cause: "s1", from: "h7://you/laptop/gateway/main", to: WINDOW, payload: { frame: "h7.svc.common.Reply", target: null, body: { tree: {} } }, tree }
+  return { ...rec("out", "stream_chunk gateway.tree", body), link: 2 }
+}
+
+test("a tree batch reads by node: each property by name, and what was removed", () => {
+  expect(line(treeRecord())).toBe('00:00:00.000  out     #2  tui-1  stream_chunk gateway.tree  thread/3 status="running" title="my secret plan" model=null; -thread/4')
+})
+
+test("--type picks a gateway stream's items by what they carry", () => {
+  const o = filterOf(["--type", "*gateway.tree"])
+  expect(matches(o.filter, treeRecord())).toBe(true)
+  expect(matches(o.filter, rec("out", "stream_chunk gateway.log"))).toBe(false)
+  expect(matches(filterOf(["--type", "stream_chunk*"]).filter, treeRecord())).toBe(true)
+})
+
+test("--redact keeps a tree batch's addresses and property names, never their values", () => {
+  const out = redact(treeRecord())
+  expect(JSON.stringify(out)).not.toContain("secret")
+  expect(JSON.stringify(out)).not.toContain("running")
+  expect((out.body as { tree: unknown }).tree).toEqual({
+    full: false,
+    live: true,
+    changes: [
+      { node: "h7://you/laptop/thread/3", type: "Thread", set: ["status", "title", "model"] },
+      { node: "h7://you/laptop/thread/4", type: "Thread", removed: true },
+    ],
+  })
+  expect(line(out)).toContain("thread/3 status title model; -thread/4")
+})
+
+test("view reads a recorded tree batch back the same", async () => {
+  const home = temp()
+  const file = join(home, "t.jsonl")
+  writeFileSync(file, [rec("in", "call a"), treeRecord()].map((r) => JSON.stringify(r)).join("\n"))
+  const printed: string[] = []
+  expect(await runDebug(["view", file, "--type", "*gateway.tree", "--redact"], { env: { H7_HOME: home }, print: (t) => printed.push(t) })).toBe(0)
+  expect(printed).toEqual(["00:00:00.000  out     #2  tui-1  stream_chunk gateway.tree  thread/3 status title model; -thread/4"])
+})
+
 test("the sink writes JSON lines to --out and stops at --count", () => {
   const printed: string[] = []
   const saved: string[] = []

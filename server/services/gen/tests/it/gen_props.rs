@@ -22,8 +22,8 @@ use h7_services_gen::ir;
 use h7_services_gen::load;
 use h7_services_gen::lock;
 use h7_services_gen::model::{
-    CallDef, Coalesce, Direction, EnumDef, ErrorDef, EventDef, Field, Isolation, NodeDef, Prop,
-    RemoteDef, RemoteKind, Requires, SchemaFile, ServiceHeader, TypeDef, Visibility,
+    CallDef, CallStatus, Coalesce, Direction, EnumDef, ErrorDef, EventDef, Field, Isolation,
+    NodeDef, Prop, RemoteDef, RemoteKind, Requires, SchemaFile, ServiceHeader, TypeDef, Visibility,
     WorkspaceAccess,
 };
 use h7_services_gen::types::{FieldType, Scalar, TypeRef, parse_rate, parse_type};
@@ -523,6 +523,7 @@ fn calls(keys: Vec<String>) -> impl Strategy<Value = BTreeMap<String, CallDef>> 
                     errors,
                     stream,
                     vault,
+                    status: CallStatus::Served,
                 },
             ),
         0..4,
@@ -714,6 +715,7 @@ fn service_file(key: String, keys: Vec<String>) -> impl Strategy<Value = SchemaF
                         key: key.clone(),
                         version,
                         doc,
+                        local: false,
                     }),
                     types,
                     enums,
@@ -723,6 +725,8 @@ fn service_file(key: String, keys: Vec<String>) -> impl Strategy<Value = SchemaF
                     remotes,
                     nodes,
                     actions: BTreeMap::new(),
+                    scopes: BTreeMap::new(),
+                    params: BTreeMap::new(),
                 }
             },
         )
@@ -739,6 +743,8 @@ fn shared_file(keys: Vec<String>) -> impl Strategy<Value = SchemaFile> {
         remotes: BTreeMap::new(),
         nodes: BTreeMap::new(),
         actions: BTreeMap::new(),
+        scopes: BTreeMap::new(),
+        params: BTreeMap::new(),
     })
 }
 
@@ -787,11 +793,12 @@ fn path_ok(path: &str) -> bool {
         })
 }
 
-fn fix_tool(r: &mut Requires) {
+/// A tool must be area:name with a schema service's key as the area.
+fn fix_tool(r: &mut Requires, keys: &BTreeSet<String>) {
     use validate::is_snake;
     let ok = r.tool.as_deref().is_none_or(|t| {
         t.split_once(':')
-            .is_some_and(|(a, n)| is_snake(a) && n.split('.').all(is_snake))
+            .is_some_and(|(a, n)| is_snake(a) && keys.contains(a) && n.split('.').all(is_snake))
     });
     if !ok {
         r.tool = None;
@@ -895,7 +902,7 @@ fn repair(mut files: Vec<(String, SchemaFile)>) -> Vec<(String, SchemaFile)> {
             }
         }
         for c in f.calls.values_mut() {
-            fix_tool(&mut c.requires);
+            fix_tool(&mut c.requires, &keys);
             fix_fields(&mut c.args, c.vault);
             fix_fields(&mut c.returns, false);
             for fl in c.args.values_mut().chain(c.returns.values_mut()) {
@@ -909,7 +916,7 @@ fn repair(mut files: Vec<(String, SchemaFile)>) -> Vec<(String, SchemaFile)> {
             }
         }
         for r in f.remotes.values_mut() {
-            fix_tool(&mut r.requires);
+            fix_tool(&mut r.requires, &keys);
             match r.kind {
                 RemoteKind::Function => {
                     r.direction = None;

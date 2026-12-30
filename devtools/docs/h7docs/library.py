@@ -11,10 +11,14 @@ It writes:
 - `category/<slug>.html`: the plugins in one category;
 - `<name>.html`: one plugin: the install line, its services in plain
   words, its screenshots, its README, and its versions with their notes;
+- `<name>/health.html`: its health tab, the author dashboard. site/plugins.js
+  fills it from /api/plugin-reports/<name> (site/api/README.md);
 - `<name>/assets/*`: the screenshots, copied from `plugins/<name>/assets/`.
 
-A removed plugin is not listed. All registry and README text is
-HTML-escaped (the README goes through the docs' Markdown subset).
+A removed plugin is not listed. One whose registry entry sets `h7` (such
+as `"<0.6.0"`, a plugin built on H7 0.5's services) is marked "for H7 0.5".
+All registry and README text is HTML-escaped (the README goes through the
+docs' Markdown subset).
 """
 
 import html
@@ -176,11 +180,30 @@ def tier(plugin: dict) -> str:
     return plugin.get("tier") if plugin.get("tier") in TIERS else "community"
 
 
+def built_for(h7: str) -> str:
+    """The H7 a registry `h7` range is for: "H7 0.5" for `<0.6.0`, else
+    "H7 <range>" (packaging/h7pkg/core.py built_for)."""
+    req = h7.strip()
+    m = re.fullmatch(r"<\s*(\d+)\.(\d+)\.0", req)
+    if m and int(m.group(2)) > 0:
+        return f"H7 {m.group(1)}.{int(m.group(2)) - 1}"
+    return f"H7 {req}"
+
+
+def old_h7(plugin: dict) -> Optional[str]:
+    """The registry's `h7` range, when it sets one."""
+    h7 = plugin.get("h7")
+    return h7 if isinstance(h7, str) and h7.strip() else None
+
+
 def badge(plugin: dict) -> str:
     t = tier(plugin)
     out = f'<span class="badge {esc(t)}" title="{esc(TIERS[t][1])}">{esc(TIERS[t][0])}</span>'
     if plugin.get("default"):
         out += ' <span class="tag">default</span>'
+    h7 = old_h7(plugin)
+    if h7:
+        out += f' <span class="tag old" title="Runs on H7 {esc(h7)} only">for {esc(built_for(h7))}</span>'
     return out
 
 
@@ -298,6 +321,13 @@ def readme_html(name: str, text: str, shots: List[str]) -> str:
 
 
 def install_html(name: str, plugin: dict) -> str:
+    h7 = old_h7(plugin)
+    if h7:
+        return (
+            f"<p><b>For {esc(built_for(h7))}.</b> Built on that H7's services, it does not start on"
+            f" other H7s, and they do not install it. On {esc(built_for(h7))}:</p>"
+            f"<pre><code>h7 plugin install {esc(name)}</code></pre>"
+        )
     if plugin.get("default"):
         return (
             "<p>Installed with H7. To bring it back after removing it:</p>"
@@ -369,10 +399,20 @@ def facts_html(name: str, plugin: dict, names: set) -> str:
     return f'<div class="table"><table class="facts"><tbody>{body}</tbody></table></div>'
 
 
+def tabs(name: str, current: str) -> str:
+    """The about and health tabs of one plugin's pages."""
+    links = []
+    for tab, url in (("about", f"/plugins/{esc(name)}"), ("health", f"/plugins/{esc(name)}/health")):
+        attr = ' aria-current="page"' if tab == current else ""
+        links.append(f'<a href="{url}"{attr}>{tab}</a>')
+    return '<nav class="tabs" aria-label="Pages of this plugin">' + " ".join(links) + "</nav>"
+
+
 def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> str:
     version = latest(plugin)
     parts = [
         f"<h1>{esc(name)} {badge(plugin)}</h1>",
+        tabs(name, "about"),
         f'<p class="lede">{esc(version.get("description", ""))}</p>',
         facts_html(name, plugin, names),
         '<h2 id="install">Install</h2>',
@@ -399,6 +439,24 @@ def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> s
     parts.append('<h2 id="versions">Versions</h2>')
     parts.append(versions_html(name, plugin, shots))
     return "\n".join(parts)
+
+
+def health_page(name: str, plugin: dict) -> str:
+    """The health tab: site/plugins.js fills #health from the collector."""
+    return "\n".join(
+        [
+            f"<h1>{esc(name)} {badge(plugin)}</h1>",
+            tabs(name, "health"),
+            '<p class="lede">How this plugin runs for the people who share plugin reports '
+            "(the setting <code>telemetry/plugin_reports</code>, off by default): errors, stack frames, "
+            "refusals, health checks and hook faults, per version and day, for the last 90 days. "
+            "No install, person or message is in them.</p>",
+            f'<div id="health" data-plugin="{esc(name)}"><p>Health needs JavaScript; '
+            # A full URL: the link check does not follow it, and api/ is not a page.
+            f'the same figures are at <a href="https://h7.adam.lol/api/plugin-reports/{esc(name)}">'
+            f"h7.adam.lol/api/plugin-reports/{esc(name)}</a>.</p></div>",
+        ]
+    )
 
 
 def card(name: str, plugin: dict) -> str:
@@ -552,4 +610,16 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
             ),
         )
         written.append(page)
+        health = out / name / "health.html"
+        _write(
+            health,
+            document(
+                f"{name} health · H7 plugins",
+                [("plugins", "/plugins"), (name, f"/plugins/{name}"), ("health", None)],
+                health_page(name, plugin),
+                f"How {name} runs: the author dashboard.",
+                True,
+            ),
+        )
+        written.append(health)
     return written

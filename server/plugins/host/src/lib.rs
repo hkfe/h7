@@ -3,6 +3,7 @@
 //! budget and grant.
 
 pub mod actor;
+pub mod audit;
 pub mod books;
 pub mod catalog;
 pub mod clock;
@@ -22,4 +23,5 @@ pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod ui;
+pub mod watch;
 pub mod workspaces;

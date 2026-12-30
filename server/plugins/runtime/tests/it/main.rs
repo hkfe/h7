@@ -12,6 +12,7 @@ mod loader;
 mod net05;
 mod outbox;
 mod panels;
+mod print;
 mod profile;
 mod reactive;
 mod registered;

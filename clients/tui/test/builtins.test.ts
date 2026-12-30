@@ -69,9 +69,9 @@ async function setup(ports?: (p: Ports) => void) {
 }
 
 test.each([
-  ["/model", "ui.pick_model"],
-  ["/effort", "ui.pick_effort"],
-  ["/mode", "ui.pick_mode"],
+  ["/model", "actions.pick_model"],
+  ["/effort", "actions.pick_effort"],
+  ["/mode", "actions.pick_mode"],
   ["/clear", "clear_screen"],
   ["/resume", "resume"],
 ])("%s alone asks the window for %s and calls nothing", async (line, action) => {

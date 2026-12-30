@@ -293,7 +293,8 @@ fn tools() {
     for bad in ["Bad Tool", "Bad:name", "area:Bad", "area:ok.Bad"] {
         has(&call(bad), "calls.c.requires.tool", "is not area:name");
     }
-    assert_eq!(call("area:ok.fine"), Vec::<String>::new());
+    // The area is a schema service (here `t`), so `area:ok.fine` would not do.
+    assert_eq!(call("t:ok.fine"), Vec::<String>::new());
     has(
         &one(
             "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nrequires = { tool = \"t\" }\n",
@@ -699,6 +700,75 @@ fn services_never_import_each_other_in_a_cycle() {
         ),
     ]);
     assert_eq!(one_way, Vec::<String>::new());
+}
+
+#[test]
+fn a_type_named_like_its_service_is_refused() {
+    // Why the intents file is `Intents`: it defines the type `Intent`.
+    let p = problems(&[(
+        "intent.toml",
+        &svc(
+            "Intent",
+            "intent",
+            "[types.Intent.fields]\nid = { n = 1, type = \"string\" }\n",
+        ),
+    )]);
+    has(&p, "types.Intent.fields", "the service's name");
+    let ok = problems(&[(
+        "intents.toml",
+        &svc(
+            "Intents",
+            "intents",
+            "[types.Intent.fields]\nid = { n = 1, type = \"string\" }\n",
+        ),
+    )]);
+    assert_eq!(ok, Vec::<String>::new());
+}
+
+/// Two services: `a` with a node `Board` whose children are `children`,
+/// `b` with a node `Pin`.
+fn boards(children: &str) -> Vec<String> {
+    problems(&[
+        (
+            "a.toml",
+            &svc(
+                "A",
+                "a",
+                &format!(
+                    "[nodes.Board]\npath = \"board/{{id}}\"\nvisibility = \"replicated\"\nchildren = {children}\n"
+                ),
+            ),
+        ),
+        (
+            "b.toml",
+            &svc(
+                "B",
+                "b",
+                "[nodes.Pin]\npath = \"pin/{id}\"\nvisibility = \"replicated\"\n",
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn a_node_may_hold_another_services_node() {
+    assert_eq!(boards("[\"b.Pin\"]"), Vec::<String>::new());
+    has(
+        &boards("[\"b.Note\"]"),
+        "nodes.Board.children",
+        "`Note` is not a node of `b`",
+    );
+    has(
+        &boards("[\"c.Pin\"]"),
+        "nodes.Board.children",
+        "no service has key `c`",
+    );
+    // Unqualified still means this service's node.
+    has(
+        &boards("[\"Pin\"]"),
+        "nodes.Board.children",
+        "`Pin` is not a node of this service",
+    );
 }
 
 #[test]

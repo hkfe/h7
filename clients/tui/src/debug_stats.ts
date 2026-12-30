@@ -2,10 +2,12 @@
 // Each call or stream a client opened is paired with its first answer (the
 // envelope whose cause is its id), so it shows how long each kind took,
 // which failed and how, which never got an answer, and whether the
-// recording itself lost records. A `--redact`ed recording works as well:
-// kinds, ids and causes are all it needs (error codes are then unknown).
+// recording itself lost records. State-tree batches are counted by what
+// they changed, whether or not their stream's open is in the recording. A
+// `--redact`ed recording works as well: kinds, ids and causes are all it
+// needs (error codes are then unknown).
 
-import { type DebugRecord, type Filter, isBackend, matches } from "./debug"
+import { type DebugRecord, type Filter, isBackend, matches, propsOf, treeOf } from "./debug"
 
 /** An envelope's dump, as far as stats and chrome read it. */
 export interface Dumped {
@@ -62,6 +64,18 @@ interface Plugin {
   overruns: number
 }
 
+/** What the state-tree batches in a recording changed. */
+interface Tree {
+  batches: number
+  full: number
+  set: number
+  removed: number
+  /** Changes the server cut from a batch to fit its body. */
+  cut: number
+  /** Changes by node type. */
+  types: Map<string, number>
+}
+
 interface Open {
   name: string
   at: number
@@ -82,6 +96,7 @@ export class Stats {
   private readonly plugins = new Map<string, Plugin>()
   /** Backend lines by program, by kind. */
   private readonly backends = new Map<string, Map<string, number>>()
+  private readonly tree: Tree = { batches: 0, full: 0, set: 0, removed: 0, cut: 0, types: new Map() }
 
   /**
    * Counts `r`. One the filter left out (`kept` false) still answers a
@@ -112,7 +127,24 @@ export class Stats {
       const open: Open = { name: r.name, at: r.at, kept: true }
       if (r.link !== undefined) open.link = r.link
       this.open.set(d.id, open)
-    } else if (d && isAnswer(d)) this.answer(r, d)
+    } else if (d && isAnswer(d)) {
+      this.answer(r, d)
+      this.batch(r)
+    }
+  }
+
+  private batch(r: DebugRecord): void {
+    const t = treeOf(r)
+    if (!t) return
+    this.tree.batches++
+    if (t.full) this.tree.full++
+    this.tree.cut += Number(t.more) || 0
+    for (const c of t.changes ?? []) {
+      if (c.removed) this.tree.removed++
+      else this.tree.set += propsOf(c).length
+      const type = c.type || "?"
+      this.tree.types.set(type, (this.tree.types.get(type) ?? 0) + 1)
+    }
   }
 
   private kind(name: string): Kind {
@@ -190,6 +222,14 @@ export class Stats {
       unanswered,
       plugins,
       backends,
+      tree: {
+        batches: this.tree.batches,
+        full: this.tree.full,
+        set: this.tree.set,
+        removed: this.tree.removed,
+        cut: this.tree.cut,
+        types: Object.fromEntries([...this.tree.types].sort(([a], [b]) => a.localeCompare(b))),
+      },
     }
   }
 
@@ -223,6 +263,13 @@ export class Stats {
           `${name.padEnd(22)} ${String(row.entries).padStart(7)} ${cell(row.p50_ms).padStart(9)} ${cell(row.p95_ms).padStart(9)} ${cell(row.max_ms).padStart(9)} ${cell(row.total_ms).padStart(10)} ${String(row.errors).padStart(6)} ${String(row.overruns).padStart(8)}`,
         )
       }
+    }
+    const tree = report.tree
+    if (tree.batches > 0) {
+      let head = `tree: ${tree.batches} batch(es), ${tree.full} full; ${tree.set} prop(s) set, ${tree.removed} node(s) removed`
+      if (tree.cut > 0) head += `; ${tree.cut} change(s) cut by the server`
+      const types = Object.entries(tree.types).sort(([an, a], [bn, b]) => b - a || an.localeCompare(bn))
+      out.push("", head, `  changes by node type: ${types.map(([t, n]) => `${t} ${n}`).join(", ")}`)
     }
     const backends = Object.entries(report.backends) as [string, { in: number; out: number; err: number }][]
     if (backends.length > 0) {

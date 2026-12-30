@@ -19,11 +19,14 @@ pub const ALL_TOOLS: &str = "*";
 /// envelope of every client link (`h7 debug`): only the owner's own debug
 /// client is paired with it. [`CONSENT_EXEC`] and [`CONSENT_GIT`] let a
 /// plugin make calls whose schema is I0: only a plugin the person
-/// consented for at install has one.
+/// consented for at install has one. `gateway:deliver` sends an intent to
+/// any window (`gateway.deliver`): only the plugin host and the commands
+/// service call it, so no client grant gets it from `*`.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
     "debug:tap",
+    "gateway:deliver",
     CONSENT_EXEC,
     CONSENT_GIT,
 ];
