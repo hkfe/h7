@@ -176,7 +176,7 @@ Remotes cross to clients, so they never hold a secret. Plugins are server-only a
 
 ## `[nodes.<Name>]`
 
-State-tree node types (spec 9.2): `doc`, `path` (kind/id pairs under `h7://<owner>/<node>/`; an id may be `{name}`; the kind `node` is reserved), `visibility`, `children` (node types of this service), and `props`: `name = { n, type, visibility, coalesce, doc }`. A property never holds a secret. Every node and property says `replicated` or `server-only`. A server-only node has only server-only properties. A replicated node also gets `<Name>View`, holding only its replicated properties: that is all a client ever receives.
+State-tree node types (spec 9.2): `doc`, `path` (kind/id pairs under `h7://<owner>/<node>/`; an id may be `{name}`; the kind `node` is reserved), `visibility`, `children` (node types that may sit below it: `Name` for one of this service, `key.Name` for one of another service, such as `tree.Prompt`), and `props`: `name = { n, type, visibility, coalesce, doc }`. A property never holds a secret. Every node and property says `replicated` or `server-only`. A server-only node has only server-only properties. A replicated node also gets `<Name>View`, holding only its replicated properties: that is all a client ever receives.
 
 ## `[actions.<name>]`
 

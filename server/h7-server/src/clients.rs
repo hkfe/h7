@@ -198,7 +198,12 @@ impl Deliver for ToGateway {
                     Ok(()) => Ok(()),
                 }
             }
-            Route::Router => match self.router.send(stamped.map_payload(Body::wire)) {
+            // The gateway fills the caller of a window's command, key or
+            // UI event (contract spec 5.3); the client's own is dropped.
+            Route::Router => match self
+                .router
+                .send(gw.stamp_caller(stamped).map_payload(Body::wire))
+            {
                 Ok(()) => Ok(()),
                 Err(SendError::Busy { retry_after, .. }) => Err(Refused {
                     env: keep,

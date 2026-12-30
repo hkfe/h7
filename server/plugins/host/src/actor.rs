@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -186,7 +186,9 @@ struct Live {
     /// The incarnation's context, for the letters `Drop` still sends.
     ctx: Ctx,
     vm: h7_plugins_runtime::rt::VmHandle,
-    _pump: Pump,
+    pump: Pump,
+    /// Shared with the pump: set when this incarnation stops.
+    stopped: Arc<AtomicBool>,
     pending: Pending,
     answers: Answers,
     uses: Uses,
@@ -448,6 +450,7 @@ impl PluginActor {
 
         let pending: Pending = Arc::default();
         let answers: Answers = Arc::default();
+        let stopped = Arc::new(AtomicBool::new(false));
         let s = &self.shared;
         let grants = WorkspaceGrants::new(
             Arc::clone(&s.key),
@@ -471,11 +474,13 @@ impl PluginActor {
             ui: 0,
             first_use: Arc::clone(&self.shared.first_use),
             ask_first: spec.ask_first,
+            stopped: Arc::clone(&stopped),
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
             vm,
-            _pump: pump,
+            pump,
+            stopped,
             pending,
             answers,
             uses,
@@ -773,6 +778,7 @@ impl PluginActor {
                     handler_failed(faults).map_or(
                         Ok(CommandReply {
                             ran: ran.unwrap_or(false),
+                            reply: None,
                         }
                         .encode_to_vec()),
                         Err,
@@ -790,6 +796,7 @@ impl PluginActor {
                     handler_failed(faults).map_or(
                         Ok(KeyReply {
                             ran: ran.unwrap_or(false),
+                            reply: None,
                         }
                         .encode_to_vec()),
                         Err,
@@ -942,6 +949,10 @@ impl PluginActor {
         self.shared.pool.remove(&live.vm);
         self.shared.settings.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
+        // The pump stops first. An open it is sending right now is not in
+        // the list below; it sees `stopped` and cancels that one itself.
+        live.stopped.store(true, Ordering::SeqCst);
+        live.pump.stop();
         let open: Vec<(MsgId, Address)> = lock(&live.pending)
             .iter()
             .filter(|(_, w)| w.is_open())

@@ -87,6 +87,7 @@ fn one_plugin() -> Body {
     let list = RunReply {
         text: LISTED.into(),
         action: 0,
+        reply: None,
     };
     Body::wire(
         Reply {
@@ -177,6 +178,7 @@ fn run_args(line: &str) -> Vec<u8> {
         line: line.into(),
         thread: None,
         client: None,
+        caller: None,
     }
     .encode_to_vec()
 }

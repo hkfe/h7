@@ -232,7 +232,7 @@
       "properties": {
         "children": {
           "default": [],
-          "description": "Node types that may sit below it.",
+          "description": "Node types that may sit below it: `Name` for a node of this\nservice, `key.Name` for a node of another service.",
           "items": {
             "type": "string"
           },
