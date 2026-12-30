@@ -659,8 +659,7 @@ jobs:
               clients/desktop/src-tauri/icons \
               clients/desktop/src-tauri/src \
               'clients/desktop/src-tauri/tauri*.conf.json' \
-              clients/desktop/src/connection \
-              clients/desktop/test/socket.ts)"
+              clients/desktop/src/connection)"
             if [ -n "$changed" ]; then WANT=true; fi
           fi
           echo "want=$WANT" | tee -a "$GITHUB_OUTPUT"

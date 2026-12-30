@@ -53,7 +53,7 @@ server/ names (`plugins/<name>`) also runs `rust`.
 
 The desktop app (clients/desktop/) is a Cargo workspace of its own with a
 job of its own: a change to it alone runs `desktop`, not the Rust and TUI
-jobs. The file generated into it is checked by `rust` (protocol.ts).
+jobs.
 
 Release-layer paths (RELEASE_LAYER: devtools/e2e) plan no pull request
 job: they run on release pull requests.
@@ -134,25 +134,23 @@ RUST_INPUTS = [
 
 GROUPS = {
     # The plugin host's manifest tests read devtools/qa/fixtures (and scaffold.py's
-    # reserved names follow the host's), and h7-protocol checks the desktop's
-    # generated protocol.ts. Plugins are not here: their gates
+    # reserved names follow the host's). Plugins are not here: their gates
     # are `plugins`, and plan() adds the ones Rust tests read.
     "rust": RUST_INPUTS
     + [
         "packaging/h7pkg/*",
         ".gitattributes",
-        "clients/desktop/src/protocol.ts",
         "devtools/qa/fixtures/*",
         # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
         "sdk/ts/src/gen/*",
     ],
-    # The TUI, and the 0.5 protocol whose view components its test compares.
+    # The TUI.
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # The shared row id cases: the TUI's tests read them too.
     # The TS SDK: the TUI imports @h7/sdk (file:../../sdk/ts), so an SDK
     # change must typecheck and test the TUI too.
     "tui": [
-        "clients/tui/*", "clients/desktop/protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "devtools/qa/fixtures/row-ids.json",
+        "clients/tui/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "devtools/qa/fixtures/row-ids.json",
         "sdk/ts/*",
     ],
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
@@ -164,11 +162,8 @@ GROUPS = {
         "server/services/gen/*", "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
     ],
     # The desktop app: the page, its Rust core (a workspace of its own, so
-    # no Rust job builds it) and the crates that core uses (protocol/, under
-    # clients/desktop/ too). The
-    # root Cargo.toml has the version and the dependencies those crates
-    # inherit, and the toolchain, lint and cargo settings apply to every
-    # folder below. The installers name the licence of every crate the server
+    # no Rust job builds it). The toolchain, lint and cargo settings of the
+    # root apply to every folder below. The installers name the licence of every crate the server
     # has, so its crates run it. No other server change does. The recorded
     # 0.5 event streams: clients/desktop/test/transcript.test.ts reads them.
     "desktop": [
