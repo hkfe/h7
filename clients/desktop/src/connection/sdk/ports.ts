@@ -6,8 +6,9 @@
 // is catalog.select, a setting catalog.set.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, clearNotice, forkThread, type H7Client, Outcome, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { Outcome } from "@h7/client/pb/h7/svc/intents_pb"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../model"

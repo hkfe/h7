@@ -13,10 +13,10 @@ export class Prompts {
   /** The prompts shown and still open, and the notices shown. */
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
-  /** The asks that came to this window (an intent), with what each answer is sent as. */
-  private readonly asks = new Map<string, readonly string[]>()
   /** The catalog warnings shown, by notice id: each once. */
   private readonly catalogWarnings = new Set<string>()
+  /** The asks that came to this window (an intent), with what each answer is sent as. */
+  private readonly asks = new Map<string, readonly string[]>()
   /** The waiting count last shown; 0 when none is. */
   private waitingShown = 0
 
