@@ -10,6 +10,7 @@ import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import { FakeGateway } from "@h7/client/testing"
 
+import { appAddressOf } from "../src/connection/sdk/ports"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"
 import type { Event } from "../src/protocol"
@@ -98,6 +99,8 @@ export async function fakeClient(gw: FakeGateway, name = "desktop"): Promise<H7C
     client: NODE.child("client", name),
     signer: await signerFromSeed(newSeed()),
     dial: gw.dial,
+    // As the app's own connection (src/connection/wire.ts).
+    addressOf: appAddressOf(NODE),
     wire: { redialInitialMs: 5, redialMaxMs: 20 },
   })
 }

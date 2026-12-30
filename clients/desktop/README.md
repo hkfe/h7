@@ -430,6 +430,7 @@ handshake passes. After it only these pass, on the link's own node:
 | `svc/backends` | `list` |
 | `svc/catalog` | `select` and `set`, never with the mode without approvals; `set` after a yes in a system dialog, but for a few settings |
 | `svc/secrets` | `set_plugin`, always after a yes in a system dialog |
+| a plugin | `ui_event`: what the user did in its UI, one of `press`, `toggle`, `select`, `change` and `submit`, for one mount and node, with a value of at most 128 KiB, naming no thread but one whose log this window follows (`ui_event.rs`) |
 | a thread | `send`, `steer`, `approve` (never `always:`: a rule is kept at the ask's prompt) and `answer_question` (to an ask of its log, up a second or more), `interrupt`, `remove_context`; `rename`, `pin` and `fork` for any whole chat, never a subagent; `close` for a whole chat whose log this window follows; of a thread this window follows, but no subagent's, `queue_edit`, `queue_move`, `queue_send_now` and `queue_withdraw` |
 
 Anything else is answered `h7/denied`, as the server would. An envelope
