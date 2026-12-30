@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use h7_kernel::{Address, LogEntry};
+use h7_kernel::{AddrPattern, Address, LogEntry};
 use h7_services_api::pb::catalog as c;
 use h7_services_api::registry;
 use h7_statetree::Value;
@@ -264,6 +264,38 @@ fn a_selection_goes_to_the_threads_selection_node() {
             set(node, "model_label", ""),
         ]
     );
+}
+
+#[test]
+fn a_thread_lists_its_selection_and_a_selection_subscription_sees_it() {
+    let thread = registry::NODES
+        .iter()
+        .find(|n| n.service == "tree" && n.node == "Thread")
+        .unwrap();
+    assert!(thread.children.contains(&"catalog.Selection"));
+    // What a client subscribes to (contract 6.3), not `**`.
+    let me = a("h7://you/laptop/client/tui-1");
+    let selections = AddrPattern::parse("thread/*/selection/*", &me).unwrap();
+    let threads = AddrPattern::parse("thread/*", &me).unwrap();
+    let s = c::SelectedEvent {
+        thread: "h7://you/laptop/thread/t1".into(),
+        provider: "codex".into(),
+        model: "gpt-5".into(),
+        options: BTreeMap::from([
+            ("effort".to_owned(), "high".to_owned()),
+            ("mode".to_owned(), "plan".to_owned()),
+        ]),
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
+    assert!(!ops.is_empty());
+    for op in &ops {
+        let Op::Set { addr, .. } = op else {
+            panic!("a selection only sets props: {op:?}");
+        };
+        assert!(selections.matches(addr), "{addr}");
+        assert!(!threads.matches(addr), "{addr} is not the thread itself");
+    }
 }
 
 #[test]
