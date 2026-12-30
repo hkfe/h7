@@ -72,7 +72,12 @@ visibility = "replicated"
 log = false
 
 [errors.usage_failed]
+title = "Usage could not be read"
 doc = "The usage index could not be read."
 message = "usage failed: {why}"
 next = "try again; the index rebuilds from the logs"
 fields = { why = { n = 1, type = "string" } }
+class = "setup"
+severity = "warn"
+fixer = "person"
+retry = "yes"

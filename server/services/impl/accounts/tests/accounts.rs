@@ -326,7 +326,7 @@ async fn a_damaged_list_is_an_error_without_its_path_and_never_written_over() {
     for ctx in [r.user(), r.env.i0(&[READ])] {
         let req = a::ListRequest::default();
         let e = r.call::<a::ListReply>(&ctx, "list", req).await.unwrap_err();
-        assert_eq!(e.code, "h7/accounts_unreadable");
+        assert_eq!(e.code, "h7/account_list_unreadable");
         assert!(!e.message.contains(&path) && !e.next.contains(&path));
     }
     let set = a::SetDefaultRequest {

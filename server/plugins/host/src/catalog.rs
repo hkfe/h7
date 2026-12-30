@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, codes};
 use h7_services_api::registry::{EVENTS, METHODS};
 use semver::Version;
 
@@ -97,8 +97,8 @@ pub enum UseError {
     Reserved,
 }
 
-pub const SERVICE_UNKNOWN: Code = Code::new("h7/service_unknown");
-pub const SERVICE_VERSION: Code = Code::new("h7/service_version");
+pub const SERVICE_UNKNOWN: Code = codes::legacy::SERVICE_UNKNOWN;
+pub const SERVICE_VERSION: Code = codes::legacy::SERVICE_VERSION;
 
 impl Coded for UseError {
     fn code(&self) -> Code {

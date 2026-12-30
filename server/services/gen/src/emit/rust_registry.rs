@@ -7,9 +7,9 @@ use std::fmt::Write as _;
 use heck::ToUpperCamelCase;
 
 use crate::emit::{
-    HEADER_LINE, error_enum, event_static, method_static, node_static, remote_static, rust_ident,
+    error_enum, event_static, method_static, node_static, remote_static, rust_ident,
 };
-use crate::ir::{BUILTIN_ERRORS, ErrorInfo, Ir, IrField, Requires, Service, package};
+use crate::ir::{ErrorInfo, Ir, IrField, Requires, Service, package};
 use crate::model::{Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{FieldType, Per, Scalar, TypeRef};
 
@@ -151,7 +151,7 @@ pub mod rt {
 
         /// `h7/bad_request`: the payload does not decode as the method's request.
         pub fn bad_request(why: impl std::fmt::Display) -> Self {
-            Self::new("h7/bad_request", format!("the call's arguments do not decode: {why}"), "check the call's arguments against the service docs")
+            Self::new("h7/bad_request", format!("the call's arguments do not decode: {why}"), "update the client or plugin that sent it, or tell its author")
         }
 
         /// `h7/unknown_method`.
@@ -287,27 +287,6 @@ pub fn emit(ir: &Ir) -> String {
     let mut o = String::from(RT);
     o.push_str(&registry(ir));
     o.push_str(&errors(ir));
-    o
-}
-
-/// `error_specs.rs` for `h7-services-api`: the schema's declared errors as
-/// `h7_errors::ErrorSpec`s, for `h7_errors::Registry::from_parts` (Plan 11a).
-/// Built-in codes live in `h7_errors::BUILTIN`, so they are not repeated.
-pub fn error_specs(ir: &Ir) -> String {
-    let mut o = format!(
-        "// {HEADER_LINE}\n/// The schema's declared errors, for `h7_errors::Registry::from_parts` next to `h7_errors::BUILTIN`.\npub static SPECS: &[h7_errors::ErrorSpec] = &[\n"
-    );
-    for e in &ir.errors {
-        let _ = writeln!(
-            o,
-            "    h7_errors::ErrorSpec {{ code: h7_errors::Code::new({:?}), title: {:?}, next: {:?}, doc: {:?} }},",
-            e.code,
-            e.message,
-            e.next,
-            e.doc.trim()
-        );
-    }
-    o.push_str("];\n");
     o
 }
 
@@ -472,9 +451,11 @@ fn registry(ir: &Ir) -> String {
         let _ = writeln!(o, "        {c:?},");
     }
     o.push_str("    ];\n");
-    let mut errs: Vec<(String, String, String, Option<String>)> = BUILTIN_ERRORS
-        .iter()
-        .map(|(c, m, n)| (c.to_string(), m.to_string(), n.to_string(), None))
+    // The core area's codes, which any call can end in, then the declared
+    // ones. Every code is in `h7_errors::BUILTIN` with its class keys.
+    let mut errs: Vec<(String, String, String, Option<String>)> = ir
+        .core_errors()
+        .map(|e| (e.code.clone(), e.shown().to_string(), e.next.clone(), None))
         .collect();
     errs.extend(ir.errors.iter().map(|e| {
         (
@@ -485,7 +466,7 @@ fn registry(ir: &Ir) -> String {
         )
     }));
     errs.sort();
-    o.push_str("\n    /// Every error: built in and declared, by code.\n    pub static ERRORS: &[ErrorInfo] = &[\n");
+    o.push_str("\n    /// Every error: the core area's and declared, by code.\n    pub static ERRORS: &[ErrorInfo] = &[\n");
     for (code, message, next, service) in &errs {
         let _ = writeln!(
             o,

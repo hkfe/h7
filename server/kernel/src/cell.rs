@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
+use h7_errors::codes;
 use ractor::{Actor, ActorId, ActorProcessingErr, ActorRef};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -27,7 +28,7 @@ use crate::budget::{Charge, RestartPolicy};
 use crate::error::ActorFault;
 use crate::letter::Letter;
 use crate::mailbox::{Admission, Incarnation, Ticket};
-use crate::notice::{Notice, codes};
+use crate::notice::Notice;
 use crate::router::Charged;
 use crate::{Address, Grant};
 

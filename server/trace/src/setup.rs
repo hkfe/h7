@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use h7_errors::Code;
+use h7_errors::{Code, codes};
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::Resource;
@@ -19,7 +19,6 @@ use crate::{LogRotation, RotatingLog};
 
 pub const ENV_TRACE: &str = "H7_TRACE";
 pub const ENV_LOG: &str = "H7_LOG";
-pub const TRACE_SETUP: Code = Code::new("h7/trace_setup");
 /// The thread that writes server.log.
 pub const LOG_THREAD: &str = "h7-server-log";
 
@@ -67,7 +66,7 @@ pub enum TraceError {
 
 impl TraceError {
     pub fn code(&self) -> Code {
-        TRACE_SETUP
+        codes::TRACE_SETUP
     }
 
     pub fn next_step(&self) -> String {
@@ -505,7 +504,7 @@ pub fn install_panic_hook() {
             .map(|l| format!("{}:{}", l.file(), l.line()))
             .unwrap_or_default();
         let message = info.payload_as_str().unwrap_or("a panic with no message");
-        tracing::error!(code = "h7/internal", %location, "panicked: {message}");
+        tracing::error!(code = codes::INTERNAL.as_str(), %location, "panicked: {message}");
         previous(info);
     }));
 }

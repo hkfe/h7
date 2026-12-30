@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use h7_errors::Coded;
+use h7_errors::{Coded, codes};
 use h7_plugins_host::catalog;
 use h7_plugins_host::host::PLUGIN_API;
 use h7_plugins_host::manifest::{self, Level, Manifest, Problem};
@@ -88,7 +88,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                "needs_migrate",
+                codes::legacy::NEEDS_MIGRATE,
                 format!(
                     "{} is written for plugin.toml schema {}; this H7 runs schema 3",
                     m.name, m.schema
@@ -102,7 +102,7 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                "api_mismatch",
+                codes::legacy::API_MISMATCH,
                 format!(
                     "{} needs plugin API {}; this H7 has {PLUGIN_API}",
                     m.name, m.h7.api
@@ -118,19 +118,14 @@ pub fn fit(m: &Manifest, h7: &Version) -> Vec<Problem> {
         out.push(
             Problem::core(
                 &m.name,
-                "h7_too_old",
+                codes::legacy::H7_TOO_OLD,
                 format!("{} needs H7 {min} or newer; this is {h7}", m.name),
             )
             .with_key(vec!["h7".into(), "min".into()]),
         );
     }
     if let Err(e) = catalog::uses(m) {
-        let code = e.code();
-        let local = code
-            .as_str()
-            .strip_prefix("h7/")
-            .unwrap_or("service_unknown");
-        let mut p = Problem::core(&m.name, local, format!("this H7 cannot start it: {e}"))
+        let mut p = Problem::core(&m.name, e.code(), format!("this H7 cannot start it: {e}"))
             .with_key(vec!["services".into()]);
         if let Some(next) = e.next_step() {
             p.message = format!("{} ({next})", p.message);

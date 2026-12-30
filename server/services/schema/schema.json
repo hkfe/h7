@@ -24,6 +24,34 @@
       },
       "type": "object"
     },
+    "AreaHeader": {
+      "additionalProperties": false,
+      "description": "`[area]`: an area of error codes that belongs to no service (error codes\nspec 5.2). Only a file under `errors/` has one, and the file is named\nafter it.",
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "name": {
+          "description": "snake_case, the file's name.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "The folder that owns its codes (`server/wire`).",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "Every new code's name starts with it (`wire_`). Empty only for a\nclosed list such as `core`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "prefix",
+        "doc",
+        "owner"
+      ],
+      "type": "object"
+    },
     "CallDef": {
       "additionalProperties": false,
       "properties": {
@@ -133,9 +161,36 @@
     },
     "ErrorDef": {
       "additionalProperties": false,
+      "description": "`[errors.<name>]`: one error code. The class keys (`class`, `severity`,\n`fixer`, `retry`) go together: set all four or none.",
       "properties": {
+        "area": {
+          "description": "Its area when not its service's own (service files only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "caller_fault": {
+          "default": false,
+          "description": "The request itself was wrong, so whoever sent it fixes it.",
+          "type": "boolean"
+        },
+        "class": {
+          "description": "What kind of failure: input, grant, config, setup, network, backend,\nplugin, state, limit, transient, h7 or info.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "code": {
           "description": "Defaults to `h7/<name>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "description": "The release that removes it.",
           "type": [
             "string",
             "null"
@@ -152,19 +207,85 @@
           "description": "Details sent with the error (service files only; scalars only).",
           "type": "object"
         },
+        "fix": {
+          "default": "",
+          "description": "What the fixer must change. Required when `fixer` is `author`.",
+          "type": "string"
+        },
+        "fixer": {
+          "description": "Who can fix it: person, author, h7 or none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link": {
+          "description": "How the SDK's link loops treat it: fatal, unpaired or attach.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "message": {
-          "description": "What went wrong; `{field}` fills in a details field.",
+          "default": "",
+          "description": "What went wrong; `{field}` fills in a details field. Required outside\n`errors/`; empty there means the raise site's text.",
           "type": "string"
         },
         "next": {
-          "description": "The next step for the person.",
+          "default": "",
+          "description": "The next step for the person. Required unless `fixer` is `none` or `author`.",
+          "type": "string"
+        },
+        "once": {
+          "default": [],
+          "description": "The fields that make two occurrences the same problem.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "replaces": {
+          "default": [],
+          "description": "Old codes it takes over; errors.lock keeps each as renamed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "retry": {
+          "description": "Whether the same request may succeed later: no, yes or auto.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "description": "info, warn, error or fatal.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "show": {
+          "description": "What may reach a window: message (the default), title or log.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "The version it first appeared in. Default: when it entered errors.lock.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "default": "",
+          "description": "A short, fixed line, always safe to show. Required with the class keys.",
           "type": "string"
         }
       },
-      "required": [
-        "message",
-        "next"
-      ],
       "type": "object"
     },
     "EventDef": {
@@ -593,13 +714,23 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "One `*.toml` file. A file without `[service]` holds only shared `[errors]`.",
+  "description": "One `*.toml` file. A file without `[service]` holds only shared `[errors]`;\na file under `errors/` holds only `[area]` and `[errors]`.",
   "properties": {
     "actions": {
       "additionalProperties": {
         "$ref": "#/$defs/ActionDef"
       },
       "type": "object"
+    },
+    "area": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AreaHeader"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "calls": {
       "additionalProperties": {

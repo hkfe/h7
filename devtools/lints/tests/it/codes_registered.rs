@@ -1,10 +1,9 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 //! Lint (spec 10.2 "one registry", plan 11a Decision 8): every `"h7/<name>"`
-//! code the 0.6 core uses is in the error registry: `h7_errors::BUILTIN`
-//! until the Plan 5 generator emits the schema's parts (then build the
-//! registry here from BUILTIN plus those parts). The files and the text
-//! read are the same as `plain_errors.rs` (see `support`).
+//! code the 0.6 core uses is in the error registry, `h7_errors::BUILTIN`,
+//! which the generator writes from `server/services/schema`. The files and
+//! the text read are the same as `plain_errors.rs` (see `support`).
 //!
 //! Known limit: a code built by `concat!("h7/", "name")` is never one
 //! literal, so it is not seen.
@@ -53,8 +52,9 @@ fn every_code_in_the_core_is_registered() {
     }
     assert!(
         missing.is_empty(),
-        "error codes used in the core but not in the registry (add an ErrorSpec to \
-         h7_errors::BUILTIN, or declare it in server/services/schema):\n{missing}"
+        "error codes used in the core but not in the registry (declare each in \
+         server/services/schema, in an errors/<area>.toml or a service file, and \
+         run regen):\n{missing}"
     );
 }
 

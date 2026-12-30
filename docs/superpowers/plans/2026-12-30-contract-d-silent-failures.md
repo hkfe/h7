@@ -44,6 +44,7 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 
 ### D4. `h7 explain` and a generated code reference
 
+- **Replaced:** by the error codes plan (`2026-12-30-error-codes.md`): E-3 generates the code tables, E-4 the reference page `docs/errors.md` and E-5 `h7 explain`. Do not build D4; what follows is kept for its history.
 - **Files:** `server/services/gen/src/emit/docs.rs`, `server/errors/src/registry.rs`, `server/h7-server/src/explain.rs` (new), `server/h7-server/src/main.rs`, `docs/errors.md` (generated).
 - **Changes:** Generate `docs/errors.md` covering both `h7/<name>` and the miette `h7::services::...` codes, each with message, next step and doc. `h7 explain <code>` prints the same from `ErrorSpec`, offline.
 - **Tests:** `h7 explain h7/plugin_stopped` output; unknown code gives a coded error; golden doc.
@@ -60,6 +61,7 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 
 - **Files:** `server/services/schema/plugins.toml`, `server/services/schema/fields.lock`, `sdk/ts/src/gen/*` (regenerated), `server/plugins/host/src/books.rs`, `server/h7-server/src/node.rs`, `server/errors/src/registry.rs`, `plugins/manager/src/init.luau`, `server/commands/src/builtin.rs`.
 - **Changes:** `PluginInfo` and the `Plugin` node gain `refusals = list<Refusal>` (`tool`, `code`, `count`, `scope_hint`, `first_ms`, `last_ms`). The book counts by `(plugin, tool)`. Raise `h7/plugin_refused` once per plugin, tool and plugin version, with an author next step (the scope to add, from `GRANTS`) and a user next step. `server.log` gets the first refusal in full, then a summary line per `(plugin, tool)` every 5 minutes while the count grows. `/plugin` and the manager show the rows.
+- **Error codes note (error codes plan E-2):** `h7/plugin_refused` is declared in the schema, not in `server/errors/src/registry.rs` (its `BUILTIN` is generated now): an `[errors.plugin_refused]` entry in `server/services/schema/errors/plugin.toml` with the class keys of error codes spec 18.3 (`grant`, `warn`, `author`, `no`), a `title`, a `doc`, the person's `next` and the author's `fix`; then `--write-lock` and the `regen` label.
 - **Tests:** 300 refusals give one notice, one full log line, and a count of 300; a new plugin version raises the notice again; `scope_hint` names the right scope.
 - **Parallel:** with D2, D3, D4, D7, D8.
 
@@ -67,6 +69,7 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 
 - **Files:** `server/plugins/host/src/host.rs`, `server/commands/src/plugin_command.rs`, `server/errors/src/registry.rs`.
 - **Changes:** After load, compare declared commands and keys with registered handlers. A declared name with no handler, or a handler with no declaration, raises `h7/plugin_command_unhandled` once (plugin log, notice, `/plugin`). The code is already declared in `plugin.toml` by plan (a) A1. Running a declared command with no handler returns that code to the caller, replacing "did not answer".
+- **Error codes note (error codes plan E-2):** `h7/plugin_command_unhandled` keeps the class keys of error codes spec 18.3 (`plugin`, `error`, `author`, `no`) it has in `plugin.toml`; `server/errors/src/registry.rs` gets no hand entry, since its `BUILTIN` is generated from the schema.
 - **Tests:** each mismatch direction; the caller sees the code.
 - **Parallel:** with D2, D3, D4, D6, D8.
 
@@ -108,6 +111,6 @@ D1 starts now, because decision 8 says "now". D2, D3 and D4 have no code depende
 ### D13. Debugging docs final pass
 
 - **Files:** `docs/guide/debugging.md`, `docs/plugins/guide/first-plugin.md`.
-- **Changes:** Remove the "needs version" marks from D2 now that `--since`, `--cause`, refusal rows and `h7 explain` exist; add a recipe for "my plugin's command does nothing" (refusal rows, `/plugin log`, `h7 debug --kind plugin --since 5m`).
+- **Changes:** Remove the "needs version" marks from D2 now that `--since`, `--cause`, refusal rows and `h7 explain` (error codes plan E-5) exist; add a recipe for "my plugin's command does nothing" (refusal rows, `/plugin log`, `h7 debug --kind plugin --since 5m`).
 - **Tests:** the docs link checker.
 - **Parallel:** with D12.

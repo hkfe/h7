@@ -6,11 +6,20 @@
 //! values included) and its reply is turned into the 0.5 response, with
 //! the 0.5 error codes.
 
+use h7_errors::{Code, codes};
 use mlua::{Lua, LuaSerdeExt, LuaString, Table, Value};
 
 use crate::error::{INTERNAL, bad_argument};
 use crate::future::{self, Failure, Future, h7_error};
 use crate::glue::check_json_size;
+
+// The 0.5 codes this layer keeps; they go in 0.7.0 with it.
+#[allow(deprecated)]
+const HOST_DENIED: Code = codes::NET_HOST_DENIED;
+#[allow(deprecated)]
+const TIMEOUT: Code = codes::NET_TIMEOUT;
+#[allow(deprecated)]
+const TOO_LARGE: Code = codes::NET_TOO_LARGE;
 
 /// A request's time limit when it gives none, and the most it may ask.
 pub const DEFAULT_TIMEOUT_MS: u32 = 30_000;
@@ -169,11 +178,15 @@ pub(crate) fn respond(lua: &Lua, call: Value, url: String) -> mlua::Result<Value
 
 /// A failure with its plugin API v2 code (0.5's), as plugins check them.
 pub fn code_05(mut failure: Failure) -> Failure {
-    let code = match failure.code.as_str() {
-        "h7/net_host_not_allowed" | "h7/net_private_address" => "h7/net_host_denied",
-        "h7/net_bad_url" => "h7/bad_argument",
-        "h7/net_failed" if failure.message.contains("no answer in") => "h7/net_timeout",
-        _ => return failure,
+    let now = failure.code.as_str();
+    let code = if codes::NET_HOST_NOT_ALLOWED == now || codes::NET_PRIVATE_ADDRESS == now {
+        HOST_DENIED
+    } else if codes::NET_BAD_URL == now {
+        codes::BAD_ARGUMENT
+    } else if codes::NET_FAILED == now && failure.message.contains("no answer in") {
+        TIMEOUT
+    } else {
+        return failure;
     };
     failure.code = code.to_string();
     failure
@@ -194,9 +207,9 @@ fn response(lua: &Lua, reply: Value, url: &str) -> mlua::Result<Result<Value, Fa
     };
     if r.raw_get::<Option<bool>>("Truncated")?.unwrap_or(false) {
         return Ok(Err(Failure {
-            code: "h7/net_too_large".to_string(),
+            code: TOO_LARGE.to_string(),
             message: format!("{url}: the body is larger than MaxBytes"),
-            next: "ask for a smaller body, or a larger MaxBytes".into(),
+            next: "update the plugin, or tell its author: /plugin log shows what it did".into(),
         }));
     }
     let out = lua.create_table()?;
@@ -239,7 +252,7 @@ fn json(lua: &Lua, this: Value) -> mlua::Result<(Value, Value)> {
         Ok(v) => Ok((lua.to_value(&v)?, Value::Nil)),
         Err(e) => {
             let failure = Failure {
-                code: "h7/json".to_string(),
+                code: codes::legacy::JSON.to_string(),
                 message: format!("the body is not JSON: {e}"),
                 next: String::new(),
             };

@@ -228,10 +228,11 @@ fn the_registry_holds_builtin_schema_and_binary_codes() {
     ] {
         assert!(reg.get(code).is_some(), "{code}");
     }
-    // Every schema code (h7_services_api::error_specs::SPECS) is there too.
-    for spec in h7_services_api::error_specs::SPECS {
-        assert!(reg.get(spec.code).is_some(), "{}", spec.code);
+    // Every code the services declare is there too.
+    for e in h7_services_api::registry::ERRORS {
+        assert!(reg.by_text(e.code).is_some(), "{}", e.code);
     }
+    assert_eq!(reg.len(), h7_errors::BUILTIN.len());
 }
 
 #[test]

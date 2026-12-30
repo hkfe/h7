@@ -28,6 +28,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_errors::codes;
 use ractor::MessagingErr;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
@@ -36,7 +37,7 @@ use crate::actor::{Ctx, Own};
 use crate::cell::{Cmd, panic_text};
 use crate::error::SendError;
 use crate::letter::{Body, Letter};
-use crate::notice::{Notice, codes};
+use crate::notice::Notice;
 use crate::router::Router;
 use crate::{Address, Envelope, Kind};
 
@@ -123,7 +124,9 @@ impl Router {
                                 addr,
                                 detail,
                             )),
-                            None => tracing::error!(code = codes::ACTOR_FAILED, "{detail}"),
+                            None => {
+                                tracing::error!(code = codes::ACTOR_FAILED.as_str(), "{detail}")
+                            }
                         }
                         break;
                     }

@@ -17,6 +17,7 @@ use biscuit_auth::{
     Algorithm, Authorizer, AuthorizerBuilder, AuthorizerLimits, Biscuit, BlockBuilder,
     DeserializationLimits, PrivateKey, UnverifiedBiscuit,
 };
+use h7_errors::codes;
 
 use crate::limits::{level_code, level_from_code};
 use crate::{
@@ -109,14 +110,14 @@ pub enum GrantError {
 impl GrantError {
     pub fn code(&self) -> &'static str {
         match self {
-            GrantError::Invalid(_) => "h7/grant_invalid",
-            GrantError::UnknownVersion(_) => "h7/grant_unknown_version",
-            GrantError::Untrusted => "h7/grant_untrusted",
-            GrantError::Expired => "h7/grant_expired",
-            GrantError::Widens => "h7/grant_widens",
-            GrantError::OwnerChanged => "h7/grant_owner_changed",
+            GrantError::Invalid(_) => codes::GRANT_INVALID.as_str(),
+            GrantError::UnknownVersion(_) => codes::GRANT_UNKNOWN_VERSION.as_str(),
+            GrantError::Untrusted => codes::GRANT_UNTRUSTED.as_str(),
+            GrantError::Expired => codes::GRANT_EXPIRED.as_str(),
+            GrantError::Widens => codes::GRANT_WIDENS.as_str(),
+            GrantError::OwnerChanged => codes::GRANT_OWNER_CHANGED.as_str(),
             GrantError::BadLimits(inner) => inner.code(),
-            GrantError::TooLarge => "h7/grant_too_large",
+            GrantError::TooLarge => codes::GRANT_TOO_LARGE.as_str(),
         }
     }
 

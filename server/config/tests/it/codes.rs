@@ -1,10 +1,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_config::isolation::{
-    FELL_BACK_NEXT, ISOLATION_ABOVE_MAX, ISOLATION_FELL_BACK, ISOLATION_LOOSER,
-    ISOLATION_UNAVAILABLE, IsolationError,
+use h7_config::isolation::{FELL_BACK_NEXT, IsolationError};
+use h7_config::{Config, Host, Layer, Level};
+use h7_errors::codes::{
+    CONFIG_INVALID, ISOLATION_ABOVE_MAX, ISOLATION_FELL_BACK, ISOLATION_LOOSER,
+    ISOLATION_UNAVAILABLE,
 };
-use h7_config::{CONFIG_INVALID, Config, Host, Layer, Level};
 use h7_errors::{Code, Coded, H7Error, Registry};
 
 const HOST: Host = Host { total_ram_mb: 8192 };

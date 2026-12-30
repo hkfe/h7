@@ -15,6 +15,7 @@ fn data_calls_need_their_tool_grant() {
         ("usage", "budget", "usage:read"),
         ("history", "list", "history:read"),
         ("history", "read", "history:read"),
+        ("history", "open", "history:open"),
         ("history", "scan", "history:read"),
         ("history", "usage", "history:usage"),
         ("backends", "complete", "backends:complete"),
@@ -40,6 +41,7 @@ fn only_trusted_callers_make_the_trusted_only_calls() {
         ("search", "reindex", true),
         // A folder-jailed (I1) caller must not read every folder's chats.
         ("history", "read", true),
+        ("history", "open", true),
         ("history", "scan", true),
         // A plugin (I1) adds only deny and ask rules and removes only its
         // own: the approvals service checks that (owner decision G8).
@@ -109,6 +111,7 @@ fn declared_errors_are_registered() {
         "h7/search_failed",
         "h7/history_unknown_backend",
         "h7/history_not_found",
+        "h7/history_no_folder",
         "h7/history_failed",
         "h7/usage_failed",
         "h7/backends_unknown",

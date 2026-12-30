@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use h7_errors::Code;
+use h7_errors::{Code, codes};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
@@ -19,7 +19,7 @@ use super::keys::{self, Keys};
 pub const INDEX_URL: &str = "https://h7.adam.lol/plugins/";
 
 /// The code every refused index or build carries.
-pub const SIGNATURE: Code = Code::new("h7/signature");
+pub const SIGNATURE: Code = codes::legacy::SIGNATURE;
 
 /// The most one download may be.
 const MAX_BYTES: u64 = 64 << 20;

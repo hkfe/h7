@@ -12,7 +12,8 @@ use h7_services_api::{registry, rt};
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted, check_requires};
 use h7_svc_history::{
-    DEFAULT_LIMIT, History, HistorySource, MAX_LIMIT, MAX_LIST, MAX_SCAN, SOURCE_CALLS, SourceError,
+    ChatOpener, DEFAULT_LIMIT, History, HistorySource, MAX_LIMIT, MAX_LIST, MAX_SCAN, OpenChat,
+    SOURCE_CALLS, SourceError,
 };
 use h7_warden::{PathAccess, Paths, Taint};
 use prost::Message;
@@ -824,4 +825,91 @@ async fn callers_that_give_up_do_not_free_source_slots() {
     // The slots come back once the work ends.
     let ids = list_ids(call(&svc, &ctx, "list", list_req(None)).await.unwrap());
     assert!(ids.is_empty());
+}
+
+/// Three chats: one whose folder is `cwd`, one whose folder is gone, one
+/// that names none.
+struct Folders(PathBuf);
+
+impl HistorySource for Folders {
+    fn backend(&self) -> &str {
+        "claude"
+    }
+    fn list(&self, _: Option<&Path>) -> Result<Vec<h::HistoryChat>, SourceError> {
+        let at = |id: &str, cwd: Option<PathBuf>| h::HistoryChat {
+            cwd: cwd.map(|c| c.display().to_string()),
+            ..chat("claude", id, false, 1)
+        };
+        Ok(vec![
+            at("there", Some(self.0.clone())),
+            at("gone", Some(self.0.join("gone"))),
+            at("nowhere", None),
+        ])
+    }
+    fn read(&self, _: &str, _: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, SourceError> {
+        Ok(None)
+    }
+    fn scan(&self, _: Option<&str>, _: u64) -> Result<h::ScanReply, SourceError> {
+        Err("unused".into())
+    }
+    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError> {
+        Err("unused".into())
+    }
+}
+
+#[derive(Default)]
+struct Opener(Mutex<Vec<OpenChat>>);
+
+impl ChatOpener for Opener {
+    fn open(&self, chat: OpenChat) -> rt::BoxFuture<'_, Result<h7_kernel::Address, SourceError>> {
+        let made = chat.node.child("thread", &chat.chat.id);
+        self.0.lock().unwrap().push(chat);
+        Box::pin(async move { made.map_err(|e| e.to_string().into()) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_gives_a_listed_chat_and_the_callers_limits_to_the_opener() {
+    let env = TestEnv::new();
+    let source = Arc::new(Folders(env.root()));
+    let opener = Arc::new(Opener::default());
+    let svc = History::new(vec![source.clone()]).with_opener(opener.clone());
+    let ctx = env.i0(&["history:open"]);
+    let ask = |backend: &str, id: &str| {
+        h::OpenRequest {
+            backend: backend.into(),
+            id: id.into(),
+        }
+        .encode_to_vec()
+    };
+
+    let made = call(&svc, &ctx, "open", ask("claude", "there"))
+        .await
+        .unwrap();
+    let made = h::OpenReply::decode(made.as_slice()).unwrap();
+    assert!(made.thread.ends_with("/thread/there"), "{made:?}");
+    {
+        let opened = opener.0.lock().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].cwd, env.root());
+        assert_eq!(&opened[0].limits, ctx.limits());
+    }
+
+    for (backend, id, code) in [
+        ("other", "there", "h7/history_unknown_backend"),
+        // An id is looked up in the list, never used as a file name.
+        ("claude", "../there", "h7/history_not_found"),
+        ("claude", "gone", "h7/history_no_folder"),
+        ("claude", "nowhere", "h7/history_no_folder"),
+    ] {
+        let e = call(&svc, &ctx, "open", ask(backend, id))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, code, "{backend} {id}");
+    }
+    assert_eq!(opener.0.lock().unwrap().len(), 1);
+
+    let without = History::new(vec![source]);
+    let e = call(&without, &ctx, "open", ask("claude", "there")).await;
+    assert_eq!(e.unwrap_err().code, "h7/history_failed");
 }

@@ -164,7 +164,7 @@ impl h7_svc_tools::ToolRunner for NoRunner {
     ) -> rt::BoxFuture<'a, Result<(String, bool), rt::ServiceError>> {
         Box::pin(async {
             Err::<(String, bool), _>(rt::ServiceError::new(
-                "h7/tools_failed",
+                h7_errors::codes::TOOLS_FAILED.as_str(),
                 NO_RUNNER,
                 "update H7; plugin tools run in a later 0.6 release",
             ))
@@ -374,6 +374,7 @@ impl ServicesSystem {
         let store = at.store.clone();
         let config_at = service_address(at.node, "config")
             .map_err(|e| ServerError::start("the config service", e))?;
+        let tree = replicator.clone();
         let hook: AppendHook = Arc::new(move |log| {
             if let Some(r) = replicator.get() {
                 r.appended(log);
@@ -390,7 +391,7 @@ impl ServicesSystem {
                     subs: Arc::downgrade(&subs),
                     config: config_at,
                 }),
-                Some(hook),
+                Some(hook.clone()),
             )
             .map_err(|e| ServerError::start("the catalog", e))?,
         );
@@ -491,7 +492,11 @@ impl ServicesSystem {
                 h7_svc_activity::DiscordSink::start_h7(),
             ))),
             Arc::new(h7_svc_storage::Storage::new(store.clone())),
-            Arc::new(h7_svc_history::History::new(vec![history])),
+            Arc::new(
+                h7_svc_history::History::new(vec![history]).with_opener(Arc::new(
+                    crate::open_chat::StoredChats::new(store.clone(), claude_dir(), hook, tree),
+                )),
+            ),
             Arc::new(
                 h7_svc_usage::Usage::new(store, budget_reader).with_limits(plan_limits.clone()),
             ),

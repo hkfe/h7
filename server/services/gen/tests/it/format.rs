@@ -4,7 +4,7 @@ use crate::common;
 
 use std::path::Path;
 
-use h7_services_gen::{ir, load, lock, validate};
+use h7_services_gen::{errlock, ir, load, lock, validate};
 
 fn schema_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema")
@@ -47,18 +47,25 @@ fn the_readme_examples_parse_lower_and_validate() {
         .collect();
     assert_eq!(
         blocks.len(),
-        2,
-        "the README has one service example and one shared-errors example"
+        3,
+        "the README has one service example, one shared-errors example and one area file"
     );
+    // The area file is read as the loader names it.
+    let names = ["readme-0.toml", "readme-1.toml", "errors/wire.toml"];
     let files: Vec<_> = blocks
         .iter()
-        .enumerate()
-        .map(|(i, b)| load::parse_str(&format!("readme-{i}.toml"), b).unwrap())
+        .zip(names)
+        .map(|(b, name)| load::parse_str(name, b).unwrap())
         .collect();
     let ir = ir::lower(&files).unwrap();
     let notes = ir.service("notes").unwrap();
     assert_eq!(notes.calls.len(), 2);
     assert!(ir.error("h7/conflict").is_some());
+    assert!(ir.error("h7/note_too_long").unwrap().class.is_some());
+    assert_eq!(
+        ir.code("h7/wire_busy").unwrap().area.as_deref(),
+        Some("wire")
+    );
     assert_eq!(validate::validate(&ir), vec![]);
 }
 
@@ -73,4 +80,13 @@ fn the_real_schema_validates_and_its_lock_is_current() {
         lock,
         "fields.lock is stale: rerun h7-services-gen with --write-lock"
     );
+    let codes = errlock::read(&dir.join(errlock::FILE))
+        .unwrap()
+        .expect("the schema's errors.lock is committed");
+    assert_eq!(
+        errlock::check(&ir, &codes, &errlock::release()).unwrap(),
+        codes,
+        "errors.lock is stale: rerun h7-services-gen with --write-lock"
+    );
+    assert_eq!(ir.unclassified(), 0);
 }

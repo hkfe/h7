@@ -1,0 +1,141 @@
+#:schema ../schema.json
+[area]
+name = "store"
+prefix = "store_"
+doc = "The log store and its index."
+owner = "server/store"
+
+[errors.store_bad_chain]
+title = "Entries break the hash chain"
+next = "rebuild the entries: seqs run 1, 2, 3 and each prev_hash is the previous entry's hash"
+doc = "An append or import holds entries whose seqs or prev_hash values do not follow on."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_blob_corrupt]
+title = "A blob is corrupt"
+next = "the blob file was changed outside H7; write it again from its source"
+doc = "A blob's content no longer matches its hash."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_busy]
+title = "The log is busy"
+next = "retry after the given delay; the disk is slower than the writes"
+doc = "Writes arrive faster than the disk takes them; the writer waits instead of refusing."
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+
+[errors.store_corrupt]
+title = "A thread's log is corrupt"
+next = "the thread's log was changed outside H7; restore it from the backup"
+doc = "A log file has bytes that do not decode as entries."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_hash_mismatch]
+title = "A log entry's hash does not match"
+next = "the thread's log was changed outside H7; restore it from the backup"
+doc = "An entry's stored hash differs from the hash of its content."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_index]
+title = "The store index failed"
+next = "the index is derived from the logs; delete store/index.redb and restart to rebuild it"
+doc = "The index over the logs could not be read or written."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_io]
+title = "Reading or writing the store failed"
+next = "check free disk space and permissions for H7_HOME"
+doc = "The operating system refused a store read or write."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+
+[errors.store_locked]
+title = "The store is in use by another server"
+next = "stop the other H7 server using this home, or set H7_HOME to another folder"
+doc = "Only one H7 server may open a store at a time."
+class = "setup"
+severity = "fatal"
+fixer = "person"
+retry = "no"
+
+[errors.store_not_empty]
+title = "The thread already has entries"
+next = "import only into a thread that has no entries"
+doc = "An import writes a whole log, so it needs an empty thread."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_search]
+title = "The search index failed"
+next = "the search index is derived; delete store/search and restart"
+doc = "The full-text search index could not be read or written."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_seq_ahead]
+title = "A seq is past the log's head"
+next = "catch up from the start: send seq 0 with the zero hash"
+doc = "A replica asked for or sent entries after the last one this log has."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_task]
+title = "A store worker stopped"
+next = "a store worker stopped; restart the server"
+doc = "A background store task panicked or was cancelled."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "title"
+
+[errors.store_too_large]
+title = "A log entry is too large"
+next = "store the payload as a blob and log its hash"
+doc = "Log entries have a size limit; large payloads go in blobs."
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.store_workspace_mismatch]
+title = "The blob folder belongs to another workspace"
+next = "the blob folder was written for another workspace; move it out of H7_HOME/blobs and restart"
+doc = "The blob folder's marker names a different workspace than the store opening it."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"

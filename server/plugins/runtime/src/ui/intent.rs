@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use h7_errors::Code;
+use h7_errors::{Code, codes};
 use h7_services_api::pb::intents as i;
 use mlua::{
     AnyUserData, Function, Lua, MetaMethod, MultiValue, Table, Thread, UserData, UserDataMethods,
@@ -38,9 +38,9 @@ use crate::rt::signal::{self, OnError};
 use crate::rt::{Entry, Signal, Vm};
 
 /// A plugin named a view it does not own, or a caller it was not given.
-pub const INTENT_NOT_YOURS: Code = Code::new("h7/intent_not_yours");
+pub const INTENT_NOT_YOURS: Code = codes::INTENT_NOT_YOURS;
 /// A command or key ran no handler, or its reply did not come in time.
-pub const COMMAND_UNHANDLED: Code = Code::new("h7/plugin_command_unhandled");
+pub const COMMAND_UNHANDLED: Code = codes::PLUGIN_COMMAND_UNHANDLED;
 
 /// How long a pending reply may take before the host closes it.
 pub const REPLY_WAIT: Duration = Duration::from_secs(60);
@@ -609,7 +609,7 @@ fn target_of(
             if !may_broadcast(lua) {
                 // `"all"` without the ui scope `broadcast`.
                 return Err(thrown(
-                    Code::new("h7/denied"),
+                    codes::DENIED,
                     format!(
                         "{what}: \"all\" needs the ui scope broadcast, which only official plugins have"
                     ),

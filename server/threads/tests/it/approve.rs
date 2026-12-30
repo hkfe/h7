@@ -790,7 +790,7 @@ async fn a_login_is_refused_whatever_was_allowed() {
     let Approval::Deny(why) = r.host.seen.approvals.lock().unwrap()[0].1.clone() else {
         panic!("deny")
     };
-    assert!(why.contains("h7/login_protected"), "{why}");
+    assert!(why.contains("h7/account_login_protected"), "{why}");
     assert!(prompts(&r, &t).await.0.is_empty());
 }
 

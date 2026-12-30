@@ -590,7 +590,7 @@ const TROUBLES: [Trouble; 5] = [
         |home, work| home.sign_in(work.id.as_str()),
     ),
     (
-        "h7/accounts_unreadable",
+        "h7/account_list_unreadable",
         false,
         |home, _| {
             std::fs::rename(home.file.path(), home.dir.path().join("kept")).unwrap();
@@ -1194,7 +1194,7 @@ async fn an_agreement_taken_back_before_the_message_holds_it_back() {
         .unwrap();
     let starts = home.starts();
     let e = s.refused("two").await;
-    assert_eq!(e.code, "h7/account_needs_ok");
+    assert_eq!(e.code, "h7/thread_account_needs_ok");
     assert_eq!(
         e.message,
         "This would send the conversation to Work, and you have not agreed to that."
@@ -1254,7 +1254,7 @@ async fn a_signed_out_account_is_refused_and_a_signed_out_main_is_told() {
     let (work, lab) = (home.add("agent", "Work"), home.add("agent", "Lab 2"));
     let mut s = shop(&home, work.id.as_str()).await;
     let e = s.use_account(lab.id.as_str(), &[]).await.unwrap_err();
-    assert_eq!(e.code, "h7/account_signed_out");
+    assert_eq!(e.code, "h7/thread_account_signed_out");
     assert_eq!(e.message, "Lab 2 is signed out. Nothing was sent.");
     assert!(
         e.next
@@ -1307,7 +1307,7 @@ async fn a_swap_goes_back_to_the_last_account_and_chooses_none() {
     home.agree(work, "other");
     home.agree(work, club);
     let e = s.swap("other").await.unwrap_err();
-    assert_eq!(e.code, "h7/account_needs_ok");
+    assert_eq!(e.code, "h7/thread_account_needs_ok");
     assert_eq!(
         e.message,
         "This thread was never on The other, which has more than one account."
@@ -1316,7 +1316,7 @@ async fn a_swap_goes_back_to_the_last_account_and_chooses_none() {
     s.say("two").await.unwrap();
     // Back on Work, not Main, and only with the user's word.
     let e = s.swap("agent").await.unwrap_err();
-    assert_eq!(e.code, "h7/account_needs_ok");
+    assert_eq!(e.code, "h7/thread_account_needs_ok");
     assert_eq!(e.next, "type /account agent Work");
     home.agree(club, work);
     assert!(s.swap("agent").await.unwrap());
@@ -1408,7 +1408,7 @@ async fn a_child_is_on_its_parents_account_or_where_the_text_may_go() {
     let ThreadReply::Failed { code, message } = s.spawn("x", "other").await else {
         panic!("a refusal")
     };
-    assert_eq!(code, "h7/account_needs_ok");
+    assert_eq!(code, "h7/thread_account_needs_ok");
     assert_eq!(
         message,
         "This would send text of this conversation to Club, and you have not agreed to that."
@@ -1594,7 +1594,7 @@ async fn a_setting_that_lets_a_key_pay_is_asked_about_once() {
     );
     let got = home.seen.lock().unwrap().got.len();
     let e = s.refused("two").await;
-    assert_eq!(e.code, "h7/account_needs_ok");
+    assert_eq!(e.code, "h7/thread_account_needs_ok");
     assert_eq!(e.message, key.replace("keyHelper", "VENDOR_KEY"));
     assert_eq!(home.seen.lock().unwrap().got.len(), got);
     let asked = s.use_account(id, &[]).await.unwrap().1;
@@ -1939,7 +1939,7 @@ async fn breaks_no_move_to_an_account_that_cannot_be_used() {
         // while nobody can read what was agreed.
         breaks(&home, &work);
         let left = s.use_account("agent", &[id]).await;
-        if code == "h7/accounts_unreadable" {
+        if code == "h7/account_list_unreadable" {
             assert_eq!(left.unwrap_err().code, code);
         } else {
             assert_eq!(left.unwrap(), yes(true), "{n}");
@@ -2122,7 +2122,7 @@ async fn a_pooled_process_from_before_a_key_was_taken_out_gets_no_message() {
     assert!(pool.refill().await.is_empty());
     let with_key = home.starts();
     // The user is told of the key, and takes it out instead of accepting it.
-    assert_eq!(s.refused("one").await.code, "h7/account_needs_ok");
+    assert_eq!(s.refused("one").await.code, "h7/thread_account_needs_ok");
     std::fs::remove_file(settings).unwrap();
     s.say("one").await.unwrap();
     assert!(
@@ -2628,7 +2628,7 @@ async fn a_thread_on_a_login_that_became_somebody_elses_asks_again() {
         "the chat {resumed:?} with the text of Main went on under the other person's login, \
          and nobody was asked"
     );
-    assert_eq!(sent.unwrap_err().code, "h7/account_needs_ok");
+    assert_eq!(sent.unwrap_err().code, "h7/thread_account_needs_ok");
     let asked = s.use_account(work, &[]).await.unwrap();
     assert_eq!(asked, (false, vec!["agent".to_owned()]));
     assert_eq!(home.starts(), 2, "nothing started meanwhile");

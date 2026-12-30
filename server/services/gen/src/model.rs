@@ -12,11 +12,13 @@ pub type Fields = BTreeMap<String, Field>;
 /// State-tree node properties by name.
 pub type Props = BTreeMap<String, Prop>;
 
-/// One `*.toml` file. A file without `[service]` holds only shared `[errors]`.
+/// One `*.toml` file. A file without `[service]` holds only shared `[errors]`;
+/// a file under `errors/` holds only `[area]` and `[errors]`.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaFile {
     pub service: Option<ServiceHeader>,
+    pub area: Option<AreaHeader>,
     #[serde(default)]
     pub types: BTreeMap<String, TypeDef>,
     #[serde(default)]
@@ -123,6 +125,22 @@ pub struct ActionDef {
     /// Empty leaves the keys to each client.
     #[serde(default)]
     pub keys: Vec<String>,
+}
+
+/// `[area]`: an area of error codes that belongs to no service (error codes
+/// spec 5.2). Only a file under `errors/` has one, and the file is named
+/// after it.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AreaHeader {
+    /// snake_case, the file's name.
+    pub name: String,
+    /// Every new code's name starts with it (`wire_`). Empty only for a
+    /// closed list such as `core`.
+    pub prefix: String,
+    pub doc: String,
+    /// The folder that owns its codes (`server/wire`).
+    pub owner: String,
 }
 
 /// `[service]`: who this file describes.
@@ -291,17 +309,56 @@ pub struct EventDef {
     pub log: bool,
 }
 
+/// `[errors.<name>]`: one error code. The class keys (`class`, `severity`,
+/// `fixer`, `retry`) go together: set all four or none.
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorDef {
     /// Defaults to `h7/<name>`.
     pub code: Option<String>,
-    /// What went wrong; `{field}` fills in a details field.
+    /// A short, fixed line, always safe to show. Required with the class keys.
+    #[serde(default)]
+    pub title: String,
+    /// What went wrong; `{field}` fills in a details field. Required outside
+    /// `errors/`; empty there means the raise site's text.
+    #[serde(default)]
     pub message: String,
-    /// The next step for the person.
+    /// The next step for the person. Required unless `fixer` is `none` or `author`.
+    #[serde(default)]
     pub next: String,
+    /// What the fixer must change. Required when `fixer` is `author`.
+    #[serde(default)]
+    pub fix: String,
     #[serde(default)]
     pub doc: String,
+    /// What kind of failure: input, grant, config, setup, network, backend,
+    /// plugin, state, limit, transient, h7 or info.
+    pub class: Option<String>,
+    /// info, warn, error or fatal.
+    pub severity: Option<String>,
+    /// Who can fix it: person, author, h7 or none.
+    pub fixer: Option<String>,
+    /// Whether the same request may succeed later: no, yes or auto.
+    pub retry: Option<String>,
+    /// What may reach a window: message (the default), title or log.
+    pub show: Option<String>,
+    /// The fields that make two occurrences the same problem.
+    #[serde(default)]
+    pub once: Vec<String>,
+    /// The request itself was wrong, so whoever sent it fixes it.
+    #[serde(default)]
+    pub caller_fault: bool,
+    /// How the SDK's link loops treat it: fatal, unpaired or attach.
+    pub link: Option<String>,
+    /// The version it first appeared in. Default: when it entered errors.lock.
+    pub since: Option<String>,
+    /// The release that removes it.
+    pub deprecated: Option<String>,
+    /// Old codes it takes over; errors.lock keeps each as renamed.
+    #[serde(default)]
+    pub replaces: Vec<String>,
+    /// Its area when not its service's own (service files only).
+    pub area: Option<String>,
     /// Details sent with the error (service files only; scalars only).
     #[serde(default)]
     pub fields: Fields,

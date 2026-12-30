@@ -34,19 +34,34 @@ returns = { found = { n = 1, type = "bool" } }
 requires = { tool = "exec:run", isolation = "I0" }
 
 [errors.exec_not_allowed]
+title = "Running this program is not allowed"
 doc = "The grant does not name this program."
 message = "running {program} is not allowed"
 next = "ask for the exec:<program> permission"
 fields = { program = { n = 1, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.exec_not_found]
+title = "The program was not found"
 doc = "The program is not on PATH."
 message = "{program} was not found"
 next = "install it or put it on PATH"
 fields = { program = { n = 1, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.exec_timed_out]
+title = "The program ran too long"
 doc = "The program ran longer than allowed and was killed."
 message = "{program} ran longer than {ms} ms and was stopped"
 next = "raise timeout_ms, or make the command shorter"
 fields = { program = { n = 1, type = "string" }, ms = { n = 2, type = "u32" } }
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"

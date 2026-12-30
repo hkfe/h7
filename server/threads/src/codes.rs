@@ -1,8 +1,7 @@
 //! The thread system's error and notice codes (spec 10.2). Each is
-//! registered with the same next step: in `h7_errors::BUILTIN`, except
-//! `h7/thread_exists`, which the thread service schema already declares
-//! (`thread.toml`, so `h7_services_api::error_specs::SPECS`); a registry
-//! refuses a code declared twice.
+//! registered with the same next step in `h7_errors::BUILTIN`, which the
+//! generator writes from the schema (`h7/thread_exists` from the thread
+//! service's `thread.toml`, the others from `errors/thread.toml`).
 
 pub const THREAD_NOT_CREATED: &str = "h7/thread_not_created";
 pub const THREAD_EXISTS: &str = "h7/thread_exists";
@@ -13,9 +12,9 @@ pub const THREAD_COOL_FAILED: &str = "h7/thread_cool_failed";
 /// Declared by the thread service schema (`thread.toml`).
 pub const THREAD_CANNOT_SWAP: &str = "h7/thread_cannot_swap";
 /// Declared by the thread service schema (`thread.toml`).
-pub const ACCOUNT_NEEDS_OK: &str = "h7/account_needs_ok";
+pub const ACCOUNT_NEEDS_OK: &str = "h7/thread_account_needs_ok";
 /// Declared by the thread service schema (`thread.toml`).
-pub const ACCOUNT_SIGNED_OUT: &str = "h7/account_signed_out";
+pub const ACCOUNT_SIGNED_OUT: &str = "h7/thread_account_signed_out";
 pub const THREAD_NOT_STOPPED: &str = "h7/thread_not_stopped";
 pub const THREAD_GRANT_FAILED: &str = "h7/thread_grant_failed";
 pub const APPROVAL_DENIED: &str = "h7/approval_denied";
@@ -30,12 +29,12 @@ pub const STORE_TROUBLE: &str = "h7/store_trouble";
 pub const THREAD_NO_REPLY: &str = "h7/thread_no_reply";
 pub const GRANT_WIDER: &str = "h7/grant_wider";
 pub const APPROVAL_TIMED_OUT: &str = "h7/approval_timed_out";
-/// A thread asked for I2 and runs as I1 (`h7_config::isolation`, which
-/// owns the code and its next step).
-pub const ISOLATION_FELL_BACK: &str = h7_config::isolation::ISOLATION_FELL_BACK.as_str();
+/// A thread asked for I2 and runs as I1 (`h7_config::isolation` owns its
+/// next step).
+pub const ISOLATION_FELL_BACK: &str = h7_errors::codes::ISOLATION_FELL_BACK.as_str();
 
 /// A tool call would read or change a login.
-pub const LOGIN_PROTECTED: &str = "h7/login_protected";
+pub const LOGIN_PROTECTED: &str = "h7/account_login_protected";
 
 pub const ALL: [&str; 22] = [
     THREAD_NOT_CREATED,
@@ -103,9 +102,7 @@ pub fn next_step(code: &str) -> &'static str {
         THREAD_NO_REPLY => {
             "the thread may be busy or parked; send again, h7 log shows where the letter stopped"
         }
-        GRANT_WIDER => {
-            "ask for limits within the sender's grant; a child can only narrow its parent's"
-        }
+        GRANT_WIDER => "update the plugin or client that sent it, or tell its author",
         APPROVAL_TIMED_OUT => {
             "nobody answered in time, so the tool was denied; send again and answer the prompt"
         }

@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 //! Plan 1B Task 2: the kernel's notice codes are in the registry, with the
-//! next steps `h7_kernel::notice::next_step` shows.
+//! next steps kernel notices show.
 
 use h7_errors::Registry;
 

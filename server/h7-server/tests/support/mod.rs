@@ -73,8 +73,13 @@ impl Client {
     }
 
     pub async fn send(&self, kind: Kind, to: &Address, method: &str, args: Vec<u8>) -> MsgId {
+        self.send_to(kind, to, Target::Method(method.into()), args)
+            .await
+    }
+
+    async fn send_to(&self, kind: Kind, to: &Address, target: Target, args: Vec<u8>) -> MsgId {
         let call = Call {
-            target: Some(Target::Method(method.into())),
+            target: Some(target),
             args,
         };
         let env = Envelope::new(kind, self.me.clone(), to.clone(), encode(&call));
@@ -130,6 +135,15 @@ impl Client {
     /// One call and its reply.
     pub async fn call(&self, to: &Address, method: &str, args: Vec<u8>) -> Envelope {
         let id = self.send(Kind::Call, to, method, args).await;
+        let answer = self.first(id).await;
+        assert_eq!(answer.kind, Kind::Reply, "{answer:?}");
+        answer
+    }
+
+    /// One remote (`gateway.answer_prompt`) called on the gateway, and its reply.
+    pub async fn remote(&self, gateway: &Address, name: &str, args: Vec<u8>) -> Envelope {
+        let target = Target::Remote(name.into());
+        let id = self.send_to(Kind::Call, gateway, target, args).await;
         let answer = self.first(id).await;
         assert_eq!(answer.kind, Kind::Reply, "{answer:?}");
         answer

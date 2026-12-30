@@ -176,7 +176,7 @@ fn failed(code: &str, detail: &dyn std::fmt::Display) -> SearchError {
 }
 
 fn store_failed(e: StoreError) -> SearchError {
-    failed(e.code(), &e)
+    failed(e.code().as_str(), &e)
 }
 
 fn follow_failed(e: FollowError) -> SearchError {

@@ -4,12 +4,24 @@
 
 mod code;
 mod error;
+// `gen` is a reserved word in edition 2024.
+#[path = "gen/mod.rs"]
+mod generated;
 mod registry;
 mod render;
 
 pub use code::{Code, CodeError};
 pub use error::{Coded, H7Error};
+// One constant per code (`codes::WIRE_BUSY`), and one per renamed old name
+// (`codes::legacy::LIMITED`), generated from the schema.
+pub use generated::codes;
+// The classification values and rules, from the crate the generator also
+// uses (error codes spec 7.3).
+pub use h7_errors_model::{
+    Class, ErrorDecl, Fixer, HoleError, Link, Retry, RuleError, Severity, Show, Word, rules,
+};
 pub use registry::{
-    BUILTIN, ErrorSpec, INTERNAL, REGISTRY_INVALID, Registry, RegistryError, global, install,
+    BUILTIN, ErrorSpec, INTERNAL, REGISTRY_INVALID, RENAMED, RETIRED, Registry, RegistryError,
+    Renamed, Retired, global, install, renamed, retired,
 };
 pub use render::{H7Handler, install_hook, render_diagnostic, render_parts};

@@ -103,6 +103,7 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void;
     fork: async (t, title) => (calls.push(`fork ${t}${title ? ` ${title}` : ""}`), "h7://you/laptop/thread/2"),
     clearNotice: async (address) => (calls.push(`clear ${address}`), address.includes("/svc/notices/")),
     runCommand: async () => ({ handled: true }),
+    pluginLog: async (name) => [`info ${name} started`],
     stop: async () => void calls.push("stop"),
     updateReady: async (version) => void calls.push(`update_ready ${version}`),
     viewEvent: async () => ({}),

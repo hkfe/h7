@@ -271,8 +271,8 @@ async fn an_account_that_cannot_be_used_starts_nothing() {
     assert_eq!(at.refused(None).await, "h7/backends_no_helper");
 
     std::fs::write(at.file.path(), "version = 99").unwrap();
-    assert_eq!(at.refused(thread).await, "h7/accounts_unreadable");
-    assert_eq!(at.refused(None).await, "h7/accounts_unreadable");
+    assert_eq!(at.refused(thread).await, "h7/account_list_unreadable");
+    assert_eq!(at.refused(None).await, "h7/account_list_unreadable");
     at.created("thread/main", "claude").await;
     assert!(at.call(Some("thread/main")).await.is_ok());
 
@@ -369,7 +369,7 @@ async fn a_helper_call_asks_about_a_key_in_the_accounts_settings() {
     std::fs::write(folder.join("settings.json"), settings).unwrap();
     let ran = at.call(Some("thread/work")).await;
     assert!(ran.is_err(), "it ran, and the key pays: {ran:?}");
-    assert_eq!(ran.unwrap_err().code, "h7/account_needs_ok");
+    assert_eq!(ran.unwrap_err().code, "h7/thread_account_needs_ok");
 }
 
 /// Work was never agreed to (or no longer is), and has nothing of the text.
@@ -387,7 +387,7 @@ async fn a_helper_call_sends_no_text_the_user_did_not_agree_to() {
     at.moved("thread/1", "claude", &work).await;
     let ran = at.call(Some("thread/1")).await;
     assert!(ran.is_err(), "text of Main went to Work: {ran:?}");
-    assert_eq!(ran.unwrap_err().code, "h7/account_needs_ok");
+    assert_eq!(ran.unwrap_err().code, "h7/thread_account_needs_ok");
     at.file.update(|l| l.agree("claude", &work)).unwrap();
     assert!(at.call(Some("thread/1")).await.is_ok());
 }
@@ -442,7 +442,7 @@ async fn a_helper_call_sends_no_old_text_to_mains_new_login() {
         ran.is_err(),
         "text of Work went to Main's new login: {ran:?}"
     );
-    assert_eq!(ran.unwrap_err().code, "h7/account_needs_ok");
+    assert_eq!(ran.unwrap_err().code, "h7/thread_account_needs_ok");
 }
 
 /// The same after somebody else signed in to Work.

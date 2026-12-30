@@ -6,9 +6,10 @@
 use std::ffi::OsString;
 
 use h7_config::{Config, Host};
+use h7_errors::codes::TRACE_SETUP;
 use h7_errors::{Coded, H7Error, Registry};
 use h7_trace::LogRotation;
-use h7_trace::setup::{TRACE_SETUP, TraceError, TraceSettings, build};
+use h7_trace::setup::{TraceError, TraceSettings, build};
 
 const HOST: Host = Host { total_ram_mb: 8192 };
 

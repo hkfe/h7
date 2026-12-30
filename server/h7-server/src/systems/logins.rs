@@ -21,7 +21,7 @@ use super::services::backend_manifests;
 use crate::error::ServerError;
 
 /// The notice that an account, a default or an agreement changed.
-pub const CHANGED: &str = "h7/accounts_changed";
+pub const CHANGED: &str = "h7/account_list_changed";
 const CHANGED_NEXT: &str =
     "nothing to do if it was you; else look at h7 account list and h7 account agreed";
 

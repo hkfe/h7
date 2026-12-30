@@ -1,0 +1,456 @@
+# Error codes spec Appendix B, copied out of the spec
+# (docs/superpowers/specs/2026-12-30-h7-error-codes-design.md). One line per
+# code:
+#   live <code> <class> <severity> <fixer> <retry> <show>
+#   renamed <old name> <code>
+#   retired <code> <replaced_by, or ->
+
+live h7/activity_bad_app_id input error person no message
+live h7/actor_cold h7 error h7 auto message
+live h7/actor_failed h7 error h7 auto message
+live h7/actor_restarted h7 warn h7 auto message
+live h7/actor_undelivered transient warn none yes message
+live h7/approval_denied grant info person no message
+live h7/approval_timed_out grant warn person no message
+live h7/approvals_bad_rule input error person no message
+live h7/backend_api_http network error none yes message
+live h7/backend_api_request h7 error h7 no message
+live h7/backend_api_tool_input backend warn none no message
+live h7/backend_bad_line backend warn h7 no message
+live h7/backend_catalog_bad_default backend warn h7 no message
+live h7/backend_catalog_duplicate backend warn h7 no message
+live h7/backend_catalog_empty_id backend warn h7 no message
+live h7/backend_catalog_many_defaults backend warn h7 no message
+live h7/backend_catalog_no_label backend warn h7 no message
+live h7/backend_declined info warn none no message
+live h7/backend_error backend error person no message
+live h7/backend_exited backend error none auto message
+live h7/backend_helper_failed backend error person yes message
+live h7/backend_helper_timeout transient error none yes message
+live h7/backend_input_refused input error person no message
+live h7/backend_limited limit error person yes message
+live h7/backend_manifest config error person no message
+live h7/backend_record_failed h7 error h7 no message
+live h7/backend_refused backend error person no message
+live h7/backend_rpc_error backend error person no message
+live h7/backend_spawn_failed setup error person no message
+live h7/backend_stalled transient warn none auto message
+live h7/backend_turn_failed backend error person no message
+live h7/backend_turn_stopped info warn person no message
+live h7/backend_unsupported backend warn h7 no message
+live h7/backend_version setup error person no message
+live h7/backends_no_helper setup error person no message
+live h7/backends_unknown state error person no message
+live h7/bad_argument input error author no message
+live h7/bad_path input error person no message
+live h7/bad_request input error author no message
+live h7/bad_tool_name input error author no message
+live h7/bad_workspace_handle input error author no message
+live h7/bad_workspace_subdir input error author no message
+live h7/budget_concurrency limit warn none auto message
+live h7/budget_tokens limit error person no message
+live h7/budget_wall limit error person no message
+live h7/bug_report setup error person yes message
+live h7/busy transient warn none auto message
+live h7/cancelled info info none no message
+live h7/catalog_bad_value input error person no message
+live h7/catalog_disabled state warn person no message
+live h7/catalog_unknown_option state error person no message
+live h7/check_binding_differs plugin warn author no message
+live h7/check_binding_undeclared plugin error author no message
+live h7/check_docs plugin error author no message
+live h7/check_exports_types plugin warn author no message
+live h7/check_handler_missing plugin warn author no message
+live h7/check_key_reserved plugin warn author no message
+live h7/check_layout plugin error author no message
+live h7/check_lint plugin error author no message
+live h7/check_mode_reserved plugin warn author no message
+live h7/check_raw_colour plugin error author no message
+live h7/check_scope_missing plugin error author no message
+live h7/check_service_unused plugin warn author no message
+live h7/check_setting_getter plugin error author no message
+live h7/check_store_migration plugin error author no message
+live h7/check_store_undeclared plugin error author no message
+live h7/check_style plugin error author no message
+live h7/check_types plugin error author no message
+live h7/client_no_address h7 error h7 no message
+live h7/client_unbound h7 error h7 no message
+live h7/codec_bad_payload input error author no message
+live h7/codec_descriptors h7 error h7 no message
+live h7/codec_unknown_message input error author no message
+live h7/command_failed transient error none yes message
+live h7/command_log_unreadable setup error person no message
+live h7/command_threads_busy state warn person yes message
+live h7/command_unknown input error person no message
+live h7/command_usage input error person no message
+live h7/config_bad_settings input error person no message
+live h7/config_invalid config error person no message
+live h7/config_stale state warn person yes message
+live h7/consent_needed grant warn person no message
+live h7/denied grant error person no message
+live h7/exec_not_allowed grant error person no message
+live h7/exec_not_found setup error person no message
+live h7/exec_timed_out limit error person no message
+live h7/files_io setup error person yes message
+live h7/files_is_dir input error person no message
+live h7/files_not_found state error person no message
+live h7/files_not_text input error person no message
+live h7/files_too_large limit error person no message
+live h7/gateway_already_attached input error h7 no message
+live h7/gateway_bad_request input error h7 no message
+live h7/gateway_client_gone state info none no log
+live h7/gateway_grant h7 error h7 no log
+live h7/gateway_no_handler setup error person no message
+live h7/gateway_not_attached transient warn none auto message
+live h7/gateway_not_granted grant error person no message
+live h7/gateway_refused grant error person no message
+live h7/gateway_session_failed transient error none auto message
+live h7/gateway_too_many_subs limit warn h7 yes message
+live h7/gateway_unknown_remote setup error person no message
+live h7/gateway_wrong_direction input error h7 no message
+live h7/gen_io setup error h7 no message
+live h7/gen_lock input error h7 no message
+live h7/gen_proto h7 error h7 no message
+live h7/gen_rust h7 error h7 no message
+live h7/gen_schema input error h7 no message
+live h7/gen_stale input error h7 no message
+live h7/gen_toml input error h7 no message
+live h7/git_failed state error person no message
+live h7/git_missing setup error person no message
+live h7/git_not_repo input error person no message
+live h7/grant_bad_owner input error person no message
+live h7/grant_expired grant error none auto message
+live h7/grant_invalid h7 error h7 no message
+live h7/grant_missing h7 error h7 no message
+live h7/grant_no_owner h7 error h7 no message
+live h7/grant_owner_changed grant error person no message
+live h7/grant_owner_mismatch grant error person no message
+live h7/grant_sender_mismatch network error none no log
+live h7/grant_too_large limit error person no message
+live h7/grant_unknown_ref grant error person no message
+live h7/grant_unknown_version setup error person no message
+live h7/grant_untrusted grant error person no message
+live h7/grant_value_too_large limit error person no message
+live h7/grant_widens grant error person no message
+live h7/grant_wider grant error author no message
+live h7/history_failed setup error person yes message
+live h7/history_not_found state error person no message
+live h7/history_unknown_backend state error person no message
+live h7/hot_over_budget limit warn person auto message
+live h7/identity_bad_key setup error person no message
+live h7/identity_bad_keyring setup error person no message
+live h7/identity_bad_name input error person no message
+live h7/identity_bad_public_key input error person no message
+live h7/identity_bad_signature grant error person no message
+live h7/identity_encode h7 error h7 no message
+live h7/identity_io setup error person no message
+live h7/identity_key_kind_changed grant error person no message
+live h7/identity_petname_taken state error person no message
+live h7/identity_rng setup fatal person no message
+live h7/import05_done info info none no message
+live h7/import05_interrupted info warn none no message
+live h7/import05_notice info info none no message
+live h7/import05_partial info warn person no message
+live h7/import05_queued info warn person no message
+live h7/import05_transcript info warn none no message
+live h7/internal h7 error h7 no title
+live h7/isolation_above_max config error person no message
+live h7/isolation_fell_back info warn none no message
+live h7/isolation_looser grant error person no message
+live h7/isolation_unavailable setup error h7 no message
+live h7/jail_root setup error person no message
+live h7/keeper_lagging info info none no log
+live h7/keeper_restarted h7 warn h7 auto message
+live h7/link_control h7 error h7 no log
+live h7/manifest_invalid plugin error author no message
+live h7/manifest_name_legacy plugin warn author no message
+live h7/manifest_needs_migrate plugin error author no message
+live h7/net_bad_url input error person no message
+live h7/net_failed network error none yes message
+live h7/net_host_denied grant error author no message
+live h7/net_host_not_allowed grant error person no message
+live h7/net_private_address grant error person no message
+live h7/net_timeout network error none yes message
+live h7/net_too_large limit error author no message
+live h7/no_workspace grant error person no message
+live h7/notices_bad_notice input error author no message
+live h7/notify_bad_urgency input error author no message
+live h7/notify_failed setup warn person no message
+live h7/pair_invalid input error person no message
+live h7/path_outside_workspace grant error person no message
+live h7/perm_denied grant error author no message
+live h7/pkg_txn_recovered setup warn person no message
+live h7/placement_bad_message h7 error h7 no title
+live h7/placement_no_backend setup error person no message
+live h7/placement_owner grant error none no log
+live h7/placement_remote setup error h7 no message
+live h7/placement_stale network warn none yes message
+live h7/placement_unknown_node state error person no message
+live h7/plugin_api_mismatch setup error person no message
+live h7/plugin_call_failed plugin error author no message
+live h7/plugin_code_undeclared plugin warn author no message
+live h7/plugin_config_private plugin info author no message
+live h7/plugin_conflict config error person no message
+live h7/plugin_declined grant info person no message
+live h7/plugin_dep_blocked setup error person no message
+live h7/plugin_dep_cycle plugin error author no message
+live h7/plugin_dep_missing setup error person no message
+live h7/plugin_dep_version setup error person no message
+live h7/plugin_error plugin error author no message
+live h7/plugin_export_cycle plugin error author no message
+live h7/plugin_export_missing setup error person no message
+live h7/plugin_export_version setup error person no message
+live h7/plugin_faulted plugin error author no message
+live h7/plugin_flood plugin warn author auto message
+live h7/plugin_folder input error author no message
+live h7/plugin_header_mismatch plugin warn author no message
+live h7/plugin_install setup error person yes message
+live h7/plugin_json_invalid input error author no message
+live h7/plugin_lazy_lasting plugin error author no message
+live h7/plugin_load_failed plugin error author no message
+live h7/plugin_needs_newer_h7 setup error person no message
+live h7/plugin_not_async plugin error author no message
+live h7/plugin_overrun plugin warn author no message
+live h7/plugin_problems plugin error author no message
+live h7/plugin_runs_parked info warn author no message
+live h7/plugin_service_undeclared plugin error author no message
+live h7/plugin_service_unknown setup error person no message
+live h7/plugin_service_version setup error person no message
+live h7/plugin_setting_invalid config warn person no message
+live h7/plugin_setting_legacy config info person no message
+live h7/plugin_setting_unknown config warn person no message
+live h7/plugin_settings_stale state info person no message
+live h7/plugin_stopped transient error none auto message
+live h7/plugin_stream_overrun plugin warn author auto message
+live h7/plugin_task_failed plugin error author no title
+live h7/plugin_too_many plugin error author no message
+live h7/plugin_trust_lost grant warn person no message
+live h7/plugin_ui_unknown state warn none no message
+live h7/plugin_unknown input error person no message
+live h7/prompt_answered state info person no message
+live h7/prompt_expired state info person no message
+live h7/prompt_unknown state info person no message
+live h7/read_only grant error person no message
+live h7/registry_invalid h7 fatal h7 no message
+live h7/registry_signature grant error h7 yes message
+live h7/rule_invalid input error person no message
+live h7/rule_save_failed setup error person yes message
+live h7/sdk_bad_address input error h7 no message
+live h7/sdk_bad_frame h7 error h7 yes message
+live h7/sdk_closed network error none yes message
+live h7/sdk_decode setup error person no message
+live h7/sdk_frame_too_large limit error h7 no message
+live h7/sdk_handshake network error none yes message
+live h7/sdk_key setup error person no message
+live h7/sdk_node_key setup error person no message
+live h7/sdk_not_attached transient warn none auto message
+live h7/sdk_protocol setup error person no message
+live h7/sdk_reconnected transient info none auto log
+live h7/sdk_refused grant error person no message
+live h7/sdk_spoofed grant error h7 no log
+live h7/sdk_timeout transient error none yes message
+live h7/sdk_wrong_server setup error person no message
+live h7/search_failed h7 error h7 yes message
+live h7/secrets_bad_name input error person no message
+live h7/secrets_failed setup error person no message
+live h7/server_old_home setup error person no message
+live h7/server_start setup fatal person no message
+live h7/server_unencodable h7 error h7 no title
+live h7/server_usage input error person no message
+live h7/spawn_refused grant error person no message
+live h7/storage_bad_key input error author no message
+live h7/storage_no_owner input error author no message
+live h7/storage_quota limit error author no message
+live h7/store_bad_chain h7 error h7 no title
+live h7/store_blob_corrupt h7 error h7 no title
+live h7/store_busy transient warn none auto message
+live h7/store_corrupt h7 error h7 no title
+live h7/store_hash_mismatch h7 error h7 no title
+live h7/store_index h7 error h7 no title
+live h7/store_io setup error person yes message
+live h7/store_locked setup fatal person no message
+live h7/store_not_empty h7 error h7 no title
+live h7/store_search h7 error h7 no title
+live h7/store_seq_ahead h7 error h7 no title
+live h7/store_task h7 error h7 no title
+live h7/store_too_large limit error person no message
+live h7/store_trouble setup error person auto message
+live h7/store_workspace_mismatch setup error person no message
+live h7/svc_busy transient warn none auto message
+live h7/svc_call_failed transient error none yes message
+live h7/svc_call_timeout transient error none yes message
+live h7/svc_log_too_long h7 warn h7 no message
+live h7/svc_no_outbound h7 error h7 no message
+live h7/thread_bad_message h7 error h7 no title
+live h7/thread_cannot_fork state error person no message
+live h7/thread_closed state error person no message
+live h7/thread_cool_failed h7 warn h7 auto message
+live h7/thread_exists state error person no message
+live h7/thread_grant_failed h7 error h7 no message
+live h7/thread_no_reply transient warn none yes message
+live h7/thread_no_request state error person no message
+live h7/thread_not_created state error person no message
+live h7/thread_queue_changed state warn none yes message
+live h7/thread_queue_full limit warn person yes message
+live h7/thread_session_failed backend error person yes message
+live h7/thread_state h7 error h7 no title
+live h7/threads_bad_cwd input error person no message
+live h7/threads_bad_position state warn author yes message
+live h7/threads_not_found state error person no message
+live h7/tool_not_granted grant error person no message
+live h7/tool_paths_unknown h7 error h7 no message
+live h7/tools_bad_tool input error author no message
+live h7/tools_failed plugin error author no message
+live h7/tools_taken state error author no message
+live h7/tools_unknown state error person no message
+live h7/trace_setup setup warn person no message
+live h7/tree_bad_checkpoint h7 warn h7 auto title
+live h7/tree_checkpoint_version info warn none no title
+live h7/tree_deriver h7 error h7 no title
+live h7/tree_duplicate_kind h7 error h7 no title
+live h7/tree_not_ephemeral h7 error h7 no title
+live h7/tree_source h7 error h7 no title
+live h7/tree_stopped h7 error h7 no title
+live h7/tree_unknown_prop h7 error h7 no title
+live h7/tree_unknown_type h7 error h7 no title
+live h7/tree_wrong_kind h7 error h7 no title
+live h7/unavailable setup error h7 no message
+live h7/unknown_cause h7 error h7 no log
+live h7/unknown_event input error author no message
+live h7/unknown_method input error person no message
+live h7/usage_failed setup warn person yes message
+live h7/vault_bad_env_key input error person no message
+live h7/vault_bad_name input error person no message
+live h7/vault_io setup error person no message
+live h7/vault_missing state error person no message
+live h7/vault_parse setup error person no message
+live h7/vault_too_open setup error person no message
+live h7/wire_bad_envelope h7 error h7 no title
+live h7/wire_bad_frame h7 error h7 no title
+live h7/wire_bad_key setup error person no message
+live h7/wire_bad_proof grant error person no message
+live h7/wire_busy transient warn none auto message
+live h7/wire_closed network error none yes message
+live h7/wire_credit_exceeded h7 error h7 no title
+live h7/wire_duplicate_link transient warn none auto message
+live h7/wire_endpoint config error person no message
+live h7/wire_entropy setup fatal person no message
+live h7/wire_feature_missing setup error person no message
+live h7/wire_frame_too_large limit error h7 no message
+live h7/wire_handshake network error none yes message
+live h7/wire_io network error none yes message
+live h7/wire_no_route network error none yes message
+live h7/wire_not_admitted grant error person no message
+live h7/wire_peer_down network error none yes message
+live h7/wire_peer_key grant error person no message
+live h7/wire_protocol h7 error h7 no title
+live h7/wire_public_listen config error person no message
+live h7/wire_quic network error none yes message
+live h7/wire_refused grant error person no message
+live h7/wire_spoofed grant error h7 no log
+live h7/wire_text_frame input error author no message
+live h7/wire_timeout transient error none yes message
+live h7/wire_tls network error none yes message
+live h7/wire_version setup error person no message
+live h7/wire_ws network error none yes message
+live h7/workspace_name_taken state error person no message
+live h7/workspace_not_a_folder input error person no message
+live h7/workspace_unknown state error person no message
+renamed h7/api_mismatch h7/plugin_api_mismatch
+renamed h7/binding_differs h7/check_binding_differs
+renamed h7/binding_undeclared h7/check_binding_undeclared
+renamed h7/call_failed h7/plugin_call_failed
+renamed h7/config_private h7/plugin_config_private
+renamed h7/conflict h7/plugin_conflict
+renamed h7/dep_blocked h7/plugin_dep_blocked
+renamed h7/dep_cycle h7/plugin_dep_cycle
+renamed h7/dep_missing h7/plugin_dep_missing
+renamed h7/dep_version h7/plugin_dep_version
+renamed h7/desktop_no_address_of h7/client_no_address
+renamed h7/desktop_unbound h7/client_unbound
+renamed h7/docs h7/check_docs
+renamed h7/export_cycle h7/plugin_export_cycle
+renamed h7/export_missing h7/plugin_export_missing
+renamed h7/export_version h7/plugin_export_version
+renamed h7/exports_types h7/check_exports_types
+renamed h7/faulted h7/plugin_faulted
+renamed h7/h7_too_old h7/plugin_needs_newer_h7
+renamed h7/header_mismatch h7/plugin_header_mismatch
+renamed h7/helper_timeout h7/backend_helper_timeout
+renamed h7/json h7/plugin_json_invalid
+renamed h7/key_reserved h7/check_key_reserved
+renamed h7/layout h7/check_layout
+renamed h7/lazy_lasting h7/plugin_lazy_lasting
+renamed h7/lazy_undeclared h7/check_handler_missing
+renamed h7/legacy_setting h7/plugin_setting_legacy
+renamed h7/limited h7/backend_limited
+renamed h7/lint h7/check_lint
+renamed h7/load_failed h7/plugin_load_failed
+renamed h7/mode_reserved h7/check_mode_reserved
+renamed h7/name_legacy h7/manifest_name_legacy
+renamed h7/needs_migrate h7/manifest_needs_migrate
+renamed h7/not_async h7/plugin_not_async
+renamed h7/overrun h7/plugin_overrun
+renamed h7/raw_colour h7/check_raw_colour
+renamed h7/runs_parked h7/plugin_runs_parked
+renamed h7/scope_denied h7/check_scope_missing
+renamed h7/service_undeclared h7/plugin_service_undeclared
+renamed h7/service_unknown h7/plugin_service_unknown
+renamed h7/service_unused h7/check_service_unused
+renamed h7/service_version h7/plugin_service_version
+renamed h7/setting_getter h7/check_setting_getter
+renamed h7/setting_invalid h7/plugin_setting_invalid
+renamed h7/setting_unknown h7/plugin_setting_unknown
+renamed h7/signature h7/registry_signature
+renamed h7/stale_form h7/plugin_settings_stale
+renamed h7/store_migration h7/check_store_migration
+renamed h7/store_undeclared h7/check_store_undeclared
+renamed h7/stream_overrun h7/plugin_stream_overrun
+renamed h7/style h7/check_style
+renamed h7/task_failed h7/plugin_task_failed
+renamed h7/too_many h7/plugin_too_many
+renamed h7/trust_lost h7/plugin_trust_lost
+renamed h7/tui_no_address_of h7/client_no_address
+renamed h7/tui_unbound h7/client_unbound
+renamed h7/txn_recovered h7/pkg_txn_recovered
+renamed h7/types h7/check_types
+renamed h7/undeclared_code h7/plugin_code_undeclared
+renamed h7::gen::io h7/gen_io
+renamed h7::gen::lock h7/gen_lock
+renamed h7::gen::proto h7/gen_proto
+renamed h7::gen::rust h7/gen_rust
+renamed h7::gen::schema h7/gen_schema
+renamed h7::gen::stale h7/gen_stale
+renamed h7::gen::toml h7/gen_toml
+renamed h7::services::bad_payload h7/codec_bad_payload
+renamed h7::services::descriptors h7/codec_descriptors
+renamed h7::services::unknown_message h7/codec_unknown_message
+retired h7/agents_denied h7/tool_not_granted
+retired h7/bus_rate -
+retired h7/bus_too_deep -
+retired h7/bus_too_large -
+retired h7/deadline_exceeded -
+retired h7/exec_denied h7/exec_not_allowed
+retired h7/exec_timeout h7/exec_timed_out
+retired h7/fs_denied h7/tool_not_granted
+retired h7/git_branch_exists h7/git_failed
+retired h7/git_denied h7/tool_not_granted
+retired h7/git_dirty h7/git_failed
+retired h7/git_unmerged h7/git_failed
+retired h7/grant_unknown h7/grant_unknown_ref
+retired h7/model_failed -
+retired h7/model_invalid -
+retired h7/model_timeout -
+retired h7/not_found -
+retired h7/perm_pending -
+retired h7/prompt_full -
+retired h7/setting_secret -
+retired h7/store_no_chat -
+retired h7/store_off -
+retired h7/store_quota h7/storage_quota
+retired h7/store_schema -
+retired h7/store_unserializable -
+retired h7/theme_contrast -
+retired h7/theme_incomplete -
+retired h7/tool_output -
+retired h7/tool_schema -

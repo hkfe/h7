@@ -50,7 +50,12 @@ log = true
 fields = { id = { n = 1, type = "string" } }
 
 [errors.approvals_bad_rule]
+title = "The approval rule is not valid"
 doc = "The rule is not valid."
 message = "that rule is not valid: {why}"
 next = "decision is allow, deny or ask; tool and pattern are not empty"
 fields = { why = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"

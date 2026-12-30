@@ -4,7 +4,7 @@
 [service]
 name = "History"
 key = "history"
-version = "1.0.0"
+version = "1.1.0"
 doc = "Chats stored by agent CLIs on this computer."
 
 [types.HistoryChat]
@@ -37,6 +37,16 @@ returns = { entries = { n = 1, type = "list<HistoryEntry>" } }
 requires = { tool = "history:read", isolation = "I0" }
 errors = ["h7/history_unknown_backend", "h7/history_not_found", "h7/history_failed"]
 
+[calls.open]
+doc = """
+Opens a stored chat as a thread: a new top-level thread in the chat's
+folder with what was said in it, whose first message goes on with the
+chat. Opened again it is the same thread. The CLI's own file is only read."""
+args = { backend = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
+returns = { thread = { n = 1, type = "address" } }
+requires = { tool = "history:open", isolation = "I0" }
+errors = ["h7/history_unknown_backend", "h7/history_not_found", "h7/history_no_folder", "h7/history_failed"]
+
 [calls.scan]
 doc = "What changed since cursor, at most max_bytes of lines (default 4 MiB)."
 args = { backend = { n = 1, type = "string" }, cursor = { n = 2, type = "string?" }, max_bytes = { n = 3, type = "u64?" } }
@@ -52,19 +62,45 @@ requires = { tool = "history:usage" }
 errors = ["h7/history_unknown_backend", "h7/history_failed"]
 
 [errors.history_unknown_backend]
+title = "No stored history for this backend"
 doc = "No history source for this backend."
 message = "no stored history for backend {backend}"
 next = "list backends with backends.list"
 fields = { backend = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.history_not_found]
+title = "No such stored chat"
 doc = "No stored chat has this id."
 message = "no stored chat {id}"
 next = "list chats with history.list"
 fields = { id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.history_no_folder]
+title = "The folder of a stored chat is gone"
+doc = "The folder a stored chat ran in is not there any more, so nothing can run in it."
+message = "the folder of chat {id} is gone: {cwd}"
+next = "put the folder back, or read the chat with history.read"
+fields = { id = { n = 1, type = "string" }, cwd = { n = 2, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.history_failed]
+title = "Reading stored chats failed"
 doc = "Reading the CLI's files failed."
 message = "reading stored chats failed: {why}"
 next = "check the CLI's data folder can be read"
 fields = { why = { n = 1, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"

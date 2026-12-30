@@ -26,7 +26,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 
 use bytes::Bytes;
-use h7_errors::{Code, H7Error};
+use h7_errors::{H7Error, codes};
 use h7_kernel::{Address, Envelope, Grant, Kind, MsgId};
 use h7_services_api::json::Json;
 use h7_services_api::{pb, registry, rt};
@@ -506,7 +506,7 @@ pub fn dump_error(e: WireError) -> ServerError {
         WireError::Io(_) => "check that the capture can be read and stdout written",
         other => other.next_step(),
     };
-    H7Error::new(Code::new(e.code()), format!("wire dump stopped: {e}"))
+    H7Error::new(e.code(), format!("wire dump stopped: {e}"))
         .with_next(next)
         .with_source(e)
         .into()
@@ -514,11 +514,8 @@ pub fn dump_error(e: WireError) -> ServerError {
 
 /// The capture file cannot be opened.
 pub fn open_error(path: &std::path::Path, e: std::io::Error) -> ServerError {
-    H7Error::new(
-        Code::new("h7/wire_io"),
-        format!("cannot read {}", path.display()),
-    )
-    .with_next("check the capture file's path and that H7 can read it")
-    .with_source(e)
-    .into()
+    H7Error::new(codes::WIRE_IO, format!("cannot read {}", path.display()))
+        .with_next("check the capture file's path and that H7 can read it")
+        .with_source(e)
+        .into()
 }

@@ -55,6 +55,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// `<home>/secrets.toml`: the vault the CLI backends read their secrets from.
 pub const SECRETS_FILE: &str = "secrets.toml";
 
+/// What the prompt desk's own grant holds (`h7_gateway::grants`).
+const PROMPT_REPLY: &str = "prompt:reply";
+
 /// Thread letters (`ThreadMsg`) and placement calls (`PlacementMsg`), read
 /// from local bodies only, and the thread service's calls to a thread's
 /// address, which need their schema tool (`thread:send`, ...). Anything
@@ -75,6 +78,8 @@ impl Classify<Body> for ThreadClassify {
 
 /// The tool a thread service call needs, when `env` is one: the schema's
 /// `requires.tool` of the `thread` service (thread.toml), with no paths.
+/// `reply` is the prompt desk's answer to one of the thread's asks (no
+/// method of the `thread` service): only from this node's gateway.
 /// `init` only from this node's threads service (`threads.create`), and
 /// `spawn_agent` not at all (the thread does not serve it yet): both stay
 /// [`unknown()`] otherwise, so the Warden refuses them.
@@ -90,6 +95,16 @@ fn thread_call(env: &Letter) -> Option<Action> {
     let Some(Target::Method(method)) = call.target else {
         return None;
     };
+    if method == "reply" {
+        // Another caller, an agent above all, must not answer an ask.
+        let node = env.to.node_address();
+        let desk = env.from.kind() == Some("gateway") && env.from.parent() == Some(node);
+        return desk.then(|| Action::Tool {
+            name: PROMPT_REPLY.to_owned(),
+            paths: Paths::None,
+            web: false,
+        });
+    }
     let info = h7_services_api::registry::method("thread", &method)?;
     if info.requires.spawns {
         return None;

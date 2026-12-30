@@ -51,13 +51,23 @@ max_tokens = { n = 5, type = "u32?" }
 thread = { n = 6, type = "address?" }
 
 [errors.backends_unknown]
+title = "No such backend"
 doc = "No backend has this id."
 message = "no backend {id}"
 next = "list backends with backends.list"
 fields = { id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.backends_no_helper]
+title = "Helper completions are not available"
 doc = "Helper completions are not available."
 message = "helper completions are not available: {why}"
 next = "set up an API backend account for helpers"
 fields = { why = { n = 1, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"

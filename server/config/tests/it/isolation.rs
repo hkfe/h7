@@ -1,9 +1,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_config::isolation::{
-    ISOLATION_ABOVE_MAX, ISOLATION_LOOSER, ISOLATION_UNAVAILABLE, IsolationError,
-};
+use h7_config::isolation::IsolationError;
 use h7_config::{Effective, Enforce, Isolation, Level};
+use h7_errors::codes::{ISOLATION_ABOVE_MAX, ISOLATION_LOOSER, ISOLATION_UNAVAILABLE};
 
 const V: Enforce = Enforce::V0_6;
 const ALL: Enforce = Enforce {

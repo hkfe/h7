@@ -193,28 +193,52 @@ log = true
 fields = { name = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
 
 [errors.plugin_unknown]
+title = "No such plugin"
 doc = "No plugin has that name."
 message = "no plugin is named {name}"
 next = "/plugin list shows the plugins"
 fields = { name = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+area = "plugin"
 
 [errors.plugin_install]
+title = "A plugin could not be installed"
 doc = "A plugin could not be installed or updated."
 message = "cannot install {name}: {why}"
 next = "check the name and your connection, then try again"
 fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+area = "plugin"
 
 [errors.consent_needed]
+title = "The plugin needs your permission"
 doc = "A plugin made a call it needs the person's permission for (running commands, git remotes) and does not have it. A default plugin asks the first time; a no holds until plugins.read_only resets what the plugin may do."
 message = "{name} needs your permission for {call}"
 next = "install the plugin again and allow it; a default plugin asks again after plugins.read_only"
 fields = { name = { n = 1, type = "string" }, call = { n = 2, type = "string" } }
+class = "grant"
+severity = "warn"
+fixer = "person"
+retry = "no"
+area = "plugin"
 
 [errors.plugin_declined]
+title = "Installing the plugin was declined"
 doc = "The person said no, or nobody answered in time."
 message = "installing {name} was declined"
 next = "run it again and accept the prompt"
 fields = { name = { n = 1, type = "string" } }
+class = "grant"
+severity = "info"
+fixer = "person"
+retry = "no"
+area = "plugin"
 
 [nodes.Plugin]
 doc = "One plugin, as clients see it. A plugin's ask with no thread opens its Prompt below it: live state, removed when answered, timed out or when the plugin stops."

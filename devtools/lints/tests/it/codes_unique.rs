@@ -7,14 +7,14 @@
 //!   a code literal (or `Code::new` of one). Each code is defined in one
 //!   crate; other crates use its text or the owning crate's const. An
 //!   array of codes (`Refusal::CODES`) or a code in a match, a table or a
-//!   message is a use. `ErrorSpec` entries in `BUILTIN` register codes
-//!   other crates define; a duplicate entry fails `Registry::from_parts`.
-//! - `Registry::from_parts(&[BUILTIN, SPECS])` is Ok for the `SPECS` the
-//!   generator emits from the schema (`h7_services_api::error_specs`).
-//! - Every generated spec has a `doc`, and every `{hole}` in its `next`
-//!   is closed and named in snake_case, so `next_with` can fill it.
-//! - The codes the generated runtime raises itself (gen's
-//!   `ir::BUILTIN_ERRORS`) are in `BUILTIN`.
+//!   message is a use. `BUILTIN` and the constants of `h7_errors::codes`
+//!   are generated from the schema (`server/errors/src/gen`, not read
+//!   here); a duplicate entry fails `Registry::from_parts`.
+//! - `Registry::from_parts(&[BUILTIN])` is Ok.
+//! - Every spec has a `doc`, and every `{hole}` in its `next` is closed
+//!   and named in snake_case, so `next_with` can fill it.
+//! - The codes the generated runtime raises itself (the schema's `core`
+//!   area) are in `BUILTIN`.
 //! - Every defined code is in that registry. Most core codes are `&str`
 //!   consts that nothing parses, so a definition is read for any
 //!   one-segment `"h7/..."` text: a code with a `-` or an upper-case
@@ -124,10 +124,6 @@ fn every_code_is_defined_in_one_crate() {
             defs.push((krate.clone(), code, format!("{}:{line}", file.display())));
         }
     }
-    // The check sees the core's real definitions.
-    let defined_in = |code: &str, krate: &str| defs.iter().any(|(k, c, _)| k == krate && c == code);
-    assert!(defined_in("h7/config_invalid", "config"), "{defs:#?}");
-    assert!(defined_in("h7/registry_invalid", "errors"), "{defs:#?}");
     let mut report = String::new();
     for (code, crates) in &defined_in_several_crates(&defs) {
         report.push_str(&format!("{code} is defined in {} crates:\n", crates.len()));
@@ -281,11 +277,10 @@ fn a_definition_the_registry_does_not_hold_is_reported() {
 }
 
 #[test]
-fn the_registry_builds_from_builtin_and_the_generated_specs() {
-    // `from_parts` refuses a code twice, in one part or across both.
-    let specs = h7_services_api::error_specs::SPECS;
-    let registry = Registry::from_parts(&[BUILTIN, specs]).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(registry.len(), BUILTIN.len() + specs.len());
+fn the_registry_builds_from_builtin() {
+    // `from_parts` refuses a code twice.
+    let registry = Registry::from_parts(&[BUILTIN]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(registry.len(), BUILTIN.len());
 }
 
 /// The `{hole}` names in a next step, or why it is malformed: a `{`
@@ -333,7 +328,7 @@ fn holes_are_read_and_malformed_ones_are_refused() {
 #[test]
 fn every_generated_spec_has_a_doc_and_well_formed_holes() {
     let mut report = String::new();
-    for spec in h7_services_api::error_specs::SPECS {
+    for spec in BUILTIN {
         if spec.doc.trim().is_empty() {
             report.push_str(&format!("{}: empty doc\n", spec.code));
         }
@@ -349,12 +344,14 @@ fn every_generated_spec_has_a_doc_and_well_formed_holes() {
 
 #[test]
 fn the_generator_runtime_codes_are_builtin() {
-    // The generated runtime raises these itself; a schema may not declare
-    // them, so h7-errors must.
+    // The generated runtime raises the `core` area's codes itself.
     let builtin: BTreeSet<&str> = BUILTIN.iter().map(|s| s.code.as_str()).collect();
-    let missing: Vec<&str> = h7_services_gen::ir::BUILTIN_ERRORS
-        .iter()
-        .map(|(code, _, _)| *code)
+    let schema = support::repo_root().join("server/services/schema");
+    let ir = h7_services_gen::build::load_valid(&schema).unwrap_or_else(|e| panic!("{e}"));
+    let core: Vec<&str> = ir.core_errors().map(|e| e.code.as_str()).collect();
+    assert!(core.len() >= 6, "{core:?}");
+    let missing: Vec<&str> = core
+        .into_iter()
         .filter(|code| !builtin.contains(code))
         .collect();
     assert!(missing.is_empty(), "not in h7_errors::BUILTIN: {missing:?}");

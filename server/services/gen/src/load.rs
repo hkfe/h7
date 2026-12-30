@@ -1,6 +1,6 @@
 //! Reads a schema folder: every `*.toml` in it, then every `*.toml` in its
-//! `local/` folder, each sorted by file name. A local file is named
-//! `local/<file>`.
+//! `local/` folder and in its `errors/` folder, each sorted by file name. A
+//! local file is named `local/<file>`, an area file `errors/<file>`.
 
 use std::path::{Path, PathBuf};
 
@@ -10,10 +10,19 @@ use crate::model::SchemaFile;
 /// The folder of runtime-local service files, inside the schema folder.
 pub const LOCAL_DIR: &str = "local";
 
+/// The folder of area files: error codes that belong to no service (error
+/// codes spec 7.1), inside the schema folder.
+pub const ERRORS_DIR: &str = "errors";
+
 pub fn load_dir(dir: &Path) -> Result<Vec<(String, SchemaFile)>, GenError> {
     let mut out = Vec::new();
-    for (prefix, folder) in [("", dir.to_path_buf()), ("local/", dir.join(LOCAL_DIR))] {
-        // A schema without local services has no `local/` folder.
+    let folders = [
+        (String::new(), dir.to_path_buf()),
+        (format!("{LOCAL_DIR}/"), dir.join(LOCAL_DIR)),
+        (format!("{ERRORS_DIR}/"), dir.join(ERRORS_DIR)),
+    ];
+    for (prefix, folder) in folders {
+        // A schema without local services or area files has no such folder.
         if !prefix.is_empty() && !folder.is_dir() {
             continue;
         }

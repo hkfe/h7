@@ -140,13 +140,13 @@ export class ThreadClient {
     return fromBinary(pb.SteerReplySchema, reply);
   }
 
-  /** Moves the thread to another backend. backend is a backend's own id; an account's id is refused with h7/bad_argument (use_account is for that). Where the backend has accounts, the thread goes to the one it was on last there. It is refused when there is none, when that one cannot be used, or when the user has not agreed that the conversation goes there (h7/account_needs_ok). Needs `thread:control`. Errors: h7/account_needs_ok. */
+  /** Moves the thread to another backend. backend is a backend's own id; an account's id is refused with h7/bad_argument (use_account is for that). Where the backend has accounts, the thread goes to the one it was on last there. It is refused when there is none, when that one cannot be used, or when the user has not agreed that the conversation goes there (h7/thread_account_needs_ok). Needs `thread:control`. Errors: h7/thread_account_needs_ok. */
   async swapBackend(request: MessageInitShape<typeof pb.SwapBackendRequestSchema>): Promise<pb.SwapBackendReply> {
     const reply = await this.transport.call(SERVICE, "swap_backend", toBinary(pb.SwapBackendRequestSchema, create(pb.SwapBackendRequestSchema, request)));
     return fromBinary(pb.SwapBackendReplySchema, reply);
   }
 
-  /** Moves the thread to an account, by the user's own choice: an account's id, or a backend's own id for its main login. As swap_backend, and a model that was chosen stays when the backend is the same. fresh starts a new session there with the whole conversation, also on the account the thread is on. When needs_ok is not empty nothing changed: it has the ids of the accounts whose text would go there and the user has not agreed to, and sentences about settings files that can make somebody else pay. Ask the user, then call again with that list in accepted; what was accepted is kept. For the account the thread is on, without fresh, it only asks and moves nothing. Needs `accounts:use`. Errors: h7/thread_cannot_swap, h7/account_signed_out. */
+  /** Moves the thread to an account, by the user's own choice: an account's id, or a backend's own id for its main login. As swap_backend, and a model that was chosen stays when the backend is the same. fresh starts a new session there with the whole conversation, also on the account the thread is on. When needs_ok is not empty nothing changed: it has the ids of the accounts whose text would go there and the user has not agreed to, and sentences about settings files that can make somebody else pay. Ask the user, then call again with that list in accepted; what was accepted is kept. For the account the thread is on, without fresh, it only asks and moves nothing. Needs `accounts:use`. Errors: h7/thread_cannot_swap, h7/thread_account_signed_out. */
   async useAccount(request: MessageInitShape<typeof pb.UseAccountRequestSchema>): Promise<pb.UseAccountReply> {
     const reply = await this.transport.call(SERVICE, "use_account", toBinary(pb.UseAccountRequestSchema, create(pb.UseAccountRequestSchema, request)));
     return fromBinary(pb.UseAccountReplySchema, reply);

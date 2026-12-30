@@ -436,5 +436,5 @@ fn an_accepted_setting_is_kept_once_for_its_account_and_goes_with_it() {
     assert!(h.read().paid_by().is_empty());
     let text = h.text() + "\n[[paid_by]]\naccount = \"claude\"\nfile = \"/f\"\nsets = \"x\"\n";
     h.write(&text);
-    assert_eq!(code(h.file.read()), "h7/accounts_unreadable");
+    assert_eq!(code(h.file.read()), "h7/account_list_unreadable");
 }

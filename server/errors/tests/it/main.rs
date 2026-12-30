@@ -4,6 +4,7 @@
 //! Add a new test file here as a module, never as a new tests/*.rs
 //! (devtools/test-rules/check.py fails on one).
 
+mod builtin;
 mod code;
 mod hook;
 mod kernel_codes;
