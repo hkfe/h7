@@ -6,6 +6,7 @@ use h7_errors::codes;
 use h7_services_api::catalog_rules::{Place, check_option};
 use h7_services_api::pb::catalog as c;
 use h7_services_api::pb::catalog::Option as CatOption;
+use h7_services_api::registry;
 use h7_store::frame::StoredEntry;
 use prost::Message;
 
@@ -138,9 +139,25 @@ impl Book {
     }
 }
 
-/// The merged commands list: builtin, then plugins by name, then the
-/// enabled providers in order. The first command with a name keeps it.
+/// The client commands (contract spec 6.5): the `/` commands a window runs
+/// itself, from the schema's registry, with the source `client`.
+pub(crate) fn client_commands() -> Vec<c::Command> {
+    registry::CLIENT_COMMANDS
+        .iter()
+        .map(|cmd| c::Command {
+            name: cmd.name.to_owned(),
+            description: cmd.doc.to_owned(),
+            args_hint: String::new(),
+            source: "client".to_owned(),
+        })
+        .collect()
+}
+
+/// The merged commands list: the client commands, then builtin, then
+/// plugins by name, then the enabled providers in order. The first command
+/// with a name keeps it.
 pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Command> {
+    let client = client_commands();
     let plugins = book
         .plugin_commands
         .values()
@@ -151,8 +168,9 @@ pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Com
         .filter(|p| p.enabled)
         .flat_map(|p| p.commands.iter());
     let mut seen = BTreeSet::new();
-    builtin
+    client
         .iter()
+        .chain(builtin)
         .chain(plugins)
         .chain(skills)
         .filter(|c| seen.insert(c.name.clone()))
