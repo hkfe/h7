@@ -859,9 +859,16 @@ async fn command_source_names_who_offers_a_command() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_skill_counts_for_the_provider_the_thread_selected() {
     let f = fixture(Builtins::default());
-    for (id, skill) in [("claude", "review"), ("codex", "diff")] {
+    for (id, skills) in [
+        ("claude", ["review", "Deploy"]),
+        ("codex", ["diff", "Lint"]),
+    ] {
         f.svc
-            .offer_provider(provider(id, vec![model("m", true)], vec![cmd(skill)]))
+            .offer_provider(provider(
+                id,
+                vec![model("m", true)],
+                skills.into_iter().map(cmd).collect(),
+            ))
             .await
             .unwrap();
     }
@@ -876,4 +883,7 @@ async fn a_skill_counts_for_the_provider_the_thread_selected() {
     assert!(f.svc.is_skill(t1, "/review").await.unwrap());
     assert!(!f.svc.is_skill(t1, "diff").await.unwrap(), "codex's skill");
     assert!(!f.svc.is_skill(t1, "nobody").await.unwrap());
+    // The typed name comes lowercased; a mixed-case skill still matches.
+    assert!(f.svc.is_skill(t1, "/deploy").await.unwrap());
+    assert!(!f.svc.is_skill(t1, "lint").await.unwrap(), "codex's skill");
 }

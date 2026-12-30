@@ -569,7 +569,7 @@ impl Catalog {
 
     /// Whether `name` (a leading `/` is ignored) is an agent skill of the
     /// provider `thread` has selected. A thread with no selection, or no
-    /// thread, takes a skill of any enabled provider.
+    /// thread, takes a skill of any enabled provider. Names match in any case.
     pub async fn is_skill(&self, thread: Option<&str>, name: &str) -> Result<bool, ServiceError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let book = self.book().await?;
@@ -581,7 +581,11 @@ impl Catalog {
             .providers
             .iter()
             .filter(|p| p.enabled && chosen.as_ref().is_none_or(|c| *c == p.id))
-            .any(|p| p.commands.iter().any(|cmd| cmd.name == name)))
+            .any(|p| {
+                p.commands
+                    .iter()
+                    .any(|cmd| cmd.name.eq_ignore_ascii_case(name))
+            }))
     }
 
     /// The caller's plugin name; anyone else is refused.
