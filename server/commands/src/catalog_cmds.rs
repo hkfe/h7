@@ -35,6 +35,9 @@ const MODE: &str = "mode";
 const EFFORT: &str = "effort";
 const BACKEND: &str = "backend";
 
+/// The id the catalog's errors name an agent by, as `catalog.select` does.
+const PROVIDER: &str = "provider";
+
 /// Between a thread's title and its agent in a new thread's title.
 const SEP: &str = " · ";
 
@@ -142,11 +145,13 @@ pub trait CatalogFacts: Send + Sync {
     fn selection<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Option<SelectedEvent>>;
 }
 
-/// Asks the person before a risky pick.
+/// Asks the person before a risky pick. The server has none yet, so a
+/// risky `/mode` opens the mode picker to confirm it there.
 pub trait Confirmer: Send + Sync {
     /// Sends `ask` (an `ask confirm` intent) to the window `caller` names
     /// and waits for the answer: `Some(true)` for yes, `Some(false)` for no
-    /// or no answer, `None` when it cannot ask.
+    /// or no answer, `None` when it cannot ask. `ask.prompt` comes empty:
+    /// the confirmer makes the Prompt node and puts its address there.
     fn confirm<'a>(
         &'a self,
         caller: Option<&'a Window>,
@@ -181,13 +186,22 @@ impl Seen {
         }
     }
 
-    /// The provider the thread picks from: its selection's, else its agent.
+    /// The provider the thread picks from: the agent it runs on, else its
+    /// selection's. The agent wins when the two differ, so a pick never
+    /// lands on an agent the thread has left.
     fn provider_id(&self) -> Option<&str> {
-        self.selection
+        self.thread
             .as_ref()
-            .map(|s| s.provider.as_str())
-            .or_else(|| self.thread.as_ref().map(|t| t.backend.as_str()))
+            .map(|t| t.backend.as_str())
             .filter(|p| !p.is_empty())
+            .or_else(|| self.selection.as_ref().map(|s| s.provider.as_str()))
+            .filter(|p| !p.is_empty())
+    }
+
+    /// The selection, when it is of the provider the thread picks from.
+    fn current(&self) -> Option<&SelectedEvent> {
+        let id = self.provider_id()?;
+        self.selection.as_ref().filter(|s| s.provider == id)
     }
 
     fn provider(&self) -> Option<&ProviderSetEvent> {
@@ -199,11 +213,7 @@ impl Seen {
     /// default, else its first.
     fn model(&self) -> Option<&ModelEntry> {
         let provider = self.provider()?;
-        let picked = self
-            .selection
-            .as_ref()
-            .filter(|s| s.provider == provider.id)
-            .map(|s| s.model.as_str());
+        let picked = self.current().map(|s| s.model.as_str());
         match picked {
             Some(id) => provider.models.iter().find(|m| m.id == id),
             None => provider
@@ -216,8 +226,7 @@ impl Seen {
 
     /// The thread's current value of option `id`.
     fn picked(&self, id: &str) -> Option<&str> {
-        self.selection
-            .as_ref()
+        self.current()
             .and_then(|s| s.options.get(id))
             .map(String::as_str)
     }
@@ -393,7 +402,8 @@ async fn mode<C: Caller + ?Sized>(
     Ok(builtin::show(format!("Mode: {label}")))
 }
 
-/// The `ask confirm` intent for a risky mode.
+/// The `ask confirm` intent for a risky mode. Its `prompt` is left empty
+/// for the [`Confirmer`] to fill.
 pub fn confirm_ask(choice: &Choice, risk: i32) -> Intent {
     let what = if risk == Risk::Bypass as i32 {
         "runs every tool without asking you"
@@ -458,13 +468,13 @@ async fn backend<C: Caller + ?Sized>(
         .find(|p| same(&p.id, typed) || same(&p.label, typed))
     else {
         return Err(catalog_error(CatalogError::CatalogBadValue {
-            id: BACKEND.to_string(),
+            id: PROVIDER.to_string(),
             value: typed.to_string(),
         }));
     };
     if !to.enabled {
         return Err(catalog_error(CatalogError::CatalogDisabled {
-            id: to.id.clone(),
+            id: PROVIDER.to_string(),
             reason: to.reason.clone().unwrap_or_default(),
         }));
     }
@@ -487,22 +497,38 @@ async fn backend<C: Caller + ?Sized>(
         select(caller, req).await?;
         return Ok(builtin::show(format!("Now on {}", to.label)));
     }
+    // A swap in place is a pick of the agent: the catalog swaps the
+    // thread, and its Selection follows, so later picks are of the new
+    // agent's models and options.
     if !new && to.takes_over == Some(true) {
-        let req = SwapBackendRequest {
-            backend: to.id.clone(),
-            model: None,
-        };
-        let bytes = caller
-            .call_thread(thread, "swap_backend", req.encode_to_vec())
-            .await
-            .map_err(CommandsError::Other)?;
-        let swapped = SwapBackendReply::decode(bytes.as_slice()).is_ok_and(|r| r.swapped);
-        let said = if swapped {
-            format!("Now on {}, with this conversation", to.label)
+        let picked = seen.selection.as_ref().map(|s| s.provider.as_str());
+        if picked == Some(to.id.as_str()) {
+            // The Selection names the agent already, so a pick would change
+            // nothing: only the thread moves.
+            let req = SwapBackendRequest {
+                backend: to.id.clone(),
+                model: None,
+            };
+            let bytes = caller
+                .call_thread(thread, "swap_backend", req.encode_to_vec())
+                .await
+                .map_err(CommandsError::Other)?;
+            if !SwapBackendReply::decode(bytes.as_slice()).is_ok_and(|r| r.swapped) {
+                return Ok(builtin::show(format!("Already on {}", to.label)));
+            }
         } else {
-            format!("Already on {}", to.label)
-        };
-        return Ok(builtin::show(said));
+            let req = SelectRequest {
+                thread: thread.to_string(),
+                provider: Some(to.id.clone()),
+                model: None,
+                options: Default::default(),
+            };
+            select(caller, req).await?;
+        }
+        return Ok(builtin::show(format!(
+            "Now on {}, with this conversation",
+            to.label
+        )));
     }
     new_thread(seen, thread, from, to, caller).await
 }

@@ -87,20 +87,25 @@ fn provider(id: &str, label: &str, order: u32, takes_over: Option<bool>) -> Prov
     }
 }
 
-/// Claude and Codex take a thread over; Gemini cannot.
+/// Claude and Codex take a thread over; Gemini cannot. Only Codex has
+/// `gpt`, its default.
 fn providers() -> Vec<ProviderSetEvent> {
+    let mut codex = provider("codex", "Codex", 2, Some(true));
+    codex.models[0].default = false;
+    codex.models.insert(0, model("gpt", "GPT", true));
     vec![
         provider("claude", "Claude Code", 1, Some(true)),
-        provider("codex", "Codex", 2, Some(true)),
+        codex,
         provider("gemini", "Gemini CLI", 3, None),
     ]
 }
 
-/// One thread on Claude, picked or not, started or not; and what was done,
-/// in order, shared with the caller and the confirmer.
+/// One thread on Claude, started or not; and what was done, in order,
+/// shared with the caller and the confirmer. A pick of another provider
+/// moves the thread and its Selection to it, as the catalog does.
 struct Fake {
-    thread: ThreadFacts,
-    selection: Option<SelectedEvent>,
+    thread: Mutex<ThreadFacts>,
+    selection: Mutex<Option<SelectedEvent>>,
     providers: Vec<ProviderSetEvent>,
     /// `None`: the confirmer cannot ask.
     answer: Option<bool>,
@@ -113,18 +118,18 @@ struct Fake {
 
 fn fake(started: bool) -> Arc<Fake> {
     Arc::new(Fake {
-        thread: ThreadFacts {
+        thread: Mutex::new(ThreadFacts {
             title: "Fix the build · Claude Code".into(),
             cwd: "/home/me/h7".into(),
             backend: "claude".into(),
             started,
-        },
-        selection: Some(SelectedEvent {
+        }),
+        selection: Mutex::new(Some(SelectedEvent {
             thread: THREAD.into(),
             provider: "claude".into(),
             model: "opus".into(),
             options: BTreeMap::from([("mode".to_owned(), "default".to_owned())]),
-        }),
+        })),
         providers: providers(),
         answer: Some(true),
         done: Mutex::default(),
@@ -143,7 +148,7 @@ fn answering(answer: Option<bool>) -> Arc<Fake> {
 
 impl CatalogFacts for Fake {
     fn thread<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Option<ThreadFacts>> {
-        let facts = (thread == THREAD).then(|| self.thread.clone());
+        let facts = (thread == THREAD).then(|| self.thread.lock().unwrap().clone());
         Box::pin(async move { facts })
     }
 
@@ -153,7 +158,12 @@ impl CatalogFacts for Fake {
     }
 
     fn selection<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Option<SelectedEvent>> {
-        let picked = self.selection.clone().filter(|_| thread == THREAD);
+        let picked = self
+            .selection
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| thread == THREAD);
         Box::pin(async move { picked })
     }
 }
@@ -187,10 +197,9 @@ impl Caller for Calls {
         f.done.lock().unwrap().push(format!("{service}.{method}"));
         let out = match (service, method) {
             ("catalog", "select") => {
-                f.selects
-                    .lock()
-                    .unwrap()
-                    .push(SelectRequest::decode(args.as_slice()).unwrap());
+                let req = SelectRequest::decode(args.as_slice()).unwrap();
+                f.picked(&req);
+                f.selects.lock().unwrap().push(req);
                 Vec::new()
             }
             ("threads", "create") => {
@@ -223,6 +232,32 @@ impl Caller for Calls {
             .push(SwapBackendRequest::decode(args.as_slice()).unwrap());
         let out = SwapBackendReply { swapped: true }.encode_to_vec();
         Box::pin(async move { Ok(out) })
+    }
+}
+
+impl Fake {
+    /// What the catalog does with a pick: another provider moves the
+    /// thread to it, with the model named or the provider's default.
+    fn picked(&self, req: &SelectRequest) {
+        let mut selection = self.selection.lock().unwrap();
+        let Some(s) = selection.as_mut() else {
+            return;
+        };
+        if let Some(to) = req.provider.as_ref().filter(|p| **p != s.provider) {
+            let default = self
+                .providers
+                .iter()
+                .find(|p| p.id == *to)
+                .and_then(|p| p.models.iter().find(|m| m.default))
+                .map(|m| m.id.clone())
+                .unwrap();
+            s.provider = to.clone();
+            s.model = req.model.clone().unwrap_or(default);
+            s.options.clear();
+            self.thread.lock().unwrap().backend = to.clone();
+        } else if let Some(model) = &req.model {
+            s.model = model.clone();
+        }
     }
 }
 
@@ -462,10 +497,47 @@ async fn backend_before_the_first_session_is_a_pick() {
 #[tokio::test]
 async fn backend_that_takes_over_swaps_in_place() {
     let f = fake(true);
-    let (r, _, done) = ran(&f, "/backend Codex").await;
-    assert_eq!(done, ["thread.swap_backend"]);
-    assert_eq!(f.swaps.lock().unwrap()[0].backend, "codex");
+    let (r, text, done) = ran(&f, "/backend Codex").await;
+    // A pick of the agent: the catalog swaps the thread.
+    assert_eq!(done, ["catalog.select"]);
+    let selects = f.selects.lock().unwrap();
+    assert_eq!(selects[0].provider.as_deref(), Some("codex"));
+    assert_eq!(selects[0].model, None);
+    assert_eq!(text, "Now on Codex, with this conversation");
     assert_eq!(r.outcome, Outcome::Handled as i32);
+}
+
+#[tokio::test]
+async fn after_a_swap_picks_are_of_the_new_agent() {
+    let f = fake(true);
+    ran(&f, "/backend codex").await;
+    let (_, text, _) = ran(&f, "/model gpt high").await;
+    let selects = f.selects.lock().unwrap();
+    let s = &selects[1];
+    assert_eq!(s.provider.as_deref(), Some("codex"));
+    assert_eq!(s.model.as_deref(), Some("gpt"));
+    assert_eq!(text, "Model: GPT, effort High");
+}
+
+#[tokio::test]
+async fn the_thread_agent_wins_over_a_stale_selection() {
+    // The thread moved to Codex, but its Selection still names Claude.
+    let f = fake(true);
+    f.thread.lock().unwrap().backend = "codex".into();
+    let (_, _, done) = ran(&f, "/model gpt").await;
+    assert_eq!(done, ["catalog.select"]);
+    let selects = f.selects.lock().unwrap();
+    assert_eq!(selects[0].provider.as_deref(), Some("codex"));
+    assert_eq!(selects[0].model.as_deref(), Some("gpt"));
+    drop(selects);
+    // /backend claude moves it back. The Selection already says Claude, so
+    // a pick would change nothing: the thread is swapped directly.
+    let f = fake(true);
+    f.thread.lock().unwrap().backend = "codex".into();
+    let (_, text, done) = ran(&f, "/backend claude").await;
+    assert_eq!(done, ["thread.swap_backend"]);
+    assert_eq!(f.swaps.lock().unwrap()[0].backend, "claude");
+    assert_eq!(text, "Now on Claude Code, with this conversation");
 }
 
 #[tokio::test]
