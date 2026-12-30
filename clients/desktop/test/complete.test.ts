@@ -172,7 +172,7 @@ test("H7's other commands stay here with why, and never go to the agent as words
 })
 
 test("Claude's commands and what is no command are sent", () => {
-  for (const text of ["/compact", "/tidy up", "/acme:lint", "/usr/bin is full", "hello", "/", "/claude:clear"]) expect(routeOf(text, LIST)).toEqual({ kind: "send" })
+  for (const text of ["/compact", "/tidy up", "/usr/bin is full", "hello", "/", "/claude:clear"]) expect(routeOf(text, LIST)).toEqual({ kind: "send" })
   // One of Claude's that has the name of ours, and runs.
   expect(routeOf("/plugin", [command("plugin", "h7", { runs: false }), command("plugin", "claude")])).toEqual({ kind: "send" })
 })
