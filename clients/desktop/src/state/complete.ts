@@ -201,6 +201,8 @@ export function routeOf(text: string, commands: readonly Command[], home = false
   const parsed = parseCommand(text)
   const runs = parsed && commands.find((command) => command.runs && command.name === parsed.name)
   if (here === HERE_06 && parsed && !runs && NOT_YET.has(parsed.name)) return { kind: "refused", why: `/${parsed.name} is not in the app yet: it runs in the terminal window` }
+  // On 0.6 the server runs a plugin's command, with or without a thread.
+  if (here === HERE_06 && parsed && runs?.source === "plugin") return { kind: "run", ...parsed, own: "its plugin" }
   if (!parsed || !runs || !ours(runs)) return { kind: "send" }
   const { name, args } = parsed
   const own = ownOf(runs)

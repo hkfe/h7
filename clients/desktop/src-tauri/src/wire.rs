@@ -7,6 +7,7 @@
 //! Protobuf messages the core reads itself are in `pb`.
 
 pub mod asks;
+mod commands;
 pub mod gate;
 pub mod home;
 pub mod identity;

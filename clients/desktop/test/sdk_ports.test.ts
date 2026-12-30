@@ -244,8 +244,8 @@ describe("commands", () => {
       return bin(cmd.RunReplySchema, { text: "0.6.0" })
     })
 
-    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true })
-    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true })
+    expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true, text: "0.6.0" })
+    expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true, text: "0.6.0" })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
     const bad = await ports.runCommand({ cwd: "/w", name: "bad", args: "" }).catch((x) => x)
     expect((bad as { code: string }).code).toBe("h7/command_usage")

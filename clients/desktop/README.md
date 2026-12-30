@@ -243,6 +243,10 @@ Installing, updating, removing, reloading, turning on or off and setting up
 plugins stay in the terminal window, and so do `/info`, `/help`, `/version` and
 `/quit`: the window says so, and never sends them to Claude as words.
 
+On H7 0.6 a plugin's command (`/usage`, `/wt`) runs on the server, in a thread
+and on the home screen, and what `/help`, `/version`, `/log` and `/plugin list`
+say shows in the chat.
+
 **Commands of the user's own plugins and scripts** run too, in a thread. The
 first use of each such plugin asks in a system dialog, once until the app is
 closed. Their floats and screens are drawn; their splits, pop-ups, settings
@@ -426,7 +430,7 @@ handshake passes. After it only these pass, on the link's own node:
 | --- | --- |
 | `gateway/main` | `attach`, `grant`, `tree`, `log`, `summary`; the remotes `answer_prompt` (to a prompt of the link's tree up a second or more) and `presence` |
 | `svc/threads` | `create`, `get`, `list`, `transcript` |
-| `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log` (a line that names no built-in is answered `h7/command_unknown`) |
+| `svc/commands` | `list`; `stop`, always after a yes in a system dialog; `run` for `/help`, `/quit`, `/version`, `/log`, `/plugin` and `/plugin list` or `log`, and for a command that the server's catalog lists as a plugin's, but none of a name the app does itself, such as `/backend` or `/mode` (another line is answered `h7/command_unknown`) |
 | `svc/backends` | `list` |
 | `svc/catalog` | `select` and `set`, never with the mode without approvals; `set` after a yes in a system dialog, but for a few settings |
 | `svc/secrets` | `set_plugin`, always after a yes in a system dialog |

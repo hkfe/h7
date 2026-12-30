@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::dialogs::GUARD;
+use crate::wire::commands::PluginCommands;
 use crate::wire::pb::{self, Value, kind};
 use crate::wire::settings::Settings;
 
@@ -36,7 +37,8 @@ const CLOSED: &str = "thread.closed";
 
 /// The state tree's node types read here (tree.toml), and the number of
 /// the property each is read for: a prompt's `question` and `choices`, a
-/// thread's `title`, `status` and `mode`. `Value.text` is 5, `Value.items` 9 (a
+/// thread's `title`, `status` and `mode`, the catalog's `commands` and
+/// `settings`. `Value.text` is 5, `Value.items` 9 (a
 /// `ValueList`: items = 1).
 const PROMPT: &str = "Prompt";
 const CATALOG: &str = "Catalog";
@@ -46,6 +48,7 @@ const CHOICES: u64 = 2;
 const TITLE: u64 = 1;
 const STATUS: u64 = 2;
 const MODE: u64 = 18;
+const COMMANDS: u64 = 1;
 const SETTINGS: u64 = 2;
 
 /// The mode that asks for nothing.
@@ -72,6 +75,8 @@ pub struct Asks {
     working: HashSet<String>,
     /// The settings the catalog lists.
     settings: Settings,
+    /// The commands of plugins it lists.
+    commands: PluginCommands,
 }
 
 #[derive(Debug, Default)]
@@ -275,10 +280,16 @@ impl Asks {
                             left.push(address.to_owned());
                         }
                     }
+                    (1, CATALOG) if prop == COMMANDS => {
+                        (self.commands).hear(pb::bytes_at(node, 4).unwrap_or_default());
+                    }
                     (1, CATALOG) if prop == SETTINGS => {
                         (self.settings).hear(pb::bytes_at(node, 4).unwrap_or_default());
                     }
-                    (2, CATALOG) => self.settings.clear(),
+                    (2, CATALOG) => {
+                        self.settings.clear();
+                        self.commands.clear();
+                    }
                     (2, PROMPT) => {
                         self.prompts.remove(address);
                     }
@@ -347,6 +358,10 @@ impl Asks {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn commands(&self) -> &PluginCommands {
+        &self.commands
     }
 
     /// The threads that run a turn or wait for an answer, by address.

@@ -6,7 +6,7 @@
 //!
 //! Some calls are read further: `commands.run` passes only the built-in
 //! commands the page runs (never `/plugin install`, `update`, `remove` or
-//! `reload`), and `thread.close` passes only for a whole chat this
+//! `reload`) and those of plugins (`commands.rs`), and `thread.close` passes only for a whole chat this
 //! window follows (rename, pin and fork for any whole chat). A plugin gets
 //! only what the user did in its UI (`ui_event.rs`). An answer counts only to an ask or prompt the server sent on
 //! this link, and not in its first second (`asks.rs`). What outlives the
@@ -20,6 +20,7 @@ use std::time::Instant;
 
 use crate::dialogs::Question;
 use crate::wire::asks::{Asks, Prompt};
+use crate::wire::commands;
 use crate::wire::lasting::{self, ALWAYS, Said};
 use crate::wire::pb::{self, Target, kind};
 use crate::wire::ui_event;
@@ -202,7 +203,9 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
             }
         }
         (["svc", "catalog"], _) => return select(env.payload, &seen.asks),
-        (["svc", "commands"], Target::Method("run")) => read("command", 1).map(command),
+        (["svc", "commands"], Target::Method("run")) => {
+            read("command", 1).map(|line| commands::check(line, seen.asks.commands()))
+        }
         (["svc", "commands"], Target::Method("stop")) => Ok(stop(env.payload, &seen.asks)),
         (["plugin", _], _) if env.kind != kind::CALL => Ok(refuse("a plugin event is one call")),
         (["plugin", _], _) => Ok(match pb::args(env.payload) {
@@ -290,31 +293,6 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
         _ => Ok(Verdict::Pass),
     };
     verdict.unwrap_or_else(|bad| bad)
-}
-
-/// `commands.run`: the built-in commands the page runs, and no change to
-/// the plugins. A line that names no built-in is answered as the server
-/// answers it, so the page sends it to the thread.
-fn command(line: &str) -> Verdict {
-    let line = line.trim();
-    let line = line.strip_prefix('/').unwrap_or(line);
-    let words: Vec<String> = line
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect();
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["help" | "quit" | "version"] | ["log", ..] => Verdict::Pass,
-        ["plugin" | "plugins"] | ["plugin" | "plugins", "list" | "log", ..] => Verdict::Pass,
-        ["help" | "quit" | "version" | "plugin" | "plugins", ..] => {
-            refuse(format!("the app does not run /{line}"))
-        }
-        [name, ..] => Verdict::Fail(
-            "h7/command_unknown",
-            format!("/{name} is not a built-in command"),
-        ),
-        [] => refuse("an empty command"),
-    }
 }
 
 /// `commands.stop` (if_idle = 1): never on the page's word alone.
@@ -899,33 +877,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_built_in_commands_the_app_runs_pass() {
-        for line in [
-            "/help",
-            "/version",
-            "/log 20 warn",
-            "/plugin",
-            "/plugin list",
-            "/PLUGINS log notes",
-        ] {
-            assert_eq!(run(line), Verdict::Pass, "{line}");
-        }
-        for line in [
-            "/plugin install x",
-            "/plugin  Install x 1.0",
-            "/plugins update",
-            "/plugin remove x",
-            "/plugin reload x",
-            "/help me",
-        ] {
-            assert!(matches!(run(line), Verdict::Refuse(_)), "{line}");
-        }
-        // Not a built-in: answered as the server would, so the page sends
-        // it to the thread.
-        assert!(matches!(
-            run("/review the diff"),
-            Verdict::Fail("h7/command_unknown", _)
-        ));
+    fn a_plugin_s_command_runs_once_the_tree_lists_it() {
+        assert_eq!(run("/version"), Verdict::Pass);
+        assert!(matches!(run("/plugin install x"), Verdict::Refuse(_)));
+        assert!(matches!(run("/usage"), Verdict::Fail(..)));
+        let mut seen = Seen::default();
+        let list = commands::tests::listed(&[("usage", "plugin:usage")]);
+        let heard = tree_value(&format!("{NODE}/catalog/main"), "Catalog", 1, &list);
+        hear(&mut seen.asks, &heard, Instant::now());
+        let to = format!("{NODE}/svc/commands");
+        let usage = call_seen(kind::CALL, &to, 1, "run", &strings(&[(1, "/usage")]), &seen);
+        assert_eq!(usage, Verdict::Pass);
     }
 
     /// What the gate has heard two seconds ago: ask r1 of thread/7, its
