@@ -2314,6 +2314,7 @@ dependencies = [
  "h7-services-api",
  "h7-statetree",
  "h7-store",
+ "h7-test-support",
  "h7-warden",
  "proptest",
  "prost",
