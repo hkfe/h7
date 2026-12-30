@@ -264,10 +264,13 @@ impl Gateway {
     /// live session. A caller the client sent is replaced; with no live
     /// session it is cleared. Every other envelope goes on as it came.
     pub fn stamp_caller(&self, env: Envelope) -> Envelope {
-        // Minted under the map lock, so a session that just ended gets none.
-        let map = lock(&self.shared.sessions);
-        let session = map.get(&env.from).map(|h| h.id);
-        callers::stamp(&self.shared.callers, session, env)
+        callers::stamp_with(env, |client| {
+            // Only the four stamped calls get here. Minted under the map
+            // lock, so a session that just ended gets none.
+            let map = lock(&self.shared.sessions);
+            let session = map.get(client)?.id;
+            self.shared.callers.mint(session, client)
+        })
     }
 
     /// The live session a caller token belongs to.

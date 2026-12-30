@@ -143,6 +143,13 @@ fn stamped(env: &Envelope, method: &str) -> Option<Stamped> {
 /// envelope, and one that does not decode, goes on as it came: the
 /// service refuses a bad body itself.
 pub fn stamp(callers: &Callers, session: Option<u64>, env: Envelope) -> Envelope {
+    stamp_with(env, |client| callers.mint(session?, client))
+}
+
+/// `stamp`, with `token` giving the token for the window. It runs only
+/// for a stamped call from a client, after the cheap checks, so the
+/// caller can take a lock just for that.
+pub fn stamp_with(env: Envelope, token: impl FnOnce(&Address) -> Option<String>) -> Envelope {
     if env.kind != Kind::Call {
         return env;
     }
@@ -156,9 +163,9 @@ pub fn stamp(callers: &Callers, session: Option<u64>, env: Envelope) -> Envelope
         return env;
     };
     let client = (env.from.kind() == Some("client")).then(|| env.from.clone());
-    let mint = |thread: &Option<String>, kind: CallerKind| -> Option<Caller> {
-        let (session, client) = (session?, client.as_ref()?);
-        let token = callers.mint(session, client)?;
+    let mint = move |thread: &Option<String>, kind: CallerKind| -> Option<Caller> {
+        let client = client?;
+        let token = token(&client)?;
         Some(Caller {
             kind: kind as i32,
             client: Some(client.to_string()),
