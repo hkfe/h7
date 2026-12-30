@@ -846,6 +846,8 @@ export class SdkServer implements LinkedServer {
     if (typeof name === "string" && name !== "") info.name = name
     if (row.model) info.model = row.model
     if (row.updatedMs) info.since_ms = row.updatedMs
+    // A parked thread (an old server's dormant one) runs nothing, so it does not wait for you.
+    if (row.heat === "parked" || p.get("status") === "dormant") info.dormant = true
     const queued = row.queue.map((q) => ({ id: q.id, rev: q.rev, text: q.text, ...(q.images > 0 ? { images: q.images } : {}), ...(q.waits ? { waits: true } : {}) }))
     if (queued.length > 0) info.queued = queued
     return info

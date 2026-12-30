@@ -85,6 +85,19 @@ test("sessions come from Thread nodes, with a rev per change", async () => {
   await waitFor(() => (sessions.at(-1)?.removed ?? []).includes(T1), "the removal")
 })
 
+test("a parked thread, or an old server's dormant one, is dormant: it waits for nobody", async () => {
+  const { gw, server, sessions } = await setup()
+  gw.set(T1, "Thread", "needs_you", true, T1)
+  gw.set(T1, "Thread", "heat", 3, T1)
+  await waitFor(() => sessions.some((m) => m.sessions.some((x) => x.dormant === true)), "the parked thread")
+  gw.set(T1, "Thread", "heat", 1, T1)
+  await waitFor(() => sessions.at(-1)?.sessions[0]?.dormant === undefined, "the hot thread")
+  gw.set(T1, "Thread", "status", "dormant", T1)
+  await waitFor(() => sessions.at(-1)?.sessions[0]?.dormant === true, "the old dormant status")
+  const { sessions: all } = await server.request({ type: "sessions.list" })
+  expect(all[0]).toMatchObject({ waiting: true, dormant: true })
+})
+
 test("a prompt is a pick; ui.reply answers it with the chosen choice; then it is answered", async () => {
   const { gw, server, ui, sessions } = await setup()
   // Live first, so each property below comes in its own batch.
