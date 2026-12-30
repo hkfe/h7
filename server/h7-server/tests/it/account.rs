@@ -68,7 +68,7 @@ fn a_confirmed_login_makes_the_account_ready() {
         "H7 does not see your password",
         "cleanupPeriodDays",
         "Check the name before you",
-        EMAIL,
+        &format!("Signed in as {EMAIL}\n"),
         "Is this the account you want as Work? [y/N]",
         "Work is ready. In a thread, type /account work",
     ] {

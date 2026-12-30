@@ -196,6 +196,8 @@ fn a_search_over_a_login_is_told_from_one_above_it() {
     h.add_in("Away", &away).unwrap();
     let repo = h.outside("repo");
     let s = shield(&h);
+    // On Windows `/` may be another drive's.
+    let root = h.tmp.path().ancestors().last().unwrap().to_owned();
     for (path, reach) in [
         (work.folder.clone(), Reach::Login),
         (work.folder.join(LOGIN), Reach::Login),
@@ -203,7 +205,7 @@ fn a_search_over_a_login_is_told_from_one_above_it() {
         (h.path.clone(), Reach::Login),
         (away, Reach::Login),
         (h.tmp.path().to_owned(), Reach::Above),
-        (PathBuf::from("/"), Reach::Above),
+        (root, Reach::Above),
         (repo, Reach::Clear),
         (work.folder.join("projects"), Reach::Clear),
     ] {

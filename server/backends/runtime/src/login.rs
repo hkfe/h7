@@ -48,6 +48,28 @@ pub struct Status {
     pub text: String,
 }
 
+impl Status {
+    /// Who is signed in, if the program names them: the email, and the
+    /// organization, as one email can be in several. For the local terminal
+    /// only, like [`Status::text`].
+    pub fn person(&self) -> Option<String> {
+        if self.signed_in != SignedIn::Yes {
+            return None;
+        }
+        let said = json_in(&self.text)?;
+        let word = |key: &str| {
+            let word = said.get(key)?.as_str()?;
+            let word: String = word.chars().filter(|c| !c.is_control()).collect();
+            Some(word.trim().to_owned()).filter(|word| !word.is_empty())
+        };
+        let email = word("email")?;
+        Some(match word("orgName") {
+            Some(org) => format!("{email} ({org})"),
+            None => email,
+        })
+    }
+}
+
 impl fmt::Debug for Status {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Status")

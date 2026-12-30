@@ -115,7 +115,12 @@ if "%*"=="@STATUS" goto status
 if "%*"=="@LOGOUT" goto logout
 goto login
 :version
-if "%mode%"=="old" (echo 0.0.1) else (echo @VERSION)
+rem Not in a block: a version with a `)` would end it.
+if "%mode%"=="old" goto old
+echo @VERSION
+exit /b 0
+:old
+echo 0.0.1
 exit /b 0
 :status
 if not defined @ENV goto answer
