@@ -1,7 +1,7 @@
 // How a tool call goes when its own result does not say it all: one that
 // waits for you, and one that started a subagent in the background.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import { type Bit, cutTo, running, type Tool, toolView } from "../view/tools"
 import type { Transcript } from "../view/transcript"
 import { oneLine } from "../view/unseen"

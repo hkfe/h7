@@ -1,8 +1,8 @@
 // A small, honest gateway for tests: attach, tree (with resume by marks),
-// summary, log, first-wins prompts, presence, other services' calls, and
-// server-to-client remotes, over TestPeer, for one client or several at
-// once (each connection its own streams, as on the real gateway). Not
-// exported from "@h7/client".
+// summary, log, first-wins prompts, presence, other services' calls,
+// server-to-client remotes and intents for each attached window, over
+// TestPeer, for one client or several at once (each connection its own
+// streams, as on the real gateway). Not exported from "@h7/client".
 //
 // Its refusals use the real gateway's codes, messages and next steps
 // (server/gateway/src/error.rs), listed in GATEWAY_REFUSALS; a test checks
@@ -26,6 +26,7 @@ import {
   SummaryRequestSchema,
   TreeRequestSchema,
 } from "../gen/pb/h7/svc/gateway_pb.js"
+import { ClosedRemoteSchema, DeclineRemoteSchema, type DeclineReason, type IntentSchema, type View } from "../gen/pb/h7/svc/intents_pb.js"
 import { LogEntrySchema } from "../gen/pb/log_entry_pb.js"
 import { generatedNodeTypes } from "../replica/types.js"
 import { type Prop, toPbValue } from "../replica/value.js"
@@ -75,6 +76,10 @@ function matches(node: Address, pattern: string, address: string): boolean {
 export class FakeGateway {
   readonly presences: { from: string; focus?: string; typing: boolean; name?: string }[] = []
   readonly answers: { prompt: string; answer: string; from: string }[] = []
+  /** intents.decline events the windows sent, in order. */
+  readonly declines: { intent: string; reason: DeclineReason; detail: string; from: string }[] = []
+  /** intents.closed events the windows sent, in order. */
+  readonly closes: { view: View | undefined; from: string }[] = []
   attaches = 0
   rules = 1
   limits: { remote: string; count: number; perSecs: number }[] = []
@@ -176,6 +181,11 @@ export class FakeGateway {
   remote(service: string, remote: string, body: Uint8Array): void {
     const payload = toBinary(EventSchema, create(EventSchema, { name: { case: "remote", value: `${service}.${remote}` }, body }))
     for (const s of this.streams.values()) if (s.kind === "attach") this.peer.reply(s.open, "event", payload, this.gw)
+  }
+
+  /** Sends an intent on every attach stream, as gateway.deliver does for the windows its target names. */
+  intent(intent: MessageInitShape<typeof IntentSchema>): void {
+    for (const s of this.streams.values()) if (s.kind === "attach") this.chunk(s, { intent })
   }
 
   failure(code: string, message: string): void {
@@ -364,9 +374,16 @@ export class FakeGateway {
 
   private onRemoteEvent(env: Envelope): void {
     const ev = fromBinary(EventSchema, env.payload)
-    if (ev.name.case === "remote" && ev.name.value === "gateway.presence") {
+    if (ev.name.case !== "remote") return
+    const from = env.from.toString()
+    if (ev.name.value === "gateway.presence") {
       const p = fromBinary(PresenceRemoteSchema, ev.body)
-      this.presences.push({ from: env.from.toString(), typing: p.typing, ...(p.focus ? { focus: p.focus } : {}), ...(p.name ? { name: p.name } : {}) })
+      this.presences.push({ from, typing: p.typing, ...(p.focus ? { focus: p.focus } : {}), ...(p.name ? { name: p.name } : {}) })
+    } else if (ev.name.value === "intents.decline") {
+      const d = fromBinary(DeclineRemoteSchema, ev.body)
+      this.declines.push({ intent: d.intent, reason: d.reason, detail: d.detail, from })
+    } else if (ev.name.value === "intents.closed") {
+      this.closes.push({ view: fromBinary(ClosedRemoteSchema, ev.body).view, from })
     }
   }
 

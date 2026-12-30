@@ -18,11 +18,11 @@ pub const GUARD: Duration = Duration::from_millis(1000);
 
 /// How long no dialog comes up after the second no in a row; it doubles
 /// with each one more, up to the longest.
-pub(crate) const PAUSE: Duration = Duration::from_secs(1);
+const PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 
 /// How long after a no the next one is not in a row with it.
-pub(crate) const FORGOTTEN: Duration = Duration::from_secs(120);
+const FORGOTTEN: Duration = Duration::from_secs(120);
 
 /// The safe button. Escape presses it; Return does too, or on macOS nothing.
 /// Windows names its own.
@@ -86,13 +86,13 @@ pub trait Dialogs: Send + Sync + 'static {
     fn open_link(&self, url: &str) -> Result<(), String>;
 }
 
-/// The system's dialogs, and the right to show one: one at a time, for the
-/// links of both servers, and fewer after each no, so a page gone wrong
+/// The system's dialogs, and the right to show one: one at a time, for all
+/// links and the folder picker, and fewer after each no, so a page gone wrong
 /// cannot bury the user in them.
 #[derive(Clone)]
 pub struct Asker {
     dialogs: Arc<dyn Dialogs>,
-    pub(crate) turn: Arc<Mutex<Noes>>,
+    turn: Arc<Mutex<Noes>>,
 }
 
 impl Asker {
@@ -140,7 +140,7 @@ pub fn said(noes: &mut Noes, answer: Answer) -> Result<(), &'static str> {
 /// The user's noes in a row, to the dialogs of every link.
 #[derive(Default)]
 pub struct Noes {
-    pub(crate) count: u32,
+    count: u32,
     last: Option<Instant>,
 }
 
@@ -161,7 +161,7 @@ impl Noes {
 
     /// Whether the next dialog may come up. After a single no it may: the
     /// user may have clicked wrong, and asks again at once.
-    pub(crate) fn over(&self, now: Instant) -> bool {
+    fn over(&self, now: Instant) -> bool {
         let pause = match self.count {
             0 | 1 => Duration::ZERO,
             n => (PAUSE * 2_u32.saturating_pow((n - 2).min(5))).min(LONGEST_PAUSE),
@@ -597,6 +597,54 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pause_grows_with_each_no_and_ends_with_a_yes() {
+        let start = Instant::now();
+        let mut now = start;
+        let mut noes = Noes::default();
+        assert!(noes.over(now));
+        for pause in [0, 1, 2, 4, 8, 16, 30, 30, 30] {
+            noes.answered(false, now);
+            let pause = Duration::from_secs(pause);
+            let before = pause.checked_sub(Duration::from_millis(1));
+            assert!(before.is_none_or(|before| !noes.over(now + before)));
+            now += pause;
+            assert!(noes.over(now), "{pause:?}");
+        }
+        noes.answered(true, now);
+        noes.answered(false, now);
+        assert!(noes.over(now), "the first no after a yes");
+        noes.answered(false, now);
+        assert!(!noes.over(now));
+        noes.answered(false, now + FORGOTTEN);
+        assert!(noes.over(now + FORGOTTEN), "long after the last");
+        noes.count = u32::MAX - 1;
+        noes.answered(false, now + FORGOTTEN);
+        assert!(!noes.over(now + FORGOTTEN));
+    }
+
+    #[test]
+    fn one_dialog_shows_at_a_time_and_none_for_a_while_after_two_noes() {
+        let asker = Asker::new(Arc::new(Nobody));
+        let other = asker.clone();
+        let turn = asker.turn();
+        assert!(turn.is_ok() && other.turn().is_err());
+        drop(turn);
+        for _ in 0..2 {
+            let turn = other.turn().map(|mut noes| said(&mut noes, Answer::No));
+            assert_eq!(turn, Ok(Err("declined in the system's dialog")));
+        }
+        assert!(asker.turn().is_err_and(|why| why.starts_with("too many")));
+    }
+
+    #[test]
+    fn a_yes_in_the_dialog_s_first_second_is_none() {
+        let mut noes = Noes::default();
+        let soon = Answer::Yes(GUARD - Duration::from_millis(1));
+        assert!(said(&mut noes, soon).is_err_and(|why| why.contains("less than a second")));
+        assert_eq!(said(&mut noes, Answer::Yes(GUARD)), Ok(()));
+    }
 
     #[test]
     fn a_web_or_mail_address_opens_as_it_was_read() {

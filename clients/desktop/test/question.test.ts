@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import type { Question } from "../src/protocol"
+import type { Question } from "../src/model"
 import { Questions, type Step } from "../src/state/questions"
 import { keysOf, nameOf, ownWords, pick, questionKey, stepsOf } from "../src/ui/steps"
 

@@ -2,9 +2,10 @@
 [service]
 name = "Catalog"
 key = "catalog"
-version = "1.2.0"
+version = "1.3.0"
 doc = """
-What a person can pick: providers, models, their options, commands and settings.
+What a person can pick: providers, models, their options, commands, settings
+and the actions keys bind to.
 The server owns every list and writes all wording (labels, help, reasons);
 clients only draw what it sends. On any change the server writes the whole
 list again: there are no partial merges."""
@@ -12,6 +13,10 @@ list again: there are no partial merges."""
 [enums.OptionKind]
 doc = "How a client draws an Option and what its value holds."
 values = { choice = 1, toggle = 2, text = 3, number = 4 }
+
+[enums.ActionMode]
+doc = "Where an Action's keys act: everywhere, in the composer, in the transcript, or only in its plugin's own surface."
+values = { global = 1, composer = 2, transcript = 3, surface = 4 }
 
 [types.Choice]
 doc = "One value a choice Option can take."
@@ -52,6 +57,21 @@ name = { n = 1, type = "string", doc = "What the person types, without the leadi
 description = { n = 2, type = "string", doc = "One line on what it does." }
 args_hint = { n = 3, type = "string", doc = "A short hint for its arguments; may be empty." }
 source = { n = 4, type = "string", doc = "Who offers it: builtin, plugin:<name> or skill:<provider> (any command a backend reports)." }
+
+[types.Action]
+doc = """
+One action a key can run: a built-in client action from the actions
+registry, or a plugin's [keys.<name>]. A client binds keys to it through
+@h7/client's keymap; a press on a plugin action calls plugin.key with the
+part of id after the plugin's name."""
+
+[types.Action.fields]
+id = { n = 1, type = "string", doc = "actions.<name> for a built-in action, <plugin>.<name> for a plugin's." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+doc = { n = 3, type = "string", doc = "One line on what it does; may be empty." }
+keys = { n = 4, type = "list<string>", doc = "Its default keys (ctrl+b, or a chord such as <leader>g s); empty for none." }
+mode = { n = 5, type = "ActionMode", doc = "Where its keys act. Built-in actions are global; each client places its own keys." }
+source = { n = 6, type = "string", doc = "Who offers it: builtin or plugin:<name>." }
 
 [types.ModelEntry]
 doc = """
@@ -111,6 +131,19 @@ args = { options = { n = 1, type = "list<Option>" } }
 requires = { tool = "catalog:plugin" }
 errors = ["h7/catalog_bad_value"]
 
+[calls.set_plugin_actions]
+doc = """
+Replaces the calling plugin's whole contribution to the actions list. The
+server sets each action's source to plugin:<name> from the caller's verified
+grant, whatever the list says; a caller that is not a plugin gets h7/denied.
+It refuses a list with an id that does not start with <name>. or that is
+repeated, with h7/catalog_bad_value. The server then writes the whole merged
+actions list again as one actions_set event, never a partial change. It
+shares the tool catalog:plugin with the other plugin calls."""
+args = { actions = { n = 1, type = "list<Action>" } }
+requires = { tool = "catalog:plugin" }
+errors = ["h7/catalog_bad_value"]
+
 [events.commands_set]
 doc = """
 The commands list changed. It holds the whole merged list, never a partial
@@ -128,6 +161,15 @@ own_log), from which the replicator rebuilds catalog/main.settings on restart.""
 visibility = "replicated"
 log = true
 fields = { settings = { n = 1, type = "list<Option>" } }
+
+[events.actions_set]
+doc = """
+The actions list changed. It holds the whole merged list, never a partial
+change. The catalog service writes it to its own service log, from which
+the replicator rebuilds catalog/main.actions on restart."""
+visibility = "replicated"
+log = true
+fields = { actions = { n = 1, type = "list<Action>" } }
 
 [events.provider_set]
 doc = """
@@ -155,6 +197,12 @@ doc = "A plugin's whole contribution to the settings list (set_plugin_options), 
 visibility = "server-only"
 log = true
 fields = { plugin = { n = 1, type = "string" }, options = { n = 2, type = "list<Option>" } }
+
+[events.plugin_actions_set]
+doc = "A plugin's whole contribution to the actions list (set_plugin_actions, or its manifest's [keys])."
+visibility = "server-only"
+log = true
+fields = { plugin = { n = 1, type = "string" }, actions = { n = 2, type = "list<Action>" } }
 
 [events.setting_changed]
 doc = "A builtin setting's value changed (set). An empty value clears it."
@@ -214,6 +262,7 @@ children = ["Provider"]
 [nodes.Catalog.props]
 commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, builtin, plugin and skill ones together." }
 settings = { n = 2, type = "list<Option>", visibility = "replicated", doc = "Every setting; clients draw one generic settings form from them." }
+actions = { n = 3, type = "list<Action>", visibility = "replicated", doc = "Every action keys bind to: the built-in client actions, then each plugin's [keys], by plugin name. Unset before 1.3." }
 
 [nodes.Provider]
 doc = """

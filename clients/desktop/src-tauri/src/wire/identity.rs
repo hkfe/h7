@@ -1,4 +1,4 @@
-//! Who this app is on H7 0.6: a client key in the home, paired with the
+//! Who this app is to h7-server: a client key in the home, paired with the
 //! node, as the TUI does (clients/tui/src/connection/sdk/identity.ts and
 //! `@h7/client/node` keyfile.ts, the same files and rules).
 //!
@@ -30,7 +30,7 @@ const TOOLS: &str = "*,logs:read,server:stop";
 /// How long `pair` may take before the app gives up on it.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The key file (Plan 4 decision 10): `<home>/identity/client/<name>.key`,
+/// The key file: `<home>/identity/client/<name>.key`,
 /// 32 raw seed bytes.
 pub fn key_path(home: &Path) -> PathBuf {
     home.join("identity")

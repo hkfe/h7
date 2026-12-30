@@ -7,7 +7,7 @@ import { App } from "../src/state/app"
 import { label } from "../src/state/threads"
 import { FakeLink } from "./fake_link"
 import { sessionInfo as info, waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 /** Lets everything already under way finish. */
@@ -115,9 +115,9 @@ test("the smoke run opens a new thread, gives it a model and leaves the others a
   const app = new App(link, noNative)
   await app.enter()
   await waitFor(() => app.sessions.length === 1, "the thread")
-  await app.openForSmoke()
+  await app.openForSmoke("/work/smoke")
   const { info: shown } = app.session
-  expect(shown).toMatchObject({ cwd: "/" })
+  expect(shown).toMatchObject({ cwd: "/work/smoke" })
   expect(shown!.session_id).not.toBe(mine)
   expect([mock.record(shown!.session_id).model, mock.record(mine).model]).toEqual(["opus", "haiku"])
   expect(mock.requests("session.send")).toEqual([])

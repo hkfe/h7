@@ -6,6 +6,12 @@
 //! are saved as the person saves them, and Options read as clients list
 //! them.
 //!
+//! Commands, keys and UI events come from the spec's window with its
+//! caller, as the gateway stamps it (contract spec 5.3). The intents the
+//! plugin sends, in its replies or on their own, are kept for `Intents`
+//! and `Replies`; the spec answers asks, closes views and ends the
+//! window's session as the person would.
+//!
 //! Every method settles before it returns: the plugin and the fake
 //! services have done all they can at the current time. A method that
 //! the plugin or H7 refuses returns `(false, H7Error)` to the Luau
@@ -20,9 +26,12 @@ use std::time::Duration;
 use h7_kernel::{Address, SendError};
 use h7_plugins_host::derive::PluginDeriver;
 use h7_plugins_runtime::error::UNAVAILABLE;
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
+    CommandReply, CommandRequest, InvokeReply, InvokeRequest, KeyReply, KeyRequest, UiEventReply,
+    UiEventRequest,
 };
+use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::registry;
 use h7_services_api::rt::ServiceError;
 use h7_statetree::Value as Sv;
@@ -55,6 +64,8 @@ pub(crate) struct Test {
     node: RefCell<Option<Node>>,
     /// Set while a method runs: a stub may read, not drive.
     busy: Cell<bool>,
+    /// Request ids given so far, for replies that come later.
+    requests: Cell<u64>,
 }
 
 /// The `H7Test`s a spec made; the runner stops them after each case.
@@ -106,7 +117,15 @@ impl Test {
             settings: RefCell::default(),
             node: RefCell::default(),
             busy: Cell::new(false),
+            requests: Cell::new(0),
         })
+    }
+
+    /// A fresh request id for a command or key run.
+    fn next_request(&self) -> String {
+        let n = self.requests.get() + 1;
+        self.requests.set(n);
+        format!("spec-request-{n}")
     }
 
     /// Stops this H7Test's fake H7 (the end of a case).
@@ -330,12 +349,25 @@ async fn call_plugin(
     method: &str,
     args: Vec<u8>,
 ) -> mlua::Result<Result<Vec<u8>, MultiValue>> {
+    let answer = ask_plugin(lua, test, parts, method, args).await?;
+    settle(lua, test, parts).await?;
+    Ok(answer)
+}
+
+/// Calls the plugin service of the plugin under test and waits for its
+/// reply, without settling. The caller settles once it has used the reply.
+async fn ask_plugin(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    method: &str,
+    args: Vec<u8>,
+) -> mlua::Result<Result<Vec<u8>, MultiValue>> {
     let rx = match parts.send_plugin(method, args) {
         Ok(rx) => rx,
         Err(e) => return Ok(Err(send_failed(lua, &e)?)),
     };
     let answer = wait_reply(lua, test, parts, rx).await?;
-    settle(lua, test, parts).await?;
     match answer {
         Some(Answer::Ok(bytes)) => Ok(Ok(bytes)),
         Some(Answer::Failed(e)) => Ok(Err(failed(lua, &e.code, &e.message, &e.next)?)),
@@ -565,6 +597,117 @@ fn accent_table(lua: &Lua, tree: &Tree, at: &Address) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// The caller the spec's window stamps on a call, as the gateway does
+/// (contract spec 5.3). A window opens if none is.
+fn caller(parts: &Parts, kind: i::CallerKind, thread: Option<&str>) -> i::Caller {
+    let w = parts.windows.open();
+    i::Caller {
+        kind: kind as i32,
+        client: Some(w.client.to_string()),
+        thread: thread.map(String::from),
+        token: w.token,
+    }
+}
+
+/// Keeps the intents a command's or key's reply carried.
+fn keep(parts: &Parts, reply: Option<i::CommandReply>) {
+    if let Some(reply) = reply {
+        parts.windows.record(reply.intents);
+    }
+}
+
+/// A node's path as `plugin.ui_event` names it: `"0.1"`, or a panel
+/// element's index.
+fn path_of(v: Lv, what: &str) -> mlua::Result<String> {
+    match v {
+        Lv::String(s) => Ok(s.to_str()?.to_string()),
+        Lv::Integer(n) if n >= 0 => Ok(n.to_string()),
+        Lv::Number(x) if x >= 0.0 && x.fract() == 0.0 => Ok((x as i64).to_string()),
+        other => Err(bad(format!(
+            "{what}: a path is a string such as \"0.1\" (\"\" is the root), or a panel element's index, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// The view `Close` names: one of the plugin's own mounts by id (a panel
+/// is `panel.<id>`), or a View as `Intents` gives it.
+fn view_of(plugin: &str, v: Lv) -> mlua::Result<i::View> {
+    let mut view = match v {
+        Lv::String(s) => i::View {
+            kind: i::ViewKind::Mount as i32,
+            mount: Some(s.to_str()?.to_string()),
+            ..i::View::default()
+        },
+        Lv::Table(t) => {
+            let desc = codec::message("h7.svc.intents.View")?;
+            let bytes = codec::encode_from_lua(&desc, Lv::Table(t), "Close's view")?;
+            i::View::decode(bytes.as_slice()).map_err(mlua::Error::external)?
+        }
+        other => {
+            return Err(bad(format!(
+                "Close takes a mount id or a View, got {}",
+                other.type_name()
+            )));
+        }
+    };
+    if view.kind == i::ViewKind::Mount as i32 && view.plugin.as_deref().unwrap_or("").is_empty() {
+        view.plugin = Some(plugin.to_string());
+    }
+    Ok(view)
+}
+
+/// The prompt `Answer` names: its address or id, an Ask, or an ask intent.
+fn prompt_of(v: &Lv) -> mlua::Result<String> {
+    let usage = || bad("Answer takes a prompt: its address, an Ask, or an ask intent from Intents");
+    match v {
+        Lv::String(s) => Ok(s.to_str()?.to_string()),
+        Lv::Table(t) => {
+            let ask = match t.raw_get::<Lv>("Ask")? {
+                Lv::Table(ask) => ask,
+                _ => t.clone(),
+            };
+            match ask.raw_get::<Lv>("Prompt")? {
+                Lv::String(s) => Ok(s.to_str()?.to_string()),
+                _ => Err(usage()),
+            }
+        }
+        _ => Err(usage()),
+    }
+}
+
+/// A UI event from the spec's window, through the real `plugin.ui_event`
+/// path: whether the plugin handled it.
+fn ui_event(
+    lua: &Lua,
+    this: &TestRef,
+    mount: String,
+    path: String,
+    kind: &str,
+    value: String,
+) -> mlua::Result<MultiValue> {
+    this.drive(lua, async |lua, test, parts| {
+        let req = UiEventRequest {
+            mount: mount.clone(),
+            path: path.clone(),
+            kind: kind.to_string(),
+            value: value.clone(),
+            thread: None,
+            caller: Some(caller(parts, i::CallerKind::Window, None)),
+        }
+        .encode_to_vec();
+        match call_plugin(lua, test, parts, "ui_event", req).await? {
+            Ok(b) => {
+                let handled = UiEventReply::decode(b.as_slice())
+                    .map_err(mlua::Error::external)?
+                    .handled;
+                done(lua, handled)
+            }
+            Err(f) => Ok(f),
+        }
+    })
+}
+
 impl TestRef {
     /// Runs `f` on the running fake H7 inside its runtime, then settles.
     fn drive<R>(
@@ -655,22 +798,29 @@ impl UserData for TestRef {
         m.add_method(
             "Command",
             |lua, this, (name, args, thread): (String, Option<String>, Option<String>)| {
-                let req = CommandRequest {
-                    name,
-                    args: args.unwrap_or_default(),
-                    thread,
-                    caller: None,
-                    request: None,
-                }
-                .encode_to_vec();
                 this.drive(lua, async |lua, test, parts| {
-                    match call_plugin(lua, test, parts, "command", req).await? {
+                    let req = CommandRequest {
+                        name: name.clone(),
+                        args: args.clone().unwrap_or_default(),
+                        thread: thread.clone(),
+                        caller: Some(caller(parts, i::CallerKind::Window, thread.as_deref())),
+                        request: Some(test.next_request()),
+                    }
+                    .encode_to_vec();
+                    // The reply's intents come before any the settle sends.
+                    let answer = ask_plugin(lua, test, parts, "command", req).await?;
+                    let ran = match answer {
                         Ok(b) => {
-                            let ran = CommandReply::decode(b.as_slice())
-                                .map_err(mlua::Error::external)?
-                                .ran;
-                            done(lua, ran)
+                            let r = CommandReply::decode(b.as_slice())
+                                .map_err(mlua::Error::external)?;
+                            keep(parts, r.reply);
+                            Ok(r.ran)
                         }
+                        Err(f) => Err(f),
+                    };
+                    settle(lua, test, parts).await?;
+                    match ran {
+                        Ok(ran) => done(lua, ran),
                         Err(f) => Ok(f),
                     }
                 })
@@ -680,21 +830,28 @@ impl UserData for TestRef {
         m.add_method(
             "Key",
             |lua, this, (action, thread): (String, Option<String>)| {
-                let req = KeyRequest {
-                    action,
-                    thread,
-                    caller: None,
-                    request: None,
-                }
-                .encode_to_vec();
                 this.drive(lua, async |lua, test, parts| {
-                    match call_plugin(lua, test, parts, "key", req).await? {
+                    let req = KeyRequest {
+                        action: action.clone(),
+                        thread: thread.clone(),
+                        caller: Some(caller(parts, i::CallerKind::Key, thread.as_deref())),
+                        request: Some(test.next_request()),
+                    }
+                    .encode_to_vec();
+                    // The reply's intents come before any the settle sends.
+                    let answer = ask_plugin(lua, test, parts, "key", req).await?;
+                    let ran = match answer {
                         Ok(b) => {
-                            let ran = KeyReply::decode(b.as_slice())
-                                .map_err(mlua::Error::external)?
-                                .ran;
-                            done(lua, ran)
+                            let r =
+                                KeyReply::decode(b.as_slice()).map_err(mlua::Error::external)?;
+                            keep(parts, r.reply);
+                            Ok(r.ran)
                         }
+                        Err(f) => Err(f),
+                    };
+                    settle(lua, test, parts).await?;
+                    match ran {
+                        Ok(ran) => done(lua, ran),
                         Err(f) => Ok(f),
                     }
                 })
@@ -974,6 +1131,121 @@ impl UserData for TestRef {
                     out.raw_push(codec::decode_to_lua(lua, &desc, &option.encode_to_vec())?)?;
                 }
                 done(lua, out)
+            })
+        });
+
+        m.add_method("Press", |lua, this, (mount, path): (String, Lv)| {
+            let path = path_of(path, "Press")?;
+            ui_event(lua, this, mount, path, "press", String::new())
+        });
+
+        m.add_method(
+            "Change",
+            |lua, this, (mount, path, value): (String, Lv, String)| {
+                let path = path_of(path, "Change")?;
+                ui_event(lua, this, mount, path, "change", value)
+            },
+        );
+
+        m.add_method("Submit", |lua, this, (mount, path): (String, Lv)| {
+            let path = path_of(path, "Submit")?;
+            ui_event(lua, this, mount, path, "submit", String::new())
+        });
+
+        // Every intent the plugin sent, oldest first, with where it went.
+        m.add_method("Intents", |lua, this, ()| {
+            this.read(|_, parts| {
+                let desc = codec::message("h7.svc.intents.Intent")?;
+                let out = lua.create_table()?;
+                for s in parts.windows.sent() {
+                    let t = codec::decode_to_lua(lua, &desc, &s.intent.encode_to_vec())?;
+                    if let Lv::Table(t) = &t {
+                        t.raw_set("To", s.to.word())?;
+                    }
+                    out.raw_push(t)?;
+                }
+                done(lua, out)
+            })
+        });
+
+        // The replies the person read: each reply intent's Reply, with
+        // the Request a later one answers.
+        m.add_method("Replies", |lua, this, ()| {
+            this.read(|_, parts| {
+                let desc = codec::message("h7.svc.intents.Reply")?;
+                let out = lua.create_table()?;
+                for s in parts.windows.sent() {
+                    let Some(reply) = s.intent.reply.as_ref() else {
+                        continue;
+                    };
+                    let t = codec::decode_to_lua(lua, &desc, &reply.encode_to_vec())?;
+                    if let Lv::Table(t) = &t {
+                        t.raw_set("Request", s.intent.request.as_deref())?;
+                        t.raw_set("To", s.to.word())?;
+                    }
+                    out.raw_push(t)?;
+                }
+                done(lua, out)
+            })
+        });
+
+        // Answers an open ask as the prompt desk does: first answer wins.
+        m.add_method("Answer", |lua, this, (prompt, value): (Lv, String)| {
+            let prompt = prompt_of(&prompt)?;
+            this.drive(lua, async |lua, test, parts| {
+                let at = match prompt.parse::<Address>() {
+                    Ok(a) => a,
+                    Err(_) => parts
+                        .plugin
+                        .child("prompt", &prompt)
+                        .map_err(|e| bad(format!("prompt {prompt:?}: {e}")))?,
+                };
+                let open = parts
+                    .ui_nodes()
+                    .iter()
+                    .any(|((a, p), _)| *a == at && p == "status");
+                if !open {
+                    return Err(bad(format!(
+                        "no ask waits at {at}: it was answered, timed out or declined"
+                    )));
+                }
+                let req = ReplyRequest {
+                    prompt: at.to_string(),
+                    answer: Some(value.clone()),
+                    by: parts.windows.current().map(|w| w.client.to_string()),
+                    timed_out: false,
+                }
+                .encode_to_vec();
+                let rx = match parts.send_plugin_from(&parts.desk, "reply", req) {
+                    Ok(rx) => rx,
+                    Err(e) => return send_failed(lua, &e),
+                };
+                match wait_reply(lua, test, parts, rx).await? {
+                    Some(Answer::Ok(_)) => done(lua, ()),
+                    Some(Answer::Failed(e)) => failed(lua, &e.code, &e.message, &e.next),
+                    None => failed(lua, UNAVAILABLE.as_str(), "the plugin never answered", ""),
+                }
+            })
+        });
+
+        // The person closes a view: its OnClose runs.
+        m.add_method("Close", |lua, this, view: Lv| {
+            let view = view_of(&this.0.plugin.name, view)?;
+            this.drive(lua, async |lua, _, parts| {
+                parts.host.intents().closed(&view);
+                done(lua, ())
+            })
+        });
+
+        // The window's session ends: the mounts only it drew go, and the
+        // asks shown there end as declined. The next command, key or UI
+        // event comes from a new window.
+        m.add_method("EndSession", |lua, this, ()| {
+            this.drive(lua, async |lua, _, parts| {
+                if let Some(w) = parts.windows.end() {
+                    parts.host.intents().ended(&w.client);
+                }
+                done(lua, ())
             })
         });
 

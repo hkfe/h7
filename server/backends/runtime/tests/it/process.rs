@@ -78,6 +78,12 @@ impl CliDriver for ShDriver {
         Vec::new()
     }
 
+    fn exited(&mut self, stderr_tail: &str) -> Vec<BackendEvent> {
+        let lost = stderr_tail.contains("no such chat");
+        let e = EventBody::error("h7/test", "no such chat".into());
+        lost.then(|| BackendEvent::main(e)).into_iter().collect()
+    }
+
     fn take_lines(&mut self) -> Vec<String> {
         Vec::new()
     }
@@ -480,6 +486,16 @@ async fn a_process_killed_by_a_signal_names_the_signal() {
                 ..
             })
         ),
+        "{all:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_driver_tells_what_the_end_of_stderr_means() {
+    let (_engine, mut events) = start(sh("echo 'no such chat' >&2; exit 1"));
+    let all = rest(&mut events).await;
+    assert!(
+        all.iter().any(|e| matches!(e, SessionEvent::Backend(b) if matches!(&b.body, EventBody::Notice { code: Some(code), .. } if code == "h7/test"))),
         "{all:?}"
     );
 }

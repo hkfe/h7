@@ -2,8 +2,10 @@
 [service]
 name = "Actions"
 key = "actions"
-version = "1.1.0"
-doc = "Client actions that keys bind to; keys stay local to each client."
+version = "1.2.0"
+doc = """
+Client actions that keys bind to. Most keys stay local to each client; an
+action with `keys` names its default keys, which the catalog lists."""
 
 [actions.send]
 label = "Send"
@@ -124,3 +126,13 @@ doc = "Clear the newest notice in this window."
 [actions.open_panels]
 label = "Plugin panels"
 doc = "Open one of the plugins' panels."
+
+[actions.threads]
+label = "Threads"
+doc = "Every thread, and the subagents at work."
+keys = ["ctrl+b"]
+
+[actions.plan]
+label = "Plan"
+doc = "This thread's todos, with the subagent each took."
+keys = ["ctrl+t"]

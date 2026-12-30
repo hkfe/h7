@@ -65,7 +65,9 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
             None => errlock::first(&ir, &errlock::release()),
         }
         .map_err(GenError::Schema)?;
-        if new != old {
+        // A missing lock is written even when it would be empty, so the
+        // first `--write-lock` always leaves one on disk.
+        if new != old || !opts.lock.exists() {
             write(&opts.lock, &lock::render(&new)?)?;
         }
         if errors_old.as_ref() != Some(&errors_new) {

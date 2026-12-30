@@ -18,7 +18,7 @@ export class ServerControl {
   update: string | undefined
 
   constructor(private readonly app: App) {
-    app.link.onUpdate?.((version) => {
+    app.link.onUpdate((version) => {
       // The server that waited is gone: the update goes on.
       if (version === undefined && !app.link.up) return
       this.update = version
@@ -27,7 +27,7 @@ export class ServerControl {
   }
 
   get canStop(): boolean {
-    return this.app.link.stopServer !== undefined && this.app.status === "connected"
+    return this.app.status === "connected"
   }
 
   /** A server is there again: it says its own update. */
@@ -45,7 +45,7 @@ export class ServerControl {
     this.watch.changed()
     tells.tell("Answer in the system's dialog")
     try {
-      await link.stopServer?.(!sessions.some((one) => one.busy || one.waiting))
+      await link.stopServer(!sessions.some((one) => one.busy || one.waiting))
       tells.clear()
     } catch (error) {
       const said = refusal(error as Error)
