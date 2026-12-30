@@ -109,7 +109,7 @@ fn check_protected(ctx: &CallCtx, full: &Path, path: &str) -> Result<(), FilesEr
     match protected_below(full, &root) {
         None => Ok(()),
         Some(name) => Err(FilesError::Other(rt::ServiceError::new(
-            "h7/read_only",
+            h7_errors::codes::READ_ONLY.as_str(),
             format!("{path:?} is in {name}, which callers at I1 never write"),
             "write it from an I0 thread, or pick another path",
         ))),

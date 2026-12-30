@@ -1571,6 +1571,7 @@ name = "h7-commands"
 version = "0.6.0-dev"
 dependencies = [
  "bytes",
+ "h7-errors",
  "h7-kernel",
  "h7-services-api",
  "h7-store",
@@ -2088,6 +2089,7 @@ name = "h7-svc-catalog"
 version = "0.6.0-dev"
 dependencies = [
  "bytes",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
@@ -2135,6 +2137,7 @@ dependencies = [
 name = "h7-svc-files"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors",
  "h7-identity",
  "h7-services-api",
  "h7-services-host",
@@ -2218,6 +2221,7 @@ dependencies = [
 name = "h7-svc-search"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
@@ -2289,6 +2293,7 @@ dependencies = [
 name = "h7-svc-usage"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",

@@ -119,7 +119,11 @@ fn escape_attr(text: &str) -> String {
 
 fn bad_argument(message: impl Into<String>, next: &str) -> Option<Body> {
     // The plugin runtime owns the code; the text is shared.
-    failed(rt::ServiceError::new("h7/bad_argument", message, next))
+    failed(rt::ServiceError::new(
+        h7_errors::codes::BAD_ARGUMENT.as_str(),
+        message,
+        next,
+    ))
 }
 
 impl ThreadActor {

@@ -53,7 +53,7 @@ pub const DEFAULT_EFFORT: &str = "default";
 fn bad_argument(message: impl Into<String>, next: &str) -> Option<Body> {
     failed(
         // The plugin runtime owns the code; the text is shared.
-        rt::ServiceError::new("h7/bad_argument", message, next),
+        rt::ServiceError::new(h7_errors::codes::BAD_ARGUMENT.as_str(), message, next),
     )
 }
 
