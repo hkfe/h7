@@ -83,6 +83,10 @@ export interface ServerLink {
   select?(thread: string, pick: CatalogPick): Promise<void>
   /** H7 0.6: a thread goes on with another coding agent. */
   swapAgent?(thread: string, to: string): Promise<void>
+  /** H7 0.6: stops the server; the core asks the user first. With `ifIdle` it runs on if a chat works. Resolves once it stops. */
+  stopServer?(ifIdle: boolean): Promise<void>
+  /** H7 0.6: the version `h7 update` waits to switch to; undefined when none waits. */
+  onUpdate?(handler: (version: string | undefined) => void): void
   /** H7 0.6: what a thread used, its context chips, and the limits. */
   readonly facts?: LinkFacts
   /** H7 0.6: takes a context chip off a thread's next message. */

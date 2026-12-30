@@ -91,7 +91,7 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
         (["svc", "threads"], Target::Method(m)) => {
             matches!(m, "create" | "get" | "list" | "transcript")
         }
-        (["svc", "commands"], Target::Method(m)) => matches!(m, "list" | "run"),
+        (["svc", "commands"], Target::Method(m)) => matches!(m, "list" | "run" | "stop"),
         (["svc", "backends"], Target::Method(m)) => m == "list",
         // The chats Claude Code stored itself: to list and to read.
         (["svc", "history"], Target::Method(m)) => matches!(m, "list" | "read"),
@@ -180,6 +180,7 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
     let verdict = match (at.as_slice(), target) {
         (["svc", "catalog"], _) => return select(env.payload, &seen.asks),
         (["svc", "commands"], Target::Method("run")) => read("command", 1).map(command),
+        (["svc", "commands"], Target::Method("stop")) => Ok(stop(env.payload, &seen.asks)),
         (["gateway", "main"], Target::Remote("gateway.answer_prompt")) => {
             match (read("answer", 1), read("answer", 2)) {
                 // Not answered before it came up, nor in its first second.
@@ -284,6 +285,24 @@ fn command(line: &str) -> Verdict {
         ),
         [] => refuse("an empty command"),
     }
+}
+
+/// `commands.stop` (if_idle = 1): never on the page's word alone.
+fn stop(payload: &[u8], asks: &Asks) -> Verdict {
+    let if_idle = match pb::args(payload).and_then(|args| pb::uint_at(args, 1)) {
+        Ok(if_idle) => if_idle != 0,
+        Err(pb::Bad(why)) => return refuse(format!("an unreadable stop: {why}")),
+    };
+    // One without a title by its folder: its address says nothing.
+    let named = |thread| match asks.named(thread) {
+        (title, _) if title != thread => title,
+        (_, "") => "a chat without a name",
+        (_, folder) => folder,
+    };
+    let working: Vec<_> = (asks.working().into_iter())
+        .map(|thread| (thread, named(thread)))
+        .collect();
+    Verdict::Confirm(lasting::stop(&working, if_idle))
 }
 
 /// An answer `said` to the prompt at `prompt`: one of its choices, or any
@@ -561,6 +580,57 @@ mod tests {
             call_seen(kind::CALL, &to, 1, "select", &args, &seen),
             Verdict::Refuse(_)
         ));
+    }
+
+    #[test]
+    fn the_server_is_stopped_only_after_the_user_s_yes_to_the_chats_that_stop() {
+        let to = format!("{NODE}/svc/commands");
+        let stop =
+            |seen: &Seen, args: &[u8]| match call_seen(kind::CALL, &to, 1, "stop", args, seen) {
+                Verdict::Confirm(asked) => asked.text,
+                other => panic!("{other:?}"),
+            };
+        let (mut seen, now) = (Seen::default(), Instant::now());
+        // Also while nothing works.
+        assert!(stop(&seen, &[8, 1]).contains("only if no chat is working"));
+        for (id, title, status) in [
+            ("7", "Fix it", "running"),
+            ("8", "Ask", "waiting"),
+            ("9", "Rest", "idle"),
+            ("10", "", "running"),
+        ] {
+            let thread = format!("{NODE}/thread/{id}");
+            hear(&mut seen.asks, &tree_text(&thread, "Thread", 1, title), now);
+            hear(
+                &mut seen.asks,
+                &tree_text(&thread, "Thread", 2, status),
+                now,
+            );
+        }
+        let said = stop(&seen, &[]);
+        assert!(said.contains("│ Fix it") && said.contains("│ Ask") && !said.contains("Rest"));
+        assert!(said.contains("│ a chat without a name"));
+        hear(
+            &mut seen.asks,
+            &tree_text(&format!("{NODE}/thread/7"), "Thread", 2, "idle"),
+            now,
+        );
+        hear(
+            &mut seen.asks,
+            &tree(2, &format!("{NODE}/thread/8"), "Thread"),
+            now,
+        );
+        hear(
+            &mut seen.asks,
+            &tree(2, &format!("{NODE}/thread/10"), "Thread"),
+            now,
+        );
+        assert!(!stop(&seen, &[]).contains('│'));
+        assert!(matches!(
+            method("svc/commands", "update_ready"),
+            Verdict::Refuse(_)
+        ));
+        assert!(matches!(method("thread/7", "stop"), Verdict::Refuse(_)));
     }
 
     #[test]

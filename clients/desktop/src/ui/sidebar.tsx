@@ -18,7 +18,7 @@ import { type Filter, type Group, type Line, linesOf, type Mark, moved, nextTick
 import { oneLine } from "../view/unseen"
 import { copyKey, listStep, NEW_THREAD } from "./keys"
 import { Backend, Icon, Logo } from "./marks"
-import { SideMenu } from "./side_menu"
+import { type SideItem, SideMenu } from "./side_menu"
 import { read, tick } from "./watch"
 
 /** What each mark says to a screen reader. */
@@ -106,6 +106,14 @@ export function Sidebar(props: SidebarProps) {
 
   const status = read(app.watch, () => app.status)
   const version = read(app.watch, () => app.serverVersion)
+  const update = read(app.control.watch, () => app.control.update)
+  /** What the menu at the bottom does. */
+  const serverItems = (): SideItem[] => [
+    { id: "keys", label: "Keys", note: "What each key does" },
+    ...(status() === "connected" && app.control.canStop
+      ? [update() === undefined ? { id: "stop", label: "Stop the server", note: "Every chat stops, and is kept" } : { id: "stop", label: "Update now", note: `Stops the server for H7 ${update()}, without waiting for the chats` }]
+      : []),
+  ]
   const listed = read(threads.watch, () => threads.listed)
   /** What stands in place of the archived chats while there are none. */
   const noChats = read(threads.watch, () => (threads.chats ? "Nothing archived" : (threads.chatsProblem ?? "Loading the chats")))
@@ -471,12 +479,13 @@ export function Sidebar(props: SidebarProps) {
           class="button-row side-user"
           title="The server and the keys"
           name="The server and the keys"
-          items={[{ id: "keys", label: "Keys", note: "What each key does" }]}
-          choose={() => props.showKeys()}
+          items={serverItems()}
+          choose={(id) => (id === "stop" ? void app.control.stop() : props.showKeys())}
           head={
             <p class="side-server">
               <span class="side-version">h7-server {version()}</span>
               <span>{LINKS[status()]}</span>
+              <Show when={status() === "connected" && update()}>{(version) => <span>H7 {version()} is ready: it switches once no chat is working</span>}</Show>
             </p>
           }
         >
@@ -489,6 +498,9 @@ export function Sidebar(props: SidebarProps) {
           <span class="side-name">{user()}</span>
           <Show when={status() !== "connected"}>
             <span class="side-link">{LINKS[status()]}</span>
+          </Show>
+          <Show when={status() === "connected" && update()}>
+            {(version) => <span class="side-link" title={`H7 ${version()} is ready: it switches once no chat is working`}>Update ready</span>}
           </Show>
         </SideMenu>
       </footer>

@@ -73,7 +73,8 @@ export interface Ports {
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
-  stop(): Promise<void>
+  /** commands.stop; with `ifIdle` only when no thread runs a turn or waits, else it fails h7/command_threads_busy. */
+  stop(ifIdle?: boolean): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void
