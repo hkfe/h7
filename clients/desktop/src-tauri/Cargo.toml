@@ -15,8 +15,6 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-h7-client = { path = "../protocol/client" }
-h7-protocol = { path = "../protocol/rust" }
 base64 = "0.22"
 blake3 = "1"
 ed25519-dalek = "3"

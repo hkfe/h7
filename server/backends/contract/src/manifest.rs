@@ -55,6 +55,8 @@ pub struct Capabilities {
     pub text_deltas: bool,
     pub thinking: bool,
     pub steer: bool,
+    /// A message that starts with `/` and a name is a command of its own.
+    pub commands: bool,
     /// The backend reports cost (or H7 computes it from prices).
     pub cost: bool,
     pub context: bool,

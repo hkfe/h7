@@ -6,8 +6,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 
 import { long } from "../dev/scenes"
-import type { EventMessage } from "../src/connection/client"
-import type { Agent, Event } from "../src/protocol"
+import type { EventMessage } from "../src/connection/messages"
+import type { Agent, Event } from "../src/model"
 import { App } from "../src/state/app"
 import { eachFrame } from "../src/state/pace"
 import type { Target } from "../src/state/session"
@@ -16,7 +16,7 @@ import { Markdown } from "../src/view/markdown"
 import { Transcript } from "../src/view/transcript"
 import { drawn } from "./drawn"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { noNative } from "./sdk_fakes"
 
 const { Brief, agentCounts } = await import("../src/ui/agent")
@@ -95,7 +95,7 @@ describe("a reply of 1 MB in pieces of 20 characters", () => {
 
   test("a piece costs the same however long the reply is", () => {
     const at = (size: number) => () => {
-      const transcript = new Transcript(undefined, byHand().pace)
+      const transcript = new Transcript(byHand().pace)
       for (let from = 0; from < size; from += PIECE) transcript.apply({ kind: "text_delta", text: reply.slice(from, from + PIECE) })
     }
     grows("pieces", at(250_000), at(1_000_000), 10, 5, 3)
@@ -103,7 +103,7 @@ describe("a reply of 1 MB in pieces of 20 characters", () => {
 
   test("it is drawn once a frame, whole, and at the end at once", () => {
     const { pace, frame } = byHand()
-    const transcript = new Transcript(undefined, pace)
+    const transcript = new Transcript(pace)
     transcript.apply({ kind: "text_delta", text: "a" })
     const item = transcript.items[0]!
     const drawnTexts: string[] = []
@@ -122,7 +122,7 @@ describe("a reply of 1 MB in pieces of 20 characters", () => {
 
   test("a command's output is drawn once a frame too", () => {
     const { pace, frame } = byHand()
-    const transcript = new Transcript(undefined, pace)
+    const transcript = new Transcript(pace)
     transcript.apply({ kind: "tool_call", id: "a", name: "Bash", input: { command: "ls" } })
     let told = 0
     transcript.items[0]!.watch.on(() => told++)

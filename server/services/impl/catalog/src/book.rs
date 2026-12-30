@@ -30,6 +30,10 @@ pub(crate) struct Book {
     pub commands: Vec<c::Command>,
     #[prost(message, repeated, tag = "7")]
     pub settings: Vec<CatOption>,
+    #[prost(btree_map = "string, message", tag = "8")]
+    pub plugin_actions: BTreeMap<String, c::PluginActionsSetEvent>,
+    #[prost(message, repeated, tag = "9")]
+    pub actions: Vec<c::Action>,
 }
 
 fn decode<M: Message + Default>(e: &StoredEntry) -> Option<M> {
@@ -79,6 +83,15 @@ pub(crate) fn apply(book: &mut Book, e: &StoredEntry) {
                 }
             }
         }
+        "catalog.plugin_actions_set" => {
+            if let Some(p) = decode::<c::PluginActionsSetEvent>(e) {
+                if p.actions.is_empty() {
+                    book.plugin_actions.remove(&p.plugin);
+                } else {
+                    book.plugin_actions.insert(p.plugin.clone(), p);
+                }
+            }
+        }
         "catalog.setting_changed" => {
             if let Some(s) = decode::<c::SettingChangedEvent>(e) {
                 if s.value.is_empty() {
@@ -101,6 +114,11 @@ pub(crate) fn apply(book: &mut Book, e: &StoredEntry) {
         "catalog.settings_set" => {
             if let Some(s) = decode::<c::SettingsSetEvent>(e) {
                 book.settings = s.settings;
+            }
+        }
+        "catalog.actions_set" => {
+            if let Some(s) = decode::<c::ActionsSetEvent>(e) {
+                book.actions = s.actions;
             }
         }
         _ => {}
@@ -138,6 +156,19 @@ pub(crate) fn merged_commands(builtin: &[c::Command], book: &Book) -> Vec<c::Com
         .chain(plugins)
         .chain(skills)
         .filter(|c| seen.insert(c.name.clone()))
+        .cloned()
+        .collect()
+}
+
+/// The merged actions list: the built-in client actions, then each
+/// plugin's by plugin name. The first action with an id keeps it.
+pub(crate) fn merged_actions(builtin: &[c::Action], book: &Book) -> Vec<c::Action> {
+    let plugins = book.plugin_actions.values().flat_map(|p| p.actions.iter());
+    let mut seen = BTreeSet::new();
+    builtin
+        .iter()
+        .chain(plugins)
+        .filter(|a| seen.insert(a.id.clone()))
         .cloned()
         .collect()
 }

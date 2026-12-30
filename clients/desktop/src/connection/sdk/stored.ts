@@ -1,11 +1,11 @@
 // The chats Claude Code stored itself, outside H7 (history.list and
 // history.read): they are listed beside the threads and open to be read.
-// H7 0.6 has no call yet that goes on with one, so nothing is sent there.
+// H7 has no call yet that goes on with one, so nothing is sent there.
 
 import { history as historySvc, type Transport } from "@h7/client/gen"
 
-import type { Chat, Event, SessionInfo } from "../../protocol"
-import { ServerError } from "../client"
+import type { Chat, Event, SessionInfo } from "../../model"
+import { ServerError } from "../errors"
 
 /** How many of a chat's last entries are shown. */
 export const STORED_ENTRIES = 2000

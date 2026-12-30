@@ -111,8 +111,8 @@ pub mod rt {
         pub view: Option<&'static str>,
     }
 
-    /// A client action that keys bind to. Keys stay local to each client;
-    /// the ids are shared.
+    /// A client action that keys bind to. The ids are shared; most keys
+    /// stay local to each client.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ActionInfo {
         /// `<key>.<name>`.
@@ -121,6 +121,8 @@ pub mod rt {
         /// What clients show for it, in the server's words.
         pub label: &'static str,
         pub doc: &'static str,
+        /// Its default keys; empty leaves them to each client.
+        pub keys: &'static [&'static str],
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,11 +455,12 @@ fn registry(ir: &Ir) -> String {
     for (s, a) in ir.actions() {
         let _ = writeln!(
             o,
-            "        ActionInfo {{ id: {:?}, service: {:?}, label: {:?}, doc: {:?} }},",
+            "        ActionInfo {{ id: {:?}, service: {:?}, label: {:?}, doc: {:?}, keys: &{:?} }},",
             a.id,
             s.key,
             a.label.trim(),
-            a.doc.trim()
+            a.doc.trim(),
+            a.keys
         );
     }
     o.push_str("    ];\n\n    /// Every capability this schema can give, one `<key>.v<major>` per\n    /// service, sorted: an upper bound (schema README, Capabilities).\n    pub static CAPABILITIES: &[&str] = &[\n");

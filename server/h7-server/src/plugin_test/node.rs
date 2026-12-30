@@ -7,6 +7,10 @@
 //! until the harness runs the spec's stub for it, on the spec's thread.
 //! Every harness step ends with a settle (see `harness`), which runs until the
 //! plugin and the fakes are idle.
+//!
+//! The spec is the person's window too ([`Windows`]): commands, keys and
+//! UI events carry its caller, the plugin's intents come to it, and the
+//! spec answers asks as the prompt desk (contract spec 5).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -29,9 +33,10 @@ use h7_plugins_host::grant::GRANT_LIFETIME;
 use h7_plugins_host::host::{PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::keys::Keys;
-use h7_plugins_host::ui::UiSink;
+use h7_plugins_host::ui::{CALLER_GONE, IntentSink, UiSink};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
+use h7_services_api::pb::intents as i;
 use h7_services_api::registry;
 use h7_services_api::rt::{self as srt, ServiceError};
 use h7_services_host::subscribe::{SUBSCRIBE, Subscriptions};
@@ -265,6 +270,133 @@ impl UiSink for TreeUi {
 
     fn remove(&self, addr: &Address) {
         lock(&self.0).retain(|(a, _), _| a != addr);
+    }
+}
+
+/// The spec's window: its client address and caller token.
+#[derive(Clone)]
+pub(crate) struct Window {
+    pub client: Address,
+    pub token: String,
+}
+
+/// Where an intent went: the spec's window (its caller), every window,
+/// or the person's most recently active window (no caller).
+#[derive(Clone, Copy)]
+pub(crate) enum To {
+    Window,
+    All,
+    Default,
+}
+
+impl To {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            To::Window => "window",
+            To::All => "all",
+            To::Default => "default",
+        }
+    }
+}
+
+/// An intent the plugin sent, and where it went.
+#[derive(Clone)]
+pub(crate) struct Sent {
+    pub intent: i::Intent,
+    pub to: To,
+}
+
+#[derive(Default)]
+struct WindowState {
+    open: Option<Window>,
+    /// Windows opened so far: names the next one.
+    made: u64,
+    sent: Vec<Sent>,
+}
+
+/// The person's windows, as the gateway would see them: at most one is
+/// open. A window opens with the fake H7, and again on the first command,
+/// key or UI event after `EndSession` closed the last one. It is the
+/// plugin host's intent sink: what the plugin sends is kept in order,
+/// and an intent to a closed window fails `h7/intent_caller_gone`.
+pub(crate) struct Windows {
+    node: Address,
+    state: Mutex<WindowState>,
+}
+
+impl Windows {
+    fn new(node: Address) -> Windows {
+        Windows {
+            node,
+            state: Mutex::default(),
+        }
+    }
+
+    /// The open window; one opens if none is.
+    pub(crate) fn open(&self) -> Window {
+        let mut st = lock(&self.state);
+        if let Some(w) = &st.open {
+            return w.clone();
+        }
+        st.made += 1;
+        let n = st.made;
+        let client = self
+            .node
+            .child("client", &format!("window-{n}"))
+            .unwrap_or_else(|_| self.node.clone());
+        let w = Window {
+            client,
+            token: format!("spec-token-{n}"),
+        };
+        st.open = Some(w.clone());
+        w
+    }
+
+    /// The open window, if any.
+    pub(crate) fn current(&self) -> Option<Window> {
+        lock(&self.state).open.clone()
+    }
+
+    /// Closes the open window; None when none was open.
+    pub(crate) fn end(&self) -> Option<Window> {
+        lock(&self.state).open.take()
+    }
+
+    /// Keeps intents a reply carried: they go to the calling window.
+    pub(crate) fn record(&self, intents: Vec<i::Intent>) {
+        let mut st = lock(&self.state);
+        for intent in intents {
+            st.sent.push(Sent {
+                intent,
+                to: To::Window,
+            });
+        }
+    }
+
+    /// Every intent the plugin sent, oldest first.
+    pub(crate) fn sent(&self) -> Vec<Sent> {
+        lock(&self.state).sent.clone()
+    }
+}
+
+impl IntentSink for Windows {
+    fn deliver(&self, intent: i::Intent, target: i::Target) -> Result<(), ServiceError> {
+        let mut st = lock(&self.state);
+        let open = st.open.as_ref();
+        let to = match (&target.caller, target.all) {
+            (Some(token), _) if open.is_some_and(|w| w.token == *token) => To::Window,
+            (None, true) if open.is_some() => To::All,
+            (None, false) if open.is_some() => To::Default,
+            _ => {
+                return Err(ServiceError::new(
+                    CALLER_GONE,
+                    "the window that ran this has closed",
+                    "run it again from an open window",
+                ));
+            }
+        };
+        st.sent.push(Sent { intent, to });
+        Ok(())
     }
 }
 
@@ -515,6 +647,9 @@ pub(crate) struct Parts {
     pub node: Address,
     pub plugin: Address,
     pub driver: Address,
+    /// Where the spec answers asks from, as the prompt desk.
+    pub desk: Address,
+    pub windows: Arc<Windows>,
     grant: Grant,
     waiters: Waiters,
     log: Arc<MemLog>,
@@ -606,6 +741,8 @@ impl Node {
         let node = Address::new("you", &format!("test-{n}"))?;
         let plugin = node.child("plugin", name)?;
         let driver = node.child("client", "spec")?;
+        // The prompt desk lives under the node's gateway.
+        let desk = node.child("gateway", "desk")?;
         let key = Arc::new(Keypair::generate(KeyKind::Node)?);
         let mut issuers = TrustedIssuers::new();
         issuers.trust(key.public());
@@ -635,9 +772,10 @@ impl Node {
         let plugin_notices = PluginNotices::new(sink, books.clone());
         let activity = Arc::new(AtomicU64::new(0));
         let hook = {
-            let (activity, driver) = (Arc::clone(&activity), driver.clone());
+            let (activity, driver, desk) = (Arc::clone(&activity), driver.clone(), desk.clone());
             Arc::new(move |l: &Letter| {
-                if l.from != driver && l.to != driver {
+                let spec = |a: &Address| *a == driver || *a == desk;
+                if !spec(&l.from) && !spec(&l.to) {
                     activity.fetch_add(1, Ordering::SeqCst);
                 }
                 tracing::Span::none()
@@ -669,10 +807,12 @@ impl Node {
             );
         }
         let waiters: Waiters = Arc::default();
-        kernel.register(
-            AddrPattern::exact(&driver),
-            Arc::new(DriverFactory(Arc::clone(&waiters))),
-        );
+        for at in [&driver, &desk] {
+            kernel.register(
+                AddrPattern::exact(at),
+                Arc::new(DriverFactory(Arc::clone(&waiters))),
+            );
+        }
         let plugin_clock: Arc<dyn PluginClock> = clock.clone();
         let guard = h7_plugins_host::clock::install(&node, plugin_clock);
         let registry = home.path().join("registry");
@@ -714,6 +854,9 @@ impl Node {
             workspaces: Arc::new(h7_plugins_host::workspaces::NoWorkspaces),
         };
         let host = PluginHost::start(&kernel, cfg).await?;
+        let windows = Arc::new(Windows::new(node.clone()));
+        windows.open();
+        host.set_intent_sink(windows.clone());
         let grant = all_tools(&key, "you", GRANT_LIFETIME)?;
         Ok(Parts {
             kernel,
@@ -723,6 +866,8 @@ impl Node {
             node,
             plugin,
             driver,
+            desk,
+            windows,
             grant,
             waiters,
             log,
@@ -767,13 +912,24 @@ impl Parts {
         method: &str,
         args: Vec<u8>,
     ) -> Result<oneshot::Receiver<Bytes>, h7_kernel::error::SendError> {
+        self.send_plugin_from(&self.driver, method, args)
+    }
+
+    /// Sends `method` to the plugin from `from`: the spec's address or the
+    /// desk's.
+    pub(crate) fn send_plugin_from(
+        &self,
+        from: &Address,
+        method: &str,
+        args: Vec<u8>,
+    ) -> Result<oneshot::Receiver<Bytes>, h7_kernel::error::SendError> {
         let call = Call {
             target: Some(Target::Method(method.to_string())),
             args,
         };
         let letter = Envelope::new(
             Kind::Call,
-            self.driver.clone(),
+            from.clone(),
             self.plugin.clone(),
             Body::wire(call.encode_to_vec()),
         )

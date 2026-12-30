@@ -23,6 +23,7 @@ import {
   SummaryRequestSchema,
   TreeRequestSchema,
 } from "../gen/pb/h7/svc/gateway_pb.js"
+import type { Intent } from "../gen/pb/h7/svc/intents_pb.js"
 import { LogEntrySchema } from "../gen/pb/log_entry_pb.js"
 import { type Mark, markFromPb, markToPb, Replica } from "../replica/replica.js"
 import { generatedNodeTypes, type NodeTypes } from "../replica/types.js"
@@ -113,6 +114,8 @@ export class H7Client {
   readonly status: Signal<LinkStatus>
   readonly attached = new Signal<AttachInfo>()
   readonly failures = new Signal<Failure>()
+  /** Intents for this window from the attach stream, in order (spec contract 5.5). An IntentHandler acts on them. */
+  readonly intents = new Signal<Intent>()
   /** The client gave up (the dialer did, or the gateway refused the attach for good); it is closed. */
   readonly gone = new Signal<H7Error>()
   readonly transport: Rpc
@@ -364,6 +367,8 @@ export class H7Client {
         for (const s of this.subs) this.openSub(s)
       } else if (ev?.failure) {
         this.failures.fire(ev.failure)
+      } else if (ev?.intent) {
+        this.intents.fire(ev.intent)
       }
     }
     const err = await attach.ended

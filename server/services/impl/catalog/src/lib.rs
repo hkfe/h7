@@ -6,21 +6,25 @@
 //!
 //! - inputs: `provider_set` / `provider_removed` (from the backends, through
 //!   [`Catalog::offer_provider`] and [`Catalog::remove_provider`]),
-//!   `plugin_commands_set` / `plugin_options_set` (the plugin calls, and
-//!   the plugin host's manifest offers through [`Catalog::offer_plugins`]),
+//!   `plugin_commands_set` / `plugin_options_set` / `plugin_actions_set`
+//!   (the plugin calls, and the plugin host's manifest offers through
+//!   [`Catalog::offer_plugins`]),
 //!   `setting_changed` (`set` on a builtin setting) and `selected`
 //!   (`select`);
-//! - outputs: `commands_set` and `settings_set`, the whole merged lists,
-//!   written only when they change.
+//! - outputs: `commands_set`, `settings_set` and `actions_set`, the whole
+//!   merged lists, written only when they change.
 //!
-//! [`CatalogDeriver`] turns that log into the tree: the `commands` and
-//! `settings` lists of `catalog/main`, `catalog/main/provider/<id>` and its
-//! `model/<m>` nodes, and `thread/<id>/selection/current`. Every write is a
+//! [`CatalogDeriver`] turns that log into the tree: the `commands`,
+//! `settings` and `actions` lists of `catalog/main`,
+//! `catalog/main/provider/<id>` and its `model/<m>` nodes, and
+//! `thread/<id>/selection/current`. Every write is a
 //! whole list or a whole node, never a partial merge.
 //!
 //! Merge order: builtin commands beat plugin commands, which beat provider
 //! commands (`skill:<provider>`); between plugins the first by name keeps
-//! the command. Settings merge the same way (builtin, then plugins by name).
+//! the command. Settings merge the same way (builtin, then plugins by name),
+//! and so do actions: the schema's client actions, then each plugin's
+//! `<plugin>.<name>` actions by plugin name.
 
 mod book;
 mod derive;
@@ -28,5 +32,5 @@ mod service;
 mod settings;
 
 pub use derive::{CatalogDeriver, KINDS, RULES};
-pub use service::{AppendHook, Builtins, Catalog, LOG_ID, PluginOffer};
+pub use service::{AppendHook, Builtins, Catalog, LOG_ID, PluginOffer, builtin_actions};
 pub use settings::{PluginSettings, TomlSettings, valid_plugin};

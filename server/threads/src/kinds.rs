@@ -22,6 +22,10 @@ pub mod thread {
     pub const EFFORT_CHANGED: &str = "thread.effort_changed";
     /// The thread moved to another backend (`swap_backend`).
     pub const BACKEND_SWAPPED: &str = "thread.backend_swapped";
+    /// What the next message brings to the backend the thread moved to, or
+    /// that the last one was refused.
+    /// Not in [`ALL`]: no deriver reads it.
+    pub const HANDOFF: &str = "thread.handoff";
     /// A context chip was added (`attach_context`).
     pub const CONTEXT_ATTACHED: &str = "thread.context_attached";
     /// A context chip was removed or sent.

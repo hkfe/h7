@@ -13,7 +13,7 @@ import { App } from "../src/state/app"
 import { DraftsOnDisk, nameOf } from "../src/state/drafts"
 import { targetOf } from "../src/state/session"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { decoders, fakeClient, fakePorts, noNative, sdkGateway } from "./sdk_fakes"
 
 const links: ServerLink[] = []
@@ -70,7 +70,7 @@ async function gateway(...titles: string[]) {
   return { gw, ids: Object.fromEntries(titles.map((title, i) => [title, threads[i]!])) }
 }
 
-/** A window on H7 0.6. The FakeGateway takes one connection at a time: close the one before first. */
+/** A window. The FakeGateway takes one connection at a time: close the one before first. */
 async function sdkWindow(gw: FakeGateway, disk: Disk) {
   const link = new SdkServer(await fakeClient(gw), fakePorts([]), decoders)
   links.push(link)

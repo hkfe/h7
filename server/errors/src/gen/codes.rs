@@ -88,6 +88,9 @@ pub const BACKEND_REFUSED: Code = Code::new("h7/backend_refused");
 /// `h7/backend_rpc_error`
 pub const BACKEND_RPC_ERROR: Code = Code::new("h7/backend_rpc_error");
 
+/// `h7/backend_session_not_found`
+pub const BACKEND_SESSION_NOT_FOUND: Code = Code::new("h7/backend_session_not_found");
+
 /// `h7/backend_spawn_failed`
 pub const BACKEND_SPAWN_FAILED: Code = Code::new("h7/backend_spawn_failed");
 

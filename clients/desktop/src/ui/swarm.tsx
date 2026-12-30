@@ -5,7 +5,7 @@
 
 import { createEffect, createMemo, createSignal, For, type JSX, Match, on, onMount, Show, Switch } from "solid-js"
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { App } from "../state/app"
 import { activeOf, type AgentRow, MANY, type Place, swarmOf, type SwarmRow, type Totals, type Under } from "../state/swarm"
 import { wasStopped } from "../state/tasks"

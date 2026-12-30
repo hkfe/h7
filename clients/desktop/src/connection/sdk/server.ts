@@ -1,7 +1,6 @@
-// The page's link over H7 0.6.0 (spec 9.4): the gateway's replica and logs
-// through @h7/client, other requests through the service ports. It serves
-// the app the same requests and messages as the 0.5 link (src/protocol.ts),
-// as the TUI's SdkServer does (clients/tui/src/connection/sdk/server.ts,
+// The page's link to h7-server (spec 9.4): the gateway's replica and logs
+// through @h7/client, other requests through the service ports, as the
+// page's requests and messages (../messages.ts), as the TUI's SdkServer does (clients/tui/src/connection/sdk/server.ts,
 // whose rules these are).
 
 import {
@@ -15,9 +14,9 @@ import {
   type TreeSub,
 } from "@h7/client"
 
-import type { Event, SessionInfo, SessionResult } from "../../protocol"
-import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../client"
-import { ServerError } from "../client"
+import type { Event, SessionInfo, SessionResult } from "../../model"
+import type { Attached, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../messages"
+import { ServerError } from "../errors"
 import type { ServerLink } from "../link"
 import { Agents } from "./agents"
 import { PageCatalog } from "./catalog"
@@ -59,20 +58,6 @@ const TYPING_MS = 2_000
  */
 export const ANSWER_AFTER_BACK_MS = 15_000
 
-/**
- * Requests that only inform the server: nothing in 0.6.0 needs them yet.
- * 0.6.0 has no plugin views (the parity design draws the catalog
- * instead), so `view.size` and `view.resync` have nothing to change.
- */
-const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
-
-/**
- * What the App may use: presence reports (`window.state`, `view`), tool
- * output as appended text (`output.delta`, what ports.onDelta gives) and
- * `session.seen` (`approvals.seen`).
- */
-const CAPS = ["window.state", "view", "output.delta", "approvals.seen"]
-
 /** A thread's log this window follows. */
 interface Open {
   log: LogSub
@@ -93,13 +78,6 @@ export interface SdkServerOptions {
 }
 
 export class SdkServer implements ServerLink {
-  readonly caps: string[] = [...CAPS]
-  /** The core asks in a system dialog before what lasts (src-tauri/src/wire/lasting.rs), as on 0.5. */
-  readonly dialogs = true
-  /** The server's prompts that are not a thread's ask are drawn as they are. */
-  readonly serverPrompts = true
-  /** This window's id: views mount in window 0. */
-  readonly conn = 0
   /** ProtoWire's version: the app shows it with the server's. */
   readonly protocol = PROTOWIRE_VERSION
   /** Counts the connections: each one back is a new one. */
@@ -269,12 +247,6 @@ export class SdkServer implements ServerLink {
     this.sessionsFns.add(handler)
   }
 
-  /** 0.6.0 keeps no chats apart from threads: nothing is said of them. */
-  onChats(_handler: (message: ChatsChangedMessage) => void): void {}
-
-  /** A plugin does not describe UI in 0.6.0 (spec 9.3): no views come. */
-  onView(_handler: (message: ViewMessage) => void): void {}
-
   /** Stops the server, and resolves once it says so or the link ends: one that stops may not get to answer. */
   async stopServer(ifIdle: boolean): Promise<void> {
     this.stopping = true
@@ -373,8 +345,6 @@ export class SdkServer implements ServerLink {
         const open = this.open.get(r.session_id)
         return this.sends.send(r, open?.answered ? open.seq : undefined)
       }
-      case "session.chip_remove":
-        return p.chipRemove(r.session_id, r.chip).then(() => ({}))
       case "session.approve":
         return p
           .approve({
@@ -407,11 +377,6 @@ export class SdkServer implements ServerLink {
         if (r.value === null) return {}
         return this.prompts.reply(r.ui_id, r.value)
       }
-      case "server.stop":
-        await this.stopServer(false)
-        return {}
-      case "view.event":
-        return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
       case "window.state": {
         this.focused = r.focused ?? this.focused
         const focus = this.focused ? this.focus() : undefined
@@ -419,19 +384,17 @@ export class SdkServer implements ServerLink {
         this.client.presence({ typing, name: this.client.address.id ?? "", ...(focus ? { focus } : {}) })
         return {}
       }
-      default:
-        if (INFORMS.has(r.type)) return {}
-        throw new ServerError("unavailable", `${r.type} is not in H7 0.6.0`)
     }
   }
 
-  /** What a thread's node does not say: its folder (asked for once when not known) and its mode. */
+  /** What a thread's node does not say: its folder (asked for once when not known), its mode and its effort. */
   private known(thread: string): Known {
     const cwd = this.folders.get(thread)
     if (cwd === undefined) this.learnFolder(thread)
-    const mode = this.modeOf(thread)
+    const mode = this.optionOf(thread, "mode")
     const agent = this.agentOf(thread)
-    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(agent === undefined ? {} : { agent }) }
+    const effort = this.optionOf(thread, "effort")
+    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(effort === undefined ? {} : { effort }), ...(agent === undefined ? {} : { agent }) }
   }
 
   /** The name of the thread's coding agent; none for Claude Code. */
@@ -441,9 +404,9 @@ export class SdkServer implements ServerLink {
     return this.catalog.providers().find((one) => one.id === id)?.label || id
   }
 
-  /** The thread's mode, as its catalog selection has it (else the mode Option's default). */
-  private modeOf(thread: string): string | undefined {
-    const option = this.catalog.effortOptions(thread).find((o) => o.id === "mode")
+  /** The thread's mode or effort, as its catalog selection has it (else the Option's default). */
+  private optionOf(thread: string, id: "mode" | "effort"): string | undefined {
+    const option = this.catalog.effortOptions(thread).find((o) => o.id === id)
     const value = option?.value ?? option?.default
     return typeof value === "string" && value !== "" ? value : undefined
   }
@@ -501,25 +464,26 @@ export class SdkServer implements ServerLink {
 
   /** A chat made outside H7, to be read: no log is followed, and the window is on no thread. */
   private async openStored(id: string, stored: NonNullable<Ports["stored"]>, attached?: Attached): Promise<SessionResult> {
-    const res: SessionResult = { ...(await stored.open(id)), more: false, seq: 0 }
+    const res: SessionResult = await stored.open(id)
     for (const thread of [...this.open.keys()]) if (this.open.get(thread)?.answered) this.drop(thread, `the open of ${thread} was replaced`)
     attached?.(res)
     return res
   }
 
   /**
-   * `full` is not needed: every answer carries the whole transcript, as
-   * the log comes again from #1 on each open.
+   * Every answer carries the whole transcript, as the log comes again from
+   * #1 on each open.
    */
   private async openSession(r: Extract<Request, { type: "session.open" }>, attached?: Attached): Promise<SessionResult> {
     const { stored } = this.ports
     if (r.chat_id && !r.session_id && stored?.has(r.chat_id)) return this.openStored(r.chat_id, stored, attached)
     const start = this.closes
+    const known = r.session_id ?? r.chat_id
     const { thread } = await this.ports.open({
       cwd: r.cwd,
+      ...(known ? { listed: () => this.node(known) !== undefined } : {}),
       ...(r.session_id ? { thread: r.session_id } : {}),
       ...(r.chat_id ? { chatId: r.chat_id } : {}),
-      ...(r.env ? { env: r.env } : {}),
     })
     // A thread made just now is in the folder it was made in.
     if (!r.session_id && !r.chat_id && r.cwd) this.folders.set(thread, r.cwd)
@@ -581,8 +545,7 @@ export class SdkServer implements ServerLink {
       settled = true
       entry.answered = true
       clearTimeout(timer)
-      // One log per window, as a 0.5 connection was on one thread: the
-      // one whose open answered last. Opens still waiting go on; the
+      // One log per window: that of the thread whose open answered last. Opens still waiting go on; the
       // last to answer wins, as the App expects.
       for (const [t, o] of this.open) {
         if (t !== thread && o.answered) {
@@ -594,7 +557,7 @@ export class SdkServer implements ServerLink {
       const session = this.session(thread)
       const all = this.live.show(thread, transcript, users)
       for (const w of waiters.splice(0)) {
-        const res: SessionResult = { session, transcript: [...before, ...all], more: false, seq: entry.seq }
+        const res: SessionResult = { session, transcript: [...before, ...all] }
         w.attached?.(res)
         w.resolve(res)
       }
@@ -616,7 +579,7 @@ export class SdkServer implements ServerLink {
       },
     )
     const stop = log.batches.connect((b) => {
-      // A reset after the answer is not handled: the 0.6.0 gateway sends
+      // A reset after the answer is not handled: the gateway sends
       // none (its log subscriptions only resume). Before it, the transcript starts again.
       if (b.reset && !entry.answered) transcript.length = users.length = 0
       for (const e of b.entries) {

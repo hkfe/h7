@@ -1,14 +1,17 @@
 //! What a plugin's manifest offers the catalog (spec 9.5): its
-//! `[commands.<name>]` as catalog Commands and its `[settings.<key>]` as
-//! catalog Options. The host lists every plugin it can start (eager, lazy
-//! and stopped ones), so a lazy plugin's command is listed before it ever
-//! ran: running that command is what wakes it.
+//! `[commands.<name>]` as catalog Commands, its `[settings.<key>]` as
+//! catalog Options and its `[keys.<name>]` as catalog Actions (contract
+//! spec 5.7). The host lists every plugin it can start (eager, lazy and
+//! stopped ones), so a lazy plugin's command or key is listed before it
+//! ever ran: running it is what wakes the plugin.
 //!
 //! Sources are left empty: the catalog sets `plugin:<name>` itself.
 
-use h7_services_api::pb::catalog::{Choice, Command, Option as CatOption, OptionKind};
+use h7_services_api::pb::catalog::{
+    Action, ActionMode, Choice, Command, Option as CatOption, OptionKind,
+};
 
-use crate::manifest::{Kind, Manifest, Setting};
+use crate::manifest::{KeyDecl, Kind, Manifest, Setting};
 
 /// One plugin's offer to the catalog.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,6 +20,8 @@ pub struct Listing {
     pub commands: Vec<Command>,
     /// `[settings]`, in file order (the order of the settings form).
     pub options: Vec<CatOption>,
+    /// `[keys]`, by name, each as the action `<plugin>.<name>`.
+    pub actions: Vec<Action>,
     /// The setting keys no Option kind can hold: a list of lists.
     pub left_out: Vec<String>,
 }
@@ -41,10 +46,44 @@ pub fn listing(m: &Manifest) -> Listing {
             None => left_out.push(s.key.clone()),
         }
     }
+    let actions = m
+        .keys
+        .iter()
+        .map(|(name, decl)| action(&m.name, name, decl))
+        .collect();
     Listing {
         commands,
         options,
+        actions,
         left_out,
+    }
+}
+
+/// `[keys.<name>]` of plugin `plugin` as the catalog action
+/// `<plugin>.<name>`. A schema 3 key names an action with its default keys
+/// and mode; a schema 2 key is itself the key (`[keys."ctrl+b"]`), global.
+fn action(plugin: &str, name: &str, decl: &KeyDecl) -> Action {
+    let (keys, mode) = match decl.mode.as_deref() {
+        None => (vec![name.to_owned()], ActionMode::Global),
+        Some(mode) => (decl.keys.clone(), mode_of(mode)),
+    };
+    Action {
+        id: format!("{plugin}.{name}"),
+        label: decl.description.clone(),
+        doc: String::new(),
+        keys,
+        mode: mode as i32,
+        source: String::new(),
+    }
+}
+
+/// A manifest key mode as the catalog's. Composer and transcript keys
+/// resolve as global in plugin API 2.0, as the manifest check warns, so
+/// they are listed as global until those modes come.
+fn mode_of(mode: &str) -> ActionMode {
+    match mode {
+        "surface" => ActionMode::Surface,
+        _ => ActionMode::Global,
     }
 }
 
