@@ -48,10 +48,9 @@ scenario("a swarm in a swarm and the agents of a workflow show at the right whil
       says("The review is over."),
     ),
   )
-  world.chat(folder, "Move the shop")
+  await world.thread(folder, "Move the shop")
   const app = await world.open({ width: 1300, height: 800 })
-  await app.click("Move the shop")
-  await app.sees("Hello.")
+  await app.opens("Move the shop")
   await app.sends("go")
   await app.sees("The review runs.")
   // By itself, with what is over closed.
