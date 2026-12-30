@@ -51,9 +51,21 @@ pub const BUILTIN_ERRORS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The holes a code in an area file may use: the raise site fills them
-/// (error codes spec 6.7, rule 6). A service's codes use their typed fields.
-pub const RAISE_SITE_FIELDS: &[&str] = &["plugin", "tool", "name"];
+/// The holes a code in an area file may use, by area: the raise site fills
+/// them (error codes spec 6.7, rule 6). A service's codes use their typed
+/// fields. An area not listed here gets `DEFAULT_RAISE_SITE_FIELDS`.
+pub const RAISE_SITE_FIELDS: &[(&str, &[&str])] = &[];
+
+/// The holes of an area that `RAISE_SITE_FIELDS` does not list.
+pub const DEFAULT_RAISE_SITE_FIELDS: &[&str] = &["plugin", "tool", "name"];
+
+/// The holes the raise site fills for a code of `area`.
+pub fn raise_site_fields(area: &str) -> &'static [&'static str] {
+    RAISE_SITE_FIELDS
+        .iter()
+        .find(|(a, _)| *a == area)
+        .map_or(DEFAULT_RAISE_SITE_FIELDS, |(_, holes)| *holes)
+}
 
 /// The only tools that are not `<key>:<scope>` (spec 7.1). Paired clients
 /// store these names, so they keep them. Neither is grantable to a plugin.

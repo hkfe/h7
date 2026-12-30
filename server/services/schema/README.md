@@ -205,7 +205,7 @@ The generator refuses a classified code that breaks a rule of error codes spec 6
 
 Every code belongs to an area (error codes spec 5.2), with a name, a prefix, a doc and the folder that owns it. A service is an area of its own: its key, with the prefix `<key>_`. A service file's codes are in its area unless an entry sets `area`.
 
-Codes that belong to no service are declared in `errors/<area>.toml`. Such a file holds only `[area]` and `[errors]`, and its codes have no typed `fields`: their holes are the ones the raise site fills (`{plugin}`, `{tool}`, `{name}`), and an empty `message` means the raise site's text. Every one of them sets the class keys. The service emitters never see them.
+Codes that belong to no service are declared in `errors/<area>.toml`. Such a file holds only `[area]` and `[errors]`, and its codes have no typed `fields`: their holes are the ones the raise site fills, listed per area in the generator (`{plugin}`, `{tool}` and `{name}` for an area that lists none yet), and an empty `message` means the raise site's text. Every one of them sets the class keys. The service emitters never see them.
 
 ```toml
 #:schema ../schema.json
@@ -249,7 +249,7 @@ A file under `errors/` without `[area]` is named after a service key and adds co
 - A code that goes without a `replaces` is marked `retired` by hand, with `replaced_by` when there is one and an optional one-line `doc`.
 - A renamed or retired name is never declared again.
 
-`--write-lock` writes it with `fields.lock` and adds new codes; a build fails when it is out of date. A schema without an `errors.lock` is not checked against one.
+`--write-lock` writes it with `fields.lock` and adds new codes; a build fails when it is out of date. A schema without an `errors.lock` is not checked against one, and its first `--write-lock` grandfathers every code it declares: the prefix rule applies only against a lock on disk.
 
 ## `[remotes.<name>]`
 

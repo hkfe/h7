@@ -9,7 +9,7 @@ use heck::ToUpperCamelCase;
 use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
 use crate::error::Diag;
 use crate::ir::{
-    BUILTIN_ERRORS, ErrorInfo, Ir, LEGACY_TOOLS, Message, Node, Origin, RAISE_SITE_FIELDS, Service,
+    BUILTIN_ERRORS, ErrorInfo, Ir, LEGACY_TOOLS, Message, Node, Origin, Service, raise_site_fields,
 };
 use crate::model::{Consent, Isolation, ParamKind, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{Scalar, TypeRef};
@@ -395,7 +395,9 @@ fn classified(ir: &Ir, e: &ErrorInfo, d: &mut Vec<Diag>) {
             .map(|m| m.fields.iter().map(|fl| fl.name.as_str()).collect())
             .unwrap_or_default(),
         (Some(_), None) => Vec::new(),
-        (None, _) if e.in_area_file() => RAISE_SITE_FIELDS.to_vec(),
+        (None, _) if e.in_area_file() => {
+            raise_site_fields(e.area.as_deref().unwrap_or_default()).to_vec()
+        }
         (None, _) => Vec::new(),
     };
     let once: Vec<&str> = e.once.iter().map(String::as_str).collect();

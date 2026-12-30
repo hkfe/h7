@@ -20,7 +20,8 @@
 //! its `derive` feature, and `mlua` when `luau` is on. A build never writes
 //! `fields.lock` or `errors.lock`: it fails when either is out of date, and
 //! the CLI's `--write-lock` updates them. A schema without an `errors.lock`
-//! is not checked against one.
+//! is not checked against one; its first `--write-lock` grandfathers every
+//! code.
 
 use std::path::Path;
 
@@ -76,10 +77,12 @@ pub fn rust(
 ) -> Result<(), GenError> {
     println!("cargo:rerun-if-changed={}", schema_dir.display());
     println!("cargo:rerun-if-changed={}", lock_path.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        errlock::beside(lock_path).display()
-    );
+    // A path that does not exist would rerun every build. The real lock
+    // sits in `schema_dir`, which the first line already watches.
+    let errors_path = errlock::beside(lock_path);
+    if errors_path.exists() {
+        println!("cargo:rerun-if-changed={}", errors_path.display());
+    }
     let ir = load_checked(schema_dir, lock_path)?;
     let src = rust::emit(&ir, opts)?;
     crate::generate::write(&out_dir.join("services.rs"), &src)

@@ -638,6 +638,52 @@ fn write_lock_writes_the_errors_lock_and_a_stale_one_fails_the_build() {
     );
 }
 
+/// The real schema has service codes without their service's prefix and no
+/// errors.lock yet. Its first `--write-lock` grandfathers them, and still
+/// writes fields.lock.
+#[test]
+fn the_first_write_lock_grandfathers_every_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = dir.path().to_path_buf();
+    std::fs::write(
+        schema.join("t.toml"),
+        service("[errors.odd_name]\nmessage = \"m\"\nnext = \"n\"\n"),
+    )
+    .unwrap();
+    let o = Options {
+        schema: schema.clone(),
+        lock: schema.join("fields.lock"),
+        out: schema.join("out"),
+        write_lock: true,
+        check: false,
+        rust: RustOptions { luau: false },
+    };
+    generate::run(&o).unwrap();
+    assert!(schema.join("fields.lock").exists());
+    let written = errlock::read(&schema.join("errors.lock")).unwrap().unwrap();
+    assert_eq!(written["h7/odd_name"], live(&errlock::release()));
+    build::load_checked(&schema, &o.lock).unwrap();
+    // Against the lock on disk, a new code follows the prefix rule again.
+    std::fs::write(
+        schema.join("t.toml"),
+        service("[errors.odd_name]\nmessage = \"m\"\nnext = \"n\"\n[errors.odder]\nmessage = \"m\"\nnext = \"n\"\n"),
+    )
+    .unwrap();
+    let err = generate::run(&o).unwrap_err();
+    assert!(err.to_string().contains("starts with `t_`"), "{err}");
+}
+
+#[test]
+fn raise_site_holes_are_listed_per_area() {
+    // An area the table does not list gets the default holes.
+    assert_eq!(ir::raise_site_fields("demo"), ir::DEFAULT_RAISE_SITE_FIELDS);
+    let mut areas: Vec<&str> = ir::RAISE_SITE_FIELDS.iter().map(|(a, _)| *a).collect();
+    let n = areas.len();
+    areas.sort_unstable();
+    areas.dedup();
+    assert_eq!(areas.len(), n, "an area is listed twice");
+}
+
 /// The generator writes `h7-errors`' generated files, so it depends only on
 /// the model crate and builds while those files are stale or missing.
 #[test]

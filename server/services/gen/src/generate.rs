@@ -55,11 +55,12 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
         // Both locks are checked before either is written.
         let errors_path = errlock::beside(&opts.lock);
         let errors_old = errlock::read(&errors_path)?;
-        let errors_new = errlock::check(
-            &ir,
-            &errors_old.clone().unwrap_or_default(),
-            &errlock::release(),
-        )
+        // Only a lock on disk applies the prefix rule: the first one
+        // grandfathers every code the schema declares today.
+        let errors_new = match &errors_old {
+            Some(old) => errlock::check(&ir, old, &errlock::release()),
+            None => errlock::first(&ir, &errlock::release()),
+        }
         .map_err(GenError::Schema)?;
         if new != old {
             write(&opts.lock, &lock::render(&new)?)?;

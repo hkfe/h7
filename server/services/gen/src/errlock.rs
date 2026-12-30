@@ -58,7 +58,7 @@ pub fn parse(file: &str, text: &str) -> Result<ErrorsLock, GenError> {
 }
 
 /// Reads an errors lock; None when there is no file. A schema without one
-/// is not checked against it, and `--write-lock` writes one.
+/// is not checked against it, and `--write-lock` writes its first one.
 pub fn read(path: &Path) -> Result<Option<ErrorsLock>, GenError> {
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&path.display().to_string(), &text).map(Some),
@@ -145,6 +145,22 @@ pub fn next_minor(release: &str) -> String {
 ///   a second code;
 /// - a code new to the lock starts with its area's prefix.
 pub fn check(ir: &Ir, lock: &ErrorsLock, release: &str) -> Result<ErrorsLock, Vec<Diag>> {
+    check_with(ir, lock, release, true)
+}
+
+/// The first lock of a schema that has none: every code it declares today
+/// is grandfathered, so the prefix rule is not applied (spec 5.3). The other
+/// rules still hold.
+pub fn first(ir: &Ir, release: &str) -> Result<ErrorsLock, Vec<Diag>> {
+    check_with(ir, &ErrorsLock::new(), release, false)
+}
+
+fn check_with(
+    ir: &Ir,
+    lock: &ErrorsLock,
+    release: &str,
+    prefix_rule: bool,
+) -> Result<ErrorsLock, Vec<Diag>> {
     let mut diags = Vec::new();
     let mut next = lock.clone();
     for (code, e) in lock {
@@ -197,7 +213,7 @@ pub fn check(ir: &Ir, lock: &ErrorsLock, release: &str) -> Result<ErrorsLock, Ve
                     .map(|a| a.prefix.as_str())
                     .unwrap_or_default();
                 let name = e.code.split_once('/').map_or("", |(_, n)| n);
-                if !name.starts_with(prefix) {
+                if prefix_rule && !name.starts_with(prefix) {
                     diags.push(Diag::new(
                         &e.file,
                         at.clone(),
