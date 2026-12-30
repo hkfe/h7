@@ -47,13 +47,23 @@ requires = { tool = "workspace:open", isolation = "I0" }
 errors = ["h7/workspace_not_a_folder", "h7/workspace_name_taken"]
 
 [errors.workspace_not_a_folder]
+title = "Not a folder"
 doc = "The path is not an existing folder."
 message = "{path} is not a folder"
 next = "pick an existing folder"
 fields = { path = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.workspace_name_taken]
+title = "The workspace name is taken"
 doc = "Another folder already has this workspace name."
 message = "the workspace name {name} is taken"
 next = "pick another name"
 fields = { name = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"

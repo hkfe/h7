@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
+use h7_errors::codes;
 use ractor::{ActorCell, ActorId, ActorRuntime, ActorStatus, MessagingErr};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -23,7 +24,7 @@ use crate::error::{KernelError, SendError};
 use crate::gate::Gate;
 use crate::letter::{Body, Letter};
 use crate::mailbox::{Admission, Incarnation, MAX_RETRY, MIN_RETRY};
-use crate::notice::{Notice, NoticeSink, codes};
+use crate::notice::{Notice, NoticeSink};
 use crate::remote::{LinkError, Remote};
 use crate::runtime::{KernelConfig, SpanHook};
 use crate::store::ActorStore;
@@ -444,7 +445,7 @@ impl Router {
             .undelivered
             .fetch_add(1, Ordering::Relaxed);
         SendError::Refused {
-            code: codes::ACTOR_COLD,
+            code: codes::ACTOR_COLD.as_str(),
             message: format!(
                 "{} went on hold while this letter was being delivered",
                 letter.to

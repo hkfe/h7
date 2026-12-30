@@ -25,22 +25,9 @@ local MAX_THREADS = 200
 
 local modelSetting = Settings:String("model")
 
-local notes = 0
-
--- A short note; the client hides it after a few seconds.
+-- A short note that goes away by itself, in the window that ran /wt.
 local function say(text: string, tone: string?)
-	notes += 1
-	local id = "note-" .. notes
-	UI:Mount({
-		Id = id,
-		Slot = "toast",
-		Render = function()
-			return UI.Text({ Text = text, Tone = tone or "normal" })
-		end,
-	})
-	Tasks:Delay(10000, function()
-		UI:Unmount(id)
-	end)
+	UI:Notify(text, { Tone = (tone or "normal") :: any, TtlMs = 10000, Group = "worktrees" })
 end
 
 local function why(err: any): string

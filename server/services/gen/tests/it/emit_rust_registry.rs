@@ -25,7 +25,7 @@ fn the_registry_lists_permissions_secrets_and_errors() {
     assert!(src.contains("pub static SAMPLE_NODE_BOARD: NodeInfo = NodeInfo { service: \"sample\", node: \"Board\", path: \"sample/{id}\", visibility: Visibility::Replicated, children: &[\"Card\"], message: \"h7.svc.sample.BoardNode\", view: Some(\"h7.svc.sample.BoardView\") };"));
     assert!(src.contains("        (\"h7.svc.sample.SetKeyRequest\", \"key\"),\n"));
     assert!(!src.contains("(\"h7.svc.sample.VaultNode\""));
-    assert!(src.contains("        ErrorInfo { code: \"h7/bad_argument\", message: \"a Luau argument has the wrong type\", next: \"check the argument against the service's .d.luau types\", service: None },\n"));
+    assert!(src.contains("        ErrorInfo { code: \"h7/bad_argument\", message: \"a Luau argument has the wrong type\", next: \"update the client or plugin that sent it, or tell its author\", service: None },\n"));
     assert!(src.contains("        ErrorInfo { code: \"h7/busy\", message: \"the actor is busy\", next: \"it retries by itself after the wait it was given\", service: None },\n"));
     assert!(src.contains("        ErrorInfo { code: \"h7/sample_missing\", message: \"no item {id}\", next: \"list items with Sample:Watch\", service: Some(\"sample\") },\n"));
 }
@@ -45,18 +45,6 @@ fn errors_are_typed() {
         !src.contains("OtherError"),
         "a service without calls has no error enum"
     );
-}
-
-#[test]
-fn error_specs_list_declared_errors_for_h7_errors() {
-    let src = rust_registry::error_specs(&common::sample_ir());
-    assert!(src.contains("    h7_errors::ErrorSpec { code: h7_errors::Code::new(\"h7/sample_missing\"), title: \"no item {id}\", next: \"list items with Sample:Watch\", doc: \"The item does not exist.\" },\n"));
-    assert!(src.contains("h7_errors::Code::new(\"h7/conflict\")"));
-    assert!(
-        !src.contains("h7/busy"),
-        "built-in codes live in h7_errors::BUILTIN"
-    );
-    format_rust(&src).unwrap();
 }
 
 #[test]
@@ -86,13 +74,8 @@ fn a_service_error_is_a_diagnostic_and_keeps_it_through_with_cause() {
 
 #[test]
 fn dynamic_built_in_messages_start_with_the_registry_text() {
-    let text = |code: &str| {
-        h7_services_gen::ir::BUILTIN_ERRORS
-            .iter()
-            .find(|(c, _, _)| *c == code)
-            .map(|(_, m, _)| *m)
-            .unwrap()
-    };
+    let ir = common::sample_ir();
+    let text = |code: &str| ir.code(code).unwrap().title.clone();
     let bad = text("h7/bad_request");
     let unknown = text("h7/unknown_method");
     assert!(rust_registry::RT.contains(&format!("format!(\"{bad}: {{why}}\")")));
@@ -102,6 +85,14 @@ fn dynamic_built_in_messages_start_with_the_registry_text() {
     assert!(rust_registry::RT.contains(&format!(
         "format!(\"{unknown}: {{service}} has no remote {{remote}}\")"
     )));
+    // And their next steps are the registry's.
+    for code in ["h7/bad_request", "h7/unknown_method"] {
+        let next = &ir.code(code).unwrap().next;
+        assert!(
+            rust_registry::RT.contains(&format!("\"{next}\")")),
+            "{code}"
+        );
+    }
 }
 
 #[test]

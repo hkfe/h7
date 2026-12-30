@@ -175,7 +175,8 @@ local function read()
 	end)
 end
 
--- /usage [days]: the days to show, 30 by default.
+-- /usage [days]: the days to show, 30 by default, in the panel it opens
+-- in the window that ran it.
 Input:Command("usage", function(inv)
 	local args = string.match(inv.Args or "", "^%s*(.-)%s*$") or ""
 	view.note = nil
@@ -190,6 +191,7 @@ Input:Command("usage", function(inv)
 		end
 	end
 	read()
+	inv:Open("panel." .. PANEL)
 end)
 
 draw()

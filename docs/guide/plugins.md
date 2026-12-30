@@ -15,7 +15,7 @@ H7's own look and its everyday tools are fifteen plugins. They ship inside `h7-s
 | `approvals` | deny and ask lists for tool approvals, on top of H7's own rules |
 | `autotitle` | names each chat from what it is about, and renames it as the topic moves |
 | `chats` | the chat commands: `/rename`, `/pin`, `/unpin` |
-| `dispatch` | `/dispatch <what went wrong>`: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done |
+| `dispatch` | `/dispatch <what went wrong>`: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a note when done |
 | `fork` | `/fork [name]`: branch this thread into a new chat |
 | `git` | the thread's git branch in the status line, with a dirty marker and ahead/behind counts |
 | `manager` | the Plugins panel: every plugin, its state, its problems and its log |

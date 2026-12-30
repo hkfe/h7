@@ -33,7 +33,12 @@ returns = { status = { n = 1, type = "string" }, describe = { n = 2, type = "str
 requires = { tool = "activity:read" }
 
 [errors.activity_bad_app_id]
+title = "Not a Discord application id"
 doc = "A Discord application id is 1 to 20 digits."
 message = "{app_id} is not a Discord application id"
 next = "copy the id from the Discord developer portal"
 fields = { app_id = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"

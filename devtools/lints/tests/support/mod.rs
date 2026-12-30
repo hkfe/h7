@@ -30,11 +30,10 @@ pub const CORE_DIRS: &[&str] = &[
 /// as (line, name)).
 pub type Case = (&'static str, &'static str, &'static [(usize, &'static str)]);
 
-/// The error registry as the server installs it: `h7_errors::BUILTIN`
-/// plus the schema's generated parts.
+/// The error registry as the server installs it: `h7_errors::BUILTIN`,
+/// generated from the schema.
 pub fn installed_registry() -> h7_errors::Registry {
-    h7_errors::Registry::from_parts(&[h7_errors::BUILTIN, h7_services_api::error_specs::SPECS])
-        .unwrap()
+    h7_errors::Registry::from_parts(&[h7_errors::BUILTIN]).unwrap()
 }
 
 pub fn repo_root() -> PathBuf {
@@ -51,6 +50,9 @@ pub fn server_dir() -> PathBuf {
 pub fn core_files() -> Vec<PathBuf> {
     let server = server_dir();
     let mut out = Vec::new();
+    // `h7-errors`' generated files hold every code, written from the
+    // schema the generator checks.
+    let generated = server.join("errors").join("src").join("gen");
     for dir in CORE_DIRS {
         let root = server.join(dir);
         if !root.is_dir() {
@@ -60,7 +62,7 @@ pub fn core_files() -> Vec<PathBuf> {
             !matches!(
                 e.file_name().to_str(),
                 Some("tests" | "benches" | "examples" | "fixtures" | "target")
-            )
+            ) && e.path() != generated
         });
         for entry in walk {
             let path = entry.unwrap().into_path();

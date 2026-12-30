@@ -1,5 +1,10 @@
 # dispatch
 
+## 0.7.0
+
+- `/dispatch status` opens its table in the window that ran it, again each time, also after you closed it.
+- Its notes are H7 notes (`UI:Notify`) instead of toast mounts: they show in the window that ran the command, and a newer note replaces an older one of the same dispatch.
+
 ## 0.6.1
 
 - Specs only: a run H7 will not make is no longer expected to show as a Warden refusal; with first-use consent (#1749) it can fail before the Warden sees it. No change in behaviour.

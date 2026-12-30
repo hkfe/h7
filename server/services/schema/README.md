@@ -2,7 +2,8 @@
 
 Every service H7 offers is declared once here, in TOML (spec 9.1). The
 generator `h7-services-gen` (`server/services/gen`) reads every `*.toml`
-in this folder and in `local/` (see Local services) and emits:
+in this folder, in `local/` (see Local services) and in `errors/` (see
+Error codes and areas) and emits:
 
 | Output | Where | Who uses it |
 |---|---|---|
@@ -10,7 +11,8 @@ in this folder and in `local/` (see Local services) and emits:
 | Rust: prost types, one trait per service, `dispatch`, remote traits and senders, the registry, typed errors, Luau bindings, `DESCRIPTORS` | `h7-services-api` (`server/services/api`), the one crate that runs `h7_services_gen::build::rust`; everything else depends on it | services (Plan 7), Warden (Plan 4), gateway (Plan 8), plugins (Plan 10, with the `luau` feature) |
 | `.d.luau` per service and a bundle | `luau/` | plugin authors, luau-lsp |
 | TS clients over protobuf-es types, the `ACTIONS` and `CAPABILITIES` tables | `ts/` | `sdk/ts` (Plan 12) |
-| Markdown: one page per service, errors, permissions | `docs/` | people |
+| Markdown: one page per service, permissions | `docs/` | people |
+| The reference page of every error code | `docs/errors.md` in the repo, with `--errors-page docs/errors.md` (error codes spec 13) | people |
 
 Add an editor hint as the first line of each file: `#:schema ./schema.json`.
 
@@ -59,10 +61,15 @@ log = true
 fields = { note = { n = 1, type = "Note" } }
 
 [errors.note_too_long]
+title = "The note is too long"
 doc = "Notes are short."
 message = "a note holds at most {max} characters"
 next = "shorten it, or split it into two notes"
 fields = { max = { n = 1, type = "u32" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [remotes.drafting]
 doc = "A client is writing a note."
@@ -106,6 +113,11 @@ A file without `[service]` holds only `[errors]`, which any call may name:
 doc = "Someone else changed it first."
 message = "it changed while you edited it"
 next = "reload it and try again"
+title = "It changed while you edited it"
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 ```
 
 ## `[service]`
@@ -159,7 +171,91 @@ Types are messages: `doc` and `fields`. Enums are `values = { name = number }`, 
 
 ## `[errors.<name>]`
 
-`code` (default `h7/<name>`), `message` (`{field}` fills in a details field: required, not bytes), `next` (the next step for the person), `doc`, and in service files `fields` (scalars only; not `source`, `backtrace` or a Rust keyword). The generator turns them into a `thiserror` + `miette` enum per service, the `ERRORS` registry, the TS `ERRORS` table and `docs/errors.md`.
+`code` (default `h7/<name>`), `message` (`{field}` fills in a details field: required, not bytes), `next` (the next step for the person), `doc`, and in service files `fields` (scalars only; not `source`, `backtrace` or a Rust keyword). The generator turns them into a `thiserror` + `miette` enum per service, the `ERRORS` registry, the TS `ERRORS` table and the reference page of every code, `docs/errors.md` (written by `--errors-page <file>`, which writes nothing else; with `--check` it fails when the page is stale). Every code, service codes included, is also written into `h7-errors` (`server/errors/src/gen/`): `specs.rs` holds `BUILTIN` with each code's keys, and `RENAMED` and `RETIRED` from `errors.lock`; `codes.rs` holds one constant per code. The `regen` label rewrites them.
+
+Every code is also classified (error codes spec 6), with these keys:
+
+| Key | Meaning |
+|---|---|
+| `title` | A short, fixed line, always safe to show. Required with the class keys. |
+| `class` | What kind of failure: `input`, `grant`, `config`, `setup`, `network`, `backend`, `plugin`, `state`, `limit`, `transient`, `h7` or `info`. |
+| `severity` | `info`, `warn`, `error` or `fatal` (the process or session cannot go on). |
+| `fixer` | Who can fix it: `person`, `author` (the plugin's author), `h7` (H7's maintainers) or `none` (it heals itself). |
+| `retry` | `no`, `yes` (the same request may succeed later) or `auto` (H7 already retries). |
+| `show` | What may reach a window: `message` (the default), `title` or `log`. |
+| `fix` | What the fixer must change. Required when `fixer = "author"`. |
+| `once` | The fields that make two occurrences the same problem. |
+| `caller_fault` | `true` when the request itself was wrong, so whoever sent it fixes it. Only for `input` and `grant`. |
+| `link` | `fatal`, `unpaired` or `attach`: how the SDK's link loops treat it. Only for the `wire`, `sdk` and `core` areas. |
+| `since` | The version it first appeared in. Default: when it entered `errors.lock`. |
+| `deprecated` | The release that removes it. |
+| `replaces` | Old codes it takes over, `h7/<name>` or a name of the old `h7::<area>::<name>` namespace; `errors.lock` keeps each as renamed. |
+| `area` | Its area when not its service's own (service files only). |
+
+Every entry sets `class`, `severity`, `fixer` and `retry`, and a `title` and a `doc`. `next` is required unless `fixer` is `none` or `author`. Every `{hole}` in `message`, `next` and `fix`, and every name in `once`, is a field of the code.
+
+The generator refuses a classified code that breaks a rule of error codes spec 6.7, shared with the plugin host through `h7-errors-model` (`server/errors/model`):
+
+1. `class = "h7"` needs `fixer = "h7"`.
+2. `class = "transient"` needs `fixer = "none"` and `retry` `yes` or `auto`.
+3. `class = "info"` needs `severity` `info` or `warn` and `retry = "no"`.
+4. `severity = "fatal"` needs `retry = "no"`.
+5. `fixer = "author"` needs a `fix`, and a class other than `h7`, `network` or `backend`.
+6. Every `{hole}` names a field, and so does every name in `once`.
+7. `show = "log"` is never `severity = "fatal"`.
+8. A plugin code never uses `fixer = "h7"`, `severity = "fatal"`, `caller_fault` or `link`.
+9. `link` is only for the `wire`, `sdk` and `core` areas, and needs `retry = "no"`.
+10. `caller_fault = true` needs class `input` or `grant`.
+
+## Error codes and areas
+
+Every code belongs to an area (error codes spec 5.2), with a name, a prefix, a doc and the folder that owns it. A service is an area of its own: its key, with the prefix `<key>_`. A service file's codes are in its area unless an entry sets `area`.
+
+Codes that belong to no service are declared in `errors/<area>.toml`. Such a file holds only `[area]` and `[errors]`, and its codes have no typed `fields`: their holes are the ones the raise site fills, listed per area in the generator (`{hint}` for `backend`; `{plugin}`, `{tool}` and `{name}` for an area that lists none), and an empty `message` means the raise site's text. Every one of them sets the class keys. Of these, only the `core` area's codes reach the service emitters: they go into the services registry `ERRORS`, the TypeScript `ERRORS` table and the docs table.
+
+```toml
+#:schema ../schema.json
+[area]
+name = "wire"
+prefix = "wire_"
+doc = "ProtoWire links between nodes and to clients."
+owner = "server/wire"
+
+[errors.wire_busy]
+title = "The link is busy"
+next = "nothing to do: it retries by itself after the wait it was given"
+doc = "The peer's credit is used up. The sender waits for the time in the reply before it sends again."
+class = "transient"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+```
+
+| `[area]` key | Meaning |
+|---|---|
+| `name` | snake_case, and the file's name: `errors/wire.toml` declares `wire`. Not a service key. |
+| `prefix` | Every new code's name starts with it. Empty only for a closed list (`core`, the codes any call can end in: a call names them without its service declaring them). |
+| `doc` | What its codes are about. |
+| `owner` | The folder that owns its codes. |
+
+A file under `errors/` without `[area]` is named after a service key and adds codes to that service's area.
+
+## `errors.lock`
+
+`errors.lock`, beside `fields.lock`, lists every code the schema has ever declared (error codes spec 7.4), one line each:
+
+```text
+"h7/busy" = { since = "0.6.0" }
+"h7/limited" = { since = "0.6.0", renamed = "h7/backend_limited", alias_until = "0.7.0" }
+"h7/git_denied" = { since = "0.5.0", retired = "0.6.0", replaced_by = "h7/tool_not_granted", doc = "0.5 Git API: the plugin lacked the git permission." }
+```
+
+- A code in the lock is grandfathered; a code new to it must start with its area's prefix.
+- A code named in another's `replaces` is kept as `renamed`, with `alias_until` set to the next minor release.
+- A code that goes without a `replaces` is marked `retired` by hand, with `replaced_by` when there is one and an optional one-line `doc`.
+- A renamed or retired name is never declared again.
+
+`--write-lock` writes it with `fields.lock` and adds new codes; a build fails when it is out of date. A schema without an `errors.lock` is not checked against one, and its first `--write-lock` grandfathers every code it declares: the prefix rule applies only against a lock on disk.
 
 ## `[remotes.<name>]`
 
@@ -269,7 +365,7 @@ A crate's `build.rs` only checks the lock. To update it after a schema change:
 cargo run -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out <dir> --write-lock
 ```
 
-and commit the schema and the lock together. `--check` compares `<dir>` with fresh output and fails when anything is stale.
+and commit the schema and the lock together. `--check` compares `<dir>` with fresh output and fails when anything is stale. `--errors-page docs/errors.md` takes the place of `--out <dir>`: it writes only the errors page, and with `--check` fails when the committed page is stale.
 
 ## Generated names
 

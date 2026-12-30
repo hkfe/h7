@@ -4,9 +4,11 @@
 
 use std::collections::BTreeSet;
 
+use h7_errors_model::{Class, Fixer, Link, Retry, Severity, Show, Word};
 use heck::ToUpperCamelCase;
 
 use crate::error::Diag;
+use crate::load::ERRORS_DIR;
 use crate::model::{
     CallStatus, Coalesce, Consent, Direction, ErrorDef, Fields, Isolation, ParamKind, Props,
     RemoteKind, Requires as RawRequires, SchemaFile, ServiceHeader, Visibility, WorkspaceAccess,
@@ -15,39 +17,26 @@ use crate::types::{FieldType, Per, Rate, TypeRef, parse_rate, parse_type};
 
 pub const COMMON_PACKAGE: &str = "h7.svc.common";
 
-/// Codes the generated runtime owns: (code, message, next). A schema may not declare them.
-pub const BUILTIN_ERRORS: &[(&str, &str, &str)] = &[
-    (
-        "h7/bad_argument",
-        "a Luau argument has the wrong type",
-        "check the argument against the service's .d.luau types",
-    ),
-    (
-        "h7/bad_request",
-        "the call's arguments do not decode",
-        "check the call's arguments against the service docs",
-    ),
-    (
-        "h7/busy",
-        "the actor is busy",
-        "it retries by itself after the wait it was given",
-    ),
-    (
-        "h7/denied",
-        "the grant does not allow this call",
-        "ask for a grant with the facts the docs list for it",
-    ),
-    (
-        "h7/internal",
-        "the server failed",
-        "see /log; the failure also shows as a coded notice",
-    ),
-    (
-        "h7/unknown_method",
-        "the service has no such method",
-        "update the client, or check the method name",
-    ),
-];
+/// The area of the codes any call can end in (error codes spec 5.2). The
+/// generated runtime raises them itself; they are declared in
+/// `errors/core.toml`.
+pub const CORE_AREA: &str = "core";
+
+/// The holes a code in an area file may use, by area: the raise site fills
+/// them (error codes spec 6.7, rule 6). A service's codes use their typed
+/// fields. An area not listed here gets `DEFAULT_RAISE_SITE_FIELDS`.
+pub const RAISE_SITE_FIELDS: &[(&str, &[&str])] = &[("backend", &["hint"])];
+
+/// The holes of an area that `RAISE_SITE_FIELDS` does not list.
+pub const DEFAULT_RAISE_SITE_FIELDS: &[&str] = &["plugin", "tool", "name"];
+
+/// The holes the raise site fills for a code of `area`.
+pub fn raise_site_fields(area: &str) -> &'static [&'static str] {
+    RAISE_SITE_FIELDS
+        .iter()
+        .find(|(a, _)| *a == area)
+        .map_or(DEFAULT_RAISE_SITE_FIELDS, |(_, holes)| *holes)
+}
 
 /// The only tools that are not `<key>:<scope>` (spec 7.1). Paired clients
 /// store these names, so they keep them. Neither is grantable to a plugin.
@@ -62,6 +51,36 @@ pub struct Ir {
     pub services: Vec<Service>,
     /// Every declared error, shared and per service, sorted by code.
     pub errors: Vec<ErrorInfo>,
+    /// Every area of codes, sorted by name: one per service and one per
+    /// `[area]` file (error codes spec 5.2).
+    pub areas: Vec<Area>,
+    /// The codes of the files under `errors/`, sorted by code. They belong
+    /// to no service, so the service emitters never see them.
+    pub area_errors: Vec<ErrorInfo>,
+}
+
+/// An area of error codes (error codes spec 5.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Area {
+    /// The file that declares it: its `errors/<name>.toml` or its service's file.
+    pub file: String,
+    pub name: String,
+    /// Every new code's name starts with it; empty for a closed list.
+    pub prefix: String,
+    pub doc: String,
+    /// The folder that owns its codes.
+    pub owner: String,
+    /// A service's own area, with the prefix `<key>_`.
+    pub service: bool,
+}
+
+/// The class keys of a classified code (error codes spec 6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Classification {
+    pub class: Class,
+    pub severity: Severity,
+    pub fixer: Fixer,
+    pub retry: Retry,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -257,13 +276,45 @@ pub struct ErrorInfo {
     pub file: String,
     pub name: String,
     pub code: String,
+    pub title: String,
     pub message: String,
     pub next: String,
+    pub fix: String,
     pub doc: String,
-    /// The declaring service's key; None for shared errors.
+    /// The declaring service's key; None for shared errors and area files.
     pub service: Option<String>,
     /// The details message's name in that service.
     pub details: Option<String>,
+    /// Its area: the entry's `area`, its file's `[area]` or its service's
+    /// key. None for a shared error that names none.
+    pub area: Option<String>,
+    /// Its class keys; None while it has none.
+    pub class: Option<Classification>,
+    pub show: Show,
+    pub caller_fault: bool,
+    pub link: Option<Link>,
+    pub once: Vec<String>,
+    /// As declared, or (once a lock is applied) when it entered errors.lock.
+    pub since: Option<String>,
+    pub deprecated: Option<String>,
+    pub replaces: Vec<String>,
+}
+
+impl ErrorInfo {
+    /// Declared in a file under `errors/`.
+    pub fn in_area_file(&self) -> bool {
+        area_file(&self.file).is_some()
+    }
+
+    /// Its text for a table of messages: the message, or the title when
+    /// the raise site writes the message.
+    pub fn shown(&self) -> &str {
+        if self.message.trim().is_empty() {
+            &self.title
+        } else {
+            &self.message
+        }
+    }
 }
 
 impl Ir {
@@ -273,6 +324,39 @@ impl Ir {
 
     pub fn error(&self, code: &str) -> Option<&ErrorInfo> {
         self.errors.iter().find(|e| e.code == code)
+    }
+
+    /// Every declared code: the service and shared errors, then the codes
+    /// of the area files.
+    pub fn codes(&self) -> impl Iterator<Item = &ErrorInfo> {
+        self.errors.iter().chain(&self.area_errors)
+    }
+
+    /// A declared code, wherever it is declared.
+    pub fn code(&self, code: &str) -> Option<&ErrorInfo> {
+        self.codes().find(|e| e.code == code)
+    }
+
+    pub fn area(&self, name: &str) -> Option<&Area> {
+        self.areas.iter().find(|a| a.name == name)
+    }
+
+    /// The codes of the `core` area, sorted by code: what any call can
+    /// end in, so every call may name them.
+    pub fn core_errors(&self) -> impl Iterator<Item = &ErrorInfo> {
+        self.area_errors
+            .iter()
+            .filter(|e| e.area.as_deref() == Some(CORE_AREA))
+    }
+
+    /// Whether `code` is a code of the `core` area.
+    pub fn is_core(&self, code: &str) -> bool {
+        self.core_errors().any(|e| e.code == code)
+    }
+
+    /// How many codes have no class keys. Validation refuses each.
+    pub fn unclassified(&self) -> usize {
+        self.codes().filter(|e| e.class.is_none()).count()
     }
 
     pub fn message(&self, key: &str, name: &str) -> Option<&Message> {
@@ -312,6 +396,8 @@ impl Ir {
         Ir {
             services: self.services.iter().filter(|s| !s.local).cloned().collect(),
             errors: self.errors.clone(),
+            areas: self.areas.clone(),
+            area_errors: self.area_errors.clone(),
         }
     }
 
@@ -412,10 +498,24 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
     let mut diags = Vec::new();
     let mut services: Vec<Service> = Vec::new();
     let mut errors = Vec::new();
+    // Area files come after every service: one without `[area]` adds to
+    // the service it is named after.
+    let mut area_files = Vec::new();
     // Services sort by file name, whatever order the caller passes.
     let mut sorted: Vec<&(String, SchemaFile)> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (file, f) in sorted {
+        if let Some(stem) = area_file(file) {
+            area_files.push((file, stem, f));
+            continue;
+        }
+        if f.area.is_some() {
+            diags.push(Diag::new(
+                file,
+                "area",
+                format!("only a file under {ERRORS_DIR}/ has [area]"),
+            ));
+        }
         match &f.service {
             None => {
                 let tables = [
@@ -446,16 +546,8 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                             "a shared error has no fields; declare it in a service file to give it details",
                         ));
                     }
-                    errors.push(ErrorInfo {
-                        file: file.clone(),
-                        name: name.clone(),
-                        code: code_of(name, e),
-                        message: prose(&e.message),
-                        next: prose(&e.next),
-                        doc: prose(&e.doc),
-                        service: None,
-                        details: None,
-                    });
+                    let area = e.area.clone();
+                    errors.push(error_info(file, name, e, None, None, area, &mut diags));
                 }
             }
             Some(h) => {
@@ -471,12 +563,221 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
             }
         }
     }
+    let mut areas: Vec<Area> = services.iter().map(service_area).collect();
+    let mut area_errors = Vec::new();
+    for (file, stem, f) in area_files {
+        lower_area_file(file, stem, f, &mut areas, &mut area_errors, &mut diags);
+    }
+    areas.sort_by(|a, b| a.name.cmp(&b.name));
     errors.sort_by(|a, b| a.code.cmp(&b.code));
+    area_errors.sort_by(|a, b| a.code.cmp(&b.code));
     if diags.is_empty() {
-        Ok(Ir { services, errors })
+        Ok(Ir {
+            services,
+            errors,
+            areas,
+            area_errors,
+        })
     } else {
         Err(diags)
     }
+}
+
+/// The area a file under `errors/` declares or adds to: its name without
+/// the folder and `.toml`. None for any other file.
+pub fn area_file(file: &str) -> Option<&str> {
+    file.strip_prefix(ERRORS_DIR)?
+        .strip_prefix('/')?
+        .strip_suffix(".toml")
+}
+
+/// A service's own area: its key, with the prefix `<key>_`.
+fn service_area(s: &Service) -> Area {
+    Area {
+        file: s.file.clone(),
+        name: s.key.clone(),
+        prefix: format!("{}_", s.key),
+        doc: s.doc.clone(),
+        owner: format!("server/services/schema/{}", s.file),
+        service: true,
+    }
+}
+
+/// A file under `errors/` (error codes spec 7.1): an `[area]` table and its
+/// codes, or, without `[area]`, codes for the service it is named after.
+fn lower_area_file(
+    file: &str,
+    stem: &str,
+    f: &SchemaFile,
+    areas: &mut Vec<Area>,
+    errors: &mut Vec<ErrorInfo>,
+    diags: &mut Vec<Diag>,
+) {
+    let tables = [
+        ("service", f.service.is_none()),
+        ("types", f.types.is_empty()),
+        ("enums", f.enums.is_empty()),
+        ("calls", f.calls.is_empty()),
+        ("events", f.events.is_empty()),
+        ("remotes", f.remotes.is_empty()),
+        ("nodes", f.nodes.is_empty()),
+        ("actions", f.actions.is_empty()),
+        ("scopes", f.scopes.is_empty()),
+        ("params", f.params.is_empty()),
+    ];
+    for (table, empty) in tables {
+        if !empty {
+            diags.push(Diag::new(
+                file,
+                table,
+                format!("a file under {ERRORS_DIR}/ holds only [area] and [errors]"),
+            ));
+        }
+    }
+    let area = match &f.area {
+        Some(h) => {
+            if h.name != stem {
+                diags.push(Diag::new(
+                    file,
+                    "area.name",
+                    format!(
+                        "`{}` must match the file's name, {ERRORS_DIR}/{stem}.toml",
+                        h.name
+                    ),
+                ));
+            }
+            if areas.iter().any(|a| a.name == h.name) {
+                diags.push(Diag::new(
+                    file,
+                    "area.name",
+                    format!(
+                        "`{}` is a service's area: drop [area], and the file adds to it",
+                        h.name
+                    ),
+                ));
+            }
+            areas.push(Area {
+                file: file.to_string(),
+                name: h.name.clone(),
+                prefix: h.prefix.clone(),
+                doc: prose(&h.doc),
+                owner: h.owner.clone(),
+                service: false,
+            });
+            h.name.clone()
+        }
+        None => {
+            if !areas.iter().any(|a| a.service && a.name == stem) {
+                diags.push(Diag::new(
+                    file,
+                    "area",
+                    format!(
+                        "`{stem}` is no service key: add an [area] table, or name the file after a service"
+                    ),
+                ));
+            }
+            stem.to_string()
+        }
+    };
+    for (name, e) in &f.errors {
+        if !e.fields.is_empty() {
+            diags.push(Diag::new(
+                file,
+                format!("errors.{name}.fields"),
+                "a code in an area file has no typed fields: its holes are the ones the raise site fills",
+            ));
+        }
+        if e.area.is_some() {
+            diags.push(Diag::new(
+                file,
+                format!("errors.{name}.area"),
+                "the file sets the area: its [area], or the service it is named after",
+            ));
+        }
+        errors.push(error_info(
+            file,
+            name,
+            e,
+            None,
+            None,
+            Some(area.clone()),
+            diags,
+        ));
+    }
+}
+
+/// One error as the emitters and checks read it. A class key with a word
+/// it does not know, or only some of the four class keys, is a problem.
+fn error_info(
+    file: &str,
+    name: &str,
+    e: &ErrorDef,
+    service: Option<&str>,
+    details: Option<String>,
+    area: Option<String>,
+    diags: &mut Vec<Diag>,
+) -> ErrorInfo {
+    let at = |key: &str| format!("errors.{name}.{key}");
+    let class = word(file, at("class"), e.class.as_deref(), diags);
+    let severity = word(file, at("severity"), e.severity.as_deref(), diags);
+    let fixer = word(file, at("fixer"), e.fixer.as_deref(), diags);
+    let retry = word(file, at("retry"), e.retry.as_deref(), diags);
+    let show = word::<Show>(file, at("show"), e.show.as_deref(), diags);
+    let link = word(file, at("link"), e.link.as_deref(), diags);
+    let set = [&e.class, &e.severity, &e.fixer, &e.retry].map(Option::is_some);
+    if set.contains(&true) && set.contains(&false) {
+        diags.push(Diag::new(
+            file,
+            format!("errors.{name}"),
+            "the class keys go together: set `class`, `severity`, `fixer` and `retry`, or none of them",
+        ));
+    }
+    let class = match (class, severity, fixer, retry) {
+        (Some(class), Some(severity), Some(fixer), Some(retry)) => Some(Classification {
+            class,
+            severity,
+            fixer,
+            retry,
+        }),
+        _ => None,
+    };
+    ErrorInfo {
+        file: file.to_string(),
+        name: name.to_string(),
+        code: code_of(name, e),
+        title: prose(&e.title),
+        message: prose(&e.message),
+        next: prose(&e.next),
+        fix: prose(&e.fix),
+        doc: prose(&e.doc),
+        service: service.map(str::to_string),
+        details,
+        area,
+        class,
+        show: show.unwrap_or_default(),
+        caller_fault: e.caller_fault,
+        link,
+        once: e.once.clone(),
+        since: e.since.clone(),
+        deprecated: e.deprecated.clone(),
+        replaces: e.replaces.clone(),
+    }
+}
+
+/// A class key's value read as its word; a word it does not know is a
+/// problem that lists the ones it does.
+fn word<T: Word>(file: &str, at: String, value: Option<&str>, diags: &mut Vec<Diag>) -> Option<T> {
+    let value = value?;
+    let parsed = T::from_word(value);
+    if parsed.is_none() {
+        let known: Vec<&str> = T::all().iter().map(|v| v.word()).collect();
+        diags.push(Diag::new(
+            file,
+            at,
+            format!("`{value}` is not one of: {}", known.join(", ")),
+        ));
+    }
+    parsed
 }
 
 /// Schema prose (docs, error messages and next steps) with every line break
@@ -818,16 +1119,8 @@ fn lower_service(
                 fields,
             );
         }
-        errors.push(ErrorInfo {
-            file: file.to_string(),
-            name: name.clone(),
-            code,
-            message: prose(&e.message),
-            next: prose(&e.next),
-            doc: prose(&e.doc),
-            service: Some(key.to_string()),
-            details,
-        });
+        let area = Some(e.area.clone().unwrap_or_else(|| key.to_string()));
+        errors.push(error_info(file, name, e, Some(key), details, area, diags));
     }
     s
 }

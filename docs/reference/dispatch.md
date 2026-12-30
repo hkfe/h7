@@ -12,11 +12,11 @@ public repo:
 File "[Dispatch] <title>" on hkfe/h7?  Enter file · Esc cancel
 ```
 
-Enter files the issue, starts the agent, shows one toast ("Dispatched
-#123") and gets out of the way. Esc files nothing: one toast ("Dispatch
+Enter files the issue, starts the agent, shows one note ("Dispatched
+#123") and gets out of the way. Esc files nothing: one note ("Dispatch
 cancelled") and the command goes back in the input, to edit or send
 again. There is nothing to watch:
-no box, panel or sidebar. When the agent is done, one more toast gives
+no box, panel or sidebar. When the agent is done, one more note gives
 the pull request's link ("Dispatch #123 done: https://...") or what went
 wrong. `/dispatch status` shows the recent dispatches in a table when you
 ask (Enter on a running one opens its thread), and `/dispatch clean`
@@ -27,7 +27,7 @@ a restart. When H7 restarts while an agent runs, the pull request's Debug
 section counts only the tools and commands run after the restart. A
 dispatch whose agent ended while H7 was off (its thread is gone, ended or
 dormant) is finished when the plugin loads or on `/dispatch status`: the
-done or failed toast comes then. If its pull request cannot be looked up,
+done or failed note comes then. If its pull request cannot be looked up,
 it stays running until the next try.
 
 1. Picks the branch to fix (see "The base branch" below) and gathers
@@ -81,7 +81,7 @@ it stays running until the next try.
 
 Each chat files one dispatch at a time ("A dispatch from this chat is
 still being filed"), from the command until the ask is answered and the
-issue filed. The toasts go to the chat that sent it; a chat that
+issue filed. The notes go to the window that ran the command; a chat that
 went dormant keeps its dispatch, and closing the chat lets it go.
 
 The agent runs in `bypassPermissions` mode: it edits files and runs
@@ -131,7 +131,7 @@ order:
 ## Cleanup
 
 Nothing piles up: `/dispatch status` first cleans up finished
-dispatches, and `/dispatch clean` does it on demand and says in one toast
+dispatches, and `/dispatch clean` does it on demand and says in one note
 what it removed and what it kept, and why ("Dispatch cleanup: removed
 #21; kept #22 (pull request open), #23 (uncommitted changes)"). It also
 runs once when the plugin loads, in the background and without a word.

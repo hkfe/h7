@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0
+
+- `/manager` opens the Plugins panel in the window that ran it, also after you closed it.
+
 ## 0.7.0
 
 - Runs on H7 0.6, as the Plugins panel: every plugin and its state, problems first with what to do, and a plugin's last log lines.

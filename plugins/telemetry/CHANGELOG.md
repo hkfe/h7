@@ -1,5 +1,9 @@
 # telemetry
 
+## 0.2.0
+
+- `/telemetry` says where sharing stands with an H7 note (`UI:Notify`) in the window that ran it, instead of a toast mount; a newer note replaces the older one.
+
 ## 0.1.1
 
 - The README names the advanced `endpoint` setting.

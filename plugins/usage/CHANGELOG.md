@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0
+
+- `/usage` opens the Usage panel in the window that ran it.
+
 ## 0.7.1
 
 - A spec on the 0.6 test harness checks that H7 grants both reads `/usage` makes. No change in behaviour.

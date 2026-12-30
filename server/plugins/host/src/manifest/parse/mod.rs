@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use h7_errors::codes;
 use toml::Value;
 
 use crate::manifest::doc::Doc;
@@ -44,7 +45,7 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
     if text.len() > MAX_MANIFEST {
         return Err(vec![Problem::core(
             "",
-            "manifest_invalid",
+            codes::MANIFEST_INVALID,
             format!(
                 "{file} is {} bytes; a manifest is at most {} KiB",
                 text.len(),
@@ -57,7 +58,7 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
         Err(e) => {
             let mut p = Problem::core(
                 "",
-                "manifest_invalid",
+                codes::MANIFEST_INVALID,
                 format!("{file} is not valid TOML: {}", e.message),
             );
             p.at = Some(e.at);
@@ -123,7 +124,7 @@ fn finish(manifest: Option<Manifest>, problems: Vec<Problem>) -> Result<Manifest
             if problems.is_empty() {
                 problems.push(Problem::core(
                     "",
-                    "manifest_invalid",
+                    codes::MANIFEST_INVALID,
                     "the manifest is not valid",
                 ));
             }
@@ -210,7 +211,7 @@ fn check_name(ck: &mut Ck<'_>, legacy: bool) -> Option<String> {
         return Some(name);
     }
     if legacy && legacy_name(&name) {
-        ck.warn("name_legacy", path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
+        ck.warn(codes::legacy::NAME_LEGACY, path!["name"], format!("the name {name:?} is allowed only in schema 1; schema 2 names are lowercase letters, digits and dashes"));
         return Some(name);
     }
     ck.lenient = false;

@@ -51,31 +51,56 @@ requires = { tool = "server:stop" }
 errors = ["h7/command_usage", "h7/command_failed"]
 
 [errors.command_unknown]
+title = "No such command"
 doc = "The line names no built-in command and no plugin command."
 message = "/{name} is not a built-in command"
 next = "type /help to see the commands"
 fields = { name = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.command_usage]
+title = "The command was given the wrong words"
 doc = "A built-in command was given the wrong words."
 message = "usage: {usage}"
 next = "fix the command and run it again; /help shows every command"
 fields = { usage = { n = 1, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.command_log_unreadable]
+title = "/log cannot read server.log"
 doc = "/log cannot read server.log."
 message = "cannot read {path}"
 next = "check that H7 can read its home folder, then run /log again"
 fields = { path = { n = 1, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.command_failed]
+title = "A command got no answer"
 doc = "A command reached a service that did not answer."
 message = "{what} did not answer"
 next = "try again; /log shows what the server wrote"
 fields = { what = { n = 1, type = "string" } }
+class = "transient"
+severity = "error"
+fixer = "none"
+retry = "yes"
 
 [errors.command_threads_busy]
+title = "Threads still run, so the server keeps running"
 doc = "h7 stop --when-idle: a thread still runs a turn or waits for an answer, so the server keeps running."
 message = "the server keeps running: {threads}"
 next = "wait until those threads are done, or stop the server now with h7 stop"
 fields = { threads = { n = 1, type = "string", doc = "The busy threads, one per line: a title (or folder) and what it does." } }
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "yes"

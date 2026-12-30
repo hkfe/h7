@@ -1,6 +1,6 @@
 schema = 3
 name = "chats"
-version = "0.6.0"
+version = "0.7.0"
 description = "The chat commands: /rename, /pin, /unpin"
 authors = ["h7"]
 license = "MIT"

@@ -476,37 +476,67 @@ log = true
 fields = { hashes = { n = 1, type = "list<bytes>" }, media_types = { n = 2, type = "list<string>" } }
 
 [errors.thread_closed]
+title = "The thread is closed"
 doc = "The thread is closed."
 message = "{thread} is closed"
 next = "open a new thread, or fork this one"
 fields = { thread = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.thread_exists]
+title = "The thread already exists"
 doc = "init was called for a thread that already has entries."
 message = "{thread} already exists"
 next = "create the thread with a new address"
 fields = { thread = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.thread_cannot_fork]
+title = "The thread cannot be forked"
 doc = "fork was refused: the backend cannot fork, the thread has no session yet, or the entry is not the newest."
 message = "{thread} cannot be forked: {why}"
 next = "send a message first if the thread is new; otherwise start a new thread in the same folder"
 fields = { thread = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
 
 [errors.thread_queue_full]
+title = "The thread's queue is full"
 doc = "The thread's queue holds as many messages as it takes."
 message = "{thread} has {max} messages waiting already"
 next = "wait for the queue to send some, or withdraw one"
 fields = { thread = { n = 1, type = "string" }, max = { n = 2, type = "u32" } }
+class = "limit"
+severity = "warn"
+fixer = "person"
+retry = "yes"
 
 [errors.thread_queue_changed]
+title = "The queue changed since it was read"
 doc = "A queue call named a message that was sent or withdrawn since, or a rev that is not its rev (another window changed it)."
 message = "queued message {id} was sent, withdrawn or changed since"
 next = "read the queue again and retry on what it holds now"
 fields = { thread = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "yes"
 
 [errors.thread_no_request]
+title = "Nothing is waiting for that answer"
 doc = "No open approval or question has this id."
 message = "nothing is waiting for an answer with id {request_id}"
 next = "it was answered or withdrawn already; nothing to do"
 fields = { request_id = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"

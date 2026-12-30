@@ -128,7 +128,8 @@ local function readLog(name: string)
 	end)
 end
 
--- "manager": read again; "manager log <name>": also show its log.
+-- "manager": read again; "manager log <name>": also show its log. Either
+-- opens the panel in the window that ran it.
 Input:Command("manager", function(inv)
 	local name = string.match(inv.Args or "", "^%s*log%s+(%S+)%s*$")
 	if name then
@@ -137,6 +138,7 @@ Input:Command("manager", function(inv)
 		view.logOf = nil
 	end
 	read()
+	inv:Open("panel." .. PANEL)
 end)
 
 -- A plugin started or stopped: read again, once for a burst.

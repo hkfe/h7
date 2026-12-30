@@ -1,12 +1,18 @@
 //! Markdown docs: an index, one page per service (its calls, events,
-//! remotes, nodes, actions, types and errors), every error and every
-//! permission. Generated from the same IR as the code, so they cannot drift.
+//! remotes, nodes, actions, types and errors) and every permission, all
+//! under `--out`. The reference page of every error code is apart: it is
+//! committed at `docs/errors.md` (error codes spec 13), and
+//! `--errors-page` writes it. Generated from the same IR as the code, so
+//! they cannot drift.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use h7_errors_model::{Class, Fixer, Retry, Severity, Show, Word};
+
 use crate::emit::{HEADER_LINE, OutFile, first_line};
-use crate::ir::{BUILTIN_ERRORS, Ir, Message, Origin, Requires, Service};
+use crate::errlock::{ErrorsLock, release};
+use crate::ir::{Area, CORE_AREA, ErrorInfo, Ir, Message, Origin, Requires, Service};
 use crate::model::{Coalesce, Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
@@ -20,10 +26,6 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
             contents: service(ir, s),
         });
     }
-    out.push(OutFile {
-        path: "docs/errors.md".to_string(),
-        contents: errors(ir),
-    });
     out.push(OutFile {
         path: "docs/permissions.md".to_string(),
         contents: permissions(ir),
@@ -126,7 +128,9 @@ fn index(ir: &Ir) -> String {
             cell(first_line(&s.doc))
         );
     }
-    o.push_str("\nSee also [errors](errors.md) and [permissions](permissions.md).\n");
+    o.push_str(
+        "\nSee also the error codes page, `docs/errors.md` in the repo, and [permissions](permissions.md).\n",
+    );
     o
 }
 
@@ -318,7 +322,7 @@ fn service(ir: &Ir, s: &Service) -> String {
     }
     let errs = s.errors(ir);
     if !errs.is_empty() {
-        o.push_str("## Errors\n\nBesides the built-in ones in [errors](errors.md).\n\n| Code | Message | Cause | Next step | Details |\n|---|---|---|---|---|\n");
+        o.push_str("## Errors\n\nBesides the built-in ones on the error codes page, `docs/errors.md` in the repo.\n\n| Code | Message | Cause | Next step | Details |\n|---|---|---|---|---|\n");
         for e in errs {
             let details = e
                 .details
@@ -343,45 +347,347 @@ fn service(ir: &Ir, s: &Service) -> String {
     o
 }
 
-fn errors(ir: &Ir) -> String {
-    let mut o = head("Errors");
-    o.push_str("Every error has a code, a message, a cause and a next step (spec 10.2). The cause column is the schema's description of the error; built-in errors have none. At run time an error also carries the chain of causes that led to it.\n\n| Code | Message | Cause | Next step | Declared in |\n|---|---|---|---|---|\n");
-    let mut rows: Vec<(String, String, String, String, String)> = BUILTIN_ERRORS
+/// Where the errors page is committed, from the repository root.
+pub const ERRORS_PAGE: &str = "docs/errors.md";
+
+/// A code's anchor on the errors page: `h7/backend_limited` is
+/// `h7-backend_limited`.
+pub fn anchor(code: &str) -> String {
+    code.replace('/', "-")
+}
+
+/// What a class means and the exit status of a run that ends in it
+/// (error codes spec 6.2 and 16).
+fn class_row(c: Class) -> (&'static str, &'static str) {
+    match c {
+        Class::Input => (
+            "The request is wrong: a bad argument, an unknown name, the wrong words for a command.",
+            "2",
+        ),
+        Class::Grant => ("A grant, scope, consent, approval or pairing says no.", "4"),
+        Class::Config => (
+            "H7's own settings or files (`config.toml`, `backend.toml`, a setting value) are wrong.",
+            "3",
+        ),
+        Class::Setup => (
+            "The machine or the install lacks something: a program, a key file, a newer version, disk access.",
+            "5",
+        ),
+        Class::Network => ("A link, TLS, a remote host or the network failed.", "6"),
+        Class::Backend => (
+            "An agent CLI or model API failed, refused, or sent something H7 cannot read.",
+            "7",
+        ),
+        Class::Plugin => ("A plugin's code or manifest is wrong.", "8"),
+        Class::State => (
+            "The target is not in a state that allows this: missing, closed, taken, changed since read.",
+            "9",
+        ),
+        Class::Limit => (
+            "A cap was hit: a budget, quota, size, queue or plan limit.",
+            "10",
+        ),
+        Class::Transient => ("Busy, a timeout, a restart in progress.", "11"),
+        Class::H7 => (
+            "A bug in H7: a state H7 should never reach, data H7 wrote that is damaged, a broken internal contract.",
+            "1",
+        ),
+        Class::Info => (
+            "Not a failure: H7 tells you something happened.",
+            "0, or 130 for `h7/cancelled`",
+        ),
+    }
+}
+
+fn severity_meaning(s: Severity) -> &'static str {
+    match s {
+        Severity::Info => "A note, not a problem.",
+        Severity::Warn => "Something is off, and H7 goes on.",
+        Severity::Error => "What was asked failed.",
+        Severity::Fatal => "The process or session cannot go on.",
+    }
+}
+
+/// A fixer's badge and what it means.
+fn fixer_badge(f: Fixer) -> (&'static str, &'static str) {
+    match f {
+        Fixer::Person => (
+            "you",
+            "You, the person using H7. The next step says what to do.",
+        ),
+        Fixer::Author => (
+            "plugin author",
+            "The author of the plugin that sent the request or raised the error. The fix line says what they change.",
+        ),
+        Fixer::H7 => ("H7", "H7's maintainers: it is a bug. `h7 bug` reports it."),
+        Fixer::Nobody => ("nobody", "Nobody: it clears by itself."),
+    }
+}
+
+/// A retry's badge and what it means.
+fn retry_badge(r: Retry) -> (&'static str, &'static str) {
+    match r {
+        Retry::No => ("do not retry", "The same request fails again."),
+        Retry::Yes => (
+            "try again later",
+            "The same request may work later, unchanged.",
+        ),
+        Retry::Auto => (
+            "H7 retries",
+            "H7 already retries it; do not add a retry of your own.",
+        ),
+    }
+}
+
+fn show_meaning(s: Show) -> &'static str {
+    match s {
+        Show::Message => "The filled message.",
+        Show::Title => {
+            "Only the title. The full text stays in server.log, the plugin log and `h7 debug`."
+        }
+        Show::Log => {
+            "No notice. A call that fails with it answers with the title; the full text is kept in server.log only."
+        }
+    }
+}
+
+/// Text for a line of prose: on one line, with `<` escaped outside code
+/// spans so `<name>` is not read as HTML.
+fn prose(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_code = false;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for c in text.chars() {
+        match c {
+            '`' => {
+                in_code = !in_code;
+                out.push(c);
+            }
+            '<' if !in_code => out.push_str("&lt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A code span that holds `text` even when it has a backtick.
+fn code_span(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.contains('`') {
+        format!("`` {text} ``")
+    } else {
+        format!("`{text}`")
+    }
+}
+
+/// A code as a link to its anchor when this page has it, else as code.
+fn code_ref(ir: &Ir, code: &str) -> String {
+    if ir.code(code).is_some() {
+        format!("[`{code}`](#{})", anchor(code))
+    } else {
+        format!("`{code}`")
+    }
+}
+
+/// The reference page of every core code (error codes spec 13): how to
+/// read a code, one section per area (core first) with an anchor per code,
+/// the renamed and retired names from `lock`, and where plugin codes are.
+pub fn errors_page(ir: &Ir, lock: &ErrorsLock) -> String {
+    let release = release();
+    let mut o = head("Error codes");
+    o.push_str("Every problem H7 reports has a code, such as `h7/backend_limited`. This page lists every code H7 itself declares. It is generated from `server/services/schema` and its `errors.lock`, so it always matches the build. `h7 explain <code>` prints the same facts in a terminal: `h7 explain h7/busy`, or a bare name such as `h7 explain busy`.\n\n");
+
+    o.push_str("## How to read a code\n\n");
+    o.push_str("A code is `<owner>/<name>`. The owner is `h7` for H7's own codes, or a plugin's name for that plugin's codes (`git/no_repo`, `git-sync/no_remote`). Every H7 code belongs to an area: the part of H7 that raises it. The area is not part of the code; each area is a section below.\n\n");
+    o.push_str("Each code has a line of badges: its class, its severity, who can fix it and whether to try again. For example `limit · error · you · try again later`.\n\n");
+    o.push_str("### Classes\n\nThe class says what kind of failure it is. It decides how a window shows it, and the exit status of a command that ends in it.\n\n| Class | Meaning | Exit status |\n|---|---|---|\n");
+    for c in Class::all() {
+        let (meaning, exit) = class_row(*c);
+        let _ = writeln!(o, "| `{}` | {meaning} | {exit} |", c.word());
+    }
+    o.push_str("\nA run you stop with Ctrl+C exits 130.\n\n");
+    o.push_str("### Severity\n\n| Severity | Meaning |\n|---|---|\n");
+    for s in Severity::all() {
+        let _ = writeln!(o, "| `{}` | {} |", s.word(), severity_meaning(*s));
+    }
+    o.push_str("\n### Who fixes it\n\n| Badge | Meaning |\n|---|---|\n");
+    for f in Fixer::all() {
+        let (badge, meaning) = fixer_badge(*f);
+        let _ = writeln!(o, "| {badge} | {meaning} |");
+    }
+    o.push_str("\nA code marked \"caller's fault\" says the request itself was wrong, so whoever sent it fixes it: a plugin's author, H7 for its own windows, or you for a command you typed.\n");
+    o.push_str("\n### Retry\n\n| Badge | Meaning |\n|---|---|\n");
+    for r in Retry::all() {
+        let (badge, meaning) = retry_badge(*r);
+        let _ = writeln!(o, "| {badge} | {meaning} |");
+    }
+    o.push_str("\n### What a window shows\n\nMost codes show their filled message. Some show less, because their text may hold words H7 cannot vet:\n\n| Show | A window shows |\n|---|---|\n");
+    for s in Show::all() {
+        let _ = writeln!(o, "| `{}` | {} |", s.word(), show_meaning(*s));
+    }
+    o.push('\n');
+
+    // Core first, then the other areas by name, then any code without one.
+    let mut areas: Vec<&Area> = ir
+        .areas
         .iter()
-        .map(|(c, m, n)| {
-            (
-                c.to_string(),
-                m.to_string(),
-                String::new(),
-                n.to_string(),
-                "built in".to_string(),
-            )
+        .filter(|a| {
+            ir.codes()
+                .any(|e| e.area.as_deref() == Some(a.name.as_str()))
         })
         .collect();
-    for e in &ir.errors {
-        let at = match &e.service {
-            Some(k) => k.clone(),
-            None => format!("shared ({})", e.file),
-        };
-        rows.push((
-            e.code.clone(),
-            e.message.clone(),
-            e.doc.clone(),
-            e.next.clone(),
-            at,
-        ));
+    areas.sort_by_key(|a| (a.name != CORE_AREA, a.name.clone()));
+    let shared: Vec<&ErrorInfo> = sorted(ir.codes().filter(|e| e.area.is_none()));
+
+    o.push_str("## Areas\n\n");
+    for a in &areas {
+        let _ = writeln!(o, "- [{}](#{})", a.name, a.name);
     }
-    rows.sort();
-    for (code, message, cause, next, at) in rows {
+    if !shared.is_empty() {
+        o.push_str("- [Shared](#shared)\n");
+    }
+    o.push_str("- [Renamed and retired codes](#renamed-and-retired-codes)\n- [Plugin codes](#plugin-codes)\n\n");
+
+    for a in &areas {
+        let _ = writeln!(o, "## {}\n", a.name);
+        let doc = if a.service {
+            first_line(&a.doc)
+        } else {
+            a.doc.as_str()
+        };
+        let doc = prose(doc);
+        if !doc.is_empty() {
+            let _ = writeln!(o, "{doc}\n");
+        }
+        let prefix = if a.prefix.is_empty() {
+            "none, a closed list".to_string()
+        } else {
+            format!("`{}`", a.prefix)
+        };
+        let _ = writeln!(o, "Prefix: {prefix}. Owner: `{}`.\n", a.owner.trim());
+        let codes = sorted(
+            ir.codes()
+                .filter(|e| e.area.as_deref() == Some(a.name.as_str())),
+        );
+        for e in codes {
+            code_entry(&mut o, e, lock, &release);
+        }
+    }
+    if !shared.is_empty() {
+        o.push_str("## Shared\n\nCodes any service's call may name.\n\n");
+        for e in shared {
+            code_entry(&mut o, e, lock, &release);
+        }
+    }
+
+    o.push_str("## Renamed and retired codes\n\nA name in these tables is never used for another code.\n\n");
+    let renamed: Vec<_> = lock
+        .iter()
+        .filter_map(|(old, x)| Some((old, x.renamed.as_deref()?, x.alias_until.as_deref())))
+        .collect();
+    if !renamed.is_empty() {
+        o.push_str("### Renamed\n\nThe old name still works until the release named.\n\n| Old name | Now | Old name works until |\n|---|---|---|\n");
+        for (old, new, until) in renamed {
+            let _ = writeln!(
+                o,
+                "| `{old}` | {} | {} |",
+                code_ref(ir, new),
+                until.unwrap_or("-")
+            );
+        }
+        o.push('\n');
+    }
+    let retired: Vec<_> = lock
+        .iter()
+        .filter_map(|(code, x)| Some((code, x.retired.as_deref()?, x)))
+        .collect();
+    if !retired.is_empty() {
+        o.push_str(
+            "### Retired\n\n| Code | Retired in | Replaced by | What it was |\n|---|---|---|---|\n",
+        );
+        for (code, when, x) in retired {
+            let by = x
+                .replaced_by
+                .as_deref()
+                .map_or_else(|| "-".to_string(), |c| code_ref(ir, c));
+            let _ = writeln!(
+                o,
+                "| `{code}` | {when} | {by} | {} |",
+                cell(&prose(x.doc.as_deref().unwrap_or("")))
+            );
+        }
+        o.push('\n');
+    }
+
+    o.push_str("## Plugin codes\n\nPlugin codes are not on this page. A plugin declares its own under `[errors]` in its `plugin.toml`, and its page in the [plugin library](https://h7.adam.lol/plugins) will list them. `h7 explain <code>` reads them from an installed plugin.\n");
+    o
+}
+
+/// Codes sorted by code.
+fn sorted<'a>(codes: impl Iterator<Item = &'a ErrorInfo>) -> Vec<&'a ErrorInfo> {
+    let mut v: Vec<&ErrorInfo> = codes.collect();
+    v.sort_by(|a, b| a.code.cmp(&b.code));
+    v
+}
+
+/// One code: its anchor and heading, its badges, title and doc, then its
+/// texts and history.
+fn code_entry(o: &mut String, e: &ErrorInfo, lock: &ErrorsLock, release: &str) {
+    let _ = writeln!(o, "<a id=\"{}\"></a>\n", anchor(&e.code));
+    let _ = writeln!(o, "### `{}`\n", e.code);
+    if let Some(c) = e.class {
         let _ = writeln!(
             o,
-            "| `{code}` | {} | {} | {} | {at} |",
-            cell(&message),
-            cell(&cause),
-            cell(&next)
+            "{} · {} · {} · {}\n",
+            c.class.word(),
+            c.severity.word(),
+            fixer_badge(c.fixer).0,
+            retry_badge(c.retry).0
         );
     }
-    o
+    let title = prose(&e.title);
+    if !title.is_empty() {
+        let _ = writeln!(o, "**{title}**\n");
+    }
+    let doc = prose(&e.doc);
+    if !doc.is_empty() {
+        let _ = writeln!(o, "{doc}\n");
+    }
+    let mut lines = Vec::new();
+    if !e.message.trim().is_empty() {
+        lines.push(format!("Message: {}", code_span(&e.message)));
+    }
+    if !e.next.trim().is_empty() {
+        lines.push(format!("Next: {}", prose(&e.next)));
+    }
+    if !e.fix.trim().is_empty() {
+        lines.push(format!("Fix: {}", prose(&e.fix)));
+    }
+    if e.show != Show::Message {
+        lines.push(format!("Shows: {}", show_meaning(e.show)));
+    }
+    if e.caller_fault {
+        lines.push("Caller's fault: whoever sent the request fixes it.".to_string());
+    }
+    // As h7-errors' BUILTIN has it: the release the lock first saw the code
+    // in, then the schema's own `since`, then this release.
+    let since = lock
+        .get(&e.code)
+        .map(|x| x.since.as_str())
+        .or(e.since.as_deref())
+        .unwrap_or(release);
+    lines.push(format!("Since: {since}"));
+    if let Some(d) = &e.deprecated {
+        lines.push(format!("Deprecated: it goes in {d}"));
+    }
+    if !e.replaces.is_empty() {
+        let old: Vec<String> = e.replaces.iter().map(|r| format!("`{r}`")).collect();
+        lines.push(format!("Renamed from: {}", old.join(", ")));
+    }
+    for l in lines {
+        let _ = writeln!(o, "- {l}");
+    }
+    o.push('\n');
 }
 
 fn permissions(ir: &Ir) -> String {

@@ -1,0 +1,237 @@
+#:schema ../schema.json
+[area]
+name = "warden"
+prefix = "grant_"
+doc = "Grants, budgets and the workspace jail the warden checks."
+owner = "server/warden"
+
+[errors.budget_concurrency]
+title = "Too many children at once"
+next = "the thread queues children over the limit; seeing this is a bug in the caller, run /log"
+doc = "A thread tried to run more children at once than its grant allows."
+class = "limit"
+severity = "warn"
+fixer = "none"
+retry = "auto"
+
+[errors.budget_tokens]
+title = "The token budget is used up"
+next = "raise the budget or start a new thread"
+doc = "The thread's grant allows a number of tokens, and they are spent."
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.budget_wall]
+title = "The wall-clock budget is used up"
+next = "raise the budget or start a new thread"
+doc = "The thread's grant allows a length of time, and it has passed."
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_expired]
+title = "The grant has expired"
+next = "ask the parent thread or the owner for a fresh grant"
+doc = "Grants carry an expiry time; this one is past it."
+class = "grant"
+severity = "error"
+fixer = "none"
+retry = "auto"
+
+[errors.grant_invalid]
+title = "The grant is not valid"
+next = "ask the owner for a new grant"
+doc = "The grant token does not verify: it is malformed, tampered with or attenuated wrongly."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.grant_missing]
+title = "No grant on this envelope"
+next = "send the full grant token on this link first"
+doc = "Every envelope that crosses the Warden carries a grant, or a reference to one sent earlier on the link."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.grant_owner_mismatch]
+title = "The grant belongs to another owner"
+next = "use a grant from the receiver's owner"
+doc = "A grant only works for actors of the owner that issued it."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_sender_mismatch]
+title = "The sender is not the node this link authenticated"
+next = "send from the node this link belongs to; relaying is not supported in 0.6.0"
+doc = "The envelope claims a sender node other than the one the link's handshake proved."
+class = "network"
+severity = "error"
+fixer = "none"
+retry = "no"
+show = "log"
+
+[errors.grant_unknown_ref]
+title = "The grant reference is unknown"
+next = "send the full grant token on this link first"
+doc = "The envelope refers to a grant this sender never presented on this link."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_untrusted]
+title = "The grant's issuer is not trusted"
+next = "trust the issuing node's key, or ask this node for a grant"
+doc = "The grant was issued by a key this node does not trust."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_unknown_version]
+title = "The grant uses an unknown format"
+next = "update H7 on this node, or ask for a grant in a format it knows"
+doc = "A block of the grant is written in a grant format this H7 does not know."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_widens]
+title = "The attenuation would widen the grant"
+next = "ask for limits within the parent grant's"
+doc = "An attenuated grant may only narrow its parent's limits, never widen them."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_owner_changed]
+title = "The attenuation would change the owner"
+next = "keep the parent grant's owner"
+doc = "A grant's owner is set when it is minted and never changes."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.grant_too_large]
+title = "The grant is too large"
+next = "start from a shorter grant with fewer attenuations"
+doc = "A grant may hold at most 16 KiB and 32 blocks."
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.link_control]
+title = "Link control reached the Warden"
+next = "fix the sender: this is a bug, run /log for details"
+doc = "Ack and busy frames are link control; one reaching the Warden is a bug in the sender. Ack and busy frames are link control; one reaching the Warden is a bug in the sender."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "log"
+
+[errors.no_workspace]
+title = "The grant gives no workspace"
+next = "open the thread in a workspace on this node"
+doc = "The call touches files, and the grant names no workspace."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.path_outside_workspace]
+title = "A path is outside the workspace"
+next = "use a path inside the workspace"
+doc = "The folder jail (isolation I1) refuses any path outside the grant's workspace."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.jail_root]
+title = "The workspace folder is missing"
+next = "check that the workspace folder exists and is a folder"
+doc = "The folder jail (isolation I1) needs the workspace root to be an existing folder."
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.bad_path]
+title = "A path H7 cannot check"
+next = "use a plain path inside the workspace"
+doc = "The folder jail refuses paths it cannot check safely: a NUL byte, a drive-relative path, or a path the system cannot look up."
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.read_only]
+title = "A path is read-only under this grant"
+next = "ask for a grant without read-only"
+doc = "The grant allows reading this workspace but not writing it."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.tool_not_granted]
+title = "The tool is not in the grant"
+next = "ask for a grant that lists this tool"
+doc = "At isolation I1 and above, a thread may only use the tools its grant lists."
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+caller_fault = true
+
+[errors.tool_paths_unknown]
+title = "The tool's paths cannot be listed"
+next = "run this tool at I0, or use a tool whose paths the approval hook can list"
+doc = "At isolation I1 the folder jail must see every path a tool touches; this tool touches files it cannot list."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+
+[errors.unknown_cause]
+title = "The cause is not a call this Warden admitted"
+next = "fix the sender: this is a bug, run /log for details"
+doc = "A reply or stream message names a cause the Warden never admitted between these actors."
+class = "h7"
+severity = "error"
+fixer = "h7"
+retry = "no"
+show = "log"
+
+[errors.unknown_event]
+title = "No such event"
+next = "update the client or plugin that sent it, or tell its author"
+fix = "subscribe only to events the service declares; check the service docs"
+doc = "A subscription named an event the service does not declare in its schema."
+class = "input"
+severity = "error"
+fixer = "author"
+retry = "no"
+caller_fault = true
+
+[errors.workspace_unknown]
+title = "The workspace is not on this node"
+next = "open the thread in a workspace on this node"
+doc = "The grant names a workspace this node does not have."
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"

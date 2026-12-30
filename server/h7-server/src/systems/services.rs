@@ -166,7 +166,7 @@ impl h7_svc_tools::ToolRunner for NoRunner {
     ) -> rt::BoxFuture<'a, Result<(String, bool), rt::ServiceError>> {
         Box::pin(async {
             Err::<(String, bool), _>(rt::ServiceError::new(
-                "h7/tools_failed",
+                h7_errors::codes::TOOLS_FAILED.as_str(),
                 NO_RUNNER,
                 "update H7; plugin tools run in a later 0.6 release",
             ))

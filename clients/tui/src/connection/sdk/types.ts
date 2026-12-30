@@ -4,6 +4,8 @@
 // are the only files that name the thread, commands, node and plugin
 // services; tests give fakes.
 
+import type { CommandReply } from "@h7/client"
+
 import type {
   ApproveScope,
   Attachment,
@@ -33,8 +35,12 @@ export interface LogRecord {
   payload: Uint8Array
 }
 
-/** What a built-in command did: shown as a notice (`show`), or the window quits or shows its help. */
-export type CommandRan = CommandRunResult & { text?: string; action?: "show" | "quit" | "help" }
+/**
+ * What a built-in command did: shown as a notice (`show`), or the window
+ * quits or shows its help. A server of commands 1.4 or later also sends its
+ * `reply`, whose intents the window does instead (contract spec 5.2).
+ */
+export type CommandRan = CommandRunResult & { text?: string; action?: "show" | "quit" | "help"; reply?: CommandReply }
 
 export interface Ports {
   listChats(cwd: string, scope: Scope): Promise<Chat[]>
@@ -71,6 +77,8 @@ export interface Ports {
   clearNotice(address: string): Promise<boolean>
   /** commands.run; a handled command brings what to show (`text`) and what the window does (`action`). */
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRan>
+  /** plugins.log: a plugin's last log lines, oldest first, as `<level> <text>`. */
+  pluginLog(name: string): Promise<string[]>
   /** commands.stop; with ifIdle the server stops only when no thread is busy (else h7/command_threads_busy). */
   stop(ifIdle?: boolean): Promise<void>
   /** commands.update_ready: the server shows the version as ready (h7 update) until it stops. */
