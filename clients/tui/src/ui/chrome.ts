@@ -30,6 +30,11 @@ const T4: Style = { fg: "t4" }
 const ACC: Style = { fg: "accent" }
 const ACCB: Style = { fg: "accent", bold: true }
 
+/** A reply's tone as a colour: a meaning, not a colour of its own (intents.Tone). */
+export function toneStyle(tone: string | undefined): Style {
+  return tone === "ok" ? { fg: "ok" } : tone === "warn" ? { fg: "warn" } : tone === "error" ? { fg: "err" } : T1
+}
+
 /** `0:08`, `12:34`. */
 export function clock(ms: number): string {
   const secs = Math.max(0, Math.floor(ms / 1000))
@@ -255,7 +260,7 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const left: Line = app.reconnecting
     ? [span("  "), span(app.serverStopped ? "h7-server stopped, waiting for it to start again…" : "reconnecting to h7-server…", T2)]
     : toast
-      ? [span("  "), span(toast, T1)]
+      ? [span("  "), span(toast, toneStyle(app.toast?.tone))]
       : app.cursor
         ? [span("  "), span("transcript", ACCB), span("  j k move · enter open · ? who drew it · esc back", T3)]
         : [span("  "), ...(own ?? [span(app.selectionLabels().options[MODE_OPTION] ?? "", ACCB)])]

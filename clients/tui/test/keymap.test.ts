@@ -13,6 +13,7 @@ import { GUARD_MS } from "../src/state/app"
 import { keyName } from "../src/state/keys"
 import { char } from "../src/input/key"
 import { fromTerminal } from "../src/input/terminal"
+import { LIST_KEYS } from "../src/connection/sdk/agents"
 import { actionFor, BINDINGS, boundActions, keyProblems, type KeyMode, linkCaps } from "../src/input/actions"
 import { h7Help, h7Shortcuts, keyReserved, keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
 import { frameText, screen } from "../src/ui/screen"
@@ -104,7 +105,8 @@ test("the default keys bind only known actions, and no key twice in one mode", (
 test("the key map binds every actions.* id, or the parity ledger says why not", () => {
   const ids = Object.keys(ACTIONS)
   expect(ids.filter((id) => !id.startsWith("actions."))).toEqual([])
-  const bound = new Set(Object.values(BINDINGS).flatMap((b) => [...b.byKey.values()]))
+  // The threads list and the plan bind through keymap with the plugins' keys (SdkServer), not BINDINGS.
+  const bound = new Set<string>([...Object.values(BINDINGS).flatMap((b) => [...b.byKey.values()]), ...Object.keys(LIST_KEYS)])
   const ledger = readFileSync(join(import.meta.dir, "..", "parity.toml"), "utf8")
   expect(ids.filter((id) => !bound.has(id as ActionId) && !ledger.includes(`"action:${id}" = "gap: `))).toEqual([])
 })

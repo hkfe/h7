@@ -17,6 +17,8 @@ export type BrowserStep =
 export class UiBrowser {
   /** The screen shown, by address; undefined while the list shows. */
   shown: string | undefined
+  /** An intent opened the screen (contract spec 5.1): esc on it closes the list too. */
+  direct = false
   /** The list's highlighted row. */
   at = 0
 

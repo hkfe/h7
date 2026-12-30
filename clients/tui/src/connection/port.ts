@@ -90,6 +90,8 @@ export interface Results {
   "window.state": Record<string, never>
   /** Clears the newest notice this window shows that the server can clear. */
   "notice.clear": { cleared: boolean }
+  /** The person closed a view an intent opened: the server tells its owner. */
+  "intent.closed": Record<string, never>
 }
 
 /** An `error` reply. */

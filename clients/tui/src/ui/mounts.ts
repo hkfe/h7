@@ -190,7 +190,11 @@ export function statusSegments(app: App): Line[] {
     .filter((l) => l.length > 0)
 }
 
-/** The toasts that show now, each a box `w` wide, newest last; the frame comes back when the first goes. */
+/**
+ * The toasts that show now, each a box `w` wide, newest last; the frame
+ * comes back when the first goes. The notes (intents' notify) come after
+ * the toast mounts: the SDK expires them, and the window draws again then.
+ */
 export function toastRows(app: App, w: number, now: number): Line[] {
   const out: Line[] = []
   for (const { mount, until } of app.toastsShown(now)) {
@@ -198,6 +202,10 @@ export function toastRows(app: App, w: number, now: number): Line[] {
     const keys = inlineHint(app, mount, Math.max(1, w - 4))
     const inner = [...drawUi(mount.root, Math.max(1, w - 4), lookOf(app, mount, undefined, 4)).lines.slice(0, 6), ...keys]
     out.push(...box(inner, w, { title: [span(mount.title || `plugin:${mount.pluginName}`, { fg: "t1", bold: true })] }))
+  }
+  for (const note of app.notes) {
+    const style: Style = note.tone === "ok" ? { fg: "ok" } : note.tone === "warn" ? { fg: "warn" } : note.tone === "error" ? { fg: "err" } : { fg: "t1" }
+    out.push(...box(wrap([span(note.text, style)], Math.max(1, w - 4)).slice(0, 4), w))
   }
   return out
 }
