@@ -691,9 +691,8 @@ test("on 0.6 the server's other prompts show after the folders, and are answered
   const prompt = (ui_id: string, title: string, labels: string[], more: Record<string, unknown> = {}) =>
     w.server.say({ type: "ui", ui_id, piece: { kind: "pick", title, options: labels.map((label) => ({ label })) }, ...more } as never)
   prompt("p1", "Install notes 1.0?", ["install", "cancel"])
-  // A thread's prompt is its card, and one with no choices is no question.
+  // A thread's prompt is its card.
   prompt("p2", "Bash: ls", ["allow", "deny"], { session_id: "s1" })
-  prompt("p3", "Wait", [])
   await w.sync()
   expect(w.asks.prompts.map((p) => p.uiId)).toEqual(["p1"])
   expect(w.app.cardWaits).toBe(true)

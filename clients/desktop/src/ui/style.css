@@ -8,7 +8,7 @@
    window      .window[data-link][data-side=open|hidden] .scrim .main[data-inside] .start .gone
    topbar      .topbar[data-inside][data-home] .side-open .title[data-renames](-name -field) .back .slash .agent-state .topbar-end .hints
                .segments[data-bar] .segment
-   foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta[data-mode] .mode .own .meter
+   foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta[data-mode] .mode .own .usage .meter
    sidebar     .sidebar .side-head(.side-icon .side-hide) .side-scroll > .side-section(h2 .side-note .side-back) .side-first .side-none .side-list
                .side-ways(.side-count) .side-foot > .side-user(.side-avatar[data-link] .link-dot .side-name .side-link) .side-menu(.side-server .side-version)
                .group[data-tone] .group-name .group-count
@@ -16,7 +16,7 @@
    home        .home .logo .problem .notice .recent(-n -title -pin -folder -time)
    chats       .picker(-head -list -foot -filter -title -pin -folder -time) .picker-row[data-current]
    transcript  .transcript (scrolls) .column (--column in base.css, in its middle) .blocks .block-place .below
-   rows        .block .items[data-in=batch] .user .context .answer .thought .notice[data-level] .worked
+   rows        .block .items[data-in=batch] .user .context .answer .thought .notice[data-level](-clear) .worked
                .tool[data-kind][data-state=running|waiting|done|failed|interrupted]
                  > .mark .verb .target .said .result .chevron[data-open][data-none]
                .body[data-kind=diff|lines] .row[data-sign=add|del] > .row-n .row-sign .row-text .row-over; .more; [data-tone] on a Bit

@@ -7,7 +7,7 @@
 // say so with UNBOUND, so nothing pretends to work.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
 import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
@@ -261,6 +261,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
     },
+    clearNotice: (address) => clearNotice(t, address),
     approve: async (req) => {
       // 0.6 has no "don't ask again" scope: `mode` switches the session's
       // permission mode, so the App's scope is not sent, and "always" is a
