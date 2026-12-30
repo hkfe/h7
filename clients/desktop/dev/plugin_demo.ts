@@ -1,5 +1,5 @@
 // A plugin's UI with each of the 21 components (H7 0.6, spec 9.6), as the
-// server writes it: for `?sdk&show=plugin` (./main.tsx) and the tests.
+// server writes it: for `?plugins` (./main.tsx) and the tests.
 
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 import { AccentKind, UiColorSchema, UiComponent as C, UiMotion as M, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"

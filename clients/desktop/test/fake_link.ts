@@ -5,10 +5,13 @@
 
 import { type Attached, type EventMessage, type Request, type Results, ServerError, type SessionsChangedMessage, type UiMessage } from "../src/connection/client"
 import type { ServerLink } from "../src/connection/link"
+import type { CatalogPick } from "../src/connection/sdk/types"
 import type { Event, SessionInfo, SessionResult } from "../src/protocol"
 
 /** A request as it was sent; `id` is for the answer. */
-export type Sent = Request & { id: number }
+export type Sent = (Request | ({ type: "catalog.select"; thread: string } & CatalogPick)) & { id: number }
+
+const MODES = ["default", "plan", "acceptEdits", "auto", "bypassPermissions"]
 
 interface Waiting {
   resolve(result: unknown): void
@@ -23,12 +26,21 @@ export class FakeLink {
   protocol = 1
   readonly caps: string[] = ["output.delta"]
   readonly conn = 0
+  readonly serverPrompts = true
   /** Every request, in order. */
   readonly sent: Sent[] = []
   /** Answers a request at once, by its type; the test answers the others. */
   readonly answers = new Map<string, () => unknown>()
   private readonly waiting = new Map<number, Waiting>()
-  private readonly handlers = { event: [] as ((m: EventMessage) => void)[], ui: [] as ((m: UiMessage) => void)[], sessions: [] as ((m: SessionsChangedMessage) => void)[], lost: [] as ((stopped: boolean) => void)[], back: [] as (() => void)[], gone: [] as ((error: Error) => void)[] }
+  private readonly handlers = { event: [] as ((m: EventMessage) => void)[], ui: [] as ((m: UiMessage) => void)[], sessions: [] as ((m: SessionsChangedMessage) => void)[], lost: [] as ((stopped: boolean) => void)[], back: [] as (() => void)[], gone: [] as ((error: Error) => void)[], catalog: [] as (() => void)[] }
+  private readonly modes = new Map<string, string>()
+  /** Of the server's lists only the modes, the same for each thread. */
+  readonly catalog = {
+    effortOptions: (thread: string) => [{ id: "mode", enabled: true, value: this.modes.get(thread), default: "default", choices: MODES.map((value) => ({ value, label: value, help: "" })) }],
+    models: () => [],
+    providers: () => [],
+    selection: () => undefined,
+  }
 
   /** As the app takes it: what it lacks no state under test asks of it. */
   get link(): ServerLink {
@@ -36,12 +48,18 @@ export class FakeLink {
   }
 
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
+    return this.ask({ ...request }, attached) as Promise<Results[R["type"]]>
+  }
+
+  select = (thread: string, pick: CatalogPick): Promise<unknown> => this.ask({ type: "catalog.select", thread, ...pick })
+
+  private ask(request: { type: string; [key: string]: unknown }, attached?: Attached): Promise<unknown> {
     if (!this.up) return Promise.reject(new Error("reconnecting to h7-server"))
     const id = this.sent.length + 1
-    this.sent.push({ ...request, id })
+    this.sent.push({ ...request, id } as Sent)
     const answer = this.answers.get(request.type)
     return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve: resolve as (result: unknown) => void, reject, attached })
+      this.waiting.set(id, { resolve, reject, attached })
       if (!answer) return
       queueMicrotask(() => {
         try {
@@ -51,6 +69,11 @@ export class FakeLink {
         }
       })
     })
+  }
+
+  /** The requests without an answer, in order. */
+  waits(): Sent[] {
+    return this.sent.filter(({ id }) => this.waiting.has(id))
   }
 
   /** The answer to request `id`; a thread's is taken in before what the link says next. */
@@ -67,7 +90,7 @@ export class FakeLink {
   }
 
   /** The requests of `type`, without their ids. */
-  requests(type: Request["type"]) {
+  requests(type: Sent["type"]) {
     return this.sent.filter((m) => m.type === type).map(({ id: _, ...rest }) => rest)
   }
 
@@ -77,6 +100,7 @@ export class FakeLink {
   onLost = (handler: (stopped: boolean) => void) => void this.handlers.lost.push(handler)
   onBack = (handler: () => void) => void this.handlers.back.push(handler)
   onGone = (handler: (error: Error) => void) => void this.handlers.gone.push(handler)
+  onCatalog = (handler: () => void) => void this.handlers.catalog.push(handler)
   onChats = () => {}
   onView = () => {}
   close = () => {}
@@ -93,12 +117,18 @@ export class FakeLink {
     for (const hear of this.handlers.sessions) hear({ type: "sessions_changed", sessions, ...more })
   }
 
+  /** Thread `id` is in `mode` now. */
+  mode(id: string, mode: string) {
+    this.modes.set(id, mode)
+    for (const hear of this.handlers.catalog) hear()
+  }
+
   /** The connection goes: what waits for an answer fails. `stopped`: the server was stopped on purpose. */
   lose(stopped = false) {
     this.up = false
     const waiting = [...this.waiting.values()]
     this.waiting.clear()
-    for (const one of waiting) one.reject(new ServerError("unavailable", "the connection closed"))
+    for (const one of waiting) one.reject(new ServerError("unavailable", "the server did not answer: it may have stopped before it did"))
     for (const hear of this.handlers.lost) hear(stopped)
   }
 

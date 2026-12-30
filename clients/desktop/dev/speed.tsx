@@ -4,15 +4,15 @@
 
 import { render } from "solid-js/web"
 
-import { Client, type EventMessage } from "../src/connection/client"
-import { Link } from "../src/connection/link"
+import type { EventMessage } from "../src/connection/client"
 import type { Event } from "../src/protocol"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import "../src/ui/style.css"
 import { transcriptReach } from "../src/ui/reach"
 import { Window } from "../src/ui/window"
-import { MockServer, noNative } from "../test/mock"
+import { MockServer } from "../test/mock_h7"
+import { noNative } from "../test/sdk_fakes"
 import { fill, long } from "./scenes"
 
 /** How many subagents the thread with many has. */
@@ -20,19 +20,18 @@ const AGENTS = 200
 
 const mock = new MockServer()
 fill(mock)
-for (const items of [5000, 20_000]) mock.thread({ session_id: `long${items}`, chat_id: `chat-long${items}`, cwd: "/w", model: "opus" }, long(items))
+for (const items of [5000, 20_000]) mock.thread({ session_id: `long${items}`, cwd: "/w", model: "opus" }, long(items))
 
 const agent = (n: number, tools: number): Event => ({
   kind: "agent",
   agent: { id: `task${n}`, n, name: `part ${n}`, kind: "general-purpose", state: "running", started_at: Date.now(), tools, tokens: tools * 100, action: `Read file ${tools}`, todos: [] },
 })
-mock.thread({ session_id: "agents200", chat_id: "chat-agents200", cwd: "/w", model: "opus" }, [
+mock.thread({ session_id: "agents200", cwd: "/w", model: "opus" }, [
   { kind: "user", text: "Split it up." },
   ...Array.from({ length: AGENTS }, (_, i): Event[] => [{ kind: "tool_call", id: `task${i + 1}`, name: "Task", input: { description: `part ${i + 1}`, prompt: "Do it." } }, agent(i + 1, 0)]).flat(),
 ])
 
-const connect = () => Client.connect(mock.open)
-const start = new Start(async () => new Link(await connect(), { connect }), (link) => new App(link, noNative))
+const start = new Start(mock.connect, (link) => new App(link, noNative))
 render(() => <Window start={start} />, document.getElementById("root")!)
 await start.begin()
 const app = start.app!
@@ -71,7 +70,7 @@ async function costs(times: number, step: (i: number) => void) {
   return { step: mean(all.map((c) => c.step)), frame: mean(all.map((c) => c.frame)), worst: Math.max(...all.map((c) => c.step + c.frame)) }
 }
 
-const target = (id: string) => ({ session_id: id, chat_id: `chat-${id}`, cwd: mock.record(id).cwd, title: id })
+const target = (id: string) => ({ session_id: mock.address(id), cwd: mock.record(id).cwd, title: id })
 
 const speed = {
   /** From the whole reply to the thread on the screen. */

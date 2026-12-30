@@ -16,6 +16,7 @@ import { FakeGateway } from "@h7/client/testing"
 
 import { type Attached, OpenError, type Request, ServerError } from "../src/connection/client"
 import { QUEUE_CHANGED } from "../src/connection/sdk/queue"
+import type { Used } from "../src/connection/sdk/facts"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { CatalogPick, Decoders, Delta, Ports } from "../src/connection/sdk/types"
 import type { Agent, Chat, ErrorCode, Event, QueueOp, SessionInfo } from "../src/protocol"
@@ -45,6 +46,8 @@ interface Thread {
   /** A turn's end sends none of it until one is sent now. */
   paused: boolean
   nextQueued: number
+  /** What its turns cost, in dollars. */
+  cost: number
   /** How many turns started here or were stopped. */
   turns: number
 }
@@ -248,9 +251,12 @@ export class MockServer {
   thread(change: Given = {}, events: readonly Played[] = []): string {
     const id = this.address(change.session_id ?? `new${++this.made}`)
     const info: SessionInfo = { rev: 1, title: "", pinned: false, cwd: "/work/demo", mode: "default", busy: false, waiting: false, attached_clients: 0, model: "opus", backend: { id: "claude", name: "Claude" }, since_ms: 1, ...change, session_id: id, chat_id: id }
-    const thread: Thread = { info, log: [], agents: new Map(), queue: [], paused: false, nextQueued: 1, turns: 0 }
+    const thread: Thread = { info, log: [], agents: new Map(), queue: [], paused: false, nextQueued: 1, cost: 0, turns: 0 }
     this.threads.set(id, thread)
     this.on((gw) => createdIn(gw, id, info.cwd, info.title))
+    const { backend } = info
+    // An agent of the user's own config is in the catalog by its name there.
+    if (backend && !Object.hasOwn(MODELS, backend.id)) this.on((gw) => gw.set(`${NODE}/catalog/main/provider/${backend.id}`, "Provider", "label", backend.name))
     for (const event of events) this.take(thread, event)
     // What `change` says holds over what the events made of it.
     thread.info = { ...thread.info, ...change, session_id: id, chat_id: id }
@@ -260,12 +266,13 @@ export class MockServer {
   }
 
   /** A chat stored outside H7. */
-  chat(chat: Partial<Chat> & { id: string }, events: Event[] = []) {
-    this.stored.set(chat.id, { chat: { title: "", cwd: "/work/demo", updated_at: Date.now(), pinned: false, ...chat }, log: events })
+  chat(chat: Partial<Chat> & { id: string }, events: readonly Played[] = []) {
+    this.stored.set(chat.id, { chat: { title: "", cwd: "/work/demo", updated_at: Date.now(), pinned: false, ...chat }, log: events.filter((e): e is Event => e.kind !== "status") })
   }
 
   record(id: string): SessionInfo {
-    return this.held(id).info
+    const { info, queue, paused } = this.held(id)
+    return { ...info, queued: queue.map((item) => (paused ? { ...item, waits: true } : { ...item })) }
   }
 
   log(id: string): readonly Event[] {
@@ -282,6 +289,13 @@ export class MockServer {
       // The turn is over: the next message of the queue is one of its own.
       if (event.kind === "status" && !event.busy) this.sendNext(thread)
     }
+  }
+
+  /** What thread `id` took so far. */
+  uses(id: string, { tokens, context, window, costUsd }: Used) {
+    const address = this.address(id)
+    const props = { tokens, context_tokens: context, context_window: window, cost_micro_usd: costUsd === undefined ? undefined : Math.round(costUsd * 1_000_000) }
+    this.on((gw) => Object.entries(props).forEach(([prop, value]) => value !== undefined && gw.set(address, "Thread", prop, value, address)))
   }
 
   /** The agent's turn in thread `id` says `events` and ends, `failed` or well; the next queued message then goes. */
@@ -479,22 +493,20 @@ export class MockServer {
     const set = (node: string, type: string, props: Record<string, unknown>) => {
       for (const [prop, value] of Object.entries(props)) gw.set(node, type, prop, value as never)
     }
-    const option = (id: string, label: string, all: Record<string, string>, first: string) =>
-      bin(OptionSchema, { id, label, enabled: true, source: "builtin", kind: OptionKind.CHOICE, choices: choices(all), default: first })
     const labels: Record<string, string> = { claude: "Claude Code", codex: "Codex CLI" }
     for (const [id, models] of Object.entries(MODELS)) {
       set(`${main}/provider/${id}`, "Provider", { label: labels[id], enabled: true })
-      Object.entries(models).forEach(([model, help], order) =>
-        set(`${main}/provider/${id}/model/${model}`, "Model", {
-          label: model,
-          help,
-          order,
-          default: order === 0,
-          options: [option("effort", "Effort", EFFORTS, "high"), option("mode", "Mode", MODES, "default")],
-        }),
-      )
+      Object.entries(models).forEach(([model, help], order) => this.model(id, model, help, order))
     }
     set(main, "Catalog", { commands: COMMANDS.map((one) => bin(CommandSchema, one)) })
+  }
+
+  /** The catalog lists `model` of agent `provider`, with its efforts and modes. */
+  model(provider: string, model: string, help: string, order: number) {
+    const option = (id: string, label: string, all: Record<string, string>, first: string) =>
+      bin(OptionSchema, { id, label, enabled: true, source: "builtin", kind: OptionKind.CHOICE, choices: choices(all), default: first })
+    const props = { label: model, help, order, default: order === 0, options: [option("effort", "Effort", EFFORTS, "high"), option("mode", "Mode", MODES, "default")] }
+    this.on((gw) => Object.entries(props).forEach(([prop, value]) => gw.set(`${NODE}/catalog/main/provider/${provider}/model/${model}`, "Model", prop, value as never)))
   }
 
   /** `event` in the thread's log and record. */
@@ -526,6 +538,10 @@ export class MockServer {
         break
       case "user":
         if (!info.title) change({ title: event.text.split("\n").find((l) => l.trim())?.trim() ?? "" })
+        thread.log.push(event)
+        break
+      case "turn_ended":
+        this.uses(info.session_id, { context: event.context_used, window: event.context_window, costUsd: (thread.cost += event.cost_usd) })
         thread.log.push(event)
         break
       default:
