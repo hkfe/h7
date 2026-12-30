@@ -150,6 +150,24 @@ if (process.platform === "darwin") {
       expect(await get(`document.activeElement.tagName`)).not.toBe("TEXTAREA")
     })
 
+    test("the list of accounts has a button that adds one, which Tab reaches and Enter does not press by itself", async () => {
+      const { get, until, key } = await open("thread=agents&show=account")
+      await until(`$(".pick-row")`)
+      await get(`(() => { window.added = []; start.app.native.addAccount = async (provider) => void added.push(provider) })()`)
+      const at = () => get<string>(`document.activeElement.textContent.trim()`)
+      await get(`$('.model-room [role="listbox"]').focus()`)
+      await key("Tab")
+      expect(await at()).toBe("Add an account")
+      await key("Tab")
+      expect(await at()).toBe("Close")
+      await key("Tab")
+      expect(await get(`document.activeElement.role`)).toBe("listbox")
+      expect(await get(`added.length`)).toBe(0)
+      await get(`press($(".model-room .button"))`)
+      await until(`added.length === 1 && !$(".model-room")`)
+      expect(await get(`added[0]`)).toBe("claude")
+    })
+
     test("Enter opens a subagent from the tasks, and Esc there goes back to it in the tasks, but not from the next one", async () => {
       const { get, until, key } = await open("thread=agents")
       const viewing = () => get("start.app.session.viewing ?? null")

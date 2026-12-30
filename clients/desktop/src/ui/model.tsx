@@ -3,6 +3,7 @@
 
 import { createEffect, createMemo, createUniqueId, Index, on, onCleanup, onMount, Show } from "solid-js"
 
+import { addAccount } from "../state/accounts"
 import type { App } from "../state/app"
 import { type PickList, pickModel } from "../state/models"
 import { oneLine } from "../view/unseen"
@@ -94,7 +95,7 @@ function List(props: { app: App; list: () => PickList }) {
   const { models } = props.app
   let room!: HTMLDivElement
   let rows!: HTMLDivElement
-  let close!: HTMLButtonElement
+  let foot!: HTMLElement
   const title = createMemo(() => props.list().title)
   /** The id of the row at `at`, for a screen reader. */
   const ids = createUniqueId()
@@ -127,9 +128,14 @@ function List(props: { app: App; list: () => PickList }) {
     // A key of the window's opens something of its own in this place, unless it scrolls or sizes the text.
     const asked = windowKey(e, false)
     if (asked && !isScroll(asked) && resizeOf(asked) === undefined) return models.close()
-    if (e.key === "Tab") (e.target === close ? list() : close)?.focus()
-    // On the button only Esc is the list's: Enter and Space press it.
-    else if (e.target === close && e.key !== "Escape") return e.stopPropagation()
+    const button = foot.contains(e.target as Node)
+    if (e.key === "Tab") {
+      const stops = [list(), ...foot.querySelectorAll("button")]
+      const at = Math.max(0, stops.findIndex((stop) => stop === e.target))
+      stops.at((at + (e.shiftKey ? -1 : 1)) % stops.length)?.focus()
+    }
+    // On a button only Esc is the list's: Enter and Space press it.
+    else if (button && e.key !== "Escape") return e.stopPropagation()
     else if (!models.key(e)) return
     e.preventDefault()
     e.stopPropagation()
@@ -157,8 +163,13 @@ function List(props: { app: App; list: () => PickList }) {
             </Index>
           </div>
         </div>
-        <footer class="float-foot">
-          <button type="button" class="button" ref={close} onClick={() => models.close()}>
+        <footer class="float-foot" ref={foot}>
+          <Show when={title() === "account" && props.app.native.addAccount}>
+            <button type="button" class="button" onClick={() => void addAccount(props.app)}>
+              Add an account
+            </button>
+          </Show>
+          <button type="button" class="button" onClick={() => models.close()}>
             Close
           </button>
         </footer>

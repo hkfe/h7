@@ -54,7 +54,8 @@ export async function pickAccount(app: App, words = ""): Promise<void> {
     if (login === undefined) throw new Error("the server has not said which account this chat is on")
     const rows = accountRows(accounts, login)
     const agent = link.catalog.providers().find(({ id }) => id === providerOf(login))?.label || providerOf(login)
-    if (rows.length < 2 && rows.every(({ id }) => id === login)) {
+    // Alone, it is still worth a list that can add another.
+    if (rows.length < 2 && rows.every(({ id }) => id === login) && !(rows.length === 1 && app.native.addAccount)) {
       const more = rows.length === 0 ? "H7 cannot add another." : `Add another in a terminal on the computer H7 runs on: h7 account add ${providerOf(login)} <name>`
       return app.tells.tell(`${agent} has one login here. ${more}`, "info")
     }
@@ -69,6 +70,20 @@ export async function pickAccount(app: App, words = ""): Promise<void> {
     await app.models.choose(row.id)
   } catch (error) {
     if (shown()) app.tells.tell(`Could not choose the account: ${(error as Error).message}`, "warn")
+  }
+}
+
+/** The list's button: a terminal window opens, where the user signs in to one more account of the chat's agent. It never rejects. */
+export async function addAccount(app: App): Promise<void> {
+  const thread = app.session.info?.session_id
+  const login = thread === undefined ? undefined : app.link.loginOf(thread)
+  app.models.close()
+  if (login === undefined) return
+  try {
+    await app.native.addAccount?.(providerOf(login))
+    app.tells.tell("Sign in in the terminal window that opened. After that, /account lists the new account", "info")
+  } catch (error) {
+    app.tells.tell(`Could not add an account: ${(error as Error).message}`, "warn")
   }
 }
 

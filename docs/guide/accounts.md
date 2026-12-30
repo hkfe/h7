@@ -25,6 +25,8 @@ h7 account add claude Work
 3. Claude Code's own login runs in your terminal. H7 does not see your password or token. Your browser may be signed in to another account: check the name before you approve.
 4. Claude Code says who is signed in, and H7 asks whether that is the account you want. Only your `y` makes it ready.
 
+Without a name, H7 asks for one. In the desktop app, **Add an account** under the list of `/account` opens a terminal window that does the same.
+
 Then in a thread, type `/account work`. There is no number at which this stops: run `h7 account add` again for each further account, with a name of its own. You need no restart. Only a window that you opened before H7 had accounts must be closed and opened again, after `h7 stop`.
 
 For Codex, write `codex` instead of `claude`. Words after `--` go to the provider's login:
@@ -136,7 +138,7 @@ Claude Code's own guide has a section on [several accounts](https://code.claude.
 - `h7 --resume` lists the chats that Claude Code itself made only for Main. Threads made in H7 are listed for all accounts.
 - H7 refuses Claude Code's `--console` login for an added account: it is kept in a place that all accounts share, and could sign you out of Main.
 - Other agents, such as Gemini and OpenCode, have one login in H7.
-- The desktop app moves a chat with `/account` or `/account work`, and asks in a system dialog each time. Adding accounts, `/account default`, `/account fresh` and `/account agree` are for the terminal.
+- The desktop app moves a chat with `/account` or `/account work`, and asks in a system dialog each time. **Add an account** under its list opens a terminal window for the login. `/account default`, `/account fresh` and `/account agree` are for the terminal.
 
 ## When something is wrong
 

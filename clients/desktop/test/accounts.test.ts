@@ -6,8 +6,10 @@
 import { afterEach, expect, test } from "bun:test"
 import { FakeGateway } from "@h7/client/testing"
 
+import type { Native } from "../src/connection/native"
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Account } from "../src/model"
+import { addAccount } from "../src/state/accounts"
 import { App } from "../src/state/app"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, noNative, T1 } from "./sdk_fakes"
@@ -24,7 +26,7 @@ afterEach(async () => {
 })
 
 /** A chat on `login`, and the accounts the server lists. */
-async function world(login = "claude", accounts: Account[] = THREE) {
+async function world(login = "claude", accounts: Account[] = THREE, native: Native = noNative) {
   const gw = await FakeGateway.create(NODE)
   gw.set(T1, "Thread", "title", "one", T1)
   gw.set(T1, "Thread", "backend", login, T1)
@@ -49,7 +51,7 @@ async function world(login = "claude", accounts: Account[] = THREE) {
   }
   const link = new SdkServer(await fakeClient(gw), ports, decoders)
   closers.push(() => link.close())
-  const app = new App(link, noNative)
+  const app = new App(link, native)
   await app.enter()
   await waitFor(() => app.threads.get(T1) !== undefined, "the thread listed")
   await app.session.open({ session_id: T1, cwd: "/work", title: "one" })
@@ -136,6 +138,31 @@ test("with one login it says how to add another; a server that cannot list them 
   await type("/account")
   await waitFor(() => app.tells.now?.text === "Could not choose the account: no such service", "the failure")
   expect(app.models.list).toBeUndefined()
+})
+
+test("the button opens the login of the chat's agent, moves nothing, and says why it cannot", async () => {
+  const asked: string[] = []
+  let fails: Error | undefined
+  const addAccountOf = async (provider: string) => {
+    asked.push(provider)
+    if (fails) throw fails
+  }
+  const { app, server, type, moves } = await world(WORK, [account("claude", "Main"), account(WORK, "Work")], { ...noNative, addAccount: addAccountOf })
+  await type("/account")
+  await waitFor(() => app.models.list !== undefined, "the list")
+  await addAccount(app)
+  // The provider's name, never the account's id.
+  expect(asked).toEqual(["claude"])
+  expect(app.models.list).toBeUndefined()
+  expect(app.tells.now?.text).toContain("in the terminal window that opened")
+  fails = new Error("no terminal window opened")
+  await addAccount(app)
+  expect(app.tells.now?.text).toBe("Could not add an account: no terminal window opened")
+  expect(moves()).toEqual([])
+  // One login alone has the list too: it is where the button is.
+  server.accounts = [account(WORK, "Work")]
+  await type("/account")
+  await waitFor(() => app.models.list?.rows.length === 1, "the list of one")
 })
 
 test("a chat says which account it is on, and follows a new name; an id is never shown", async () => {

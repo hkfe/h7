@@ -13,6 +13,7 @@ use crate::commands;
 use crate::dialogs::{Asker, Dialogs, Nobody, System};
 use crate::drafts::Drafts;
 use crate::folders::Folders;
+use crate::sign_in::SignIn;
 use crate::wire::home::Home;
 use crate::wire::relay::Relay;
 
@@ -103,6 +104,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::open_link,
             commands::zoom,
             commands::account_name,
+            commands::add_account,
             commands::smoke_done,
         ])
         // A page that loads again knows nothing of the links it had.
@@ -128,6 +130,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
     let asker = Asker::new(dialogs);
     app.manage(Arc::new(Relay::new(asker.clone())));
     app.manage(Arc::new(Folders::new(asker.clone())));
+    app.manage(SignIn::default());
     app.manage(asker);
     app.manage(Arc::new(match smoke {
         true => Drafts::default(),

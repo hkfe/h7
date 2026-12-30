@@ -358,7 +358,7 @@ fn what_h7_cannot_add_is_refused_before_anything_runs() {
         (&["login", "wrok"], "h7 account list shows them"),
         (&["status", "main"], "name the provider too"),
         (&["remove", "claude"], "is a provider"),
-        (&["add", "claude"], "h7/server_usage"),
+        (&["add", "claude", "--print"], "h7/server_usage"),
         (&["frob"], "unknown account command"),
         (&["list", "--print"], "h7/server_usage"),
     ] {
@@ -611,6 +611,42 @@ fn a_removed_account_keeps_its_folder_and_signs_out_only_when_asked() {
     m.run(&["remove", "claude", "main"], "y\n")
         .fails()
         .says("Main is your usual login. H7 cannot remove it.");
+}
+
+#[test]
+fn without_a_name_it_asks_until_there_is_one_the_account_can_have() {
+    let m = Machine::new();
+    m.have("claude", "Work");
+    let answers = "\nmain\nWORK\n Uni \n\ny\n";
+    let ran = m.run(&["add", "claude"], answers).ok();
+    ran.says("A name for the new Claude Code account, such as Work:")
+        .says("a name is not empty")
+        .says("is the name of the usual login")
+        .says("another account has it")
+        .says("Uni is ready. In a thread, type /account uni");
+    let names: Vec<_> = m.accounts().all().iter().map(|a| a.name.clone()).collect();
+    assert_eq!(names, ["Work", "Uni"]);
+    // Nobody there to answer: nothing is made.
+    m.run(&["add", "codex"], "").fails().says("needs a name");
+    m.run(&["add", "codex", "--print"], "").fails();
+    assert_eq!(m.accounts().all().len(), 2);
+}
+
+#[test]
+fn a_window_of_its_own_stays_until_enter_also_after_a_failure() {
+    const STAYS: &str = "Press Enter to close this window.";
+    let m = Machine::new();
+    let mut running = m.start(&["add", "claude", "Work", "--stay"]);
+    running = running.also_answer("\ny\n");
+    running.wait_for("Work is ready.");
+    running.wait_for(STAYS);
+    running.answer("\n").ok();
+    // Why it failed is said before, and once.
+    let ran = m.run(&["add", "claude", "Work", "--stay"], "\n").fails();
+    assert_eq!(ran.text().matches("another account has it").count(), 1);
+    ran.says(STAYS);
+    m.run(&["list"], "").ok().never_says(STAYS);
+    m.run(&["list", "--stay"], "").fails();
 }
 
 #[test]

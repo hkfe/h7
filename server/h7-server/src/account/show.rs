@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use h7_accounts::{Accounts, AccountsError, FOLDERS, Gone, check_name};
+use h7_accounts::{Accounts, AccountsError, FOLDERS, Gone};
 use h7_backend_runtime::login::{Billing, SignedIn};
 use h7_errors::H7Error;
 
@@ -148,18 +148,12 @@ impl App {
     pub(super) fn print_add(&self, new: &New) -> Result<(), ServerError> {
         let agent = self.agents.agent(new.provider)?;
         App::check_arguments(&agent, new.login)?;
-        let name = check_name(agent.id(), new.name)?;
-        if self.read()?.find(agent.id(), agent.name(), name).is_ok() {
-            return Err(ServerError::Account(AccountsError::BadName {
-                name: name.to_owned(),
-                why: "another account has it".to_owned(),
-            }));
-        }
+        let name = self.free_name(&agent, new.name.unwrap_or_default())?;
         let folder = match new.folder {
             Some(folder) => folder.to_owned(),
             None => self.home.join(FOLDERS).join(format!("{}.<id>", agent.id())),
         };
-        print_commands(&agent, name, &place_in(&agent, folder)?, new.login);
+        print_commands(&agent, &name, &place_in(&agent, folder)?, new.login);
         Ok(())
     }
 
