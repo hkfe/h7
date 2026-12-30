@@ -23,7 +23,8 @@ import { PageCatalog } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
 import type { Host } from "./host"
-import { agentInfo, type Known, sessionInfo, threadOf, toRecord } from "./model"
+import { LiveAgents } from "./live_agents"
+import { type Known, sessionInfo, threadOf, toRecord } from "./model"
 import { Prompts } from "./prompts"
 import { Sends } from "./sends"
 import { READ_ONLY } from "../read_only"
@@ -133,6 +134,7 @@ export class SdkServer implements ServerLink {
   private readonly prompts: Prompts
   private readonly sends: Sends
   private readonly agents: Agents
+  private readonly live: LiveAgents
   /** Requests on their way: a loss gives each a deadline once the connection is back. */
   private readonly pending = new Set<{ fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
 
@@ -148,7 +150,8 @@ export class SdkServer implements ServerLink {
     const host = this.host()
     this.prompts = new Prompts(host)
     this.sends = new Sends(host)
-    this.agents = new Agents(host, decoders)
+    this.live = new LiveAgents(host, decoders, this.openTimeoutMs)
+    this.agents = new Agents(host, decoders, (address) => this.live.idOf(address))
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
@@ -245,6 +248,7 @@ export class SdkServer implements ServerLink {
     this.open.clear()
     this.shown = undefined
     this.agents.show(undefined)
+    this.live.show(undefined)
     for (const t of this.trees) t.close()
     this.catalog.dispose()
     this.catalogTree.close()
@@ -311,11 +315,8 @@ export class SdkServer implements ServerLink {
         return p.interrupt(r.session_id).then(() => ({}))
       case "session.queue":
         return p.queue(r.session_id, r.item, r.rev, r.op)
-      case "session.agent": {
-        const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
-        if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
-        return { agent: agentInfo(node, 1), events: [], more: false, next: 0 }
-      }
+      case "session.agent":
+        return this.live.open(r.session_id, r.agent_id)
       case "sessions.list":
         return { sessions: this.sessions() }
       case "commands.list":
@@ -421,7 +422,8 @@ export class SdkServer implements ServerLink {
     if (this.shown === thread) {
       this.shown = undefined
       this.agents.show(undefined)
-    }
+      this.live.show(undefined)
+    } else this.live.leave(thread)
   }
 
   /** A chat made outside H7, to be read: no log is followed, and the window is on no thread. */
@@ -478,8 +480,11 @@ export class SdkServer implements ServerLink {
     }
     this.open.set(thread, entry)
     const transcript: Event[] = []
+    /** The user's messages in it. */
+    const users: { index: number; at: number }[] = []
     let live = false
     let treeReady = false
+    let agentsReady: boolean | undefined
     let settled = false
     const fail = (e: ServerError) => {
       if (settled) return
@@ -488,6 +493,15 @@ export class SdkServer implements ServerLink {
     }
     const answer = () => {
       if (settled || !live || !treeReady) return
+      if (agentsReady === undefined) {
+        agentsReady = false
+        this.live.prepare(thread, () => {
+          agentsReady = true
+          answer()
+        })
+        return
+      }
+      if (!agentsReady) return
       settled = true
       entry.answered = true
       clearTimeout(timer)
@@ -502,8 +516,9 @@ export class SdkServer implements ServerLink {
       }
       this.shown = thread
       const session = this.session(thread)
+      const all = this.live.show(thread, transcript, users)
       for (const w of waiters.splice(0)) {
-        const res: SessionResult = { session, transcript: [...transcript], more: false, seq: entry.seq }
+        const res: SessionResult = { session, transcript: [...all], more: false, seq: entry.seq }
         w.attached?.(res)
         w.resolve(res)
       }
@@ -527,13 +542,18 @@ export class SdkServer implements ServerLink {
     const stop = log.batches.connect((b) => {
       // A reset after the answer is not handled: the 0.6.0 gateway sends
       // none (its log subscriptions only resume). Before it, the transcript starts again.
-      if (b.reset && !entry.answered) transcript.length = 0
+      if (b.reset && !entry.answered) transcript.length = users.length = 0
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = this.decoders.decode(toRecord(thread, e))
+        this.live.heard(thread, e)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event: this.sends.stamp(thread, event) })
-        else transcript.push(...events)
+        else {
+          if (events[0]?.kind === "user") users.push({ index: transcript.length, at: Number(e.timeMs) })
+          transcript.push(...events)
+        }
       }
+      if (entry.answered) this.live.tell()
       if (b.live) {
         live = true
         answer()
@@ -614,14 +634,17 @@ export class SdkServer implements ServerLink {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address), this.known(address)))
-      } else if (node.type === "Agent") this.agents.changed(node)
-      else if (node.type === "Prompt") this.prompts.promptChanged(node)
+      } else if (node.type === "Agent" || node.type === "Workflow") {
+        if (node.type === "Agent") this.agents.changed(node)
+        this.live.changed(node)
+      } else if (node.type === "Prompt") this.prompts.promptChanged(node)
       else if (node.type === "Notice") this.prompts.noticeChanged(node)
     }
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       this.prompts.removed(address)
       this.agents.removed(address)
+      this.live.removed(address)
     }
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {

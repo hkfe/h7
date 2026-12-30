@@ -5,7 +5,7 @@
 
 import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
 
-import type { Agent, AgentState, Level, SessionInfo, UiPiece } from "../../protocol"
+import type { Level, SessionInfo, UiPiece } from "../../protocol"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
@@ -53,28 +53,6 @@ export function sessionInfo(node: ReplicaNode, rev: number, attached: number, kn
   if (since) info.since_ms = since
   if (status === "idle" || status === "dormant") info.dormant = status === "dormant"
   return info
-}
-
-function agentState(status: string): AgentState {
-  if (status === "waiting") return "waiting"
-  if (status === "done" || status === "ended") return "done"
-  if (status === "failed") return "failed"
-  return "running"
-}
-
-export function agentInfo(node: ReplicaNode, n: number): Agent {
-  const p = node.props
-  return {
-    id: node.address.split("/").at(-1) ?? node.address,
-    n,
-    name: text(p.get("name")) || "agent",
-    kind: "agent",
-    state: agentState(text(p.get("status"))),
-    started_at: 0,
-    tools: 0,
-    tokens: num(p.get("tokens")),
-    todos: [],
-  }
 }
 
 /** A Prompt node as a pick; none once it is no longer open. */
