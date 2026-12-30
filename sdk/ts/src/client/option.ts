@@ -145,7 +145,19 @@ export function decodeCommand(item: Prop, warnings?: Warnings, address?: string)
     description: str(field(item, "description")),
     argsHint: str(field(item, "args_hint")),
     source: str(field(item, "source")),
+    ...optFields(item, { usage: "usage", argOption: "arg_option", shadowedBy: "shadowed_by" }, "string"),
+    ...optFields(item, { needsThread: "needs_thread", takesArgs: "takes_args" }, "boolean"),
   })
+}
+
+/** The fields of `d` named in `names` (generated name to schema name) that hold a `type`; unset ones are left out. */
+function optFields(d: Prop, names: Record<string, string>, type: "string" | "boolean"): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {}
+  for (const [to, from] of Object.entries(names)) {
+    const v = field(d, from)
+    if (typeof v === type) out[to] = v as string | boolean
+  }
+  return out
 }
 
 /** Decode a whole Option list prop in server order, skipping items that cannot be read. */

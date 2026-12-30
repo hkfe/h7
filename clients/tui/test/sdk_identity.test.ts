@@ -14,6 +14,7 @@ import {
   clientsFile,
   endpointFor,
   endpointListens,
+  FileKeyStore,
   isPaired,
   LOCAL_TOOLS,
   lacksNamed,
@@ -122,6 +123,16 @@ test("first run makes the key and pairs it once; a paired key is not paired agai
   expect(again.created).toBe(false)
   expect(again.paired).toBe(false)
   expect(pairs.length).toBe(1)
+})
+
+test("the file key store loads no key before one is made, and never replaces one", async () => {
+  const store = new FileKeyStore(temp())
+  expect(await store.load("tui-1")).toBeUndefined()
+  const made = await store.create("tui-1")
+  const again = await store.create("tui-1")
+  expect([made.created, again.created]).toEqual([true, false])
+  expect(again.signer.publicKey).toEqual(made.signer.publicKey)
+  expect((await store.load("tui-1"))?.publicKey).toEqual(made.signer.publicKey)
 })
 
 test("a key listed under another name, or only in a comment, is not paired", async () => {
