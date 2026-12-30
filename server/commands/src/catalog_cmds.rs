@@ -458,11 +458,21 @@ async fn model<C: Caller + ?Sized>(
         said.push_str(&format!(", effort {label}"));
         options.push((EFFORT, value));
     }
-    let mut req = pick(seen, thread, Some(id), &options);
+    let mut req = pick(seen, thread, Some(id.clone()), &options);
     if let Some(p) = elsewhere {
         req.provider = Some(p.id.clone());
     }
-    let moved = select(caller, req).await?;
+    let mut moved = select(caller, req).await?;
+    // A move to this model waits already: the Selection names it, so the
+    // pick changed nothing, but the move still waits for the turn.
+    let waits = seen.thread.as_ref().and_then(|t| t.pending.as_ref());
+    if let (Some(p), Some(r)) = (elsewhere, waits)
+        && moved.when().is_none()
+        && r.backend == p.id
+        && r.model.as_deref().is_none_or(|m| m == id)
+    {
+        moved.pending = true;
+    }
     match moved.when() {
         Some(when) => said.push_str(&format!(", {when}.")),
         None if elsewhere.is_some() => said.push_str(&history_note(seen.thread.as_ref())),
@@ -592,11 +602,8 @@ async fn backend<C: Caller + ?Sized>(
             what: format!("the thread {thread}"),
         });
     };
-    if new || (from.started && to.takes_over != Some(true)) {
-        return new_thread(seen, thread, from, to, caller).await;
-    }
     let waits = from.pending.as_ref().map(|r| r.backend.as_str());
-    if from.backend == to.id {
+    if !new && from.backend == to.id {
         if let (Some(_), Some(route)) = (waits, &from.route) {
             // A move to another agent waits: asking for the route the
             // thread runs drops it (routes spec 6.2 step 2).
@@ -604,6 +611,9 @@ async fn backend<C: Caller + ?Sized>(
             return Ok(builtin::show(format!("Staying on {}", to.label)));
         }
         return Ok(builtin::show(format!("Already on {}", to.label)));
+    }
+    if new || (from.started && to.takes_over != Some(true)) {
+        return new_thread(seen, thread, from, to, caller).await;
     }
     let picked = seen.selection.as_ref().filter(|s| s.provider == to.id);
     let moved = if waits == Some(to.id.as_str()) {

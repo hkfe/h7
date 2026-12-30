@@ -221,9 +221,14 @@ impl Caller for Calls {
         let out = match (service, method) {
             ("catalog", "select") => {
                 let req = SelectRequest::decode(args.as_slice()).unwrap();
-                f.picked(&req);
+                let changed = f.picked(&req);
                 f.selects.lock().unwrap().push(req);
-                f.moved.lock().unwrap().encode_to_vec()
+                if changed {
+                    f.moved.lock().unwrap().encode_to_vec()
+                } else {
+                    // A pick of what the Selection names already applies.
+                    Vec::new()
+                }
             }
             ("threads", "create") => {
                 f.creates
@@ -267,11 +272,13 @@ impl Caller for Calls {
 impl Fake {
     /// What the catalog does with a pick: another provider moves the
     /// thread to it, with the model named or the provider's default.
-    fn picked(&self, req: &SelectRequest) {
+    /// Whether the Selection changed.
+    fn picked(&self, req: &SelectRequest) -> bool {
         let mut selection = self.selection.lock().unwrap();
         let Some(s) = selection.as_mut() else {
-            return;
+            return false;
         };
+        let before = s.clone();
         if let Some(to) = req.provider.as_ref().filter(|p| **p != s.provider) {
             let default = self
                 .providers
@@ -299,6 +306,7 @@ impl Fake {
         } else if let Some(model) = &req.model {
             s.model = model.clone();
         }
+        *s != before || !req.options.is_empty()
     }
 }
 
@@ -631,6 +639,12 @@ async fn model_of_another_provider_on_a_busy_thread_says_when() {
     let f = moving(true, false);
     let (_, text, _) = ran(&f, "/model sonnet").await;
     assert_eq!(text, "Model: Sonnet, after this turn.");
+    // The model a move waits for already: it still waits.
+    let f = moving(true, false);
+    ran(&f, "/backend codex").await;
+    let (_, text, _) = ran(&f, "/model gpt").await;
+    assert_eq!(text, "Model: GPT (Codex), after this turn.");
+    assert_eq!(f.thread.lock().unwrap().backend, "claude");
 }
 
 #[tokio::test]
@@ -704,6 +718,15 @@ async fn backend_on_its_own_agent_or_an_unknown_one_does_nothing() {
     let (_, text, done) = ran(&f, "/backend claude").await;
     assert_eq!(text, "Already on Claude Code");
     assert!(done.is_empty());
+    // An agent that cannot take a thread over says so too.
+    let f = fake(true);
+    f.thread.lock().unwrap().backend = "gemini".into();
+    let (_, text, done) = ran(&f, "/backend gemini").await;
+    assert_eq!(text, "Already on Gemini CLI");
+    assert!(done.is_empty());
+    // --new still opens a new thread on it.
+    let (_, _, done) = ran(&f, "/backend gemini --new").await;
+    assert_eq!(done, ["threads.create"]);
     let err = commands(&f)
         .run_line(run("/backend nope"), &Calls(f.clone()))
         .await
