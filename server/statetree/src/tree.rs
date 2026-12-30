@@ -737,6 +737,18 @@ impl TreeRead for StateTree {
     fn exists(&self, addr: &Address) -> bool {
         self.nodes.contains_key(&addr.to_string())
     }
+
+    fn children(&self, parent: &Address, kind: &str) -> Vec<Address> {
+        let prefix = format!("{parent}/{kind}/");
+        self.nodes
+            .range(prefix.clone()..)
+            .map(|(key, _)| key)
+            .take_while(|key| key.starts_with(&prefix))
+            // A grandchild's key has more segments after the id.
+            .filter(|key| !key[prefix.len()..].contains('/'))
+            .filter_map(|key| key.parse::<Address>().ok())
+            .collect()
+    }
 }
 
 /// "Same value, no change": like `==`, but floats compare by bits, so a
