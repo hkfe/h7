@@ -2,6 +2,90 @@
 # Commit it with the schema. Never edit it: a number is never reused, a
 # removed field moves to `retired`.
 
+[messages."h7.svc.accounts.AccountInfo".live]
+backend = 2
+billing = 5
+id = 1
+is_default = 6
+name = 3
+removed = 7
+state = 4
+
+[messages."h7.svc.accounts.AccountInfo".retired]
+
+[messages."h7.svc.accounts.AccountInfo".types]
+backend = "string"
+billing = "string"
+id = "string"
+is_default = "bool"
+name = "string"
+removed = "bool"
+state = "string"
+
+[messages."h7.svc.accounts.AgreeReply".live]
+
+[messages."h7.svc.accounts.AgreeReply".retired]
+
+[messages."h7.svc.accounts.AgreeRequest".live]
+from = 1
+on = 3
+to = 2
+
+[messages."h7.svc.accounts.AgreeRequest".retired]
+
+[messages."h7.svc.accounts.AgreeRequest".types]
+from = "string"
+on = "bool"
+to = "string"
+
+[messages."h7.svc.accounts.ChangedEvent".live]
+
+[messages."h7.svc.accounts.ChangedEvent".retired]
+
+[messages."h7.svc.accounts.CheckReply".live]
+accounts = 1
+
+[messages."h7.svc.accounts.CheckReply".retired]
+
+[messages."h7.svc.accounts.CheckReply".types]
+accounts = "list<AccountInfo>"
+
+[messages."h7.svc.accounts.CheckRequest".live]
+backend = 1
+
+[messages."h7.svc.accounts.CheckRequest".retired]
+
+[messages."h7.svc.accounts.CheckRequest".types]
+backend = "string?"
+
+[messages."h7.svc.accounts.ListReply".live]
+accounts = 1
+
+[messages."h7.svc.accounts.ListReply".retired]
+
+[messages."h7.svc.accounts.ListReply".types]
+accounts = "list<AccountInfo>"
+
+[messages."h7.svc.accounts.ListRequest".live]
+backend = 1
+
+[messages."h7.svc.accounts.ListRequest".retired]
+
+[messages."h7.svc.accounts.ListRequest".types]
+backend = "string?"
+
+[messages."h7.svc.accounts.SetDefaultReply".live]
+
+[messages."h7.svc.accounts.SetDefaultReply".retired]
+
+[messages."h7.svc.accounts.SetDefaultRequest".live]
+account = 1
+
+[messages."h7.svc.accounts.SetDefaultRequest".retired]
+
+[messages."h7.svc.accounts.SetDefaultRequest".types]
+account = "string"
+
 [messages."h7.svc.activity.ActivityBadAppIdDetails".live]
 app_id = 1
 
@@ -260,6 +344,7 @@ max_tokens = 5
 model = 2
 prompt = 4
 system = 3
+thread = 6
 
 [messages."h7.svc.backends.CompleteRequest".retired]
 
@@ -269,6 +354,7 @@ max_tokens = "u32?"
 model = "string?"
 prompt = "string"
 system = "string?"
+thread = "address?"
 
 [messages."h7.svc.backends.GetReply".live]
 backend = 1
@@ -677,7 +763,10 @@ provider = "string?"
 thread = "address"
 
 [messages."h7.svc.catalog.SelectedEvent".live]
+follows = 6
 model = 3
+model_label = 7
+moved_seq = 5
 options = 4
 provider = 2
 thread = 1
@@ -685,13 +774,17 @@ thread = 1
 [messages."h7.svc.catalog.SelectedEvent".retired]
 
 [messages."h7.svc.catalog.SelectedEvent".types]
+follows = "bool?"
 model = "string"
+model_label = "string?"
+moved_seq = "u64?"
 options = "map<string, string>"
 provider = "string"
 thread = "address"
 
 [messages."h7.svc.catalog.SelectionNode".live]
 model = 2
+model_label = 4
 options = 3
 provider = 1
 
@@ -699,11 +792,13 @@ provider = 1
 
 [messages."h7.svc.catalog.SelectionNode".types]
 model = "string"
+model_label = "string?"
 options = "map<string, string>"
 provider = "string"
 
 [messages."h7.svc.catalog.SelectionView".live]
 model = 2
+model_label = 4
 options = 3
 provider = 1
 
@@ -711,6 +806,7 @@ provider = 1
 
 [messages."h7.svc.catalog.SelectionView".types]
 model = "string"
+model_label = "string?"
 options = "map<string, string>"
 provider = "string"
 
@@ -3600,6 +3696,40 @@ keys = "u32"
 
 [messages."h7.svc.storage.UsageRequest".retired]
 
+[messages."h7.svc.thread.AccountNeedsOkDetails".live]
+how = 2
+why = 1
+
+[messages."h7.svc.thread.AccountNeedsOkDetails".retired]
+
+[messages."h7.svc.thread.AccountNeedsOkDetails".types]
+how = "string"
+why = "string"
+
+[messages."h7.svc.thread.AccountReply".live]
+account = 1
+told = 2
+
+[messages."h7.svc.thread.AccountReply".retired]
+
+[messages."h7.svc.thread.AccountReply".types]
+account = "string"
+told = "list<string>"
+
+[messages."h7.svc.thread.AccountRequest".live]
+
+[messages."h7.svc.thread.AccountRequest".retired]
+
+[messages."h7.svc.thread.AccountSignedOutDetails".live]
+account = 2
+name = 1
+
+[messages."h7.svc.thread.AccountSignedOutDetails".retired]
+
+[messages."h7.svc.thread.AccountSignedOutDetails".types]
+account = "string"
+name = "string"
+
 [messages."h7.svc.thread.AgentEndedEvent".live]
 child = 1
 result = 3
@@ -3770,6 +3900,7 @@ title = "string"
 
 [messages."h7.svc.thread.BackendSwappedEvent".live]
 backend = 1
+fresh = 5
 from = 2
 mode = 4
 model = 3
@@ -3778,6 +3909,7 @@ model = 3
 
 [messages."h7.svc.thread.BackendSwappedEvent".types]
 backend = "string"
+fresh = "bool?"
 from = "string"
 mode = "string?"
 model = "string?"
@@ -3797,6 +3929,7 @@ tokens = "u64"
 [messages."h7.svc.thread.ChildSpawnedEvent".live]
 child = 1
 kind = 2
+prompted = 5
 queued = 4
 title = 3
 
@@ -3805,6 +3938,7 @@ title = 3
 [messages."h7.svc.thread.ChildSpawnedEvent".types]
 child = "address"
 kind = "string"
+prompted = "bool?"
 queued = "bool"
 title = "string"
 
@@ -3882,6 +4016,8 @@ mirrored = 13
 mode = 10
 model = 3
 parent = 6
+person = 17
+seen = 16
 title = 1
 workspace = 5
 
@@ -3901,6 +4037,8 @@ mirrored = "bool?"
 mode = "string?"
 model = "string?"
 parent = "address?"
+person = "u32?"
+seen = "list<string>"
 title = "string?"
 workspace = "string?"
 
@@ -4024,6 +4162,7 @@ workspace = "string?"
 
 [messages."h7.svc.thread.LimitsEvent".live]
 limited = 4
+paid_extra = 5
 resets_at_ms = 3
 session = 1
 weekly = 2
@@ -4032,6 +4171,7 @@ weekly = 2
 
 [messages."h7.svc.thread.LimitsEvent".types]
 limited = "bool"
+paid_extra = "bool?"
 resets_at_ms = "time?"
 session = "f64?"
 weekly = "f64?"
@@ -4045,11 +4185,13 @@ mode = 1
 mode = "string"
 
 [messages."h7.svc.thread.ModelChangedEvent".live]
+asked = 2
 model = 1
 
 [messages."h7.svc.thread.ModelChangedEvent".retired]
 
 [messages."h7.svc.thread.ModelChangedEvent".types]
+asked = "bool?"
 model = "string"
 
 [messages."h7.svc.thread.NoticeEvent".live]
@@ -4432,6 +4574,14 @@ why = 2
 thread = "string"
 why = "string"
 
+[messages."h7.svc.thread.ThreadCannotSwapDetails".live]
+why = 1
+
+[messages."h7.svc.thread.ThreadCannotSwapDetails".retired]
+
+[messages."h7.svc.thread.ThreadCannotSwapDetails".types]
+why = "string"
+
 [messages."h7.svc.thread.ThreadClosedDetails".live]
 thread = 1
 
@@ -4477,12 +4627,14 @@ max = "u32"
 thread = "string"
 
 [messages."h7.svc.thread.TierEvent".live]
+person = 3
 reason = 2
 tier = 1
 
 [messages."h7.svc.thread.TierEvent".retired]
 
 [messages."h7.svc.thread.TierEvent".types]
+person = "u32?"
 reason = "string"
 tier = "string"
 
@@ -4579,6 +4731,30 @@ output_tokens = 1
 
 [messages."h7.svc.thread.UsageEvent".types]
 output_tokens = "u64"
+
+[messages."h7.svc.thread.UseAccountReply".live]
+moved = 1
+needs_ok = 2
+
+[messages."h7.svc.thread.UseAccountReply".retired]
+
+[messages."h7.svc.thread.UseAccountReply".types]
+moved = "bool"
+needs_ok = "list<string>"
+
+[messages."h7.svc.thread.UseAccountRequest".live]
+accepted = 3
+account = 1
+fresh = 4
+model = 2
+
+[messages."h7.svc.thread.UseAccountRequest".retired]
+
+[messages."h7.svc.thread.UseAccountRequest".types]
+accepted = "list<string>"
+account = "string"
+fresh = "bool"
+model = "string?"
 
 [messages."h7.svc.thread.UserMessageEvent".live]
 images = 2
@@ -5439,6 +5615,7 @@ budget = "Budget"
 [messages."h7.svc.usage.BudgetRequest".retired]
 
 [messages."h7.svc.usage.DayUsage".live]
+backend = 9
 cache_read_tokens = 5
 cache_write_tokens = 6
 cost_usd = 7
@@ -5451,6 +5628,7 @@ turns = 8
 [messages."h7.svc.usage.DayUsage".retired]
 
 [messages."h7.svc.usage.DayUsage".types]
+backend = "string?"
 cache_read_tokens = "u64"
 cache_write_tokens = "u64"
 cost_usd = "f64"
@@ -5475,6 +5653,50 @@ since_day = 1
 
 [messages."h7.svc.usage.DaysRequest".types]
 since_day = "string?"
+
+[messages."h7.svc.usage.LimitsChangedEvent".live]
+
+[messages."h7.svc.usage.LimitsChangedEvent".retired]
+
+[messages."h7.svc.usage.LimitsReply".live]
+limits = 1
+
+[messages."h7.svc.usage.LimitsReply".retired]
+
+[messages."h7.svc.usage.LimitsReply".types]
+limits = "list<PlanLimits>"
+
+[messages."h7.svc.usage.LimitsRequest".live]
+
+[messages."h7.svc.usage.LimitsRequest".retired]
+
+[messages."h7.svc.usage.PlanLimits".live]
+at_ms = 7
+backend = 1
+limited = 5
+paid_extra = 6
+resets_at_ms = 4
+session = 2
+weekly = 3
+
+[messages."h7.svc.usage.PlanLimits".retired]
+
+[messages."h7.svc.usage.PlanLimits".types]
+at_ms = "time"
+backend = "string"
+limited = "bool"
+paid_extra = "bool?"
+resets_at_ms = "time?"
+session = "f64?"
+weekly = "f64?"
+
+[messages."h7.svc.usage.PlanLimitsBook".live]
+limits = 1
+
+[messages."h7.svc.usage.PlanLimitsBook".retired]
+
+[messages."h7.svc.usage.PlanLimitsBook".types]
+limits = "list<PlanLimits>"
 
 [messages."h7.svc.usage.PluginBook".live]
 rows = 1

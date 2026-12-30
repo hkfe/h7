@@ -619,8 +619,17 @@ mod tests {
         );
         assert_eq!(pick(&seen, "codex"), Verdict::Pass);
         assert!(matches!(pick(&seen, "claude"), Verdict::Confirm(_)));
+        // On another account of it, the agent is the same.
+        let moved = [(1, "claude.k7fm2q9x"), (2, "codex")];
+        hear(
+            &mut seen.asks,
+            &entry(&thread, "thread.backend_swapped", &moved),
+            now,
+        );
+        assert_eq!(pick(&seen, "claude"), Verdict::Pass);
+        assert!(matches!(pick(&seen, "codex"), Verdict::Confirm(_)));
         // Not with a looser mode in the same call.
-        let mut args = strings(&[(1, &thread), (2, "claude")]);
+        let mut args = strings(&[(1, &thread), (2, "codex")]);
         let mode = strings(&[(1, "mode"), (2, "auto")]);
         crate::wire::pb::put_bytes(&mut args, 4, &mode);
         assert!(matches!(

@@ -56,7 +56,10 @@ export interface ModelEntry {
 
 export interface Selection {
   readonly provider: string
+  /** Empty after the thread moved, until its new backend or account names its model. */
   readonly model: string
+  /** The server's label of a model that the catalog does not list. */
+  readonly modelLabel?: string
   /** Option id to value, as the server wrote it. */
   readonly options: Readonly<Record<string, string>>
 }
@@ -209,7 +212,8 @@ export class Catalog {
     if (!node) return undefined
     const options: Record<string, string> = {}
     for (const [k, v] of Object.entries(dict(node.props.get("options")))) if (typeof v === "string") options[k] = v
-    return { provider: str(node.props.get("provider")), model: str(node.props.get("model")), options }
+    const modelLabel = str(node.props.get("model_label"))
+    return { provider: str(node.props.get("provider")), model: str(node.props.get("model")), options, ...(modelLabel === "" ? {} : { modelLabel }) }
   }
 
   /**
@@ -240,14 +244,15 @@ export class Catalog {
 
   /**
    * What the thread has now, in the server's words, for a status line: the
-   * current model's label, and for each choice option of that model the
+   * current model's label (the selection's own for a model the catalog does
+   * not list, as an account can report after a move), and for each choice option of that model the
    * label of the value in use (the selection's, else the Option's default).
    * Nothing is guessed: a model or value the catalog does not list has no label.
    */
   selectionLabels(thread: Where): SelectionLabels {
     const sel = this.selection(thread)
     if (!sel) return { options: {} }
-    const model = this.models({ thread }).find((m) => m.provider === sel.provider && m.id === sel.model)?.label
+    const model = this.models({ thread }).find((m) => m.provider === sel.provider && m.id === sel.model)?.label ?? sel.modelLabel
     const options: Record<string, string> = {}
     for (const o of this.effortOptions(thread)) {
       if (o.kind !== OptionKind.CHOICE) continue

@@ -69,7 +69,7 @@ pub fn self_test(dir: &Path) -> Result<String, ServerError> {
 }
 
 /// Opens a connection to `ep` and drops it: something listens there.
-async fn dial(ep: &str) -> Result<(), ServerError> {
+pub(crate) async fn dial(ep: &str) -> Result<(), ServerError> {
     let (_, target) =
         split_endpoint(ep).map_err(|e| ServerError::start("the self-test's pipe", e))?;
     let conn = PipeTransport::new(WireConfig::default().max_frame)

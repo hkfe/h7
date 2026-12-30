@@ -26,7 +26,9 @@ use crate::settings::{PluginSettings, valid_plugin};
 /// The catalog's id: its log and node are at `<node>/catalog/main`.
 pub const LOG_ID: &str = "main";
 /// Where `own_log::folded` keeps the folded book in redb.
-const BOOK_KEY: &str = "svc/catalog/book";
+/// Another name folds the whole log again: the number goes up with a new
+/// field of [`Book`].
+const BOOK_KEY: &str = "svc/catalog/book-2";
 
 /// Called after each append to the catalog log, so the replicator catches
 /// up (Plan 8: `Replicator::appended`).
@@ -139,7 +141,11 @@ async fn apply_pick(
         let reply = thread_call(ctx, thread, "swap_backend", args.encode_to_vec()).await?;
         swapped = t::SwapBackendReply::decode(reply.as_slice()).is_ok_and(|r| r.swapped);
     }
-    let same_model = current.is_some_and(|s| s.provider == next.provider && s.model == next.model);
+    // A model that the thread only reported is not chosen yet: a pick of
+    // that very one is.
+    let same_model = current.is_some_and(|s| {
+        s.provider == next.provider && s.model == next.model && !s.follows.unwrap_or(false)
+    });
     if !swapped && !same_model {
         let args = t::SetModelRequest {
             model: next.model.clone(),
@@ -377,6 +383,24 @@ fn fault_error(f: &OptionFault) -> CatalogError {
         | OptionFault::DuplicateId { id } => (id.clone(), String::new()),
     };
     CatalogError::CatalogBadValue { id, value }.with_cause(f.to_string())
+}
+
+/// The provider of a backend or an account id: the catalog lists each
+/// provider once, never its accounts.
+fn provider_of(login: &str) -> &str {
+    h7_accounts::backend_of(login).unwrap_or(login)
+}
+
+/// The name of `model` when the catalog has none for it.
+fn unlisted(
+    book: &Book,
+    provider: &str,
+    model: &str,
+    label: impl Fn(&str, &str) -> String,
+) -> Option<String> {
+    let mut listed = book.provider(provider).into_iter().flat_map(|p| &p.models);
+    let named = model.is_empty() || listed.any(|m| m.id == model);
+    (!named).then(|| label(provider, model))
 }
 
 impl Catalog {
@@ -732,6 +756,119 @@ impl Catalog {
             .map(|cmd| cmd.source.clone()))
     }
 
+    /// The entry `seq` of `thread`'s log, written at `time_ms`, moved it to
+    /// `login`, a backend or an account of one, with `model` if one was chosen for it. What was picked
+    /// for the login it left counts no longer: neither its model nor its
+    /// options run there, but the effort of a model that goes along stays
+    /// between accounts of one provider, as on the thread. `label` names a provider's model for people.
+    pub async fn moved(
+        &self,
+        thread: &Address,
+        seq: u64,
+        time_ms: u64,
+        login: &str,
+        model: Option<&str>,
+        label: impl Fn(&str, &str) -> String,
+    ) -> Result<(), ServiceError> {
+        let key = thread.to_string();
+        let _one = self.write.lock().await;
+        let book = self.book().await?;
+        // Told again: a pick made since then stays.
+        let current = book.selections.get(&key);
+        let known = match current.and_then(|s| s.moved_seq) {
+            Some(known) => seq <= known,
+            // A pick from before H7 noted the entry: its time says which
+            // came first.
+            None => book.selected_ms.get(&key).is_some_and(|ms| time_ms <= *ms),
+        };
+        if known {
+            return Ok(());
+        }
+        let model = model.unwrap_or_default();
+        let provider = provider_of(login).to_owned();
+        let goes_along = current.filter(|s| s.provider == provider && s.model == model);
+        let effort = goes_along.and_then(|s| s.options.get_key_value(EFFORT));
+        let options = effort.map(|(id, e)| (id.clone(), e.clone()));
+        let next = c::SelectedEvent {
+            thread: key,
+            model_label: unlisted(&book, &provider, model, label),
+            provider,
+            model: model.to_owned(),
+            options: options.into_iter().collect(),
+            moved_seq: Some(seq),
+            follows: model.is_empty().then_some(true),
+        };
+        self.append("selected", &next, &self.server()).await
+    }
+
+    /// The entry `seq` of `thread`'s log says that it runs `model`. It counts
+    /// for a thread that moved and for which nobody chose a model since.
+    pub async fn reported(
+        &self,
+        thread: &Address,
+        seq: u64,
+        model: &str,
+        label: impl Fn(&str, &str) -> String,
+    ) -> Result<(), ServiceError> {
+        let _one = self.write.lock().await;
+        let book = self.book().await?;
+        let Some(current) = book.selections.get(&thread.to_string()) else {
+            return Ok(());
+        };
+        let before_the_move = current.moved_seq.is_none_or(|moved| seq <= moved);
+        let picked = !current.follows.unwrap_or(false);
+        if picked || before_the_move || model.is_empty() || current.model == model {
+            return Ok(());
+        }
+        let next = c::SelectedEvent {
+            model: model.to_owned(),
+            model_label: unlisted(&book, &current.provider, model, label),
+            ..current.clone()
+        };
+        self.append("selected", &next, &self.server()).await
+    }
+
+    /// The entry `seq` of `thread`'s log says that a person or client chose
+    /// `model` on the thread itself. It replaces the model shown, with the
+    /// options that were picked for that one.
+    pub async fn chosen(
+        &self,
+        thread: &Address,
+        seq: u64,
+        model: &str,
+        label: impl Fn(&str, &str) -> String,
+    ) -> Result<(), ServiceError> {
+        let _one = self.write.lock().await;
+        let book = self.book().await?;
+        let Some(current) = book.selections.get(&thread.to_string()) else {
+            return Ok(());
+        };
+        // Told again: a pick made since then stays.
+        if model.is_empty() || current.moved_seq.is_some_and(|known| seq <= known) {
+            return Ok(());
+        }
+        let options = match current.model == model {
+            true => current.options.clone(),
+            false => BTreeMap::new(),
+        };
+        let next = c::SelectedEvent {
+            model: model.to_owned(),
+            model_label: unlisted(&book, &current.provider, model, label),
+            options,
+            moved_seq: Some(seq),
+            follows: None,
+            ..current.clone()
+        };
+        self.append("selected", &next, &self.server()).await
+    }
+
+    /// The last entry of `thread`'s log; `None` without one.
+    async fn head_of(&self, thread: &Address) -> Result<Option<u64>, CatalogError> {
+        let head = self.store.logs().head(thread).await;
+        let head = head.map_err(|e| other(internal(format!("reading {thread}'s log: {e}"))))?;
+        Ok((head.0 > 0).then_some(head.0))
+    }
+
     /// Whether `name` (a leading `/` is ignored) is an agent skill of the
     /// provider `thread` has selected. A thread with no selection, or no
     /// thread, takes a skill of any enabled provider. Names match in any case.
@@ -774,9 +911,11 @@ impl Catalog {
         let _one = self.write.lock().await;
         let book = self.book().await.map_err(other)?;
         let current = book.selections.get(&key);
+        // A client may name the thread's own backend, which can be an account.
         let provider_id = req
             .provider
-            .clone()
+            .as_deref()
+            .map(|id| provider_of(id).to_owned())
             .or_else(|| current.map(|s| s.provider.clone()))
             .unwrap_or_default();
         let provider =
@@ -794,8 +933,9 @@ impl Catalog {
         let same_provider = current.is_some_and(|s| s.provider == provider.id);
         let model_id = match (&req.model, current) {
             (Some(m), _) => m.clone(),
-            (None, Some(s)) if same_provider => s.model.clone(),
-            // A new provider and no model named: its default, else its first.
+            (None, Some(s)) if same_provider && !s.model.is_empty() => s.model.clone(),
+            // A new provider, or a thread that moved and did not start yet,
+            // and no model named: the default, else the first.
             (None, _) => provider
                 .models
                 .iter()
@@ -820,9 +960,17 @@ impl Catalog {
             provider: provider.id.clone(),
             model: model.id.clone(),
             options,
+            moved_seq: current.and_then(|s| s.moved_seq),
+            follows: None,
+            model_label: None,
         };
         if current != Some(&next) {
             apply_pick(ctx, &thread, current, &next, &model.options).await?;
+            // What the thread logged of it is this pick, told again later.
+            let next = c::SelectedEvent {
+                moved_seq: next.moved_seq.max(self.head_of(&thread).await?),
+                ..next
+            };
             self.append("selected", &next, &Origin::call(ctx))
                 .await
                 .map_err(other)?;

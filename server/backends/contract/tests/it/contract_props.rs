@@ -149,14 +149,16 @@ fn event_body() -> impl Strategy<Value = EventBody> {
             prop::option::of(finite()),
             prop::option::of(finite()),
             prop::option::of(any::<u64>()),
+            any::<bool>(),
             any::<bool>()
         )
-            .prop_map(|(session, weekly, resets_at_ms, limited)| {
+            .prop_map(|(session, weekly, resets_at_ms, limited, paid_extra)| {
                 EventBody::Limits(Limits {
                     session,
                     weekly,
                     resets_at_ms,
                     limited,
+                    paid_extra,
                 })
             }),
         (

@@ -37,6 +37,11 @@ pub const COMMANDS: &[Builtin] = &[
         usage: "/version",
     },
     Builtin {
+        name: "account",
+        summary: "Show your accounts, or move this thread to another one",
+        usage: crate::account::USAGE,
+    },
+    Builtin {
         name: "log",
         summary: "The server's recent log records",
         usage: crate::log::USAGE,

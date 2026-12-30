@@ -73,6 +73,7 @@ fn create() -> CreateThread {
         background: false,
         mirrored: false,
         chain: vec![limits()],
+        seen: Vec::new(),
     }
 }
 
@@ -142,6 +143,7 @@ fn a_thread_folds_turns_rules_and_tiers() {
         pb::thread::TierEvent {
             tier: "hot".into(),
             reason: "say".into(),
+            person: None,
         }
         .encode_to_vec(),
     );
@@ -195,6 +197,7 @@ fn children_and_their_tokens_are_counted() {
         kind: "agent".into(),
         title: "helper".into(),
         queued: false,
+        prompted: None,
     };
     log.push(thread::CHILD_SPAWNED, spawned.encode_to_vec());
     assert_eq!(log.state.open_children(), 1);
@@ -221,6 +224,7 @@ fn queued_children_hold_no_slot() {
         kind: "agent".into(),
         title: "later".into(),
         queued: true,
+        prompted: None,
     };
     log.push(thread::CHILD_SPAWNED, queued.encode_to_vec());
     assert_eq!(log.state.children.len(), 1);
@@ -236,6 +240,7 @@ fn a_child_reported_done_twice_counts_its_tokens_once() {
         kind: "agent".into(),
         title: "helper".into(),
         queued: false,
+        prompted: None,
     };
     log.push(thread::CHILD_SPAWNED, spawned.encode_to_vec());
     let done = pb::thread::ChildDoneEvent {
@@ -361,6 +366,7 @@ fn bad_entries_are_counted_not_fatal() {
         pb::thread::TierEvent {
             tier: "lukewarm".into(),
             reason: "?".into(),
+            person: None,
         }
         .encode_to_vec(),
     );
@@ -445,6 +451,7 @@ fn a_snapshot_with_children_rules_and_prompts_round_trips() {
         kind: "agent".into(),
         title: "helper".into(),
         queued: true,
+        prompted: None,
     };
     log.push(thread::CHILD_SPAWNED, spawned.encode_to_vec());
     log.json(

@@ -18,7 +18,7 @@ import type {
   ViewEventKind,
   ViewEventResult,
 } from "../../model"
-import type { BackendState } from "../port"
+import type { Account, AccountMove, BackendState, LimitsEvent } from "../port"
 
 /** Live output that is not logged (the thread service's unreliable `delta` remote). */
 export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }
@@ -78,6 +78,18 @@ export interface Ports {
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */
   onDelta(fn: (delta: Delta) => void): () => void
+  /** usage.limits: what a backend or account last reported in any thread; none when it reported nothing. */
+  planLimits(backend: string): Promise<LimitsEvent | undefined>
+  /** Runs when a login reported other limits; returns the stop function. */
+  onPlanLimits(fn: () => void): () => void
+  /** accounts.list: every provider's logins, as last known. */
+  accounts(): Promise<Account[]>
+  /** accounts.check: asks a provider's program about each of its logins; accounts() has the answers then. */
+  checkAccounts(backend: string): Promise<void>
+  /** Runs when the accounts changed (`accounts.changed`); returns the stop function. */
+  onAccounts(fn: () => void): () => void
+  /** thread.use_account. */
+  useAccount(req: { thread: string; account: string; accepted: readonly string[] }): Promise<AccountMove>
 }
 
 export interface Decoders {

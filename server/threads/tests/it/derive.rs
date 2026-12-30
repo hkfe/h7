@@ -338,6 +338,7 @@ fn children_named_in_the_parents_log_show() {
         kind: "agent".into(),
         title: "w".into(),
         queued: true,
+        prompted: None,
     };
     let m = run(&d, &t, thread::CHILD_SPAWNED, spawned.encode_to_vec());
     assert_eq!(
@@ -660,6 +661,7 @@ fn a_swap_sets_the_backend_and_resets_model_mode_and_effort() {
         from: "claude".into(),
         model: Some("gpt".into()),
         mode: None,
+        fresh: None,
     }
     .encode_to_vec();
     let m = run(&d, &t, thread::BACKEND_SWAPPED, swapped);
@@ -716,4 +718,29 @@ fn the_set_is_ordered_and_covers_every_kind_once() {
     for kind in thread::ALL {
         assert!(all.contains(&kind), "{kind}");
     }
+}
+
+#[test]
+fn a_moved_thread_shows_its_new_backend_and_not_the_old_model() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let at = "h7://you/laptop/thread/1";
+    let swapped = |from: &str, model: Option<&str>| {
+        let e = pb::thread::BackendSwappedEvent {
+            from: from.into(),
+            backend: "codex".into(),
+            model: model.map(str::to_owned),
+            mode: None,
+            ..Default::default()
+        };
+        run(&d, &a(at), thread::BACKEND_SWAPPED, e.encode_to_vec())
+    };
+    let m = swapped("claude", None);
+    assert_eq!(get(&m, at, "backend"), Some(&Value::from("codex")));
+    assert_eq!(get(&m, at, "model"), Some(&Value::Null));
+    let m = swapped("claude", Some("gpt"));
+    assert_eq!(get(&m, at, "model"), Some(&Value::from("gpt")));
+    // A new chat on the same backend.
+    let m = swapped("codex", None);
+    assert_eq!(get(&m, at, "backend"), Some(&Value::from("codex")));
+    assert_eq!(get(&m, at, "model"), None);
 }

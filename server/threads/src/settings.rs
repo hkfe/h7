@@ -4,6 +4,8 @@
 //! - **Model.** A running session switches now (each backend reports the
 //!   change, which it records as `thread.model_changed`); a thread that
 //!   is not running logs the change, and its next session starts with it.
+//!   So does one on an added account for the first model somebody chooses:
+//!   its process must know at its start that it was a choice.
 //! - **Mode.** The same, for a backend that switches modes live. One that
 //!   takes the mode only at launch restarts its session before the next
 //!   message. A mode the manifest marks `bypass` (it runs every tool
@@ -26,6 +28,11 @@
 //!   `thread.notice` says which, in 0.5's words. A backend that is off is
 //!   refused with how to turn it on.
 //!
+//!   It names a provider, never an account: a provider with accounts goes
+//!   on with the login the thread was on last there, and one the thread
+//!   was never on with its only login. Nothing is chosen for the user
+//!   (`account.rs`), and the move itself is in `moves.rs`.
+//!
 //! A mirrored subagent runs on its parent's CLI: it is refused.
 
 use h7_backend_contract::{BackendManifest, EffortWhen};
@@ -34,14 +41,17 @@ use h7_kernel::{ActorFault, Body, Ctx, MsgId};
 use h7_services_api::{pb, rt};
 use prost::Message;
 
+use crate::ThreadError;
+use crate::account::provider;
 use crate::actor::ThreadActor;
-use crate::calls::{failed, ok};
-use crate::codes;
+use crate::calls::{coded, failed, ok};
+use crate::host::model_at_start;
 use crate::kinds::backend::stored;
 use crate::kinds::thread as tk;
+use crate::moves::{Move, Moved, Refused};
 use crate::msg::ThreadKind;
-use crate::session::BackendState;
 use crate::state::Created;
+use crate::stops::LeftOpen;
 
 /// The modes a swap carries to the new backend (0.5): any other one,
 /// which could allow more there, goes back to the backend's default.
@@ -119,7 +129,11 @@ impl ThreadActor {
             ));
         }
         let manifest = self.deps.host.manifest(&created.backend);
-        let live = manifest.as_ref().is_none_or(|m| m.capabilities.model_live);
+        // The process that runs started without a model.
+        let first = self.state.asked_model.is_none() || self.relaunch;
+        let live = manifest.as_ref().is_none_or(|m| {
+            m.capabilities.model_live && !(first && model_at_start(m, &created.backend))
+        });
         if self.hot.is_some() && live {
             let input = Input::SetModel {
                 model: model.to_owned(),
@@ -127,20 +141,32 @@ impl ThreadActor {
             if let Err(answer) = self.send_live(input, cause, "model").await {
                 return Ok(answer);
             }
-            // The session records the change when the backend makes it.
+            // The session records the change when the backend makes it;
+            // that it was asked for, only this call knows.
+            self.log_model(ctx, model).await?;
             return Ok(ok(pb::thread::SetModelReply {}.encode_to_vec()));
         }
         if self.hot.is_some() {
             self.relaunch = true;
         }
-        if self.state.model.as_deref() != Some(model) {
-            let ev = pb::thread::ModelChangedEvent {
-                model: model.to_owned(),
-            };
-            self.append(ctx, stored::MODEL_CHANGED, ev.encode_to_vec())
-                .await?;
-        }
+        self.log_model(ctx, model).await?;
         Ok(ok(pb::thread::SetModelReply {}.encode_to_vec()))
+    }
+
+    /// Logs that somebody chose `model`, also when the backend reported
+    /// that very one already.
+    async fn log_model(&mut self, ctx: &Ctx, model: &str) -> Result<(), ActorFault> {
+        self.sync_state().await?;
+        let is = |m: &Option<String>| m.as_deref() == Some(model);
+        if is(&self.state.model) && is(&self.state.asked_model) {
+            return Ok(());
+        }
+        let ev = pb::thread::ModelChangedEvent {
+            model: model.to_owned(),
+            asked: Some(true),
+        };
+        self.append(ctx, stored::MODEL_CHANGED, ev.encode_to_vec())
+            .await
     }
 
     /// `thread.set_mode`.
@@ -293,11 +319,19 @@ impl ThreadActor {
                 "name a backend the model list shows",
             ));
         }
-        if backend == created.backend {
+        // `thread:control` is enough for this call, and it asks nobody
+        // whether the conversation may go to another login.
+        if backend.contains('.') {
+            return Ok(bad_argument(
+                "an account is no backend",
+                "type /account to change it",
+            ));
+        }
+        if backend == provider(&created.backend) {
             return match model {
                 // A `SetModelReply` and `SwapBackendReply { swapped: false }`
                 // encode alike (empty), so the answer is the swap's.
-                Some(m) if self.state.model.as_deref() != Some(m.as_str()) => {
+                Some(m) if self.state.asked_model.as_deref() != Some(m.as_str()) => {
                     self.set_model(ctx, cause, &m).await
                 }
                 _ => Ok(ok(
@@ -311,89 +345,41 @@ impl ThreadActor {
                 "start a new thread on that backend",
             ));
         }
-        match self.deps.host.backend_state(&backend) {
-            BackendState::On => {}
-            BackendState::Off(why) => {
-                return Ok(failed(rt::ServiceError::new(
-                    codes::THREAD_SESSION_FAILED,
-                    format!("{backend} is off: {why}"),
-                    why,
-                )));
+        let target = match self.last_login(&backend).await {
+            Ok(login) => login,
+            Err(e) => return Ok(failed(coded(&e))),
+        };
+        let to = Move {
+            backend: target.clone(),
+            model,
+            fresh: false,
+            accepted: Vec::new(),
+        };
+        let why = match self.move_to(ctx, to).await? {
+            Ok(moved) => {
+                let swapped = matches!(moved, Moved::Yes);
+                return Ok(ok(pb::thread::SwapBackendReply { swapped }.encode_to_vec()));
             }
-            BackendState::Missing => {
-                return Ok(failed(rt::ServiceError::new(
-                    codes::THREAD_SESSION_FAILED,
-                    format!("no backend named {backend} is installed on this server"),
-                    codes::next_step(codes::THREAD_SESSION_FAILED),
-                )));
-            }
-        }
-        // What the session said since the last drain counts.
-        self.drain(ctx).await?;
-        self.sync_state().await?;
-        // A subagent the log leaves open ended with its process.
-        let subagents = self.hot.is_some()
-            && self
-                .state
-                .children
-                .values()
-                .any(|c| c.mirrored && c.done.is_none());
-        if self.state.turn_open || self.asked || subagents || !self.asks.is_empty() {
-            return Ok(bad_argument(
+            Err(why) => why,
+        };
+        Ok(match why {
+            Refused::Busy(_) => bad_argument(
                 "the thread is working",
                 "change the backend when its turn and its agents end",
-            ));
-        }
-        if self.handoff_text(None).await?.is_none() {
-            return Ok(bad_argument(
-                "the thread this one was forked from cannot be read, so its conversation \
-                 cannot move",
-                "start a new thread on that backend",
-            ));
-        }
-        let target = self.deps.host.manifest(&backend);
-        let mode = self
-            .state
-            .mode
-            .clone()
-            .or(created.mode.clone())
-            .filter(|m| CARRIED_MODES.contains(&m.as_str()))
-            .filter(|m| {
-                target
-                    .as_ref()
-                    .is_none_or(|t| t.modes.is_empty() || t.modes.iter().any(|s| s.id == *m))
-            });
-        if self.hot.is_some() {
-            self.cool(ctx, "swap").await?;
-            if let Some(why) = self.unsaved.take() {
-                return Ok(bad_argument(
-                    format!("the end of this conversation could not be saved: {why}"),
-                    "try again to move the thread without it",
-                ));
-            }
-        }
-        self.warm = None;
-        self.relaunch = false;
-        let ev = pb::thread::BackendSwappedEvent {
-            backend,
-            from: created.backend,
-            model,
-            mode,
-        };
-        self.append(ctx, tk::BACKEND_SWAPPED, ev.encode_to_vec())
-            .await?;
-        // 0.5's notice: where the thread goes on, and that the next
-        // message sends the conversation (or what was missed) to the new
-        // backend's provider.
-        let returning = self.state.handoff_since.is_some();
-        let since = self.state.handoff_since;
-        let handed = self.handoff_text(since).await?.flatten();
-        let handed = handed.map(|h| h.left_out);
-        let name = self.backend_name();
-        self.tell(ctx, crate::handoff::notice(&name, returning, handed))
-            .await?;
-        Ok(ok(
-            pb::thread::SwapBackendReply { swapped: true }.encode_to_vec()
-        ))
+            ),
+            Refused::Left(LeftOpen::Unsaved { why }) => bad_argument(
+                format!("the end of this conversation could not be saved: {why}"),
+                "try again to move the thread without it",
+            ),
+            Refused::Left(left) => failed(coded(&ThreadError::NotStopped {
+                addr: self.me.clone(),
+                why: left,
+            })),
+            Refused::Cannot(why) => bad_argument(why, "start a new thread on that backend"),
+            Refused::Backend(e) => failed(e),
+            // Only the user's own `/account` can say yes.
+            Refused::Ask(asked) => failed(coded(&self.needs_ok(&target, &asked))),
+            Refused::Error(e) => failed(coded(&e)),
+        })
     }
 }

@@ -33,6 +33,9 @@ pub(crate) struct Book {
     pub plugin_actions: BTreeMap<String, c::PluginActionsSetEvent>,
     #[prost(message, repeated, tag = "9")]
     pub actions: Vec<c::Action>,
+    /// When each thread's selection was written (Unix ms).
+    #[prost(btree_map = "string, uint64", tag = "10")]
+    pub selected_ms: BTreeMap<String, u64>,
 }
 
 fn decode<M: Message + Default>(e: &StoredEntry) -> Option<M> {
@@ -102,6 +105,7 @@ pub(crate) fn apply(book: &mut Book, e: &StoredEntry) {
         }
         "catalog.selected" => {
             if let Some(s) = decode::<c::SelectedEvent>(e) {
+                book.selected_ms.insert(s.thread.clone(), e.entry.time_ms);
                 book.selections.insert(s.thread.clone(), s);
             }
         }

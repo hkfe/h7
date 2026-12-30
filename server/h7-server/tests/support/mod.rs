@@ -192,7 +192,7 @@ pub async fn paired_server_on(
     let pairing = Pairing::new(
         "tui-1",
         &key.public().to_hex(),
-        Some("*,logs:read,server:stop"),
+        Some("*,logs:read,server:stop,accounts:use"),
         Some("I0"),
     )
     .unwrap();

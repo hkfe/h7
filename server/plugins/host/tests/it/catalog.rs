@@ -134,6 +134,18 @@ fn tools_for_never_grants_debug_tap() {
 }
 
 #[test]
+fn a_plugin_reads_accounts_and_never_chooses_one() {
+    let calls = ["accounts:read", "accounts:use"];
+    for scopes in [&[][..], &["use"], &["read", "use"]] {
+        let got = catalog::tools_for("accounts", &declared(scopes), &["read", "use"], calls);
+        assert!(!got.contains("accounts:use"), "{scopes:?}");
+    }
+    let uses = catalog::uses(&manifest("accounts = { version = \"^1\" }\n")).unwrap();
+    assert!(uses.tools.contains("accounts:read"));
+    assert!(!uses.tools.contains("accounts:use"));
+}
+
+#[test]
 fn tools_for_never_grants_gateway_deliver() {
     // Delivery sends intents to any window: the host and the commands
     // service call it with their own grants, never a plugin's.

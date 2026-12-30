@@ -8,8 +8,8 @@
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { Address, clearNotice, followEvent, forkThread, type H7Client, H7Error, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { accounts as accountsSvc, backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport, usage as usageSvc } from "@h7/client/gen"
 import * as commandsPb from "@h7/client/pb/h7/svc/commands_pb"
 import * as intentsPb from "@h7/client/pb/h7/svc/intents_pb"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
@@ -117,6 +117,8 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const backends = new backendsSvc.BackendsClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
   const secrets = new secretsSvc.SecretsClient(t)
+  const usage = new usageSvc.UsageClient(t)
+  const accounts = new accountsSvc.AccountsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
   let listed: Promise<BackendState[]> | undefined
@@ -284,6 +286,39 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.
     onDelta: () => () => {},
+    planLimits: async (backend) => {
+      const l = (await usage.limits({})).limits.find((x) => x.backend === backend)
+      if (!l) return undefined
+      return {
+        kind: "limits",
+        ...(l.session === undefined ? {} : { session: l.session }),
+        ...(l.weekly === undefined ? {} : { weekly: l.weekly }),
+        ...(l.resetsAtMs === undefined ? {} : { resets_at_ms: Number(l.resetsAtMs) }),
+        limited: l.limited,
+        ...(l.paidExtra ? { paid_extra: true } : {}),
+      }
+    },
+    onPlanLimits: (fn) => followEvent(t, "usage", "limits_changed", fn, fn),
+    accounts: async () => {
+      const [list, known] = await Promise.all([accounts.list({}), backends.list({}).catch(() => undefined)])
+      const names = new Map(known?.backends.map((b) => [b.id, b.name]))
+      return list.accounts.map(({ id, backend, name, state, billing, isDefault, removed }) => {
+        const provider = names.get(backend)
+        return { id, backend, name, state, billing, isDefault, removed, ...(provider ? { provider } : {}) }
+      })
+    },
+    checkAccounts: async (backend) => void (await accounts.check({ backend })),
+    onAccounts: (fn) => followEvent(t, "accounts", "changed", fn, fn),
+    useAccount: async (req) => {
+      const r = await thread(req.thread)
+        .useAccount({ account: req.account, accepted: [...req.accepted] })
+        .catch((e) => {
+          // The Warden speaks of a grant; the user needs to know who can give it.
+          if (codeOf(e) !== "h7/tool_not_granted") throw e
+          throw new H7Error("h7/tool_not_granted", "This device may not change accounts.", { next: "the owner can pair it again with --tools '*,accounts:use'" })
+        })
+      return { moved: r.moved, needsOk: r.needsOk }
+    },
   }
   return ports
 }

@@ -243,6 +243,7 @@ fn a_selection_goes_to_the_threads_selection_node() {
         provider: "claude".into(),
         model: "opus".into(),
         options: BTreeMap::from([("effort".to_owned(), "high".to_owned())]),
+        ..Default::default()
     };
     let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
     let node = "h7://you/laptop/thread/t1/selection/current";
@@ -259,6 +260,8 @@ fn a_selection_goes_to_the_threads_selection_node() {
                     Value::Str("high".into())
                 )]))
             ),
+            // Always written, so one from before does not stay.
+            set(node, "model_label", ""),
         ]
     );
 }

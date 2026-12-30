@@ -436,8 +436,16 @@ pub const BUILTIN: &[ErrorSpec] = &[
     ErrorSpec {
         code: Code::new("h7/backend_session_not_found"),
         title: "The backend no longer has this chat",
-        next: "send a message, or move the thread to another backend: H7's own log has the conversation",
-        doc: "The CLI was asked to go on with an earlier chat and said that it does not exist. H7's own log still has the whole conversation.",
+        next: "type /account fresh to go on in a new chat with the conversation from H7's log",
+        doc: "The CLI was asked to go on with an earlier chat and said that it does not exist. \
+              H7's own log still has the whole conversation.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_login_refused"),
+        title: "The provider refused the login",
+        next: "sign in again on the computer H7 runs on: h7 account login <provider> <name>",
+        doc: "The provider refused the login the thread runs on: it was revoked, or it ended. \
+              The provider's own program can still say that it is signed in.",
     },
     ErrorSpec {
         code: Code::new("h7/backend_manifest"),
@@ -1348,6 +1356,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The limits keeper cooled a thread: its backend session stopped but its warm state could not be saved, so the next heat resumes from the session id in its log.",
     },
     ErrorSpec {
+        code: Code::new("h7/thread_not_stopped"),
+        title: "A thread's old process was not stopped cleanly",
+        next: "try again, or restart H7",
+        doc: "The thread's last backend process has not ended yet, or the end of its conversation could not be written to the log. Until that is settled the thread starts nothing new and does not change its backend.",
+    },
+    ErrorSpec {
         code: Code::new("h7/thread_grant_failed"),
         title: "A thread's grant could not be made",
         next: "restart the server; if it stays, h7 log shows why the grant failed",
@@ -1443,6 +1457,79 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "nothing was installed; try again later, and report it if it keeps failing",
         doc: "H7 installs plugins only from its signed registry. The index, or a build in it, \
               did not match the keys this H7 trusts, so it was refused.",
+    },
+    // Accounts (accounts/src/error.rs).
+    ErrorSpec {
+        code: Code::new("h7/account_bad_folder"),
+        title: "H7 cannot use this folder for an account",
+        next: "choose another folder, or leave --folder out and H7 makes one",
+        doc: "A chosen login folder must be an existing folder on a local disk that is no link, lies outside the workspaces and H7's own folder, and holds no other login.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/account_bad_name"),
+        title: "This cannot be an account's name",
+        next: "choose another name of 1 to 32 characters",
+        doc: "Names have 1 to 32 characters, none of them control characters, are unique for a provider in any case, and are no word of the account commands.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/account_is_main"),
+        title: "The main login is not an added account",
+        next: "name one of the accounts you added",
+        doc: "Main is the provider's usual login. H7 does not rename, move or remove it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/account_main_changed"),
+        title: "H7 was started with another main login",
+        next: "restart H7 from your usual shell, or accept it: h7 account main {backend}",
+        doc: "The variable that names the provider's login folder is not what it was when the first account was added, so Main would be somebody else's login.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/account_missing"),
+        title: "The account's folder is missing or not its own",
+        next: "put it back, or run h7 account folder {backend} {name} <new path>",
+        doc: "H7 starts nothing in a folder that is gone or lacks the account's marker, and never uses another account instead. A removed account counts as missing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/account_not_ready"),
+        title: "The account's login is not finished",
+        next: "on the computer H7 runs on: h7 account login {backend} {name}",
+        doc: "Nothing starts on an account until you signed in and confirmed that it is the right one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/account_not_writable"),
+        title: "H7 cannot write in the account's folder",
+        next: "free some space or fix its permissions",
+        doc: "The provider's program keeps the login and the chats in this folder. The cause line has the system's reason.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/account_unknown"),
+        title: "There is no such account",
+        next: "/account shows them",
+        doc: "Names are compared without their case, within one provider.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/login_protected"),
+        title: "This holds a login",
+        next: "nothing to do: the login is only for the provider's own program",
+        doc: "An agent or a plugin asked for the file a provider's login is in. H7 refuses that whatever rules there are. It cannot see what a command in a shell opens.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/accounts_changed"),
+        title: "Your accounts were changed",
+        next: "nothing to do if it was you; else look at h7 account list and h7 account agreed",
+        doc: "An account, the default or an agreement changed. H7 says so whoever did it, because a program that runs under your name can change accounts.toml.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/accounts_not_saved"),
+        title: "accounts.toml could not be saved",
+        next: "check that H7_HOME is writable and its disk is not full, then try again",
+        doc: "The file is replaced whole or not at all, so the old one is as it was.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/accounts_unreadable"),
+        title: "H7 cannot read accounts.toml",
+        next: "fix the file, then try again",
+        doc: "A list that cannot be read is never taken for an empty one and never overwritten. The usual logins go on working.",
     },
 ];
 

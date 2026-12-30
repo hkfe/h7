@@ -16,7 +16,7 @@ import type { App } from "../state/app"
 import { statusSegments } from "./mounts"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
-import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
+import { type Line, type Span, type Style, clip, cutTo, plain, span, timeOfDay, width } from "../view/text"
 
 /** `text` without control characters, at most 64 characters. */
 function clipText(text: string): string {
@@ -127,9 +127,10 @@ const SEGMENT_GAP = "   │   "
  * The segments joined by a bar, in `room` columns. When they do not fit,
  * parts go one at a time, the first ones first (a part is what lies
  * between ` · ` or the bar): the model before the agents waiting on you.
- * The last part left is cut with `…` rather than lost.
+ * The last part left is cut with `…` rather than lost. The part that holds
+ * `keep` goes after all the others.
  */
-export function fitParts(segments: Line[], room: number): Line {
+export function fitParts(segments: Line[], room: number, keep?: Span): Line {
   // Parts, each with the gap before it.
   const parts: { gap?: Span; part: Line }[] = []
   segments.forEach((segment, i) => {
@@ -144,23 +145,20 @@ export function fitParts(segments: Line[], room: number): Line {
     }
     if (part.length > 0) parts.push({ gap, part })
   })
-  const join = (from: number): Line => parts.slice(from).flatMap(({ gap, part }, i) => [...(i > 0 && gap ? [gap] : []), ...part])
-  for (let from = 0; from < parts.length; from++) {
-    const line = join(from)
+  const kept = keep && parts.find((p) => p.part.includes(keep))
+  const left = [...parts]
+  while (left.length > 0) {
+    const line = left.flatMap(({ gap, part }, i) => [...(i > 0 && gap ? [gap] : []), ...part])
     if (width(plain(line)) <= room) return line
+    if (left.length === 1) break
+    left.splice(left[0] === kept ? 1 : 0, 1)
   }
-  if (parts.length === 0 || room < 2) return []
+  if (left.length === 0 || room < 2) return []
   // One part, still too wide: its start, and `…`.
-  return [...clip(parts[parts.length - 1]!.part, room - 1), span("…", T3)]
+  return [...clip(left[0]!.part, room - 1), span("…", T3)]
 }
 
 const ERR: Style = { fg: "err" }
-
-/** `14:05`, local time. */
-function timeOfDay(ms: number): string {
-  const d = new Date(ms)
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
-}
 
 /** A window's share used: dim below 80%, plain to 95%, then red. */
 function share(label: string, used: number): Span[] {
@@ -171,17 +169,28 @@ function share(label: string, used: number): Span[] {
 /**
  * The account's usage limits, as the thread's backend reports them:
  * `5h 42% · week 18%`, or `limited · resets 14:05` while the backend
- * refuses turns. Nothing before the backend reported any.
+ * refuses turns, or `paid extra usage` once the plan's limit is used up and
+ * turns go on with it. Nothing before the backend reported any.
  */
 export function usageSegment(app: App): Line | undefined {
-  const l = app.usageLimits
+  const l = app.limitsNow()
   if (!l) return undefined
   if (l.limited) return [span("limited", ERR), ...(l.resetsAtMs ? [span(" · resets ", T3), span(timeOfDay(l.resetsAtMs), T2)] : [])]
+  if (l.paidExtra) return [span("paid extra usage", T2)]
   const parts: Span[][] = []
   if (l.session !== undefined) parts.push(share("5h", l.session))
   if (l.weekly !== undefined) parts.push(share("week", l.weekly))
   if (parts.length === 0) return undefined
   return parts.flatMap((p, i) => (i > 0 ? [span(PART_GAP, T4), ...p] : p))
+}
+
+/** The widest an account's name is in the status line. */
+const ACCOUNT_COLUMNS = 24
+
+/** The account the thread is on, when its provider has more than one: `Work`, or `Work (removed)`. */
+export function accountSpan(app: App): Span | undefined {
+  const on = app.account()
+  return on && span(`${cutTo(on.name, ACCOUNT_COLUMNS)}${on.removed ? " (removed)" : ""}`, on.removed ? ERR : T2)
 }
 
 /** The mode option the status line names: the one `actions.pick_mode` opens. */
@@ -245,9 +254,10 @@ export function threadSegment(app: App): Line | undefined {
  * idle` while `h7 update` waits, then `◆ 2 need you ctrl+n` while threads
  * no window shows wait for an answer, then `3 waiting on limits` while
  * calls wait on the server's limits, then the account's usage windows
- * (`5h 42% · week 18%`), then H7's own (keys from `~`, such
- * as `~h7.health`). When room is short the views go first, then the
- * scripts', then the count, and H7's own last.
+ * (`5h 42% · week 18%`) after the account's name (`Work · 5h 42%`), then
+ * H7's own (keys from `~`, such as `~h7.health`). When room is short the
+ * views go first, then the scripts', then the count, then H7's own; the
+ * account's name stays longest, as it says where the text goes.
  * Its key is H7's ctrl+n, which opens the one that has waited longest.
  */
 export function statusLine(app: App, columns: number, own?: Line): Line {
@@ -268,10 +278,11 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   // The server's limits: what waits on them (spec 10.1), then the account's usage windows.
   if (app.serverWaits > 0) segments.push([span(`${app.serverWaits} waiting`, T2), span(" on limits", T3)])
   const usage = usageSegment(app)
-  if (usage) segments.push(usage)
+  const account = accountSpan(app)
+  if (account || usage) segments.push([...(account ? [account] : []), ...(account && usage ? [span(PART_GAP, T4)] : []), ...(usage ?? [])])
   segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
   const room = Math.max(0, columns - width(plain(left)) - 4)
-  const pieces = fitParts(segments, room)
+  const pieces = fitParts(segments, room, account)
   // The plugins' views, before the rest, in what the rest leaves: they go first when room is short.
   const bar = span(SEGMENT_GAP, T4)
   const views = barSegments(app, "status", room - width(plain(pieces)) - (pieces.length > 0 ? width(SEGMENT_GAP) : 0), bar)

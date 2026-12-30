@@ -66,6 +66,7 @@ fn every_kind() -> Script {
             weekly: None,
             resets_at_ms: None,
             limited: false,
+            paid_extra: true,
         }))
         .event(EventBody::Compacted {
             pre_tokens: 10,

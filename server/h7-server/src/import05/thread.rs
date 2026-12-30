@@ -336,6 +336,7 @@ pub fn build(
         background: old.background.is_some(),
         mirrored: false,
         chain: vec![ctx.limits.clone()],
+        seen: Vec::new(),
     };
     let payload = encode_created(&created, me, None)?;
     w.push(None, tk::CREATED.to_string(), payload);

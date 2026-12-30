@@ -19,6 +19,7 @@ use crate::ThreadError;
 use crate::actor::{SelfMsg, ThreadActor};
 use crate::approval::gate::{Final, GateRequest, Offer, RuleScope, ask_hooks, compose};
 use crate::approval::kept::{KeptRules, eligible, offer};
+use crate::approval::logins::{Touch, touches};
 use crate::approval::rules::{PATCH, Rule};
 use crate::codes;
 use crate::grants::IssuedGrant;
@@ -97,7 +98,7 @@ fn bounded(s: String) -> String {
 }
 
 /// Milliseconds since the epoch (0 before it, saturating far after).
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -427,12 +428,35 @@ impl ThreadActor {
                     return Ok(());
                 }
                 let cwd = self.cwd();
+                let touch = self
+                    .deps
+                    .shield
+                    .as_ref()
+                    .map_or(Touch::None, |shield| touches(shield, &tool, &input, &cwd));
+                if touch == Touch::Login {
+                    let why = format!(
+                        "{}: this holds one of the user's logins",
+                        codes::LOGIN_PROTECTED
+                    );
+                    self.answer(Input::Approval {
+                        request_id,
+                        approval: Approval::Deny(why),
+                        mode: None,
+                    })
+                    .await;
+                    return Ok(());
+                }
                 let kept = KeptRules {
                     session: self.state.session_rules.clone(),
                     config: self.deps.kept.config.clone(),
                 };
-                let el = eligible(&kept, &self.deps.rules, &cwd, &tool, &input);
-                let off = offer(&tool, &input, self.deps.keep_rules);
+                let mut el = eligible(&kept, &self.deps.rules, &cwd, &tool, &input);
+                let mut off = offer(&tool, &input, self.deps.keep_rules);
+                if touch == Touch::Ask {
+                    // Asked every time, whatever was kept.
+                    el.clear();
+                    off = None;
+                }
                 let req = GateRequest {
                     thread: self.me.clone(),
                     request_id: request_id.clone(),

@@ -26,6 +26,7 @@ import type { Catalog, DecodedOption, ReplicaNode } from "@h7/client"
 import { type Command, CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 
 import type { UiPiece } from "../../model"
+import { providerOf } from "../../state/accounts"
 import type { BackendState, UiMessage } from "../port"
 import type { Ports } from "./types"
 
@@ -212,7 +213,7 @@ export class BuiltinCommands {
     }
     const [typed, effortTyped] = words as [string, string | undefined]
     // A model the catalog lists, by id or label; any other name (a full id) goes as typed.
-    const provider = this.host.catalog.selection(thread)?.provider ?? text(this.host.thread(thread)?.props.get("backend"))
+    const provider = this.host.catalog.selection(thread)?.provider ?? this.backendOf(thread)
     const q = typed.toLowerCase()
     const listed = this.host.catalog.models({ thread, ...(provider ? { provider } : {}) }).find((m) => m.id.toLowerCase() === q || m.label.toLowerCase() === q)
     let effort: string | undefined
@@ -292,8 +293,9 @@ export class BuiltinCommands {
     this.act({ kind: "pick", title: parsed.new ? "coding agent for a new thread" : "coding agent", options }, thread, uiId)
   }
 
+  /** The agent of the thread, whichever of its accounts the thread is on. */
   private backendOf(thread: string): string {
-    return text(this.host.thread(thread)?.props.get("backend"))
+    return providerOf(text(this.host.thread(thread)?.props.get("backend")))
   }
 
   /** Why this thread cannot go on with `to` in place, or undefined. */

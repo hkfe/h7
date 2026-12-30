@@ -14,6 +14,7 @@ fn limits(session: f64, weekly: f64, limited: Option<u64>) -> Limits {
         weekly: Some(weekly),
         resets_at_ms: limited,
         limited: limited.is_some(),
+        paid_extra: false,
     }
 }
 
@@ -95,7 +96,16 @@ fn a_full_window_is_a_limit_unless_more_is_paid_for() {
                       "secondary":window(20, 10080, 9000), "credits":{"hasCredits":true}}});
     assert_eq!(
         chat.tell("account/rateLimits/updated", paid),
-        [limits(1.0, 0.2, None)]
+        [Limits {
+            paid_extra: true,
+            ..limits(1.0, 0.2, None)
+        }]
+    );
+    // Credits that are not needed yet are not in use.
+    let left = json!({"rateLimits":{"primary":window(99, 300, 1000)}});
+    assert_eq!(
+        chat.tell("account/rateLimits/updated", left),
+        [limits(0.99, 0.2, None)]
     );
 }
 

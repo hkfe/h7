@@ -3,6 +3,8 @@
 -- every git and gh run is refused there: these cases check that dispatch
 -- says why and stops cleanly, and that status and the usage still work.
 
+local Provider = require("../src/provider")
+
 local T1 = "h7://you/laptop/thread/t1"
 
 local function created(cwd: string)
@@ -28,6 +30,14 @@ local function sent(h: any, kind: string): { any }
 	end
 	return out
 end
+
+describe("a thread's agent", function()
+	it("is named without the account", function()
+		expect(Provider.of("claude")):toBe("claude")
+		expect(Provider.of("claude.k7fm2q9x")):toBe("claude")
+		expect(Provider.of("")):toBe("")
+	end)
+end)
 
 describe("dispatch on H7", function()
 	it("loads quietly with nothing to clean", function()

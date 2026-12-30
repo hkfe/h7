@@ -47,7 +47,7 @@ struct World {
 fn world() -> World {
     let env = TestEnv::new();
     let store = env.store();
-    let files: Arc<dyn Hosted> = Arc::new(Files);
+    let files: Arc<dyn Hosted> = Arc::new(Files::default());
     let threads: Arc<dyn Hosted> = Arc::new(Threads::new(store.clone()).unwrap());
     let classify: Arc<dyn Classify<Body>> = Arc::new(
         HostClassify::new()

@@ -428,6 +428,7 @@ fn five_hours(limited: bool, used: f64) -> Limits {
         weekly: None,
         resets_at_ms: limited.then_some(4_102_444_800_000),
         limited,
+        paid_extra: false,
     }
 }
 

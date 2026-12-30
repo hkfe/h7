@@ -195,7 +195,7 @@ export function lacksNamed(has: readonly string[], wanted: string): boolean {
 /**
  * Makes the client's key when missing, and pairs it when clients.toml does
  * not list it. A pairing with `*` that lacks one of `tools`' named-only
- * tools (a window paired before `server:stop` existed), or that is not at
+ * tools (a window paired before `accounts:use` existed), or that is not at
  * `isolation` (a window paired before it ran at LOCAL_ISOLATION), is
  * paired again: the server reads clients.toml again at the next link.
  */
@@ -231,12 +231,12 @@ export interface PairOptions {
 }
 
 /**
- * The local owner's window gets every tool, `logs:read` (`/log`) and
- * `server:stop` (`h7 stop`), which `*` alone leaves out: a device paired by
- * hand with the default `*` cannot read the whole server.log or stop the
- * server.
+ * The local owner's window gets every tool, `logs:read` (`/log`),
+ * `server:stop` (`h7 stop`) and `accounts:use` (`/account`), which `*` alone
+ * leaves out: a device paired by hand with the default `*` cannot read the
+ * whole server.log, stop the server or move threads to another account.
  */
-export const LOCAL_TOOLS = "*,logs:read,server:stop"
+export const LOCAL_TOOLS = "*,logs:read,server:stop,accounts:use"
 
 /**
  * The local owner's window pairs at I0, as 0.5 ran: its threads may work
@@ -258,7 +258,7 @@ export function debugName(window: string): string {
 }
 
 /**
- * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop --isolation I0` on this home,
+ * `h7-server pair <name> <key hex> --tools *,logs:read,server:stop,accounts:use --isolation I0` on this home,
  * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
  * is killed and named).
  */

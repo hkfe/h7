@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
+use h7_accounts::is_main;
 use h7_backend_contract::codes::SESSION_NOT_FOUND;
 use h7_backend_contract::{SubagentStatus, TurnStatus};
 use h7_identity::Limits;
@@ -46,6 +47,10 @@ pub struct Created {
     /// A fork: the backend session its first heat forks.
     #[serde(default)]
     pub fork_session: Option<String>,
+    /// A fork from a log that does not say whose text it starts with: the
+    /// thread it came from, and the entry it ends at there.
+    #[serde(default)]
+    pub seen_in: Option<(Address, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +90,12 @@ pub struct ChildInfo {
     /// A subagent the backend runs and H7 mirrors: it holds no spawn slot.
     pub mirrored: bool,
     pub tokens: u64,
+    /// It was started with a first message.
+    #[serde(default)]
+    pub prompted: bool,
+    /// A mirrored one that the process which runs, or ran last, had.
+    #[serde(default)]
+    pub ran: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,7 +109,13 @@ pub struct ThreadState {
     pub status: Status,
     pub tier: Tier,
     pub session_id: Option<String>,
+    /// The model to show: the one last asked for or reported.
     pub model: Option<String>,
+    /// The model somebody chose for the backend it is on: when the thread
+    /// was created or moved, or since. Never what the backend reported,
+    /// which can be a default or a fallback. A new process starts with it.
+    #[serde(default)]
+    pub asked_model: Option<String>,
     pub tokens: u64,
     pub child_tokens: u64,
     pub turns: u64,
@@ -137,6 +154,9 @@ pub struct ThreadState {
     /// `None`: a new chat, and the whole conversation.
     #[serde(default)]
     pub handoff_since: Option<u64>,
+    /// Messages up to `handoff_since` that the earlier chat may lack.
+    #[serde(default)]
+    pub handoff_lacks: BTreeSet<u64>,
     /// The chats of the backends the thread left, one per backend, each
     /// with the entry it was left at (0.5's `SwapMemory::earlier`): a swap
     /// back resumes that chat with only what it missed.
@@ -152,11 +172,27 @@ pub struct ThreadState {
     /// The message whose turn runs.
     #[serde(default)]
     pub answering: Option<SentMessage>,
-    /// The first message the backend it is on may lack: its turn did not
+    /// The messages the backend it is on may lack: their turns did not
     /// complete, or its process died first. 0: one of the thread that
     /// this one was forked from.
     #[serde(default)]
-    pub unheard: Option<u64>,
+    pub unheard: BTreeSet<u64>,
+    /// When the last turn ended, and whether it completed.
+    #[serde(default)]
+    pub turn_over: Option<(u64, bool)>,
+    /// Whose login the session was started on (`Accounts::person`): the
+    /// folder of a main login can become another one, and another person
+    /// can sign in on an account. A chat goes on only where it was made.
+    #[serde(default)]
+    pub person: u32,
+    /// Per provider, the login the thread was on last.
+    #[serde(default)]
+    pub last: BTreeMap<String, String>,
+    /// Every login that may have some of the conversation: a message was
+    /// sent there, though its turn may have failed. With those of the
+    /// thread this one was forked from or started by.
+    #[serde(default)]
+    pub seen: BTreeSet<String>,
     /// The context chips the next message takes, oldest first.
     #[serde(default)]
     pub chips: Vec<crate::context::Chip>,
@@ -170,11 +206,44 @@ pub struct ThreadState {
 pub struct EarlierChat {
     pub backend: String,
     pub session_id: String,
-    /// What it is known to have ends here: at the
-    /// `thread.backend_swapped` entry that left it, or before the first
-    /// message without a completed turn there.
+    /// The `thread.backend_swapped` entry that left it. What came before,
+    /// it is known to have, but for `lacks`.
     pub seq: u64,
+    /// The messages whose turns there did not complete.
+    #[serde(default)]
+    pub lacks: BTreeSet<u64>,
+    /// As [`ThreadState::person`].
+    #[serde(default)]
+    pub person: u32,
 }
+
+/// What a backend's earlier chat already has of the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Known<'a> {
+    /// Everything up to this entry,
+    pub seq: u64,
+    /// but maybe not these messages and what followed each.
+    pub lacks: &'a BTreeSet<u64>,
+}
+
+impl EarlierChat {
+    pub fn known(&self) -> Known<'_> {
+        Known {
+            seq: self.seq,
+            lacks: &self.lacks,
+        }
+    }
+}
+
+/// After a turn's end, a message that was sent before it and still has no
+/// turn of its own after this long was answered in that turn: a CLI can take
+/// two messages together.
+pub const FOLDED_MS: u64 = 5_000;
+
+/// `thread.tier` reasons of a process that ended without this server: the
+/// time until the entry says nothing about it.
+pub const RESTART: &str = "restart";
+pub const UNSAVED: &str = "unsaved";
 
 /// `thread.handoff` after a message that the backend did not take.
 pub const REFUSED: &str = "refused";
@@ -261,6 +330,7 @@ pub fn encode_fork(c: &CreateThread, me: &Address, of: &ForkOf) -> Result<Vec<u8
     e.from_seq = Some(of.seq);
     e.fork_session = Some(of.session.clone());
     e.fork_behind = of.behind.then_some(true);
+    e.person = Some(of.person).filter(|n| *n > 0);
     Ok(e.encode_to_vec())
 }
 
@@ -286,6 +356,7 @@ fn created_event(
         chain,
         parent: parent.map(|p| p.to_string()),
         mirrored: Some(c.mirrored),
+        seen: c.seen.clone(),
         ..Default::default()
     })
 }
@@ -302,6 +373,7 @@ impl ThreadState {
             tier: Tier::Warm,
             session_id: None,
             model: None,
+            asked_model: None,
             tokens: 0,
             child_tokens: 0,
             turns: 0,
@@ -321,11 +393,16 @@ impl ThreadState {
             chips: Vec::new(),
             chip_seq: 0,
             handoff_since: None,
+            handoff_lacks: BTreeSet::new(),
             earlier: Vec::new(),
             carries: None,
             waiting: VecDeque::new(),
             answering: None,
-            unheard: None,
+            unheard: BTreeSet::new(),
+            turn_over: None,
+            person: 0,
+            last: BTreeMap::new(),
+            seen: BTreeSet::new(),
         }
     }
 
@@ -335,8 +412,21 @@ impl ThreadState {
     pub fn apply(&mut self, me: &Address, entry: &LogEntry, hash: Hash, facts: &dyn RecordFacts) {
         self.head_seq = entry.seq;
         self.head_hash = hash;
+        let settles = match entry.kind.as_str() {
+            backend::stored::USER_MESSAGE | thread::BACKEND_SWAPPED => true,
+            // Nobody knows when a process ended that did so unseen: before
+            // it began the next turn, maybe.
+            thread::TIER => pb::thread::TierEvent::decode(entry.payload.as_ref())
+                .is_ok_and(|e| e.reason != RESTART && e.reason != UNSAVED),
+            _ => false,
+        };
+        if settles {
+            self.folded(entry.time_ms);
+        }
         if entry.kind == backend::stored::USER_MESSAGE {
             self.message_sent(entry.seq);
+            let on = self.backend().to_owned();
+            self.seen.insert(on);
         }
         let payload = entry.payload.as_ref();
         let ok = match entry.kind.as_str() {
@@ -385,12 +475,11 @@ impl ThreadState {
                 .map(|e| self.effort = Some(e.effort).filter(|x| !x.is_empty()))
                 .is_ok(),
             thread::TIER => {
-                let tier = pb::thread::TierEvent::decode(payload)
-                    .ok()
-                    .and_then(|e| tier_of(&e.tier));
-                match tier {
-                    Some(t) => {
+                let read = pb::thread::TierEvent::decode(payload).ok();
+                match read.and_then(|e| Some((tier_of(&e.tier)?, e.person))) {
+                    Some((t, person)) => {
                         self.tier = t;
+                        self.person = person.unwrap_or(self.person);
                         if t != Tier::Hot {
                             self.process_gone();
                         }
@@ -424,7 +513,7 @@ impl ThreadState {
                 .is_ok(),
             kind => match facts.facts(kind, payload) {
                 Some(fact) => {
-                    self.fact(me, fact);
+                    self.fact(me, fact, entry.time_ms);
                     true
                 }
                 // Not a kind this state reads, or unreadable: only count
@@ -474,9 +563,20 @@ impl ThreadState {
         let title = e.title.unwrap_or_default();
         self.title = title.clone();
         self.model = e.model.clone();
+        self.asked_model = e.model.clone().filter(|m| !m.is_empty());
         self.mode = e.mode.clone();
         self.status = Status::Idle;
-        self.unheard = (e.fork_behind == Some(true)).then_some(0);
+        let from = e.forked_from.and_then(|t| t.parse::<Address>().ok());
+        let mut seen_in = None;
+        if let Some(from) = from.filter(|_| e.seen.is_empty()) {
+            // Its session has text already, whoever else's there is.
+            self.seen.insert(e.backend.clone());
+            seen_in = Some((from, e.from_seq.unwrap_or(u64::MAX)));
+        }
+        self.seen.extend(e.seen);
+        self.on_login(&e.backend);
+        self.unheard = BTreeSet::from_iter((e.fork_behind == Some(true)).then_some(0));
+        self.person = e.person.unwrap_or(0);
         self.created = Some(Created {
             kind,
             title,
@@ -490,8 +590,20 @@ impl ThreadState {
             parent,
             at_ms: entry.time_ms,
             fork_session: e.fork_session.filter(|s| !s.is_empty()),
+            seen_in,
         });
         true
+    }
+
+    /// The backend the thread is on, or the account of one; empty before it
+    /// was created.
+    pub fn backend(&self) -> &str {
+        self.created.as_ref().map_or("", |c| &c.backend)
+    }
+
+    fn on_login(&mut self, id: &str) {
+        let provider = id.split('.').next().unwrap_or_default();
+        self.last.insert(provider.to_owned(), id.to_owned());
     }
 
     fn chip_attached(&mut self, e: pb::thread::ContextAttachedEvent) {
@@ -513,7 +625,28 @@ impl ThreadState {
             (None, true) if self.handoff_since.is_some() => Carries::Missed,
             (None, true) => Carries::Whole,
         };
+        // No process was asked: the conversation was imported.
+        if self.tier != Tier::Hot {
+            return;
+        }
         self.waiting.push_back(SentMessage { seq, carries });
+    }
+
+    /// Messages that waited when the last turn ended, and that no turn began
+    /// for since, were part of that turn.
+    fn folded(&mut self, now_ms: u64) {
+        let Some((over, completed)) = self.turn_over else {
+            return;
+        };
+        if self.turn_open || now_ms.saturating_sub(over) < FOLDED_MS {
+            return;
+        }
+        while let Some(m) = self.waiting.pop_front_if(|m| m.seq < self.turn_seq) {
+            match completed {
+                true => self.heard(m),
+                false => self.may_lack(Some(m)),
+            }
+        }
     }
 
     /// The thread's process ended, and its turn with it.
@@ -524,24 +657,43 @@ impl ThreadState {
             self.status = Status::Idle;
         }
         self.unanswered();
+        for child in self.children.values_mut() {
+            child.ran = false;
+        }
     }
 
     /// No turn of the messages so far can complete any more.
     fn unanswered(&mut self) {
         let waiting = std::mem::take(&mut self.waiting);
-        let first = self.answering.take().or(waiting.front().copied());
-        self.may_lack(first);
+        for message in self.answering.take().into_iter().chain(waiting) {
+            self.may_lack(Some(message));
+        }
     }
 
     /// Whether the backend may lack a message.
     pub fn behind(&self) -> bool {
-        self.unheard.is_some() || self.answering.is_some() || !self.waiting.is_empty()
+        !self.unheard.is_empty() || self.answering.is_some() || !self.waiting.is_empty()
     }
 
-    /// The backend may lack the conversation from this message on.
+    /// [`Self::behind`] at `now_ms`: a message that the last turn took along
+    /// has been heard by then.
+    pub fn behind_at(&self, now_ms: u64) -> bool {
+        let mut now = self.clone();
+        now.folded(now_ms);
+        now.behind()
+    }
+
+    /// The backend may lack this message, and what it said to it.
     fn may_lack(&mut self, message: Option<SentMessage>) {
-        let known = self.unheard.into_iter().chain(message.map(|m| m.seq));
-        self.unheard = known.min();
+        self.unheard.extend(message.map(|m| m.seq));
+    }
+
+    /// While the thread waits for its handoff in an earlier chat: what that
+    /// chat has.
+    pub fn handoff_known(&self) -> Option<Known<'_>> {
+        let seq = self.handoff_since?;
+        let lacks = &self.handoff_lacks;
+        Some(Known { seq, lacks })
     }
 
     /// The backend does not have its earlier chat: it needs all of the
@@ -549,6 +701,7 @@ impl ThreadState {
     /// as one that never changed its backend.
     fn earlier_lost(&mut self) {
         if self.handoff && self.handoff_since.take().is_some() {
+            self.handoff_lacks.clear();
             self.forget_earlier();
             self.session_id = None;
         }
@@ -576,9 +729,10 @@ impl ThreadState {
         self.forget_earlier();
         self.handoff = false;
         self.handoff_since = None;
+        self.handoff_lacks.clear();
         // It had every message before this one. A later one can have failed
         // already.
-        self.unheard.take_if(|seq| *seq < message.seq);
+        self.unheard.retain(|seq| *seq >= message.seq);
     }
 
     /// The chat a new process goes on in: of a backend that waits for its
@@ -595,38 +749,63 @@ impl ThreadState {
 
     /// A swap: `created` now names the backend the thread runs on, with
     /// the swap's model and mode (what every later start reads), and the
-    /// old backend's session is gone. The effort goes back to default.
+    /// old backend's session is gone. The effort goes back to default, but
+    /// stays between accounts of one backend. `fresh` starts a new session,
+    /// also on the backend it is on.
     fn swapped(&mut self, e: pb::thread::BackendSwappedEvent, seq: u64) {
         self.unanswered();
         self.carries = None;
-        let unheard = self.unheard.take();
+        let lacks = std::mem::take(&mut self.unheard);
+        let stays = e.from == e.backend;
+        let provider = |id: &str| id.split('.').next().unwrap_or_default().to_owned();
+        let same = provider(&e.from) == provider(&e.backend);
         // The backend left keeps its chat, if it had settled on one (a
         // backend still waiting for its handoff is left as it was found).
         // One that lacks messages from before the fork would need more than
         // this log holds: coming back, it starts a new chat.
         if !self.handoff
-            && unheard != Some(0)
+            && !stays
+            && !lacks.contains(&0)
             && let Some(session_id) = self.session_id.clone()
         {
             self.earlier.retain(|c| c.backend != e.from);
             self.earlier.push(EarlierChat {
                 backend: e.from.clone(),
                 session_id,
-                seq: unheard.map_or(seq, |first| first.saturating_sub(1)),
+                seq,
+                lacks,
+                person: self.person,
             });
+        }
+        if e.fresh.unwrap_or(false) {
+            self.earlier.retain(|c| c.backend != e.backend);
         }
         let back = self.earlier.iter().find(|c| c.backend == e.backend);
         self.handoff_since = back.map(|c| c.seq);
+        self.handoff_lacks = back.map(|c| c.lacks.clone()).unwrap_or_default();
+        let person = back.map(|c| c.person);
         let resume = back.map(|c| c.session_id.clone());
+        // An approval given in the thread was given to that login.
+        if !stays && !(is_main(&e.from) && is_main(&e.backend)) {
+            self.session_rules.clear();
+        }
+        self.on_login(&e.backend);
+        self.asked_model = e.model.clone();
         if let Some(c) = &mut self.created {
             c.backend = e.backend;
             c.model = e.model.clone();
             c.mode = e.mode.clone();
             c.fork_session = None;
         }
-        self.model = e.model;
+        self.person = person.unwrap_or(0);
+        // In the same place the one it reported last is still the best guess.
+        if !stays || e.model.is_some() {
+            self.model = e.model;
+        }
         self.mode = e.mode;
-        self.effort = None;
+        if !same {
+            self.effort = None;
+        }
         self.session_id = resume;
         self.handoff = true;
     }
@@ -647,6 +826,8 @@ impl ThreadState {
                 done: None,
                 mirrored: false,
                 tokens: 0,
+                prompted: e.prompted.unwrap_or(false),
+                ran: false,
             },
         );
         true
@@ -673,7 +854,7 @@ impl ThreadState {
         true
     }
 
-    fn fact(&mut self, me: &Address, fact: Fact) {
+    fn fact(&mut self, me: &Address, fact: Fact, at_ms: u64) {
         match fact {
             Fact::SessionStarted { session_id, model } => {
                 // Another chat than the earlier one it was asked for: that
@@ -695,12 +876,17 @@ impl ThreadState {
                 self.status = Status::Running;
             }
             Fact::TurnEnded { status, tokens, .. } => {
-                match self.answering.take() {
+                // A backend need not say that the turn began.
+                let begun = self.turn_open;
+                let message = self.answering.take();
+                let next = || self.waiting.pop_front_if(|_| !begun);
+                match message.or_else(next) {
                     Some(m) if status == TurnStatus::Completed => self.heard(m),
                     lost => self.may_lack(lost),
                 }
                 self.turn_open = false;
                 self.turn_seq = self.head_seq;
+                self.turn_over = Some((at_ms, status == TurnStatus::Completed));
                 self.turns = self.turns.saturating_add(1);
                 self.tokens = self.tokens.saturating_add(tokens);
                 self.status = if status == TurnStatus::Failed {
@@ -716,7 +902,14 @@ impl ThreadState {
                     self.status = Status::Running;
                 }
             }
-            Fact::ModelChanged { model } => self.model = Some(model),
+            Fact::ModelChanged { model, asked } => {
+                // An older log does not say. There a process was started with
+                // the last model either way.
+                if asked.unwrap_or(true) {
+                    self.asked_model = Some(model.clone());
+                }
+                self.model = Some(model);
+            }
             Fact::ModeChanged { mode } => self.mode = Some(mode),
             Fact::AgentStarted {
                 child,
@@ -742,6 +935,8 @@ impl ThreadState {
                             done: None,
                             mirrored: true,
                             tokens: 0,
+                            prompted: false,
+                            ran: true,
                         },
                     );
                 }
@@ -751,6 +946,7 @@ impl ThreadState {
                     self.status = Status::Running;
                 } else if let Some(info) = self.children.get_mut(&child) {
                     info.done = None;
+                    info.ran = true;
                 }
             }
             Fact::AgentEnded { child, status } => {
@@ -796,6 +992,7 @@ impl ThreadState {
             status: self.status.as_str().to_owned(),
             tier: self.tier,
             tokens: self.tokens,
+            asked: self.turns > 0 || self.behind(),
         }
     }
 

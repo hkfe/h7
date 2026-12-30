@@ -545,7 +545,7 @@ fn ids_that_are_not_address_segments_are_hashed() {
 }
 
 #[test]
-fn state_restores_the_agent_map() {
+fn state_restores_the_agent_map_and_what_works_again_reopens() {
     let mut m = mirror();
     m.route(BackendEvent::main(spawn(
         "toolu_1",
@@ -567,9 +567,13 @@ fn state_restores_the_agent_map() {
     let back: MirrorState = serde_json::from_str(&text_form).unwrap();
     assert_eq!(back, state);
     let mut restored = Mirror::restore(root(), Arc::new(NoTaint), back);
-    assert_eq!(restored.open_children(), [child("agent/toolu_1")]);
-    let out = restored.route(BackendEvent::sub(id("toolu_2"), text("back")));
-    assert_eq!(logs(&out)[0].1, kinds::AGENT_REOPENED);
+    // The process they ran in is gone, so neither runs.
+    assert!(restored.open_children().is_empty());
+    for agent in ["toolu_1", "toolu_2"] {
+        let out = restored.route(BackendEvent::sub(id(agent), text("back")));
+        assert_eq!(logs(&out)[0].1, kinds::AGENT_REOPENED, "{agent}");
+    }
+    assert_eq!(restored.open_children().len(), 2);
 }
 
 #[test]

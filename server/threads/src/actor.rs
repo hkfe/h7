@@ -4,13 +4,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use h7_accounts::{Shield, is_main};
+use h7_backend_contract::codes::{LOGIN_REFUSED, SESSION_NOT_FOUND};
 use h7_backend_contract::{BackendEvent, EventBody, TurnStatus};
 use h7_backend_runtime::hot::Children;
+use h7_backend_runtime::login::SignedIn;
 use h7_backend_runtime::warm::WarmState;
-use h7_backend_runtime::{Input, SessionEvent, SessionStart};
+use h7_backend_runtime::{EngineError, Input, SessionEvent, SessionStart};
 use h7_config::{Effective, Enforce, Isolation, Level};
 use h7_kernel::notice::{Notice, NoticeSink, TracingNotices};
 use h7_kernel::store::{BoxFuture, NewEntry};
@@ -18,7 +21,7 @@ use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Factory, Grant, Hash, Kind, Letter,
     MsgId, Timer,
 };
-use h7_services_api::pb;
+use h7_services_api::{pb, rt};
 use h7_store::blob::BlobSpace;
 use h7_store::catchup::CatchUp;
 use h7_store::log::Appended;
@@ -31,18 +34,26 @@ use crate::ThreadError;
 use crate::approval::gate::{ApprovalHooks, NoHooks};
 use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
 use crate::budgets::LogBudgets;
-use crate::children::{Opened, ThreadChildren};
+use crate::children::{Opened, Place, ThreadChildren};
 use crate::codes;
 use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::kinds::thread as tk;
+use crate::moves::Move;
 use crate::msg::{CreateThread, ForkOf, Say, ThreadKind, ThreadMsg, ThreadReply};
 use crate::session::{
     GrantTools, HeatRequest, HotSession, SessionHost, TAP_CAPACITY, TAP_TICK, ToolCheck,
 };
 use crate::signals::{NullTier, TierEvent, TierSink};
 use crate::spawnq::SpawnQueue;
-use crate::state::{Carries, REFUSED, ThreadState, encode_created, encode_fork};
+use crate::state::{
+    Carries, ChildInfo, FOLDED_MS, Known, REFUSED, RESTART, ThreadState, encode_created,
+    encode_fork,
+};
+use crate::stops::Stops;
+
+/// How long an interrupted turn has to end when its account was removed.
+const LEAVE: Duration = Duration::from_secs(3);
 
 pub struct ThreadDeps {
     pub store: Arc<Store>,
@@ -63,6 +74,10 @@ pub struct ThreadDeps {
     /// How long an approval prompt stays open before it denies (spec 9.3
     /// "with a timeout"; `[approvals] prompt_timeout_s`).
     pub prompt_timeout: Duration,
+    /// What the stops of the threads' processes left open.
+    pub stops: Arc<Stops>,
+    /// Keeps the user's logins from tools, and their folders out of texts.
+    pub shield: Option<Arc<Shield>>,
 }
 
 impl ThreadDeps {
@@ -93,6 +108,20 @@ impl ThreadDeps {
             grace: Duration::from_secs(5),
             keep_rules: true,
             prompt_timeout: crate::approval::kept::ApprovalsConfig::DEFAULT_PROMPT_TIMEOUT,
+            stops: Arc::new(Stops::default()),
+            shield: None,
+        }
+    }
+    pub fn with_shield(mut self, shield: Arc<Shield>) -> Self {
+        self.shield = Some(shield);
+        self
+    }
+    /// `text` without the folders of the user's logins.
+    pub(crate) fn no_folders(&self, text: String) -> String {
+        let cut = self.shield.as_ref().map(|s| s.without_folders(&text));
+        match cut {
+            Some(std::borrow::Cow::Owned(cut)) => cut,
+            _ => text,
         }
     }
     pub fn with_facts(mut self, facts: Arc<dyn RecordFacts>) -> Self {
@@ -206,19 +235,19 @@ pub(crate) enum SelfMsg {
 }
 
 /// Version byte of the snapshot frame.
-const SNAPSHOT_V2: u8 = 2;
+const SNAPSHOT: u8 = 5;
 /// The state in such a frame lacks what later fields hold of the entries
 /// before it: it is read from the log again. The warm state is as good.
-const SNAPSHOT_V1: u8 = 1;
+const SNAPSHOT_OLD: [u8; 4] = [1, 2, 3, 4];
 
 /// The snapshot a thread keeps (Plan 2 stores the bytes in one redb value):
-/// `[2][u32 LE state length][state][warm state bytes, empty for none]`.
+/// `[5][u32 LE state length][state][warm state bytes, empty for none]`.
 /// A frame, not JSON, so a 1 MiB warm state stays 1 MiB.
 fn encode_snapshot(state: &[u8], warm: Option<&[u8]>) -> Option<Vec<u8>> {
     let len = u32::try_from(state.len()).ok()?;
     let warm = warm.unwrap_or_default();
     let mut out = Vec::with_capacity(5 + state.len() + warm.len());
-    out.push(SNAPSHOT_V2);
+    out.push(SNAPSHOT);
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(state);
     out.extend_from_slice(warm);
@@ -233,7 +262,7 @@ type SnapshotParts<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
 /// version (the actor then replays from genesis).
 fn decode_snapshot(bytes: &[u8]) -> Option<SnapshotParts<'_>> {
     let (&v, rest) = bytes.split_first()?;
-    if !matches!(v, SNAPSHOT_V1 | SNAPSHOT_V2) || rest.len() < 4 {
+    if (v != SNAPSHOT && !SNAPSHOT_OLD.contains(&v)) || rest.len() < 4 {
         return None;
     }
     let (len, rest) = rest.split_at(4);
@@ -243,7 +272,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<SnapshotParts<'_>> {
     }
     let (state, warm) = rest.split_at(len);
     Some((
-        (v == SNAPSHOT_V2).then_some(state),
+        (v == SNAPSHOT).then_some(state),
         (!warm.is_empty()).then_some(warm),
     ))
 }
@@ -251,8 +280,22 @@ fn decode_snapshot(bytes: &[u8]) -> Option<SnapshotParts<'_>> {
 /// A part of a thread's conversation (`ThreadActor::said`).
 struct Part {
     turns: Vec<crate::handoff::Turn>,
+    /// How many of them are from before what the reader knows, as their
+    /// turns there did not complete.
+    lacked: usize,
     /// The thread this one was forked from, and the entry it was forked at.
     forked_from: Option<(Address, u64)>,
+}
+
+/// What the next message brings (`ThreadActor::handoff_text`).
+#[derive(Default)]
+pub(crate) struct Handing {
+    /// `None`: there is nothing to bring.
+    pub(crate) handoff: Option<crate::handoff::Handoff>,
+    /// Earlier turns in it that did not complete in the chat it goes to.
+    pub(crate) lacked: usize,
+    /// It has more than those.
+    pub(crate) missed: bool,
 }
 
 /// What became of a message (`ThreadActor::say`).
@@ -263,8 +306,8 @@ pub(crate) enum Delivery {
     Sent { seq: u64 },
     /// It waits in the send queue as item `id`.
     Queued { id: String },
-    /// It was refused: the answer to give.
-    Refused(ThreadReply),
+    /// It was refused, and why.
+    Refused(ThreadError),
 }
 
 pub struct ThreadActor {
@@ -287,6 +330,8 @@ pub struct ThreadActor {
     pub(crate) opened: Arc<Mutex<Opened>>,
     /// Spawns waiting for a free slot (memory only, Decision 7).
     pub(crate) spawns: SpawnQueue,
+    /// Where each of those starts, as it was when they were asked for.
+    pub(crate) places: BTreeMap<Address, Place>,
     /// This child already told its parent it is done (Task 15).
     pub(crate) reported: bool,
     /// The main agent's turn ended in this drain; report after the fold.
@@ -309,11 +354,17 @@ pub struct ThreadActor {
     /// The person was told that the relaunch waits for running agents
     /// (0.5's `relaunch_told`): once per wait.
     relaunch_told: bool,
-    /// Why the last stop could not save the end of the conversation.
-    pub(crate) unsaved: Option<String>,
     /// A message went out with only what the backend's earlier chat
     /// lacks: the person is told once if that chat is lost.
-    returning: bool,
+    pub(crate) returning: bool,
+    /// The backend said that it does not have the chat it was to open.
+    pub(crate) not_found: bool,
+    /// The provider refused the login in the turn that runs.
+    pub(crate) login_refused: bool,
+    /// Since when what runs on a removed account is asked to end.
+    leaving: Option<Instant>,
+    /// When the last turn of the process that runs ended.
+    turn_over: Option<Instant>,
 }
 
 /// Told when a command goes to a backend that lacks the conversation
@@ -339,19 +390,25 @@ fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) 
     ActorFault::failed(code, e)
 }
 
-/// What `e` comes from: the end of its chain of sources.
-fn root_cause(e: &dyn std::error::Error) -> String {
-    let mut at = e;
-    while let Some(source) = at.source() {
-        at = source;
-    }
-    at.to_string()
-}
-
 /// The store still answers `Fork` or `Ahead` after a replay from genesis.
 #[derive(Debug, thiserror::Error)]
 #[error("the log of {0} does not fit even after a replay from genesis")]
 struct LogMismatch(Address);
+
+/// What `e` says, and each cause below it.
+pub(crate) fn causes(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut next = e.source();
+    while let Some(cause) = next {
+        let text = cause.to_string();
+        // A transparent error repeats its source.
+        if !out.ends_with(&text) {
+            out = format!("{out}: {text}");
+        }
+        next = cause.source();
+    }
+    out
+}
 
 /// Most characters of a CLI's stderr line a notice carries.
 const STDERR_NOTICE_CHARS: usize = 200;
@@ -391,6 +448,7 @@ impl ThreadActor {
             cooling: false,
             opened: Arc::new(Mutex::new(Opened::default())),
             spawns,
+            places: BTreeMap::new(),
             reported: false,
             turn_done: None,
             forks: BTreeMap::new(),
@@ -398,8 +456,11 @@ impl ThreadActor {
             asked: false,
             relaunch: false,
             relaunch_told: false,
-            unsaved: None,
             returning: false,
+            not_found: false,
+            login_refused: false,
+            leaving: None,
+            turn_over: None,
         }
     }
 
@@ -411,7 +472,7 @@ impl ThreadActor {
         self.deps.notices.notice(Notice {
             code,
             addr: self.me.clone(),
-            detail,
+            detail: self.deps.no_folders(detail),
             next: codes::next_step(code),
         });
     }
@@ -470,10 +531,18 @@ impl ThreadActor {
         self.sync_state().await
     }
 
-    async fn set_tier(&mut self, ctx: &Ctx, tier: &str, reason: &str) -> Result<(), ActorFault> {
+    pub(crate) async fn set_tier(
+        &mut self,
+        ctx: &Ctx,
+        tier: &str,
+        reason: &str,
+    ) -> Result<(), ActorFault> {
+        // A login that nobody took over has no count.
+        let person = self.deps.host.person(self.state.backend());
         let ev = pb::thread::TierEvent {
             tier: tier.into(),
             reason: reason.into(),
+            person: person.filter(|n| tier == "hot" && *n > 0),
         };
         self.append(ctx, tk::TIER, ev.encode_to_vec()).await
     }
@@ -496,7 +565,7 @@ impl ThreadActor {
         }
     }
 
-    async fn snapshot(&mut self, force: bool) {
+    pub(crate) async fn snapshot(&mut self, force: bool) {
         if self.state.head_seq == 0 {
             return;
         }
@@ -558,6 +627,10 @@ impl ThreadActor {
                 addr: self.me.clone(),
             });
         };
+        if let Err(why) = self.settle_stop(ctx).await {
+            let addr = self.me.clone();
+            return Err(ThreadError::NotStopped { addr, why });
+        }
         // The warm state comes from the last snapshot (usually the last
         // cool). After a crash while hot the log can name a newer session;
         // the log wins, so a warm state for another session is dropped.
@@ -600,10 +673,10 @@ impl ThreadActor {
             ),
         };
         // The log's model, mode and effort win over the warm state's: a
-        // change made while the thread was not running is only there.
-        if let Some(model) = self.state.model.clone().or(created.model.clone()) {
-            start.model = Some(model);
-        }
+        // change made while the thread was not running is only there. Not
+        // the model it reported: that can be a default or a fallback, and
+        // must not pass for a choice.
+        start.model = self.state.asked_model.clone();
         if let Some(mode) = self.state.mode.clone().or(created.mode.clone()) {
             start.mode = Some(mode);
         }
@@ -617,11 +690,12 @@ impl ThreadActor {
             fresh,
             children: self.children_hook(),
             tap: tx,
+            shield: self.deps.shield.clone(),
         };
         let session = self.deps.host.heat(req).await?;
         self.warm = None;
-        self.unsaved = None;
         let pid = session.pid();
+        self.deps.stops.started(&self.me, session.life());
         self.hot = Some(session);
         self.tap = Some(rx);
         self.arm_drain(ctx);
@@ -649,12 +723,30 @@ impl ThreadActor {
             t.cancel();
         }
         self.tap = None;
-        if let Some(hot) = self.hot.take() {
-            match hot.stop(self.deps.grace).await {
-                Ok(w) => self.warm = Some(w),
-                Err(e) => self.notice(codes::THREAD_COOL_FAILED, e.to_string()),
+        self.stop_hot().await;
+    }
+
+    /// Stops the process; `false` without one. What the stop leaves open
+    /// is kept in [`Stops`].
+    pub(crate) async fn stop_hot(&mut self) -> bool {
+        let Some(hot) = self.hot.take() else {
+            return false;
+        };
+        let life = hot.life();
+        match hot.stop(self.deps.grace).await {
+            Ok(w) => self.warm = Some(w),
+            Err(e) => {
+                self.notice(codes::THREAD_COOL_FAILED, e.to_string());
+                // The error itself names the thread's session, not the cause.
+                let why = std::error::Error::source(&e).map(causes);
+                let why = why.unwrap_or_else(|| e.to_string());
+                self.deps.stops.set_unsaved(&self.me, why);
             }
         }
+        if life.is_some_and(|l| !l.over()) {
+            self.notice(codes::THREAD_NOT_STOPPED, self.not_ended().to_string());
+        }
+        true
     }
 
     /// One `Drain` at a time: each drain arms the next while hot, so a slow
@@ -703,24 +795,25 @@ impl ThreadActor {
         self.tap = None;
         // Subagents opened since the last drain still get their thread.
         self.open_mirrored(ctx).await?;
-        // A turn that ended on what was read here still reports.
-        if let Some(status) = self.turn_done.take() {
-            self.sync_state().await?;
+        // A turn that ended on what was read here still reports, and so does
+        // one that this cuts off.
+        self.sync_state().await?;
+        let cut = (self.asked || self.state.turn_open).then_some(TurnStatus::Interrupted);
+        let ended = self.turn_done.take().or(cut);
+        if let Some(status) = ended {
             self.report_done(ctx, status).await;
         }
         self.asked = false;
-        let Some(hot) = self.hot.take() else {
+        if !self.stop_hot().await {
             return Ok(());
-        };
-        match hot.stop(self.deps.grace).await {
-            Ok(w) => self.warm = Some(w),
-            Err(e) => {
-                self.unsaved = Some(root_cause(&e));
-                self.notice(codes::THREAD_COOL_FAILED, e.to_string());
-            }
         }
         self.cancel_asks(ctx).await?;
+        self.end_mirrored(ctx).await?;
         self.set_tier(ctx, "warm", reason).await?;
+        if ended.is_some() {
+            // No turn's end sends what waits, so it says so.
+            self.pause_queue(ctx).await?;
+        }
         self.snapshot(true).await;
         self.deps.tiers.tier(TierEvent::Cooled {
             thread: self.me.clone(),
@@ -804,14 +897,23 @@ impl ThreadActor {
     }
 
     /// Logs `thread.created` for a create already checked, mints the
-    /// thread's grant and tells the tiers.
+    /// thread's grant and tells the tiers. A new top-level thread starts on
+    /// the user's default login of its backend.
     pub(crate) async fn log_created(
         &mut self,
         ctx: &Ctx,
-        c: CreateThread,
+        mut c: CreateThread,
         fork: Option<ForkOf>,
         parent: Option<Address>,
     ) -> Result<ThreadReply, ActorFault> {
+        // Written out in full: another default later moves no thread. A
+        // child or a fork comes with its login.
+        if fork.is_none() && parent.is_none() && !c.mirrored && is_main(&c.backend) {
+            c.backend = match self.default_login(&c.backend).await {
+                Ok(login) => login,
+                Err(e) => return Ok(ThreadReply::failed(&e)),
+            };
+        }
         let payload = match &fork {
             Some(of) => encode_fork(&c, &self.me, of),
             None => encode_created(&c, &self.me, parent.as_ref()),
@@ -844,7 +946,7 @@ impl ThreadActor {
         cause: MsgId,
     ) -> Result<ThreadReply, ActorFault> {
         Ok(match self.say(ctx, say, cause).await? {
-            Delivery::Refused(reply) => reply,
+            Delivery::Refused(e) => ThreadReply::failed(&e),
             Delivery::Sent { .. } | Delivery::Queued { .. } => ThreadReply::Accepted,
         })
     }
@@ -870,30 +972,30 @@ impl ThreadActor {
                 // A paused queue goes on: its first message goes now. One
                 // that cannot go is put back (and told) by `send_next`;
                 // this one stays queued either way.
-                self.send_next(ctx, cause).await?;
+                let _ = self.send_next(ctx, cause).await?;
             }
             return Ok(Delivery::Queued { id });
         }
         Ok(match self.send_say(ctx, say, cause).await? {
-            reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
-            _ => Delivery::Sent { seq: self.sent_seq },
+            Err(e) => Delivery::Refused(e),
+            Ok(()) => Delivery::Sent { seq: self.sent_seq },
         })
     }
 
     /// Why this thread takes no message: it was never created, or it is a
     /// mirrored subagent its parent's CLI drives.
-    pub(crate) fn say_checks(&self) -> Option<ThreadReply> {
+    pub(crate) fn say_checks(&self) -> Option<ThreadError> {
         let Some(created) = &self.state.created else {
-            return Some(ThreadReply::failed(&ThreadError::NotCreated {
+            return Some(ThreadError::NotCreated {
                 addr: self.me.clone(),
-            }));
+            });
         };
         if created.mirrored {
             let what = "a mirrored subagent is driven by its parent's CLI";
-            return Some(ThreadReply::failed(&ThreadError::BadMessage {
+            return Some(ThreadError::BadMessage {
                 addr: self.me.clone(),
                 what,
-            }));
+            });
         }
         None
     }
@@ -906,8 +1008,17 @@ impl ThreadActor {
         ctx: &Ctx,
         say: Say,
         cause: MsgId,
-    ) -> Result<ThreadReply, ActorFault> {
+    ) -> Result<Result<(), ThreadError>, ActorFault> {
         self.sent_seq = 0;
+        if let Err(e) = self.check_login(ctx).await? {
+            return Ok(Err(e));
+        }
+        self.sync_state().await?;
+        self.leave_old_login(ctx).await?;
+        let hands = !self.takes_command(&say.text) && self.hands_on().await?;
+        if let Err(e) = self.may_send(hands).await {
+            return Ok(Err(e));
+        }
         self.relaunch_now(ctx).await?;
         // The chips go before the text; they go once the session has it.
         let (chips, text) = self.take_chips(&say.text);
@@ -919,8 +1030,9 @@ impl ThreadActor {
         let mut carries = None;
         if self.state.handoff {
             let since = self.state.handoff_since;
-            let Some(handoff) = self.handoff_text(since).await? else {
-                return Ok(ThreadReply::failed(&ThreadError::BadMessage {
+            let known = self.state.handoff_known();
+            let Some(Handing { handoff, .. }) = self.handoff_text(known).await? else {
+                return Ok(Err(ThreadError::BadMessage {
                     addr: self.me.clone(),
                     what: "the conversation before this message cannot be read",
                 }));
@@ -937,10 +1049,10 @@ impl ThreadActor {
             }
         }
         if let Err(e) = self.heat(ctx).await {
-            return Ok(ThreadReply::failed(&e));
+            return Ok(Err(e));
         }
         if let Err(e) = self.store_images(ctx, &say).await {
-            return Ok(ThreadReply::failed(&e));
+            return Ok(Err(e));
         }
         if let Some(carries) = carries {
             self.log_handoff(ctx, carries.as_str()).await?;
@@ -956,6 +1068,7 @@ impl ThreadActor {
         {
             // No turn started, so the thread is not busy: a `Busy` sent
             // before the write would never be cleared (no `TurnEnded`).
+            let unrecorded = matches!(e, EngineError::Unrecorded);
             let err = ThreadError::Session {
                 addr: self.me.clone(),
                 code: e.code(),
@@ -964,7 +1077,14 @@ impl ThreadActor {
             if self.user_message_after(before.0, before.1).await != 0 {
                 self.log_handoff(ctx, REFUSED).await?;
             }
-            return Ok(ThreadReply::failed(&err));
+            // It took nothing and runs nothing: end it, so that the next
+            // message gets a new process.
+            self.sync_state().await?;
+            if !unrecorded && !self.asked && !self.state.turn_open {
+                self.cool(ctx, "refused").await?;
+                self.tell_lost(ctx).await?;
+            }
+            return Ok(Err(err));
         }
         self.sent_seq = self.user_message_after(before.0, before.1).await;
         self.chips_sent(ctx, &chips).await?;
@@ -976,7 +1096,142 @@ impl ThreadActor {
         if carries == Some(Carries::Nothing) {
             self.tell(ctx, COMMAND_ALONE.into()).await?;
         }
-        Ok(ThreadReply::Accepted)
+        Ok(Ok(()))
+    }
+
+    /// Before a message: whether the thread's login may still be used, and is
+    /// the one the process has that runs. If not, the process stops, unless
+    /// it is in the middle of something. Before anything else is asked: a
+    /// removed account takes no agreement.
+    pub(crate) async fn check_login(
+        &mut self,
+        ctx: &Ctx,
+    ) -> Result<Result<(), ThreadError>, ActorFault> {
+        let now = self.deps.host.login(&self.me, self.state.backend()).await;
+        self.sync_state().await?;
+        let Some(login) = self.hot.as_ref().map(|hot| hot.login()) else {
+            return Ok(now.map(drop));
+        };
+        match &now {
+            Ok(now) if *now == login => return Ok(Ok(())),
+            Err(e) if !e.login_gone() => {}
+            _ if self.at_rest() => self.cool(ctx, "account").await?,
+            Ok(_) => {
+                return Ok(Err(ThreadError::NotStopped {
+                    addr: self.me.clone(),
+                    why: self.old_login(),
+                }));
+            }
+            Err(_) => {}
+        }
+        Ok(now.map(drop))
+    }
+
+    /// A message still waits for its turn: one that was sent into the turn
+    /// before. If none begins soon, that turn took it along.
+    pub(crate) fn waits(&self) -> bool {
+        let soon = |over: Instant| over.elapsed() < Duration::from_millis(FOLDED_MS);
+        self.hot.is_some() && !self.state.waiting.is_empty() && self.turn_over.is_none_or(soon)
+    }
+
+    /// Another person signed in on the thread's login (`h7 account login`),
+    /// or the user accepted another folder for the main one (`h7 account
+    /// main`), and the chat the thread would go on in is from before. It
+    /// starts a new one, as `ThreadMsg::Fresh` does; then the conversation
+    /// goes there as to any login that does not have it.
+    pub(crate) async fn leave_old_login(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let on = self.state.backend().to_owned();
+        let (Some(now), Some(created)) = (self.deps.host.person(&on), &self.state.created) else {
+            return Ok(());
+        };
+        let chat = self.state.resume().is_some() || created.fork_session.is_some();
+        if self.hot.is_some() || !chat || now == self.state.person {
+            return Ok(());
+        }
+        let ev = pb::thread::BackendSwappedEvent {
+            backend: on.clone(),
+            from: on,
+            model: self.state.asked_model.clone(),
+            mode: self.state.mode.clone().or(created.mode.clone()),
+            fresh: Some(true),
+        };
+        self.warm = None;
+        self.returning = false;
+        self.append(ctx, tk::BACKEND_SWAPPED, ev.encode_to_vec())
+            .await?;
+        let text = format!(
+            "{} has another login now, and this chat belongs to the one before. The thread \
+             goes on in a new chat, and the first message there also sends the conversation \
+             so far.",
+            self.backend_name()
+        );
+        self.tell(ctx, text).await
+    }
+
+    /// Nothing runs in the process that a stop would cut off, or is waited
+    /// for.
+    fn at_rest(&self) -> bool {
+        let subagent = |c: &ChildInfo| c.mirrored && c.done.is_none();
+        !self.asked
+            && !self.waits()
+            && !self.state.turn_open
+            && self.asks.is_empty()
+            && !self.state.children.values().any(subagent)
+    }
+
+    /// The process has a login that is no longer the thread's: the account
+    /// was removed, or somebody signs in again.
+    fn login_over(&self) -> bool {
+        let over =
+            |hot: &dyn HotSession| !(self.deps.host).holds(self.state.backend(), hot.login());
+        self.hot.as_deref().is_some_and(over)
+    }
+
+    /// Stops a process whose login is no longer the thread's; `false` while
+    /// it goes on. A turn may end on the login it began on, unless the user
+    /// removed the account: then it is interrupted, as `h7 account remove`
+    /// said, and what still runs after [`LEAVE`] is cut off.
+    async fn leave_login(&mut self, ctx: &Ctx) -> Result<bool, ActorFault> {
+        if !self.login_over() {
+            self.leaving = None;
+            return Ok(false);
+        }
+        // The session tells of a turn's end before it logs it.
+        self.sync_state().await?;
+        if !self.at_rest() {
+            if !self.deps.host.removed(self.state.backend()) {
+                return Ok(false);
+            }
+            let Some(since) = self.leaving else {
+                self.leaving = Some(Instant::now());
+                if let Some(hot) = &self.hot
+                    && let Err(e) = hot.send(Input::Interrupt, None).await
+                {
+                    self.notice(codes::THREAD_SESSION_FAILED, e.to_string());
+                }
+                return Ok(false);
+            };
+            if since.elapsed() < LEAVE {
+                return Ok(false);
+            }
+            self.exited_unreported();
+            self.deps.tiers.tier(TierEvent::Busy {
+                thread: self.me.clone(),
+                busy: false,
+            });
+        }
+        let cut = self.leaving.take().is_some();
+        self.cool(ctx, "account").await?;
+        if cut {
+            // What waits was meant for it as well.
+            self.pause_queue(ctx).await?;
+            let text = format!(
+                "{} was removed, so what still ran on it was stopped.",
+                self.backend_name()
+            );
+            self.tell(ctx, text).await?;
+        }
+        Ok(true)
     }
 
     async fn log_handoff(&mut self, ctx: &Ctx, carries: &str) -> Result<(), ActorFault> {
@@ -987,18 +1242,29 @@ impl ThreadActor {
     }
 
     /// Whether `text` is a command of the thread's backend.
-    fn takes_command(&self, text: &str) -> bool {
-        let backend = self.state.created.as_ref().map(|c| c.backend.as_str());
-        let manifest = backend.and_then(|b| self.deps.host.manifest(b));
+    pub(crate) fn takes_command(&self, text: &str) -> bool {
+        let manifest = self.deps.host.manifest(self.state.backend());
         is_command(text) && manifest.is_some_and(|m| m.capabilities.commands)
     }
 
-    /// Says once that the backend's earlier chat is lost.
+    /// Says once that the backend's chat is lost, and what can be done.
     async fn tell_lost(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let not_found = std::mem::take(&mut self.not_found);
         if !self.state.handoff {
             self.returning = false;
+            if !not_found {
+                return Ok(());
+            }
+            // Not by itself: a broken CLI can look like a lost session, and
+            // the whole conversation costs usage.
+            let text = format!(
+                "{} could not reopen this chat. Type /account fresh to go on in a new chat \
+                 with the conversation from H7's own log.",
+                self.backend_name()
+            );
+            return self.tell(ctx, text).await;
         }
-        if !self.returning || self.state.handoff_since.is_some() {
+        if !(self.returning || not_found) || self.state.handoff_since.is_some() {
             return Ok(());
         }
         self.returning = false;
@@ -1047,7 +1313,7 @@ impl ThreadActor {
             .children
             .values()
             .any(|c| c.mirrored && c.done.is_none());
-        if self.state.turn_open {
+        if self.state.turn_open || self.waits() {
             return Ok(());
         }
         if subagents {
@@ -1073,13 +1339,9 @@ impl ThreadActor {
 
     /// The thread's backend as people know it (its manifest's name).
     pub(crate) fn backend_name(&self) -> String {
-        let id = self
-            .state
-            .created
-            .as_ref()
-            .map(|c| c.backend.clone())
-            .unwrap_or_default();
-        self.deps.host.manifest(&id).map_or(id, |m| m.backend.name)
+        let id = self.state.backend();
+        let manifest = self.deps.host.manifest(id);
+        manifest.map_or_else(|| id.to_owned(), |m| m.backend.name)
     }
 
     /// Says so when `level` runs looser than asked (I2 as I1 in 0.6.0), so
@@ -1143,42 +1405,52 @@ impl ThreadActor {
 
     /// The swap handoff (`handoff.rs`) from this thread's log: the
     /// person's messages, the agent's texts and its tool calls and
-    /// results, in turns; back in an earlier chat, only those after the
-    /// entry `since`. A fork's conversation begins in the thread it was
-    /// forked from. The outer `None`: that thread cannot be read.
+    /// results, in turns; back in an earlier chat, only those it does not
+    /// have (`known`). A fork's conversation begins in the thread it was
+    /// forked from. `None`: that thread cannot be read.
     pub(crate) async fn handoff_text(
         &self,
-        since: Option<u64>,
-    ) -> Result<Option<Option<crate::handoff::Handoff>>, ActorFault> {
+        known: Option<Known<'_>>,
+    ) -> Result<Option<Handing>, ActorFault> {
         use crate::handoff::{Reader, Turn};
-        let Some(own) = self.said(&self.me, since.unwrap_or(0), u64::MAX).await? else {
+        let Some(own) = self.said(&self.me, known, u64::MAX).await? else {
             return Ok(None);
         };
-        let mut parent = own.forked_from.filter(|_| since.is_none());
+        let lacked = own.lacked;
+        let missed = own.turns.len() > lacked;
+        let mut parent = own.forked_from.filter(|_| known.is_none());
         let mut parts = vec![own.turns];
         while let Some((thread, last)) = parent {
             // A fork is newer than its parent, so this ends.
-            let Some(part) = self.said(&thread, 0, last).await? else {
+            let Some(part) = self.said(&thread, None, last).await? else {
                 return Ok(None);
             };
             parts.push(part.turns);
             parent = part.forked_from;
         }
         let turns: Vec<Turn> = parts.into_iter().rev().flatten().collect();
-        let reader = if since.is_some() {
-            Reader::Returning
-        } else {
-            Reader::New
+        let reader = match known {
+            None => Reader::New,
+            Some(_) if lacked > 0 => Reader::Behind,
+            Some(_) => Reader::Returning,
         };
-        Ok(Some(crate::handoff::build(&turns, reader)))
+        let handoff = crate::handoff::build(&turns, reader).map(|mut h| {
+            h.text = self.deps.no_folders(h.text);
+            h
+        });
+        Ok(Some(Handing {
+            handoff,
+            lacked,
+            missed,
+        }))
     }
 
-    /// What the log of `thread` says after the entry `since`, up to `last`;
+    /// What the log of `thread` says up to `last`, without what is `known`;
     /// `None` when there is no such log.
     async fn said(
         &self,
         thread: &Address,
-        since: u64,
+        known: Option<Known<'_>>,
         last: u64,
     ) -> Result<Option<Part>, ActorFault> {
         use crate::handoff::{Line, Turn};
@@ -1191,6 +1463,10 @@ impl ThreadActor {
             .unwrap_or_default();
         let mut forked_from = None;
         let mut turns: Vec<Turn> = Vec::new();
+        let mut lacked = 0;
+        // In what the reader lacks of the part it knows: from such a message
+        // to the first one it has after the end of that turn.
+        let (mut taking, mut ended) = (false, false);
         let push = |turns: &mut Vec<Turn>, line: Line| {
             if turns.is_empty() {
                 turns.push(Turn::default());
@@ -1219,15 +1495,31 @@ impl ThreadActor {
                     let from = e.forked_from.and_then(|t| t.parse::<Address>().ok());
                     forked_from = from.zip(e.from_seq);
                 }
-                if item.entry.seq <= since {
-                    continue;
+                let kind = item.entry.kind.as_str();
+                if let Some(known) = known
+                    && item.entry.seq <= known.seq
+                {
+                    match kind {
+                        stored::USER_MESSAGE if known.lacks.contains(&item.entry.seq) => {
+                            (taking, ended) = (true, false);
+                        }
+                        stored::USER_MESSAGE if ended => taking = false,
+                        // Or its process, and the turn with it.
+                        stored::TURN_ENDED | tk::TIER => ended = true,
+                        _ => {}
+                    }
+                    if !taking {
+                        continue;
+                    }
+                    lacked += usize::from(kind == stored::USER_MESSAGE);
                 }
-                match item.entry.kind.as_str() {
+                match kind {
                     stored::USER_MESSAGE => {
                         if let Ok(e) = pb::thread::UserMessageEvent::decode(payload) {
+                            let images = (e.images > 0).then_some(Line::Images(e.images));
                             turns.push(Turn {
                                 user: Some(e.text),
-                                lines: Vec::new(),
+                                lines: images.into_iter().collect(),
                             });
                         }
                     }
@@ -1272,7 +1564,11 @@ impl ThreadActor {
                 break;
             }
         }
-        Ok((seq > 0).then_some(Part { turns, forked_from }))
+        Ok((seq > 0).then_some(Part {
+            turns,
+            lacked,
+            forked_from,
+        }))
     }
 
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to
@@ -1287,12 +1583,17 @@ impl ThreadActor {
             }
         }
         if events.is_empty() {
-            self.arm_drain(ctx);
+            if !self.leave_login(ctx).await? {
+                self.arm_drain(ctx);
+            }
             return Ok(());
         }
+        let mut failed = false;
         for ev in events {
             match ev {
                 SessionEvent::Backend(BackendEvent { agent, body }) => {
+                    failed |= matches!(&body, EventBody::TurnEnded { status, .. }
+                        if agent.is_none() && *status == TurnStatus::Failed);
                     self.on_event(ctx, agent.map(|a| a.0), body).await?
                 }
                 SessionEvent::Exited {
@@ -1303,6 +1604,7 @@ impl ThreadActor {
                     if !expected {
                         self.notice(codes::THREAD_SESSION_FAILED, last_line(&stderr_tail));
                     }
+                    failed |= !expected;
                     self.exited_unreported();
                     self.deps.tiers.tier(TierEvent::Busy {
                         thread: self.me.clone(),
@@ -1315,13 +1617,51 @@ impl ThreadActor {
         }
         self.sync_state().await?;
         self.tell_lost(ctx).await?;
+        if failed {
+            // The program's own error may not name the cause.
+            let host = self.deps.host.clone();
+            let why = host.not_writable(&self.me, self.state.backend()).await;
+            if let Some(why) = why {
+                self.tell(ctx, format!("{why}.")).await?;
+            }
+            self.tell_sign_in(ctx).await?;
+        }
         if let Some(status) = self.turn_done.take() {
             self.report_done(ctx, status).await;
             self.turn_ended(ctx, status).await?;
         }
         self.snapshot(false).await;
-        self.arm_drain(ctx);
+        // Also here: a process that never falls silent must end too.
+        if !self.leave_login(ctx).await? {
+            self.arm_drain(ctx);
+        }
         Ok(())
+    }
+
+    /// After a turn failed: how to sign in again, if the login is why. The
+    /// provider's own error says so whatever its program says, as a login
+    /// that was revoked elsewhere still looks saved.
+    async fn tell_sign_in(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let refused = std::mem::take(&mut self.login_refused);
+        let on = self.state.backend().to_owned();
+        if !self.deps.host.has_accounts(&on) {
+            return Ok(());
+        }
+        // Main can be paid in ways H7 does not see.
+        let what = if refused {
+            "was refused"
+        } else if !is_main(&on) && self.deps.host.signed_in(&on).await == SignedIn::No {
+            "is not there any more"
+        } else {
+            return Ok(());
+        };
+        let text = format!(
+            "The login of {} {what}. Sign in again on the computer H7 runs on: h7 account \
+             login {}",
+            self.backend_name(),
+            self.login_words(&on)
+        );
+        self.tell(ctx, text).await
     }
 
     async fn on_event(
@@ -1355,8 +1695,16 @@ impl ThreadActor {
                     thread: self.me.clone(),
                 });
                 self.asked = false;
+                self.login_refused &= status == TurnStatus::Failed;
+                self.turn_over = Some(Instant::now());
                 self.turn_done = Some(status);
             }
+            EventBody::Notice {
+                code: Some(code), ..
+            } if agent.is_none() && code == SESSION_NOT_FOUND => self.not_found = true,
+            EventBody::Notice {
+                code: Some(code), ..
+            } if agent.is_none() && code == LOGIN_REFUSED => self.login_refused = true,
             body @ (EventBody::ApprovalNeeded { .. }
             | EventBody::Question { .. }
             | EventBody::ApprovalCancelled { .. }) => {
@@ -1433,7 +1781,9 @@ impl ThreadActor {
                     .await?
             }
             ThreadMsg::Say(s) => self.on_say(ctx, s, letter.id).await?,
-            ThreadMsg::Interrupt | ThreadMsg::Cool if self.state.created.is_none() => {
+            ThreadMsg::Interrupt | ThreadMsg::Cool | ThreadMsg::Fresh
+                if self.state.created.is_none() =>
+            {
                 ThreadReply::failed(&ThreadError::NotCreated {
                     addr: self.me.clone(),
                 })
@@ -1454,6 +1804,13 @@ impl ThreadActor {
                     warm: self.warm.is_some(),
                 }
             }
+            ThreadMsg::Fresh => match self.move_to(ctx, Move::fresh(&self.state)).await? {
+                Ok(_) => ThreadReply::Accepted,
+                Err(why) => {
+                    let (code, message) = self.refused(self.state.backend(), why);
+                    ThreadReply::Failed { code, message }
+                }
+            },
             ThreadMsg::Status => ThreadReply::Info(self.state.info(&self.me)),
             msg @ (ThreadMsg::Spawn(_) | ThreadMsg::ChildDone(_)) => {
                 self.on_children(ctx, msg, &letter.from).await?
@@ -1468,11 +1825,15 @@ impl Behaviour for ThreadActor {
             self.load_snapshot();
             self.sync_state().await?;
             self.grant_up(ctx);
-            if self.state.tier == crate::msg::Tier::Hot {
-                self.set_tier(ctx, "warm", "restart").await?;
-            }
             self.cancel_asks(ctx).await?;
+            // Before the entry that says so: until then it is known which
+            // subagents the process had.
+            self.end_mirrored(ctx).await?;
+            if self.state.tier == crate::msg::Tier::Hot {
+                self.set_tier(ctx, "warm", RESTART).await?;
+            }
             self.drop_queued(ctx).await?;
+            self.ask_children(ctx);
             // A restart sends nothing by itself (`queue.rs`).
             self.pause_queue(ctx).await?;
             // An address that was never created is no thread to count
@@ -1545,7 +1906,27 @@ impl Behaviour for ThreadActor {
                         }
                     }
                 }
-                Err(body) => self.on_other(ctx, &letter, body).await?,
+                Err(body) => {
+                    let service = crate::calls::served(&body).is_some();
+                    match self.on_other(ctx, &letter, body).await {
+                        Ok(reply) => reply,
+                        Err(fault) => {
+                            // As above: a full disk is no silence.
+                            let answer = crate::calls::failed(rt::ServiceError::new(
+                                codes::THREAD_STATE,
+                                self.deps.no_folders(causes(&fault)),
+                                codes::next_step(codes::THREAD_STATE),
+                            ));
+                            if let Some(answer) = answer.filter(|_| service)
+                                && letter.kind == Kind::Call
+                                && let Err(e) = ctx.reply(&letter, answer)
+                            {
+                                tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+                            }
+                            return Err(fault);
+                        }
+                    }
+                }
             };
             if let Some(reply) = reply
                 && letter.kind == Kind::Call
@@ -1563,22 +1944,24 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::{
-        SNAPSHOT_V1, SNAPSHOT_V2, STDERR_NOTICE_CHARS, decode_snapshot, encode_snapshot,
-        is_command, last_line,
+        SNAPSHOT, SNAPSHOT_OLD, STDERR_NOTICE_CHARS, decode_snapshot, encode_snapshot, is_command,
+        last_line,
     };
 
     #[test]
     fn a_snapshot_frame_round_trips() {
         let bytes = encode_snapshot(b"state", Some(b"warm")).unwrap();
-        assert_eq!(bytes[0], SNAPSHOT_V2);
+        assert_eq!(bytes[0], SNAPSHOT);
         assert_eq!(
             decode_snapshot(&bytes),
             Some((Some(&b"state"[..]), Some(&b"warm"[..])))
         );
         // An old one: only its warm state is used.
         let mut old = bytes;
-        old[0] = SNAPSHOT_V1;
-        assert_eq!(decode_snapshot(&old), Some((None, Some(&b"warm"[..]))));
+        for version in SNAPSHOT_OLD {
+            old[0] = version;
+            assert_eq!(decode_snapshot(&old), Some((None, Some(&b"warm"[..]))));
+        }
         let bytes = encode_snapshot(b"state", None).unwrap();
         assert_eq!(decode_snapshot(&bytes), Some((Some(&b"state"[..]), None)));
         let bytes = encode_snapshot(b"", Some(b"warm")).unwrap();
@@ -1595,7 +1978,7 @@ mod tests {
         assert_eq!(decode_snapshot(&good[..3]), None, "cut in the length");
         assert_eq!(decode_snapshot(&good[..7]), None, "cut in the state");
         let mut next = good;
-        next[0] = SNAPSHOT_V2 + 1;
+        next[0] = SNAPSHOT + 1;
         assert_eq!(decode_snapshot(&next), None, "unknown version");
     }
 

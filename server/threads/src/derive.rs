@@ -36,7 +36,9 @@ use crate::msg::ThreadKind;
 /// `thread.context_removed`.
 /// 11: a `thread.created` after other entries (a mirrored subagent's, whose
 /// log starts with `agent_started`) keeps the node's status, tier and name.
-pub const RULES: u32 = 11;
+/// 12: a move within one provider keeps the effort, and a new chat in the
+/// same place the model too.
+pub const RULES: u32 = 12;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
@@ -183,7 +185,7 @@ impl ThreadDeriver {
             }
             Fact::Usage { .. } => {}
             Fact::Waiting => tx.set(me, "status", "waiting"),
-            Fact::ModelChanged { model } => {
+            Fact::ModelChanged { model, .. } => {
                 if has_model(me) {
                     tx.set(me, "model", model);
                 }
@@ -322,10 +324,17 @@ impl Deriver for ThreadDeriver {
                 // Only a Thread can be swapped (a top-level one).
                 if is_thread {
                     let or_null = |v: Option<String>| v.map_or(Value::Null, Value::Str);
+                    let provider = |id: &str| id.split('.').next().unwrap_or_default().to_owned();
+                    // As the thread's state: a new chat in the same place
+                    // keeps the model, another account the effort.
+                    if e.from != e.backend || e.model.is_some() {
+                        tx.set(me, "model", or_null(e.model));
+                    }
+                    if provider(&e.from) != provider(&e.backend) {
+                        tx.set(me, "effort", Value::Null);
+                    }
                     tx.set(me, "backend", e.backend);
-                    tx.set(me, "model", or_null(e.model));
                     tx.set(me, "mode", or_null(e.mode));
-                    tx.set(me, "effort", Value::Null);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
             }

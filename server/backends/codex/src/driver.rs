@@ -200,16 +200,29 @@ impl CodexDriver {
     }
 
     fn refuse(&mut self, why: String) -> Reaction {
+        self.refuse_as(codes::BACKEND_ERROR, why)
+    }
+
+    fn refuse_as(&mut self, code: &str, why: String) -> Reaction {
         self.phase = Phase::Refused;
-        let mut events = vec![BackendEvent::main(EventBody::error(
-            codes::BACKEND_ERROR,
-            why,
-        ))];
+        let mut events = vec![BackendEvent::main(EventBody::error(code, why))];
         // Nothing else would end the turns of the messages that wait.
         for _ in std::mem::take(&mut self.queued) {
             events.extend(unsent());
         }
         Reaction::events(events)
+    }
+
+    /// Whether Codex says that it does not have the chat to go on with.
+    /// These are its app-server's words; any other failure (a login, a
+    /// folder, an archived chat) keeps the chat.
+    fn lacks_chat(&self, message: &str) -> bool {
+        let Some(id) = &self.start.resume else {
+            return false;
+        };
+        ["no rollout found for thread id", "thread not found:"]
+            .iter()
+            .any(|words| message.trim() == format!("{words} {id}"))
     }
 
     fn thread_ready(&mut self, result: &Value, rpc: &mut RpcOutbox) -> Reaction {
@@ -331,6 +344,10 @@ impl CliDriver for CodexDriver {
         self.lines.finish()
     }
 
+    fn refused(&self) -> bool {
+        self.phase == Phase::Refused
+    }
+
     fn take_lines(&mut self) -> Vec<String> {
         self.lines.take_replies()
     }
@@ -362,26 +379,18 @@ impl CliDriver for CodexDriver {
             }
             ("initialize", Err(e)) => self.refuse(format!("codex did not start: {}", e.message)),
             ("start" | "resume" | "fork", Ok(result)) => self.thread_ready(&result, rpc),
-            ("fork", Err(e)) => Reaction {
-                events: vec![BackendEvent::main(EventBody::warn(
-                    codes::UNSUPPORTED,
-                    format!(
-                        "codex cannot fork this chat ({}): this is a new one.",
-                        e.message
-                    ),
-                ))],
-                lines: vec![self.new_thread(rpc)],
-            },
-            ("resume", Err(e)) => Reaction {
-                events: vec![BackendEvent::main(EventBody::warn(
-                    codes::BACKEND_ERROR,
-                    format!(
-                        "codex could not resume the chat ({}): this is a new one.",
-                        e.message
-                    ),
-                ))],
-                lines: vec![self.new_thread(rpc)],
-            },
+            // Never a new, empty chat in its place: it would answer as if
+            // nothing had been said.
+            (tag @ ("fork" | "resume"), Err(e)) => {
+                let code = match self.lacks_chat(&e.message) {
+                    true => codes::SESSION_NOT_FOUND,
+                    false => codes::BACKEND_ERROR,
+                };
+                self.refuse_as(
+                    code,
+                    format!("codex could not {tag} the chat: {}", e.message),
+                )
+            }
             ("start", Err(e)) => {
                 self.refuse(format!("codex could not start a thread: {}", e.message))
             }

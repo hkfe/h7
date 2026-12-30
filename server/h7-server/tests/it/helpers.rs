@@ -15,17 +15,19 @@ use h7_backend_runtime::BoxFuture;
 use h7_backend_runtime::helper::{HelperAnswer, HelperAsk, HelperError, HelperUsage};
 use h7_identity::Level;
 use h7_kernel::Address;
-use h7_server::systems::helpers::{Asker, DEFAULT_MAX_TOKENS, PlanLimits, QueuedHelper};
+use h7_server::systems::helpers::{AskError, Asker, DEFAULT_MAX_TOKENS, QueuedHelper};
+use h7_server::systems::plan_limits::PlanLimits;
 use h7_server::systems::services::GrantTokens;
 use h7_services_api::pb::backends as b;
 use h7_services_api::pb::thread as t;
 use h7_services_api::pb::usage as u;
+use h7_services_api::rt;
 use h7_services_host::follow::Follower;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted, now_ms};
 use h7_store::log::NewEntry;
 use h7_store::store::Store;
-use h7_svc_backends::{Backends, StaticCatalog};
+use h7_svc_backends::{Backends, Login, Logins, StaticCatalog};
 use h7_svc_usage::PluginLedger;
 use h7_threads::budgets::LogBudgets;
 use h7_threads::limits::HelperQueue;
@@ -57,7 +59,11 @@ impl Asker for FakeAsker {
         "small-1"
     }
 
-    fn ask<'a>(&'a self, ask: &'a HelperAsk) -> BoxFuture<'a, Result<HelperAnswer, HelperError>> {
+    fn ask<'a>(
+        &'a self,
+        _login: &'a Login,
+        ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, AskError>> {
         self.asked.lock().unwrap().push(ask.clone());
         Box::pin(async move {
             match &self.says {
@@ -65,13 +71,29 @@ impl Asker for FakeAsker {
                     text: (*text).into(),
                     usage: usage.clone(),
                 }),
-                Says::Fail(usage) => Err(HelperError::Failed {
+                Says::Fail(usage) => Err(AskError::Run(HelperError::Failed {
                     why: "overloaded".into(),
                     usage: usage.clone(),
-                }),
+                })),
                 Says::Hang => std::future::pending().await,
             }
         })
+    }
+}
+
+/// Every thread is on Claude, and nobody has added an account.
+struct OneLogin;
+
+impl Logins for OneLogin {
+    fn login_of<'a>(
+        &'a self,
+        _thread: &'a Address,
+    ) -> rt::BoxFuture<'a, Result<Option<String>, rt::ServiceError>> {
+        Box::pin(async { Ok(Some("claude".into())) })
+    }
+
+    fn any_added(&self) -> rt::BoxFuture<'_, Result<bool, rt::ServiceError>> {
+        Box::pin(async { Ok(false) })
     }
 }
 
@@ -113,12 +135,12 @@ fn world(asker: Arc<FakeAsker>, queue: HelperQueue) -> World {
     let mut askers: BTreeMap<String, Arc<dyn Asker>> = BTreeMap::new();
     askers.insert("claude".into(), asker);
     let store = env.store();
-    let limits = PlanLimits::new(store.clone());
+    let limits = Arc::new(PlanLimits::new(store.clone()));
     let ledger = PluginLedger::new(store.clone(), &env.node).unwrap();
     let helper = QueuedHelper::new(queue.clone(), askers, budgets.clone())
         .with_plan_limits(limits.clone())
         .with_ledger(Arc::new(ledger));
-    let backends = Backends::new(catalog(), Some(Arc::new(helper)));
+    let backends = Backends::new(catalog(), Some((Arc::new(helper), Arc::new(OneLogin))));
     let usage = h7_svc_usage::Usage::new(store.clone(), Arc::new(GrantTokens(budgets)));
     let ctx = env.i1(&["backends:complete", "usage:read"]);
     let plugin = env.ctx(
@@ -148,6 +170,7 @@ fn ask(backend: Option<&str>, model: Option<&str>) -> b::CompleteRequest {
         system: None,
         prompt: "Name this chat".into(),
         max_tokens: None,
+        thread: None,
     }
 }
 
@@ -253,6 +276,7 @@ fn limits_event(limited: bool, resets_at_ms: Option<u64>) -> t::LimitsEvent {
         weekly: None,
         resets_at_ms,
         limited,
+        ..Default::default()
     }
 }
 
@@ -326,31 +350,6 @@ async fn another_backends_limit_does_not_stop_claudes_helper() {
     .await;
     assert!(w.limits.limited_until("codex", now_ms()).is_some());
     complete(&w, &ask(None, None)).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hit_limit_holds_until_its_reset_or_five_hours_after_the_report() {
-    let env = TestEnv::new();
-    let limits = PlanLimits::new(env.store());
-    let hour = 3_600_000;
-    limits.seen("claude", &limits_event(true, Some(10 * hour)), hour);
-    assert_eq!(limits.limited_until("claude", 2 * hour), Some(10 * hour));
-    assert_eq!(
-        limits.limited_until("claude", 10 * hour),
-        None,
-        "reset passed"
-    );
-    limits.seen("claude", &limits_event(true, None), 20 * hour);
-    assert_eq!(limits.limited_until("claude", 24 * hour), Some(25 * hour));
-    assert_eq!(limits.limited_until("claude", 25 * hour), None);
-    // An older report never replaces a newer one.
-    limits.seen("claude", &limits_event(false, None), 19 * hour);
-    assert_eq!(limits.limited_until("claude", 24 * hour), Some(25 * hour));
-    assert_eq!(
-        limits.limited_until("codex", 0),
-        None,
-        "no report, no limit"
-    );
 }
 
 /// `usage.plugins` as `(plugin, model, calls, input, output)`, days summed.

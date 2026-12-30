@@ -37,9 +37,10 @@ pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 /// (`thread:control`), rename and pin (`thread:edit`) and fork
 /// (`thread:fork`). Never `thread:approve` (one that sends to a thread
 /// could approve what it asked for), `thread:init`, `thread:spawn` or
-/// `thread:close`. `gateway:deliver` sends intents to windows: only the
-/// host and the commands service call it, until plan (c) makes it a scope
-/// no grant can name.
+/// `thread:close`. `accounts:use` chooses the login your work runs on: only
+/// you do that. `gateway:deliver` sends intents to windows: only the host
+/// and the commands service call it, until plan (c) makes it a scope no
+/// grant can name.
 pub const NEVER_GRANTED: &[&str] = &[
     "plugins:manage",
     "logs:read",
@@ -51,6 +52,7 @@ pub const NEVER_GRANTED: &[&str] = &[
     "thread:init",
     "thread:spawn",
     "thread:close",
+    "accounts:use",
     "gateway:deliver",
 ];
 

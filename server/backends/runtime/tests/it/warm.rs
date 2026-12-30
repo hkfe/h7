@@ -5,7 +5,7 @@ use std::sync::Arc;
 use h7_backend_contract::{AgentId, BackendEvent, EventBody, Limits, SubagentKind};
 use h7_backend_runtime::mirror::{AgentEntry, Mirror, MirrorState};
 use h7_backend_runtime::warm::{WARM_LIMIT, WARM_VERSION, WarmError, WarmState};
-use h7_backend_runtime::{NoTaint, RunEnd, SecretEnv, SessionStart, codes};
+use h7_backend_runtime::{NoTaint, RunEnd, SecretEnv, SessionStart, Stopped, codes};
 use serde_json::json;
 
 fn start() -> SessionStart {
@@ -21,6 +21,7 @@ fn start() -> SessionStart {
 
 fn end() -> RunEnd {
     RunEnd {
+        stopped: Stopped::Ended,
         session_id: Some("s-9".into()),
         model: Some("opus".into()),
         mode: Some("plan".into()),

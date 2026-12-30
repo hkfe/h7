@@ -4,6 +4,8 @@
 // a home shown as `~`. Nothing is read from or written to disk.
 
 import type { Chat, Event } from "../src/model"
+import { account } from "../test/sdk_fakes"
+import type { Stage } from "./scene"
 
 /** The clock every scene starts at: 2026-01-01T00:00:00Z. */
 export const BASE = Date.UTC(2026, 0, 1)
@@ -72,3 +74,50 @@ export const REST: Event[] = [
   { kind: "text", text: "Fixed. `verify` compared with `>`; it now refuses a token at its `exp` second. All 14 auth tests pass." },
   { kind: "turn_ended", usage: { input_tokens: 40, output_tokens: 900 }, cost_usd: 0.38, duration_ms: 41_000, context_used: 46_000, context_window: 200_000 },
 ]
+
+/** An added account, and one with the longest name there can be. */
+export const WORK = "claude.k7fm2q9x"
+export const LONG = "claude.q2w3e4r5"
+export const LONG_NAME = "Upkeep of all older client sites"
+/** The accounts of Claude Code, each in another state. */
+export const ACCOUNTS = [
+  account("claude", "Main"),
+  account(WORK, "Work", { isDefault: true }),
+  account("claude.b4n5m6k7", "Lab", { billing: "per_token" }),
+  account(LONG, LONG_NAME),
+  account("claude.z9x8c7v6", "Uni", { state: "signed_out" }),
+  account("claude.h3j4k5l6", "Old laptop", { state: "missing" }),
+  account("claude.p1o2i3u4", "Side project", { state: "not_ready" }),
+]
+
+/** The thread on `login`, with the turn said, and `accounts` as the server lists them. */
+export async function onAccount(s: Stage, accounts: typeof ACCOUNTS, login = "claude"): Promise<void> {
+  const at = `${NODE}/catalog/main/provider/claude`
+  s.set(at, "Provider", "label", "Claude Code")
+  s.set(at, "Provider", "enabled", true)
+  s.set(THREAD, "Thread", "title", "Fix the token expiry check")
+  s.set(THREAD, "Thread", "backend", login)
+  s.say(...FIRST_STEP, ...REST, { kind: "limits", session: 0.42, weekly: 0.18, limited: false })
+  s.book.list = accounts
+  s.book.changed()
+  await s.until(() => s.app.server.accounts?.length === accounts.length, "the accounts")
+  await s.until(() => s.app.login() === login && s.app.providerName("claude") === "Claude Code", "the login")
+  await s.until(() => s.app.usageLimits?.session === 0.42, "the limits")
+}
+
+/** `/account`, and the picker it opens. */
+export async function openPicker(s: Stage): Promise<void> {
+  s.type("/account")
+  s.advance(1000)
+  s.press({ name: "enter" })
+  await s.until(() => s.app.picker?.kind === "accounts", "the picker")
+}
+
+/** Chooses the highlighted account of a server that asks `needsOk` first. */
+export async function askFirst(s: Stage, needsOk: string[]): Promise<void> {
+  s.book.move = () => ({ moved: false, needsOk })
+  s.press({ name: "enter" })
+  await s.until(() => s.app.picker?.kind === "account_ask", "the question")
+  // Its buttons take keys once the guard is over.
+  s.advance(1000)
+}

@@ -4,12 +4,13 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use h7_kernel::Address;
 use h7_services_api::errors::BackendsError;
 use h7_services_api::pb::backends as b;
 use h7_services_api::rt;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
-use h7_svc_backends::{Backends, Catalog, Helper, StaticCatalog};
+use h7_svc_backends::{Backends, Catalog, Helper, Login, Logins, StaticCatalog};
 use prost::Message;
 
 fn model(id: &str, name: &str) -> b::ModelInfo {
@@ -74,14 +75,40 @@ fn ask(prompt: &str) -> b::CompleteRequest {
         system: None,
         prompt: prompt.into(),
         max_tokens: None,
+        thread: None,
     }
+}
+
+/// Every thread is on Main of `rich`, and nobody added an account.
+struct OneLogin;
+impl Logins for OneLogin {
+    fn login_of<'a>(
+        &'a self,
+        _thread: &'a Address,
+    ) -> rt::BoxFuture<'a, Result<Option<String>, rt::ServiceError>> {
+        Box::pin(async { Ok(Some("rich".to_owned())) })
+    }
+    fn any_added(&self) -> rt::BoxFuture<'_, Result<bool, rt::ServiceError>> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
+fn with(catalog: Arc<StaticCatalog>, helper: Arc<dyn Helper>) -> Backends {
+    Backends::new(catalog, Some((helper, Arc::new(OneLogin))))
 }
 
 struct Echo;
 impl Helper for Echo {
+    fn default_backend(&self) -> &str {
+        "rich"
+    }
+    fn answers(&self, backend: &str) -> bool {
+        backend == "rich"
+    }
     fn complete<'a>(
         &'a self,
         ctx: &'a CallCtx,
+        _login: &'a Login,
         req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
@@ -98,9 +125,16 @@ impl Helper for Echo {
 #[derive(Default)]
 struct Counting(AtomicUsize);
 impl Helper for Counting {
+    fn default_backend(&self) -> &str {
+        "rich"
+    }
+    fn answers(&self, backend: &str) -> bool {
+        backend == "rich"
+    }
     fn complete<'a>(
         &'a self,
         _ctx: &'a CallCtx,
+        _login: &'a Login,
         _req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
@@ -114,9 +148,16 @@ impl Helper for Counting {
 #[derive(Default)]
 struct Capturing(Mutex<Vec<b::CompleteRequest>>);
 impl Helper for Capturing {
+    fn default_backend(&self) -> &str {
+        "rich"
+    }
+    fn answers(&self, backend: &str) -> bool {
+        backend == "rich"
+    }
     fn complete<'a>(
         &'a self,
         _ctx: &'a CallCtx,
+        _login: &'a Login,
         req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
@@ -145,9 +186,16 @@ impl Catalog for Shortening {
 /// Fails every completion with the error it holds.
 struct Failing(fn() -> BackendsError);
 impl Helper for Failing {
+    fn default_backend(&self) -> &str {
+        "rich"
+    }
+    fn answers(&self, backend: &str) -> bool {
+        backend == "rich"
+    }
     fn complete<'a>(
         &'a self,
         _ctx: &'a CallCtx,
+        _login: &'a Login,
         _req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move { Err((self.0)()) })
@@ -217,7 +265,7 @@ async fn catalog_calls() {
 #[tokio::test]
 async fn completions_go_to_the_helper() {
     let env = TestEnv::new();
-    let svc = Backends::new(catalog(), Some(Arc::new(Echo)));
+    let svc = with(catalog(), Arc::new(Echo));
     let req = b::CompleteRequest {
         backend: Some("claude".into()),
         ..ask("hi")
@@ -256,6 +304,8 @@ async fn model_labels_follow_the_catalog() {
     assert_eq!(label(&svc, &env, "rich", "secret").await, "Secret");
     // A model the backend does not list loses its `[...]` suffix.
     assert_eq!(label(&svc, &env, "rich", "other[1m]").await, "other");
+    // An account has the models of its provider.
+    assert_eq!(label(&svc, &env, "rich.k7fm2q9x", "big").await, "Big");
     // An unknown backend leaves the model as it is.
     assert_eq!(label(&svc, &env, "nope", "x[1m]").await, "x[1m]");
 }
@@ -281,7 +331,7 @@ async fn the_catalog_labels_models_first() {
 async fn a_blank_system_prompt_is_dropped() {
     let env = TestEnv::new();
     let helper = Arc::new(Capturing::default());
-    let svc = Backends::new(two(), Some(helper.clone()));
+    let svc = with(two(), helper.clone());
     for system in [Some(""), Some("   "), None, Some("be brief")] {
         let req = b::CompleteRequest {
             system: system.map(str::to_owned),
@@ -353,7 +403,7 @@ async fn list_keeps_order_and_hidden_models() {
 async fn a_bad_completion_is_refused_before_the_helper() {
     let env = TestEnv::new();
     let helper = Arc::new(Counting::default());
-    let svc = Backends::new(two(), Some(helper.clone()));
+    let svc = with(two(), helper.clone());
     let bad = [
         ask("  "),
         b::CompleteRequest {
@@ -432,27 +482,51 @@ async fn an_unknown_method_is_unknown() {
 #[tokio::test]
 async fn a_helper_error_comes_back_unchanged() {
     let env = TestEnv::new();
-    let closed = Backends::new(
+    let closed = with(
         two(),
-        Some(Arc::new(Failing(|| BackendsError::BackendsNoHelper {
+        Arc::new(Failing(|| BackendsError::BackendsNoHelper {
             why: "queue closed".into(),
-        }))),
+        })),
     );
     let err = complete(&closed, &env, &ask("hi")).await.unwrap_err();
     assert_eq!(err.code, "h7/backends_no_helper");
     assert!(err.message.contains("queue closed"), "{}", err.message);
-    let slow = Backends::new(
+    let slow = with(
         two(),
-        Some(Arc::new(Failing(|| {
+        Arc::new(Failing(|| {
             BackendsError::Other(rt::ServiceError::new(
                 "h7/svc_call_timeout",
                 "the helper took too long",
                 "try again",
             ))
-        }))),
+        })),
     );
     assert_eq!(
         complete(&slow, &env, &ask("hi")).await.unwrap_err().code,
         "h7/svc_call_timeout"
     );
+}
+
+#[tokio::test]
+async fn an_accounts_id_gives_its_provider_and_is_in_no_list() {
+    let env = TestEnv::new();
+    let svc = Backends::new(two(), None);
+    let ctx = env.i1(&["backends:read"]);
+    let rows = [
+        ("rich", Some("rich")),
+        ("rich.k7fm2q9x", Some("rich")),
+        // Not the shape of an account's id.
+        ("rich.x", None),
+        ("nope.k7fm2q9x", None),
+    ];
+    for (id, want) in rows {
+        let req = b::GetRequest { id: id.into() }.encode_to_vec();
+        let out = unary(svc.dispatch(&ctx, "get", &req)).await.unwrap();
+        let got = b::GetReply::decode(out.as_slice()).unwrap().backend;
+        assert_eq!(got.map(|b| b.id).as_deref(), want, "{id}");
+    }
+    let req = b::ListRequest {}.encode_to_vec();
+    let out = unary(svc.dispatch(&ctx, "list", &req)).await.unwrap();
+    let list = b::ListReply::decode(out.as_slice()).unwrap().backends;
+    assert!(list.iter().all(|b| !b.id.contains('.')));
 }

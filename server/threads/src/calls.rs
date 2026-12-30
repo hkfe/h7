@@ -3,8 +3,8 @@
 //! `interrupt`, `approve`, `answer_question`, `close`, `rename`, `pin`,
 //! `fork`, the send queue's `queue_edit`, `queue_withdraw`, `queue_move`
 //! and `queue_send_now` (`queue.rs`), and the settings `set_model`,
-//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`), and the
-//! context chips `attach_context` and `remove_context` (`context.rs`). The
+//! `set_mode`, `set_effort` and `swap_backend` (`settings.rs`),
+//! `use_account` and `account` (`account.rs`), and the context chips `attach_context` and `remove_context` (`context.rs`). The
 //! Warden has checked each call's tool (`thread:init`, `thread:send`,
 //! `thread:control`, ...) before it gets here. Prompt replies keep their own path (`approve.rs`).
 
@@ -14,13 +14,14 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use h7_backend_contract::{Approval, Image};
 use h7_backend_runtime::Input;
-use h7_kernel::{ActorFault, Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
+use h7_identity::ACCOUNTS_USE;
+use h7_kernel::{ActorFault, Address, Body, Ctx, Envelope, Grant, Kind, Letter, MsgId};
 use h7_services_api::errors::ThreadError as SvcError;
 use h7_services_api::{pb, rt};
 use prost::Message;
 
 use crate::ThreadError;
-use crate::actor::{Delivery, ThreadActor};
+use crate::actor::{Delivery, Handing, ThreadActor};
 use crate::approve::{ALLOW, DENY, Said};
 use crate::codes;
 use crate::grants::now_secs;
@@ -33,7 +34,7 @@ use crate::signals::TierEvent;
 pub const TITLE_CHARS: usize = 200;
 
 /// The methods served here.
-const SERVED: [&str; 20] = [
+const SERVED: [&str; 22] = [
     "init",
     "send",
     "steer",
@@ -52,6 +53,8 @@ const SERVED: [&str; 20] = [
     "set_mode",
     "set_effort",
     "swap_backend",
+    "use_account",
+    "account",
     "attach_context",
     "remove_context",
 ];
@@ -141,13 +144,13 @@ pub(crate) fn failed(e: rt::ServiceError) -> Option<Body> {
     ))
 }
 
-fn bad_request(e: prost::DecodeError) -> Option<Body> {
+pub(crate) fn bad_request(e: prost::DecodeError) -> Option<Body> {
     failed(rt::ServiceError::bad_request(e))
 }
 
 /// A thread system error as the service error a client reads.
-fn coded(e: &ThreadError) -> rt::ServiceError {
-    rt::ServiceError::new(e.code(), e.to_string(), codes::next_step(e.code()))
+pub(crate) fn coded(e: &ThreadError) -> rt::ServiceError {
+    rt::ServiceError::new(e.code(), e.to_string(), e.next_step())
 }
 
 impl ThreadActor {
@@ -267,6 +270,8 @@ impl ThreadActor {
                 Ok(req) => self.swap_backend(ctx, letter.id, req).await,
                 Err(e) => Ok(bad_request(e)),
             },
+            "use_account" => self.use_account(ctx, letter, args).await,
+            "account" => self.which_account().await,
             "attach_context" => match pb::thread::AttachContextRequest::decode(args) {
                 Ok(req) => self.attach_context(ctx, req).await,
                 Err(e) => Ok(bad_request(e)),
@@ -333,6 +338,15 @@ impl ThreadActor {
                 "name the backend and the folder",
             ));
         }
+        // Which account a thread is on is the user's choice, in one call.
+        if req.backend.contains('.') {
+            return Ok(bad_argument(
+                "a new thread names a backend, not an account",
+                "name the backend, then type /account in the thread",
+            ));
+        }
+        // No thread chooses the user's accounts, whoever starts it.
+        limits.tools = limits.tools.without(ACCOUNTS_USE);
         // The grant is minted again from the logged chain at every wake:
         // it lives as long as a thread's own root grant, never wider.
         limits.expires_at = crate::grants::root_expiry(now_secs());
@@ -346,6 +360,7 @@ impl ThreadActor {
             background: false,
             mirrored: false,
             chain: vec![limits],
+            seen: Vec::new(),
         };
         Ok(match self.log_created(ctx, create, None, None).await? {
             ThreadReply::Created { .. } => ok(pb::thread::InitReply {}.encode_to_vec()),
@@ -389,7 +404,7 @@ impl ThreadActor {
             return Ok(refused);
         }
         let delivery = self.say(ctx, say, letter.id).await?;
-        Ok(self.delivered(delivery, |seq, queued| {
+        Ok(self.delivered(&letter.grant, delivery, |seq, queued| {
             pb::thread::SendReply { seq, queued }.encode_to_vec()
         }))
     }
@@ -413,11 +428,13 @@ impl ThreadActor {
         let delivery = match self.say_checks() {
             Some(refused) => Delivery::Refused(refused),
             None => match self.send_say(ctx, say, letter.id).await? {
-                reply @ ThreadReply::Failed { .. } => Delivery::Refused(reply),
-                _ => Delivery::Sent { seq: self.sent_seq },
+                Err(e) => Delivery::Refused(e),
+                Ok(()) => Delivery::Sent { seq: self.sent_seq },
             },
         };
-        Ok(self.delivered(delivery, |_, _| pb::thread::SteerReply {}.encode_to_vec()))
+        Ok(self.delivered(&letter.grant, delivery, |_, _| {
+            pb::thread::SteerReply {}.encode_to_vec()
+        }))
     }
 
     /// An empty message is refused before anything is logged.
@@ -432,21 +449,34 @@ impl ThreadActor {
     /// the entry's seq and the queue item's id).
     fn delivered(
         &self,
+        grant: &Grant,
         delivery: Delivery,
         reply: impl FnOnce(u64, Option<String>) -> Vec<u8>,
     ) -> Option<Body> {
         let bytes = match delivery {
             Delivery::Sent { seq } => reply(seq, None),
             Delivery::Queued { id } => reply(0, Some(id)),
-            Delivery::Refused(ThreadReply::Failed { code, message }) => {
-                return failed(rt::ServiceError::new(code, message, codes::next_step(code)));
-            }
-            Delivery::Refused(_) => reply(0, None),
+            Delivery::Refused(e) => return failed(self.coded_for(grant, &e)),
         };
         self.deps.tiers.tier(TierEvent::Active {
             thread: self.me.clone(),
         });
         ok(bytes)
+    }
+
+    /// [`coded`], with the login folder for a client that may see it.
+    fn coded_for(&self, grant: &Grant, e: &ThreadError) -> rt::ServiceError {
+        match self.may_use_accounts(grant) {
+            true => rt::ServiceError::new(e.code(), e.with_paths(), e.next_step()),
+            false => coded(e),
+        }
+    }
+
+    /// Whether the sender may choose accounts, and see where their folders
+    /// are.
+    pub(crate) fn may_use_accounts(&self, grant: &Grant) -> bool {
+        let grant = self.deps.grants.verify_letter(grant);
+        grant.is_some_and(|g| g.effective.tools.allows(ACCOUNTS_USE))
     }
 
     /// `thread.interrupt`: pauses the queue and stops the running turn;
@@ -669,13 +699,9 @@ impl ThreadActor {
             return Ok(refused);
         }
         if !self.asked
-            && let ThreadReply::Failed { code, message } = self.send_next(ctx, letter.id).await?
+            && let Err(e) = self.send_next(ctx, letter.id).await?
         {
-            return Ok(failed(rt::ServiceError::new(
-                code,
-                message,
-                codes::next_step(code),
-            )));
+            return Ok(failed(self.coded_for(&letter.grant, &e)));
         }
         Ok(ok(pb::thread::QueueSendNowReply {}.encode_to_vec()))
     }
@@ -713,14 +739,17 @@ impl ThreadActor {
         if !self.deps.host.can_fork(&created.backend) {
             return Ok(self.cannot_fork(format!(
                 "the {} backend cannot fork a thread",
-                created.backend
+                crate::account::provider(&created.backend)
             )));
         }
         if self.state.turn_open {
             return Ok(self.cannot_fork("a turn is running; fork it when the turn ends"));
         }
-        let since = self.state.handoff_since;
-        if self.state.handoff && self.handoff_text(since).await? != Some(None) {
+        let lacks = match self.state.handoff {
+            true => self.handoff_text(self.state.handoff_known()).await?,
+            false => Some(Handing::default()),
+        };
+        if lacks.is_none_or(|h| h.handoff.is_some()) {
             return Ok(self.cannot_fork(format!(
                 "{} does not have its conversation yet; send it a message first",
                 self.backend_name()
@@ -769,22 +798,28 @@ impl ThreadActor {
                 )));
             }
         };
+        let seen = match self.told().await {
+            Ok(told) => told.into_iter().collect(),
+            Err(e) => return Ok(failed(coded(&e))),
+        };
         let create = CreateThread {
             kind: ThreadKind::Thread,
             title,
             backend: created.backend.clone(),
-            model: self.state.model.clone().or(created.model.clone()),
+            model: self.state.asked_model.clone(),
             mode: self.state.mode.clone().or(created.mode.clone()),
             cwd: created.cwd.clone(),
             background: false,
             mirrored: false,
             chain: created.chain.clone(),
+            seen,
         };
         let of = ForkOf {
             thread: self.me.clone(),
             seq,
             session,
-            behind: self.state.behind(),
+            behind: self.state.behind_at(crate::approve::now_ms()),
+            person: self.state.person,
         };
         let out = ctx.letter(
             child.clone(),

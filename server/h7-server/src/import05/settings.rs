@@ -54,7 +54,8 @@ pub fn carry_rules(backup: &Path, home: &Path) -> Result<Carried, Unreadable> {
     if to.exists() {
         return Ok(Carried::Kept);
     }
-    let file: RulesFile = serde_json::from_str(&text).map_err(|e| unreadable(RULES, e))?;
+    let mut file: RulesFile = serde_json::from_str(&text).map_err(|e| unreadable(RULES, e))?;
+    file.drop_retired();
     if let Some(why) = rules_problem(&file) {
         return Err(unreadable(RULES, why));
     }

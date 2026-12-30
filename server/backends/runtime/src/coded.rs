@@ -6,6 +6,7 @@ use h7_errors::{Code, Coded, INTERNAL};
 use crate::helper::HelperError;
 use crate::hot::SessionError;
 use crate::launch::{DetectError, SpawnError};
+use crate::login::StatusError;
 use crate::rate::RateError;
 use crate::record::RecordError;
 use crate::session::{DriverError, EngineError};
@@ -73,6 +74,19 @@ impl Coded for DetectError {
             DetectError::Spawn(error) => Coded::next_step(error),
             DetectError::TooOld { hint, .. } if !hint.is_empty() => Some(hint.clone()),
             _ => None,
+        }
+    }
+}
+
+impl Coded for StatusError {
+    fn code(&self) -> Code {
+        typed(StatusError::code(self))
+    }
+
+    fn next_step(&self) -> Option<String> {
+        match self {
+            StatusError::Spawn(error) => Coded::next_step(error),
+            StatusError::TimedOut { .. } => None,
         }
     }
 }

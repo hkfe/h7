@@ -1,5 +1,9 @@
 # dispatch
 
+## 0.7.1
+
+- With several accounts of one agent: the model call says which thread it is for, so its text goes only to the account that thread is on, and an issue names the agent without the account.
+
 ## 0.7.0
 
 - `/dispatch status` opens its table in the window that ran it, again each time, also after you closed it.

@@ -18,6 +18,7 @@ export const KIND_NAMES: Readonly<Record<string, string>> = {
   approval: "approval_resolved",
   answer: "approval_resolved",
   closed: "ended",
+  backend_swapped: "swapped",
 }
 
 /** The 0.6 thread kinds the TUI shows. */
@@ -32,6 +33,7 @@ export const SHOWN: ReadonlySet<string> = new Set([
   "approval_cancelled",
   "usage",
   "limits",
+  "backend_swapped",
   "goal",
   "notice",
   "user_message",

@@ -23,6 +23,7 @@ pub const CORE_DIRS: &[&str] = &[
     "errors",
     "trace",
     "threads",
+    "accounts",
     "h7-server",
 ];
 

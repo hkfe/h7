@@ -8,6 +8,7 @@ mod coded;
 mod handoff;
 mod hot;
 mod launch;
+mod login;
 mod mirror;
 mod process;
 mod rate;

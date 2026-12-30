@@ -54,7 +54,7 @@ On Windows, pass them like this:
 
 With no terminal to ask on, the script takes the defaults; `NO_COLOR` turns the colors off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
 
-The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings and plugins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
+The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings, plugins and [added accounts](accounts.md) with their logins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
 
 ## With a package manager
 

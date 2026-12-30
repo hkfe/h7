@@ -234,3 +234,22 @@ fn a_symlink_at_the_perfetto_path_is_refused() {
     }
     assert_eq!(std::fs::read(&target).unwrap(), b"keep me", "not truncated");
 }
+
+#[test]
+fn every_record_of_server_log_is_cleaned() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings(dir.path()).with_cleaner(h7_trace::setup::Cleaner::new(|text| {
+        text.replace("secret", "<gone>")
+    }));
+    let (dispatch, guard) = build(&settings).unwrap();
+    tracing::dispatcher::with_default(&dispatch, || {
+        tracing::info!(path = "/x/secret/y", "a secret");
+        tracing::info_span!("work", of = "secret").in_scope(|| tracing::warn!("in a span\nsecret"));
+    });
+    drop(dispatch);
+    drop(guard);
+    let log = std::fs::read_to_string(dir.path().join("server.log")).unwrap();
+    assert!(!log.contains("secret"), "{log}");
+    assert_eq!(log.matches("<gone>").count(), 4, "{log}");
+    assert!(log.contains("/x/<gone>/y"), "{log}");
+}

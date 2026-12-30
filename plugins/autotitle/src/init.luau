@@ -83,9 +83,9 @@ local function checkTitle(address: string)
 		checked(address, c, seen)
 		return
 	end
-	local answer, err =
-		Backends:Complete(nil, model:Get(), nil, Title.prompt(c.state.title, c.entries, c.state.first), MAX_TOKENS)
-			:Await()
+	-- With the thread: its text goes only to the account the thread is on.
+	local prompt = Title.prompt(c.state.title, c.entries, c.state.first)
+	local answer, err = Backends:Complete(nil, model:Get(), nil, prompt, MAX_TOKENS, address):Await()
 	local title = if answer then Title.clean(answer.Text) else nil
 	if title == nil then
 		print("autotitle: the model gave no title: " .. (if err then err.message else "no title in its answer"))

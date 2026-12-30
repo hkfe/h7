@@ -10,6 +10,13 @@ pub const THREAD_BAD_MESSAGE: &str = "h7/thread_bad_message";
 pub const THREAD_SESSION_FAILED: &str = "h7/thread_session_failed";
 pub const THREAD_STATE: &str = "h7/thread_state";
 pub const THREAD_COOL_FAILED: &str = "h7/thread_cool_failed";
+/// Declared by the thread service schema (`thread.toml`).
+pub const THREAD_CANNOT_SWAP: &str = "h7/thread_cannot_swap";
+/// Declared by the thread service schema (`thread.toml`).
+pub const ACCOUNT_NEEDS_OK: &str = "h7/account_needs_ok";
+/// Declared by the thread service schema (`thread.toml`).
+pub const ACCOUNT_SIGNED_OUT: &str = "h7/account_signed_out";
+pub const THREAD_NOT_STOPPED: &str = "h7/thread_not_stopped";
 pub const THREAD_GRANT_FAILED: &str = "h7/thread_grant_failed";
 pub const APPROVAL_DENIED: &str = "h7/approval_denied";
 pub const RULE_INVALID: &str = "h7/rule_invalid";
@@ -27,13 +34,17 @@ pub const APPROVAL_TIMED_OUT: &str = "h7/approval_timed_out";
 /// owns the code and its next step).
 pub const ISOLATION_FELL_BACK: &str = h7_config::isolation::ISOLATION_FELL_BACK.as_str();
 
-pub const ALL: [&str; 20] = [
+/// A tool call would read or change a login.
+pub const LOGIN_PROTECTED: &str = "h7/login_protected";
+
+pub const ALL: [&str; 22] = [
     THREAD_NOT_CREATED,
     THREAD_EXISTS,
     THREAD_BAD_MESSAGE,
     THREAD_SESSION_FAILED,
     THREAD_STATE,
     THREAD_COOL_FAILED,
+    THREAD_NOT_STOPPED,
     THREAD_GRANT_FAILED,
     APPROVAL_DENIED,
     RULE_INVALID,
@@ -47,6 +58,7 @@ pub const ALL: [&str; 20] = [
     THREAD_NO_REPLY,
     GRANT_WIDER,
     APPROVAL_TIMED_OUT,
+    LOGIN_PROTECTED,
     ISOLATION_FELL_BACK,
 ];
 
@@ -64,6 +76,7 @@ pub fn coded(text: &'static str) -> h7_errors::Code {
 /// The next step a person sees for `code` (the registry holds the same text).
 pub fn next_step(code: &str) -> &'static str {
     match code {
+        LOGIN_PROTECTED => "nothing to do: the login is only for the provider's own program",
         THREAD_NOT_CREATED => "create the thread first, then send to it",
         THREAD_EXISTS => "create the thread with a new address",
         THREAD_BAD_MESSAGE => {
@@ -74,6 +87,7 @@ pub fn next_step(code: &str) -> &'static str {
             "the thread rebuilds from its log on the next message; h7 log shows the entry"
         }
         THREAD_COOL_FAILED => "the thread was stopped anyway; its next message resumes it",
+        THREAD_NOT_STOPPED => "try again, or restart H7",
         THREAD_GRANT_FAILED => "restart the server; if it stays, h7 log shows why the grant failed",
         APPROVAL_DENIED => "change the plugin rule that denied it, or run the tool yourself",
         RULE_INVALID => "fix the rule in config.toml [approvals] allow; h7 log shows which",
@@ -95,7 +109,15 @@ pub fn next_step(code: &str) -> &'static str {
         APPROVAL_TIMED_OUT => {
             "nobody answered in time, so the tool was denied; send again and answer the prompt"
         }
+        // The error itself knows more (`ThreadError::next_step`).
+        _ if is_account(code) => "/account shows what is wrong with it",
         ISOLATION_FELL_BACK => h7_config::isolation::FELL_BACK_NEXT,
         _ => "h7 log shows the cause",
     }
+}
+
+/// Whether `code` is one of `h7_accounts`.
+fn is_account(code: &str) -> bool {
+    code.strip_prefix("h7/")
+        .is_some_and(|name| name.starts_with("account"))
 }

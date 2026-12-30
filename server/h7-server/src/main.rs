@@ -12,6 +12,8 @@ fn main() -> ExitCode {
     };
     match h7_server::run(cmd) {
         Ok(()) => ExitCode::SUCCESS,
+        // What happened was said already.
+        Err(ServerError::Said) => ExitCode::FAILURE,
         Err(e) => fail(e),
     }
 }

@@ -84,7 +84,10 @@ fn turn_records_become_facts() {
             backend::MODEL_CHANGED,
             json!({"record": "event", "type": "model_changed", "model": "x"})
         ),
-        Some(Fact::ModelChanged { model: "x".into() })
+        Some(Fact::ModelChanged {
+            model: "x".into(),
+            asked: Some(false)
+        })
     );
 }
 
@@ -169,6 +172,7 @@ fn create(levels: usize) -> ThreadMsg {
         background: false,
         mirrored: false,
         chain: (0..levels).map(|_| limits("t")).collect(),
+        seen: Vec::new(),
     })
 }
 

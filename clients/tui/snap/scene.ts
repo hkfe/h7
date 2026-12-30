@@ -3,9 +3,10 @@
 
 import type { Prop } from "@h7/client"
 import type { Key } from "../src/input/key"
-import type { LimitsEvent } from "../src/connection/port"
+import type { LimitsEvent, SwappedEvent } from "../src/connection/port"
 import type { Chat, Event } from "../src/model"
 import type { App } from "../src/state/app"
+import type { FakeAccounts } from "../test/sdk_fakes"
 import type { Mask } from "./grid"
 
 export interface Scene {
@@ -30,9 +31,13 @@ export interface Stage {
   type(text: string): void
   press(k: Key): void
   /** Puts one event in the open thread's log. */
-  say(...events: (Event | LimitsEvent)[]): void
+  say(...events: (Event | LimitsEvent | SwappedEvent)[]): void
   /** Sets one property of a state-tree node (a thread's under that thread). */
   set(node: string, type: string, prop: string, value: Prop): void
+  /** The accounts the server lists (`book.changed()` once they are set) and what it answers to a move. */
+  book: FakeAccounts
+  /** What each login last reported of its limits. */
+  limits: Map<string, LimitsEvent>
   /** Waits until `done()` (polling the app, never a fixed time). */
   until(done: () => boolean, what: string, ms?: number): Promise<void>
   /** Moves the window's clock on. */

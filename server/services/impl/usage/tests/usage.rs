@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use h7_identity::Level;
@@ -11,7 +12,7 @@ use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::log::NewEntry;
 use h7_store::store::Store;
-use h7_svc_usage::{NoBudgets, PluginLedger, Usage, UsageSink, day_of};
+use h7_svc_usage::{LimitsReader, NoBudgets, PluginLedger, Usage, UsageSink, day_of};
 use prost::Message;
 
 #[test]
@@ -95,6 +96,7 @@ async fn sums_turns_by_day_and_model_and_survives_a_reset() {
     let thread = env.addr("thread/1");
     let changed = t::ModelChangedEvent {
         model: "haiku".into(),
+        ..Default::default()
     }
     .encode_to_vec();
     append(
@@ -148,6 +150,128 @@ async fn sums_turns_by_day_and_model_and_survives_a_reset() {
         first,
         "a reset forgets the thread, then feeds it again"
     );
+}
+
+fn started(session: &str) -> Vec<u8> {
+    t::SessionStartedEvent {
+        session_id: session.into(),
+        model: "opus".into(),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+fn swapped(from: &str, to: &str) -> Vec<u8> {
+    t::BackendSwappedEvent {
+        from: from.into(),
+        backend: to.into(),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_chat_on_the_same_account_keeps_the_model() {
+    let env = TestEnv::new();
+    let store = env.store();
+    // It fails before it names its model, and still belongs to the old one.
+    let unnamed = t::SessionStartedEvent {
+        session_id: "b".into(),
+        ..Default::default()
+    };
+    let log = vec![
+        ("thread.created", created("")),
+        ("thread.session_started", started("a")),
+        ("thread.turn_ended", turn(1, 0, 0.5)),
+        ("thread.backend_swapped", swapped("claude", "claude")),
+        ("thread.session_started", unnamed.encode_to_vec()),
+        ("thread.turn_ended", turn(1, 0, 0.25)),
+        ("thread.turn_ended", turn(1, 0, 0.75)),
+    ];
+    append(&store, &env.addr("thread/1"), log).await;
+    let sink = UsageSink::new(store.clone());
+    let follower = Follower::new(env.node.clone(), store.clone(), sink);
+    follower.appended(&env.addr("thread/1"));
+    follower.step().await.unwrap();
+    let svc = Usage::new(store.clone(), Arc::new(NoBudgets));
+    let ctx = env.i1(&["usage:read"]);
+    let rows = days(&svc, &ctx).await;
+    assert!(rows.iter().all(|r| r.model == "opus"), "{rows:?}");
+    assert_eq!(rows.iter().map(|r| r.cost_usd).sum::<f64>(), 1.5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_leaves_an_account_and_returns_books_each_turn_where_it_ran() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let thread = env.addr("thread/1");
+    let work = "claude.k7fm2q9x";
+    let log = vec![
+        ("thread.created", created("opus")),
+        ("thread.session_started", started("a")),
+        ("thread.turn_ended", turn(1, 0, 0.5)),
+        ("thread.turn_ended", turn(1, 0, 0.25)),
+        ("thread.backend_swapped", swapped("claude", work)),
+        ("thread.session_started", started("b")),
+        ("thread.turn_ended", turn(1, 0, 2.0)),
+        ("thread.backend_swapped", swapped(work, "claude")),
+        ("thread.session_started", started("a")),
+        ("thread.turn_ended", turn(1, 0, 0.25)),
+    ];
+    // Each entry in a round of its own: what a round stores is all the
+    // next one knows.
+    for entry in log {
+        append(&store, &thread, vec![entry]).await;
+        let sink = UsageSink::new(store.clone());
+        let follower = Follower::new(env.node.clone(), store.clone(), sink);
+        follower.appended(&thread);
+        follower.step().await.unwrap();
+    }
+    let svc = Usage::new(store.clone(), Arc::new(NoBudgets));
+    let ctx = env.i1(&["usage:read", "accounts:read"]);
+    let mut spent: BTreeMap<String, (f64, u32)> = BTreeMap::new();
+    for r in days(&svc, &ctx).await {
+        let sum = spent.entry(r.backend.unwrap()).or_default();
+        *sum = (sum.0 + r.cost_usd, sum.1 + r.turns);
+    }
+    let want = [("claude".to_owned(), (1.0, 3)), (work.to_owned(), (2.0, 1))];
+    assert_eq!(spent, want.into());
+    // Who may not read the accounts sees backends only.
+    let rows = days(&svc, &env.i1(&["usage:read"])).await;
+    assert!(rows.iter().all(|r| r.backend.as_deref() == Some("claude")));
+    assert_eq!(rows.iter().map(|r| r.cost_usd).sum::<f64>(), 3.0);
+    assert_eq!(rows.iter().map(|r| r.turns).sum::<u32>(), 4);
+}
+
+struct Reported;
+
+impl LimitsReader for Reported {
+    fn plan_limits(&self, _now_ms: u64) -> Vec<u::PlanLimits> {
+        let of = |id: &str| u::PlanLimits {
+            backend: id.into(),
+            limited: true,
+            ..Default::default()
+        };
+        vec![of("claude"), of("claude.k7fm2q9x"), of("codex")]
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_caller_that_may_read_the_accounts_gets_their_limits() {
+    let env = TestEnv::new();
+    let svc = Usage::new(env.store(), Arc::new(NoBudgets)).with_limits(Arc::new(Reported));
+    let all: &[&str] = &["claude", "claude.k7fm2q9x", "codex"];
+    let rows: [(&[&str], &[&str]); 2] = [
+        (&["usage:read", "accounts:read"], all),
+        (&["usage:read"], &["claude", "codex"]),
+    ];
+    for (tools, want) in rows {
+        let args = u::LimitsRequest {}.encode_to_vec();
+        let reply = unary(svc.dispatch(&env.i1(tools), "limits", &args)).await;
+        let reply = u::LimitsReply::decode(reply.unwrap().as_slice()).unwrap();
+        let got: Vec<_> = reply.limits.iter().map(|l| l.backend.as_str()).collect();
+        assert_eq!(got, want, "{tools:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -300,7 +424,7 @@ async fn bad_input_and_a_bad_index_are_usage_failed() {
 
     store
         .index()
-        .put_state("usage/threads", &[0xff, 0xff, 0xff])
+        .put_state("usage2/threads", &[0xff, 0xff, 0xff])
         .unwrap();
     let args = u::DaysRequest { since_day: None }.encode_to_vec();
     let err = unary(svc.dispatch(&ctx, "days", &args)).await.unwrap_err();

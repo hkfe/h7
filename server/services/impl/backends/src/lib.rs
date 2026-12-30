@@ -5,14 +5,21 @@
 //! catalog that learns models while the server runs needs no change here,
 //! and it hands completions to a [`Helper`] (Plan 9's helper queue, spec
 //! 10.1), which owns defaults, limits, the per-plugin ledger and timeouts.
+//! Which login a completion runs on is decided here (`login.rs`), before the
+//! helper sees it.
 
 use std::sync::Arc;
 
+use h7_accounts::backend_of;
 use h7_services_api::backends::{self, BackendsService};
 use h7_services_api::errors::BackendsError;
 use h7_services_api::pb::backends as b;
 use h7_services_api::rt;
 use h7_services_host::{CallCtx, Hosted, bad_argument};
+
+mod login;
+
+pub use login::{Login, Logins};
 
 /// The most tokens one helper completion may ask for (0.5 `MOST_TOKENS`).
 /// A larger ask is refused, never cut.
@@ -47,9 +54,19 @@ impl Catalog for StaticCatalog {
 /// Runs one helper completion for the caller of `ctx` (its address, and
 /// its grant, whose token budget the completion is charged to).
 pub trait Helper: Send + Sync + 'static {
+    /// The backend of a call that names none and belongs to no thread whose
+    /// own backend answers.
+    fn default_backend(&self) -> &str;
+
+    /// Whether `backend` answers helper calls.
+    fn answers(&self, backend: &str) -> bool;
+
+    /// `login` is the only login this call may start a process on, with that
+    /// login's environment. `req.backend` is its backend.
     fn complete<'a>(
         &'a self,
         ctx: &'a CallCtx,
+        login: &'a Login,
         req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>>;
 }
@@ -57,33 +74,44 @@ pub trait Helper: Send + Sync + 'static {
 /// The service, key `backends`.
 pub struct Backends {
     catalog: Arc<dyn Catalog>,
-    helper: Option<Arc<dyn Helper>>,
+    helper: Option<(Arc<dyn Helper>, Arc<dyn Logins>)>,
 }
 
 impl Backends {
-    pub fn new(catalog: Arc<dyn Catalog>, helper: Option<Arc<dyn Helper>>) -> Backends {
+    /// A helper comes with what says which login a thread is on.
+    pub fn new(
+        catalog: Arc<dyn Catalog>,
+        helper: Option<(Arc<dyn Helper>, Arc<dyn Logins>)>,
+    ) -> Backends {
         Backends { catalog, helper }
+    }
+
+    /// The backend of a thread's `backend`, which can be an account's id:
+    /// every account has its provider's models and abilities.
+    fn of_login(&self, id: &str) -> Option<b::BackendInfo> {
+        self.find(backend_of(id).unwrap_or(id))
     }
 
     fn find(&self, id: &str) -> Option<b::BackendInfo> {
         self.catalog.backends().into_iter().find(|x| x.id == id)
     }
+}
 
-    fn label(&self, backend: &str, model: &str) -> String {
-        if let Some(label) = self
-            .catalog
-            .model_label(backend, model)
-            .filter(|l| !l.trim().is_empty())
-        {
-            return label;
-        }
-        let Some(info) = self.find(backend) else {
-            return model.to_owned();
-        };
-        match info.models.into_iter().find(|m| m.id == model) {
-            Some(m) if !m.name.trim().is_empty() => m.name,
-            _ => without_suffix(model).to_owned(),
-        }
+/// What people call `model` on `backend`, a backend's or an account's id.
+pub fn model_name(catalog: &dyn Catalog, backend: &str, model: &str) -> String {
+    let backend = backend_of(backend).unwrap_or(backend);
+    if let Some(label) = catalog
+        .model_label(backend, model)
+        .filter(|l| !l.trim().is_empty())
+    {
+        return label;
+    }
+    let Some(info) = catalog.backends().into_iter().find(|b| b.id == backend) else {
+        return model.to_owned();
+    };
+    match info.models.into_iter().find(|m| m.id == model) {
+        Some(m) if !m.name.trim().is_empty() => m.name,
+        _ => without_suffix(model).to_owned(),
     }
 }
 
@@ -153,7 +181,7 @@ impl BackendsService<CallCtx> for Backends {
     ) -> rt::BoxFuture<'a, Result<b::GetReply, BackendsError>> {
         Box::pin(async move {
             Ok(b::GetReply {
-                backend: self.find(&req.id),
+                backend: self.of_login(&req.id),
             })
         })
     }
@@ -165,7 +193,7 @@ impl BackendsService<CallCtx> for Backends {
     ) -> rt::BoxFuture<'a, Result<b::ModelLabelReply, BackendsError>> {
         Box::pin(async move {
             Ok(b::ModelLabelReply {
-                label: self.label(&req.backend, &req.model),
+                label: model_name(self.catalog.as_ref(), &req.backend, &req.model),
             })
         })
     }
@@ -182,7 +210,7 @@ impl BackendsService<CallCtx> for Backends {
             {
                 return Err(BackendsError::BackendsUnknown { id: id.to_owned() });
             }
-            let Some(helper) = self.helper.as_ref() else {
+            let Some((helper, logins)) = self.helper.as_ref() else {
                 return Err(BackendsError::BackendsNoHelper {
                     why: "no helper backend is set up".into(),
                 });
@@ -191,7 +219,9 @@ impl BackendsService<CallCtx> for Backends {
             // A blank system prompt is no system prompt (0.5 `model.rs`), so
             // a CLI-backed helper never passes an empty flag.
             req.system = req.system.filter(|s| !s.trim().is_empty());
-            helper.complete(ctx, req).await
+            let login = login::pick(ctx, &req, helper.as_ref(), logins.as_ref()).await?;
+            req.backend = Some(login.backend().to_owned());
+            helper.complete(ctx, &login, req).await
         })
     }
 }

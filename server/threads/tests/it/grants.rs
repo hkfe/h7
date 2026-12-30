@@ -363,3 +363,32 @@ fn a_chain_shorter_than_the_address_is_refused_at_create() {
     let err = check_create(&deep, &[root()], true, &parent, Some(&v)).unwrap_err();
     assert_eq!(err.code(), codes::GRANT_WIDER, "one level per address pair");
 }
+
+/// Choosing accounts is never a thread's: not a root's, not a child's, and
+/// not when the window that starts it may.
+#[test]
+fn no_thread_holds_the_right_to_choose_accounts() {
+    let g = grants();
+    let t = a("h7://you/laptop/thread/1");
+    let owner = Limits {
+        tools: Tools::from_list(["*", "accounts:use"]),
+        ..root()
+    };
+    let (from, v) = sender(
+        &g,
+        "h7://you/laptop/client/tui",
+        std::slice::from_ref(&owner),
+    );
+    let err = check_create(&t, std::slice::from_ref(&owner), false, &from, Some(&v)).unwrap_err();
+    assert_eq!(err.code(), codes::GRANT_WIDER);
+    assert!(check_create(&t, &[root()], false, &from, Some(&v)).is_ok());
+    assert!(!root().tools.allows("accounts:use"));
+    // A child cannot ask for it either.
+    let ask = ChildAsk {
+        tools: Some(Tools::from_list(["*", "accounts:use"])),
+        ..ChildAsk::default()
+    };
+    let child = child_limits(&root(), &ask, &iso()).unwrap();
+    assert!(!child.tools.allows("accounts:use"));
+    assert!(!mirrored_limits(&root()).tools.allows("accounts:use"));
+}

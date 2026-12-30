@@ -43,6 +43,25 @@ async fn create_resolves_the_folder_and_inits_the_thread() {
     let lent: h7_identity::Limits = serde_json::from_str(&init.creator_limits).unwrap();
     assert_eq!(lent, limits);
     assert_eq!(lent.isolation, h7_identity::Level::I1);
+    // A window that may choose accounts does not lend that to a thread.
+    let mut owner = limits.clone();
+    owner.tools = h7_identity::Tools::from_list(["*", "logs:read", "accounts:use"]);
+    let lending = env.ctx_out("client/tui", owner, out.clone());
+    unary(svc.dispatch(&lending, "create", &req.encode_to_vec()))
+        .await
+        .unwrap();
+    let init = t::InitRequest::decode(out.calls()[1].2.as_slice()).unwrap();
+    let lent: h7_identity::Limits = serde_json::from_str(&init.creator_limits).unwrap();
+    assert!(!lent.tools.allows("accounts:use"));
+    assert!(lent.tools.allows("logs:read") && lent.tools.allows("Bash"));
+    // Nor does this call choose one: it asks for no such right.
+    let account = th::CreateRequest {
+        backend: "claude.k7fm2q9x".into(),
+        ..req.clone()
+    };
+    let e = unary(svc.dispatch(&lending, "create", &account.encode_to_vec()));
+    assert_eq!(e.await.unwrap_err().code, "h7/bad_argument");
+    assert_eq!(out.calls().len(), 2);
     let bad = th::CreateRequest {
         cwd: "..".into(),
         ..req

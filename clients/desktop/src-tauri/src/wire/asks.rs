@@ -372,8 +372,11 @@ impl Asks {
     }
 
     /// The coding agent `thread` runs on; empty when its log did not say.
+    /// An account's id (`claude.k7fm2q9x`) is its agent's: the catalog lists
+    /// no accounts, and no pick there changes one.
     pub fn backend(&self, thread: &str) -> &str {
-        self.threads.get(thread).map_or("", |t| t.backend.as_str())
+        let id = self.threads.get(thread).map_or("", |t| t.backend.as_str());
+        id.split_once('.').map_or(id, |(agent, _)| agent)
     }
 
     /// What a dialog calls `thread`: its title, else its address, and its

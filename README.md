@@ -102,7 +102,7 @@ More in [keys](docs/guide/keys.md).
 
 ## Learn more
 
-- **Guide:** [install](docs/guide/install.md) · [first thread](docs/guide/first-thread.md) · [keys](docs/guide/keys.md) · [config](docs/guide/config.md) · [troubleshooting](docs/guide/troubleshooting.md)
+- **Guide:** [install](docs/guide/install.md) · [first thread](docs/guide/first-thread.md) · [keys](docs/guide/keys.md) · [config](docs/guide/config.md) · [several accounts](docs/guide/accounts.md) · [troubleshooting](docs/guide/troubleshooting.md)
 - **Plugins:** [using plugins](docs/guide/plugins.md) · [your first plugin](docs/plugins/guide/first-plugin.md) · [the API](docs/plugins/api.md) · [the registry](plugins/)
 - **Project:** [contributing](.github/CONTRIBUTING.md) · [security](.github/SECURITY.md) · [releases](https://github.com/hkfe/h7/releases)
 

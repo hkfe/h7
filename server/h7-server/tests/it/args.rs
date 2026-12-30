@@ -114,3 +114,55 @@ fn bug_takes_the_report_flags() {
     assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
     assert!(USAGE.contains("h7-server bug"));
 }
+
+#[test]
+fn account_takes_a_command_and_the_words_after_two_dashes() {
+    use h7_server::account::AccountCommand;
+    let account = |words: &[&str]| match p(&[&["account"], words].concat()) {
+        Ok(Command::Account(opts)) => Ok(opts),
+        Ok(other) => panic!("{other:?}"),
+        Err(e) => Err(e),
+    };
+    let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let opts = account(&[
+        "add", "codex", "Work", "--home", "/h", "--", "--print", "--home", "x",
+    ])
+    .unwrap();
+    assert_eq!(opts.home, Some(PathBuf::from("/h")));
+    assert_eq!(
+        opts.command,
+        AccountCommand::Add {
+            provider: "codex".into(),
+            name: "Work".into(),
+            folder: None,
+            print: false,
+            login: words(&["--print", "--home", "x"]),
+        }
+    );
+    let rename = account(&["rename", "claude", "work", "New name"]).unwrap();
+    assert_eq!(
+        rename.command,
+        AccountCommand::Rename {
+            who: words(&["claude", "work"]),
+            name: "New name".into(),
+        }
+    );
+    for help in [&[][..], &["help"], &["add", "--help"]] {
+        assert_eq!(account(help).unwrap().command, AccountCommand::Help);
+    }
+    for bad in [
+        &["rename", "work"][..],
+        &["folder", "a", "b", "c", "d"],
+        &["agreed", "work"],
+        &["agreed", "--forget", "work"],
+        &["remove"],
+        &["main"],
+        &["remove", "work", "--folder", "/x"],
+        &["status", "work", "--", "x"],
+        &["add", "claude", "Work", "--folder"],
+        &["add", "claude", "--yes", "Work"],
+    ] {
+        assert!(account(bad).is_err(), "{bad:?}");
+    }
+    assert!(USAGE.contains("h7-server account"));
+}

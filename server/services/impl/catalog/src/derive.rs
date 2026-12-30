@@ -22,7 +22,8 @@ pub const KINDS: [&str; 6] = [
     "catalog.selected",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 3;
+/// 4: a selection's model_label.
+pub const RULES: u32 = 4;
 
 /// Writes `catalog/main` (its `commands`, `settings` and `actions` lists), the
 /// `provider/<id>` and `model/<m>` nodes under it, and each thread's
@@ -136,6 +137,7 @@ impl Deriver for CatalogDeriver {
                     .map(|(k, v)| (k, Value::Str(v)))
                     .collect();
                 tx.set(&node, "options", Value::Map(options));
+                tx.set(&node, "model_label", s.model_label.unwrap_or_default());
             }
             other => {
                 return Err(DeriveError::Payload {

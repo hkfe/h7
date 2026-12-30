@@ -6,5 +6,6 @@
 
 pub mod gate;
 pub mod kept;
+pub mod logins;
 pub mod narrow;
 pub mod rules;

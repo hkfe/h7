@@ -129,6 +129,12 @@ export function styled(line: Line, style: Style): Line {
   return line.map((s) => span(s.text, { ...style, ...s.style }))
 }
 
+/** `14:05`, local time. */
+export function timeOfDay(ms: number): string {
+  const d = new Date(ms)
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+}
+
 /** At most `max` characters, with `…` when cut. */
 export function cut(text: string, max: number): string {
   const chars = [...text]

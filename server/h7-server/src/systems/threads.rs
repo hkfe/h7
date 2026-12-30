@@ -35,6 +35,7 @@ use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
+use h7_threads::logins::Logins;
 use h7_threads::msg::ThreadKind;
 use h7_threads::pool::{PoolConfig, ProcessPool};
 use h7_threads::signals::{AppendHook, NotifyingStore};
@@ -324,6 +325,9 @@ impl System for ThreadsSystem {
                 ctx.store.clone(),
                 Arc::new(h7_backend_services::SchemaCodec::new()),
             );
+            let logins = Logins::open(&core.home, std::env::vars_os());
+            logins.watch();
+            host = host.with_logins(logins);
             // Only the backends `config.toml` turns on (Claude Code always).
             let switches = Switches::read(&core.home);
             let built = match &self.engines {
@@ -358,7 +362,8 @@ impl System for ThreadsSystem {
             .with_facts(Arc::new(h7_threads::facts::SchemaFacts))
             .with_budgets(self.budgets.clone())
             .with_isolation(self.isolation)
-            .with_tools(Arc::new(WardenTools::new(core.warden.clone())));
+            .with_tools(Arc::new(WardenTools::new(core.warden.clone())))
+            .with_shield(super::logins::shield(&core.home));
             // G8: the gate applies the approvals service's deny and ask rules.
             let deps = match service_address(&core.node, "approvals") {
                 Ok(log) => deps.with_hooks(Arc::new(ApprovalRules::new(Arc::new(ServiceRules {

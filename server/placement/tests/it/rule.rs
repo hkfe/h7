@@ -154,3 +154,22 @@ fn codes_are_stable() {
         Some("leave the node out: 0.6.0 runs threads on the home node")
     );
 }
+
+#[test]
+fn an_account_runs_only_on_the_computer_that_holds_its_login() {
+    let mut ads = Adverts::new(home(), 1_000);
+    ads.advertise(advert("box", 0, &["claude"])).unwrap();
+    let work = "claude.k7fm2q9x";
+    for node in [None, Some("laptop")] {
+        let got = place(&ads, &req(node, work), 0).unwrap();
+        assert_eq!(got, Placement::Home(home()));
+    }
+    // Not on another computer, although the provider's program is there.
+    assert_eq!(
+        place(&ads, &req(Some("box"), work), 0),
+        Err(PlacementError::NoBackend {
+            node: "box".into(),
+            backend: work.into()
+        })
+    );
+}

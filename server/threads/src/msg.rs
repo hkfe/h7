@@ -77,6 +77,9 @@ pub struct CreateThread {
     pub mirrored: bool,
     /// The limits of every level from the root to this thread (Decision 5).
     pub chain: Vec<Limits>,
+    /// The logins whose text it starts with: a fork has its parent's
+    /// conversation, a child's prompt was made from it.
+    pub seen: Vec<String>,
 }
 
 /// Where a fork starts (`thread.fork`): the thread it continues, the
@@ -89,6 +92,8 @@ pub struct ForkOf {
     pub session: String,
     /// The session may lack messages of the thread.
     pub behind: bool,
+    /// Whose login has the session (`ThreadState::person`).
+    pub person: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +145,9 @@ pub enum ThreadMsg {
     Say(Say),
     Interrupt,
     Cool,
+    /// Starts a new session on the backend the thread is on; the next
+    /// message brings the whole conversation from the log.
+    Fresh,
     Status,
     Spawn(SpawnChild),
     ChildDone(ChildDone),
@@ -152,6 +160,8 @@ pub struct ThreadInfo {
     pub status: String,
     pub tier: Tier,
     pub tokens: u64,
+    /// It was sent a message.
+    pub asked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

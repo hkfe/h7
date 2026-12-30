@@ -22,6 +22,7 @@ mod host;
 mod keeper;
 mod keeper_router;
 mod limits;
+mod logins;
 mod narrow;
 mod pool;
 mod queue;

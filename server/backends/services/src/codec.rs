@@ -346,6 +346,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
             weekly: l.weekly,
             resets_at_ms: l.resets_at_ms,
             limited: l.limited,
+            paid_extra: l.paid_extra.then_some(true),
         }
         .encode_to_vec(),
         EventBody::Compacted {
@@ -358,6 +359,7 @@ fn event(body: &EventBody, cwd: &Path) -> Result<Vec<u8>, CodecError> {
         .encode_to_vec(),
         EventBody::ModelChanged { model } => t::ModelChangedEvent {
             model: model.clone(),
+            asked: Some(false),
         }
         .encode_to_vec(),
         EventBody::ModeChanged { mode } => {

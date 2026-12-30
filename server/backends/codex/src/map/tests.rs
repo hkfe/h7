@@ -487,6 +487,16 @@ fn a_question_with_parts_missing_gets_empty_ones() {
 }
 
 #[test]
+fn a_refused_login_has_its_own_code_once_codex_gives_up() {
+    for (retries, code) in [(true, codes::BACKEND_ERROR), (false, codes::LOGIN_REFUSED)] {
+        let error = json!({"message": "401", "codexErrorInfo": "unauthorized"});
+        let params = json!({"threadId": "t", "error": error, "willRetry": retries});
+        let events = Mapper::new().notification("error", &params);
+        assert_eq!(events, [Event::error(code, "401".into())]);
+    }
+}
+
+#[test]
 fn error_notifications_are_backend_errors() {
     // (params, the notice's text, whether limits are reported reached)
     let cases = [

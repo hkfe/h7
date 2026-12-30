@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::ThreadError;
 use crate::actor::ThreadActor;
 use crate::kinds::thread as tk;
-use crate::msg::{Say, ThreadReply};
+use crate::msg::Say;
 
 /// The code of a send refused because the queue is full (`thread.toml`).
 pub const QUEUE_FULL: &str = "h7/thread_queue_full";
@@ -260,12 +260,12 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         say: Say,
-    ) -> Result<Result<String, ThreadReply>, ActorFault> {
+    ) -> Result<Result<String, ThreadError>, ActorFault> {
         let mut images = Vec::with_capacity(say.images.len());
         if !say.images.is_empty() {
             let blobs = match self.deps.store.blobs(&self.blob_space()) {
                 Ok(b) => b,
-                Err(e) => return Ok(Err(ThreadReply::failed(&self.blob_error(e)))),
+                Err(e) => return Ok(Err(self.blob_error(e))),
             };
             for img in &say.images {
                 match blobs.put(img.data.as_bytes()) {
@@ -273,15 +273,14 @@ impl ThreadActor {
                         hash: hash.0.to_vec(),
                         media_type: img.media_type.clone(),
                     }),
-                    Err(e) => return Ok(Err(ThreadReply::failed(&self.blob_error(e)))),
+                    Err(e) => return Ok(Err(self.blob_error(e))),
                 }
             }
         }
         let mut queue = self.state.queue.clone();
         let Ok(id) = queue.push(say.text, images) else {
-            return Ok(Err(ThreadReply::Failed {
-                code: QUEUE_FULL,
-                message: format!("{} has {MAX_QUEUED} messages waiting already", self.me),
+            return Ok(Err(ThreadError::QueueFull {
+                addr: self.me.clone(),
             }));
         };
         self.log_queue(ctx, queue).await?;
@@ -329,10 +328,10 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         cause: MsgId,
-    ) -> Result<ThreadReply, ActorFault> {
+    ) -> Result<Result<(), ThreadError>, ActorFault> {
         let mut queue = self.state.queue.clone();
         let Some(item) = queue.take_next() else {
-            return Ok(ThreadReply::Accepted);
+            return Ok(Ok(()));
         };
         let say = match self.unqueue(&item) {
             Ok(say) => say,
@@ -340,17 +339,17 @@ impl ThreadActor {
                 self.notice(e.code(), e.to_string());
                 queue.put_back(item);
                 self.log_queue(ctx, queue).await?;
-                return Ok(ThreadReply::failed(&e));
+                return Ok(Err(e));
             }
         };
         self.log_queue(ctx, queue.clone()).await?;
-        let reply = self.send_say(ctx, say, cause).await?;
-        if let ThreadReply::Failed { code, message } = &reply {
-            self.notice(code, message.clone());
+        let sent = self.send_say(ctx, say, cause).await?;
+        if let Err(e) = &sent {
+            self.notice(e.code(), e.to_string());
             queue.put_back(item);
             self.log_queue(ctx, queue).await?;
         }
-        Ok(reply)
+        Ok(sent)
     }
 
     /// The main turn ended: a failed or stopped turn pauses the queue,

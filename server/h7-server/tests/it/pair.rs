@@ -123,6 +123,17 @@ fn named_only_tools_need_naming_beside_the_star() {
             .tools
             .clone()
     };
+    // Choosing accounts is named the same way.
+    let trusted = Pairing::new("tablet", &key_hex(7), Some("*,accounts:use"), None).unwrap();
+    assert_eq!(trusted.tools, ["*", "accounts:use"]);
+    pair(home.path(), &trusted).unwrap();
+    let again = ClientAdmission::load(&home.path().join(FILE)).unwrap();
+    let tablet = again.paired().iter().find(|p| p.name == "tablet").unwrap();
+    assert!(tablet.tools.allows("accounts:use") && tablet.tools.allows("accounts:read"));
+    assert!(!tablet.tools.allows("logs:read"));
+    for name in ["phone", "tui-1"] {
+        assert!(!tools(name).allows("accounts:use") && tools(name).allows("accounts:read"));
+    }
     assert!(!tools("phone").allows("logs:read"));
     assert!(!tools("phone").allows("server:stop"));
     assert!(tools("phone").allows("commands:run"));

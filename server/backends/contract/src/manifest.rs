@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::accounts::{self, Accounts};
 use crate::codes;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -21,6 +22,8 @@ pub struct BackendManifest {
     #[serde(default)]
     pub modes: Vec<ModeSpec>,
     pub install: Option<Install>,
+    /// Several logins side by side; without it, only the main login.
+    pub accounts: Option<Accounts>,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingField>,
 }
@@ -142,6 +145,10 @@ pub struct Install {
     pub version_args: Vec<String>,
     #[serde(default)]
     pub hint: String,
+    /// Variables a running copy of the program sets for the programs it
+    /// starts. A new copy never gets them (`BackendManifest::without_nested`).
+    #[serde(default)]
+    pub nested_env: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -219,6 +226,8 @@ pub enum ManifestError {
     /// would turn the install check off, so it is refused.
     #[error("install: {why}")]
     BadInstall { why: String },
+    #[error("accounts: {why}")]
+    BadAccounts { why: String },
     #[error("setting {name}: {why}")]
     Setting { name: String, why: String },
 }
@@ -377,6 +386,9 @@ impl BackendManifest {
         if let Some(install) = &self.install {
             check_install(install)?;
         }
+        if let Some(accounts) = &self.accounts {
+            accounts.check(self)?;
+        }
         for (name, field) in &self.settings {
             check_setting(name, field)?;
         }
@@ -445,6 +457,13 @@ fn check_install(install: &Install) -> Result<(), ManifestError> {
     }
     if install.version_args.is_empty() {
         return bad("version_args must not be empty".to_owned());
+    }
+    if let Some(name) = install
+        .nested_env
+        .iter()
+        .find(|n| !accounts::is_env_name(n))
+    {
+        return bad(format!("nested_env {name:?} is not a variable name"));
     }
     let mut parsed = Vec::new();
     for (name, version) in [

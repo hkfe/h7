@@ -179,7 +179,7 @@ revolutionize, blazing, powerful, robust, cutting-edge, game-changing.
 | --- | --- | --- |
 | `/` | `site/index.html` | landing |
 | `/docs` | `render_index` in `devtools/docs/h7docs/render.py` | docs |
-| `/docs/guide/{install,first-thread,keys,config,plugins,update,troubleshooting}` | `docs/guide/*.md` | docs |
+| `/docs/guide/{install,first-thread,keys,config,accounts,plugins,update,troubleshooting}` | `docs/guide/*.md` | docs |
 | `/docs/plugins/*` (the registry: one page per plugin) | `plugins/`, `h7docs/plugins.py` | docs |
 | New: the plugin API, e.g. `/docs/api/{core-and-plugins,manifest,contract,api}` | `docs/plugins/*.md` (`api.md` is generated: render it, do not edit it) | docs |
 | Optional: `/docs/guide/{packages,docker,backends}` | `docs/{packages,docker,backends}.md` | docs |

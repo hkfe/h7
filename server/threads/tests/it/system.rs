@@ -332,6 +332,22 @@ async fn another_node_is_refused_until_node_links_exist() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_new_thread_does_not_name_an_account() {
+    let s = system(quick()).await;
+    let mut msg = create_msg("x");
+    msg.backend = "fake.k7fm2q9x".into();
+    assert!(s.sys.create(None, "1", msg).await.is_err());
+    assert!(
+        !s.hook
+            .0
+            .lock()
+            .unwrap()
+            .contains(&a("h7://you/laptop/thread/1"))
+    );
+    s.sys.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_bad_thread_id_is_refused_before_any_letter() {
     let s = system(quick()).await;
     let err = s

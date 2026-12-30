@@ -152,46 +152,87 @@ fn a_new_thread_starts_reports_itself_and_asks_for_limits_and_models() {
     }
 }
 
-#[test]
-fn resume_asks_for_the_thread_without_its_turns_and_falls_back_to_a_new_one() {
+/// A driver told to go on with the chat `t-old`, and the request it sent
+/// for that.
+fn reopening(fork: bool) -> (CodexDriver, RpcOutbox, Value) {
     let mut start = SessionStart::new("codex", "/w");
     start.resume = Some("t-old".into());
+    start.fork = fork;
     let mut d = driver(&start);
     let mut rpc = RpcOutbox::new(false);
     let init = parse(&d.hello(&mut rpc)[0]);
-    let (_, sent) = from_codex(&mut d, &mut rpc, json!({"id": init["id"], "result": {}}));
-    assert_eq!(sent[1]["method"], "thread/resume");
-    assert_eq!(sent[1]["params"]["threadId"], "t-old");
-    assert_eq!(sent[1]["params"]["excludeTurns"], true);
-    let (events, retry) = from_codex(
-        &mut d,
-        &mut rpc,
-        json!({"id": sent[1]["id"], "error": {"code": -32603, "message": "no such thread"}}),
-    );
-    assert!(matches!(&events[0], EventBody::Notice { .. }));
-    assert_eq!(retry[0]["method"], "thread/start");
+    let (_, mut sent) = from_codex(&mut d, &mut rpc, json!({"id": init["id"], "result": {}}));
+    (d, rpc, sent.remove(1))
 }
 
 #[test]
-fn a_refused_fork_is_unsupported_and_starts_a_new_thread() {
-    let mut start = SessionStart::new("codex", "/w");
-    start.resume = Some("t-old".into());
-    start.fork = true;
-    let mut d = driver(&start);
-    let mut rpc = RpcOutbox::new(false);
-    let init = parse(&d.hello(&mut rpc)[0]);
-    let (_, sent) = from_codex(&mut d, &mut rpc, json!({"id": init["id"], "result": {}}));
-    assert_eq!(sent[1]["method"], "thread/fork");
-    let (events, retry) = from_codex(
-        &mut d,
-        &mut rpc,
-        json!({"id": sent[1]["id"], "error": {"code": -32601, "message": "unknown method"}}),
-    );
-    assert!(
-        matches!(&events[0], EventBody::Notice { code: Some(code), .. } if code == codes::UNSUPPORTED),
-        "{events:?}"
-    );
-    assert_eq!(retry[0]["method"], "thread/start");
+fn resume_asks_for_the_thread_without_its_turns() {
+    let (_, _, sent) = reopening(false);
+    assert_eq!(sent["method"], "thread/resume");
+    assert_eq!(sent["params"]["threadId"], "t-old");
+    assert_eq!(sent["params"]["excludeTurns"], true);
+    assert_eq!(reopening(true).2["method"], "thread/fork");
+}
+
+#[test]
+fn a_chat_that_does_not_open_is_refused_and_no_new_one_is_started() {
+    let cases = [
+        (
+            "no rollout found for thread id t-old",
+            codes::SESSION_NOT_FOUND,
+        ),
+        ("thread not found: t-old", codes::SESSION_NOT_FOUND),
+        (
+            "no rollout found for thread id t-other",
+            codes::BACKEND_ERROR,
+        ),
+        ("not logged in", codes::BACKEND_ERROR),
+        (
+            "failed to read thread: permission denied",
+            codes::BACKEND_ERROR,
+        ),
+        (
+            "session t-old is archived. Run `codex unarchive t-old`",
+            codes::BACKEND_ERROR,
+        ),
+        ("unknown method", codes::BACKEND_ERROR),
+    ];
+    for (message, code) in cases {
+        for fork in [false, true] {
+            let (mut d, mut rpc, sent) = reopening(fork);
+            let input = Input::User {
+                text: "waits".into(),
+                images: vec![],
+            };
+            d.input(input.clone(), &mut rpc).unwrap();
+            let (events, lines) = from_codex(
+                &mut d,
+                &mut rpc,
+                json!({"id": sent["id"], "error": {"code": -32600, "message": message}}),
+            );
+            assert!(lines.is_empty(), "{message}: {lines:?}");
+            assert!(
+                matches!(&events[0], EventBody::Notice { code: Some(got), text, .. }
+                    if got == code && text.contains(message)),
+                "{message}: {events:?}"
+            );
+            // The message that waited ends, and nothing more is taken.
+            assert!(
+                matches!(
+                    events[1..],
+                    [
+                        EventBody::TurnStarted,
+                        EventBody::TurnEnded {
+                            status: TurnStatus::Failed,
+                            ..
+                        }
+                    ]
+                ),
+                "{events:?}"
+            );
+            assert!(d.refused() && d.input(input, &mut rpc).is_err());
+        }
+    }
 }
 
 #[test]

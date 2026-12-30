@@ -8,7 +8,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
-import { runBug } from "./bug"
+import { runAccount, runBug } from "./bug"
 import { cliStyle, errorLine, infoLine, okLine } from "./cli_style"
 import { h7Home } from "./connection/address"
 import { runDebug } from "./debug"
@@ -159,6 +159,8 @@ async function main() {
       return process.exit(runUpdate(args.argv))
     case "bug":
       return process.exit(runBug(args.argv))
+    case "account":
+      return process.exit(runAccount(args.argv))
     case "debug":
       return process.exit(
         await runDebug(args.argv, { onInterrupt: (stop) => void process.once("SIGINT", stop) }),
