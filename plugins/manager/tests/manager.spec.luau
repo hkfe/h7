@@ -1,3 +1,4 @@
+--!strict
 -- /manager on the 0.6 harness: it opens the Plugins panel in the window
 -- that ran it.
 

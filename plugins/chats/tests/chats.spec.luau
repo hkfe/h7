@@ -1,3 +1,4 @@
+--!strict
 -- /rename, /pin and /unpin on the 0.6 harness: each answers the window
 -- that ran it with a reply.
 

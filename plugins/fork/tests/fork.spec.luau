@@ -1,3 +1,4 @@
+--!strict
 -- /fork on the 0.6 harness: it answers the window that ran it with a
 -- reply.
 
