@@ -9,7 +9,7 @@ import type { App } from "../state/app"
 import { type AgentRow, type Column, type Filter, type Sort, tableOf } from "../state/swarm"
 import { daysOf, type Range, RANGES, type Timeline, timelineOf, timeOf, type TimeRow } from "../state/timeline"
 import { count } from "../view/words"
-import { amount, noteOf, span } from "./agent_words"
+import { amount, lasted, noteOf } from "./agent_words"
 import { Icon } from "./marks"
 import { Chevron, DEEPEST, HEADS, nameOf, Part, Progress, rowKeys, stateOf, stopOf } from "./swarm"
 import { rowWords, TimeAxis, TimeCells, TimeLines } from "./timeline"
@@ -227,7 +227,7 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
                 {amount(agent().tokens + (under()?.tokens ?? 0))}
               </span>
               <span role="gridcell" class="agents-time">
-                {span((agent().ended_at ?? now()) - agent().started_at)}
+                {lasted(agent(), now())}
               </span>
             </>
           }

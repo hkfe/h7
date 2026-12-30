@@ -5,7 +5,7 @@ import type { Agent } from "../protocol"
 import type { LinkStatus } from "../state/app"
 import type { Mode, ModeChange } from "../state/asks"
 import type { Card } from "../state/cards"
-import { wasStopped } from "../state/tasks"
+import { isOver, wasStopped } from "../state/tasks"
 import type { Mark } from "../state/threads"
 import { toolView } from "../view/tools"
 import { oneLine, revealed } from "../view/unseen"
@@ -20,15 +20,15 @@ export interface Say {
   button?: string
 }
 
-/** The link while it is down, over a chat that can still be read; none while it is up. `reason`: why it is, or why the user's last try failed. */
-export function linkSays(status: LinkStatus, reason: string | undefined, trying = false): Say | undefined {
+/** The link while it is down, over a chat that can still be read; none while it is up. `reason`: why it is, or why the user's last try failed; `update`: the version a stopped server waited for. */
+export function linkSays(status: LinkStatus, reason: string | undefined, trying = false, update?: string): Say | undefined {
   if (status === "connected") return undefined
   if (trying) return { mark: "working", text: "Connecting to h7-server" }
   switch (status) {
     case "reconnecting":
       return { mark: "working", text: "Reconnecting to h7-server" }
     case "stopped":
-      return { mark: "idle", text: "h7-server stopped", hint: reason ?? "waiting for it to start again", button: "Start it now" }
+      return { mark: "idle", text: "h7-server stopped", hint: reason ?? (update ? `for the update to H7 ${update}: start it once h7 update is done` : "waiting for it to start again"), button: "Start it now" }
     case "gone":
       return { mark: "failed", text: "No connection to h7-server", hint: reason, button: "Try again" }
   }
@@ -110,9 +110,10 @@ export function agentSays(agent: Agent | undefined): Say {
 
 /** Beside a subagent's name: `running 0:52, read-only`, `done, 1:05`. */
 export function agentState(agent: Agent, now: number): string {
-  const time = clock((agent.ended_at ?? now) - agent.started_at)
-  if (agent.state === "running" || agent.state === "waiting") return `${agent.state} ${time}, read-only`
-  return `${wasStopped(agent) ? "stopped" : agent.state}, ${time}`
+  // A time is left out while the start, or the end of one that is over, is not known.
+  const time = agent.started_at === 0 ? "" : clock((agent.ended_at ?? now) - agent.started_at)
+  if (!isOver(agent)) return `${agent.state}${time && ` ${time}`}, read-only`
+  return `${wasStopped(agent) ? "stopped" : agent.state}${time && agent.ended_at !== undefined ? `, ${time}` : ""}`
 }
 
 /** The end of a long path, `…/work/acme-api`: the page does not know the home folder to write `~`. */

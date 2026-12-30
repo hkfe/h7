@@ -22,9 +22,11 @@ import { Agents } from "./agents"
 import { PageCatalog } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
+import { Facts } from "./facts"
 import { saidBefore } from "./forked"
 import type { Host } from "./host"
-import { agentInfo, type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
+import { LiveAgents } from "./live_agents"
+import { type Known, queuedOf, sessionInfo, threadOf, toRecord } from "./model"
 import { PluginNodes } from "./plugin_ui"
 import { Prompts } from "./prompts"
 import { SendQueue } from "./queue"
@@ -113,6 +115,9 @@ export class SdkServer implements ServerLink {
   private readonly lostFns = new Set<(stopped: boolean) => void>()
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
+  private readonly updateFns = new Set<(version: string | undefined) => void>()
+  /** The version last said to wait. */
+  private update: string | undefined
   private readonly open = new Map<string, Open>()
   /** The thread whose open answered last: the one this window shows. */
   private shown: string | undefined
@@ -141,6 +146,8 @@ export class SdkServer implements ServerLink {
   private readonly sends: Sends
   private readonly queue: SendQueue
   private readonly agents: Agents
+  readonly facts: Facts
+  private readonly live: LiveAgents
   /** Requests on their way: a loss gives each a deadline once the connection is back. */
   private readonly pending = new Set<{ fail: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
 
@@ -157,7 +164,9 @@ export class SdkServer implements ServerLink {
     this.prompts = new Prompts(host)
     this.sends = new Sends(host)
     this.queue = new SendQueue(host, this.sends)
-    this.agents = new Agents(host, decoders)
+    this.live = new LiveAgents(host, decoders, this.openTimeoutMs)
+    this.agents = new Agents(host, decoders, (address) => this.live.idOf(address))
+    this.facts = new Facts(host)
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
     // or a node this client does not know (design section 4): each shows once.
@@ -207,8 +216,31 @@ export class SdkServer implements ServerLink {
   }
 
   /** catalog.set: a setting's value. */
-  set(id: string, value: string): Promise<void> {
-    return this.ports.set(id, value)
+  async set(id: string, value: string): Promise<void> {
+    await this.ports.set(id, value).catch((e) => {
+      throw toServerError(e)
+    })
+  }
+
+  /** secrets.set_plugin: a plugin's secret, write-only. */
+  async setSecret(plugin: string, key: string, value: string): Promise<void> {
+    await this.ports.setSecret(plugin, key, value).catch((e) => {
+      throw toServerError(e)
+    })
+  }
+
+  removeContext(thread: string, id: string): Promise<void> {
+    return this.ports.chipRemove(thread, id).catch((e) => Promise.reject(toServerError(e)))
+  }
+
+  async clearNotice(id: string): Promise<boolean> {
+    const cleared = await this.ports.clearNotice(id).catch((e) => Promise.reject(toServerError(e)))
+    if (cleared) this.prompts.cleared(id)
+    return cleared
+  }
+
+  replyText(uiId: string, text: string): Promise<void> {
+    return this.prompts.replyText(uiId, text).catch((e) => Promise.reject(toServerError(e)))
   }
 
   get up(): boolean {
@@ -237,6 +269,28 @@ export class SdkServer implements ServerLink {
   /** A plugin does not describe UI in 0.6.0 (spec 9.3): no views come. */
   onView(_handler: (message: ViewMessage) => void): void {}
 
+  /** Stops the server, and resolves once it says so or the link ends: one that stops may not get to answer. */
+  async stopServer(ifIdle: boolean): Promise<void> {
+    this.stopping = true
+    let ended = () => {}
+    const lost = new Promise<void>((resolve) => (ended = resolve))
+    this.lostFns.add(ended)
+    try {
+      await Promise.race([this.ports.stop(ifIdle), lost])
+    } catch (e) {
+      // Not stopped: the next loss is not one this window asked for.
+      this.stopping = false
+      throw toServerError(e)
+    } finally {
+      this.lostFns.delete(ended)
+    }
+  }
+
+  onUpdate(handler: (version: string | undefined) => void): void {
+    this.updateFns.add(handler)
+    if (this.update !== undefined) handler(this.update)
+  }
+
   onLost(handler: (stopped: boolean) => void): void {
     this.lostFns.add(handler)
   }
@@ -256,6 +310,7 @@ export class SdkServer implements ServerLink {
     this.open.clear()
     this.shown = undefined
     this.agents.show(undefined)
+    this.live.show(undefined)
     for (const t of this.trees) t.close()
     this.catalog.dispose()
     this.catalogTree.close()
@@ -325,11 +380,8 @@ export class SdkServer implements ServerLink {
         return p.interrupt(r.session_id).then(() => ({}))
       case "session.queue":
         return this.queue.change(r)
-      case "session.agent": {
-        const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
-        if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
-        return { agent: agentInfo(node, 1), events: [], more: false, next: 0 }
-      }
+      case "session.agent":
+        return this.live.open(r.session_id, r.agent_id)
       case "sessions.list":
         return { sessions: this.sessions() }
       case "commands.list":
@@ -342,14 +394,7 @@ export class SdkServer implements ServerLink {
         return this.prompts.reply(r.ui_id, r.value)
       }
       case "server.stop":
-        this.stopping = true
-        try {
-          await p.stop()
-        } catch (e) {
-          // Not stopped: the next loss is not one this window asked for.
-          this.stopping = false
-          throw e
-        }
+        await this.stopServer(false)
         return {}
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
@@ -436,7 +481,8 @@ export class SdkServer implements ServerLink {
     if (this.shown === thread) {
       this.shown = undefined
       this.agents.show(undefined)
-    }
+      this.live.show(undefined)
+    } else this.live.leave(thread)
   }
 
   /** A chat made outside H7, to be read: no log is followed, and the window is on no thread. */
@@ -493,11 +539,14 @@ export class SdkServer implements ServerLink {
     }
     this.open.set(thread, entry)
     const transcript: Event[] = []
+    /** The user's messages in it. */
+    const users: { index: number; at: number }[] = []
     /** What was said before, where the thread is a fork. */
     let before: Event[] = []
     let reading = false
     let live = false
     let treeReady = false
+    let agentsReady: boolean | undefined
     let settled = false
     const fail = (e: ServerError) => {
       if (settled) return
@@ -506,6 +555,15 @@ export class SdkServer implements ServerLink {
     }
     const answer = () => {
       if (settled || !live || !treeReady || reading) return
+      if (agentsReady === undefined) {
+        agentsReady = false
+        this.live.prepare(thread, () => {
+          agentsReady = true
+          answer()
+        })
+        return
+      }
+      if (!agentsReady) return
       settled = true
       entry.answered = true
       clearTimeout(timer)
@@ -520,8 +578,9 @@ export class SdkServer implements ServerLink {
       }
       this.shown = thread
       const session = this.session(thread)
+      const all = this.live.show(thread, transcript, users)
       for (const w of waiters.splice(0)) {
-        const res: SessionResult = { session, transcript: [...before, ...transcript], more: false, seq: entry.seq }
+        const res: SessionResult = { session, transcript: [...before, ...all], more: false, seq: entry.seq }
         w.attached?.(res)
         w.resolve(res)
       }
@@ -545,7 +604,7 @@ export class SdkServer implements ServerLink {
     const stop = log.batches.connect((b) => {
       // A reset after the answer is not handled: the 0.6.0 gateway sends
       // none (its log subscriptions only resume). Before it, the transcript starts again.
-      if (b.reset && !entry.answered) transcript.length = 0
+      if (b.reset && !entry.answered) transcript.length = users.length = 0
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         if (e.kind === "thread.created" && !entry.answered) {
@@ -556,11 +615,18 @@ export class SdkServer implements ServerLink {
             answer()
           })
         }
-        const events = this.decoders.decode(toRecord(thread, e)).map((event) => (entry.answered ? this.sends.stamp(thread, event) : event))
+        const record = toRecord(thread, e)
+        this.facts.logged(record)
+        const events = this.decoders.decode(record).map((event) => (entry.answered ? this.sends.stamp(thread, event) : event))
         for (const event of events) entrySeqs.set(event, entry.seq)
+        this.live.heard(thread, e)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
-        else transcript.push(...events)
+        else {
+          if (events[0]?.kind === "user") users.push({ index: transcript.length, at: Number(e.timeMs) })
+          transcript.push(...events)
+        }
       }
+      if (entry.answered) this.live.tell()
       if (b.live) {
         live = true
         answer()
@@ -631,7 +697,18 @@ export class SdkServer implements ServerLink {
     return this.ofType("Thread").map((n) => sessionInfo(n, this.revs.get(n.address) ?? 0, this.attachedTo(n.address), this.known(n.address)))
   }
 
+  /** The Server node's `update_ready` (tree.toml). */
+  private updateChanged(): void {
+    const ready = this.ofType("Server")
+      .map((n) => n.props.get("update_ready"))
+      .find((v): v is string => typeof v === "string" && v !== "")
+    if (ready === this.update) return
+    this.update = ready
+    for (const fn of this.updateFns) fn(ready)
+  }
+
   private treeChanged(c: Changes): void {
+    this.updateChanged()
     const changedSessions: SessionInfo[] = []
     const removed: string[] = []
     for (const address of c.changed) {
@@ -642,15 +719,19 @@ export class SdkServer implements ServerLink {
         this.revs.set(address, rev)
         this.sends.listed(address, queuedOf(node))
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address), this.known(address)))
-      } else if (node.type === "Agent") this.agents.changed(node)
-      else if (node.type === "Prompt") this.prompts.promptChanged(node)
+      } else if (node.type === "Agent" || node.type === "Workflow") {
+        if (node.type === "Agent") this.agents.changed(node)
+        this.live.changed(node)
+      } else if (node.type === "Prompt") this.prompts.promptChanged(node)
       else if (node.type === "Notice") this.prompts.noticeChanged(node)
     }
     for (const address of c.removed) {
       if (this.revs.delete(address)) removed.push(address)
       this.prompts.removed(address)
       this.agents.removed(address)
+      this.live.removed(address)
     }
+    this.facts.treeChanged(c)
     if (changedSessions.length > 0 || removed.length > 0 || c.full) {
       const msg: SessionsChangedMessage = {
         type: "sessions_changed",
@@ -668,7 +749,8 @@ export class SdkServer implements ServerLink {
     this.status = s
     if (was === "up" && (s === "down" || s === "connecting")) {
       this.wasDown = true
-      for (const fn of this.lostFns) fn(this.stopping)
+      // A server that waits to be updated goes for that.
+      for (const fn of this.lostFns) fn(this.stopping || this.update !== undefined)
     } else if (s === "up" && this.wasDown) {
       this.wasDown = false
       this.epoch++

@@ -23,6 +23,8 @@ export class Agents {
   constructor(
     private readonly host: Host,
     private readonly decoders: Decoders,
+    /** What the page calls a subagent. */
+    private readonly idOf: (address: string) => string,
   ) {}
 
   /** The window shows `thread` from its start, without the cards it had: what waits below it is read again. */
@@ -45,7 +47,7 @@ export class Agents {
   }
 
   private follow(thread: string, address: string): void {
-    const agent_id = address.slice(`${thread}/agent/`.length)
+    const agent_id = this.idOf(address)
     const log = this.host.client.log(address)
     const open = new Map<string, Ask>()
     const shown = new Set<string>()

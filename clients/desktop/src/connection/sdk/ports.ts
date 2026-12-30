@@ -7,8 +7,8 @@
 // say so with UNBOUND, so nothing pretends to work.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../protocol"
@@ -139,6 +139,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
+  const secrets = new secretsSvc.SecretsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "desktop", version: CLIENT_VERSION }
   let firstBackend: Promise<string> | undefined
@@ -261,6 +262,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
     },
+    clearNotice: (address) => clearNotice(t, address),
     approve: async (req) => {
       // 0.6 has no "don't ask again" scope: `mode` switches the session's
       // permission mode, so the App's scope is not sent, and "always" is a
@@ -302,6 +304,9 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     set: async (id, value) => {
       await catalog.set({ id, value })
     },
+    setSecret: async (plugin, key, value) => {
+      await secrets.setPlugin({ plugin, key, value })
+    },
     runCommand: async (req) => {
       try {
         await commands.run({
@@ -316,8 +321,9 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         throw e
       }
     },
-    // No 0.6 service stops the node yet.
-    stop: unbound("stopping the server"),
+    stop: async (ifIdle = false) => {
+      await commands.stop({ ifIdle })
+    },
     // A plugin does not describe UI in 0.6 (spec 9.3).
     viewEvent: unbound("plugin views"),
     // No thread.delta remote: text arrives as finished thread.text blocks.

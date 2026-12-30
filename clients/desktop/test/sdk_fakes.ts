@@ -66,7 +66,11 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
       calls.push(`send ${req.text}`)
       return {}
     },
-    chipRemove: none,
+    chipRemove: async (t, id) => void calls.push(`chip ${t} ${id}`),
+    clearNotice: async (address) => {
+      calls.push(`clear ${address}`)
+      return true
+    },
     approve: async (req) => void calls.push(`approve ${req.requestId} ${req.decision}`),
     seen: none,
     answer: none,
@@ -75,6 +79,7 @@ export function fakePorts(calls: string[], gw?: FakeGateway): Ports & { delta: (
     swapBackend: async (thread, backend) => void calls.push(`swap ${thread} ${backend}`),
     select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
     set: async (id, value) => void calls.push(`set ${id} ${value}`),
+    setSecret: async (plugin, key, value) => void calls.push(`secret ${plugin} ${key} ${value}`),
     runCommand: async () => ({ handled: true }),
     stop: async () => void calls.push("stop"),
     viewEvent: async () => ({}),
