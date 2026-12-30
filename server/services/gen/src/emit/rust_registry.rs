@@ -141,6 +141,19 @@ pub mod rt {
         pub keys: &'static [&'static str],
     }
 
+    /// A `/` command a window runs itself (contract spec 6.5). The catalog
+    /// lists it with the source `client`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ClientCommandInfo {
+        /// What the person types, without the slash.
+        pub name: &'static str,
+        pub service: &'static str,
+        pub label: &'static str,
+        pub doc: &'static str,
+        /// The id of the client action it runs.
+        pub action: &'static str,
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ErrorInfo {
         pub code: &'static str,
@@ -285,6 +298,11 @@ const LOOKUPS: &str = r#"
     /// The action with this id (`<key>.<name>`), if the schema has it.
     pub fn action(id: &str) -> Option<&'static ActionInfo> {
         ACTIONS.iter().find(|a| a.id == id)
+    }
+
+    /// The client command with this name (no slash), if the schema has it.
+    pub fn client_command(name: &str) -> Option<&'static ClientCommandInfo> {
+        CLIENT_COMMANDS.iter().find(|c| c.name == name)
     }
 
     /// The error with this code, built in or declared.
@@ -505,6 +523,20 @@ fn registry(ir: &Ir) -> String {
             full(s, &e.message),
             summary(ir, s, e),
             visibility(e.visibility)
+        );
+    }
+    o.push_str(
+        "    ];\n\n    /// Every client command, by name: the `/` commands a window runs itself.\n    pub static CLIENT_COMMANDS: &[ClientCommandInfo] = &[\n",
+    );
+    for (s, c) in ir.client_commands() {
+        let _ = writeln!(
+            o,
+            "        ClientCommandInfo {{ name: {:?}, service: {:?}, label: {:?}, doc: {:?}, action: {:?} }},",
+            c.name,
+            s.key,
+            c.label.trim(),
+            c.doc.trim(),
+            c.action
         );
     }
     o.push_str("    ];\n\n    /// Every capability this schema can give, one `<key>.v<major>` per\n    /// service, sorted: an upper bound (schema README, Capabilities).\n    pub static CAPABILITIES: &[&str] = &[\n");

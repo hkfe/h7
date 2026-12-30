@@ -3177,6 +3177,7 @@ timed_out = "bool"
 [messages."h7.svc.plugins.StartedEvent".live]
 name = 1
 runs = 3
+trust = 4
 version = 2
 
 [messages."h7.svc.plugins.StartedEvent".retired]
@@ -3184,6 +3185,7 @@ version = 2
 [messages."h7.svc.plugins.StartedEvent".types]
 name = "string"
 runs = "string"
+trust = "Trust?"
 version = "string"
 
 [messages."h7.svc.plugins.StoppedEvent".live]

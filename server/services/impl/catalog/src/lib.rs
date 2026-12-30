@@ -20,9 +20,9 @@
 //! `thread/<id>/selection/current`. Every write is a
 //! whole list or a whole node, never a partial merge.
 //!
-//! Merge order: builtin commands beat plugin commands, which beat provider
-//! commands (`skill:<provider>`); between plugins the first by name keeps
-//! the command. Settings merge the same way (builtin, then plugins by name),
+//! Merge order: the client commands come first, then builtin, then plugin
+//! commands, then provider commands (`skill:<provider>`). The first command
+//! with a name keeps it, so between plugins the first by name wins. Settings merge the same way (builtin, then plugins by name),
 //! and so do actions: the schema's client actions, then each plugin's
 //! `<plugin>.<name>` actions by plugin name.
 

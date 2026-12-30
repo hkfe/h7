@@ -23,6 +23,7 @@ import { PageCatalog } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
 import { Facts } from "./facts"
+import { Asked } from "./asked"
 import { saidBefore } from "./forked"
 import type { Host } from "./host"
 import { Intents } from "./intents"
@@ -66,6 +67,7 @@ interface Open {
   seq: number
   /** The open answered (the log went live). */
   answered: boolean
+  asked: Asked
   /** Another `session.open` of the thread while this one waits: the same answer. */
   join: (attached?: Attached) => Promise<SessionResult>
   /** Closes the log; an open still waiting fails with `why`. */
@@ -150,7 +152,7 @@ export class SdkServer implements ServerLink {
     this.sends = new Sends(host)
     this.queue = new SendQueue(host, this.sends)
     this.live = new LiveAgents(host, decoders, this.openTimeoutMs)
-    this.agents = new Agents(host, decoders, (address) => this.live.idOf(address))
+    this.agents = new Agents(host, decoders, (address) => this.live.idOf(address), (thread) => this.open.get(thread)?.asked.waits === true)
     this.facts = new Facts(host)
     this.catalogTree = client.tree(CATALOG_PATTERN)
     // The catalog warns, in its tree's Warnings, of an Option kind, a choice
@@ -541,6 +543,7 @@ export class SdkServer implements ServerLink {
       log,
       seq: 0,
       answered: false,
+      asked: new Asked(),
       join: (a) => new Promise<SessionResult>((resolve, reject) => waiters.push({ resolve, reject, ...(a ? { attached: a } : {}) })),
       stop: () => {},
     }
@@ -610,7 +613,10 @@ export class SdkServer implements ServerLink {
     const stop = log.batches.connect((b) => {
       // A reset after the answer is not handled: the gateway sends
       // none (its log subscriptions only resume). Before it, the transcript starts again.
-      if (b.reset && !entry.answered) transcript.length = users.length = 0
+      if (b.reset && !entry.answered) {
+        transcript.length = users.length = 0
+        entry.asked.reset()
+      }
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         if (e.kind === "thread.created" && !entry.answered) {
@@ -623,7 +629,7 @@ export class SdkServer implements ServerLink {
         }
         const record = toRecord(thread, e)
         this.facts.logged(record)
-        const events = this.decoders.decode(record).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
+        const events = entry.asked.take(record, this.decoders.decode(record)).map((event) => (entry.answered ? this.sends.stamp(thread, event) : this.sends.stampAgain(thread, event, entry.seq)))
         for (const event of events) entrySeqs.set(event, entry.seq)
         this.live.heard(thread, e)
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
@@ -632,7 +638,10 @@ export class SdkServer implements ServerLink {
           transcript.push(...events)
         }
       }
-      if (entry.answered) this.live.tell()
+      if (entry.answered) {
+        this.live.tell()
+        this.agents.asked()
+      }
       if (b.live) {
         live = true
         answer()

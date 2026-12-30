@@ -391,6 +391,19 @@ fn actions(ir: &Ir) -> String {
         );
     }
     o.push_str("} as const;\n\nexport type ActionId = keyof typeof ACTIONS;\n");
+    o.push_str("\n/** The `/` commands a window runs itself, by name (no slash), with the action each runs. Every other `/` line goes to the server. */\nexport const CLIENT_COMMANDS = {\n");
+    for (s, c) in ir.client_commands() {
+        let _ = writeln!(
+            o,
+            "  {}: {{ service: {}, label: {}, doc: {}, action: {} }},",
+            js(&c.name),
+            js(&s.key),
+            js(c.label.trim()),
+            js(c.doc.trim()),
+            js(&c.action)
+        );
+    }
+    o.push_str("} as const satisfies Record<string, { service: string; label: string; doc: string; action: ActionId }>;\n\nexport type ClientCommand = keyof typeof CLIENT_COMMANDS;\n");
     o
 }
 

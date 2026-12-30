@@ -551,6 +551,7 @@ impl PluginActor {
             name: self.name.clone(),
             version: m.version.to_string(),
             runs: m.runs.as_str().into(),
+            trust: crate::host::trust_of(spec.origin, spec.tier).map(|t| t as i32),
         };
         self.append(
             ctx,

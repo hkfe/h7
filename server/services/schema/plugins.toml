@@ -180,7 +180,7 @@ requires = { tool = "prompt:reply", isolation = "I0" }
 doc = "A plugin started."
 visibility = "replicated"
 log = true
-fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, runs = { n = 3, type = "string" } }
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, runs = { n = 3, type = "string" }, trust = { n = 4, type = "Trust?", doc = "Where the plugin comes from, for the Plugin node's trust. Unset when the host cannot tell." } }
 
 [events.stopped]
 doc = "A plugin stopped (spec 10.2). The hold and next step are live state: plugins.list and the h7/plugin_error notice carry them."

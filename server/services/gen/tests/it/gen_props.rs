@@ -747,6 +747,7 @@ fn service_file(key: String, keys: Vec<String>) -> impl Strategy<Value = SchemaF
                     remotes,
                     nodes,
                     actions: BTreeMap::new(),
+                    client_commands: BTreeMap::new(),
                     scopes: BTreeMap::new(),
                     params: BTreeMap::new(),
                 }
@@ -766,6 +767,7 @@ fn shared_file(keys: Vec<String>) -> impl Strategy<Value = SchemaFile> {
         remotes: BTreeMap::new(),
         nodes: BTreeMap::new(),
         actions: BTreeMap::new(),
+        client_commands: BTreeMap::new(),
         scopes: BTreeMap::new(),
         params: BTreeMap::new(),
     })

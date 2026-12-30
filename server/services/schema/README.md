@@ -10,7 +10,7 @@ Error codes and areas) and emits:
 | `.proto` files, package `h7.svc.<key>` | `proto/h7/svc/` | the wire (ProtoWire payloads), protobuf-es |
 | Rust: prost types, one trait per service, `dispatch`, remote traits and senders, the registry, typed errors, Luau bindings, `DESCRIPTORS` | `h7-services-api` (`server/services/api`), the one crate that runs `h7_services_gen::build::rust`; everything else depends on it | services (Plan 7), Warden (Plan 4), gateway (Plan 8), plugins (Plan 10, with the `luau` feature) |
 | `.d.luau` per service and a bundle | `luau/` | plugin authors, luau-lsp |
-| TS clients over protobuf-es types, the `ACTIONS` and `CAPABILITIES` tables | `ts/` | `sdk/ts` (Plan 12) |
+| TS clients over protobuf-es types, the `ACTIONS`, `CLIENT_COMMANDS` and `CAPABILITIES` tables | `ts/` | `sdk/ts` (Plan 12) |
 | Markdown: one page per service, permissions | `docs/` | people |
 | The reference page of every error code | `docs/errors.md` in the repo, with `--errors-page docs/errors.md` (error codes spec 13) | people |
 
@@ -289,6 +289,18 @@ A client action that keys bind to, such as sending the message or opening the mo
 The example file above declares `notes.pin` this way.
 
 The generator refuses an action whose name is not snake_case, one without a label, one with a blank default key, and an id another service already declares. It emits Rust `registry::ACTIONS` (every `ActionInfo { id, service, label, doc, keys }`, sorted by id) with `registry::action(id)`, the TS `ACTIONS` table and `ActionId` type (`ts/actions.ts`), and an Actions section on the service's docs page. The core set lives in `actions.toml`.
+
+## `[client_commands.<name>]`
+
+A `/` command a window runs itself, because it only changes the window: `/clear`, `/resume` and `/quit` (contract spec 6.5). The name is what the person types, without the slash, and is snake_case. Every other `/` line goes to the server.
+
+| Key | Meaning |
+|---|---|
+| `label` | Required. What clients show for it, in the server's words. |
+| `doc` | What it does: the help clients show. |
+| `action` | Required. The id of the client action it runs (`actions.quit`). |
+
+The generator refuses a name that is not snake_case, one a server built-in command has (`/help`, `/model` and the rest in `SERVER_COMMANDS`, `validate.rs`; `/quit` stays both for one release), one another service already declares, one without a label, and an action no service declares. It emits Rust `registry::CLIENT_COMMANDS` (every `ClientCommandInfo { name, service, label, doc, action }`, sorted by name) with `registry::client_command(name)`, the TS `CLIENT_COMMANDS` table and `ClientCommand` type (`ts/actions.ts`), and a Client commands section on the service's docs page. The catalog lists them in `catalog/main.commands` with the source `client`, ahead of every other command. The set lives in `actions.toml`.
 
 ## `[scopes.<name>]`
 

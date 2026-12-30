@@ -290,6 +290,20 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
     }
+    if !s.client_commands.is_empty() {
+        o.push_str("## Client commands\n\n`/` commands a window runs itself. Every other `/` line goes to the server.\n\n| Command | Label | Runs | What it does |\n|---|---|---|---|\n");
+        for c in &s.client_commands {
+            let _ = writeln!(
+                o,
+                "| `/{}` | {} | `{}` | {} |",
+                c.name,
+                cell(&c.label),
+                c.action,
+                cell(&c.doc)
+            );
+        }
+        o.push('\n');
+    }
     let types: Vec<&Message> = s
         .messages
         .iter()
