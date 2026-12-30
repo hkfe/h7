@@ -206,7 +206,8 @@ fn a_copied_home_signs_nobody_of_the_original_out() {
         .ok()
         .says("folder missing");
     m.run(&["remove", "work", "--home", home], "y\ny\n").ok();
-    assert_eq!(fs::read_to_string(&work).unwrap(), format!("{LOGIN}\n"));
+    // Windows ends the line in its own way.
+    assert_eq!(fs::read_to_string(&work).unwrap().trim_end(), LOGIN);
     // The folder the user chose for Lab is the original's too.
     let ran = m.run(&["folder", "lab", chosen, "--home", home], "n\n");
     let taken = AccountsFile::new(&there).read().unwrap();
