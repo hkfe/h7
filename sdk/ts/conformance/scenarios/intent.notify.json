@@ -1,0 +1,9 @@
+{
+  "id": "intent.notify",
+  "doc": "notify queues a short note the window draws until it expires.",
+  "covers": ["intent:notify"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_NOTIFY", "note": {"text": "Pushed 3 commits.", "tone": "TONE_OK", "ttlMs": 60000}}, "expect": "done"},
+    {"mark": "noted", "expect": {"shows": ["Pushed 3 commits."]}}
+  ]
+}

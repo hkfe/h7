@@ -1,0 +1,8 @@
+{
+  "id": "command.send_to_agent",
+  "doc": "A command whose reply is a message for the agent: the window sends it to the thread.",
+  "covers": ["enum:intents.Outcome.send_to_agent"],
+  "steps": [
+    {"command": "/review", "reply": {"outcome": "OUTCOME_SEND_TO_AGENT", "message": "Review the last commit."}, "expect": {"send": "Review the last commit."}}
+  ]
+}

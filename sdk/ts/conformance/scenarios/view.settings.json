@@ -1,0 +1,9 @@
+{
+  "id": "view.settings",
+  "doc": "open of the settings shows them.",
+  "covers": ["enum:intents.ViewKind.settings"],
+  "steps": [
+    {"intent": {"kind": "INTENT_KIND_OPEN", "view": {"kind": "VIEW_KIND_SETTINGS"}}, "expect": "done"},
+    {"mark": "open", "expect": {"views": ["settings"]}}
+  ]
+}
