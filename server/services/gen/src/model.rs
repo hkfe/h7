@@ -36,6 +36,8 @@ pub struct SchemaFile {
     #[serde(default)]
     pub actions: BTreeMap<String, ActionDef>,
     #[serde(default)]
+    pub client_commands: BTreeMap<String, ClientCommandDef>,
+    #[serde(default)]
     pub scopes: BTreeMap<String, ScopeDef>,
     #[serde(default)]
     pub params: BTreeMap<String, ParamDef>,
@@ -125,6 +127,22 @@ pub struct ActionDef {
     /// Empty leaves the keys to each client.
     #[serde(default)]
     pub keys: Vec<String>,
+}
+
+/// `[client_commands.<name>]`: a `/` command a window runs itself, such as
+/// `/clear` (contract spec 6.5). The name is what the person types, without
+/// the slash.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientCommandDef {
+    /// Required: what clients show for it, in the server's words.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub doc: String,
+    /// Required: the id of the client action it runs (`actions.quit`).
+    #[serde(default)]
+    pub action: String,
 }
 
 /// `[area]`: an area of error codes that belongs to no service (error codes

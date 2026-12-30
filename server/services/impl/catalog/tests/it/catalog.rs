@@ -142,9 +142,11 @@ fn provider(
     }
 }
 
+/// The listed commands but the client ones, which every list starts with.
 fn names_and_sources(commands: &[c::Command]) -> Vec<(&str, &str)> {
     commands
         .iter()
+        .filter(|c| c.source != "client")
         .map(|c| (c.name.as_str(), c.source.as_str()))
         .collect()
 }
@@ -190,6 +192,45 @@ async fn commands_merge_builtin_then_plugins_by_name_then_providers() {
             ("zz", "plugin:zed"),
             ("compact", "skill:claude"),
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_commands_come_first_and_keep_their_names() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help"), cmd("quit")],
+        settings: Vec::new(),
+    });
+    let clear = f.plugin("clear");
+    f.call(
+        &clear,
+        "set_plugin_commands",
+        plugin_commands(&["clear", "tidy"]),
+    )
+    .await
+    .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    let all: Vec<(&str, &str)> = merged
+        .commands
+        .iter()
+        .map(|c| (c.name.as_str(), c.source.as_str()))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("clear", "client"),
+            ("quit", "client"),
+            ("resume", "client"),
+            ("help", "builtin"),
+            ("tidy", "plugin:clear"),
+        ]
+    );
+    for c in &merged.commands[..3] {
+        assert!(!c.description.is_empty(), "{}", c.name);
+    }
+    assert_eq!(
+        f.svc.command_source("/clear").await.unwrap().as_deref(),
+        Some("client")
     );
 }
 

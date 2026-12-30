@@ -23,6 +23,13 @@ const ERROR_FIELD_BANNED: &[&str] = &["source", "backtrace"];
 const RESERVED_KEYS: &[&str] = &[
     "pb", "rt", "registry", "errors", "luau", "self", "super", "crate",
 ];
+/// The server's built-in commands (`server/commands`, contract spec 6.5).
+/// A client command cannot take one of these names, or the window would
+/// run it in the server's place. `quit` is left out: it stays a server
+/// command for one release beside the client one, and goes at 0.7.
+pub const SERVER_COMMANDS: &[&str] = &[
+    "backend", "effort", "help", "log", "mode", "model", "plugin", "version",
+];
 /// The registry tiers a scope's `tiers` and a param's `token_tiers` may name.
 const TIERS: &[&str] = &["official", "verified", "community", "unverified"];
 
@@ -37,6 +44,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     cycles(ir, &mut d);
     import_cycles(ir, &mut d);
     actions(ir, &mut d);
+    client_commands(ir, &mut d);
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
     luau_types_unique(ir, &mut d);
@@ -943,6 +951,69 @@ fn actions(ir: &Ir, d: &mut Vec<Diag>) {
     }
 }
 
+/// Client commands (`[client_commands.<name>]`): a snake_case name no
+/// server built-in and no other service has, a label, and the id of a
+/// declared client action.
+fn client_commands(ir: &Ir, d: &mut Vec<Diag>) {
+    let actions: BTreeSet<&str> = ir.actions().iter().map(|(_, a)| a.id.as_str()).collect();
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for s in &ir.services {
+        for c in &s.client_commands {
+            let at = format!("client_commands.{}", c.name);
+            if !is_snake(&c.name) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    "client command names are snake_case",
+                ));
+            }
+            if SERVER_COMMANDS.contains(&c.name.as_str()) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    format!(
+                        "/{} is a server built-in command; a client command cannot take its name",
+                        c.name
+                    ),
+                ));
+            }
+            if c.label.trim().is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.label"),
+                    "a client command needs a label: what clients show for it",
+                ));
+            }
+            if c.action.is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.action"),
+                    "a client command needs an action: the id of the client action it runs",
+                ));
+            } else if !actions.contains(c.action.as_str()) {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.action"),
+                    format!("`{}` is not a declared client action", c.action),
+                ));
+            }
+            match seen.get(c.name.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!(
+                        "client command `/{}` is already declared in `{prev}`",
+                        c.name
+                    ),
+                )),
+                None => {
+                    seen.insert(c.name.as_str(), s.file.as_str());
+                }
+            }
+        }
+    }
+}
+
 /// An address maps to one node: no two nodes, in any service, may share a
 /// path pattern once placeholder names are ignored (spec 9.2).
 fn node_paths_unique(ir: &Ir, d: &mut Vec<Diag>) {
@@ -1186,6 +1257,7 @@ fn local_services(ir: &Ir, d: &mut Vec<Diag>) {
             ("remotes", !s.remotes.is_empty()),
             ("nodes", !s.nodes.is_empty()),
             ("actions", !s.actions.is_empty()),
+            ("client_commands", !s.client_commands.is_empty()),
             ("errors", has_errors),
         ];
         for (table, used) in tables {
