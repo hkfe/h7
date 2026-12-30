@@ -44,7 +44,7 @@ export function Shortcuts(props: { plugins: readonly PluginKeyRow[]; close: () =
                 <For each={row.keys}>{(key) => <Key name={key} />}</For>
               </dt>
               <dd>
-                {row.what} <span class="hints">plugin {row.plugin}</span>
+                {row.what} <span class="quiet">plugin {row.plugin}</span>
               </dd>
             </div>
           )}

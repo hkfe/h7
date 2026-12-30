@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::dialogs::GUARD;
-use crate::wire::commands::{PluginActions, PluginCommands};
+use crate::wire::commands::PluginCommands;
 use crate::wire::pb::{self, Value, kind};
 use crate::wire::settings::Settings;
 
@@ -74,12 +74,12 @@ pub struct Asks {
     unasked: HashSet<String>,
     /// The threads the tree says run a turn or wait for an answer.
     working: HashSet<String>,
-    /// The settings the catalog lists.
+    /// The key actions of plugins the catalog lists.
+    actions: crate::wire::commands::PluginActions,
+    /// The settings it lists.
     settings: Settings,
     /// The commands of plugins it lists.
     commands: PluginCommands,
-    /// The key actions of plugins it lists.
-    actions: PluginActions,
 }
 
 #[derive(Debug, Default)]
@@ -367,7 +367,7 @@ impl Asks {
         &self.settings
     }
 
-    pub fn actions(&self) -> &PluginActions {
+    pub fn actions(&self) -> &crate::wire::commands::PluginActions {
         &self.actions
     }
 
