@@ -477,11 +477,6 @@ impl Pump {
 
     async fn command(&mut self, cmd: Cmd) {
         let Cmd { input, cause, done } = cmd;
-        // A live model change: what the session writes next is the new
-        // model's.
-        if let Input::SetModel { model } = &input {
-            self.recorder.set_model(model);
-        }
         let gated = matches!(input, Input::Approval { .. } | Input::Answer { .. });
         if gated
             && self.error.is_none()

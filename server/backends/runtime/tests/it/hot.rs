@@ -993,7 +993,10 @@ async fn every_entry_is_written_with_the_sessions_route_and_its_model_changes() 
         text("b"),
         BackendEvent::main(ended()),
     ];
+    // A live change moves the route once the backend reports it, as the
+    // drivers do.
     let second = vec![
+        BackendEvent::main(EventBody::ModelChanged { model: "m3".into() }),
         BackendEvent::main(EventBody::TurnStarted),
         text("c"),
         BackendEvent::main(ended()),
