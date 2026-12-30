@@ -2,9 +2,9 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import type { Event } from "../src/protocol"
+import type { Event } from "../src/model"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock_h7"
+import { MockServer } from "./mock"
 import { Clock, openWindow } from "./page"
 
 let end: (() => void) | undefined
@@ -54,7 +54,7 @@ test("a program that is not there is said with what to install; any other failur
     ["could not start claude: No such file or directory (os error 2)", true],
     ["could not start claude: Permission denied (os error 13)", false],
   ] as const) {
-    w.mock.refuse.set("session.send", { code: "claude_failed", message })
+    w.mock.refuse.set("session.send", { code: "internal", message })
     w.app.composer.type("hello")
     await w.app.composer.enter()
     await waitFor(() => w.app.composer.said !== undefined, "why")

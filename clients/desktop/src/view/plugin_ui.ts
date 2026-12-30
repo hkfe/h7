@@ -1,4 +1,4 @@
-// A plugin's UI (H7 0.6, spec 9.6) as plain data, ready to be drawn by
+// A plugin's UI (spec 9.6) as plain data, ready to be drawn by
 // src/ui/plugin_ui.tsx: its tree within bounds, its words without what
 // would turn or hide them, and the places of a chart's lines and bars. The
 // server has bounds of its own; these hold whatever it sends.

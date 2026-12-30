@@ -1,4 +1,4 @@
-/* What plugins show on H7 0.6: the components (plugin_ui.tsx) and where they stand (plugin_places.tsx).
+/* What plugins show: the components (plugin_ui.tsx) and where they stand (plugin_places.tsx).
 
    .ui > a component:
      layout    .ui-stack[data-titled] > .ui-title; .ui-row; .ui-split[data-vertical]; .ui-scroll; .ui-tabs > .ui-tab-row

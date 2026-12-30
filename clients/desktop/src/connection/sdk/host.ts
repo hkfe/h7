@@ -1,11 +1,11 @@
-// What the parts of the 0.6 link (prompts, sends, and one file for each
+// What the parts of the link (prompts, sends, and one file for each
 // feature) need of it: the client, the service ports, the tree's nodes, and
 // the way to the page.
 
 import type { H7Client, Replica, ReplicaNode } from "@h7/client"
 
-import type { Event } from "../../protocol"
-import type { UiMessage } from "../client"
+import type { Event } from "../../model"
+import type { UiMessage } from "../messages"
 import type { Ports } from "./types"
 
 export interface Host {

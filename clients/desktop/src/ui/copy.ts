@@ -3,7 +3,7 @@
 // numbers too: this writes a row as one line, as it reads. `textOf` gives
 // the same text for blocks that are not drawn.
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import { agentOutcome, batchAtWork, callState, launched, targetOf } from "../state/calls"
 import type { Card } from "../state/cards"
 import type { Page } from "../state/page"

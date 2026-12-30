@@ -1,4 +1,4 @@
-// The page's H7 0.6 link (src/connection/wire.ts) over a fake core: the
+// The page's link (src/connection/wire.ts) over a fake core: the
 // core's four commands passed to an SDK FakeGateway, as the Rust relay
 // passes them to the server's pipe.
 
@@ -8,7 +8,7 @@ import { Address, type Conn, decodeEnvelope, encodeEnvelope, type Envelope, newS
 import { CommandSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { FakeGateway } from "@h7/client/testing"
 
-import { OpenError } from "../src/connection/client"
+import { OpenError } from "../src/connection/errors"
 import type { ServerLink } from "../src/connection/link"
 import { connectWire, type Core, type FromCore, fromBase64, openConn, toBase64 } from "../src/connection/wire"
 import { waitFor } from "./helpers"

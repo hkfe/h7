@@ -3,7 +3,7 @@
 
 import { createMemo, For, Show } from "solid-js"
 
-import type { Agent } from "../protocol"
+import type { Agent } from "../model"
 import type { App } from "../state/app"
 import { isOver, taskList, wasStopped } from "../state/tasks"
 import { oneLine, straight } from "../view/unseen"

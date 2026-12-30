@@ -1,11 +1,11 @@
 // The sidebar's groups and lines, the times in it, and the stored chats
-// (`chats.list`, `chats_changed`) across drops.
+// (`chats.list`) across drops.
 
 import { expect, test } from "bun:test"
 
-import type { Link } from "../src/connection/link"
-import type { Chat, SessionInfo } from "../src/protocol"
-import { agentName, archivedOf, chatTitle, type Group, groupsOf, label, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
+import type { ServerLink } from "../src/connection/link"
+import type { Chat, SessionInfo } from "../src/model"
+import { agentName, archivedOf, chatTitle, type Group, groupsOf, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
 import { sessionInfo } from "./helpers"
 
 const NOW = 10_000_000
@@ -45,7 +45,7 @@ test("what needs you is first, the oldest wait on top, then each folder by its l
 
 test("the archived chats are those no thread has: fifty of them, then a line to all", () => {
   const chats = Array.from({ length: 53 }, (_, i) => chat(`c${i}`, { updated_at: 100 - i }))
-  const sessions = [sessionInfo("s", { chat_id: "c0" }), sessionInfo("t", { chat_id: "other", aliases: ["c1"], dormant: true })]
+  const sessions = [sessionInfo("s", { chat_id: "c0" }), sessionInfo("t", { chat_id: "c1", dormant: true })]
   const archived = archivedOf(sessions, chats)
   expect(archived.rows.map((r) => r.target.chat_id)).toEqual(chats.slice(2, 52).map((c) => c.id))
   expect(archived.rows[0]).toMatchObject({ mark: "dormant", title: "chat c2", since: 98, target: { chat_id: "c2", cwd: "/w/api" } })
@@ -59,26 +59,12 @@ test("the archived chats are those no thread has: fifty of them, then a line to 
   expect(archivedOf(sessions, chats.slice(0, 2)).rows).toEqual([])
 })
 
-test("a row says what its thread does or asks", () => {
+test("a row says that its thread works or waits for the user", () => {
   const note = (more: Partial<SessionInfo>) => groupsOf([sessionInfo("a", more)])[0]!.rows[0]!.note
-  expect(note({ waiting: true, busy: true, asks: "Run bun test", action: "Run bun test" })).toBe("Run bun test")
-  expect(note({ waiting: true, asks: "Run rm a\u200b " })).toBe("Run rm a<U+200B>")
-  // The server has no words for these: a name and raw input.
-  const asked = ['ExitPlanMode {"plan":"## Plan', 'tracker:list {"limit":20}', "git:status", 'NewTool {"a":1}', "Run { echo; }", "Which one: a or b?", "Fetch https://x.dev/a"]
-  expect(asked.map((asks) => note({ waiting: true, asks }))).toEqual(["Plan to approve", "Use tracker: list", "Use git: status", "Use NewTool", ...asked.slice(4)])
-  expect(note({ waiting: true })).toBe("waiting on you")
-  expect(note({ busy: true, action: "Edit src/app.ts" })).toBe("Edit src/app.ts")
+  expect(note({ waiting: true, busy: true })).toBe("waiting on you")
   expect(note({ busy: true })).toBe("thinking")
   expect(note({})).toBe("")
-  expect(note({ interrupted: true, dormant: true })).toBe("stopped in the middle of a turn")
-})
-
-test("a background thread has its plugin's name, and shows that its claude ended until it is dormant", () => {
-  const background = { by: "dispatch", name: "dispatch #12", started_at: 1, tools: 0, ended: true }
-  const info = sessionInfo("a", { title: "a prompt", background })
-  expect(label(info)).toBe("dispatch #12")
-  expect(groupsOf([info])[0]!.rows[0]).toMatchObject({ mark: "failed", note: "its claude ended" })
-  expect(drawn([{ ...info, dormant: true }])).toEqual([["Dormant", "dormant dispatch #12"]])
+  expect(note({ dormant: true })).toBe("")
 })
 
 test("a row opens its thread by both ids", () => {
@@ -178,7 +164,7 @@ test("a thread on another agent that is a stored chat too has one row", () => {
 
 /** Threads that hold `sessions`, those in `swarms` as swarms. */
 function holding(sessions: SessionInfo[], swarms: string[] = []) {
-  const threads = new Threads({} as Link, { has: ({ session_id }) => swarms.includes(session_id ?? "") })
+  const threads = new Threads({} as ServerLink, { has: ({ session_id }) => swarms.includes(session_id ?? "") })
   threads.sessionsChanged({ type: "sessions_changed", sessions })
   return threads
 }
@@ -231,7 +217,7 @@ function world() {
   const asked: { message: Record<string, unknown>; answer: (result: unknown) => void; fail: (error: Error) => void }[] = []
   const link = {
     request: (message: Record<string, unknown>) => new Promise((answer, fail) => asked.push({ message, answer, fail })),
-  } as unknown as Link
+  } as unknown as ServerLink
   const threads = new Threads(link)
   let changes = 0
   threads.watch.on(() => changes++)
@@ -265,25 +251,6 @@ test("a refused chats.list says why, keeps the chats known and never rejects", a
   expect([ids(), threads.chatsProblem]).toEqual([["a"], undefined])
 })
 
-test("a renamed or pinned chat takes its place, also when it changed while the list was on its way", async () => {
-  const { threads, asked, ids } = world()
-  // Nothing to keep yet.
-  threads.chatChanged({ type: "chats_changed", chat: chat("b", { name: "early" }) })
-  expect(threads.chats).toBeUndefined()
-  const loaded = threads.loadChats()
-  threads.chatChanged({ type: "chats_changed", chat: chat("a", { pinned: true }) })
-  asked[0]!.answer({ chats: [chat("a"), chat("b", { updated_at: 5 })] })
-  await loaded
-  expect(ids()).toEqual(["a", "b"])
-  const before = threads.chats
-  threads.chatChanged({ type: "chats_changed", chat: chat("a", { name: "renamed" }) })
-  expect(ids()).toEqual(["b", "a"])
-  expect(threads.chats).not.toBe(before)
-  expect(threads.chats![1]!.name).toBe("renamed")
-  threads.chatChanged({ type: "chats_changed", chat: chat("c", { updated_at: 7 }) })
-  expect(ids()).toEqual(["c", "b", "a"])
-})
-
 test("a list asked for before a drop does not count after it, and the next connection asks anew", async () => {
   const { threads, asked, ids } = world()
   const before = threads.loadChats()
@@ -313,37 +280,24 @@ test("a chat is on the agent its thread is on now, whichever was heard of first,
   asked[0]!.answer({ chats: [chat("a"), chat("b")] })
   await loaded
   expect(agents()).toEqual([["a", "Codex"], ["b", undefined]])
-  // Back on Claude Code, then on Codex under another id.
+  // Back on Claude Code, then on Codex again.
   says(2, { chat_id: "a" })
   expect(agents()).toEqual([["a", undefined], ["b", undefined]])
-  says(3, { chat_id: "new", aliases: ["a"], backend: CODEX })
+  says(3, { chat_id: "a", backend: CODEX })
   expect(agents()).toEqual([["a", "Codex"], ["b", undefined]])
-  threads.chatChanged({ type: "chats_changed", chat: chat("a", { name: "renamed" }) })
-  expect(threads.chats!.find((c) => c.id === "a")).toMatchObject({ name: "renamed", backend: CODEX })
   // The list is another one only when something in it is.
   const before = threads.chats
-  says(4, { chat_id: "new", aliases: ["a"], backend: CODEX, busy: true })
+  says(4, { chat_id: "a", backend: CODEX, busy: true })
   expect(threads.chats).toBe(before)
   threads.sessionsChanged({ type: "sessions_changed", sessions: [], removed: ["s"] })
   expect(agents()).toContainEqual(["a", "Codex"])
 })
 
-test("a thread that changed agent and is then renamed has one chat, its new one", async () => {
-  const { threads, asked } = world()
-  const loaded = threads.loadChats()
-  asked[0]!.answer({ chats: [chat("first"), chat("other")] })
-  await loaded
-  threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { chat_id: "second", aliases: ["first"], backend: CODEX })] })
-  threads.chatChanged({ type: "chats_changed", chat: chat("second", { name: "renamed", backend: CODEX }) })
-  expect(threads.chats!.map((c) => c.id).sort()).toEqual(["other", "second"])
-})
-
 test("a chat is opened as the thread that has it, else by its own id", () => {
   const { threads } = world()
-  threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { chat_id: "now", aliases: ["before"], title: "t" })] })
+  threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { chat_id: "now", title: "t" })] })
   const held = { session_id: "s", chat_id: "now", cwd: "/w", title: "t" }
   expect(threads.chatTarget(chat("now"))).toEqual(held)
-  expect(threads.chatTarget(chat("before"))).toEqual(held)
   expect(threads.chatTarget(chat("c", { name: "named" }))).toEqual({ chat_id: "c", cwd: "/w/api", title: "named" })
   expect(threads.chatTarget(chat("c", { cwd: "" })).cwd).toBe("")
   // Also once a thread was shown: the core knows the chat by no folder.
@@ -371,9 +325,7 @@ test("a name that would turn the row around, or break it, reads in its own order
   expect(chatTitle(chat("c", { title: "\u2066a\u2069" }))).toBe("a")
 })
 
-test("a thread's agent is said as the server names it, and as Claude Code only where no model says otherwise", () => {
-  expect(agentName({ backend: { id: "codex", name: "Codex CLI" }, model: "gpt-5.2-codex" })).toBe("Codex CLI")
-  expect(agentName({ model: "claude-opus-5-5" })).toBe("Claude Code")
+test("a thread's agent is said as the server names it, else as Claude Code", () => {
+  expect(agentName({ backend: { id: "codex", name: "Codex CLI" } })).toBe("Codex CLI")
   expect(agentName({})).toBe("Claude Code")
-  expect(agentName({ model: "gpt-5.2-codex" })).toBe("")
 })

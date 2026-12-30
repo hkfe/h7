@@ -57,6 +57,8 @@
 //! Control requests H7 sends (initialize, interrupt, set_model, ...)
 //! are answered with success.
 //!
+//! Its `--version` prints one that H7 supports, and writes no file.
+//!
 //! Its `--help` also lists `--forward-subagent-text` when
 //! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
 //! variables it was given (as `--env-<name>` options). Other launches write
@@ -634,6 +636,9 @@ fn emit_bytes(bytes: &[u8]) {
     let _ = out.flush();
 }
 
+/// New enough for both fakes' `min_version` (`backend.toml`).
+const VERSION: &str = "2.1.346 (Claude Code)";
+
 /// The names of the `CLAUDE*` variables this process was given.
 fn claude_vars() -> Vec<String> {
     let mut names: Vec<String> = std::env::vars_os()
@@ -664,6 +669,11 @@ fn main() {
             eprintln!("fake Codex: {error}");
             std::process::exit(1);
         }
+        return;
+    }
+    // Asked its version, as H7 does before it starts a CLI.
+    if args == ["--version"] {
+        emit(VERSION);
         return;
     }
     // Asked what it can do: it answers, and writes only who was asked.

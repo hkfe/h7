@@ -1,8 +1,9 @@
 // Changes to a thread's send queue: messages sent while a turn runs wait on
 // the server, which shows them on the Thread node (`queuedOf`).
 
-import type { Queued, QueueGetResult } from "../../protocol"
-import { type Request, ServerError } from "../client"
+import type { Queued } from "../../model"
+import { ServerError } from "../errors"
+import type { Request } from "../messages"
 import type { Host } from "./host"
 import { queuedOf } from "./model"
 import type { Sends } from "./sends"
@@ -22,16 +23,10 @@ export class SendQueue {
   ) {}
 
   /**
-   * `get` reads the message from the Thread node. The server has one code
-   * for a message that is not as the window saw it: still queued, it changed
+   * The server has one code for a message that is not as the window saw it: still queued, it changed
    * in another window (bad_request); else it was sent or withdrawn (not_found).
    */
-  async change({ session_id: thread, item, rev, op }: Extract<Request, { type: "session.queue" }>): Promise<QueueGetResult | Record<string, never>> {
-    if (op.kind === "get") {
-      const q = this.now(thread, item)
-      if (!q) throw new ServerError("not_found", `${item} is no longer queued`)
-      return { rev: q.rev, text: q.text }
-    }
+  async change({ session_id: thread, item, rev, op }: Extract<Request, { type: "session.queue" }>): Promise<Record<string, never>> {
     try {
       const done = await this.host.ports.queue(thread, item, rev, op)
       if (op.kind === "edit") this.sends.edited(thread, item, op.text)
