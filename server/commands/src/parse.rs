@@ -15,6 +15,8 @@ pub enum Line {
     Log(crate::log::LogQuery),
     /// `/plugin ...`.
     Plugin(crate::plugin::PluginVerb),
+    /// `/model`, `/mode`, `/effort` or `/backend`.
+    Catalog(crate::catalog_cmds::CatalogLine),
 }
 
 /// Why a line is not a built-in command.
@@ -66,7 +68,11 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
             Err(ParseError::Usage(usage))
         }
     };
-    match name.to_ascii_lowercase().as_str() {
+    let lower = name.to_ascii_lowercase();
+    if let Some(line) = crate::catalog_cmds::parse_words(&lower, &rest) {
+        return line.map(Line::Catalog).map_err(ParseError::Usage);
+    }
+    match lower.as_str() {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),

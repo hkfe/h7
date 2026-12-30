@@ -1,5 +1,7 @@
 //! The command table and the commands that need no other system:
-//! `/help`, `/quit`, `/version`. Every command answers a `CommandReply`
+//! `/help`, `/quit`, `/version`. The catalog's own built-ins (`/model`,
+//! `/mode`, `/effort`, `/backend`) run in [`crate::catalog_cmds`]. Every
+//! command answers a `CommandReply`
 //! (contract spec 5.2), and the old `text` and `action` are filled beside
 //! it through 0.6.x.
 
@@ -17,6 +19,10 @@ pub struct Builtin {
     pub name: &'static str,
     pub summary: &'static str,
     pub usage: &'static str,
+    /// True when it runs only in a thread.
+    pub needs_thread: bool,
+    /// The catalog Option whose choices complete its argument.
+    pub arg_option: Option<&'static str>,
 }
 
 /// Every built-in command, in the order /help shows them.
@@ -25,31 +31,71 @@ pub const COMMANDS: &[Builtin] = &[
         name: "help",
         summary: "Keys and commands",
         usage: "/help",
+        needs_thread: false,
+        arg_option: None,
     },
     Builtin {
         name: "quit",
         summary: "Leave H7 (the server keeps running)",
         usage: "/quit",
+        needs_thread: false,
+        arg_option: None,
     },
     Builtin {
         name: "version",
         summary: "H7's version and debug details",
         usage: "/version",
+        needs_thread: false,
+        arg_option: None,
+    },
+    Builtin {
+        name: "model",
+        summary: "Switch the model, and its effort",
+        usage: crate::catalog_cmds::MODEL_USAGE,
+        needs_thread: true,
+        arg_option: Some("model"),
+    },
+    Builtin {
+        name: "mode",
+        summary: "Switch the permission mode",
+        usage: crate::catalog_cmds::MODE_USAGE,
+        needs_thread: true,
+        arg_option: Some("mode"),
+    },
+    Builtin {
+        name: "effort",
+        summary: "Set how hard the model thinks",
+        usage: crate::catalog_cmds::EFFORT_USAGE,
+        needs_thread: true,
+        arg_option: Some("effort"),
+    },
+    Builtin {
+        name: "backend",
+        summary: "Carry on with another coding agent",
+        usage: crate::catalog_cmds::BACKEND_USAGE,
+        needs_thread: true,
+        arg_option: Some("backend"),
     },
     Builtin {
         name: "account",
         summary: "Show your accounts, or move this thread to another one",
         usage: crate::account::USAGE,
+        needs_thread: false,
+        arg_option: None,
     },
     Builtin {
         name: "log",
         summary: "The server's recent log records",
         usage: crate::log::USAGE,
+        needs_thread: false,
+        arg_option: None,
     },
     Builtin {
         name: "plugin",
         summary: "List, install, update, reload plugins and read their logs",
         usage: crate::plugin::USAGE,
+        needs_thread: false,
+        arg_option: None,
     },
 ];
 
@@ -140,6 +186,16 @@ pub fn reply_intent(text: String) -> Intent {
         }),
         ..intent(IntentKind::Reply)
     }
+}
+
+/// `open` for the picker of the catalog Option `option` (model, mode,
+/// effort or backend), with nothing done yet.
+pub fn picker(option: &str) -> RunReply {
+    let view = View {
+        option: Some(option.to_string()),
+        ..view(ViewKind::Picker)
+    };
+    handled(String::new(), Action::Show, vec![open(view)])
 }
 
 /// A view of `kind` with nothing else set.

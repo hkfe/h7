@@ -912,6 +912,22 @@ impl Catalog {
             .to_owned())
     }
 
+    /// Every provider, in display order, with its models and options, as
+    /// `/model`, `/mode` and `/backend` read them.
+    pub async fn providers(&self) -> Result<Vec<c::ProviderSetEvent>, ServiceError> {
+        let book = self.book().await?;
+        Ok(book.providers_in_order().into_iter().cloned().collect())
+    }
+
+    /// The pick of `thread` (an address), or `None` before its first.
+    pub async fn selection(&self, thread: &str) -> Result<Option<c::SelectedEvent>, ServiceError> {
+        let Ok(thread) = thread.parse::<Address>() else {
+            return Ok(None);
+        };
+        let book = self.book().await?;
+        Ok(book.selections.get(&thread.to_string()).cloned())
+    }
+
     /// The caller's plugin name; anyone else is refused.
     fn plugin_of(ctx: &CallCtx, call: &str) -> Result<String, CatalogError> {
         ctx.plugin_name().map(str::to_owned).ok_or_else(|| {

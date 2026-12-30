@@ -13,6 +13,7 @@ use h7_services_api::pb::intents::{View, ViewKind};
 use h7_services_api::rt::{BoxFuture, ServiceError};
 
 use crate::builtin::{self, About};
+use crate::catalog_cmds::{CatalogFacts, Confirmer, Helpers};
 use crate::parse::{Line, ParseError, parse};
 use crate::plugin::PluginVerb;
 use crate::plugin_command::{self, PluginCommands, Run};
@@ -96,6 +97,11 @@ pub struct Commands {
     /// Who offers the commands that are not built in; none: no plugin
     /// command runs.
     plugins: Option<Arc<dyn PluginCommands>>,
+    /// What `/model /mode /effort /backend` read; none: they pick what
+    /// was typed, and `/backend` finds no agent.
+    catalog: Option<Arc<dyn CatalogFacts>>,
+    /// Who asks before a risky mode; none: the mode picker opens instead.
+    confirmer: Option<Arc<dyn Confirmer>>,
     stopper: Option<Arc<dyn Stopper>>,
 }
 
@@ -109,6 +115,8 @@ impl Commands {
             log_dir,
             asked: crate::account::Asked::default(),
             plugins: None,
+            catalog: None,
+            confirmer: None,
             stopper: None,
         }
     }
@@ -116,6 +124,18 @@ impl Commands {
     /// Runs a name the catalog lists for a plugin as that plugin's command.
     pub fn with_plugins(mut self, plugins: Arc<dyn PluginCommands>) -> Commands {
         self.plugins = Some(plugins);
+        self
+    }
+
+    /// What the catalog's built-ins read.
+    pub fn with_catalog(mut self, catalog: Arc<dyn CatalogFacts>) -> Commands {
+        self.catalog = Some(catalog);
+        self
+    }
+
+    /// Who asks the person before a risky mode is picked.
+    pub fn with_confirmer(mut self, confirmer: Arc<dyn Confirmer>) -> Commands {
+        self.confirmer = Some(confirmer);
         self
     }
 
@@ -225,6 +245,20 @@ impl Commands {
                     .map(builtin::show)
             }
             Line::Log(q) => crate::log::run(&q, caller).await.map(builtin::show),
+            Line::Catalog(line) => {
+                let helpers = Helpers {
+                    facts: self.catalog.as_deref(),
+                    confirmer: self.confirmer.as_deref(),
+                };
+                crate::catalog_cmds::run(
+                    line,
+                    req.thread.as_deref(),
+                    req.caller.as_ref(),
+                    helpers,
+                    caller,
+                )
+                .await
+            }
             Line::Plugin(verb) => {
                 // `/plugin log <name>` opens that plugin's log; the rest reply.
                 let log_of = match &verb {

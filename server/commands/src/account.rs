@@ -170,7 +170,8 @@ struct Book {
     lost: bool,
 }
 
-fn provider_of(id: &str) -> &str {
+/// The provider of a login: an added account's id is `<provider>.<8 characters>`.
+pub(crate) fn provider_of(id: &str) -> &str {
     id.split_once('.').map_or(id, |(provider, _)| provider)
 }
 

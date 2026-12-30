@@ -607,8 +607,8 @@ pub fn builtins() -> Builtins {
                 args_hint,
                 source: "builtin".to_owned(),
                 usage: Some(b.usage.to_owned()),
-                needs_thread: None,
-                arg_option: None,
+                needs_thread: b.needs_thread.then_some(true),
+                arg_option: b.arg_option.map(str::to_owned),
                 shadowed_by: None,
             }
         })
