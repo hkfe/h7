@@ -13,9 +13,9 @@ import { join } from "node:path"
 
 import { createServer, type ViteDevServer } from "vite"
 
-import type { Request } from "../src/connection/client"
+import type { Request } from "../src/connection/messages"
 import type { Start } from "../src/state/start"
-import type { MockServer } from "./mock_h7"
+import type { MockServer } from "./mock"
 
 /** What a test has in the page: `TOOLS` there, and what dev/main.tsx puts on the window. */
 interface Page {
@@ -348,13 +348,13 @@ if (process.platform === "darwin") {
       box().focus()
       await type("fix the login")
       $("button.model").click()
-      await until(() => app.models.float, "the list")
+      await until(() => app.models.list, "the list")
       const first = app.session.info!
       const early = [box().value, $(".folder-name").textContent!.trim()]
       void app.models.choose("claude/sonnet")
       await until(() => app.session.info?.model === "sonnet", "the model")
       app.models.close()
-      await until(() => !app.models.float, "no list")
+      await until(() => !app.models.list, "no list")
       $(".folder-name").click()
       const other = [...document.querySelectorAll<HTMLElement>('.folder-menu [role="menuitemradio"]')].find((row) => row.title !== first.cwd)!
       const to = other.title

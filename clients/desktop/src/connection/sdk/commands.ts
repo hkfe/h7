@@ -1,9 +1,9 @@
-// The `/` commands on H7 0.6: the server's list (the catalog's), and those
-// the page runs itself, which 0.5's plugins had.
+// The `/` commands: the server's list (the catalog's), and those the page
+// runs itself.
 
 import type { Catalog } from "@h7/client"
 
-import type { Command, Source } from "../../protocol"
+import type { Command, Source } from "../../model"
 
 const own = (name: string, description: string): Command => ({ name, description, source: "h7", runs: true })
 

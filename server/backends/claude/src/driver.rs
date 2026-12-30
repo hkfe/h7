@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use h7_backend_contract::rpc::RpcResponse;
 use h7_backend_contract::{
-    Backend, BackendEvent, BackendManifest, EventBody, Lines, ParserOptions, StreamParser,
+    Backend, BackendEvent, BackendManifest, EventBody, Lines, ParserOptions, StreamParser, codes,
 };
 use h7_backend_runtime::{
     CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::cost::TurnCosts;
 use crate::keyed::AgentKeys;
+use crate::parse::TURN_FAILED;
 use crate::{ClaudeBackend, Parser, wire};
 
 /// The flags every session starts with: stream-json both ways, partial
@@ -49,6 +50,10 @@ pub struct ClaudeDriver {
     /// Approvals and questions the CLI is waiting on: request id to tool input.
     asks: BTreeMap<String, Value>,
     next_control: u64,
+    /// It opened its chat: what it says of a missing one is no longer news.
+    opened: bool,
+    /// It said that it lacks the chat, and H7 passed that on.
+    told_lost: bool,
 }
 
 impl ClaudeDriver {
@@ -88,6 +93,8 @@ impl ClaudeDriver {
             )))),
             asks: BTreeMap::new(),
             next_control: 0,
+            opened: false,
+            told_lost: false,
         })
     }
 
@@ -131,6 +138,38 @@ impl ClaudeDriver {
         self.asks
             .remove(request_id)
             .ok_or_else(|| DriverError::NoRequest(request_id.to_owned()))
+    }
+
+    /// Whether the CLI says that it does not have the chat to resume. Any
+    /// other failure (a login, a folder) keeps the chat.
+    fn lacks_chat(&self, said: &str) -> bool {
+        let Some(id) = self.start.resume.as_ref().filter(|_| !self.opened) else {
+            return false;
+        };
+        let words = format!("No conversation found with session ID: {id}");
+        said.split(['\n', ';']).any(|part| part.trim() == words)
+    }
+
+    /// Gives a turn that failed for want of its chat the code that says so.
+    fn name_lost_chat(&mut self, events: &mut [BackendEvent]) {
+        for event in events {
+            match &mut event.body {
+                EventBody::Started { .. } => self.opened = true,
+                EventBody::Notice {
+                    code: code @ Some(_),
+                    text,
+                    ..
+                } if code.as_deref() == Some(codes::TURN_FAILED)
+                    && text
+                        .strip_prefix(TURN_FAILED)
+                        .is_some_and(|said| self.lacks_chat(said)) =>
+                {
+                    *code = Some(codes::SESSION_NOT_FOUND.to_owned());
+                    self.told_lost = true;
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Remembers what the CLI asks so an answer can echo its input, and forgets
@@ -185,15 +224,35 @@ impl CliDriver for ClaudeDriver {
     }
 
     fn feed(&mut self, bytes: &[u8]) -> Vec<BackendEvent> {
-        let events = self.lines.feed(bytes);
+        let mut events = self.lines.feed(bytes);
+        self.name_lost_chat(&mut events);
         self.track(&events);
         events
     }
 
     fn finish(&mut self) -> Vec<BackendEvent> {
-        let events = self.lines.finish();
+        let mut events = self.lines.finish();
+        self.name_lost_chat(&mut events);
         self.track(&events);
         events
+    }
+
+    fn exited(&mut self, stderr_tail: &str) -> Vec<BackendEvent> {
+        if self.told_lost || !self.lacks_chat(stderr_tail) {
+            return Vec::new();
+        }
+        let text = format!(
+            "claude could not resume the chat: {}",
+            stderr_tail
+                .lines()
+                .map(str::trim)
+                .rfind(|l| !l.is_empty())
+                .unwrap_or_default()
+        );
+        vec![BackendEvent::main(EventBody::error(
+            codes::SESSION_NOT_FOUND,
+            text,
+        ))]
     }
 
     fn take_lines(&mut self) -> Vec<String> {

@@ -19,36 +19,8 @@ category = "command"
 values = ["resume", "help", "quit"]
 reason = "0.5 TUI switch over script action names, not commands; the tui track replaces this file"
 
-# The desktop app (clients/desktop) came from staging with its own 0.5
-# lists. On the 0.6 link it draws the catalog's; these stay for its 0.5
-# link until the cutover removes that.
-
-[[allow]]
-file = "clients/desktop/src/protocol.ts"
-category = "command"
-values = ["resume", "help", "quit"]
-reason = "generated copy of the TUI's protocol.ts: script action names (the Action union), not commands"
-
-[[allow]]
-file = "clients/desktop/src/state/asks.ts"
-category = "mode"
-values = ["default", "plan", "acceptEdits", "auto"]
-reason = "the 0.5 link's modes, for a window with no 0.6 server; on 0.6 the mode menu is the catalog's mode Option. Goes with the 0.5 link"
-
 [[allow]]
 file = "clients/desktop/src/state/asks.ts"
 category = "mode"
 values = ["acceptEdits", "auto"]
-reason = "the 0.5 link's modes, for a window with no 0.6 server; on 0.6 the mode menu is the catalog's mode Option. Goes with the 0.5 link"
-
-[[allow]]
-file = "clients/desktop/src/ui/says.ts"
-category = "mode"
-values = ["default", "plan", "acceptEdits", "auto"]
-reason = "the 0.5 link's modes, for a window with no 0.6 server; on 0.6 the mode menu is the catalog's mode Option. Goes with the 0.5 link"
-
-[[allow]]
-file = "clients/desktop/src/view/words.ts"
-category = "mode"
-values = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]
-reason = "the 0.5 link's modes, for a window with no 0.6 server; on 0.6 the mode menu is the catalog's mode Option. Goes with the 0.5 link"
+reason = "not a list to choose from: the modes the app's core asks about before they are set; the menu is the catalog's mode Option"

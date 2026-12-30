@@ -1,5 +1,5 @@
 // What the menu of a chat's row in the sidebar does: rename, pin, fork and
-// close, on H7 0.6. Rename, pin and fork are the commands of the same names
+// close. Rename, pin and fork are the commands of the same names
 // (../connection/sdk/thread_commands.ts), for any chat of H7's. Only the chat
 // shown is closed: the Rust core closes no thread the window does not follow.
 
@@ -17,13 +17,13 @@ export interface ActionItem {
   note?: string
 }
 
-/** The thread of a row: a thread of H7 0.6 is its own chat. None for a chat made outside H7, which can only be read. */
+/** The thread of a row: a thread is its own chat. None for a chat made outside H7, which can only be read. */
 const threadOf = ({ target }: ThreadRow) => [target.session_id, target.chat_id].find((id) => id?.startsWith("h7://"))
 
 /** What can be done with the chat of `row`; nothing where none of it can. */
 export function actionsOf(app: App, row: ThreadRow): ActionItem[] {
   const thread = threadOf(row)
-  if (app.link.catalog === undefined || thread === undefined) return []
+  if (thread === undefined) return []
   const works = row.mark === "working" || row.mark === "needs"
   return [
     { id: "rename", label: "Rename" },

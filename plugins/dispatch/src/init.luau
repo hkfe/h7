@@ -12,9 +12,9 @@
 --    the Automated Internal Dispatch banner (src/file.luau).
 -- 3. Starts a thread in a fresh worktree on dispatch/<n>, made from
 --    origin/<base> in <repo>/.worktrees/dispatch-<n>, that fixes it,
---    pushes and watches CI; one toast, "Dispatched #<n>". Each of its
+--    pushes and watches CI; one note, "Dispatched #<n>". Each of its
 --    turns fills its run into the pull request's Debug section; one more
---    toast once the pull request is there (src/agent.luau).
+--    note once the pull request is there (src/agent.luau).
 -- 4. `/dispatch status` lists the recent dispatches (src/status.luau) after
 --    cleaning up finished ones; `/dispatch clean` does that alone and says
 --    what it did (src/clean.luau). The cleanup also runs at load.
@@ -34,14 +34,14 @@ local USAGE = "usage: /dispatch <what went wrong> · /dispatch status · /dispat
 local function run(inv: any)
 	local message = string.gsub(string.gsub(inv.Args or "", "^%s+", ""), "%s+$", "")
 	if message == "" then
-		Shared.toast(USAGE, "warn")
+		Shared.note(USAGE, "warn")
 	elseif message == "status" then
 		Agent.settle()
-		Status.open(Clean.summary(Clean.run(), false))
+		Status.open(inv, Clean.summary(Clean.run(), false))
 	elseif message == "clean" then
-		Shared.toast("Dispatch cleanup: " .. (Clean.summary(Clean.run(), true) or "no worktrees to clean"))
+		Shared.note("Dispatch cleanup: " .. (Clean.summary(Clean.run(), true) or "no worktrees to clean"))
 	elseif not inv.Thread or inv.Thread == "" then
-		Shared.toast("Dispatch: run it in a thread", "warn")
+		Shared.note("Dispatch: run it in a thread", "warn")
 	else
 		local rest = string.match(message, "^edit%s*\n(.*)$")
 		if rest then
@@ -57,7 +57,7 @@ Input:Command("dispatch", function(inv)
 	Tasks:Spawn(function()
 		local ok, why = pcall(run, inv)
 		if not ok then
-			Shared.toast("Dispatch failed: " .. Shared.scrub(tostring(why)), "error")
+			Shared.note("Dispatch failed: " .. Shared.scrub(tostring(why)), "error")
 		end
 	end)
 end)

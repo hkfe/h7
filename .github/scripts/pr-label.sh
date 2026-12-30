@@ -58,7 +58,6 @@ while IFS= read -r path; do
     esac
     case "$path" in
         clients/tui/*) add area:tui ;;
-        clients/desktop/protocol/*) add area:protocol ;;
         clients/*) add area:clients ;;
         plugins/*) add area:plugins ;;
         server/backends/claude/*) add area:backend-claude ;;

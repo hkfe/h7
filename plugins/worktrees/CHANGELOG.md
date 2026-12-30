@@ -1,5 +1,9 @@
 # worktrees
 
+## 0.7.0
+
+- `/wt`'s notes are H7 notes (`UI:Notify`) instead of toast mounts: they show in the window that ran it, a newer one replacing the older.
+
 ## 0.6.0
 
 - Runs on H7 0.6, in the repository of the thread the command ran in (its folder comes from the thread's first log entry).

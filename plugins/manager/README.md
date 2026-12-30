@@ -12,8 +12,8 @@ first, each with what went wrong and what to do.
     usage       0.7.0    lazy     default
 
 A broken, parked or stopped plugin gets a **Log** button that shows its last log lines. **Read again** reads the list
-again; the panel also reads it again when a plugin starts or stops. `/manager` does the same, and
-`/manager log <name>` shows a plugin's log.
+again; the panel also reads it again when a plugin starts or stops. `/manager` does the same and opens the
+panel, and `/manager log <name>` shows a plugin's log.
 
 Installing, updating, removing and reloading are `/plugin install`, `/plugin update`, `/plugin remove` and
 `/plugin reload`, which H7 runs itself: on H7 0.6 a plugin cannot change other plugins.

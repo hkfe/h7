@@ -139,7 +139,6 @@ class TransportTest(Temp):
             self.assertEqual(address, os.path.join(os.path.realpath(home), "h7.sock"))
 
     def test_the_proof_is_the_servers(self):
-        # transport::proof in h7-protocol.
         expected = hashlib.sha256(b"h7-server-proof\nk\nn\n").hexdigest()
         self.assertEqual(dev.proof("k", "n"), expected)
 

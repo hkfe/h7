@@ -1,7 +1,6 @@
 [workspace]
 # Every crate, by name: devtools/ and clients/ hold non-crate folders too.
 members = [
-    "clients/desktop/protocol/rust", "clients/desktop/protocol/client",
     "server/discord", "server/notify",
     "server/backends/acp",
     "server/backends/api",

@@ -1,4 +1,4 @@
-// Chats made in Claude Code outside H7, on the 0.6 link (src/connection/sdk/stored.ts):
+// Chats made in Claude Code outside H7, on the link (src/connection/sdk/stored.ts):
 // listed beside the threads, opened to be read, and nothing is sent there.
 
 import { afterEach, expect, test } from "bun:test"

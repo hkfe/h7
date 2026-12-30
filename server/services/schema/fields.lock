@@ -3873,6 +3873,7 @@ backend = 2
 background = 11
 chain = 12
 cwd = 4
+fork_behind = 15
 fork_session = 14
 forked_from = 7
 from_seq = 8
@@ -3891,6 +3892,7 @@ backend = "string"
 background = "bool?"
 chain = "list<bytes>"
 cwd = "string"
+fork_behind = "bool?"
 fork_session = "string?"
 forked_from = "address?"
 from_seq = "u64?"
@@ -3951,6 +3953,14 @@ state = 2
 condition = "string"
 reason = "string?"
 state = "string"
+
+[messages."h7.svc.thread.HandoffEvent".live]
+carries = 1
+
+[messages."h7.svc.thread.HandoffEvent".retired]
+
+[messages."h7.svc.thread.HandoffEvent".types]
+carries = "string"
 
 [messages."h7.svc.thread.HookEvent".live]
 event = 1

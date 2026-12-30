@@ -4,8 +4,9 @@
 // in a system dialog. Same words in a refusal, as src/state/asks.ts reads
 // them. The core's own tests test the real ones.
 
-import type { Request } from "../src/connection/client"
-import type { ErrorCode, Event, SessionInfo } from "../src/protocol"
+import type { ErrorCode } from "../src/connection/errors"
+import type { Request } from "../src/connection/messages"
+import type { Event, SessionInfo } from "../src/model"
 
 export interface Refused {
   code: ErrorCode

@@ -59,18 +59,27 @@ fn catalog(body: &EventBody) -> bool {
     )
 }
 
+fn ended(status: TurnStatus) -> EventBody {
+    EventBody::TurnEnded {
+        status,
+        usage: Usage::default(),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: None,
+        duration_ms: 0,
+    }
+}
+
+/// The turn of a message that never reached the agent.
+fn unsent() -> [BackendEvent; 2] {
+    [EventBody::TurnStarted, ended(TurnStatus::Failed)].map(BackendEvent::main)
+}
+
 fn interrupted() -> Vec<BackendEvent> {
     [
         EventBody::TurnStarted,
         EventBody::notice("Interrupted before it was sent.".into()),
-        EventBody::TurnEnded {
-            status: TurnStatus::Interrupted,
-            usage: Usage::default(),
-            context_tokens: 0,
-            context_window: 0,
-            cost_usd: None,
-            duration_ms: 0,
-        },
+        ended(TurnStatus::Interrupted),
     ]
     .into_iter()
     .map(BackendEvent::main)
@@ -115,10 +124,15 @@ impl AcpDriver {
     fn refuse(&mut self, why: String) -> Reaction {
         self.phase = Phase::Refused;
         self.held.clear();
-        Reaction::events(vec![BackendEvent::main(EventBody::error(
+        let mut events = vec![BackendEvent::main(EventBody::error(
             codes::BACKEND_ERROR,
             why,
-        ))])
+        ))];
+        // Nothing else would end the turns of the messages that wait.
+        for _ in std::mem::take(&mut self.queued) {
+            events.extend(unsent());
+        }
+        Reaction::events(events)
     }
 
     /// Sets the session's `model` or `mode` (`category`) to `value`:

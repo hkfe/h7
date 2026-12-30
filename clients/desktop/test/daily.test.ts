@@ -1,6 +1,6 @@
 // What a full day needs of the page's state: todos, what the window says
 // for a moment, what the Rust core did not find, the transcript shown. The
-// thread's effort is the catalog's on 0.6 (catalog_pick.test.ts).
+// thread's effort is the catalog's (catalog_pick.test.ts).
 
 import { afterEach, expect, jest, test } from "bun:test"
 
