@@ -25,7 +25,7 @@ export const MAX_ENTRIES = 200
 
 /** What the list of the plugins' UI is called. */
 export const LIST = "list"
-export const PANELS = actionInfo("ui.open_panels").label
+export const PANELS = actionInfo("actions.open_panels").label
 
 /** The setting that holds everything still. */
 const REDUCED = "motion.reduced"
