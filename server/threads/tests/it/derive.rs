@@ -18,6 +18,9 @@ use h7_threads::kinds::{backend, limits, thread, tree};
 use prost::Message;
 use serde_json::json;
 
+/// Log entries by kind, each with its encoded payload.
+type Entries<'a> = Vec<(&'a str, Vec<u8>)>;
+
 fn a(s: &str) -> Address {
     s.parse().unwrap()
 }
@@ -834,12 +837,7 @@ fn a_threads_state_follows_its_turns_beside_its_status() {
     let d = ThreadDeriver::new(Arc::new(JsonFacts));
     let t = a(T);
     // (entries after the create) -> (status, state, ended_reason)
-    let cases: Vec<(
-        Vec<(&str, Vec<u8>)>,
-        &str,
-        S,
-        Option<pb::thread::TurnStatus>,
-    )> = vec![
+    let cases: Vec<(Entries, &str, S, Option<pb::thread::TurnStatus>)> = vec![
         (vec![], "idle", S::Idle, None),
         (
             vec![(backend::TURN_STARTED, turn_started())],
@@ -932,7 +930,7 @@ fn busy_and_needs_you_truth_table() {
     let warm = || (thread::TIER, tier("warm"));
     let ask = || (tree::PROMPT_OPEN, prompt_open("p4"));
     // (what happened, entries) -> (busy, needs_you)
-    let cases: Vec<(&str, Vec<(&str, Vec<u8>)>, _, _)> = vec![
+    let cases: Vec<(&str, Entries, _, _)> = vec![
         ("created", vec![created()], no.clone(), no.clone()),
         (
             "a turn runs",
