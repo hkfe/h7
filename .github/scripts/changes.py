@@ -265,7 +265,8 @@ GROUPS = {
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves (they then check their fixture plugin).
     "plugins": [
-        "plugins/*", "devtools/registry/gates.py", "devtools/registry/fixture/*", ".github/workflows/plugins.yml",
+        "plugins/*", "devtools/registry/gates.py", "devtools/registry/scan.py",
+        "devtools/registry/analytics_hosts.txt", "devtools/registry/fixture/*", ".github/workflows/plugins.yml",
     ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
