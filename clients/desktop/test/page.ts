@@ -333,7 +333,7 @@ async function mount(connect: () => Promise<ServerLink>, clock: Clock, id: strin
   const { Window } = await import("../src/ui/window")
   const end = render(() => Window({ start }) as unknown as Node, page.body)
   const opening = (id: string) => app.session.open({ session_id: id, cwd: "/work/demo", title: id })
-  // Only a thread in the list opens: on 0.6 the list comes with the tree. On
+  // Only a thread in the list opens: the list comes with the tree. On
   // the mock it is there, and the open begins at once.
   const open = (id: string) =>
     app.link.catalog && app.threads.get(id) === undefined ? waitFor(() => app.threads.get(id) !== undefined, "the thread listed").then(() => opening(id)) : opening(id)

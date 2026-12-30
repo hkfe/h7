@@ -1,4 +1,4 @@
-// The 0.6 link's adapter (src/connection/sdk/server.ts): the same cases as the
+// The link's adapter (src/connection/sdk/server.ts): the same cases as the
 // TUI's copy of it (clients/tui/test/sdk_server.test.ts), until the two
 // adapters are one in @h7/client.
 

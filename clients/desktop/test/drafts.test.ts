@@ -70,7 +70,7 @@ async function gateway(...titles: string[]) {
   return { gw, ids: Object.fromEntries(titles.map((title, i) => [title, threads[i]!])) }
 }
 
-/** A window on H7 0.6. The FakeGateway takes one connection at a time: close the one before first. */
+/** A window. The FakeGateway takes one connection at a time: close the one before first. */
 async function sdkWindow(gw: FakeGateway, disk: Disk) {
   const link = new SdkServer(await fakeClient(gw), fakePorts([]), decoders)
   links.push(link)

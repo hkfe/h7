@@ -1,4 +1,4 @@
-// Fakes for the tests of the 0.6 link's adapter (as the TUI's,
+// Fakes for the tests of the link's adapter (as the TUI's,
 // clients/tui/test/sdk_fakes.ts): service ports that record calls, log
 // decoders (thread.text as plain text; test.event as one JSON v8 Event, so
 // a test can put any event in a thread's log), and an H7Client over

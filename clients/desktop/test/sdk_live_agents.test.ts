@@ -1,5 +1,5 @@
-// The thread's subagents on the 0.6 link (src/connection/sdk/live_agents.ts),
-// over the SDK's FakeGateway: the tree and the logs as h7-server 0.6 writes
+// The thread's subagents on the link (src/connection/sdk/live_agents.ts),
+// over the SDK's FakeGateway: the tree and the logs as h7-server writes
 // them, also where the tree is not so.
 
 import { create, type DescMessage, type MessageInitShape, toBinary } from "@bufbuild/protobuf"

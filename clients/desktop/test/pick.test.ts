@@ -1,5 +1,5 @@
 // The threads the keys open: by place, one on, the one that waits. The
-// windows are on H7 0.6, over the SDK's FakeGateway.
+// windows are, over the SDK's FakeGateway.
 
 import { afterEach, expect, test } from "bun:test"
 
@@ -51,7 +51,7 @@ test("the one that waited longest, but not the one shown, one that sleeps or one
   expect(longestWaiting([waits("shown", 1)], "shown")).toBeUndefined()
 })
 
-/** A window on H7 0.6 with these threads, every one listed. */
+/** A window with these threads, every one listed. */
 async function on(...threads: FakeThread[]) {
   const w = await sdkApp(...threads)
   closers.push(w.close)

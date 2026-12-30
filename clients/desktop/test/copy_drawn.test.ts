@@ -179,7 +179,7 @@ test("a tool's output is copied whole, without what is not its own", () => {
   expect(outputOf(tool("Edit", { old_string, new_string: "new" }, "")).text).toBe(`${old_string.replace(/^/gm, "-")}\n+new`)
 })
 
-// H7 0.6 says no `view` of a call (thread.tool_call has none), so its row
+// H7 says no `view` of a call (thread.tool_call has none), so its row
 // has no command to find an escape in: these calls are given one.
 test("a character written out as an escape is known also in a row that is not drawn", async () => {
   const mock = new MockServer()

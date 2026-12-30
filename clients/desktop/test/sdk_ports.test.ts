@@ -1,8 +1,8 @@
-// The 0.6 link's service ports (src/connection/sdk/ports.ts): the same
+// The link's service ports (src/connection/sdk/ports.ts): the same
 // cases as the TUI's copy of them (clients/tui/test/sdk_ports.test.ts), until
 // the two are one in @h7/client.
 
-// The 0.6 service ports (thread at its own address, threads, commands,
+// The service ports (thread at its own address, threads, commands,
 // backends, catalog) over FakeGateway and a scripted Transport, and the log
 // decoders that turn thread.* entries into the TUI's v8 events.
 
@@ -110,7 +110,7 @@ describe("thread calls go to the thread's own address", () => {
     expect(await ports.send({ thread: T1, text: "more", attachments: [], steer: true })).toEqual({})
     // thread.steer has no images: a steer with images goes as a normal send, images kept.
     await ports.send({ thread: T1, text: "look", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], steer: true })
-    // 0.6 mode switches the permission mode: the App's remember scope is not sent; always is allow.
+    // A mode switches the permission mode: the App's remember scope is not sent; always is allow.
     await ports.approve({ thread: T1, requestId: "r1", decision: "always", input: { path: "/a" }, reason: "ok", scope: "folder" })
     await ports.approve({ thread: T1, requestId: "r2", decision: "deny" })
     await ports.answer(T1, "q1", { "Which?": "A" })
@@ -466,7 +466,7 @@ describe("listChats helpers", () => {
 
 describe("log decoders", () => {
   const real = logDecoders()
-  // The decoded events carry 0.6 fields the v8 Event type does not name; compare them as plain data.
+  // The decoded events carry fields the v8 Event type does not name; compare them as plain data.
   const decoders = { decode: (e: LogRecord): unknown[] => real.decode(e) }
   let seq = 0n
   const entry = (kind: string, payload: Uint8Array): LogRecord => ({ thread: T1, seq: ++seq, kind, actor: `${T1}/agent/main`, timeMs: 0n, payload })
