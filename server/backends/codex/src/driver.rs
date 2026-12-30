@@ -212,7 +212,14 @@ impl CodexDriver {
         Reaction::events(events)
     }
 
-    fn thread_ready(&mut self, result: &Value, rpc: &mut RpcOutbox) -> Reaction {
+    /// `resumed`: whether this thread holds the chat the start asked for
+    /// (unset when it asked for none).
+    fn thread_ready(
+        &mut self,
+        result: &Value,
+        resumed: Option<bool>,
+        rpc: &mut RpcOutbox,
+    ) -> Reaction {
         let (approval, _, expected) =
             policy(&self.mode).unwrap_or(("on-request", "read-only", "readOnly"));
         for (field, want) in [
@@ -247,7 +254,7 @@ impl CodexDriver {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
-            resumed: None,
+            resumed,
         };
         let mut lines = vec![
             rpc.request_tagged("account/rateLimits/read", Value::Null, "limits")
@@ -362,7 +369,13 @@ impl CliDriver for CodexDriver {
                 Reaction::lines(vec![initialized, thread])
             }
             ("initialize", Err(e)) => self.refuse(format!("codex did not start: {}", e.message)),
-            ("start" | "resume" | "fork", Ok(result)) => self.thread_ready(&result, rpc),
+            // A fork holds the chat it came from, as a resume does.
+            ("resume" | "fork", Ok(result)) => self.thread_ready(&result, Some(true), rpc),
+            // A new thread, also after a resume or fork that failed.
+            ("start", Ok(result)) => {
+                let resumed = self.start.resume.as_ref().map(|_| false);
+                self.thread_ready(&result, resumed, rpc)
+            }
             ("fork", Err(e)) => Reaction {
                 events: vec![BackendEvent::main(EventBody::warn(
                     codes::UNSUPPORTED,

@@ -47,6 +47,8 @@ pub struct ClaudeDriver {
     /// The manifest's backend id, for `UnknownMode`.
     backend: String,
     lines: Lines<TurnCosts<AgentKeys<Parser>>>,
+    /// The parser's options, for a fresh parser after a relaunch.
+    options: ParserOptions,
     /// Approvals and questions the CLI is waiting on: request id to tool input.
     asks: BTreeMap<String, Value>,
     next_control: u64,
@@ -54,6 +56,13 @@ pub struct ClaudeDriver {
     opened: bool,
     /// It said that it lacks the chat, and H7 passed that on.
     told_lost: bool,
+    /// The chat to resume is gone: the fallback launch, a new chat, is due.
+    lost: bool,
+    /// This is the fallback launch, without `--resume`.
+    relaunched: bool,
+    /// User messages written before the chat to resume opened: the
+    /// fallback launch gets them again.
+    unsent: Vec<String>,
 }
 
 impl ClaudeDriver {
@@ -88,21 +97,32 @@ impl ClaudeDriver {
                 .collect(),
             modes,
             backend,
-            lines: Lines::new(TurnCosts::new(AgentKeys::new(Parser::with_options(
-                &options,
-            )))),
+            lines: lines(&options),
+            options,
             asks: BTreeMap::new(),
             next_control: 0,
             opened: false,
             told_lost: false,
+            lost: false,
+            relaunched: false,
+            unsent: Vec::new(),
         })
     }
 
+    /// The chat this launch resumes: none for the fallback launch.
+    fn resume(&self) -> Option<&String> {
+        self.start.resume.as_ref().filter(|_| !self.relaunched)
+    }
+
     pub fn args(&self) -> Vec<String> {
+        self.args_with(self.resume().cloned())
+    }
+
+    fn args_with(&self, resume: Option<String>) -> Vec<String> {
         let mut args: Vec<String> = FIXED_ARGS.map(String::from).into();
         let not_default = |v: &Option<String>| v.clone().filter(|v| v != "default");
         for (flag, value) in [
-            ("--resume", self.start.resume.clone()),
+            ("--resume", resume.clone()),
             ("--model", not_default(&self.start.model)),
             ("--permission-mode", self.start.mode.clone()),
             ("--effort", not_default(&self.start.effort)),
@@ -111,7 +131,7 @@ impl ClaudeDriver {
                 args.extend([flag.to_owned(), value]);
             }
         }
-        if self.start.fork && self.start.resume.is_some() {
+        if self.start.fork && resume.is_some() {
             args.push("--fork-session".into());
         }
         if self
@@ -143,33 +163,65 @@ impl ClaudeDriver {
     /// Whether the CLI says that it does not have the chat to resume. Any
     /// other failure (a login, a folder) keeps the chat.
     fn lacks_chat(&self, said: &str) -> bool {
-        let Some(id) = self.start.resume.as_ref().filter(|_| !self.opened) else {
+        let Some(id) = self.resume().filter(|_| !self.opened) else {
             return false;
         };
         let words = format!("No conversation found with session ID: {id}");
         said.split(['\n', ';']).any(|part| part.trim() == words)
     }
 
-    /// Gives a turn that failed for want of its chat the code that says so.
-    fn name_lost_chat(&mut self, events: &mut [BackendEvent]) {
-        for event in events {
+    /// Reads what the CLI said of its chat. `Started` says whether it
+    /// resumed the one asked for. A turn that failed for want of that chat
+    /// goes, and a coded warning says that a new chat follows.
+    fn read_chat(&mut self, events: Vec<BackendEvent>) -> Vec<BackendEvent> {
+        let mut out = Vec::with_capacity(events.len());
+        for mut event in events {
+            let main = event.agent.is_none();
             match &mut event.body {
-                EventBody::Started { .. } => self.opened = true,
+                EventBody::Started { resumed, .. } => {
+                    self.opened = true;
+                    self.unsent.clear();
+                    // A fork holds the chat it came from, as a resume does.
+                    *resumed = self.start.resume.as_ref().map(|_| !self.relaunched);
+                }
                 EventBody::Notice {
-                    code: code @ Some(_),
+                    code: Some(code),
                     text,
                     ..
-                } if code.as_deref() == Some(codes::TURN_FAILED)
+                } if code.as_str() == codes::TURN_FAILED
                     && text
                         .strip_prefix(TURN_FAILED)
                         .is_some_and(|said| self.lacks_chat(said)) =>
                 {
-                    *code = Some(codes::SESSION_NOT_FOUND.to_owned());
-                    self.told_lost = true;
+                    let said = text.strip_prefix(TURN_FAILED).unwrap_or_default();
+                    let notice = self.lost_chat(said);
+                    out.retain(|e: &BackendEvent| {
+                        e.agent.is_some() || !matches!(e.body, EventBody::TurnStarted)
+                    });
+                    out.push(notice);
+                    continue;
                 }
+                // The end of the turn that failed for want of the chat.
+                EventBody::TurnEnded { .. } if main && self.lost && !self.opened => continue,
                 _ => {}
             }
+            out.push(event);
         }
+        out
+    }
+
+    /// The chat to resume is gone: a new one is due.
+    fn lost_chat(&mut self, said: &str) -> BackendEvent {
+        self.lost = true;
+        self.told_lost = true;
+        let said = (said.lines().map(str::trim)).rfind(|l| !l.is_empty());
+        BackendEvent::main(EventBody::warn(
+            codes::SESSION_NOT_FOUND,
+            format!(
+                "claude could not resume the chat ({}): this is a new one.",
+                said.unwrap_or_default()
+            ),
+        ))
     }
 
     /// Remembers what the CLI asks so an answer can echo its input, and forgets
@@ -194,6 +246,13 @@ impl ClaudeDriver {
     }
 }
 
+/// The stream parser of a session.
+fn lines(options: &ParserOptions) -> Lines<TurnCosts<AgentKeys<Parser>>> {
+    Lines::new(TurnCosts::new(AgentKeys::new(Parser::with_options(
+        options,
+    ))))
+}
+
 fn check_mode(backend: &str, modes: &[String], mode: &str) -> Result<(), DriverError> {
     if modes.is_empty() || modes.iter().any(|m| m == mode) {
         Ok(())
@@ -214,25 +273,28 @@ impl CliDriver for ClaudeDriver {
     }
 
     fn hello(&mut self, _rpc: &mut RpcOutbox) -> Vec<String> {
-        vec![
+        let mut lines = vec![
             self.lines
                 .handler_mut()
                 .inner_mut()
                 .inner_mut()
                 .initialize(&[]),
-        ]
+        ];
+        // The fallback launch: the messages the lost chat never answered.
+        lines.append(&mut self.unsent);
+        lines
     }
 
     fn feed(&mut self, bytes: &[u8]) -> Vec<BackendEvent> {
-        let mut events = self.lines.feed(bytes);
-        self.name_lost_chat(&mut events);
+        let events = self.lines.feed(bytes);
+        let events = self.read_chat(events);
         self.track(&events);
         events
     }
 
     fn finish(&mut self) -> Vec<BackendEvent> {
-        let mut events = self.lines.finish();
-        self.name_lost_chat(&mut events);
+        let events = self.lines.finish();
+        let events = self.read_chat(events);
         self.track(&events);
         events
     }
@@ -241,18 +303,31 @@ impl CliDriver for ClaudeDriver {
         if self.told_lost || !self.lacks_chat(stderr_tail) {
             return Vec::new();
         }
-        let text = format!(
-            "claude could not resume the chat: {}",
-            stderr_tail
-                .lines()
-                .map(str::trim)
-                .rfind(|l| !l.is_empty())
-                .unwrap_or_default()
-        );
-        vec![BackendEvent::main(EventBody::error(
-            codes::SESSION_NOT_FOUND,
-            text,
-        ))]
+        vec![self.lost_chat(stderr_tail)]
+    }
+
+    /// A new chat, launched once when the one to resume is gone.
+    fn fallback(&self) -> Option<LaunchSpec> {
+        if self.start.resume.is_none() {
+            return None;
+        }
+        let spec = LaunchSpec::from_start(self.program.clone(), self.args_with(None), &self.start);
+        Some(spec.with_hint(self.hint.clone()))
+    }
+
+    fn relaunch_due(&self) -> bool {
+        self.lost && !self.relaunched
+    }
+
+    fn relaunched(&mut self) {
+        self.relaunched = true;
+        self.lost = false;
+        self.opened = false;
+        self.asks.clear();
+        // A new chat: nothing of the lost one's context or ids.
+        self.options.context_tokens = 0;
+        self.options.session_id = None;
+        self.lines = lines(&self.options);
     }
 
     fn take_lines(&mut self) -> Vec<String> {
@@ -276,9 +351,14 @@ impl CliDriver for ClaudeDriver {
 
     fn input(&mut self, input: Input, _rpc: &mut RpcOutbox) -> Result<Reaction, DriverError> {
         match input {
-            Input::User { text, images } => Ok(Reaction::lines(vec![wire::user_message_with(
-                &text, &images,
-            )])),
+            Input::User { text, images } => {
+                let line = wire::user_message_with(&text, &images);
+                // Kept until the chat opens, for a fallback launch.
+                if self.resume().is_some() && !self.opened {
+                    self.unsent.push(line.clone());
+                }
+                Ok(Reaction::lines(vec![line]))
+            }
             Input::Approval {
                 request_id,
                 approval,

@@ -46,6 +46,10 @@
 //! older `claude`. With a `<its name>.help-delay` file (milliseconds) it
 //! waits that long before it answers, like a slow `claude`.
 //!
+//! With `fake-claude.lost` present a launch with `--resume <id>` says
+//! `No conversation found with session ID: <id>` on stderr and exits 1
+//! before it reads stdin, like a `claude` whose chat is gone.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -793,6 +797,13 @@ fn main() {
         .any(|w| w[0] == "--output-format" && w[1] == "json")
     {
         return headless(&mut fake, &args);
+    }
+    // A chat to resume that is gone, as the real CLI says it.
+    if std::path::Path::new("fake-claude.lost").exists()
+        && let Some(id) = args.windows(2).find(|w| w[0] == "--resume").map(|w| &w[1])
+    {
+        eprintln!("No conversation found with session ID: {id}");
+        std::process::exit(1);
     }
     // Only a CLI that knows it takes `--resume-session-at`.
     if args.iter().any(|a| a == "--resume-session-at") && !forks_at() {
