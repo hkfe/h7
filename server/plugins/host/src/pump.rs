@@ -12,11 +12,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use h7_kernel::error::SendError;
 use h7_kernel::{Address, Body, Ctx, Envelope, Grant, Kind, Letter, MsgId};
 use h7_plugins_runtime::error::{BAD_ARGUMENT, UNAVAILABLE};
+use h7_plugins_runtime::faults::Level;
 use h7_plugins_runtime::future::Failure;
 use h7_plugins_runtime::outbox::{CallId, Outgoing};
 use h7_plugins_runtime::rt::{Entry, VmHandle};
+use h7_plugins_runtime::ui::intent::AskOutcome;
 use h7_plugins_runtime::{bridge, exports, stream};
 use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{InvokeReply, InvokeRequest};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
@@ -28,7 +31,10 @@ use tokio::task::JoinSet;
 use crate::actor::{Stamped, Wake};
 use crate::books::Books;
 use crate::first_use::{Answer, FirstUse};
-use crate::ui::UiChange;
+use crate::ui::{
+    ASK_GRACE, Asks, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, ask_wait_ms, check_target,
+    prompt_props, stamp,
+};
 use crate::workspaces::{
     AskFirst, Leave, PLUGIN_WRITES, WorkspaceFinder, WorkspaceGrants, folder_arg,
 };
@@ -102,6 +108,18 @@ pub(crate) struct PumpParts {
     pub first_use: Arc<dyn FirstUse>,
     /// The consents it may still be asked for.
     pub ask_first: AskFirst,
+    /// Where its intents go (contract spec 5.5).
+    pub intents: Arc<Intents>,
+    /// Where its asks' Prompt nodes go.
+    pub ui_sink: Arc<dyn UiSink>,
+    /// The caller tokens it was given.
+    pub callers: Callers,
+    /// Its open asks.
+    pub asks: Asks,
+    /// The pending replies it still owes.
+    pub owed: Owed,
+    /// It may send to every window.
+    pub broadcast: bool,
     /// Set by the actor when the incarnation stops, before it reads
     /// `pending` for the opens to cancel.
     pub stopped: Arc<AtomicBool>,
@@ -390,6 +408,93 @@ impl PumpParts {
         self.wake(Wake::Ui { seq, change }, Duration::ZERO);
     }
 
+    /// Writes why an intent did not go to the plugin's log.
+    fn not_sent(&self, kind: &str, e: &ServiceError) {
+        let line = format!("a {kind} intent was not sent: {}: {}", e.code, e.message);
+        self.books.with(&self.name, |b| b.write(Level::Warn, &line));
+    }
+
+    /// An intent the VM sent: checked, stamped and delivered. One that
+    /// cannot go is written to the plugin's log; the code that sent it
+    /// has moved on.
+    fn emit(&self, mut intent: i::Intent, target: i::Target) {
+        // A reply with a request closes a pending reply: no longer owed.
+        if intent.kind() == i::IntentKind::Reply
+            && let Some(request) = &intent.request
+        {
+            lock(&self.owed).remove(request);
+        }
+        let kind = match intent.kind() {
+            i::IntentKind::Open => "open",
+            i::IntentKind::Focus => "focus",
+            i::IntentKind::Close => "close",
+            i::IntentKind::Ask => "ask",
+            i::IntentKind::Reply => "reply",
+            i::IntentKind::Notify => "notify",
+            i::IntentKind::Unspecified => "unknown",
+        };
+        let sent = check_target(&self.name, &target, &self.callers, self.broadcast)
+            .and_then(|()| stamp(&self.name, &mut intent, now_ms()))
+            .and_then(|()| self.intents.deliver(intent, target));
+        if let Err(e) = sent {
+            self.not_sent(kind, &e);
+        }
+    }
+
+    /// An ask the VM sent (contract spec 5.4): its live Prompt node opens
+    /// under the plugin's own node, then the `ask` intent goes to the
+    /// window. The prompt desk's answer comes to the actor (`prompt.reply`);
+    /// an ask that cannot go ends now as declined.
+    fn ask(&self, id: CallId, mut intent: i::Intent, target: i::Target, client: Option<String>) {
+        let now = now_ms();
+        let pid = format!("ask-{now}-{id}");
+        let addr = match self.ctx.addr().child("prompt", &pid) {
+            Ok(a) => a,
+            Err(_) => return self.ask_ended(id, AskOutcome::Declined),
+        };
+        let checked = check_target(&self.name, &target, &self.callers, self.broadcast)
+            .and_then(|()| stamp(&self.name, &mut intent, now));
+        if let Err(e) = checked {
+            self.not_sent("ask", &e);
+            return self.ask_ended(id, AskOutcome::Declined);
+        }
+        let Some(ask) = intent.ask.as_mut() else {
+            return self.ask_ended(id, AskOutcome::Declined);
+        };
+        ask.prompt = addr.to_string();
+        let wait = ask_wait_ms(ask);
+        ask.timeout_ms = Some(wait);
+        let props = prompt_props(ask, client.as_deref(), now.saturating_add(wait));
+        lock(&self.asks).insert(
+            pid.clone(),
+            OpenAsk {
+                call: id,
+                intent: intent.id.clone(),
+                client,
+                addr: addr.clone(),
+            },
+        );
+        self.ui_sink.set(&addr, props);
+        if let Err(e) = self.intents.deliver(intent, target) {
+            self.not_sent("ask", &e);
+            // Taken back only if no answer took it first.
+            if lock(&self.asks).remove(&pid).is_some() {
+                self.ui_sink.remove(&addr);
+                self.ask_ended(id, AskOutcome::Declined);
+            }
+            return;
+        }
+        // The prompt desk times it out at its deadline. If that never
+        // reaches the plugin, the host ends it a little later itself.
+        let after = Duration::from_millis(wait).saturating_add(ASK_GRACE);
+        self.wake(Wake::AskDue(pid), after);
+    }
+
+    /// Ends ask `id` in the VM, through the actor.
+    fn ask_ended(&self, id: CallId, outcome: AskOutcome) {
+        self.wake(Wake::AskEnded { call: id, outcome }, Duration::ZERO);
+    }
+
     fn no_route(&self, what: &str) -> String {
         format!("{} cannot address {what}", self.name)
     }
@@ -593,6 +698,13 @@ impl PumpParts {
                 }
                 self.wake(Wake::Timer(id), after);
             }
+            Outgoing::Emit { intent, target } => self.emit(*intent, target),
+            Outgoing::Ask {
+                id,
+                intent,
+                target,
+                client,
+            } => self.ask(id, *intent, target, client),
             Outgoing::Mount { id, mount } => self.ui_wake(UiChange::Mount { id, mount }),
             Outgoing::Accent { id, accent } => self.ui_wake(UiChange::Accent { id, accent }),
             Outgoing::Answer { id, result } => {
@@ -614,4 +726,10 @@ impl PumpParts {
             }
         }
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

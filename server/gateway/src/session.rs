@@ -19,7 +19,8 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::GatewayError;
-use crate::codec::{self, Inbound, Open, pb::gateway as g};
+use crate::codec::{self, Inbound, Open, pb::gateway as g, pb::intents as i};
+use crate::deliver::Declined;
 use crate::gateway::Shared;
 use crate::logsub::{LogSub, check_marks};
 use crate::prompt::Answer;
@@ -35,6 +36,8 @@ pub(crate) enum SessionMsg {
         info: &'static RemoteInfo,
         body: Vec<u8>,
     },
+    /// An intent for this window (`gateway.deliver`).
+    Intent(Box<i::Intent>),
     #[cfg(feature = "testing")]
     Crash,
 }
@@ -89,9 +92,18 @@ pub(crate) struct Session {
     logs_dirty: HashSet<MsgId>,
     log_wake_tx: mpsc::Sender<MsgId>,
     log_wake: mpsc::Receiver<MsgId>,
+    /// The latest intents written to this window, id and sender, so a
+    /// decline reaches the sender. Bounded by `SENT_CAP`.
+    sent: VecDeque<(String, String)>,
+    /// Intents this window declined.
+    declines: u64,
 }
 
 const FAR: Duration = Duration::from_secs(3600);
+
+/// Intents a session remembers for declines. A window declines at once,
+/// so only the latest matter.
+const SENT_CAP: usize = 256;
 
 impl Session {
     pub(crate) fn new(
@@ -118,6 +130,8 @@ impl Session {
             logs_dirty: HashSet::new(),
             log_wake_tx,
             log_wake,
+            sent: VecDeque::new(),
+            declines: 0,
         }
     }
 
@@ -498,6 +512,10 @@ impl Session {
             self.presence(&args);
             return;
         }
+        if info.service == "intents" {
+            self.intent_remote(info, &args);
+            return;
+        }
         if let Err(e) = self.spawn_remote(info, args, None, None) {
             self.attach_failure(&e);
         }
@@ -522,9 +540,75 @@ impl Session {
         let _ = rep.set_ephemeral(&self.client, "seen_ms", Value::Time(self.now_ms()));
     }
 
+    /// Writes an intent into the attach stream. With no attach stream the
+    /// window is gone and the intent goes nowhere.
+    fn intent(&mut self, intent: i::Intent) {
+        let Some((id, _)) = &self.attach else {
+            tracing::debug!(client = %self.client, intent = %intent.id, "an intent for a window that is not attached");
+            return;
+        };
+        let id = *id;
+        if self.sent.len() >= SENT_CAP {
+            self.sent.pop_front();
+        }
+        self.sent
+            .push_back((intent.id.clone(), intent.from.clone()));
+        self.push_event(
+            id,
+            g::ServerEvent {
+                intent: Some(intent),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// `intents.decline` and `intents.closed`: the window tells the sender.
+    fn intent_remote(&mut self, info: &'static RemoteInfo, args: &Bytes) {
+        let listener = self.shared.delivery.listener();
+        match info.remote {
+            "decline" => {
+                let Ok(d) = i::DeclineRemote::decode(args.clone()) else {
+                    return self.attach_failure(&GatewayError::BadRequest("decline".into()));
+                };
+                self.declines += 1;
+                self.shared.count_decline();
+                let from = self
+                    .sent
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| *id == d.intent)
+                    .map(|(_, from)| from.clone());
+                tracing::debug!(client = %self.client, intent = %d.intent, detail = %d.detail, "a window declined an intent");
+                if let Some(l) = listener {
+                    l.declined(Declined {
+                        client: self.client.clone(),
+                        reason: d.reason(),
+                        intent: d.intent,
+                        from,
+                        detail: d.detail,
+                        count: self.declines,
+                    });
+                }
+            }
+            "closed" => {
+                let Some(view) = i::ClosedRemote::decode(args.clone())
+                    .ok()
+                    .and_then(|c| c.view)
+                else {
+                    return self.attach_failure(&GatewayError::BadRequest("closed".into()));
+                };
+                if let Some(l) = listener {
+                    l.closed(&self.client, view);
+                }
+            }
+            _ => self.attach_failure(&GatewayError::NoHandler(remote_id(info))),
+        }
+    }
+
     async fn handle(&mut self, msg: SessionMsg) {
         match msg {
             SessionMsg::ToClient(env) => self.queue.push(*env),
+            SessionMsg::Intent(intent) => self.intent(*intent),
             SessionMsg::Fire { info, body } => self.fire(info, Bytes::from(body)),
             #[cfg(feature = "testing")]
             SessionMsg::Crash => panic!("a session crashed on purpose (test)"),
