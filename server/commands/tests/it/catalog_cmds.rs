@@ -258,7 +258,7 @@ impl Caller for Calls {
             .lock()
             .unwrap()
             .push(SetRouteRequest::decode(args.as_slice()).unwrap());
-        let moved = f.moved.lock().unwrap().clone();
+        let moved = *f.moved.lock().unwrap();
         let out = SetRouteReply {
             changed: true,
             pending: moved.pending.unwrap_or(false),
@@ -558,6 +558,7 @@ async fn backend_on_a_started_thread_selects_instead_of_swapping() {
         "Now on Codex. Your next message also sends this thread's history, about 182k tokens."
     );
     assert_eq!(r.outcome, Outcome::Handled as i32);
+    drop(selects);
     // With the history's size not known yet, the reply says less.
     let f = fake(true);
     f.thread.lock().unwrap().history_tokens = None;
@@ -589,6 +590,7 @@ async fn backend_on_a_busy_thread_waits_for_the_turn() {
         })
     );
     assert_eq!(text, "Staying on Claude Code");
+    drop(routes);
     let f = moving(false, true);
     let (_, text, _) = ran(&f, "/backend codex").await;
     assert_eq!(text, "Moving to Codex, once you confirm.");
