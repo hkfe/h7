@@ -1,7 +1,7 @@
 ---
 title: Testing
 order: 3
-description: Specs, the H7Test harness, stubs, events, refusals and the test clock.
+description: Specs, the H7Test harness, stubs, events, refusals, intents and the test clock.
 ---
 
 Every plugin has at least one spec in `tests/*.spec.luau`. `h7 plugin test` (or `h7-server plugin test` on a machine without the TUI) runs them headless. A run does not use the network, your H7 home, your agents or the system clock. Registry CI runs the same command, so a plugin that passes on your machine passes there too.
@@ -60,8 +60,8 @@ end)
 | --- | --- |
 | `H7Test.new({ Now = ms }?)` | a fake H7 whose clock starts at `Now` (Unix ms; by default 2026-01-01T00:00:00Z) |
 | `h:Start()` | starts the host with your plugin. An eager plugin loads now. A lazy one loads when one of its triggers comes, as in H7 |
-| `h:Command(name, args?)` | runs a plugin command as a person would. Returns whether a handler ran |
-| `h:Key(action)` | runs a key action |
+| `h:Command(name, args?)` | runs a plugin command as a person would, from the spec's window. Returns whether a handler ran |
+| `h:Key(action)` | runs a key action from the spec's window |
 | `h:Invoke(fn, ...)` | calls one of your exports (`Plugins:Export`) and returns its result. Use it to read state that only the plugin can see |
 | `h:Stub(service, call, value or fn)` | how a fake service answers a call. See [Stubs](#stubs) |
 | `h:Emit(service, event, value)` | sends a service event to every subscriber. Returns how many subscribers it reached |
@@ -79,6 +79,14 @@ end)
 | `h:Reload()` | reloads the plugin, as `/plugin reload` does |
 | `h:SetSetting(key, value)` | saves one of your settings as the person does (`nil` removes it). Before `h:Start()` your plugin reads it when it starts. After, your plugin gets the new value and `Settings.Changed` fires. A value your manifest's type does not allow keeps the default and logs a warning, as in H7 |
 | `h:Options()` | your settings as clients list them: `{ Id, Label, Help, Kind, Choices, Value, Default, Enabled }`. `Kind` is `toggle`, `number`, `text` or `choice`. `Value` is the saved value as a string, or `nil` |
+| `h:Press(mount, path)` | presses the node at `path` of a mount from the spec's window. Returns whether a handler ran. See [Intents and UI events](#intents-and-ui-events) |
+| `h:Change(mount, path, value)` | types `value` into the input at `path` |
+| `h:Submit(mount, path)` | submits the input or form at `path` |
+| `h:Intents()` | every intent your plugin sent, oldest first, each with `To` |
+| `h:Replies()` | the replies the person read, oldest first: `{ Text, Tone, Code, Next, Request, To }` |
+| `h:Answer(prompt, value)` | answers an open ask as the person |
+| `h:Close(view)` | closes a view as the person does. Its `OnClose` runs |
+| `h:EndSession()` | ends the spec's window's session |
 
 Every method returns only after the plugin and the fake services have finished all the work they can do at the current time. A spec therefore never waits or sleeps. When H7 refuses a harness method (for example, the plugin is not running), the method raises an `{ code, message, next }` error at the spec's line. Use `expect(function() ... end):toThrow("h7/...")` to test for it.
 
@@ -123,6 +131,42 @@ expect(h:Invoke("Reminded")):toBe(false)
 h:Advance(1)
 expect(h:Invoke("Reminded")):toBe(true)
 ```
+
+## Intents and UI events
+
+The spec is also the person's window. `h:Command`, `h:Key`, `h:Press`, `h:Change` and `h:Submit` come from it, with its caller, as the gateway stamps them in H7. So `inv:Open`, `inv:Reply`, `UI:Notify` and the mounts your handlers make all go to that window, and your plugin may address only callers it was given.
+
+`h:Intents()` lists every intent your plugin sent, oldest first: those a reply carried and those it sent on its own. Each is an `Intent` as clients read it (`Kind`, `From`, `View`, `Ask`, `Reply`, `Note`, `Request`) with one more field, `To`: `"window"` (the spec's window), `"all"` or `"default"` (no caller: the person's most recently active window). `h:Replies()` is the `Reply` of each reply intent, with its `Request` and `To`. A handler's return value is its reply, and a reply given later from a task comes with the request it answers:
+
+```luau-fragment
+h:Command("manager")
+local open = h:Intents()[1]
+expect(open.Kind):toBe("open")
+expect(open.View.Mount):toBe("panel.plugins")
+expect(open.To):toBe("window")
+h:Command("rename", "notes")
+expect(h:Replies()[1].Text):toBe("Renamed to notes")
+```
+
+A UI event goes through the real `plugin.ui_event` path. `path` names a node as clients do: child indices from the root joined by dots (`"0.1"`, and `""` for the root), as `h:Mount(id).Nodes[n].Path` shows. For a panel (`"panel.<id>"`), `path` is the element's index, from 0. A node that has no such event raises `h7/plugin_ui_unknown`:
+
+```luau-fragment
+h:Command("form")
+h:Change("form", "0", "notes")    -- the Input, the Stack's first child
+h:Submit("form", "0")
+h:Press("panel.plugins", 2)       -- the panel's third element, a button
+```
+
+An ask waits until the spec answers it. `h:Answer` takes the prompt's address or the ask intent, and the answer: `"yes"` or `"no"` for a confirm, a choice's `Id` for a pick, the text for a text. Answering an ask that is no longer open raises an error. An ask nobody answers ends as `timeout` 5 seconds after its `TimeoutMs` (5 minutes by default), once `h:Advance` moves the clock that far:
+
+```luau-fragment
+h:Command("ask")
+local ask = h:Intents()[1]
+expect(ask.Ask.Question):toBe("Delete it?")
+h:Answer(ask, "yes")
+```
+
+`h:Close(view)` closes a view as the person does with esc: one of your mounts by id (`"panel.<id>"` for a panel), or a `View` from `h:Intents()`. Its `OnClose` runs. `h:EndSession()` closes the spec's window: the mounts only it drew go and run their `OnClose`, the asks shown there end as `declined`, and an intent to its caller fails `h7/intent_caller_gone`, as in H7. The next command, key or UI event comes from a new window.
 
 ## In CI
 
