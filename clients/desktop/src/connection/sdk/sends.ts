@@ -1,39 +1,88 @@
 // The messages this window sends, matched with the rows their threads' logs
 // give them.
 
-import type { Event } from "../../protocol"
+import type { Event, Queued } from "../../protocol"
 import type { Request, Results } from "../client"
 import type { Host } from "./host"
+import { queuedOf } from "./model"
+
+/** A send whose user row has not come back yet. */
+interface Sent {
+  /** What its row will say: a change in the queue changes it. */
+  text: string
+  sendId: string
+  /** Its id in the server's queue, if it waited there. */
+  item?: string
+  /** `in`: the thread's queue lists it. `left`: no longer: its row comes now, or never, if another window took it out. */
+  queue?: "in" | "left"
+}
 
 export class Sends {
   /** Sends whose user row has not come back yet, oldest first, by thread: the row takes the send's id, so the page drops its dimmed copy. */
-  private readonly sent = new Map<string, { text: string; sendId: string }[]>()
+  private readonly sent = new Map<string, Sent[]>()
 
   constructor(private readonly host: Host) {}
 
   /** Sends a message. Its id waits for its user row; a send that failed has none coming, so a later one with the same words must not get its id. */
   async send(r: Extract<Request, { type: "session.send" }>): Promise<Results["session.send"]> {
     const { session_id: thread, text, send_id: sendId } = r
-    const mine = sendId ? { text, sendId } : undefined
-    if (mine) this.sent.set(thread, [...(this.sent.get(thread) ?? []), mine])
+    const mine: Sent | undefined = sendId ? { text, sendId } : undefined
+    // One that left the queue has had its row by now, or gets none.
+    if (mine) this.keep(thread, [...this.of(thread).filter((s) => s.queue !== "left"), mine])
     try {
-      return await this.host.ports.send({ thread, text, attachments: r.attachments ?? [], ...(sendId ? { sendId } : {}), ...(r.steer ? { steer: true } : {}) })
+      const { item, ...result } = await this.host.ports.send({ thread, text, attachments: r.attachments ?? [], ...(sendId ? { sendId } : {}), ...(r.steer ? { steer: true } : {}) })
+      if (!mine || item === undefined) return result as Results["session.send"]
+      // Its row overtook the reply: it waits no more.
+      if (!this.of(thread).includes(mine)) return { ...result, send_id: mine.sendId, state: "accepted" }
+      mine.item = item
+      const node = this.host.node(thread)
+      if (node) this.listed(thread, queuedOf(node))
+      return { ...result, send_id: mine.sendId, state: "queued" }
     } catch (e) {
-      const left = (this.sent.get(thread) ?? []).filter((s) => s !== mine)
-      if (left.length > 0) this.sent.set(thread, left)
-      else this.sent.delete(thread)
+      this.keep(thread, this.of(thread).filter((s) => s !== mine))
       throw e
     }
+  }
+
+  /** The thread's queue as its node has it now. */
+  listed(thread: string, queued: readonly Queued[]): void {
+    for (const s of this.of(thread)) {
+      if (s.item === undefined) continue
+      const q = queued.find(({ id }) => id === s.item)
+      if (q) {
+        s.queue = "in"
+        s.text = q.text
+      } else if (s.queue === "in") s.queue = "left"
+    }
+  }
+
+  /** This window changed a queued message: its row will have the new words. */
+  edited(thread: string, item: string, text: string): void {
+    for (const s of this.of(thread)) if (s.item === item) s.text = text
+  }
+
+  /** This window took a queued message out: it gets no row. */
+  withdrawn(thread: string, item: string): void {
+    this.keep(thread, this.of(thread).filter((s) => s.item !== item))
   }
 
   /** A user row of a send of this window's carries the send's id: the page then drops its dimmed copy. */
   stamp(thread: string, event: Event): Event {
     if (event.kind !== "user" || event.send_id !== undefined) return event
-    const sends = this.sent.get(thread)
-    const at = sends?.findIndex((s) => s.text === event.text) ?? -1
-    if (!sends || at < 0) return event
-    const [{ sendId }] = sends.splice(at, 1) as [{ text: string; sendId: string }]
-    if (sends.length === 0) this.sent.delete(thread)
-    return { ...event, send_id: sendId }
+    const same = this.of(thread).filter((s) => s.text === event.text)
+    // One the queue still lists only if no other fits: the row may overtake the queue's change.
+    const mine = same.find((s) => s.queue !== "in") ?? same[0]
+    if (!mine) return event
+    this.keep(thread, this.of(thread).filter((s) => s !== mine))
+    return { ...event, send_id: mine.sendId }
+  }
+
+  private of(thread: string): readonly Sent[] {
+    return this.sent.get(thread) ?? []
+  }
+
+  private keep(thread: string, sent: Sent[]): void {
+    if (sent.length > 0) this.sent.set(thread, sent)
+    else this.sent.delete(thread)
   }
 }
