@@ -7,7 +7,8 @@
 //! Some calls are read further: `commands.run` passes only the built-in
 //! commands the page runs (never `/plugin install`, `update`, `remove` or
 //! `reload`), and `thread.close` passes only for a whole chat this
-//! window follows (rename, pin and fork for any whole chat). An answer counts only to an ask or prompt the server sent on
+//! window follows (rename, pin and fork for any whole chat). A plugin gets
+//! only what the user did in its UI (`ui_event.rs`). An answer counts only to an ask or prompt the server sent on
 //! this link, and not in its first second (`asks.rs`). What outlives the
 //! moment waits for the user's yes in a system dialog (`lasting.rs`): a rule
 //! kept beyond the thread, a folder trusted, a plugin installed, an edited
@@ -21,6 +22,7 @@ use crate::dialogs::Question;
 use crate::wire::asks::Asks;
 use crate::wire::lasting::{self, ALWAYS, Said};
 use crate::wire::pb::{self, Target, kind};
+use crate::wire::ui_event;
 
 /// The handshake's address (sdk/ts/src/wire/handshake.ts HANDSHAKE_ADDR).
 pub const HANDSHAKE: &str = "h7://_/_/wire/handshake";
@@ -111,6 +113,9 @@ fn allowed(at: &[&str], target: Target<'_>) -> bool {
                 | "remove_context"
                 | "close"
         ),
+        // What the user did in a plugin's UI, to that plugin alone. Its
+        // other methods (`command`, `key`, `invoke`, `exports`) stay closed.
+        (["plugin", name], Target::Method("ui_event")) => !name.is_empty(),
         _ => false,
     }
 }
@@ -175,6 +180,13 @@ fn checked(node: &str, env: &pb::Envelope<'_>, seen: &Seen, now: Instant) -> Ver
     let verdict = match (at.as_slice(), target) {
         (["svc", "catalog"], _) => return select(env.payload, &seen.asks),
         (["svc", "commands"], Target::Method("run")) => read("command", 1).map(command),
+        (["plugin", _], _) if env.kind != kind::CALL => Ok(refuse("a plugin event is one call")),
+        (["plugin", _], _) => Ok(match pb::args(env.payload) {
+            Err(pb::Bad(why)) => refuse(format!("an unreadable plugin event: {why}")),
+            Ok(args) => {
+                ui_event::check(args, &seen.threads).map_or_else(refuse, |()| Verdict::Pass)
+            }
+        }),
         (["gateway", "main"], Target::Remote("gateway.answer_prompt")) => {
             match (read("answer", 1), read("answer", 2)) {
                 // Not answered before it came up, nor in its first second.
@@ -473,6 +485,45 @@ mod tests {
         assert!(matches!(elsewhere, Verdict::Refuse(_)));
         let reply = call(kind::REPLY, &format!("{NODE}/svc/threads"), 1, "list", &[]);
         assert!(matches!(reply, Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn a_plugin_gets_only_what_was_done_in_its_ui() {
+        let press = strings(&[(1, "main"), (2, "0"), (3, "press")]);
+        let to = "h7://ann/box/plugin/demo";
+        assert_eq!(call(kind::CALL, to, 1, "ui_event", &press), Verdict::Pass);
+        let refused = |kind: u64, to: &str, target: u64, name: &str, args: &[u8]| {
+            let verdict = call(kind, to, target, name, args);
+            assert!(matches!(verdict, Verdict::Refuse(_)), "{name} at {to}");
+        };
+        for name in ["command", "key", "invoke", "exports", "reload", "ui_events"] {
+            refused(kind::CALL, to, 1, name, &press);
+        }
+        // Neither another node, nor another's address, nor what is below a plugin.
+        for to in [
+            "h7://ann/other/plugin/demo",
+            "h7://eve/box/plugin/demo",
+            "h7://ann/box/plugin/",
+            "h7://ann/box/plugin/demo/ui/main",
+            "h7://ann/box/svc/plugins",
+            "h7://ann/box/thread/1",
+        ] {
+            refused(kind::CALL, to, 1, "ui_event", &press);
+        }
+        // Not as a remote, nor as a stream, nor what is no input.
+        refused(kind::CALL, to, 3, "ui_event", &press);
+        refused(kind::STREAM_OPEN, to, 1, "ui_event", &press);
+        refused(kind::STREAM_CHUNK, to, 1, "ui_event", &press);
+        refused(kind::CALL, to, 1, "ui_event", &[]);
+        let key = strings(&[(1, "main"), (3, "key")]);
+        refused(kind::CALL, to, 1, "ui_event", &key);
+        // The thread it names is one this window follows.
+        let on = strings(&[(1, "main"), (3, "press"), (5, "h7://ann/box/thread/1")]);
+        refused(kind::CALL, to, 1, "ui_event", &on);
+        let mut seen = Seen::default();
+        seen.threads.insert("h7://ann/box/thread/1".into());
+        let followed = call_seen(kind::CALL, to, 1, "ui_event", &on, &seen);
+        assert_eq!(followed, Verdict::Pass);
     }
 
     #[test]
