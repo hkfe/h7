@@ -1632,9 +1632,14 @@ dependencies = [
 name = "h7-errors"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors-model",
  "miette",
  "thiserror",
 ]
+
+[[package]]
+name = "h7-errors-model"
+version = "0.6.0-dev"
 
 [[package]]
 name = "h7-fuzz-targets"
@@ -1941,6 +1946,7 @@ dependencies = [
 name = "h7-services-gen"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors-model",
  "h7-test-support",
  "heck",
  "miette",
