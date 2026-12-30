@@ -17,6 +17,7 @@ fn sample_opts(out: PathBuf, check: bool) -> Options {
         write_lock: false,
         check,
         rust: RustOptions { luau: true },
+        errors_page: None,
     }
 }
 
@@ -37,7 +38,6 @@ fn every_output_is_listed_in_path_order_with_its_generated_header() {
     assert_eq!(
         paths,
         [
-            "docs/errors.md",
             "docs/index.md",
             "docs/other.md",
             "docs/permissions.md",
@@ -79,7 +79,7 @@ fn check_mode_passes_on_a_fresh_run() {
     let dir = tempfile::tempdir().unwrap();
     common::generate_sample(dir.path());
     match generate::run(&sample_opts(dir.path().to_path_buf(), true)) {
-        Ok(Outcome::Current(n)) => assert_eq!(n, 19),
+        Ok(Outcome::Current(n)) => assert_eq!(n, 18),
         other => panic!("{other:?}"),
     }
 }
@@ -128,6 +128,7 @@ fn an_out_of_date_lock_fails_unless_written() {
         write_lock: false,
         check: false,
         rust: RustOptions { luau: false },
+        errors_page: None,
     };
     assert!(matches!(generate::run(&o), Err(GenError::Lock(_))));
     assert!(!o.out.exists(), "a failing run must write nothing");
@@ -154,6 +155,7 @@ fn invalid_schemas_list_every_problem() {
         write_lock: true,
         check: false,
         rust: RustOptions { luau: false },
+        errors_page: None,
     };
     let Err(GenError::Schema(d)) = generate::run(&o) else {
         panic!("expected schema problems")
@@ -323,6 +325,31 @@ fn rerunning_leaves_unchanged_files_alone() {
     );
     assert!(matches!(
         generate::run(&sample_opts(dir.path().to_path_buf(), true)),
-        Ok(Outcome::Current(19))
+        Ok(Outcome::Current(18))
     ));
+}
+
+#[test]
+fn errors_page_takes_a_path_and_stands_in_for_out() {
+    let o = parse_args(
+        [
+            "--schema",
+            "s",
+            "--lock",
+            "l",
+            "--errors-page",
+            "docs/errors.md",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(o.errors_page, Some(PathBuf::from("docs/errors.md")));
+    let err = parse_args(["--schema", "s", "--lock", "l", "--errors-page"].map(String::from))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`--errors-page` needs a value"), "{err}");
+    let err = parse_args(["--schema", "s", "--lock", "l"].map(String::from))
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("usage"), "{err}");
 }
