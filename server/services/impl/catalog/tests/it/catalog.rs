@@ -712,6 +712,7 @@ fn offer(commands: &[&str], options: Vec<CatOption>) -> PluginOffer {
     PluginOffer {
         commands: commands.iter().map(|n| cmd(n)).collect(),
         options,
+        actions: Vec::new(),
     }
 }
 
@@ -854,4 +855,182 @@ async fn command_source_names_who_offers_a_command() {
             "{typed}"
         );
     }
+}
+
+fn action(id: &str, keys: &[&str]) -> c::Action {
+    c::Action {
+        id: id.into(),
+        label: format!("does {id}"),
+        keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+        mode: c::ActionMode::Global as i32,
+        ..Default::default()
+    }
+}
+
+fn plugin_actions(ids: &[&str]) -> c::SetPluginActionsRequest {
+    c::SetPluginActionsRequest {
+        actions: ids.iter().map(|id| action(id, &[])).collect(),
+    }
+}
+
+/// The plugin actions of the last merged list, with their sources.
+async fn plugin_rows(f: &Fixture) -> Vec<(String, String)> {
+    let merged: c::ActionsSetEvent = f.last("catalog.actions_set").await;
+    merged
+        .actions
+        .iter()
+        .filter(|a| a.source != "builtin")
+        .map(|a| (a.id.clone(), a.source.clone()))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_threads_and_plan_actions_are_listed_with_their_default_keys() {
+    let f = fixture(Builtins::default());
+    f.svc.publish().await.unwrap();
+    let merged: c::ActionsSetEvent = f.last("catalog.actions_set").await;
+    let row = |id: &str| {
+        merged
+            .actions
+            .iter()
+            .find(|a| a.id == id)
+            .unwrap_or_else(|| panic!("no {id} in {:?}", merged.actions))
+            .clone()
+    };
+    for (id, key) in [("actions.threads", "ctrl+b"), ("actions.plan", "ctrl+t")] {
+        let a = row(id);
+        assert_eq!(a.keys, [key], "{id}");
+        assert_eq!(a.source, "builtin", "{id}");
+        assert_eq!(a.mode, c::ActionMode::Global as i32, "{id}");
+        assert!(!a.label.is_empty(), "{id}");
+    }
+    // Every action of the schema's registry is listed, as a builtin.
+    assert_eq!(
+        merged.actions,
+        h7_svc_catalog::builtin_actions(),
+        "only the builtins with no plugin"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_writes_the_whole_actions_list_again() {
+    let f = fixture(Builtins::default());
+    f.svc.publish().await.unwrap();
+    let notes = f.plugin("notes");
+    let todo = f.plugin("todo");
+    f.call(
+        &notes,
+        "set_plugin_actions",
+        plugin_actions(&["notes.open"]),
+    )
+    .await
+    .unwrap();
+    f.call(&todo, "set_plugin_actions", plugin_actions(&["todo.add"]))
+        .await
+        .unwrap();
+    f.call(
+        &notes,
+        "set_plugin_actions",
+        plugin_actions(&["notes.find"]),
+    )
+    .await
+    .unwrap();
+    let merged: c::ActionsSetEvent = f.last("catalog.actions_set").await;
+    let builtins = h7_svc_catalog::builtin_actions();
+    assert_eq!(merged.actions[..builtins.len()], builtins[..]);
+    assert_eq!(
+        plugin_rows(&f).await,
+        [
+            ("notes.find".to_owned(), "plugin:notes".to_owned()),
+            ("todo.add".to_owned(), "plugin:todo".to_owned()),
+        ]
+    );
+    // An empty list takes the plugin's actions out.
+    f.call(&notes, "set_plugin_actions", plugin_actions(&[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        plugin_rows(&f).await,
+        [("todo.add".to_owned(), "plugin:todo".to_owned())]
+    );
+    // Four changes after the first publish, each a whole list.
+    assert_eq!(f.count("catalog.actions_set").await, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_action_outside_its_own_name_is_refused() {
+    let f = fixture(Builtins::default());
+    let notes = f.plugin("notes");
+    for (what, ids) in [
+        ("another plugin's", vec!["todo.add"]),
+        ("a builtin's", vec!["actions.threads"]),
+        ("a longer name", vec!["notesx.open"]),
+        ("no name after the dot", vec!["notes."]),
+        ("no dot", vec!["notes"]),
+        ("a repeated id", vec!["notes.open", "notes.open"]),
+    ] {
+        let got = f
+            .call(&notes, "set_plugin_actions", plugin_actions(&ids))
+            .await;
+        assert_eq!(got.unwrap_err(), "h7/catalog_bad_value", "{what}");
+    }
+    let bad_mode = c::SetPluginActionsRequest {
+        actions: vec![c::Action {
+            mode: 99,
+            ..action("notes.open", &[])
+        }],
+    };
+    assert_eq!(
+        f.call(&notes, "set_plugin_actions", bad_mode)
+            .await
+            .unwrap_err(),
+        "h7/catalog_bad_value",
+        "an unknown mode"
+    );
+    assert_eq!(f.count("catalog.plugin_actions_set").await, 0);
+    let thread = f.thread();
+    assert_eq!(
+        f.call(&thread, "set_plugin_actions", plugin_actions(&["t.x"]))
+            .await
+            .unwrap_err(),
+        "h7/denied",
+        "a caller that is not a plugin"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_offer_lists_a_plugins_keys_before_it_starts() {
+    // The host offers every plugin it can start, lazy ones too, from the
+    // manifest: nothing here runs the plugin.
+    let f = fixture(Builtins::default());
+    let keys = PluginOffer {
+        actions: vec![
+            c::Action {
+                mode: c::ActionMode::Unspecified as i32,
+                label: String::new(),
+                ..action("lazy.jump", &["ctrl+g"])
+            },
+            action("other.steal", &["ctrl+x"]),
+        ],
+        ..PluginOffer::default()
+    };
+    f.svc
+        .offer_plugins(offers(vec![("lazy", keys)]))
+        .await
+        .unwrap();
+    let merged: c::ActionsSetEvent = f.last("catalog.actions_set").await;
+    let jump = merged
+        .actions
+        .iter()
+        .find(|a| a.id == "lazy.jump")
+        .expect("lazy.jump is listed");
+    assert_eq!(jump.source, "plugin:lazy");
+    assert_eq!(jump.keys, ["ctrl+g"]);
+    assert_eq!(jump.mode, c::ActionMode::Global as i32, "unset is global");
+    assert_eq!(jump.label, "jump", "an empty label is the name");
+    assert_eq!(
+        plugin_rows(&f).await,
+        [("lazy.jump".to_owned(), "plugin:lazy".to_owned())],
+        "an action outside the plugin's name is left out"
+    );
 }

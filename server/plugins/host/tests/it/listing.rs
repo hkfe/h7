@@ -4,7 +4,7 @@
 
 use h7_plugins_host::listing::{Listing, listing};
 use h7_plugins_host::manifest::parse;
-use h7_services_api::pb::catalog::OptionKind;
+use h7_services_api::pb::catalog::{ActionMode, OptionKind};
 
 fn of(rest: &str) -> Listing {
     let toml =
@@ -113,4 +113,52 @@ fn a_secret_setting_is_listed_as_a_secret_with_no_value() {
         (o.secret, o.enabled, o.value.as_deref()),
         (Some(true), true, None)
     );
+}
+
+#[test]
+fn each_key_is_listed_as_an_action_under_the_plugins_name() {
+    let l = of(
+        "[keys.jump]\ndescription = \"Jump to the mark\"\nkeys = [\"ctrl+g\", \"<leader>j\"]\n\
+         [keys.pick]\ndescription = \"Pick a row\"\nkeys = []\nmode = \"surface\"\n\
+         [keys.x-free]\ndescription = \"not an action\"\nkeys = []\n",
+    );
+    let got: Vec<(&str, &str, Vec<&str>, ActionMode, &str)> = l
+        .actions
+        .iter()
+        .map(|a| {
+            (
+                a.id.as_str(),
+                a.label.as_str(),
+                a.keys.iter().map(String::as_str).collect(),
+                ActionMode::try_from(a.mode).unwrap(),
+                a.source.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "p.jump",
+                "Jump to the mark",
+                vec!["ctrl+g", "<leader>j"],
+                ActionMode::Global,
+                ""
+            ),
+            ("p.pick", "Pick a row", vec![], ActionMode::Surface, ""),
+        ]
+    );
+}
+
+#[test]
+fn a_schema_2_key_is_its_own_default_key() {
+    let toml = "schema = 2\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+         [h7]\napi = \"^1\"\n[keys.\"ctrl+g\"]\ndescription = \"Jump\"\n";
+    let l = listing(&parse(toml, "plugin.toml").unwrap());
+    let a = &l.actions[0];
+    assert_eq!(
+        (a.id.as_str(), a.keys.as_slice()),
+        ("p.ctrl+g", &["ctrl+g".to_owned()][..])
+    );
+    assert_eq!(a.mode, ActionMode::Global as i32);
 }

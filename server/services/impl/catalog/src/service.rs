@@ -10,8 +10,9 @@ use h7_services_api::catalog_rules::{
 };
 use h7_services_api::errors::CatalogError;
 use h7_services_api::pb::catalog as c;
-use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
+use h7_services_api::pb::catalog::{ActionMode, Option as CatOption, OptionKind};
 use h7_services_api::pb::thread as t;
+use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
 use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted, bad_argument, denied, internal};
@@ -19,7 +20,7 @@ use h7_store::store::Store;
 use prost::Message;
 use tokio::sync::Mutex;
 
-use crate::book::{Book, apply, merged_commands, merged_settings};
+use crate::book::{Book, apply, merged_actions, merged_commands, merged_settings};
 use crate::settings::{PluginSettings, valid_plugin};
 
 /// The catalog's id: its log and node are at `<node>/catalog/main`.
@@ -39,13 +40,15 @@ pub struct Builtins {
     pub settings: Vec<CatOption>,
 }
 
-/// What one plugin's manifest offers (spec 9.5): its commands and its
-/// settings as Options. The catalog sets each one's source to
-/// `plugin:<name>` and fills the values from the plugin's settings file.
+/// What one plugin's manifest offers (spec 9.5): its commands, its
+/// settings as Options and its `[keys]` as Actions. The catalog sets each
+/// one's source to `plugin:<name>` and fills the values from the plugin's
+/// settings file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginOffer {
     pub commands: Vec<c::Command>,
     pub options: Vec<CatOption>,
+    pub actions: Vec<c::Action>,
 }
 
 pub struct Catalog {
@@ -55,6 +58,8 @@ pub struct Catalog {
     actor: Address,
     commands: Vec<c::Command>,
     settings: Vec<CatOption>,
+    /// The built-in client actions, from the schema's action registry.
+    actions: Vec<c::Action>,
     files: Arc<dyn PluginSettings>,
     hook: Option<AppendHook>,
     /// One write at a time, from reading the book to its last entry, so two
@@ -177,6 +182,129 @@ fn bare(mut cmd: c::Command) -> c::Command {
     cmd
 }
 
+/// The built-in client actions (spec 5.7): every action of the schema's
+/// registry, global, with the default keys the schema gives. Most leave
+/// their keys to each client.
+pub fn builtin_actions() -> Vec<c::Action> {
+    registry::ACTIONS
+        .iter()
+        .map(|a| c::Action {
+            id: a.id.to_owned(),
+            label: a.label.to_owned(),
+            doc: a.doc.to_owned(),
+            keys: a.keys.iter().map(|k| (*k).to_owned()).collect(),
+            mode: ActionMode::Global as i32,
+            source: "builtin".to_owned(),
+        })
+        .collect()
+}
+
+/// Why a plugin's action is not listed.
+#[derive(Debug, Clone, PartialEq)]
+enum ActionFault {
+    /// Its id is not `<plugin>.<name>`.
+    NotOwn {
+        id: String,
+        plugin: String,
+    },
+    UnknownMode {
+        id: String,
+        mode: i32,
+    },
+    BlankKey {
+        id: String,
+    },
+    Repeated {
+        id: String,
+    },
+}
+
+impl ActionFault {
+    fn id(&self) -> &str {
+        match self {
+            ActionFault::NotOwn { id, .. }
+            | ActionFault::UnknownMode { id, .. }
+            | ActionFault::BlankKey { id }
+            | ActionFault::Repeated { id } => id,
+        }
+    }
+
+    /// The call error the schema names.
+    fn error(&self) -> CatalogError {
+        CatalogError::CatalogBadValue {
+            id: "id".into(),
+            value: self.id().to_owned(),
+        }
+        .with_cause(self.to_string())
+    }
+}
+
+impl std::fmt::Display for ActionFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ActionFault::NotOwn { id, plugin } => {
+                write!(f, "action {id:?} is not {plugin}.<name>")
+            }
+            ActionFault::UnknownMode { id, mode } => {
+                write!(f, "action {id:?} has an unknown mode {mode}")
+            }
+            ActionFault::BlankKey { id } => write!(f, "action {id:?} has a blank key"),
+            ActionFault::Repeated { id } => write!(f, "action {id:?} is repeated"),
+        }
+    }
+}
+
+/// `a` as one of plugin `plugin`'s actions, with its source set. Its id is
+/// `<plugin>.<name>`: a plugin names only its own actions. An unset mode
+/// is global; an empty label is the name.
+fn plugin_action(plugin: &str, mut a: c::Action) -> Result<c::Action, ActionFault> {
+    let Some(name) =
+        a.id.strip_prefix(plugin)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned)
+    else {
+        return Err(ActionFault::NotOwn {
+            id: a.id,
+            plugin: plugin.to_owned(),
+        });
+    };
+    match ActionMode::try_from(a.mode) {
+        Ok(ActionMode::Unspecified) => a.mode = ActionMode::Global as i32,
+        Ok(_) => {}
+        Err(_) => {
+            return Err(ActionFault::UnknownMode {
+                id: a.id,
+                mode: a.mode,
+            });
+        }
+    }
+    if a.keys.iter().any(|k| k.trim().is_empty()) {
+        return Err(ActionFault::BlankKey { id: a.id });
+    }
+    if a.label.trim().is_empty() {
+        a.label = name;
+    }
+    a.source = format!("plugin:{plugin}");
+    Ok(a)
+}
+
+/// Plugin `plugin`'s actions, each checked; a repeated id is a fault.
+fn plugin_actions(plugin: &str, actions: Vec<c::Action>) -> Vec<Result<c::Action, ActionFault>> {
+    let mut ids = BTreeSet::new();
+    actions
+        .into_iter()
+        .map(|a| {
+            let a = plugin_action(plugin, a)?;
+            if ids.insert(a.id.clone()) {
+                Ok(a)
+            } else {
+                Err(ActionFault::Repeated { id: a.id })
+            }
+        })
+        .collect()
+}
+
 /// `offer` as plugin `name`'s contribution: sources set, values cleared,
 /// and what may not be published left out with a warning.
 fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
@@ -211,7 +339,20 @@ fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
     for f in faults {
         tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "a setting is left out: {f}");
     }
-    PluginOffer { commands, options }
+    let actions = plugin_actions(name, offer.actions)
+        .into_iter()
+        .filter_map(|a| {
+            a.inspect_err(|f| {
+                tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "an action is left out: {f}");
+            })
+            .ok()
+        })
+        .collect();
+    PluginOffer {
+        commands,
+        options,
+        actions,
+    }
 }
 
 /// A publishing fault as the call error the schema names.
@@ -281,6 +422,7 @@ impl Catalog {
             actor,
             commands,
             settings,
+            actions: builtin_actions(),
             files,
             hook,
             write: Mutex::new(()),
@@ -367,6 +509,11 @@ impl Catalog {
         let settings = self.settings_of(&book).await?;
         if settings != book.settings {
             self.append("settings_set", &c::SettingsSetEvent { settings }, origin)
+                .await?;
+        }
+        let actions = merged_actions(&self.actions, &book);
+        if actions != book.actions {
+            self.append("actions_set", &c::ActionsSetEvent { actions }, origin)
                 .await?;
         }
         Ok(())
@@ -475,15 +622,16 @@ impl Catalog {
     /// The plugin host's offers: every plugin it can start, by name, with
     /// what its manifest offers. The server's own entry point (spec 9.5),
     /// so the name is the host's, not a caller's. A command with no name
-    /// or a name already listed, and a malformed Option, are left out with
-    /// a warning; a name that is not a plugin name is left out whole.
+    /// or a name already listed, a malformed Option and an action that is
+    /// not the plugin's own or is repeated are left out with a warning; a
+    /// name that is not a plugin name is left out whole.
     ///
     /// The first offer replaces every plugin contribution in the log: a
     /// plugin no longer offered is taken out. Later offers write only the
     /// plugins whose offer changed since the last one, so a plugin's own
-    /// `set_plugin_commands` or `set_plugin_options` stays until its
-    /// manifest offer changes. The merged lists are written again once,
-    /// when they changed.
+    /// `set_plugin_commands`, `set_plugin_options` or `set_plugin_actions`
+    /// stays until its manifest offer changes. The merged lists are written
+    /// again once, when they changed.
     pub async fn offer_plugins(
         &self,
         offers: BTreeMap<String, PluginOffer>,
@@ -493,7 +641,7 @@ impl Catalog {
             .filter(|(name, _)| {
                 let ok = valid_plugin(name);
                 if !ok {
-                    tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "not a plugin name: its commands and settings are left out");
+                    tracing::warn!(code = "h7/catalog_bad_value", plugin = %name, "not a plugin name: its commands, settings and actions are left out");
                 }
                 ok
             })
@@ -515,6 +663,7 @@ impl Catalog {
             None => {
                 names.extend(book.plugin_commands.keys().cloned());
                 names.extend(book.plugin_options.keys().cloned());
+                names.extend(book.plugin_actions.keys().cloned());
             }
         }
         let origin = self.server();
@@ -546,6 +695,17 @@ impl Catalog {
                     options: want.options.clone(),
                 };
                 self.append("plugin_options_set", &ev, &origin).await?;
+            }
+            let has_actions = book
+                .plugin_actions
+                .get(&name)
+                .map_or(&[][..], |p| p.actions.as_slice());
+            if has_actions != want.actions.as_slice() {
+                let ev = c::PluginActionsSetEvent {
+                    plugin: name.clone(),
+                    actions: want.actions.clone(),
+                };
+                self.append("plugin_actions_set", &ev, &origin).await?;
             }
         }
         *self
@@ -720,6 +880,25 @@ impl Catalog {
         self.republish(&origin).await.map_err(other)
     }
 
+    async fn set_actions_now(
+        &self,
+        ctx: &CallCtx,
+        req: c::SetPluginActionsRequest,
+    ) -> Result<(), CatalogError> {
+        let plugin = Self::plugin_of(ctx, "set_plugin_actions")?;
+        let actions = plugin_actions(&plugin, req.actions)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|f| f.error())?;
+        let _one = self.write.lock().await;
+        let origin = Origin::call(ctx);
+        let ev = c::PluginActionsSetEvent { plugin, actions };
+        self.append("plugin_actions_set", &ev, &origin)
+            .await
+            .map_err(other)?;
+        self.republish(&origin).await.map_err(other)
+    }
+
     async fn set_options_now(
         &self,
         ctx: &CallCtx,
@@ -787,6 +966,17 @@ impl CatalogService<CallCtx> for Catalog {
         Box::pin(async move {
             self.set_commands_now(ctx, req).await?;
             Ok(c::SetPluginCommandsReply {})
+        })
+    }
+
+    fn set_plugin_actions<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: c::SetPluginActionsRequest,
+    ) -> rt::BoxFuture<'a, Result<c::SetPluginActionsReply, CatalogError>> {
+        Box::pin(async move {
+            self.set_actions_now(ctx, req).await?;
+            Ok(c::SetPluginActionsReply {})
         })
     }
 
