@@ -259,6 +259,15 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertFalse(self.home.exists())
         self.assertFalse([r for r in self.github.requests if r.startswith("/download/")])
 
+    def test_an_unpacked_build_with_its_commit_is_its_version(self):
+        # h7 --version says the commit as build metadata: 0.2.0+abc1234 is 0.2.0.
+        for exe in ("h7", "h7-server"):
+            (self.unpacked / (exe + EXE)).write_text("0.2.0+abc1234")
+        self.github.publish("0.2.0")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("H7 is up to date: 0.2.0", self.text())
+        self.assertNotIn("0.2.0+abc1234", self.text())
+
     def test_adopting_an_unpacked_archive(self):
         self.github.publish("0.2.0")
         self.github.publish("0.2.1")
